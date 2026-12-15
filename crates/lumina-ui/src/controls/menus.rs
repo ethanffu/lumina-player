@@ -1,938 +1,24 @@
-//! IINA-style immersive dark HUD: custom borderless title bar, auto-hiding
-//! transport controls, progress/volume sliders and speed / audio / dual
-//! subtitle popup menus.
-
 use std::time::Instant;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, FontWeight, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ParentElement, StatefulInteractiveElement, Styled, div, hsla,
-    linear_color_stop, linear_gradient, px, relative, rgba,
+    AnyElement, ClickEvent, Context, Div, FontWeight, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, div, hsla, px,
 };
-use gpui_component::slider::Slider;
 use gpui_component::switch::Switch;
 use gpui_kit_assets::IconName;
 use lumina_core::{
     AspectRatio, AudioEqPreset, AudioNormalization, DeinterlaceMode, EQ_BAND_FREQS, HwDecMode,
-    PlaybackStatus, RepeatMode, ScreenshotMode, SleepTimerAction, SleepTimerMode, ToneMappingMode,
-    VIDEO_PAN_STEP, VIDEO_ZOOM_STEP,
+    ScreenshotMode, SleepTimerAction, SleepTimerMode, ToneMappingMode, VIDEO_PAN_STEP,
+    VIDEO_ZOOM_STEP,
     backend::{AUDIO_DELAY_STEP_SECS, SPEED_PRESETS},
     format_duration, format_speed,
 };
 
+use super::{BOOKMARK_COLOR, TEXT, TEXT_MUTED, chip_button, text_button};
 use crate::i18n::{self, Key};
 use crate::player::{MenuKind, PlayerView};
 use crate::theme::{UiPalette, palette};
-const TEXT: gpui::Hsla = hsla(0.0, 0.0, 1.0, 0.90);
-const TEXT_MUTED: gpui::Hsla = hsla(0.0, 0.0, 1.0, 0.55);
-const BOOKMARK_COLOR: gpui::Hsla = hsla(0.11, 0.95, 0.60, 0.95);
-
-fn icon_button(
-    id: &'static str,
-    icon: IconName,
-    active: bool,
-    palette: UiPalette,
-) -> gpui::Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(px(34.))
-        .rounded_md()
-        .text_size(px(18.))
-        .text_color(if active { palette.accent } else { TEXT })
-        .when(active, |el| el.bg(palette.accent_soft_bg))
-        .hover(|style| {
-            style
-                .bg(hsla(0.0, 0.0, 1.0, 0.14))
-                .text_color(rgba(0xffffffff))
-        })
-        .active(|style| style.bg(hsla(0.0, 0.0, 1.0, 0.22)))
-        .cursor_pointer()
-        .child(icon)
-}
-
-fn window_button(id: &'static str, icon: IconName, danger: bool) -> gpui::Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(px(30.))
-        .rounded_md()
-        .text_size(px(16.))
-        .text_color(hsla(0.0, 0.0, 1.0, 0.82))
-        .cursor_pointer()
-        .hover(move |style| {
-            if danger {
-                style
-                    .bg(hsla(0.0, 0.75, 0.5, 0.92))
-                    .text_color(rgba(0xffffffff))
-            } else {
-                style
-                    .bg(hsla(0.0, 0.0, 1.0, 0.14))
-                    .text_color(rgba(0xffffffff))
-            }
-        })
-        .child(icon)
-}
-
-fn text_button(
-    id: impl Into<gpui::ElementId>,
-    label: String,
-    active: bool,
-    palette: UiPalette,
-) -> gpui::Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .justify_center()
-        .h(px(30.))
-        .px(px(9.))
-        .rounded_md()
-        .text_size(px(12.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(if active { palette.accent } else { TEXT })
-        .when(active, |el| el.bg(palette.accent_soft_bg))
-        .hover(|style| {
-            style
-                .bg(hsla(0.0, 0.0, 1.0, 0.14))
-                .text_color(rgba(0xffffffff))
-        })
-        .cursor_pointer()
-        .child(label)
-}
-
-fn compact_icon_button(
-    id: &'static str,
-    icon: IconName,
-    palette: UiPalette,
-) -> gpui::Stateful<Div> {
-    icon_button(id, icon, false, palette)
-        .size(px(30.))
-        .text_size(px(15.))
-}
-
-fn chip_button(
-    id: impl Into<gpui::ElementId>,
-    label: impl Into<String>,
-    active: bool,
-    palette: UiPalette,
-) -> gpui::Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .justify_center()
-        .h(px(24.))
-        .px(px(7.))
-        .rounded_md()
-        .text_size(px(10.5))
-        .font_weight(FontWeight::MEDIUM)
-        .bg(hsla(0.0, 0.0, 1.0, 0.07))
-        .text_color(if active { palette.accent } else { TEXT })
-        .when(active, |el| el.bg(palette.accent_soft_bg))
-        .hover(|style| style.bg(hsla(0.0, 0.0, 1.0, 0.16)))
-        .cursor_pointer()
-        .child(label.into())
-}
-
-/// Top borderless title bar: app mark, media title, hardware-decoding badge
-/// and custom window buttons. The left area doubles as the window drag handle.
-pub fn render_title_bar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement {
-    let snapshot = view.controller.snapshot();
-    let palette = palette(cx, &view.controller.config().appearance);
-    let locale = view.locale;
-    let title = if snapshot.title.trim().is_empty() {
-        i18n::translate(locale, Key::AppName).to_string()
-    } else {
-        locale.fmt(Key::NewWindowTitle, &[&snapshot.title])
-    };
-    let badge = snapshot.hwdec_badge();
-    let software_decoding = badge == "SW";
-    let badge_label = if software_decoding {
-        i18n::translate(locale, Key::HwBadgeSoftware).to_string()
-    } else {
-        locale.fmt(Key::HwBadge, &[&badge])
-    };
-    let badge_color = if software_decoding {
-        hsla(0.0, 0.0, 0.78, 0.88)
-    } else {
-        hsla(0.42, 0.9, 0.62, 1.0)
-    };
-    let hwdec_badge = div()
-        .id("title-hwdec-badge")
-        .flex_shrink_0()
-        .px(px(7.))
-        .py(px(2.))
-        .rounded_md()
-        .bg(palette.hud_panel_bg)
-        .border_1()
-        .border_color(hsla(0.0, 0.0, 1.0, 0.14))
-        .text_size(px(10.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(badge_color)
-        .cursor_pointer()
-        .hover(|style| style.bg(hsla(0.0, 0.0, 1.0, 0.16)))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|_, _, _, cx| cx.stop_propagation()),
-        )
-        .on_click(cx.listener(|this, _, _, cx| {
-            cx.stop_propagation();
-            this.toggle_menu(MenuKind::HwDec, cx);
-        }))
-        .child(badge_label);
-    let sleep_pill = snapshot.sleep_timer.is_active().then(|| {
-        let label = match snapshot.sleep_timer.mode {
-            SleepTimerMode::Duration { remaining_secs } => format_duration(remaining_secs as f64),
-            SleepTimerMode::EndOfFile => {
-                i18n::translate(locale, Key::SleepTimerEofShort).to_string()
-            }
-            SleepTimerMode::Off => String::new(),
-        };
-        div()
-            .id("title-sleep-timer-pill")
-            .flex_shrink_0()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(4.))
-            .px(px(7.))
-            .py(px(2.))
-            .rounded_md()
-            .bg(hsla(0.11, 0.9, 0.52, 0.22))
-            .border_1()
-            .border_color(hsla(0.11, 0.95, 0.60, 0.55))
-            .text_size(px(10.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(BOOKMARK_COLOR)
-            .cursor_pointer()
-            .hover(|style| style.bg(hsla(0.11, 0.9, 0.52, 0.34)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|_, _, _, cx| cx.stop_propagation()),
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                cx.stop_propagation();
-                this.toggle_menu(MenuKind::SleepTimer, cx);
-            }))
-            .child(div().text_size(px(11.)).child(IconName::Timer))
-            .child(label)
-    });
-    let sidebar_icon = if view.sidebar_visible {
-        IconName::PanelRightClose
-    } else {
-        IconName::PanelRightOpen
-    };
-
-    div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .right_0()
-        .h(px(46.))
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .pl(px(12.))
-        .pr(px(8.))
-        .bg(linear_gradient(
-            180.0,
-            linear_color_stop(hsla(0.0, 0.0, 0.0, 0.72), 0.0),
-            linear_color_stop(hsla(0.0, 0.0, 0.0, 0.0), 1.0),
-        ))
-        .child(
-            div()
-                .id("title-drag-region")
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(8.))
-                .flex_1()
-                .min_w(px(0.))
-                .h_full()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                        this.show_controls(cx);
-                        if event.click_count >= 2 {
-                            this.action_toggle_fullscreen(window, cx);
-                        } else {
-                            window.start_window_move();
-                        }
-                    }),
-                )
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                        cx.stop_propagation();
-                        this.show_controls(cx);
-                        window.show_window_menu(event.position);
-                    }),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(22.))
-                        .rounded_md()
-                        .bg(linear_gradient(
-                            135.0,
-                            linear_color_stop(rgb(0x5b8cff), 0.0),
-                            linear_color_stop(rgb(0xa855f7), 1.0),
-                        ))
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(rgba(0xffffffff))
-                        .child("L"),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .truncate()
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgba(0xffffffe6))
-                        .child(title),
-                )
-                .child(hwdec_badge)
-                .children(sleep_pill),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(2.))
-                .child(
-                    window_button(
-                        "title-pin",
-                        if view.always_on_top {
-                            IconName::PinOff
-                        } else {
-                            IconName::Pin
-                        },
-                        false,
-                    )
-                    .when(view.always_on_top, |el| {
-                        el.text_color(palette.accent).bg(palette.accent_soft_bg)
-                    })
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.toggle_always_on_top(window, cx);
-                    })),
-                )
-                .child(
-                    window_button("title-search", IconName::Search, false).on_click(cx.listener(
-                        |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.open_global_search_modal(window, cx);
-                        },
-                    )),
-                )
-                .child(
-                    window_button(
-                        "title-favorite",
-                        if snapshot.is_favorite {
-                            IconName::Heart
-                        } else {
-                            IconName::HeartOff
-                        },
-                        false,
-                    )
-                    .when(snapshot.is_favorite, |el| {
-                        el.text_color(palette.accent).bg(palette.accent_soft_bg)
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        let events = this.controller.toggle_current_favorite();
-                        this.apply_and_show(events, cx);
-                    })),
-                )
-                .child(
-                    window_button("title-mini-player", IconName::PictureInPicture, false).on_click(
-                        cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.toggle_mini_player(window, cx);
-                        }),
-                    ),
-                )
-                .child(
-                    window_button("title-sidebar", sidebar_icon, false)
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
-                )
-                .child(
-                    window_button("title-settings", IconName::Settings, false).on_click(
-                        cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.open_settings_modal(window, cx);
-                        }),
-                    ),
-                )
-                .child(
-                    window_button("title-fullscreen", IconName::Maximize2, false).on_click(
-                        cx.listener(|this, _, window, cx| {
-                            this.action_toggle_fullscreen(window, cx);
-                        }),
-                    ),
-                )
-                .child(
-                    window_button("title-minimize", IconName::Minus, false)
-                        .on_click(cx.listener(|_, _, window, _| window.minimize_window())),
-                )
-                .child(
-                    window_button("title-close", IconName::Close, true).on_click(cx.listener(
-                        |this, _, window, cx| {
-                            this.shutdown(Some(window));
-                            window.remove_window();
-                            cx.quit();
-                        },
-                    )),
-                ),
-        )
-        .into_any_element()
-}
-
-fn rgb(hex: u32) -> gpui::Rgba {
-    gpui::rgb(hex)
-}
-
-fn render_seek_preview(
-    view: &PlayerView,
-    snapshot: &lumina_core::PlayerSnapshot,
-    palette: UiPalette,
-) -> Option<AnyElement> {
-    let hover = view.seek_hover?;
-    let duration = snapshot.duration;
-    if !duration.is_finite() || duration <= 0.0 {
-        return None;
-    }
-    let position = hover.position_secs.clamp(0.0, duration);
-    let chapter_title = snapshot
-        .chapters
-        .iter()
-        .rposition(|chapter| chapter.start_secs <= position + 1e-3)
-        .and_then(|index| snapshot.chapters.get(index))
-        .map(|chapter| chapter.label())
-        .filter(|label| !label.trim().is_empty());
-    let tolerance = (duration * 0.015).max(2.0);
-    let nearest_bookmark = snapshot
-        .bookmarks
-        .iter()
-        .filter(|bookmark| (bookmark.position_secs - position).abs() <= tolerance)
-        .min_by(|a, b| {
-            (a.position_secs - position)
-                .abs()
-                .total_cmp(&(b.position_secs - position).abs())
-        });
-    let bookmark_label = nearest_bookmark.map(|bookmark| {
-        let label = bookmark.label.trim();
-        if label.is_empty() {
-            format_duration(bookmark.position_secs)
-        } else {
-            label.to_string()
-        }
-    });
-
-    let thumbnail = view.hover_thumbnail.clone();
-    let has_detail = chapter_title.is_some() || bookmark_label.is_some();
-    let card_width = if thumbnail.is_some() {
-        216.0
-    } else if has_detail {
-        200.0
-    } else {
-        96.0
-    };
-    let bar_width = view.seek_bar_bounds.get().size.width.as_f32();
-    let left = if bar_width > 0.0 {
-        (hover.fraction * bar_width - card_width / 2.0)
-            .clamp(0.0, (bar_width - card_width).max(0.0))
-    } else {
-        0.0
-    };
-
-    let mut card = div()
-        .absolute()
-        .bottom(px(26.))
-        .left(px(left))
-        .w(px(card_width))
-        .p(px(8.))
-        .rounded_lg()
-        .bg(palette.menu_bg)
-        .border_1()
-        .border_color(hsla(0.0, 0.0, 1.0, 0.16))
-        .shadow_2xl()
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap(px(4.));
-
-    if let Some(image) = thumbnail {
-        let size = image.size(0);
-        let source_w = size.width.0.max(0) as f32;
-        let source_h = size.height.0.max(0) as f32;
-        let (display_w, display_h) = if source_w > 0.0 && source_h > 0.0 {
-            let scale = (200.0 / source_w).min(1.0);
-            (source_w * scale, source_h * scale)
-        } else {
-            (200.0, 112.0)
-        };
-        card = card.child(
-            div()
-                .flex()
-                .justify_center()
-                .rounded_md()
-                .overflow_hidden()
-                .border_1()
-                .border_color(hsla(0.0, 0.0, 1.0, 0.14))
-                .child(gpui::img(image).w(px(display_w)).h(px(display_h))),
-        );
-    }
-    card = card.child(
-        div()
-            .text_size(px(13.))
-            .font_weight(FontWeight::BOLD)
-            .text_color(rgba(0xffffffff))
-            .child(format_duration(position)),
-    );
-    if let Some(chapter) = chapter_title {
-        card = card.child(
-            div()
-                .max_w(px(184.))
-                .truncate()
-                .text_size(px(10.5))
-                .text_color(hsla(0.0, 0.0, 1.0, 0.72))
-                .child(chapter),
-        );
-    }
-    if let Some(label) = bookmark_label {
-        card = card.child(
-            div()
-                .max_w(px(184.))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(4.))
-                .child(div().size(px(5.)).rounded_full().bg(BOOKMARK_COLOR))
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(px(10.5))
-                        .text_color(BOOKMARK_COLOR)
-                        .child(label),
-                ),
-        );
-    }
-    Some(card.into_any_element())
-}
-
-/// Bottom auto-hiding HUD: seek slider with live time labels and transport /
-/// volume / speed / track / subtitle / repeat / sidebar buttons.
-pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement {
-    let snapshot = view.controller.snapshot();
-    let palette = palette(cx, &view.controller.config().appearance);
-    let locale = view.locale;
-    let playing = matches!(
-        snapshot.status,
-        PlaybackStatus::Playing | PlaybackStatus::Loading
-    );
-    let displayed = view.displayed_position();
-    let duration = snapshot.duration;
-    let time_now = format_duration(displayed);
-    let time_total = format_duration(duration);
-
-    let mute_icon = if snapshot.muted || snapshot.volume <= 0.0 {
-        IconName::VolumeX
-    } else if snapshot.volume < 50.0 {
-        IconName::Volume1
-    } else {
-        IconName::Volume2
-    };
-    let repeat_icon = match snapshot.repeat_mode {
-        RepeatMode::Off => IconName::RepeatOff,
-        RepeatMode::RepeatAll => IconName::Repeat,
-        RepeatMode::RepeatOne => IconName::Repeat1,
-        RepeatMode::Shuffle => IconName::Shuffle,
-    };
-    let has_subtitle = snapshot.active_subtitle_track.is_some()
-        || snapshot.active_secondary_subtitle_track.is_some();
-    let speed_label = format_speed(snapshot.speed);
-
-    let seek_wrap = {
-        let mut wrapper = div().id("seek-wrap").relative().flex_1().min_w(px(120.));
-        if duration > 0.0 {
-            if let (Some(a), Some(b)) = (snapshot.ab_loop_a, snapshot.ab_loop_b) {
-                let start = (a / duration).clamp(0.0, 1.0) as f32;
-                let end = (b / duration).clamp(0.0, 1.0) as f32;
-                if end > start {
-                    wrapper = wrapper.child(
-                        div()
-                            .absolute()
-                            .left(relative(start))
-                            .w(relative(end - start))
-                            .top(px(9.))
-                            .h(px(6.))
-                            .rounded_full()
-                            .bg(palette.accent_soft_bg),
-                    );
-                }
-            } else if let Some(a) = snapshot.ab_loop_a {
-                let position = (a / duration).clamp(0.0, 1.0) as f32;
-                wrapper = wrapper.child(
-                    div()
-                        .absolute()
-                        .left(relative(position))
-                        .top(px(5.))
-                        .h(px(14.))
-                        .w(px(2.))
-                        .bg(palette.accent),
-                );
-            }
-        }
-        wrapper = wrapper.child(
-            Slider::new(&view.seek_slider)
-                .w_full()
-                .tab_stop(false)
-                .accessibility_label(i18n::translate(locale, Key::Seek)),
-        );
-        if duration > 0.0 {
-            for chapter in snapshot
-                .chapters
-                .iter()
-                .filter(|chapter| chapter.start_secs > 0.0 && chapter.start_secs < duration)
-            {
-                let fraction = (chapter.start_secs / duration).clamp(0.0, 1.0) as f32;
-                wrapper = wrapper.child(
-                    div()
-                        .absolute()
-                        .left(relative(fraction))
-                        .top(px(5.))
-                        .h(px(14.))
-                        .w(px(1.5))
-                        .bg(hsla(0.0, 0.0, 1.0, 0.45)),
-                );
-            }
-            for bookmark in snapshot.bookmarks.iter().filter(|bookmark| {
-                bookmark.position_secs >= 0.0 && bookmark.position_secs <= duration
-            }) {
-                let fraction = (bookmark.position_secs / duration).clamp(0.0, 1.0) as f32;
-                wrapper = wrapper.child(
-                    div()
-                        .absolute()
-                        .left(relative(fraction))
-                        .top(px(2.))
-                        .h(px(18.))
-                        .w(px(2.5))
-                        .rounded_full()
-                        .bg(BOOKMARK_COLOR),
-                );
-            }
-        }
-        if let Some(preview) = render_seek_preview(view, snapshot, palette) {
-            wrapper = wrapper.child(preview);
-        }
-        let bounds_cell = view.seek_bar_bounds.clone();
-        wrapper = wrapper.child(
-            gpui::canvas(
-                move |bounds, _window, _cx| {
-                    bounds_cell.set(bounds);
-                },
-                |_bounds, (), _window, _cx| {},
-            )
-            .absolute()
-            .top_0()
-            .left_0()
-            .right_0()
-            .bottom_0(),
-        );
-        let move_bounds = view.seek_bar_bounds.clone();
-        wrapper = wrapper
-            .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
-                if *hovered {
-                    this.show_controls(cx);
-                } else {
-                    this.clear_seek_hover(window, cx);
-                }
-            }))
-            .on_mouse_move(
-                cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
-                    let bounds = move_bounds.get();
-                    let width = bounds.size.width.as_f32();
-                    if width > 0.0 {
-                        let fraction = ((event.position.x.as_f32() - bounds.origin.x.as_f32())
-                            / width)
-                            .clamp(0.0, 1.0);
-                        this.update_seek_hover(fraction, window, cx);
-                    }
-                }),
-            );
-        wrapper
-    };
-
-    let seek_row = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(10.))
-        .w_full()
-        .child(
-            div()
-                .w(px(48.))
-                .flex_shrink_0()
-                .text_size(px(11.5))
-                .text_color(TEXT)
-                .child(time_now),
-        )
-        .child(seek_wrap)
-        .child(
-            div()
-                .w(px(48.))
-                .flex_shrink_0()
-                .flex()
-                .justify_end()
-                .text_size(px(11.5))
-                .text_color(TEXT_MUTED)
-                .child(time_total),
-        );
-
-    let paused_on_video = snapshot.status == PlaybackStatus::Paused
-        && snapshot.has_video
-        && snapshot.source.is_some();
-    let mut transport = div().flex().flex_row().items_center().gap(px(4.));
-    if paused_on_video {
-        transport = transport.child(
-            compact_icon_button("hud-step-back", IconName::StepBack, palette).on_click(
-                cx.listener(|this, _, _, cx| {
-                    let events = this.controller.frame_step_backward();
-                    this.apply_and_show(events, cx);
-                }),
-            ),
-        );
-    }
-    transport = transport.child(
-        icon_button(
-            "hud-play",
-            if playing {
-                IconName::Pause
-            } else {
-                IconName::Play
-            },
-            false,
-            palette,
-        )
-        .on_click(cx.listener(|this, _, _, cx| {
-            let events = this.controller.toggle_pause();
-            this.apply_and_show(events, cx);
-        })),
-    );
-    if paused_on_video {
-        transport = transport.child(
-            compact_icon_button("hud-step-forward", IconName::StepForward, palette).on_click(
-                cx.listener(|this, _, _, cx| {
-                    let events = this.controller.frame_step_forward();
-                    this.apply_and_show(events, cx);
-                }),
-            ),
-        );
-    }
-    transport = transport
-        .child(
-            icon_button("hud-prev", IconName::SkipBack, false, palette).on_click(cx.listener(
-                |this, _, _, cx| {
-                    let events = this.controller.previous_track();
-                    this.apply_and_show(events, cx);
-                },
-            )),
-        )
-        .child(
-            icon_button("hud-next", IconName::SkipForward, false, palette).on_click(cx.listener(
-                |this, _, _, cx| {
-                    let events = this.controller.next_track();
-                    this.apply_and_show(events, cx);
-                },
-            )),
-        );
-
-    let ab_active = snapshot.ab_loop_a.is_some() || snapshot.ab_loop_b.is_some();
-    let video_loaded = snapshot.has_video && snapshot.source.is_some();
-    let mut extras = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(3.))
-        .child(
-            icon_button("hud-mute", mute_icon, snapshot.muted, palette).on_click(cx.listener(
-                |this, _, _, cx| {
-                    let events = this.controller.toggle_mute();
-                    this.apply_and_show(events, cx);
-                },
-            )),
-        )
-        .child(
-            div().w(px(84.)).child(
-                Slider::new(&view.volume_slider)
-                    .w_full()
-                    .tab_stop(false)
-                    .accessibility_label(i18n::translate(locale, Key::Volume)),
-            ),
-        )
-        .child(div().w(px(4.)))
-        .child(
-            text_button(
-                "hud-speed",
-                speed_label,
-                view.open_menu == Some(MenuKind::Speed),
-                palette,
-            )
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(MenuKind::Speed, cx))),
-        )
-        .child(
-            icon_button(
-                "hud-audio",
-                IconName::AudioLines,
-                view.open_menu == Some(MenuKind::Audio),
-                palette,
-            )
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(MenuKind::Audio, cx))),
-        )
-        .child(
-            icon_button(
-                "hud-video",
-                IconName::SlidersHorizontal,
-                view.open_menu == Some(MenuKind::Video),
-                palette,
-            )
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(MenuKind::Video, cx))),
-        )
-        .child(
-            icon_button(
-                "hud-subtitles",
-                IconName::Captions,
-                view.open_menu == Some(MenuKind::Subtitles) || has_subtitle,
-                palette,
-            )
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(MenuKind::Subtitles, cx))),
-        );
-    if !snapshot.chapters.is_empty() {
-        extras = extras.child(
-            icon_button(
-                "hud-chapters",
-                IconName::ListOrdered,
-                view.open_menu == Some(MenuKind::Chapters),
-                palette,
-            )
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(MenuKind::Chapters, cx))),
-        );
-    }
-    extras = extras.child(
-        icon_button(
-            "hud-bookmarks",
-            IconName::Bookmark,
-            view.open_menu == Some(MenuKind::Bookmarks) || !snapshot.bookmarks.is_empty(),
-            palette,
-        )
-        .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(MenuKind::Bookmarks, cx))),
-    );
-    if video_loaded {
-        extras = extras.child(
-            icon_button("hud-screenshot", IconName::Camera, false, palette).on_click(cx.listener(
-                |this, _, _, cx| {
-                    let events = this.controller.take_screenshot(ScreenshotMode::Subtitles);
-                    this.apply_and_show(events, cx);
-                },
-            )),
-        );
-    }
-    if ab_active {
-        extras = extras.child(
-            text_button("hud-ab-loop", "A-B".to_string(), true, palette).on_click(cx.listener(
-                |this, _, _, cx| {
-                    let events = this.controller.cycle_ab_loop();
-                    this.apply_and_show(events, cx);
-                },
-            )),
-        );
-    }
-    extras = extras
-        .child(
-            icon_button(
-                "hud-sleep-timer",
-                IconName::Timer,
-                view.open_menu == Some(MenuKind::SleepTimer) || snapshot.sleep_timer.is_active(),
-                palette,
-            )
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(MenuKind::SleepTimer, cx))),
-        )
-        .child(
-            icon_button(
-                "hud-repeat",
-                repeat_icon,
-                snapshot.repeat_mode != RepeatMode::Off,
-                palette,
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                let events = this.controller.cycle_repeat_mode();
-                this.apply_and_show(events, cx);
-            })),
-        )
-        .child(
-            icon_button(
-                "hud-sidebar",
-                if view.sidebar_visible {
-                    IconName::PanelRightClose
-                } else {
-                    IconName::PanelRightOpen
-                },
-                view.sidebar_visible,
-                palette,
-            )
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
-        );
-
-    div()
-        .id("hud-root")
-        .absolute()
-        .bottom_0()
-        .left_0()
-        .right_0()
-        .px(px(14.))
-        .pb(px(10.))
-        .pt(px(48.))
-        .flex()
-        .flex_col()
-        .gap(px(2.))
-        .bg(linear_gradient(
-            180.0,
-            linear_color_stop(hsla(0.0, 0.0, 0.0, 0.0), 0.0),
-            linear_color_stop(hsla(0.0, 0.0, 0.0, 0.86), 1.0),
-        ))
-        .on_hover(cx.listener(|this, hovered: &bool, _, _cx| {
-            this.hud_hovered = *hovered;
-            if *hovered {
-                this.last_mouse_activity = Instant::now();
-            }
-        }))
-        .child(seek_row)
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .w_full()
-                .gap(px(4.))
-                .child(transport)
-                .child(div().ml_auto())
-                .child(extras),
-        )
-        .into_any_element()
-}
 
 fn menu_header(title: &str) -> AnyElement {
     div()
@@ -1027,7 +113,8 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
     let palette = palette(cx, &view.controller.config().appearance);
     let locale = view.locale;
     let snapshot = view.controller.snapshot().clone();
-    let delay_step = view.controller.config().subtitles.delay_step;
+    let config = view.controller.config().clone();
+    let delay_step = config.subtitles.delay_step;
 
     let mut rows: Vec<AnyElement> = Vec::new();
     match kind {
@@ -1377,6 +464,62 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
             );
         }
         MenuKind::Subtitles => {
+            rows.push(menu_row(
+                "sub-visibility",
+                i18n::translate(
+                    locale,
+                    if snapshot.subtitle_visible {
+                        Key::HideSubtitles
+                    } else {
+                        Key::ShowSubtitles
+                    },
+                )
+                .to_string(),
+                snapshot.subtitle_visible,
+                cx,
+                |this, cx| {
+                    let events = this.controller.toggle_subtitle_visibility();
+                    this.apply_and_show(events, cx);
+                },
+                palette,
+            ));
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .py(px(3.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(
+                        text_button(
+                            "sub-seek-prev",
+                            i18n::translate(locale, Key::PrevSubtitleCue).into(),
+                            false,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.seek_prev_subtitle();
+                            this.apply_and_show(events, cx);
+                        })),
+                    )
+                    .child(
+                        text_button(
+                            "sub-seek-next",
+                            i18n::translate(locale, Key::NextSubtitleCue).into(),
+                            false,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.seek_next_subtitle();
+                            this.apply_and_show(events, cx);
+                        })),
+                    )
+                    .into_any_element(),
+            );
             rows.push(menu_header(i18n::translate(locale, Key::PrimarySubtitle)));
             let primary = snapshot.active_subtitle_track;
             let secondary = snapshot.active_secondary_subtitle_track;
@@ -2172,6 +1315,186 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     .flex_wrap()
                     .gap(px(4.))
                     .children(tone_chips)
+                    .into_any_element(),
+            );
+
+            rows.push(menu_header(i18n::translate(locale, Key::Shaders)));
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .text_size(px(12.))
+                    .text_color(TEXT)
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(i18n::translate(locale, Key::Debanding)),
+                    )
+                    .child(
+                        Switch::new("video-deband-enable")
+                            .checked(snapshot.deband)
+                            .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                cx.stop_propagation();
+                                if this.controller.snapshot().deband == *checked {
+                                    return;
+                                }
+                                let events = this.controller.set_deband(*checked);
+                                this.apply_and_show(events, cx);
+                            })),
+                    )
+                    .into_any_element(),
+            );
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .text_size(px(12.))
+                    .text_color(TEXT)
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(i18n::translate(locale, Key::MotionInterpolation)),
+                    )
+                    .child(
+                        Switch::new("video-interpolation-enable")
+                            .checked(snapshot.interpolation)
+                            .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                cx.stop_propagation();
+                                if this.controller.snapshot().interpolation == *checked {
+                                    return;
+                                }
+                                let events = this.controller.set_interpolation(*checked);
+                                this.apply_and_show(events, cx);
+                            })),
+                    )
+                    .into_any_element(),
+            );
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .py(px(3.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.))
+                    .text_size(px(11.5))
+                    .text_color(TEXT)
+                    .child(div().child(i18n::translate(locale, Key::Shaders)))
+                    .child(chip_button(
+                        "video-shader-count",
+                        locale.fmt(
+                            Key::ShadersCountBadge,
+                            &[&snapshot.active_shaders.len().to_string()],
+                        ),
+                        !snapshot.active_shaders.is_empty(),
+                        palette,
+                    ))
+                    .into_any_element(),
+            );
+            if !config.video.shader_presets.is_empty() {
+                let preset_chips = config
+                    .video
+                    .shader_presets
+                    .iter()
+                    .enumerate()
+                    .map(|(index, preset)| {
+                        let active = snapshot.active_shaders == preset.shaders;
+                        let name = preset.name.clone();
+                        chip_button(
+                            ("video-shader-preset", index),
+                            preset.name.clone(),
+                            active,
+                            palette,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.apply_shader_preset(&name);
+                            this.apply_and_show(events, cx);
+                            if !this.controller.snapshot().active_shaders.is_empty()
+                                && this.is_software_renderer()
+                            {
+                                this.osd.show(
+                                    i18n::translate(this.locale, Key::ShadersSoftwareNote),
+                                    Instant::now(),
+                                );
+                            }
+                        }))
+                    })
+                    .collect::<Vec<_>>();
+                rows.push(
+                    div()
+                        .mx(px(4.))
+                        .px(px(8.))
+                        .pb(px(4.))
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(4.))
+                        .children(preset_chips)
+                        .into_any_element(),
+                );
+            }
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .py(px(3.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        text_button(
+                            "video-shader-clear",
+                            i18n::translate(locale, Key::ShadersClear).into(),
+                            false,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.clear_shaders();
+                            this.apply_and_show(events, cx);
+                        })),
+                    )
+                    .child(
+                        text_button(
+                            "video-shader-save-preset",
+                            i18n::translate(locale, Key::ShaderPresetSaveCurrent).into(),
+                            false,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.open_menu = None;
+                            this.open_save_shader_preset_modal(window, cx);
+                        })),
+                    )
+                    .child(div().ml_auto())
+                    .child(
+                        text_button(
+                            "video-shader-manage",
+                            i18n::translate(locale, Key::ShadersManage).into(),
+                            false,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.open_menu = None;
+                            this.open_settings_modal(window, cx);
+                        })),
+                    )
                     .into_any_element(),
             );
 

@@ -1,0 +1,392 @@
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use libmpv2::Mpv;
+use lumina_core::{
+    AudioEqualizer, AudioNormalization, EQ_BAND_FREQS, NetworkConfig, PlaybackEvent,
+    ScreenshotMode, VideoAdjustments, VideoTransform, build_mpv_http_headers,
+    build_ytdl_raw_options, detect_ytdl_binary,
+};
+
+use super::commands::report_command_result;
+use super::{EngineState, EventHub, Renderer};
+use crate::frame::{FrameExchange, VideoFrame};
+
+fn escape_list_value(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\\' => escaped.push_str("\\\\"),
+            ',' => escaped.push_str("\\,"),
+            '\r' | '\n' => escaped.push(' '),
+            other => escaped.push(other),
+        }
+    }
+    escaped
+}
+
+/// Build the libmpv options derived from [`NetworkConfig`]. Values are never
+/// logged by callers because they may contain proxy credentials or headers.
+pub(super) fn network_options(network: &NetworkConfig) -> Vec<(&'static str, String)> {
+    let binary = detect_ytdl_binary(network.ytdl_path.as_deref());
+    let ytdl_enabled = network.ytdl_enabled && binary.is_some();
+    let script_opts = if ytdl_enabled {
+        match &binary {
+            Some(path) => format!(
+                "ytdl_hook-ytdl_path={}",
+                escape_list_value(&path.to_string_lossy())
+            ),
+            None => String::new(),
+        }
+    } else {
+        String::new()
+    };
+    let header_fields = build_mpv_http_headers(network)
+        .iter()
+        .map(|field| escape_list_value(field))
+        .collect::<Vec<_>>()
+        .join(",");
+    vec![
+        ("ytdl", if ytdl_enabled { "yes" } else { "no" }.to_string()),
+        (
+            "ytdl-format",
+            network.ytdl_quality.ytdl_format().to_string(),
+        ),
+        ("script-opts", script_opts),
+        ("ytdl-raw-options", build_ytdl_raw_options(network)),
+        ("http-proxy", network.proxy.clone().unwrap_or_default()),
+        ("user-agent", network.user_agent.clone().unwrap_or_default()),
+        ("referrer", network.referrer.clone().unwrap_or_default()),
+        ("http-header-fields", header_fields),
+        ("cache", "auto".to_string()),
+        ("demuxer-max-bytes", format!("{}MiB", network.cache_max_mib)),
+        ("demuxer-readahead-secs", network.readahead_secs.to_string()),
+    ]
+}
+
+pub(super) fn apply_network_options(
+    mpv: &Mpv,
+    network: &NetworkConfig,
+    event_hub: &EventHub<PlaybackEvent>,
+) {
+    for (name, value) in network_options(network) {
+        if mpv.set_property(name, value.as_str()).is_err() {
+            tracing::warn!(option = name, "failed to apply libmpv network option");
+            event_hub.publish(&PlaybackEvent::Warning(format!(
+                "failed to apply network option {name}"
+            )));
+        }
+    }
+}
+
+/// Build the labeled libmpv audio filter for a five-band equalizer. Bands
+/// within 0.0001 dB of zero are omitted; disabled or flat equalizers return
+/// `None` so the `@lumina_eq` filter can be removed.
+pub fn build_audio_eq_filter(eq: &AudioEqualizer) -> Option<String> {
+    if !eq.enabled {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for (freq, gain) in EQ_BAND_FREQS.iter().copied().zip(eq.bands.iter().copied()) {
+        if gain.abs() < 1e-4 {
+            continue;
+        }
+        parts.push(format!("equalizer=f={freq}:t=q:w=1.4:g={gain}"));
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(format!("@lumina_eq:lavfi=[{}]", parts.join(",")))
+    }
+}
+
+fn set_labeled_filter(
+    mpv: &Mpv,
+    chain: &str,
+    label: &str,
+    filter: Option<String>,
+    event_hub: &EventHub<PlaybackEvent>,
+) {
+    let remove_target = format!("@{label}");
+    let _ = mpv.command(chain, &["remove", remove_target.as_str()]);
+    if let Some(filter) = filter {
+        report_command_result(
+            chain,
+            mpv.command(chain, &["add", filter.as_str()]),
+            event_hub,
+        );
+    }
+}
+
+pub(super) fn apply_audio_eq_filter(
+    mpv: &Mpv,
+    eq: &AudioEqualizer,
+    event_hub: &EventHub<PlaybackEvent>,
+) {
+    set_labeled_filter(mpv, "af", "lumina_eq", build_audio_eq_filter(eq), event_hub);
+}
+
+/// Build the labeled libmpv audio filter for loudness normalization. Uses an
+/// independent `@lumina_norm` label so it composes cleanly alongside `@lumina_eq`.
+pub fn build_audio_norm_filter(mode: AudioNormalization) -> Option<String> {
+    match mode {
+        AudioNormalization::Off => None,
+        AudioNormalization::Dynamic => {
+            Some("@lumina_norm:lavfi=[dynaudnorm=f=150:g=15]".to_string())
+        }
+        AudioNormalization::EbuR128 => {
+            Some("@lumina_norm:lavfi=[loudnorm=I=-16:TP=-1.5:LRA=11]".to_string())
+        }
+    }
+}
+
+pub(super) fn apply_audio_norm_filter(
+    mpv: &Mpv,
+    mode: AudioNormalization,
+    event_hub: &EventHub<PlaybackEvent>,
+) {
+    set_labeled_filter(
+        mpv,
+        "af",
+        "lumina_norm",
+        build_audio_norm_filter(mode),
+        event_hub,
+    );
+}
+
+/// libmpv `video-sync` value matching the interpolation toggle.
+pub(super) fn interpolation_video_sync(enabled: bool) -> &'static str {
+    if enabled { "display-resample" } else { "audio" }
+}
+
+/// libmpv `tscale` value used when motion interpolation is enabled.
+pub(super) fn interpolation_tscale() -> &'static str {
+    "oversample"
+}
+
+/// Build `alang` / `slang` startup options for non-empty preferred language
+/// lists (normalized and deduplicated).
+pub(super) fn startup_language_options(audio: &str, subtitle: &str) -> Vec<(&'static str, String)> {
+    let mut options = Vec::new();
+    let audio = lumina_core::normalize_language_codes(audio);
+    if !audio.is_empty() {
+        options.push(("alang", audio));
+    }
+    let subtitle = lumina_core::normalize_language_codes(subtitle);
+    if !subtitle.is_empty() {
+        options.push(("slang", subtitle));
+    }
+    options
+}
+
+/// Validate a shader path for `change-list` append, returning the path string
+/// or a user-facing warning message when the file does not exist.
+pub(super) fn shader_append_path(path: &Path) -> Result<String, String> {
+    if !path.exists() {
+        return Err(format!("shader file not found: {}", path.display()));
+    }
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// Replace libmpv's active GLSL shader stack. The list is cleared first and
+/// each shader is appended via `change-list` to avoid `:` / `;` separator
+/// escaping issues. Missing files produce a non-fatal warning and are skipped.
+pub(super) fn apply_glsl_shaders<P: AsRef<Path>>(
+    mpv: &Mpv,
+    shaders: &[P],
+    event_hub: &EventHub<PlaybackEvent>,
+) {
+    report_command_result(
+        "glsl-shaders",
+        mpv.command("change-list", &["glsl-shaders", "clr", ""]),
+        event_hub,
+    );
+    for shader in shaders {
+        match shader_append_path(shader.as_ref()) {
+            Ok(path_string) => {
+                report_command_result(
+                    "glsl-shaders",
+                    mpv.command(
+                        "change-list",
+                        &["glsl-shaders", "append", path_string.as_str()],
+                    ),
+                    event_hub,
+                );
+            }
+            Err(message) => {
+                tracing::warn!(%message, "skipping missing GLSL shader");
+                event_hub.publish(&PlaybackEvent::Warning(message));
+            }
+        }
+    }
+}
+
+pub(super) fn apply_flip_filters(
+    mpv: &Mpv,
+    transform: VideoTransform,
+    event_hub: &EventHub<PlaybackEvent>,
+) {
+    let hflip = transform.flip_h.then(|| "@lumina_hflip:hflip".to_string());
+    set_labeled_filter(mpv, "vf", "lumina_hflip", hflip, event_hub);
+    let vflip = transform.flip_v.then(|| "@lumina_vflip:vflip".to_string());
+    set_labeled_filter(mpv, "vf", "lumina_vflip", vflip, event_hub);
+}
+
+pub(super) fn apply_color_properties(
+    mpv: &Mpv,
+    adjustments: VideoAdjustments,
+    event_hub: Option<&EventHub<PlaybackEvent>>,
+) {
+    for (name, value) in [
+        ("brightness", adjustments.brightness),
+        ("contrast", adjustments.contrast),
+        ("saturation", adjustments.saturation),
+        ("gamma", adjustments.gamma),
+        ("hue", adjustments.hue),
+    ] {
+        let result = mpv.set_property(name, value);
+        if let Some(event_hub) = event_hub {
+            report_command_result(name, result, event_hub);
+        } else if let Err(err) = result {
+            tracing::debug!(%err, property = name, "failed to apply color adjustment");
+        }
+    }
+}
+
+/// Encode a rendered BGRA frame to PNG or JPEG (chosen by the destination
+/// extension), swizzling BGRA to RGBA for the `image` crate.
+pub fn encode_bgra_frame(frame: &VideoFrame, path: &Path) -> Result<(), String> {
+    if !frame.is_consistent() {
+        return Err("frame has inconsistent dimensions or pixel buffer".to_string());
+    }
+    let width = frame.width;
+    let height = frame.height;
+    let row_bytes = width as usize * 4;
+    let stride = frame.stride as usize;
+    let mut rgba = vec![0u8; row_bytes * height as usize];
+    for row in 0..height as usize {
+        let src_start = row * stride;
+        let dst_start = row * row_bytes;
+        let src = &frame.pixels[src_start..src_start + row_bytes];
+        let dst = &mut rgba[dst_start..dst_start + row_bytes];
+        for (src_px, dst_px) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+            dst_px[0] = src_px[2];
+            dst_px[1] = src_px[1];
+            dst_px[2] = src_px[0];
+            dst_px[3] = src_px[3];
+        }
+    }
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(parent).map_err(|err| {
+            format!(
+                "failed to create screenshot directory {}: {err}",
+                parent.display()
+            )
+        })?;
+    }
+    let is_jpeg = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg"));
+    if is_jpeg {
+        let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
+        for pixel in rgba.chunks_exact(4) {
+            rgb.extend_from_slice(&pixel[..3]);
+        }
+        let image = image::RgbImage::from_raw(width, height, rgb)
+            .ok_or_else(|| "failed to allocate JPEG image buffer".to_string())?;
+        image
+            .save(path)
+            .map_err(|err| format!("failed to encode JPEG: {err}"))
+    } else {
+        let image = image::RgbaImage::from_raw(width, height, rgba)
+            .ok_or_else(|| "failed to allocate PNG image buffer".to_string())?;
+        image
+            .save(path)
+            .map_err(|err| format!("failed to encode PNG: {err}"))
+    }
+}
+
+fn wait_for_screenshot_file(path: &Path, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if std::fs::metadata(path)
+            .map(|meta| meta.is_file() && meta.len() > 0)
+            .unwrap_or(false)
+        {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+pub(super) fn take_screenshot(
+    mpv: &Mpv,
+    renderer: &mut Renderer<'_>,
+    state: &mut EngineState,
+    path: &Path,
+    mode: ScreenshotMode,
+    event_hub: &EventHub<PlaybackEvent>,
+    frames: &FrameExchange,
+) {
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        && let Err(err) = std::fs::create_dir_all(parent)
+    {
+        event_hub.publish(&PlaybackEvent::ScreenshotFailed(format!(
+            "failed to create screenshot directory {}: {err}",
+            parent.display()
+        )));
+        return;
+    }
+
+    let path_string = path.to_string_lossy().into_owned();
+    let mpv_saved = match mpv.command(
+        "screenshot-to-file",
+        &[path_string.as_str(), mode.as_mpv_arg()],
+    ) {
+        Ok(()) => wait_for_screenshot_file(path, Duration::from_millis(500)),
+        Err(err) => {
+            tracing::debug!(%err, "libmpv screenshot-to-file failed; using frame fallback");
+            false
+        }
+    };
+    if mpv_saved {
+        event_hub.publish(&PlaybackEvent::ScreenshotSaved(path.to_path_buf()));
+        return;
+    }
+
+    let mut latest = frames.peek_latest();
+    if latest.is_none() && state.media_loaded && state.has_video {
+        let mut ignore_notify = |_generation: u64| {};
+        if let Err(err) = renderer.render(frames, &mut ignore_notify) {
+            tracing::debug!(%err, "failed to render frame for screenshot fallback");
+        } else if let Err(err) = renderer.flush_pending(frames, &mut ignore_notify) {
+            tracing::debug!(%err, "failed to flush frame for screenshot fallback");
+        }
+        latest = frames.peek_latest();
+    }
+
+    match latest {
+        Some(frame) if frame.is_consistent() => match encode_bgra_frame(&frame, path) {
+            Ok(()) => {
+                event_hub.publish(&PlaybackEvent::ScreenshotSaved(path.to_path_buf()));
+            }
+            Err(message) => {
+                event_hub.publish(&PlaybackEvent::ScreenshotFailed(message));
+            }
+        },
+        _ => {
+            event_hub.publish(&PlaybackEvent::ScreenshotFailed(
+                "libmpv screenshot failed and no rendered frame is available".to_string(),
+            ));
+        }
+    }
+}

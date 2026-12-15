@@ -1,0 +1,1115 @@
+use super::*;
+
+impl PlayerView {
+    pub(super) fn video_active(&self) -> bool {
+        let snapshot = self.controller.snapshot();
+        snapshot.status == PlaybackStatus::Playing && snapshot.has_video
+    }
+
+    /// Refresh every input placeholder after a language change.
+    pub(crate) fn refresh_placeholders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let locale = self.locale;
+        let filters = [
+            (&self.queue_filter, Key::FilterQueuePlaceholder),
+            (&self.history_filter, Key::SearchHistoryPlaceholder),
+            (&self.library_filter, Key::SearchLibraryPlaceholder),
+            (&self.favorites_filter, Key::SearchFavoritesPlaceholder),
+        ];
+        for (input, key) in filters {
+            let placeholder = i18n::translate(locale, key);
+            input.update(cx, |state, cx| {
+                state.set_placeholder(placeholder, window, cx);
+            });
+        }
+        if let Some(modal) = &self.modal {
+            match modal {
+                Modal::OpenUrl(modal) => {
+                    let placeholder = i18n::translate(locale, Key::OpenUrlPlaceholder);
+                    modal.input.update(cx, |state, cx| {
+                        state.set_placeholder(placeholder, window, cx);
+                    });
+                }
+                Modal::PlaylistName(modal) => {
+                    let key = match modal.purpose {
+                        modals::PlaylistNamePurpose::Create => Key::NewPlaylistNamePlaceholder,
+                        _ => Key::PlaylistNamePlaceholder,
+                    };
+                    let placeholder = i18n::translate(locale, key);
+                    modal.input.update(cx, |state, cx| {
+                        state.set_placeholder(placeholder, window, cx);
+                    });
+                }
+                Modal::BookmarkLabel(modal) => {
+                    let placeholder = i18n::translate(locale, Key::BookmarkLabelPlaceholder);
+                    modal.input.update(cx, |state, cx| {
+                        state.set_placeholder(placeholder, window, cx);
+                    });
+                }
+                Modal::Settings(modal) => {
+                    let updates = [
+                        (&modal.subtitle_font, "Noto Sans CJK SC"),
+                        (
+                            &modal.ytdl_path_input,
+                            i18n::translate(locale, Key::SettingsYtdlPathPlaceholder),
+                        ),
+                        (
+                            &modal.proxy_input,
+                            i18n::translate(locale, Key::SettingsProxyPlaceholder),
+                        ),
+                        (
+                            &modal.user_agent_input,
+                            i18n::translate(locale, Key::SettingsUserAgentPlaceholder),
+                        ),
+                        (
+                            &modal.referrer_input,
+                            i18n::translate(locale, Key::SettingsReferrerPlaceholder),
+                        ),
+                        (
+                            &modal.headers_input,
+                            i18n::translate(locale, Key::SettingsHeadersPlaceholder),
+                        ),
+                        (
+                            &modal.chapter_skip_intro,
+                            "op, opening, intro, prologue, 片头, 片头曲, 主题曲",
+                        ),
+                        (
+                            &modal.chapter_skip_outro,
+                            "ed, ending, outro, credits, preview, next episode, 片尾, 片尾曲, 下集预告",
+                        ),
+                        (&modal.preferred_audio_input, "ja,zh,en"),
+                        (&modal.preferred_subtitle_input, "zh,chs,chi,sc,en"),
+                    ];
+                    for (input, placeholder) in updates {
+                        let placeholder = placeholder.to_string();
+                        input.update(cx, |state, cx| {
+                            state.set_placeholder(placeholder, window, cx);
+                        });
+                    }
+                }
+                Modal::GlobalSearch(modal) => {
+                    let placeholder = i18n::translate(locale, Key::GlobalSearchPlaceholder);
+                    modal.input.update(cx, |state, cx| {
+                        state.set_placeholder(placeholder, window, cx);
+                    });
+                }
+                Modal::MediaInfo => {}
+                Modal::SaveShaderPreset(modal) => {
+                    let placeholder = i18n::translate(locale, Key::SaveShaderPresetPlaceholder);
+                    modal.input.update(cx, |state, cx| {
+                        state.set_placeholder(placeholder, window, cx);
+                    });
+                }
+            }
+        }
+    }
+
+    pub(crate) fn reload_library(&mut self, cx: &mut Context<Self>) {
+        let _ = cx;
+        self.library_folders = self.controller.library_folders();
+        let query = self.library_filter.read(cx).value().trim().to_string();
+        self.library_items = self.controller.library_items_sorted(
+            self.library_kind_filter,
+            &query,
+            self.library_sort,
+        );
+        self.library_dirty = false;
+    }
+
+    pub(crate) fn reload_favorites(&mut self, cx: &mut Context<Self>) {
+        let query = self.favorites_filter.read(cx).value().trim().to_string();
+        self.favorites = self.controller.favorites(&query);
+        self.favorites_dirty = false;
+    }
+
+    /// Enter or leave the Mini Player window mode.
+    pub(super) fn enter_mini_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mini_mode {
+            return;
+        }
+        if window.is_fullscreen() {
+            window.toggle_fullscreen();
+        }
+        self.pre_mini_size = Some(window.bounds().size);
+        self.pre_mini_sidebar = self.sidebar_visible;
+        self.pre_mini_always_on_top = self.always_on_top;
+        self.sidebar_visible = false;
+        self.open_menu = None;
+        self.context_menu = None;
+        self.show_stats = false;
+        self.hud_hovered = false;
+        self.modal = None;
+        self.clear_seek_hover(window, cx);
+        let snapshot = self.controller.snapshot().clone();
+        let has_video = snapshot.has_video
+            && snapshot
+                .metadata
+                .as_ref()
+                .map(|meta| meta.has_video)
+                .unwrap_or(false);
+        let aspect = snapshot
+            .metadata
+            .as_ref()
+            .and_then(|meta| match (meta.width, meta.height) {
+                (Some(width), Some(height)) if width > 0 && height > 0 => {
+                    Some(width as f32 / height as f32)
+                }
+                _ => None,
+            })
+            .or_else(|| {
+                (snapshot.stats.video_width > 0 && snapshot.stats.video_height > 0).then_some(
+                    snapshot.stats.video_width as f32 / snapshot.stats.video_height as f32,
+                )
+            });
+        let target = mini_player::mini_window_size(has_video, aspect);
+        self.mini_mode = true;
+        window.resize(target);
+        if self
+            .controller
+            .config()
+            .appearance
+            .mini_player_always_on_top
+        {
+            use lumina_platform::window::{AlwaysOnTopOutcome, set_always_on_top};
+            match set_always_on_top(window, true) {
+                AlwaysOnTopOutcome::Applied(applied) => self.always_on_top = applied,
+                AlwaysOnTopOutcome::WaylandCompositorManaged => {
+                    // Never auto-open the compositor window menu on entry.
+                    self.always_on_top = false;
+                }
+                AlwaysOnTopOutcome::Unsupported(_) => {
+                    self.always_on_top = false;
+                }
+            }
+        }
+        self.controls_visible = true;
+        self.last_mouse_activity = Instant::now();
+        window.focus(&self.focus_handle, cx);
+        self.osd.show(
+            i18n::translate(self.locale, Key::MiniPlayerEntered),
+            Instant::now(),
+        );
+        cx.notify();
+    }
+
+    pub(crate) fn exit_mini_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.mini_mode {
+            return;
+        }
+        self.mini_mode = false;
+        if let Some(size) = self.pre_mini_size.take() {
+            window.resize(size);
+        }
+        self.sidebar_visible = self.pre_mini_sidebar;
+        let restore_pin = self.pre_mini_always_on_top;
+        if self.always_on_top != restore_pin {
+            use lumina_platform::window::{AlwaysOnTopOutcome, set_always_on_top};
+            match set_always_on_top(window, restore_pin) {
+                AlwaysOnTopOutcome::Applied(applied) => self.always_on_top = applied,
+                AlwaysOnTopOutcome::WaylandCompositorManaged => {
+                    self.always_on_top = restore_pin;
+                }
+                AlwaysOnTopOutcome::Unsupported(_) => self.always_on_top = restore_pin,
+            }
+        } else {
+            self.always_on_top = restore_pin;
+        }
+        if self.sidebar_visible {
+            match self.sidebar_tab {
+                SidebarTab::History => self.reload_history(cx),
+                SidebarTab::Saved => self.reload_saved_playlists(cx),
+                SidebarTab::Library => self.reload_library(cx),
+                SidebarTab::Favorites => self.reload_favorites(cx),
+                SidebarTab::Playlist => {}
+            }
+        }
+        self.controls_visible = true;
+        self.last_mouse_activity = Instant::now();
+        window.focus(&self.focus_handle, cx);
+        self.osd.show(
+            i18n::translate(self.locale, Key::MiniPlayerExited),
+            Instant::now(),
+        );
+        cx.notify();
+    }
+
+    /// Open the native folder picker and add + scan the selected library folder.
+    pub(crate) fn add_library_folder_dialog(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let Some(folder) = lumina_platform::dialog::pick_folder().await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                let events = this.controller.add_library_folder(&folder);
+                this.apply_and_show(events, cx);
+                this.library_folders = this.controller.library_folders();
+                let canonical = std::fs::canonicalize(&folder)
+                    .unwrap_or_else(|_| folder.clone())
+                    .to_string_lossy()
+                    .into_owned();
+                if let Some(found) =
+                    this.controller.library_folders().into_iter().find(|entry| {
+                        entry.path == canonical || entry.path == folder.to_string_lossy()
+                    })
+                {
+                    this.osd.show(
+                        i18n::translate(this.locale, Key::FolderAddedScanning),
+                        Instant::now(),
+                    );
+                    this.start_library_scan(found.id, found.path, cx);
+                }
+                this.library_dirty = true;
+                this.reload_library(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn rescan_library_folder(&mut self, folder_id: i64, cx: &mut Context<Self>) {
+        let Some(folder) = self
+            .controller
+            .library_folders()
+            .into_iter()
+            .find(|folder| folder.id == folder_id)
+        else {
+            return;
+        };
+        self.start_library_scan(folder_id, folder.path, cx);
+    }
+
+    pub(crate) fn start_library_scan(
+        &mut self,
+        folder_id: i64,
+        path: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.library_scanning = true;
+        cx.notify();
+        let fingerprints = self.controller.folder_fingerprints(folder_id);
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { scan_library_folder(Path::new(&path), &fingerprints) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.library_scanning = false;
+                let locale = this.locale;
+                match result {
+                    Ok(items) => {
+                        let count = items.len();
+                        let events = this.controller.apply_library_scan(folder_id, items);
+                        this.library_dirty = true;
+                        let _ = this.apply_controller_events(events, cx);
+                        this.reload_library(cx);
+                        this.osd.show(
+                            locale.fmt(Key::FolderScanFinished, &[&count.to_string()]),
+                            Instant::now(),
+                        );
+                    }
+                    Err(err) => {
+                        this.osd.show(
+                            locale.fmt(Key::FolderScanFailed, &[&err.to_string()]),
+                            Instant::now(),
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Position shown on the seek bar: drag preview while scrubbing, otherwise
+    /// the live playback position.
+    pub(crate) fn displayed_position(&self) -> f64 {
+        if let Some(preview) = self.seek_preview {
+            let duration = self.controller.snapshot().duration;
+            (preview * duration).clamp(0.0, duration.max(0.0))
+        } else {
+            self.controller.snapshot().position
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Interaction helpers
+    // ------------------------------------------------------------------
+
+    pub(super) fn on_seek_slider_event(&mut self, event: &SliderEvent, cx: &mut Context<Self>) {
+        match event {
+            SliderEvent::Change(value) => {
+                if let SliderValue::Single(value) = value {
+                    self.seek_dragging = true;
+                    self.seek_preview = Some((*value as f64 / 1000.0).clamp(0.0, 1.0));
+                    self.controls_visible = true;
+                    self.last_mouse_activity = Instant::now();
+                    cx.notify();
+                }
+            }
+            SliderEvent::Release(value) => {
+                if let SliderValue::Single(value) = value {
+                    self.seek_dragging = false;
+                    self.seek_preview = None;
+                    let duration = self.controller.snapshot().duration;
+                    if duration > 0.0 {
+                        let target = (*value as f64 / 1000.0).clamp(0.0, 1.0) * duration;
+                        let events = self.controller.seek_absolute(target);
+                        self.apply_and_show(events, cx);
+                    } else {
+                        cx.notify();
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn on_volume_slider_event(&mut self, event: &SliderEvent, cx: &mut Context<Self>) {
+        match event {
+            SliderEvent::Change(value) => {
+                if let SliderValue::Single(value) = value {
+                    self.volume_dragging = true;
+                    self.controls_visible = true;
+                    self.last_mouse_activity = Instant::now();
+                    let events = self.controller.set_volume(*value as f64);
+                    self.apply_and_show(events, cx);
+                }
+            }
+            SliderEvent::Release(value) => {
+                if let SliderValue::Single(value) = value {
+                    self.volume_dragging = false;
+                    let events = self.controller.set_volume(*value as f64);
+                    self.apply_and_show(events, cx);
+                }
+            }
+        }
+    }
+
+    pub(super) fn sync_sliders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (progress, volume) = {
+            let snapshot = self.controller.snapshot();
+            (snapshot.progress(), snapshot.volume)
+        };
+        if !self.seek_dragging {
+            let target = (progress * 1000.0).round();
+            let current = match self.seek_slider.read(cx).value() {
+                SliderValue::Single(value) => value,
+                _ => -1.0,
+            };
+            if (current - target).abs() >= 1.0 {
+                self.seek_slider
+                    .update(cx, |state, cx| state.set_value(target, window, cx));
+            }
+        }
+        if !self.volume_dragging {
+            let target = volume as f32;
+            let current = match self.volume_slider.read(cx).value() {
+                SliderValue::Single(value) => value,
+                _ => -1.0,
+            };
+            if (current - target).abs() >= 0.5 {
+                self.volume_slider
+                    .update(cx, |state, cx| state.set_value(target, window, cx));
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Frame and audio-view management
+    // ------------------------------------------------------------------
+
+    /// Replace the displayed video frame, strictly releasing the previous
+    /// `RenderImage` from GPUI's sprite atlas.
+    pub(super) fn install_frame(&mut self, frame: VideoFrame, window: &mut Window) {
+        let width = frame.width;
+        let height = frame.height;
+        if width == 0 || height == 0 {
+            return;
+        }
+        let row_bytes = width as usize * 4;
+        let expected = row_bytes * height as usize;
+        let pixels = if frame.stride as usize == row_bytes && frame.pixels.len() == expected {
+            frame.pixels
+        } else {
+            let mut compact = vec![0u8; expected];
+            for row in 0..height as usize {
+                let start = row * frame.stride as usize;
+                if start + row_bytes <= frame.pixels.len() {
+                    compact[row * row_bytes..(row + 1) * row_bytes]
+                        .copy_from_slice(&frame.pixels[start..start + row_bytes]);
+                }
+            }
+            compact
+        };
+        let Some(buffer) = image::RgbaImage::from_raw(width, height, pixels) else {
+            return;
+        };
+        let render_image = Arc::new(RenderImage::new(SmallVec::from_elem(
+            image::Frame::new(buffer),
+            1,
+        )));
+        if let Some(previous) = self.current_frame.replace(render_image) {
+            let _ = window.drop_image(previous);
+        }
+    }
+
+    /// Keep the audio view metadata / artwork in sync with the loaded media.
+    /// Returns true when something changed.
+    pub(super) fn sync_audio_view(&mut self, window: &mut Window) -> bool {
+        let snapshot = self.controller.snapshot();
+        let audio_mode = snapshot
+            .metadata
+            .as_ref()
+            .is_some_and(|meta| !meta.has_video);
+        if audio_mode {
+            let key = snapshot
+                .source
+                .as_ref()
+                .map(MediaSource::storage_uri)
+                .or_else(|| Some(snapshot.title.clone()));
+            if self.audio_loaded_key == key && key.is_some() {
+                return false;
+            }
+            self.audio_loaded_key = key;
+            if let Some(previous) = self.current_frame.take() {
+                let _ = window.drop_image(previous);
+            }
+            if let Some(previous) = self.audio_artwork.take() {
+                let _ = window.drop_image(previous);
+            }
+            self.audio_metadata = None;
+            self.audio_lyrics = None;
+            self.last_lyric_index = None;
+            self.lyrics_scroll_handle.set_offset(point(px(0.), px(0.)));
+            self.art_url = None;
+            self.audio_path = snapshot
+                .source
+                .as_ref()
+                .and_then(|source| source.local_path().map(Path::to_path_buf));
+            if let Some(path) = self.audio_path.clone() {
+                match extract_audio_metadata(&path) {
+                    Ok(metadata) => {
+                        if let Some(artwork) = metadata.artwork.as_ref() {
+                            self.audio_artwork = decode_artwork(artwork);
+                            let uri = snapshot
+                                .source
+                                .as_ref()
+                                .map(MediaSource::storage_uri)
+                                .unwrap_or_else(|| path.to_string_lossy().into_owned());
+                            match cache_audio_artwork(&uri, artwork) {
+                                Ok(cached) => {
+                                    let absolute = std::fs::canonicalize(&cached)
+                                        .unwrap_or_else(|_| cached.clone());
+                                    self.art_url =
+                                        Some(format!("file://{}", absolute.to_string_lossy()));
+                                }
+                                Err(err) => {
+                                    tracing::debug!(%err, "failed to cache audio artwork");
+                                }
+                            }
+                        }
+                        self.audio_metadata = Some(metadata);
+                    }
+                    Err(err) => {
+                        tracing::debug!(%err, path = %path.display(), "audio metadata unavailable");
+                    }
+                }
+                let embedded_lyrics = self
+                    .audio_metadata
+                    .as_ref()
+                    .and_then(|metadata| metadata.lyrics.clone());
+                self.audio_lyrics = load_lyrics_for_audio(&path, embedded_lyrics.as_deref());
+                self.show_lyrics = true;
+                self.last_lyric_index = None;
+                self.lyrics_scroll_handle.set_offset(point(px(0.), px(0.)));
+            }
+            true
+        } else {
+            let mut changed = false;
+            if self.audio_loaded_key.take().is_some() {
+                changed = true;
+                self.audio_lyrics = None;
+                self.last_lyric_index = None;
+                self.show_lyrics = true;
+                self.lyrics_scroll_handle.set_offset(point(px(0.), px(0.)));
+            }
+            if let Some(previous) = self.audio_artwork.take() {
+                let _ = window.drop_image(previous);
+                changed = true;
+            }
+            if let Some(previous) = self.art_url.take() {
+                let _ = previous;
+                changed = true;
+            }
+            if self.audio_metadata.take().is_some() {
+                changed = true;
+            }
+            self.audio_path = None;
+            changed
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Seek-bar hover preview & lyrics
+    // ------------------------------------------------------------------
+
+    pub(super) fn install_hover_thumbnail(&mut self, frame: ThumbnailFrame, window: &mut Window) {
+        let Some(buffer) = image::RgbaImage::from_raw(frame.width, frame.height, frame.pixels)
+        else {
+            return;
+        };
+        let render_image = Arc::new(RenderImage::new(SmallVec::from_elem(
+            image::Frame::new(buffer),
+            1,
+        )));
+        if let Some(previous) = self.hover_thumbnail.replace(render_image) {
+            let _ = window.drop_image(previous);
+        }
+        self.hover_thumbnail_key = Some((frame.uri, frame.bucket_secs));
+    }
+
+    pub(super) fn clear_hover_thumbnail(&mut self, window: &mut Window) {
+        if let Some(previous) = self.hover_thumbnail.take() {
+            let _ = window.drop_image(previous);
+        }
+        self.hover_thumbnail_key = None;
+    }
+
+    pub(crate) fn clear_seek_hover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let changed = self.seek_hover.take().is_some()
+            || self.hover_thumbnail.is_some()
+            || self.hover_thumbnail_request_key.take().is_some();
+        if changed {
+            self.clear_hover_thumbnail(window);
+            self.thumbnail_service.cancel_pending();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn update_seek_hover(
+        &mut self,
+        fraction: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let snapshot = self.controller.snapshot().clone();
+        let duration = snapshot.duration;
+        if !duration.is_finite() || duration <= 0.0 {
+            self.clear_seek_hover(window, cx);
+            return;
+        }
+        let fraction = fraction.clamp(0.0, 1.0);
+        let position_secs = fraction as f64 * duration;
+        self.seek_hover = Some(SeekHover {
+            fraction,
+            position_secs,
+        });
+
+        let target = if self.controller.config().seek_thumbnails && snapshot.has_video {
+            snapshot
+                .source
+                .as_ref()
+                .filter(|source| source.local_path().is_some())
+                .map(|source| {
+                    let uri = source.storage_uri();
+                    let bucket = thumbnail_bucket_secs(position_secs, duration);
+                    (source.clone(), (uri, bucket))
+                })
+        } else {
+            None
+        };
+
+        match target {
+            Some((source, key)) => {
+                if self.hover_thumbnail_request_key.as_ref() != Some(&key) {
+                    self.hover_thumbnail_request_key = Some(key.clone());
+                    match self
+                        .thumbnail_service
+                        .request(&source, position_secs, duration)
+                    {
+                        Some(frame) => self.install_hover_thumbnail(frame, window),
+                        None => {
+                            if self.hover_thumbnail_key.as_ref() != Some(&key) {
+                                self.clear_hover_thumbnail(window);
+                            }
+                        }
+                    }
+                }
+            }
+            None => {
+                self.hover_thumbnail_request_key = None;
+                if self.hover_thumbnail.is_some() {
+                    self.clear_hover_thumbnail(window);
+                }
+                self.thumbnail_service.cancel_pending();
+            }
+        }
+        self.controls_visible = true;
+        self.last_mouse_activity = Instant::now();
+        cx.notify();
+    }
+
+    pub(super) fn handle_thumbnail_result(
+        &mut self,
+        frame: ThumbnailFrame,
+        window: &mut Window,
+    ) -> bool {
+        let snapshot = self.controller.snapshot();
+        let duration = snapshot.duration;
+        let Some(hover) = self.seek_hover else {
+            return false;
+        };
+        if !self.controller.config().seek_thumbnails
+            || !snapshot.has_video
+            || !duration.is_finite()
+            || duration <= 0.0
+        {
+            return false;
+        }
+        let Some(source) = snapshot
+            .source
+            .as_ref()
+            .filter(|source| source.local_path().is_some())
+        else {
+            return false;
+        };
+        if source.storage_uri() != frame.uri {
+            return false;
+        }
+        let expected_bucket = thumbnail_bucket_secs(hover.position_secs, duration);
+        if expected_bucket != frame.bucket_secs {
+            return false;
+        }
+        self.install_hover_thumbnail(frame, window);
+        true
+    }
+
+    pub(super) fn pump(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shut_down {
+            return;
+        }
+        let mut dirty = false;
+        let now = Instant::now();
+
+        // Follow system light/dark appearance only in "System" theme mode.
+        if self.controller.config().appearance.theme_mode == AppThemeMode::System {
+            let appearance = window.appearance();
+            if appearance != self.last_appearance {
+                self.last_appearance = appearance;
+                theme::apply_theme_mode(AppThemeMode::System, window, cx);
+                dirty = true;
+            }
+        }
+
+        // 1. Backend events.
+        while let Ok(event) = self.event_rx.try_recv() {
+            let events = self.controller.handle_backend_event(event);
+            let should_quit = events.contains(&ControllerEvent::SleepTimerTriggeredQuit);
+            if self.apply_controller_events(events, cx) {
+                dirty = true;
+            }
+            if should_quit {
+                self.shutdown(Some(window));
+                window.remove_window();
+                cx.quit();
+                return;
+            }
+        }
+
+        // 1a. Sleep timer tick (1-second resolution).
+        if self.controller.snapshot().sleep_timer.is_active() {
+            let elapsed_secs = now.duration_since(self.last_sleep_tick).as_secs();
+            if elapsed_secs >= 1 {
+                self.last_sleep_tick += Duration::from_secs(elapsed_secs);
+                let (events, should_quit) = self.controller.tick_sleep_timer(elapsed_secs);
+                if self.apply_controller_events(events, cx) {
+                    dirty = true;
+                }
+                if should_quit {
+                    self.shutdown(Some(window));
+                    window.remove_window();
+                    cx.quit();
+                    return;
+                }
+            }
+        } else {
+            self.last_sleep_tick = now;
+        }
+
+        // 1b. Platform commands (MPRIS2 media keys, single-instance IPC).
+        if let Some(rx) = self.platform_rx.clone() {
+            while let Ok(command) = rx.try_recv() {
+                self.handle_platform_command(command, window, cx);
+                if self.shut_down {
+                    return;
+                }
+                dirty = true;
+            }
+        }
+
+        // 2. New video frames (event generation based, no upload when idle).
+        if let Some(frame) = self.frames.take_if_newer(self.last_frame_generation) {
+            self.last_frame_generation = frame.pts_generation;
+            self.install_frame(frame, window);
+            dirty = true;
+        }
+
+        // 2b. Seek-bar hover thumbnail results.
+        if let Some(frame) = self.thumbnail_service.try_recv()
+            && self.handle_thumbnail_result(frame, window)
+        {
+            dirty = true;
+        }
+        let snapshot_has_video = self.controller.snapshot().has_video;
+        let thumbnails_enabled = self.controller.config().seek_thumbnails;
+        if (!thumbnails_enabled || !snapshot_has_video)
+            && (self.seek_hover.is_some()
+                || self.hover_thumbnail.is_some()
+                || self.hover_thumbnail_request_key.is_some())
+        {
+            self.seek_hover = None;
+            self.hover_thumbnail_request_key = None;
+            self.clear_hover_thumbnail(window);
+            self.thumbnail_service.cancel_pending();
+            dirty = true;
+        }
+
+        // 3. Audio metadata / artwork sync and frame release in audio mode.
+        if self.sync_audio_view(window) {
+            dirty = true;
+        }
+
+        // 3b. Follow the active lyric line, scrolling only when it changes.
+        let lyric_position = self.controller.snapshot().position;
+        let active_lyric = self
+            .audio_lyrics
+            .as_ref()
+            .and_then(|lyrics| lyrics.active_index(lyric_position));
+        if active_lyric != self.last_lyric_index {
+            self.last_lyric_index = active_lyric;
+            if let Some(index) = active_lyric {
+                self.lyrics_scroll_handle.scroll_to_item(index);
+            }
+            dirty = true;
+        }
+
+        // 4. OSD expiry.
+        if self.osd.tick(now) {
+            dirty = true;
+        }
+
+        // 5. Auto-hide the HUD after the configured pointer inactivity.
+        let hud_auto_hide =
+            Duration::from_secs_f32(self.controller.config().appearance.hud_auto_hide_secs);
+        if self.controls_visible
+            && !self.hud_hovered
+            && self.open_menu.is_none()
+            && !self.seek_dragging
+            && !self.volume_dragging
+            && now.duration_since(self.last_mouse_activity) >= hud_auto_hide
+        {
+            self.controls_visible = false;
+            dirty = true;
+        }
+
+        // 6. Keep sliders in sync with playback state.
+        self.sync_sliders(window, cx);
+
+        // 7. Window title.
+        let title = {
+            let snapshot = self.controller.snapshot();
+            if snapshot.title.trim().is_empty() {
+                i18n::translate(self.locale, Key::AppName).to_string()
+            } else {
+                self.locale.fmt(Key::NewWindowTitle, &[&snapshot.title])
+            }
+        };
+        if title != self.last_window_title {
+            self.last_window_title = title.clone();
+            window.set_window_title(&title);
+        }
+
+        // 8. Refresh history / saved playlists when their tab is visible and
+        //    data changed.
+        if self.history_dirty && self.sidebar_visible && self.sidebar_tab == SidebarTab::History {
+            self.reload_history(cx);
+            dirty = true;
+        }
+        if self.saved_playlists_dirty
+            && self.sidebar_visible
+            && self.sidebar_tab == SidebarTab::Saved
+        {
+            self.reload_saved_playlists(cx);
+            dirty = true;
+        }
+        if self.library_dirty && self.sidebar_visible && self.sidebar_tab == SidebarTab::Library {
+            self.reload_library(cx);
+            dirty = true;
+        }
+        if self.favorites_dirty && self.sidebar_visible && self.sidebar_tab == SidebarTab::Favorites
+        {
+            self.reload_favorites(cx);
+            dirty = true;
+        }
+
+        // 9. Mirror state to OS integrations (MPRIS2 / idle inhibitor).
+        if let Some(platform) = &mut self.platform {
+            let artist = self
+                .audio_metadata
+                .as_ref()
+                .and_then(|meta| meta.artist.as_deref());
+            let album = self
+                .audio_metadata
+                .as_ref()
+                .and_then(|meta| meta.album.as_deref());
+            let art_url = self.art_url.as_deref();
+            platform.update(
+                self.controller.snapshot(),
+                self.controller.playlist(),
+                artist,
+                album,
+                art_url,
+            );
+        }
+
+        if dirty {
+            cx.notify();
+        }
+    }
+
+    /// Apply a command originating from the desktop (MPRIS2, IPC).
+    pub(super) fn handle_platform_command(
+        &mut self,
+        command: PlatformCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(command, PlatformCommand::Quit) {
+            self.shutdown(Some(window));
+            window.remove_window();
+            cx.quit();
+            return;
+        }
+        let repeat = self.controller.snapshot().repeat_mode;
+        let events = match command {
+            PlatformCommand::Play => self.controller.play(),
+            PlatformCommand::Pause => self.controller.pause(),
+            PlatformCommand::TogglePlayPause => self.controller.toggle_pause(),
+            PlatformCommand::Stop => self.controller.stop(),
+            PlatformCommand::Next => self.controller.next_track(),
+            PlatformCommand::Previous => self.controller.previous_track(),
+            PlatformCommand::SeekRelativeMicros(micros) => {
+                self.controller.seek_relative(micros as f64 / 1_000_000.0)
+            }
+            PlatformCommand::SetPositionMicros(micros) => {
+                self.controller.seek_absolute(micros as f64 / 1_000_000.0)
+            }
+            PlatformCommand::SetVolumePercent(percent) => self.controller.set_volume(percent),
+            PlatformCommand::SetRate(rate) => self.controller.set_speed(rate),
+            PlatformCommand::SetLoopStatus(status) => {
+                let mode = match status {
+                    PlatformLoopStatus::None => RepeatMode::Off,
+                    PlatformLoopStatus::Track => RepeatMode::RepeatOne,
+                    PlatformLoopStatus::Playlist => RepeatMode::RepeatAll,
+                };
+                self.controller.set_repeat_mode(mode)
+            }
+            PlatformCommand::SetShuffle(shuffle) => {
+                if shuffle {
+                    if repeat != RepeatMode::Shuffle {
+                        self.controller.set_repeat_mode(RepeatMode::Shuffle)
+                    } else {
+                        Vec::new()
+                    }
+                } else if repeat == RepeatMode::Shuffle {
+                    self.controller.set_repeat_mode(RepeatMode::RepeatAll)
+                } else {
+                    Vec::new()
+                }
+            }
+            PlatformCommand::OpenUri(uri) => {
+                let source = source_from_arg(&uri);
+                self.controller.open_source(source)
+            }
+            PlatformCommand::OpenPaths { paths, enqueue } => {
+                let sources: Vec<MediaSource> =
+                    paths.iter().map(|raw| source_from_arg(raw)).collect();
+                if enqueue {
+                    self.controller.enqueue_sources(sources)
+                } else if let Some((first, rest)) = sources.split_first() {
+                    let mut events = self.controller.open_source(first.clone());
+                    if !rest.is_empty() {
+                        events.extend(self.controller.enqueue_sources(rest.to_vec()));
+                    }
+                    events
+                } else {
+                    Vec::new()
+                }
+            }
+            PlatformCommand::Raise => {
+                cx.activate(true);
+                Vec::new()
+            }
+            PlatformCommand::Quit => unreachable!("handled above"),
+        };
+        self.apply_and_show(events, cx);
+    }
+
+    // ------------------------------------------------------------------
+    // Viewport debounce
+    // ------------------------------------------------------------------
+
+    /// Called by the video canvas with the physical pixel size of its bounds.
+    pub(crate) fn note_canvas_size(&mut self, width: u32, height: u32, cx: &mut Context<Self>) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        let size = (width, height);
+        if self.pending_viewport == Some(size) {
+            return;
+        }
+        if self.pending_viewport.is_none() && self.last_viewport_sent == Some(size) {
+            return;
+        }
+        self.pending_viewport = Some(size);
+        self.viewport_token = self.viewport_token.wrapping_add(1);
+        let token = self.viewport_token;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(VIEWPORT_DEBOUNCE).await;
+            let _ = this.update(cx, |this, _cx| {
+                if this.viewport_token != token {
+                    return;
+                }
+                let Some((width, height)) = this.pending_viewport.take() else {
+                    return;
+                };
+                if this.last_viewport_sent == Some((width, height)) {
+                    return;
+                }
+                this.last_viewport_sent = Some((width, height));
+                this.controller.resize_viewport(width, height);
+            });
+        })
+        .detach();
+    }
+
+    // ------------------------------------------------------------------
+    // Dialogs and drag-and-drop
+    // ------------------------------------------------------------------
+
+    pub(super) fn handle_drop_paths(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle, cx);
+        let mut media_files = Vec::new();
+        let mut directories = Vec::new();
+        let mut subtitles = Vec::new();
+        let mut playlists = Vec::new();
+        for path in paths {
+            if is_playlist_path(&path) && path.is_file() {
+                playlists.push(path);
+            } else if path.is_dir() {
+                directories.push(path);
+            } else if is_subtitle_path(&path) {
+                subtitles.push(path);
+            } else {
+                media_files.push(path);
+            }
+        }
+
+        let mut events = Vec::new();
+        let had_source = self.controller.snapshot().source.is_some();
+        let mut media_sources: Vec<MediaSource> = Vec::new();
+        for dir in directories {
+            for path in find_media_in_dir(&dir) {
+                media_sources.push(MediaSource::LocalPath(path));
+            }
+        }
+        for path in media_files {
+            media_sources.push(MediaSource::LocalPath(path));
+        }
+
+        if media_sources.is_empty() && !playlists.is_empty() {
+            for (index, playlist) in playlists.into_iter().enumerate() {
+                events.extend(self.controller.import_m3u_file(&playlist, index > 0));
+            }
+            self.apply_and_show(events, cx);
+            return;
+        }
+
+        if media_sources.is_empty() {
+            if subtitles.is_empty() {
+                return;
+            }
+            if had_source {
+                for subtitle in subtitles {
+                    events.extend(self.controller.add_external_subtitle(subtitle));
+                }
+            } else {
+                events.push(ControllerEvent::Osd(
+                    i18n::translate(self.locale, Key::OpenMediaBeforeSubtitles).to_string(),
+                ));
+            }
+        } else if let Some((first, rest)) = media_sources.split_first() {
+            if subtitles.is_empty() {
+                events.extend(self.controller.open_source(first.clone()));
+            } else {
+                events.extend(
+                    self.controller
+                        .open_source_with_subtitles(first.clone(), subtitles),
+                );
+            }
+            if !rest.is_empty() {
+                events.extend(self.controller.enqueue_sources(rest.to_vec()));
+            }
+            for playlist in playlists {
+                events.extend(self.controller.import_m3u_file(&playlist, true));
+            }
+        }
+        self.apply_and_show(events, cx);
+    }
+
+    // ------------------------------------------------------------------
+    // Keyboard actions
+    // ------------------------------------------------------------------
+
+    /// Persist position/queue/preferences and stop the backend. Idempotent.
+    pub(crate) fn shutdown(&mut self, window: Option<&mut Window>) {
+        if self.shut_down {
+            return;
+        }
+        self.shut_down = true;
+        if let Some(window) = window.as_deref()
+            && !window.is_fullscreen()
+        {
+            let size = if self.mini_mode {
+                self.pre_mini_size
+            } else {
+                // Preserve normal window dimensions when exiting from mini mode.
+                Some(window.bounds().size)
+            };
+            if let Some(size) = size {
+                let width = size.width.as_f32().round().max(0.0) as u32;
+                let height = size.height.as_f32().round().max(0.0) as u32;
+                if width > 0 && height > 0 {
+                    self.controller.set_window_size(width, height);
+                }
+            }
+        }
+        if let Some(platform) = &mut self.platform {
+            platform.shutdown();
+        }
+        if let Some(window) = window {
+            self.clear_hover_thumbnail(window);
+            if let Some(previous) = self.current_frame.take() {
+                let _ = window.drop_image(previous);
+            }
+            if let Some(previous) = self.audio_artwork.take() {
+                let _ = window.drop_image(previous);
+            }
+        }
+        self.thumbnail_service.shutdown();
+        self.controller.shutdown();
+    }
+}

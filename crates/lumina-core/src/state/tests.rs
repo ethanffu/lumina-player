@@ -1,0 +1,2888 @@
+use super::*;
+use crate::backend::*;
+use crate::chapters::{ChapterSkipConfig, ChapterSkipKind, SkipChapterMode};
+use crate::config::*;
+use crate::library::*;
+use crate::playlist::*;
+use crate::storage::*;
+use crossbeam_channel::Receiver;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+struct MockBackend {
+    commands: crossbeam_channel::Sender<PlaybackCommand>,
+    events: Receiver<PlaybackEvent>,
+    shutdown: Arc<AtomicBool>,
+}
+
+impl PlaybackBackend for MockBackend {
+    fn send_command(&self, cmd: PlaybackCommand) -> Result<(), CoreError> {
+        self.commands
+            .send(cmd)
+            .map_err(|err| CoreError::Backend(err.to_string()))
+    }
+
+    fn subscribe_events(&self) -> Receiver<PlaybackEvent> {
+        self.events.clone()
+    }
+
+    fn shutdown(&self) {
+        self.shutdown.store(true, Ordering::SeqCst);
+    }
+}
+
+struct Harness {
+    controller: PlaybackController,
+    commands: Receiver<PlaybackCommand>,
+    _event_tx: crossbeam_channel::Sender<PlaybackEvent>,
+    shutdown: Arc<AtomicBool>,
+}
+
+impl Harness {
+    fn new(config: Config) -> Self {
+        let db = LibraryDb::open_in_memory().unwrap();
+        Self::with_db(db, config)
+    }
+
+    fn with_db(db: LibraryDb, config: Config) -> Self {
+        Self::with_db_and_config_path(db, config, None)
+    }
+
+    fn with_config_path(config: Config, path: PathBuf) -> Self {
+        let db = LibraryDb::open_in_memory().unwrap();
+        Self::with_db_and_config_path(db, config, Some(path))
+    }
+
+    fn with_db_and_config_path(
+        db: LibraryDb,
+        config: Config,
+        config_path: Option<PathBuf>,
+    ) -> Self {
+        let (cmd_tx, commands) = crossbeam_channel::unbounded();
+        let (event_tx, events) = crossbeam_channel::unbounded();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let backend = Arc::new(MockBackend {
+            commands: cmd_tx,
+            events: events.clone(),
+            shutdown: shutdown.clone(),
+        });
+        let mut controller = PlaybackController::new(backend, db, config);
+        if let Some(path) = config_path {
+            controller = controller.with_config_path(path);
+        }
+        Self {
+            controller,
+            commands,
+            _event_tx: event_tx,
+            shutdown,
+        }
+    }
+
+    fn take_command(&self) -> Option<PlaybackCommand> {
+        self.commands.try_recv().ok()
+    }
+
+    fn drain_commands(&self) -> Vec<PlaybackCommand> {
+        let mut out = Vec::new();
+        while let Ok(cmd) = self.commands.try_recv() {
+            out.push(cmd);
+        }
+        out
+    }
+}
+
+fn config() -> Config {
+    Config::default()
+}
+
+fn media_file(dir: &Path, name: &str) -> PathBuf {
+    let path = dir.join(name);
+    std::fs::write(&path, b"dummy").unwrap();
+    std::fs::canonicalize(&path).unwrap()
+}
+
+fn metadata(title: &str, duration: f64, has_video: bool) -> MediaMetadata {
+    MediaMetadata {
+        title: title.to_string(),
+        duration_secs: duration,
+        has_video,
+        has_audio: true,
+        ..MediaMetadata::default()
+    }
+}
+
+fn sample_tracks() -> Vec<(TrackInfo, TrackInfo)> {
+    vec![
+        (
+            TrackInfo {
+                id: 1,
+                track_type: TrackType::Audio,
+                title: Some("English 5.1".into()),
+                lang: Some("eng".into()),
+                codec: Some("aac".into()),
+                selected: true,
+                external: false,
+                default: true,
+            },
+            TrackInfo {
+                id: 10,
+                track_type: TrackType::Subtitle,
+                title: Some("English".into()),
+                lang: Some("eng".into()),
+                codec: Some("subrip".into()),
+                selected: false,
+                external: false,
+                default: false,
+            },
+        ),
+        (
+            TrackInfo {
+                id: 2,
+                track_type: TrackType::Audio,
+                title: Some("Chinese".into()),
+                lang: Some("chi".into()),
+                codec: Some("aac".into()),
+                selected: false,
+                external: false,
+                default: false,
+            },
+            TrackInfo {
+                id: 11,
+                track_type: TrackType::Subtitle,
+                title: Some("Chinese".into()),
+                lang: Some("chi".into()),
+                codec: Some("ass".into()),
+                selected: false,
+                external: true,
+                default: false,
+            },
+        ),
+    ]
+}
+
+fn tracks_event() -> PlaybackEvent {
+    let (audio, subtitle): (Vec<_>, Vec<_>) = sample_tracks().into_iter().unzip();
+    PlaybackEvent::TracksUpdated { audio, subtitle }
+}
+
+// ------------------------------------------------------------------
+// Resume policy
+// ------------------------------------------------------------------
+
+#[test]
+fn resume_decision_boundaries() {
+    // First 5 seconds are ignored.
+    assert_eq!(resume_decision(0.0, 120.0), None);
+    assert_eq!(resume_decision(4.99, 120.0), None);
+    assert_eq!(resume_decision(5.0, 120.0), Some(5.0));
+    // Last 10 seconds are ignored.
+    assert_eq!(resume_decision(110.0, 120.0), Some(110.0));
+    assert_eq!(resume_decision(110.01, 120.0), None);
+    assert_eq!(resume_decision(119.0, 120.0), None);
+    // Short clips can never satisfy both margins.
+    assert_eq!(resume_decision(6.0, 14.0), None);
+    assert_eq!(resume_decision(5.0, 15.0), Some(5.0));
+    // Unknown duration: only the start margin applies.
+    assert_eq!(resume_decision(30.0, 0.0), Some(30.0));
+    // Invalid input.
+    assert_eq!(resume_decision(f64::NAN, 100.0), None);
+    assert_eq!(resume_decision(f64::INFINITY, 100.0), None);
+}
+
+#[test]
+fn speed_formatting() {
+    assert_eq!(format_speed(1.0), "1.0x");
+    assert_eq!(format_speed(0.5), "0.5x");
+    assert_eq!(format_speed(1.25), "1.25x");
+    assert_eq!(format_speed(4.0), "4.0x");
+    assert_eq!(format_speed(1.33), "1.33x");
+}
+
+#[test]
+fn snapshot_badges() {
+    let mut snapshot = PlayerSnapshot {
+        hwdec_current: "vaapi".into(),
+        ..PlayerSnapshot::default()
+    };
+    assert_eq!(snapshot.hwdec_badge(), "VA-API");
+    snapshot.hwdec_current = "nvdec-copy".into();
+    assert_eq!(snapshot.hwdec_badge(), "NVDEC");
+    snapshot.hwdec_current = "no".into();
+    assert_eq!(snapshot.hwdec_badge(), "SW");
+    snapshot.hwdec_current = String::new();
+    snapshot.hwdec_requested = HwDecMode::Vulkan;
+    assert_eq!(snapshot.hwdec_badge(), "VULKAN");
+}
+
+// ------------------------------------------------------------------
+// State machine (pure)
+// ------------------------------------------------------------------
+
+#[test]
+fn position_updates_persist_every_five_seconds() {
+    let mut state = PlayerState::new(&config());
+    state
+        .playlist_mut()
+        .set_items(vec![PlaylistItem::new(MediaSource::Uri(
+            "https://example.com/a.mp4".into(),
+        ))]);
+    state.begin_load(MediaSource::Uri("https://example.com/a.mp4".into()), None);
+    let effects = state.on_event(PlaybackEvent::MediaLoaded(metadata("A", 60.0, true)));
+    assert!(matches!(effects[0], StateEffect::RecordPlay { .. }));
+
+    let mut persisted_at = Vec::new();
+    for pos in [0.25, 1.0, 2.0, 4.99, 5.0, 8.0, 9.99, 10.0, 14.5] {
+        let effects = state.on_event(PlaybackEvent::PositionChanged {
+            position: pos,
+            duration: 60.0,
+        });
+        for effect in effects {
+            if let StateEffect::PersistPosition { position, .. } = effect {
+                persisted_at.push(position);
+            }
+        }
+    }
+    assert_eq!(persisted_at, vec![5.0, 10.0]);
+    assert_eq!(state.snapshot().position, 14.5);
+    assert_eq!(state.snapshot().duration, 60.0);
+}
+
+#[test]
+fn pause_and_eof_persist_position() {
+    let mut state = PlayerState::new(&config());
+    state.begin_load(MediaSource::Uri("https://x/y".into()), None);
+    state.on_event(PlaybackEvent::MediaLoaded(metadata("Y", 100.0, true)));
+    state.on_event(PlaybackEvent::PositionChanged {
+        position: 42.0,
+        duration: 100.0,
+    });
+    let effects = state.on_event(PlaybackEvent::StateChanged(PlaybackStatus::Paused));
+    let persisted: Vec<f64> = effects
+        .iter()
+        .filter_map(|e| match e {
+            StateEffect::PersistPosition { position, .. } => Some(*position),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(persisted, vec![42.0]);
+
+    // EOF resets the saved position to zero so the file restarts next time.
+    let effects = state.on_event(PlaybackEvent::EndOfFile {
+        reason: EofReason::Eof,
+    });
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, StateEffect::AutoAdvance))
+    );
+    let zero_persist = effects.iter().any(|e| {
+        matches!(
+            e,
+            StateEffect::PersistPosition { position, .. } if *position == 0.0
+        )
+    });
+    assert!(zero_persist);
+    assert_eq!(state.snapshot().status, PlaybackStatus::Stopped);
+}
+
+#[test]
+fn non_eof_end_of_file_does_not_auto_advance() {
+    let mut state = PlayerState::new(&config());
+    for reason in [EofReason::Stopped, EofReason::Error, EofReason::Quit] {
+        state.begin_load(MediaSource::Uri("https://x/y".into()), Some(30.0));
+        state.on_event(PlaybackEvent::MediaLoaded(metadata("Y", 100.0, true)));
+        let effects = state.on_event(PlaybackEvent::EndOfFile { reason });
+        assert!(
+            !effects
+                .iter()
+                .any(|e| matches!(e, StateEffect::AutoAdvance))
+        );
+        // Non-EOF reasons must not clobber the resume position with 0.
+        assert!(
+            !effects
+                .iter()
+                .any(|e| matches!(e, StateEffect::PersistPosition { .. }))
+        );
+        assert_eq!(state.snapshot().status, PlaybackStatus::Stopped);
+        assert_eq!(state.snapshot().position, 30.0);
+    }
+}
+
+#[test]
+fn tracks_updated_adopts_defaults_and_drops_missing_selection() {
+    let mut state = PlayerState::new(&config());
+    state.begin_load(MediaSource::Uri("https://x/y".into()), None);
+    let (audio, subtitle): (Vec<_>, Vec<_>) = sample_tracks().into_iter().unzip();
+    state.on_event(PlaybackEvent::TracksUpdated { audio, subtitle });
+    assert_eq!(state.snapshot().active_audio_track, Some(1));
+    assert_eq!(state.snapshot().active_subtitle_track, None);
+    assert_eq!(state.snapshot().audio_tracks.len(), 2);
+
+    // A selection that no longer exists in the list falls back to selected.
+    state.snapshot.active_subtitle_track = Some(99);
+    state.on_event(tracks_event());
+    assert_eq!(state.snapshot().active_subtitle_track, None);
+    state.snapshot.active_subtitle_track = Some(11);
+    state.on_event(tracks_event());
+    assert_eq!(state.snapshot().active_subtitle_track, Some(11));
+}
+
+#[test]
+fn error_event_records_message_and_stops() {
+    let mut state = PlayerState::new(&config());
+    state.begin_load(MediaSource::Uri("https://x/y".into()), None);
+    let effects = state.on_event(PlaybackEvent::Error("boom".into()));
+    assert_eq!(state.snapshot().status, PlaybackStatus::Stopped);
+    assert_eq!(state.snapshot().last_error.as_deref(), Some("boom"));
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, StateEffect::Osd(msg) if msg.contains("boom")))
+    );
+}
+
+// ------------------------------------------------------------------
+// Controller behavior
+// ------------------------------------------------------------------
+
+#[test]
+fn open_source_scans_siblings_and_resumes() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = media_file(dir.path(), "a.mp4");
+    let b = media_file(dir.path(), "b.mkv");
+    let c = media_file(dir.path(), "c.mp3");
+    std::fs::write(dir.path().join("notes.txt"), b"x").unwrap();
+
+    let db = LibraryDb::open_in_memory().unwrap();
+    let b_uri = MediaSource::LocalPath(b.clone()).storage_uri();
+    db.record_play(&b_uri, "b.mkv", 300.0).unwrap();
+    db.save_position(&b_uri, "b.mkv", 42.0, 300.0, Some(2), Some(10), Some(11))
+        .unwrap();
+
+    let mut h = Harness::with_db(db, config());
+    let events = h.controller.open_source(MediaSource::LocalPath(b.clone()));
+    assert!(events.contains(&ControllerEvent::PlaylistChanged));
+    assert_eq!(h.controller.playlist().len(), 3);
+    assert_eq!(
+        h.controller
+            .playlist()
+            .items()
+            .iter()
+            .map(|i| i.title.clone())
+            .collect::<Vec<_>>(),
+        vec!["a.mp4", "b.mkv", "c.mp3"]
+    );
+    assert_eq!(h.controller.playlist().current_index(), Some(1));
+    assert_eq!(h.controller.snapshot().status, PlaybackStatus::Loading);
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::Load {
+            source: MediaSource::LocalPath(b.clone()),
+            start_position_secs: Some(42.0),
+        })
+    );
+
+    // MediaLoaded -> OSD resume notice, play count increment, track restore.
+    let events = h
+        .controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("b.mkv", 300.0, true)));
+    assert!(events.contains(&ControllerEvent::Osd("Resumed at 0:42".into())));
+    assert_eq!(h.controller.snapshot().status, PlaybackStatus::Playing);
+    assert_eq!(h.controller.snapshot().position, 42.0);
+    let restore: Vec<_> = h.drain_commands();
+    assert_eq!(
+        restore,
+        vec![
+            PlaybackCommand::SetAudioTrack(Some(2)),
+            PlaybackCommand::SetSubtitleTrack(Some(10)),
+            PlaybackCommand::SetSecondarySubtitleTrack(Some(11)),
+        ]
+    );
+    let resume = h.controller.db().get_resume(&b_uri).unwrap().unwrap();
+    assert_eq!(resume.position_secs, 42.0);
+
+    // Tracks event keeps the restored selections.
+    h.controller.handle_backend_event(tracks_event());
+    assert_eq!(h.controller.snapshot().active_audio_track, Some(2));
+    assert_eq!(h.controller.snapshot().active_subtitle_track, Some(10));
+    assert_eq!(
+        h.controller.snapshot().active_secondary_subtitle_track,
+        Some(11)
+    );
+
+    // Every 5 seconds the position is persisted.
+    h.controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 46.9,
+            duration: 300.0,
+        });
+    assert_eq!(
+        h.controller.db().resume_position(&b_uri).unwrap(),
+        Some(42.0)
+    );
+    h.controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 47.0,
+            duration: 300.0,
+        });
+    assert_eq!(
+        h.controller.db().resume_position(&b_uri).unwrap(),
+        Some(47.0)
+    );
+    let _ = (a, c);
+}
+
+#[test]
+fn resume_is_ignored_near_start_and_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = LibraryDb::open_in_memory().unwrap();
+    let cases = [
+        ("start.mp4", 4.0, 100.0),
+        ("end.mp4", 95.0, 100.0),
+        ("edge.mp4", 90.5, 100.0),
+        ("middle.mp4", 50.0, 100.0),
+    ];
+    for (name, pos, dur) in cases {
+        let path = dir.path().join(name);
+        std::fs::write(&path, b"x").unwrap();
+        let uri = MediaSource::LocalPath(path).storage_uri();
+        db.save_position(&uri, name, pos, dur, None, None, None)
+            .unwrap();
+    }
+    let mut h = Harness::with_db(db, config());
+    let resolve = |h: &mut Harness, path: &Path| -> Option<f64> {
+        let _ = h.drain_commands();
+        h.controller
+            .open_source(MediaSource::LocalPath(path.to_path_buf()));
+        match h.take_command() {
+            Some(PlaybackCommand::Load {
+                start_position_secs,
+                ..
+            }) => start_position_secs,
+            other => panic!("expected Load, got {other:?}"),
+        }
+    };
+    for (name, expected) in [
+        ("start.mp4", None),
+        ("end.mp4", None),
+        ("edge.mp4", None),
+        ("middle.mp4", Some(50.0)),
+    ] {
+        assert_eq!(resolve(&mut h, &dir.path().join(name)), expected, "{name}");
+    }
+
+    // Resume disabled in config ignores saved positions entirely.
+    let mut cfg = config();
+    cfg.resume_playback = false;
+    let mut h = Harness::with_db(LibraryDb::open_in_memory().unwrap(), cfg);
+    let path = dir.path().join("middle.mp4");
+    assert_eq!(resolve(&mut h, &path), None);
+}
+
+#[test]
+fn disabling_resume_ignores_existing_history() {
+    let db = LibraryDb::open_in_memory().unwrap();
+    let uri = MediaSource::Uri("https://example.com/movie.mkv".into()).storage_uri();
+    db.save_position(&uri, "movie.mkv", 60.0, 200.0, None, None, None)
+        .unwrap();
+    let mut cfg = config();
+    cfg.resume_playback = false;
+    let mut h = Harness::with_db(db, cfg);
+    h.controller
+        .open_source(MediaSource::Uri("https://example.com/movie.mkv".into()));
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::Load {
+            source: MediaSource::Uri("https://example.com/movie.mkv".into()),
+            start_position_secs: None,
+        })
+    );
+}
+
+#[test]
+fn auto_advance_repeat_all_wraps_and_repeat_one_replays() {
+    let mut h = Harness::new(config());
+    let sources = vec![
+        MediaSource::Uri("https://x/1".into()),
+        MediaSource::Uri("https://x/2".into()),
+        MediaSource::Uri("https://x/3".into()),
+    ];
+    h.controller.load_playlist_and_play(sources.clone(), 2);
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::Load {
+            source: sources[2].clone(),
+            start_position_secs: None,
+        })
+    );
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("3", 30.0, true)));
+
+    // RepeatOff at the last item stops without loading anything else.
+    let events = h.controller.handle_backend_event(PlaybackEvent::EndOfFile {
+        reason: EofReason::Eof,
+    });
+    assert_eq!(h.controller.snapshot().status, PlaybackStatus::Stopped);
+    assert!(h.take_command().is_none());
+    assert!(events.contains(&ControllerEvent::StateChanged));
+
+    // Switch to RepeatAll: EOF on the last item wraps to the first.
+    let _ = h.controller.cycle_repeat_mode(); // Off -> RepeatAll
+    assert_eq!(h.controller.snapshot().repeat_mode, RepeatMode::RepeatAll);
+    h.controller.play_index(2);
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("3", 30.0, true)));
+    let events = h.controller.handle_backend_event(PlaybackEvent::EndOfFile {
+        reason: EofReason::Eof,
+    });
+    assert!(events.contains(&ControllerEvent::PlaylistChanged));
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::Load {
+            source: sources[0].clone(),
+            start_position_secs: None,
+        })
+    );
+    assert_eq!(h.controller.playlist().current_index(), Some(0));
+
+    // RepeatOne repeats the current item from the beginning.
+    let _ = h.controller.cycle_repeat_mode(); // -> RepeatOne
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("1", 30.0, true)));
+    h.controller.handle_backend_event(PlaybackEvent::EndOfFile {
+        reason: EofReason::Eof,
+    });
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::Load {
+            source: sources[0].clone(),
+            start_position_secs: None,
+        })
+    );
+    assert_eq!(h.controller.playlist().current_index(), Some(0));
+}
+
+#[test]
+fn manual_next_previous_and_wrap() {
+    let mut h = Harness::new(config());
+    let sources = vec![
+        MediaSource::Uri("https://x/1".into()),
+        MediaSource::Uri("https://x/2".into()),
+        MediaSource::Uri("https://x/3".into()),
+    ];
+    h.controller.load_playlist_and_play(sources.clone(), 0);
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("1", 60.0, true)));
+    let _ = h.drain_commands();
+
+    h.controller.next_track();
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::Load {
+            source: sources[1].clone(),
+            start_position_secs: None,
+        })
+    );
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("2", 60.0, true)));
+    let _ = h.drain_commands();
+
+    h.controller.previous_track();
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::Load {
+            source: sources[0].clone(),
+            start_position_secs: None,
+        })
+    );
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("1", 60.0, true)));
+    let _ = h.drain_commands();
+
+    // Previous at the first item restarts it.
+    h.controller.previous_track();
+    assert_eq!(h.take_command(), Some(PlaybackCommand::SeekAbsolute(0.0)));
+
+    // RepeatAll wraps backwards from the first item to the last.
+    h.controller.set_repeat_mode(RepeatMode::RepeatAll);
+    h.controller.previous_track();
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::Load {
+            source: sources[2].clone(),
+            start_position_secs: None,
+        })
+    );
+}
+
+#[test]
+fn volume_speed_and_mute_commands_clamp() {
+    let mut h = Harness::new(config());
+    let events = h.controller.set_volume(180.0);
+    assert_eq!(h.take_command(), Some(PlaybackCommand::SetVolume(150.0)));
+    assert_eq!(h.controller.snapshot().volume, 150.0);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, ControllerEvent::Osd(m) if m == "Volume 150%"))
+    );
+
+    h.controller.adjust_volume(-15.0);
+    assert_eq!(h.take_command(), Some(PlaybackCommand::SetVolume(135.0)));
+
+    h.controller.set_volume(-10.0);
+    assert_eq!(h.take_command(), Some(PlaybackCommand::SetVolume(0.0)));
+    assert_eq!(h.controller.snapshot().volume, 0.0);
+
+    h.controller.toggle_mute();
+    assert_eq!(h.take_command(), Some(PlaybackCommand::SetMute(true)));
+    assert!(h.controller.snapshot().muted);
+    h.controller.toggle_mute();
+    assert_eq!(h.take_command(), Some(PlaybackCommand::SetMute(false)));
+    assert!(!h.controller.snapshot().muted);
+
+    h.controller.set_speed(0.1);
+    assert_eq!(h.take_command(), Some(PlaybackCommand::SetSpeed(0.25)));
+    assert_eq!(h.controller.snapshot().speed, 0.25);
+    h.controller.adjust_speed(0.25);
+    assert_eq!(h.take_command(), Some(PlaybackCommand::SetSpeed(0.5)));
+    let events = h.controller.set_speed(9.0);
+    assert_eq!(h.take_command(), Some(PlaybackCommand::SetSpeed(4.0)));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, ControllerEvent::Osd(m) if m == "Speed 4.0x"))
+    );
+    h.controller.reset_speed();
+    assert_eq!(h.take_command(), Some(PlaybackCommand::SetSpeed(1.0)));
+    assert_eq!(h.controller.snapshot().speed, 1.0);
+}
+
+#[test]
+fn track_cycling_for_audio_and_dual_subtitles() {
+    let mut h = Harness::new(config());
+    h.controller
+        .load_playlist_and_play(vec![MediaSource::Uri("https://x/movie.mkv".into())], 0);
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("movie", 60.0, true)));
+    h.controller.handle_backend_event(tracks_event());
+    let _ = h.drain_commands();
+    assert_eq!(h.controller.snapshot().active_audio_track, Some(1));
+
+    // Audio cycle: 1 -> 2 -> Off -> 1.
+    h.controller.cycle_audio_track();
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::SetAudioTrack(Some(2)))
+    );
+    h.controller.cycle_audio_track();
+    assert_eq!(h.take_command(), Some(PlaybackCommand::SetAudioTrack(None)));
+    h.controller.cycle_audio_track();
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::SetAudioTrack(Some(1)))
+    );
+
+    // Subtitle cycle starts at the first track when currently off.
+    h.controller.cycle_subtitle_track();
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::SetSubtitleTrack(Some(10)))
+    );
+    assert_eq!(h.controller.snapshot().active_subtitle_track, Some(10));
+
+    // Secondary subtitle skips the primary track: 11 only, then off.
+    h.controller.cycle_secondary_subtitle_track();
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::SetSecondarySubtitleTrack(Some(11)))
+    );
+    assert_eq!(
+        h.controller.snapshot().active_secondary_subtitle_track,
+        Some(11)
+    );
+    h.controller.cycle_secondary_subtitle_track();
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::SetSecondarySubtitleTrack(None))
+    );
+
+    // Selecting the secondary as primary clears the secondary first.
+    h.controller.set_secondary_subtitle_track(Some(11));
+    let _ = h.drain_commands();
+    h.controller.set_subtitle_track(Some(11));
+    assert_eq!(
+        h.drain_commands(),
+        vec![
+            PlaybackCommand::SetSecondarySubtitleTrack(None),
+            PlaybackCommand::SetSubtitleTrack(Some(11)),
+        ]
+    );
+    assert_eq!(h.controller.snapshot().active_subtitle_track, Some(11));
+    assert_eq!(
+        h.controller.snapshot().active_secondary_subtitle_track,
+        None
+    );
+
+    // Cycling primary now skips the secondary (if any) and wraps through Off.
+    h.controller.set_secondary_subtitle_track(Some(10));
+    let _ = h.drain_commands();
+    h.controller.cycle_subtitle_track();
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::SetSubtitleTrack(None))
+    );
+
+    // Subtitle delay.
+    h.controller.adjust_subtitle_delay(0.1);
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::SetSubtitleDelay(0.1))
+    );
+    assert!((h.controller.snapshot().subtitle_delay - 0.1).abs() < 1e-9);
+    h.controller.adjust_subtitle_delay(0.2);
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::SetSubtitleDelay(0.3))
+    );
+    let events = h.controller.set_subtitle_delay(1000.0);
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::SetSubtitleDelay(60.0))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, ControllerEvent::Osd(m) if m == "Subtitle delay +60.0s"))
+    );
+
+    // External subtitle.
+    h.controller
+        .add_external_subtitle(PathBuf::from("/tmp/extra.srt"));
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::AddExternalSubtitle(PathBuf::from(
+            "/tmp/extra.srt"
+        )))
+    );
+}
+
+#[test]
+fn pause_persists_position_and_resume_continues_from_there() {
+    let db = LibraryDb::open_in_memory().unwrap();
+    let mut h = Harness::with_db(db, config());
+    let source = MediaSource::Uri("https://x/movie.mkv".into());
+    h.controller.load_playlist_and_play(vec![source.clone()], 0);
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("movie", 100.0, true)));
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 37.5,
+            duration: 100.0,
+        });
+    let events = h.controller.pause();
+    assert!(events.contains(&ControllerEvent::HistoryChanged));
+    assert_eq!(h.take_command(), Some(PlaybackCommand::Pause));
+    assert_eq!(h.controller.snapshot().status, PlaybackStatus::Paused);
+
+    let uri = source.storage_uri();
+    assert_eq!(h.controller.db().resume_position(&uri).unwrap(), Some(37.5));
+    let history = h.controller.history(5);
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].position_secs, 37.5);
+
+    // Resume: reloading the same source starts at the stored position.
+    h.controller.play_index(0);
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::Load {
+            source: source.clone(),
+            start_position_secs: Some(37.5),
+        })
+    );
+    // play() on a paused player sends Play without reloading.
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("movie", 100.0, true)));
+    let _ = h.drain_commands();
+    h.controller.pause();
+    let _ = h.drain_commands();
+    let events = h.controller.play();
+    assert_eq!(h.take_command(), Some(PlaybackCommand::Play));
+    assert_eq!(h.controller.snapshot().status, PlaybackStatus::Playing);
+    assert!(events.contains(&ControllerEvent::StateChanged));
+}
+
+#[test]
+fn seek_and_resize_and_hwdec_commands() {
+    let mut h = Harness::new(config());
+    h.controller
+        .load_playlist_and_play(vec![MediaSource::Uri("https://x/v".into())], 0);
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("v", 100.0, true)));
+    let _ = h.drain_commands();
+
+    h.controller.seek_absolute(150.0);
+    assert_eq!(h.take_command(), Some(PlaybackCommand::SeekAbsolute(100.0)));
+    h.controller.seek_relative(-30.0);
+    assert_eq!(h.take_command(), Some(PlaybackCommand::SeekAbsolute(70.0)));
+    h.controller.seek_relative(-500.0);
+    assert_eq!(h.take_command(), Some(PlaybackCommand::SeekAbsolute(0.0)));
+    h.controller.resize_viewport(1920, 1080);
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::ResizeViewport {
+            width: 1920,
+            height: 1080
+        })
+    );
+    h.controller.resize_viewport(0, 0);
+    assert!(h.take_command().is_none());
+
+    h.controller.set_hwdec(HwDecMode::NvDec);
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::SetHwDecMode(HwDecMode::NvDec))
+    );
+    assert_eq!(h.controller.snapshot().hwdec_requested, HwDecMode::NvDec);
+
+    h.controller
+        .handle_backend_event(PlaybackEvent::StatsUpdated(MediaStats {
+            hwdec_current: "vaapi".into(),
+            video_codec: "h264".into(),
+            fps: 59.94,
+            dropped_frames: 2,
+            ..MediaStats::default()
+        }));
+    assert_eq!(h.controller.snapshot().hwdec_current, "vaapi");
+    assert_eq!(h.controller.snapshot().hwdec_badge(), "VA-API");
+    assert_eq!(h.controller.snapshot().stats.dropped_frames, 2);
+}
+
+#[test]
+fn playlist_remove_move_and_clear() {
+    let mut h = Harness::new(config());
+    let sources = vec![
+        MediaSource::Uri("https://x/1".into()),
+        MediaSource::Uri("https://x/2".into()),
+        MediaSource::Uri("https://x/3".into()),
+    ];
+    h.controller.load_playlist_and_play(sources.clone(), 1);
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("2", 20.0, true)));
+    let _ = h.drain_commands();
+
+    // Removing the current item starts the next one.
+    let events = h.controller.remove_playlist_item(1);
+    assert!(events.contains(&ControllerEvent::PlaylistChanged));
+    assert_eq!(h.controller.playlist().len(), 2);
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::Load {
+            source: sources[2].clone(),
+            start_position_secs: None,
+        })
+    );
+    assert_eq!(h.controller.playlist().current_index(), Some(1));
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("3", 20.0, true)));
+    let _ = h.drain_commands();
+
+    // Removing a non-current item keeps playback untouched.
+    h.controller.remove_playlist_item(0);
+    assert!(h.take_command().is_none());
+    assert_eq!(h.controller.snapshot().title, "3");
+    assert_eq!(h.controller.playlist().len(), 1);
+
+    // Removing the last playing item returns to idle.
+    let events = h.controller.remove_playlist_item(0);
+    assert!(h.controller.playlist().is_empty());
+    assert_eq!(h.controller.snapshot().status, PlaybackStatus::Idle);
+    assert_eq!(h.take_command(), Some(PlaybackCommand::Stop));
+    assert!(events.contains(&ControllerEvent::StateChanged));
+}
+
+#[test]
+fn playlist_move_reorders_and_persists() {
+    let mut h = Harness::new(config());
+    let sources = vec![
+        MediaSource::Uri("https://x/1".into()),
+        MediaSource::Uri("https://x/2".into()),
+        MediaSource::Uri("https://x/3".into()),
+    ];
+    h.controller.load_playlist_and_play(sources, 0);
+    let _ = h
+        .controller
+        .enqueue_sources(vec![MediaSource::Uri("https://x/4".into())]);
+    let events = h.controller.move_playlist_item(3, 0);
+    assert!(events.contains(&ControllerEvent::PlaylistChanged));
+    let titles: Vec<_> = h
+        .controller
+        .playlist()
+        .items()
+        .iter()
+        .map(|item| item.title.clone())
+        .collect();
+    assert_eq!(titles, vec!["4", "1", "2", "3"]);
+    assert_eq!(h.controller.playlist().current_index(), Some(1));
+    assert!(h.controller.move_playlist_item(1, 99).is_empty());
+
+    let events = h.controller.clear_playlist();
+    assert!(events.contains(&ControllerEvent::PlaylistChanged));
+    assert_eq!(h.controller.playlist().len(), 0);
+    assert_eq!(h.controller.snapshot().status, PlaybackStatus::Idle);
+}
+
+#[test]
+fn enqueue_starts_when_idle_and_appends_when_playing() {
+    let mut h = Harness::new(config());
+    let events = h
+        .controller
+        .enqueue_sources(vec![MediaSource::Uri("https://x/1".into())]);
+    assert!(events.contains(&ControllerEvent::PlaylistChanged));
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::Load {
+            source: MediaSource::Uri("https://x/1".into()),
+            start_position_secs: None,
+        })
+    );
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("1", 30.0, true)));
+    let _ = h.drain_commands();
+
+    let events = h.controller.enqueue_sources(vec![
+        MediaSource::Uri("https://x/2".into()),
+        MediaSource::Uri("https://x/3".into()),
+    ]);
+    assert_eq!(events, vec![ControllerEvent::PlaylistChanged]);
+    assert!(h.take_command().is_none());
+    assert_eq!(h.controller.playlist().len(), 3);
+    assert_eq!(h.controller.playlist().current_index(), Some(0));
+
+    // enqueue_and_play jumps straight to the new item.
+    h.controller
+        .enqueue_and_play(MediaSource::Uri("https://x/4".into()));
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::Load {
+            source: MediaSource::Uri("https://x/4".into()),
+            start_position_secs: None,
+        })
+    );
+    assert_eq!(h.controller.playlist().current_index(), Some(3));
+}
+
+#[test]
+fn open_directory_plays_first_media_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = media_file(dir.path(), "a.mp4");
+    media_file(dir.path(), "b.mkv");
+    std::fs::write(dir.path().join("sub.srt"), b"x").unwrap();
+    let mut h = Harness::new(config());
+    h.controller
+        .open_source(MediaSource::LocalPath(dir.path().to_path_buf()));
+    assert_eq!(h.controller.playlist().len(), 2);
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::Load {
+            source: MediaSource::LocalPath(first),
+            start_position_secs: None,
+        })
+    );
+}
+
+#[test]
+fn open_empty_directory_reports_osd() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = Harness::new(config());
+    let events = h
+        .controller
+        .open_source(MediaSource::LocalPath(dir.path().to_path_buf()));
+    assert_eq!(
+        events,
+        vec![ControllerEvent::Osd("No playable media found".into())]
+    );
+    assert!(h.take_command().is_none());
+}
+
+#[test]
+fn stop_persists_and_toggle_restarts_from_saved_position() {
+    let mut h = Harness::new(config());
+    let source = MediaSource::Uri("https://x/movie.mkv".into());
+    h.controller.load_playlist_and_play(vec![source.clone()], 0);
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("movie", 100.0, true)));
+    h.controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 25.0,
+            duration: 100.0,
+        });
+    let _ = h.drain_commands();
+    h.controller.stop();
+    assert_eq!(h.take_command(), Some(PlaybackCommand::Stop));
+    assert_eq!(h.controller.snapshot().status, PlaybackStatus::Stopped);
+    assert_eq!(
+        h.controller
+            .db()
+            .resume_position(&source.storage_uri())
+            .unwrap(),
+        Some(25.0)
+    );
+
+    // Toggle from Stopped reloads the current item and resumes at 0:25.
+    h.controller.toggle_pause();
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::Load {
+            source,
+            start_position_secs: Some(25.0),
+        })
+    );
+}
+
+#[test]
+fn backend_errors_are_reported_through_commands() {
+    struct FailingBackend {
+        events: Receiver<PlaybackEvent>,
+    }
+    impl PlaybackBackend for FailingBackend {
+        fn send_command(&self, _cmd: PlaybackCommand) -> Result<(), CoreError> {
+            Err(CoreError::Backend("engine unavailable".into()))
+        }
+        fn subscribe_events(&self) -> Receiver<PlaybackEvent> {
+            self.events.clone()
+        }
+        fn shutdown(&self) {}
+    }
+    let (_tx, rx) = crossbeam_channel::unbounded();
+    let backend = Arc::new(FailingBackend { events: rx });
+    let db = LibraryDb::open_in_memory().unwrap();
+    let mut controller = PlaybackController::new(backend, db, config());
+    let events = controller.open_source(MediaSource::Uri("https://x/a".into()));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, ControllerEvent::Osd(m) if m.contains("engine unavailable")))
+    );
+    assert!(controller.snapshot().last_error.is_some());
+}
+
+#[test]
+fn snapshot_tracks_buffering_and_resets_it() {
+    let mut state = PlayerState::new(&config());
+    state.begin_load(MediaSource::Uri("https://x/stream".into()), None);
+    state.on_event(PlaybackEvent::BufferingChanged {
+        buffering: true,
+        percent: Some(42),
+    });
+    assert!(state.snapshot().buffering);
+    assert_eq!(state.snapshot().buffering_percent, Some(42));
+    state.on_event(PlaybackEvent::BufferingChanged {
+        buffering: true,
+        percent: Some(77),
+    });
+    assert_eq!(state.snapshot().buffering_percent, Some(77));
+    state.on_event(PlaybackEvent::BufferingChanged {
+        buffering: false,
+        percent: Some(100),
+    });
+    assert!(!state.snapshot().buffering);
+    assert_eq!(state.snapshot().buffering_percent, None);
+
+    state.on_event(PlaybackEvent::BufferingChanged {
+        buffering: true,
+        percent: Some(12),
+    });
+    state.begin_load(MediaSource::Uri("https://x/next".into()), None);
+    assert!(!state.snapshot().buffering);
+    assert_eq!(state.snapshot().buffering_percent, None);
+
+    state.on_event(PlaybackEvent::BufferingChanged {
+        buffering: true,
+        percent: Some(30),
+    });
+    state.on_event(PlaybackEvent::EndOfFile {
+        reason: EofReason::Eof,
+    });
+    assert!(!state.snapshot().buffering);
+    assert_eq!(state.snapshot().buffering_percent, None);
+
+    // Default repeat mode initializes both playlist and snapshot.
+    let mut configured = config();
+    configured.default_repeat_mode = RepeatMode::Shuffle;
+    let state = PlayerState::new(&configured);
+    assert_eq!(state.playlist().repeat_mode(), RepeatMode::Shuffle);
+    assert_eq!(state.snapshot().repeat_mode, RepeatMode::Shuffle);
+}
+
+#[test]
+fn update_config_persists_and_emits_live_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("config.toml");
+    let mut h = Harness::with_config_path(config(), config_path.clone());
+    let next = Config {
+        hwdec: HwDecMode::NvDec,
+        volume: 55.0,
+        speed: 1.5,
+        default_repeat_mode: RepeatMode::RepeatAll,
+        subtitles: crate::config::SubtitleConfig {
+            font: "Maple Mono".into(),
+            font_size: 48.0,
+            secondary_font_size: 30.0,
+            codepage: "utf-8".into(),
+            delay_step: 0.25,
+            auto_load: false,
+            ..crate::config::SubtitleConfig::default()
+        },
+        ..Config::default()
+    };
+    let events = h.controller.update_config(next.clone()).unwrap();
+    assert!(events.contains(&ControllerEvent::StateChanged));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, ControllerEvent::Osd(m) if m.contains("Settings")))
+    );
+    assert_eq!(
+        h.drain_commands(),
+        vec![
+            PlaybackCommand::SetHwDecMode(HwDecMode::NvDec),
+            PlaybackCommand::UpdateSubtitleStyle(next.subtitles.clone()),
+            PlaybackCommand::SetVolume(55.0),
+            PlaybackCommand::SetSpeed(1.5),
+            PlaybackCommand::SetDeinterlace(next.video.deinterlace),
+            PlaybackCommand::SetToneMapping(next.video.tone_mapping),
+            PlaybackCommand::SetDeband(next.video.deband),
+            PlaybackCommand::SetInterpolation(next.video.interpolation),
+            PlaybackCommand::SetGlslShaders(Vec::new()),
+            PlaybackCommand::SetPreferredLanguages {
+                audio: next.audio.preferred_languages.clone(),
+                subtitle: next.subtitles.preferred_languages.clone(),
+            },
+            PlaybackCommand::SetAudioNormalization(next.audio.normalization),
+            PlaybackCommand::UpdateNetworkConfig(next.network.clone()),
+        ]
+    );
+    assert_eq!(h.controller.config(), &next);
+    assert_eq!(h.controller.snapshot().repeat_mode, RepeatMode::RepeatAll);
+    assert_eq!(h.controller.snapshot().volume, 55.0);
+    assert_eq!(h.controller.snapshot().speed, 1.5);
+    assert_eq!(h.controller.snapshot().hwdec_requested, HwDecMode::NvDec);
+    let persisted = Config::load_from(&config_path).unwrap();
+    assert_eq!(persisted, next);
+}
+
+#[test]
+fn runtime_preferences_persist_on_shutdown_but_ad_hoc_speed_does_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("config.toml");
+    let mut h = Harness::with_config_path(config(), config_path.clone());
+    h.controller.set_volume(42.0);
+    h.controller.set_hwdec(HwDecMode::VaApi);
+    h.controller.set_repeat_mode(RepeatMode::RepeatOne);
+    h.controller.set_window_size(1600, 900);
+    h.controller.set_speed(2.5);
+    h.controller.adjust_speed(0.25);
+    assert_eq!(h.controller.config().speed, 1.0);
+    h.controller.shutdown();
+    let persisted = Config::load_from(&config_path).unwrap();
+    assert_eq!(persisted.volume, 42.0);
+    assert_eq!(persisted.hwdec, HwDecMode::VaApi);
+    assert_eq!(persisted.default_repeat_mode, RepeatMode::RepeatOne);
+    assert_eq!(persisted.window_width, Some(1600));
+    assert_eq!(persisted.window_height, Some(900));
+    assert_eq!(persisted.speed, 1.0);
+    // Config is not written again after shutdown; idempotent.
+    h.controller.set_volume(10.0);
+    h.controller.shutdown();
+    assert_eq!(Config::load_from(&config_path).unwrap().volume, 42.0);
+}
+
+#[test]
+fn open_source_with_subtitles_defers_until_media_loaded() {
+    let dir = tempfile::tempdir().unwrap();
+    let media = media_file(dir.path(), "movie.mp4");
+    let sub1 = dir.path().join("movie.en.srt");
+    let sub2 = dir.path().join("movie.zh.ass");
+    std::fs::write(&sub1, b"1").unwrap();
+    std::fs::write(&sub2, b"2").unwrap();
+    let mut h = Harness::new(config());
+    assert_eq!(h.controller.snapshot().source, None);
+    h.controller.open_source_with_subtitles(
+        MediaSource::LocalPath(media.clone()),
+        vec![sub1.clone(), sub2.clone()],
+    );
+    let commands = h.drain_commands();
+    assert_eq!(
+        commands,
+        vec![PlaybackCommand::Load {
+            source: MediaSource::LocalPath(media),
+            start_position_secs: None,
+        }]
+    );
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "movie.mp4",
+            120.0,
+            true,
+        )));
+    assert_eq!(
+        h.drain_commands(),
+        vec![
+            PlaybackCommand::AddExternalSubtitle(sub1),
+            PlaybackCommand::AddExternalSubtitle(sub2),
+        ]
+    );
+    // Pending subtitles are flushed once.
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "movie.mp4",
+            120.0,
+            true,
+        )));
+    assert!(h.drain_commands().is_empty());
+    let _ = &mut h;
+}
+
+#[test]
+fn open_url_validates_and_supports_play_now_and_enqueue() {
+    let mut h = Harness::new(config());
+    for invalid in [
+        "",
+        "   ",
+        "not a url",
+        "http://",
+        "://host/path",
+        "ht tp://x",
+    ] {
+        let events = h.controller.open_url(invalid, false);
+        assert!(
+            events.iter().any(
+                |event| matches!(event, ControllerEvent::Osd(message) if message.contains("URL"))
+            ),
+            "expected URL error for {invalid:?}, got {events:?}"
+        );
+        assert!(h.drain_commands().is_empty());
+    }
+
+    let events = h
+        .controller
+        .open_url("https://example.com/live.m3u8", false);
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, ControllerEvent::PlaylistChanged))
+    );
+    assert_eq!(h.controller.playlist().len(), 1);
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::Load {
+            source: MediaSource::Uri("https://example.com/live.m3u8".into()),
+            start_position_secs: None,
+        })
+    );
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("live.m3u8", 0.0, true)));
+    let _ = h.drain_commands();
+
+    let events = h
+        .controller
+        .open_url("  rtsp://camera.local/stream  ", true);
+    assert!(events.contains(&ControllerEvent::PlaylistChanged));
+    assert_eq!(h.controller.playlist().len(), 2);
+    assert_eq!(
+        h.controller.playlist().items()[1].source,
+        MediaSource::Uri("rtsp://camera.local/stream".into())
+    );
+    assert!(h.take_command().is_none());
+}
+
+#[test]
+fn saved_playlist_workflow() {
+    let mut h = Harness::new(config());
+    let sources = vec![
+        MediaSource::Uri("https://x/one.mp4".into()),
+        MediaSource::Uri("https://x/two.mp4".into()),
+    ];
+    h.controller.load_playlist_and_play(sources, 1);
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("two.mp4", 80.0, true)));
+    let _ = h.drain_commands();
+
+    let events = h.controller.create_saved_playlist("Favorites");
+    assert!(events.contains(&ControllerEvent::SavedPlaylistsChanged));
+    assert_eq!(h.controller.saved_playlists().len(), 1);
+    let id = h.controller.saved_playlists()[0].id;
+
+    let events = h.controller.add_current_to_playlist(id);
+    assert!(events.contains(&ControllerEvent::SavedPlaylistsChanged));
+    let items = h.controller.saved_playlist_items(id);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].title, "two.mp4");
+    assert_eq!(items[0].duration_secs, Some(80.0));
+
+    h.controller.save_queue_as_playlist("Full Queue");
+    let lists = h.controller.saved_playlists();
+    assert_eq!(lists.len(), 2);
+    let full = lists
+        .iter()
+        .find(|playlist| playlist.name == "Full Queue")
+        .unwrap()
+        .clone();
+    assert_eq!(full.item_count, 2);
+
+    let events = h.controller.rename_saved_playlist(id, "Road Trip");
+    assert!(events.contains(&ControllerEvent::SavedPlaylistsChanged));
+    assert!(
+        h.controller
+            .saved_playlists()
+            .iter()
+            .any(|p| p.name == "Road Trip")
+    );
+
+    let events = h.controller.remove_saved_playlist_item(full.id, 0);
+    assert!(events.contains(&ControllerEvent::SavedPlaylistsChanged));
+    let remaining = h.controller.saved_playlist_items(full.id);
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].title, "two.mp4");
+
+    h.controller.clear_playlist();
+    let _ = h.drain_commands();
+    let events = h.controller.load_saved_playlist(full.id);
+    assert!(events.contains(&ControllerEvent::PlaylistChanged));
+    assert_eq!(h.controller.playlist().len(), 1);
+    assert_eq!(h.controller.playlist().current_index(), Some(0));
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::Load {
+            source: MediaSource::Uri("https://x/two.mp4".into()),
+            start_position_secs: None,
+        })
+    );
+
+    let events = h.controller.delete_saved_playlist(full.id);
+    assert!(events.contains(&ControllerEvent::SavedPlaylistsChanged));
+    assert_eq!(h.controller.saved_playlists().len(), 1);
+
+    let events = h.controller.create_saved_playlist("__lumina_saved_queue__");
+    assert!(events.iter().any(|e| matches!(e, ControllerEvent::Osd(_))));
+    assert!(!events.contains(&ControllerEvent::SavedPlaylistsChanged));
+}
+
+#[test]
+fn m3u_import_and_export_through_controller() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = media_file(dir.path(), "a.mp4");
+    let b = media_file(dir.path(), "b.mp4");
+    let playlist_path = dir.path().join("mix.m3u8");
+    std::fs::write(
+        &playlist_path,
+        "#EXTM3U\n#EXTINF:12.5,First\n a.mp4\n#EXTINF:-1,Stream\nhttps://example.com/live\n",
+    )
+    .unwrap();
+    let mut h = Harness::new(config());
+    let events = h.controller.import_m3u_file(&playlist_path, false);
+    assert!(events.contains(&ControllerEvent::PlaylistChanged));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, ControllerEvent::Osd(m) if m.contains("Imported 2")))
+    );
+    let items = h.controller.playlist().items().to_vec();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].source, MediaSource::LocalPath(a.clone()));
+    assert_eq!(items[0].title, "First");
+    assert_eq!(items[0].duration_secs, Some(12.5));
+    assert_eq!(
+        items[1].source,
+        MediaSource::Uri("https://example.com/live".into())
+    );
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::Load {
+            source: MediaSource::LocalPath(a),
+            start_position_secs: None,
+        })
+    );
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("First", 12.5, true)));
+    let _ = h.drain_commands();
+
+    let export_path = dir.path().join("exported.m3u");
+    h.controller.export_queue_to_m3u(&export_path).unwrap();
+    let text = std::fs::read_to_string(&export_path).unwrap();
+    assert!(text.starts_with("#EXTM3U\n"));
+    assert!(text.contains("#EXTINF:13,First\n"));
+    assert!(
+        text.contains(
+            &std::fs::canonicalize(dir.path().join("a.mp4"))
+                .unwrap()
+                .to_string_lossy()
+                .to_string()
+        )
+    );
+    assert!(text.contains("#EXTINF:-1,Stream\nhttps://example.com/live\n"));
+
+    // Importing with enqueue appends preserving titles.
+    let second = dir.path().join("second.m3u");
+    std::fs::write(&second, "#EXTM3U\n#EXTINF:5,Second\nb.mp4\n").unwrap();
+    let events = h.controller.import_m3u_file(&second, true);
+    assert!(events.contains(&ControllerEvent::PlaylistChanged));
+    assert_eq!(h.controller.playlist().len(), 3);
+    assert_eq!(h.controller.playlist().items()[2].title, "Second");
+    match &h.controller.playlist().items()[2].source {
+        MediaSource::LocalPath(path) => {
+            assert_eq!(std::fs::canonicalize(path).unwrap(), b);
+        }
+        other => panic!("expected local path, got {other:?}"),
+    }
+}
+
+#[test]
+fn shutdown_persists_position_and_queue_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let items = [
+        PlaylistItem::new(MediaSource::LocalPath(media_file(dir.path(), "a.mp4"))),
+        PlaylistItem::new(MediaSource::LocalPath(media_file(dir.path(), "b.mp4"))),
+    ];
+    let db_path = dir.path().join("library.db");
+    {
+        let mut h = Harness::with_db(LibraryDb::open(&db_path).unwrap(), config());
+        h.controller
+            .load_playlist_and_play(items.iter().map(|i| i.source.clone()).collect(), 1);
+        h.controller
+            .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("b.mp4", 80.0, true)));
+        h.controller
+            .handle_backend_event(PlaybackEvent::PositionChanged {
+                position: 33.0,
+                duration: 80.0,
+            });
+        h.controller.shutdown();
+        h.controller.shutdown();
+        assert!(h.shutdown.load(Ordering::SeqCst));
+    }
+    let db = LibraryDb::open(&db_path).unwrap();
+    let (queue, cursor) = db.load_queue().unwrap();
+    assert_eq!(queue.len(), 2);
+    assert_eq!(cursor, Some(1));
+    let uri =
+        MediaSource::LocalPath(items[1].source.local_path().unwrap().to_path_buf()).storage_uri();
+    assert_eq!(db.resume_position(&uri).unwrap(), Some(33.0));
+}
+
+#[test]
+fn restored_queue_starts_on_toggle_pause() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = media_file(dir.path(), "a.mp4");
+    let b = media_file(dir.path(), "b.mp4");
+    let mut db = LibraryDb::open_in_memory().unwrap();
+    let items = vec![
+        PlaylistItem::new(MediaSource::LocalPath(a.clone())),
+        PlaylistItem::new(MediaSource::LocalPath(b.clone())),
+    ];
+    db.save_queue(&items, Some(1)).unwrap();
+
+    // Seed a resume entry for b.mp4.
+    let b_uri = MediaSource::LocalPath(b.clone()).storage_uri();
+    db.save_position(&b_uri, "b.mp4", 20.0, 100.0, None, None, None)
+        .unwrap();
+    let mut h = Harness::with_db(db, config());
+    assert_eq!(
+        h.controller.restore_saved_queue(),
+        saved_queue_test_events()
+    );
+    assert_eq!(h.controller.playlist().len(), 2);
+    assert_eq!(h.controller.playlist().current_index(), Some(1));
+    assert_eq!(h.controller.snapshot().status, PlaybackStatus::Idle);
+    assert_eq!(h.controller.snapshot().title, "b.mp4");
+    assert!(h.take_command().is_none());
+
+    h.controller.toggle_pause();
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::Load {
+            source: MediaSource::LocalPath(b),
+            start_position_secs: Some(20.0),
+        })
+    );
+}
+
+fn saved_queue_test_events() -> Vec<ControllerEvent> {
+    vec![
+        ControllerEvent::PlaylistChanged,
+        ControllerEvent::StateChanged,
+    ]
+}
+
+fn sample_chapters() -> Vec<ChapterInfo> {
+    vec![
+        ChapterInfo {
+            index: 0,
+            title: "Intro".into(),
+            start_secs: 0.0,
+        },
+        ChapterInfo {
+            index: 1,
+            title: String::new(),
+            start_secs: 30.0,
+        },
+        ChapterInfo {
+            index: 2,
+            title: "Ending".into(),
+            start_secs: 90.0,
+        },
+    ]
+}
+
+#[test]
+fn chapter_active_index_and_navigation_boundaries() {
+    let mut snapshot = PlayerSnapshot {
+        chapters: sample_chapters(),
+        ..PlayerSnapshot::default()
+    };
+    snapshot.position = 45.0;
+    assert_eq!(snapshot.active_chapter_index(), Some(1));
+    snapshot.position = 5.0;
+    assert_eq!(snapshot.active_chapter_index(), Some(0));
+    snapshot.position = 120.0;
+    assert_eq!(snapshot.active_chapter_index(), Some(2));
+    snapshot.current_chapter = Some(2);
+    assert_eq!(snapshot.active_chapter_index(), Some(2));
+    snapshot.current_chapter = Some(99);
+    assert_eq!(snapshot.active_chapter_index(), Some(2));
+    snapshot.chapters.clear();
+    assert_eq!(snapshot.active_chapter_index(), None);
+
+    let mut h = Harness::new(config());
+    h.controller
+        .load_playlist_and_play(vec![MediaSource::Uri("https://x/movie.mkv".into())], 0);
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("movie", 150.0, true)));
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::ChaptersUpdated(sample_chapters()));
+    assert_eq!(h.controller.snapshot().chapters.len(), 3);
+
+    let events = h.controller.jump_to_chapter(1);
+    assert_eq!(h.take_command(), Some(PlaybackCommand::SeekChapter(1)));
+    assert_eq!(h.controller.snapshot().position, 30.0);
+    assert_eq!(h.controller.snapshot().current_chapter, Some(1));
+    assert!(events.iter().any(
+        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("Chapter 2"))
+    ));
+
+    h.controller.next_chapter();
+    assert_eq!(h.take_command(), Some(PlaybackCommand::SeekChapter(2)));
+    assert_eq!(h.controller.snapshot().current_chapter, Some(2));
+    let events = h.controller.next_chapter();
+    assert!(h.take_command().is_none());
+    assert!(events.iter().any(
+        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("Last chapter"))
+    ));
+
+    h.controller.jump_to_chapter(0);
+    let _ = h.take_command();
+    let events = h.controller.previous_chapter();
+    assert!(h.take_command().is_none());
+    assert!(events.iter().any(
+        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("First chapter"))
+    ));
+    let events = h.controller.jump_to_chapter(99);
+    assert!(h.take_command().is_none());
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, ControllerEvent::Osd(_)))
+    );
+
+    h.controller
+        .handle_backend_event(PlaybackEvent::CurrentChapterChanged(Some(2)));
+    assert_eq!(h.controller.snapshot().current_chapter, Some(2));
+    h.controller
+        .handle_backend_event(PlaybackEvent::CurrentChapterChanged(None));
+    assert_eq!(h.controller.snapshot().current_chapter, None);
+}
+
+#[test]
+fn ab_loop_cycles_swaps_clears_and_resets_on_load() {
+    let mut h = Harness::new(config());
+    h.controller
+        .load_playlist_and_play(vec![MediaSource::Uri("https://x/movie.mkv".into())], 0);
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("movie", 100.0, true)));
+    h.controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 12.0,
+            duration: 100.0,
+        });
+    let _ = h.drain_commands();
+
+    h.controller.cycle_ab_loop();
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::SetAbLoop {
+            a: Some(12.0),
+            b: None
+        })
+    );
+    assert_eq!(h.controller.snapshot().ab_loop_a, Some(12.0));
+    assert_eq!(h.controller.snapshot().ab_loop_b, None);
+
+    // Setting B before A swaps the endpoints automatically.
+    h.controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 5.0,
+            duration: 100.0,
+        });
+    let events = h.controller.cycle_ab_loop();
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::SetAbLoop {
+            a: Some(5.0),
+            b: Some(12.0)
+        })
+    );
+    assert_eq!(h.controller.snapshot().ab_loop_a, Some(5.0));
+    assert_eq!(h.controller.snapshot().ab_loop_b, Some(12.0));
+    assert!(events.iter().any(
+        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("A-B loop"))
+    ));
+
+    h.controller.cycle_ab_loop();
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::SetAbLoop { a: None, b: None })
+    );
+    assert_eq!(h.controller.snapshot().ab_loop_a, None);
+    assert_eq!(h.controller.snapshot().ab_loop_b, None);
+
+    h.controller.set_ab_loop(Some(80.0), Some(20.0));
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::SetAbLoop {
+            a: Some(20.0),
+            b: Some(80.0)
+        })
+    );
+    let events = h.controller.clear_ab_loop();
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::SetAbLoop { a: None, b: None })
+    );
+    assert!(events.iter().any(
+        |event| matches!(event, ControllerEvent::Osd(message) if message == "A-B loop cleared")
+    ));
+
+    h.controller.set_ab_loop(Some(1.0), Some(50.0));
+    let _ = h.take_command();
+    h.controller
+        .load_playlist_and_play(vec![MediaSource::Uri("https://x/next.mkv".into())], 0);
+    assert_eq!(h.controller.snapshot().ab_loop_a, None);
+    assert_eq!(h.controller.snapshot().ab_loop_b, None);
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::Load {
+            source: MediaSource::Uri("https://x/next.mkv".into()),
+            start_position_secs: None,
+        })
+    );
+}
+
+#[test]
+fn video_transform_adjustments_audio_delay_and_eq_commands() {
+    let mut h = Harness::new(config());
+    h.controller
+        .load_playlist_and_play(vec![MediaSource::Uri("https://x/movie.mkv".into())], 0);
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("movie", 100.0, true)));
+    let _ = h.drain_commands();
+
+    h.controller.rotate_video();
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::SetVideoTransform(VideoTransform {
+            rotation: VideoRotation::Deg90,
+            ..VideoTransform::default()
+        }))
+    );
+    assert_eq!(
+        h.controller.snapshot().video_transform.rotation,
+        VideoRotation::Deg90
+    );
+    h.controller.toggle_flip_horizontal();
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::SetVideoTransform(VideoTransform {
+            rotation: VideoRotation::Deg90,
+            flip_h: true,
+            flip_v: false,
+            aspect: AspectRatio::Auto,
+            ..VideoTransform::default()
+        }))
+    );
+    h.controller.toggle_flip_vertical();
+    let _ = h.take_command();
+    h.controller.set_aspect_ratio(AspectRatio::Ratio235);
+    let transform_command = h.take_command().unwrap();
+    assert!(matches!(
+        transform_command,
+        PlaybackCommand::SetVideoTransform(transform)
+            if transform.flip_h && transform.flip_v
+                && transform.aspect == AspectRatio::Ratio235
+    ));
+    assert_eq!(AspectRatio::Auto.mpv_value(), "-1");
+    assert_eq!(AspectRatio::Ratio16x9.mpv_value(), "16:9");
+    h.controller.reset_video_transform();
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::SetVideoTransform(VideoTransform::default()))
+    );
+    assert_eq!(
+        h.controller.snapshot().video_transform,
+        VideoTransform::default()
+    );
+
+    let requested = VideoAdjustments {
+        brightness: 500.0,
+        contrast: -500.0,
+        saturation: 30.0,
+        gamma: f64::NAN,
+        hue: 25.0,
+    };
+    h.controller.set_video_adjustments(requested);
+    let clamped = VideoAdjustments {
+        brightness: 100.0,
+        contrast: -100.0,
+        saturation: 30.0,
+        gamma: 0.0,
+        hue: 25.0,
+    };
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::SetVideoAdjustments(clamped))
+    );
+    assert_eq!(h.controller.snapshot().video_adjustments, clamped);
+    h.controller.adjust_video_brightness(-5.0);
+    assert_eq!(h.controller.snapshot().video_adjustments.brightness, 95.0);
+    let _ = h.take_command();
+    h.controller.reset_video_adjustments();
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::SetVideoAdjustments(
+            VideoAdjustments::default()
+        ))
+    );
+
+    h.controller.set_audio_delay(42.0);
+    assert_eq!(h.take_command(), Some(PlaybackCommand::SetAudioDelay(10.0)));
+    assert_eq!(h.controller.snapshot().audio_delay, 10.0);
+    h.controller.set_audio_delay(-42.0);
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::SetAudioDelay(-10.0))
+    );
+    h.controller.set_audio_delay(0.0);
+    let _ = h.take_command();
+    h.controller.adjust_audio_delay(0.05);
+    assert_eq!(h.take_command(), Some(PlaybackCommand::SetAudioDelay(0.05)));
+    assert!((h.controller.snapshot().audio_delay - 0.05).abs() < 1e-9);
+    h.controller.reset_audio_delay();
+    assert_eq!(h.take_command(), Some(PlaybackCommand::SetAudioDelay(0.0)));
+
+    assert_eq!(
+        AudioEqPreset::BassBoost.bands(),
+        Some([6.0, 4.0, 0.0, -1.0, -2.0])
+    );
+    h.controller.set_audio_eq_preset(AudioEqPreset::BassBoost);
+    let command = h.take_command().unwrap();
+    match command {
+        PlaybackCommand::SetAudioEqualizer(eq) => {
+            assert_eq!(eq.preset, AudioEqPreset::BassBoost);
+            assert_eq!(eq.bands, [6.0, 4.0, 0.0, -1.0, -2.0]);
+            assert!(!eq.enabled);
+        }
+        other => panic!("expected SetAudioEqualizer, got {other:?}"),
+    }
+    h.controller.toggle_audio_equalizer();
+    let command = h.take_command().unwrap();
+    assert!(matches!(
+        command,
+        PlaybackCommand::SetAudioEqualizer(eq) if eq.enabled
+    ));
+    h.controller.adjust_audio_eq_band(0, 100.0);
+    let command = h.take_command().unwrap();
+    match command {
+        PlaybackCommand::SetAudioEqualizer(eq) => {
+            assert_eq!(eq.preset, AudioEqPreset::Custom);
+            assert_eq!(eq.bands[0], 12.0);
+        }
+        other => panic!("expected SetAudioEqualizer, got {other:?}"),
+    }
+    h.controller.set_audio_equalizer(AudioEqualizer {
+        enabled: true,
+        preset: AudioEqPreset::Custom,
+        bands: [-99.0, -12.5, 0.0, 12.5, 99.0],
+    });
+    let command = h.take_command().unwrap();
+    assert!(matches!(
+        command,
+        PlaybackCommand::SetAudioEqualizer(eq)
+            if eq.bands == [-12.0, -12.0, 0.0, 12.0, 12.0]
+    ));
+    h.controller.reset_audio_equalizer();
+    let command = h.take_command().unwrap();
+    assert!(matches!(
+        command,
+        PlaybackCommand::SetAudioEqualizer(eq) if eq == AudioEqualizer::default()
+    ));
+}
+
+#[test]
+fn load_resets_per_file_state_but_retains_session_adjustments_and_eq() {
+    let mut h = Harness::new(config());
+    h.controller
+        .load_playlist_and_play(vec![MediaSource::Uri("https://x/one.mkv".into())], 0);
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("one", 100.0, true)));
+    h.controller
+        .handle_backend_event(PlaybackEvent::ChaptersUpdated(sample_chapters()));
+    h.controller
+        .handle_backend_event(PlaybackEvent::CurrentChapterChanged(Some(1)));
+    h.controller.set_video_transform(VideoTransform {
+        rotation: VideoRotation::Deg180,
+        flip_h: true,
+        flip_v: true,
+        aspect: AspectRatio::Ratio16x9,
+        zoom: 0.5,
+        pan_x: 0.1,
+        pan_y: -0.2,
+    });
+    h.controller.set_video_adjustments(VideoAdjustments {
+        brightness: 20.0,
+        contrast: 10.0,
+        saturation: -5.0,
+        gamma: 0.0,
+        hue: 15.0,
+    });
+    h.controller.set_audio_delay(0.5);
+    h.controller.set_subtitle_delay(0.25);
+    h.controller.set_ab_loop(Some(1.0), Some(2.0));
+    let eq = AudioEqualizer {
+        enabled: true,
+        ..AudioEqualizer::default()
+    }
+    .with_preset(AudioEqPreset::Rock);
+    h.controller.set_audio_equalizer(eq);
+    let _ = h.drain_commands();
+
+    h.controller
+        .load_playlist_and_play(vec![MediaSource::Uri("https://x/two.mkv".into())], 0);
+    let snapshot = h.controller.snapshot();
+    assert!(snapshot.chapters.is_empty());
+    assert_eq!(snapshot.current_chapter, None);
+    assert_eq!(snapshot.ab_loop_a, None);
+    assert_eq!(snapshot.ab_loop_b, None);
+    assert_eq!(snapshot.video_transform, VideoTransform::default());
+    assert_eq!(snapshot.subtitle_delay, 0.0);
+    assert_eq!(snapshot.audio_delay, 0.0);
+    assert_eq!(
+        snapshot.video_adjustments,
+        VideoAdjustments {
+            brightness: 20.0,
+            contrast: 10.0,
+            saturation: -5.0,
+            gamma: 0.0,
+            hue: 15.0,
+        }
+    );
+    assert_eq!(snapshot.audio_eq, eq);
+}
+
+#[test]
+fn bookmarks_add_jump_rename_delete_and_reload_on_track_switch() {
+    let mut h = Harness::new(config());
+    let events = h.controller.add_bookmark(None);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, ControllerEvent::Osd(m) if m.contains("No media")))
+    );
+
+    let first = MediaSource::Uri("https://x/one.mkv".into());
+    let second = MediaSource::Uri("https://x/two.mkv".into());
+    h.controller
+        .load_playlist_and_play(vec![first.clone(), second.clone()], 0);
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("one.mkv", 100.0, true)));
+    h.controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 12.5,
+            duration: 100.0,
+        });
+    let _ = h.drain_commands();
+
+    // Auto-label falls back to the timestamp when no chapter title applies.
+    let events = h.controller.add_bookmark(None);
+    assert!(events.contains(&ControllerEvent::StateChanged));
+    assert_eq!(h.controller.snapshot().bookmarks.len(), 1);
+    let bookmark = h.controller.snapshot().bookmarks[0].clone();
+    assert_eq!(bookmark.label, "Bookmark at 0:12");
+    assert!((bookmark.position_secs - 12.5).abs() < 1e-9);
+
+    // Inside a named chapter the chapter title is used as the label.
+    h.controller
+        .handle_backend_event(PlaybackEvent::ChaptersUpdated(sample_chapters()));
+    h.controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 5.0,
+            duration: 100.0,
+        });
+    h.controller.add_bookmark(None);
+    let bookmarks = h.controller.snapshot().bookmarks.clone();
+    assert_eq!(bookmarks.len(), 2);
+    assert_eq!(bookmarks[0].label, "Intro");
+    assert!((bookmarks[0].position_secs - 5.0).abs() < 1e-9);
+    assert_eq!(bookmarks[1].label, "Bookmark at 0:12");
+
+    // Explicit labels are trimmed; storing persists to the DB.
+    h.controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 45.0,
+            duration: 100.0,
+        });
+    h.controller.add_bookmark(Some("  Chorus  ".into()));
+    let bookmarks = h.controller.snapshot().bookmarks.clone();
+    assert_eq!(bookmarks.len(), 3);
+    assert_eq!(bookmarks[2].label, "Chorus");
+    assert!((bookmarks[2].position_secs - 45.0).abs() < 1e-9);
+    assert_eq!(
+        h.controller
+            .db()
+            .list_bookmarks(&first.storage_uri())
+            .unwrap()
+            .len(),
+        3
+    );
+
+    let events = h.controller.jump_to_bookmark(bookmarks[1].id);
+    assert_eq!(h.take_command(), Some(PlaybackCommand::SeekAbsolute(12.5)));
+    assert_eq!(h.controller.snapshot().position, 12.5);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, ControllerEvent::Osd(m) if m.contains("Bookmark")))
+    );
+    let events = h.controller.jump_to_bookmark(9999);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, ControllerEvent::Osd(m) if m.contains("not found")))
+    );
+
+    let events = h.controller.rename_bookmark(bookmarks[1].id, "Opening");
+    assert!(events.contains(&ControllerEvent::StateChanged));
+    assert_eq!(h.controller.snapshot().bookmarks[1].label, "Opening");
+    let events = h.controller.rename_bookmark(bookmarks[1].id, "   ");
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, ControllerEvent::Osd(m) if m.contains("empty")))
+    );
+    h.controller.rename_bookmark(bookmarks[0].id, "Checkpoint");
+
+    // Switching tracks reloads that track's bookmarks.
+    h.controller.rename_bookmark(bookmarks[2].id, "Finale");
+    h.controller.play_index(1);
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("two.mkv", 80.0, false)));
+    assert!(h.controller.snapshot().bookmarks.is_empty());
+    h.controller.play_index(0);
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("one.mkv", 100.0, true)));
+    let orders: Vec<String> = h
+        .controller
+        .snapshot()
+        .bookmarks
+        .iter()
+        .map(|b| b.label.clone())
+        .collect();
+    assert_eq!(orders, vec!["Checkpoint", "Opening", "Finale"]);
+
+    let third = MediaSource::Uri("https://x/three.mkv".into());
+    let third_uri = third.storage_uri();
+    h.controller
+        .db()
+        .add_bookmark(&third_uri, 30.0, "Third only")
+        .unwrap();
+    h.controller.load_playlist_and_play(vec![third.clone()], 0);
+    let labels: Vec<String> = h
+        .controller
+        .snapshot()
+        .bookmarks
+        .iter()
+        .map(|b| b.label.clone())
+        .collect();
+    assert_eq!(labels, vec!["Third only"]);
+    let events = h.controller.delete_bookmark(9999);
+    assert!(events.contains(&ControllerEvent::StateChanged));
+    assert_eq!(h.controller.snapshot().bookmarks.len(), 1);
+    let bookmark_id = h.controller.snapshot().bookmarks[0].id;
+    h.controller.delete_bookmark(bookmark_id);
+    assert!(h.controller.snapshot().bookmarks.is_empty());
+
+    // Toggling the seek thumbnail preference updates config.
+    let events = h.controller.set_seek_thumbnails(false);
+    assert!(events.contains(&ControllerEvent::StateChanged));
+    assert!(!h.controller.config().seek_thumbnails);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, ControllerEvent::Osd(m) if m.contains("off")))
+    );
+}
+
+#[test]
+fn screenshot_controller_and_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config();
+    cfg.screenshots.directory = Some(dir.path().to_path_buf());
+    cfg.screenshots.format = crate::backend::ScreenshotFormat::Png;
+    let mut h = Harness::new(cfg);
+    let events = h.controller.take_screenshot(ScreenshotMode::Subtitles);
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, ControllerEvent::Osd(_)))
+    );
+    assert!(h.take_command().is_none());
+
+    h.controller
+        .load_playlist_and_play(vec![MediaSource::Uri("https://x/movie.mkv".into())], 0);
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("movie", 100.0, true)));
+    let _ = h.drain_commands();
+    h.controller.take_screenshot(ScreenshotMode::Video);
+    let command = h.take_command().unwrap();
+    match command {
+        PlaybackCommand::TakeScreenshot { path, mode } => {
+            assert_eq!(mode, ScreenshotMode::Video);
+            assert_eq!(path.parent(), Some(dir.path()));
+            assert_eq!(path.extension().and_then(|ext| ext.to_str()), Some("png"));
+            assert!(
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("movie")
+            );
+        }
+        other => panic!("expected TakeScreenshot, got {other:?}"),
+    }
+
+    let events = h
+        .controller
+        .handle_backend_event(PlaybackEvent::ScreenshotSaved(PathBuf::from(
+            "/tmp/shot.png",
+        )));
+    assert!(events.iter().any(
+            |event| matches!(event, ControllerEvent::Osd(message) if message.contains("Screenshot saved"))
+        ));
+    let events = h
+        .controller
+        .handle_backend_event(PlaybackEvent::ScreenshotFailed("boom".into()));
+    assert!(events.iter().any(
+            |event| matches!(event, ControllerEvent::Osd(message) if message.contains("Screenshot failed"))
+        ));
+}
+
+#[test]
+fn history_deletion_through_controller() {
+    let mut h = Harness::new(config());
+    let source = MediaSource::Uri("https://x/song.mp3".into());
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("song", 200.0, false)));
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("song", 200.0, false)));
+    let _ = source;
+    // MediaLoaded without a loaded source records nothing.
+    assert!(h.controller.history(10).is_empty());
+
+    h.controller
+        .load_playlist_and_play(vec![MediaSource::Uri("https://x/song.mp3".into())], 0);
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "song.mp3", 200.0, false,
+        )));
+    let history = h.controller.history(10);
+    assert_eq!(history.len(), 1);
+    let uri = history[0].uri.clone();
+    let events = h.controller.delete_history(&uri);
+    assert_eq!(events, vec![ControllerEvent::HistoryChanged]);
+    assert!(h.controller.history(10).is_empty());
+    let events = h.controller.clear_history();
+    assert_eq!(events, vec![ControllerEvent::HistoryChanged]);
+}
+#[test]
+fn favorite_toggle_syncs_snapshot_and_remove_clears_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = media_file(dir.path(), "clip.mp4");
+    let mut h = Harness::new(config());
+    h.controller
+        .load_playlist_and_play(vec![MediaSource::LocalPath(file.clone())], 0);
+    assert!(!h.controller.snapshot().is_favorite);
+    let events = h.controller.toggle_current_favorite();
+    assert!(events.contains(&ControllerEvent::FavoritesChanged));
+    assert!(h.controller.snapshot().is_favorite);
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("clip.mp4", 30.0, true)));
+    assert!(h.controller.snapshot().is_favorite);
+    let uri = MediaSource::LocalPath(file).storage_uri();
+    assert!(h.controller.db().is_favorite(&uri).unwrap());
+    let events = h.controller.remove_favorite(&uri);
+    assert!(events.contains(&ControllerEvent::FavoritesChanged));
+    assert!(!h.controller.snapshot().is_favorite);
+    assert!(!h.controller.db().is_favorite(&uri).unwrap());
+    assert_eq!(h.controller.favorites("").len(), 0);
+
+    // Loading another item refreshes favorite state from the database.
+    h.controller
+        .toggle_favorite(&uri, "clip.mp4", MediaKind::Video);
+    assert!(
+        h.controller
+            .toggle_current_favorite()
+            .contains(&ControllerEvent::Osd("Removed from favorites".into()))
+    );
+}
+
+#[test]
+fn appearance_and_network_config_persist_and_send_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("config.toml");
+    let mut h = Harness::with_config_path(config(), config_path.clone());
+    let mut headers = std::collections::BTreeMap::new();
+    headers.insert("X-Token".into(), "secret".into());
+    let network = NetworkConfig {
+        proxy: Some("http://127.0.0.1:8080".into()),
+        cache_max_mib: 99999,
+        readahead_secs: 1,
+        headers,
+        ..NetworkConfig::default()
+    };
+    let events = h.controller.update_network_config(network.clone()).unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, ControllerEvent::Osd(_)))
+    );
+    let commands = h.drain_commands();
+    assert!(matches!(
+        commands.last(),
+        Some(PlaybackCommand::UpdateNetworkConfig(config)) if config.cache_max_mib == 1024 && config.readahead_secs == 5
+    ));
+    let persisted = Config::load_from(&config_path).unwrap();
+    assert_eq!(persisted.network.cache_max_mib, 1024);
+    assert_eq!(persisted.network.readahead_secs, 5);
+
+    let appearance = AppearanceConfig {
+        hud_opacity: 2.0,
+        hud_auto_hide_secs: 0.1,
+        accent_color: crate::config::AccentColor::Rose,
+        language: crate::config::Language::ZhCn,
+        ..AppearanceConfig::default()
+    };
+    h.controller
+        .update_appearance_config(appearance.clone())
+        .unwrap();
+    let persisted = Config::load_from(&config_path).unwrap();
+    assert_eq!(persisted.appearance.hud_opacity, 0.98);
+    assert_eq!(persisted.appearance.hud_auto_hide_secs, 1.0);
+    assert_eq!(
+        persisted.appearance.accent_color,
+        crate::config::AccentColor::Rose
+    );
+    assert_eq!(persisted.appearance.language, crate::config::Language::ZhCn);
+}
+
+#[test]
+fn library_controller_scan_and_global_search_merge_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = media_file(dir.path(), "Night Film.mp4");
+    let mut h = Harness::new(config());
+    h.controller
+        .load_playlist_and_play(vec![MediaSource::LocalPath(file.clone())], 0);
+    h.controller.create_saved_playlist("Night Mix");
+    h.controller
+        .open_url("https://example.com/night-stream.m3u8", true);
+
+    let events = h.controller.add_library_folder(dir.path());
+    assert!(events.contains(&ControllerEvent::LibraryChanged));
+    let folder = h.controller.library_folders().into_iter().next().unwrap();
+    let uri = MediaSource::LocalPath(file.clone()).storage_uri();
+    let items = vec![ScannedMediaItem {
+        uri: uri.clone(),
+        title: "Night Film".into(),
+        artist: None,
+        album: None,
+        media_kind: MediaKind::Video,
+        duration_secs: Some(90.0),
+        file_size: Some(5),
+        modified_at: Some(1),
+    }];
+    let events = h.controller.apply_library_scan(folder.id, items);
+    assert!(events.contains(&ControllerEvent::LibraryChanged));
+    assert_eq!(
+        h.controller
+            .library_items(Some(MediaKind::Video), "night")
+            .len(),
+        1
+    );
+    h.controller
+        .toggle_favorite(&uri, "Night Film", MediaKind::Video);
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "Night Film.mp4",
+            90.0,
+            true,
+        )));
+    let hits = h.controller.global_search("night");
+    assert!(hits.iter().any(|hit| hit.kind == GlobalSearchKind::Queue));
+    assert!(hits.iter().any(|hit| hit.kind == GlobalSearchKind::Library));
+    assert!(
+        hits.iter()
+            .any(|hit| hit.kind == GlobalSearchKind::Favorite)
+    );
+    assert!(hits.iter().any(|hit| hit.kind == GlobalSearchKind::History));
+    assert!(
+        hits.iter()
+            .any(|hit| hit.kind == GlobalSearchKind::SavedPlaylist)
+    );
+    assert!(h.controller.global_search("   ").is_empty());
+    let removed = h.controller.remove_library_folder(folder.id);
+    assert!(removed.contains(&ControllerEvent::LibraryChanged));
+    assert!(h.controller.library_folders().is_empty());
+}
+
+#[test]
+fn watch_time_accumulates_while_playing_and_ignores_seeks() {
+    let mut state = PlayerState::new(&config());
+    let source = MediaSource::Uri("https://example.com/clip.mp4".into());
+    let _ = state.begin_load(source, None);
+    let _ = state.on_event(PlaybackEvent::MediaLoaded(metadata("clip", 300.0, true)));
+
+    // Continuous playback: 3s + 3s = 6s (>= 5s threshold -> flushes RecordWatchTime).
+    let e1 = state.on_event(PlaybackEvent::PositionChanged {
+        position: 3.0,
+        duration: 300.0,
+    });
+    assert!(
+        !e1.iter()
+            .any(|e| matches!(e, StateEffect::RecordWatchTime { .. }))
+    );
+    let e2 = state.on_event(PlaybackEvent::PositionChanged {
+        position: 6.0,
+        duration: 300.0,
+    });
+    assert!(e2.iter().any(|e| matches!(
+        e,
+        StateEffect::RecordWatchTime { delta_secs, .. } if (*delta_secs - 6.0).abs() < 1e-6
+    )));
+
+    // Large jump (> 15s) is ignored as a seek and does not inflate watch time.
+    let e3 = state.on_event(PlaybackEvent::PositionChanged {
+        position: 100.0,
+        duration: 300.0,
+    });
+    assert!(
+        !e3.iter()
+            .any(|e| matches!(e, StateEffect::RecordWatchTime { .. }))
+    );
+
+    // Explicit note_seek + backward jump also ignored.
+    state.note_seek(20.0);
+    let e4 = state.on_event(PlaybackEvent::PositionChanged {
+        position: 22.0,
+        duration: 300.0,
+    });
+    assert!(
+        !e4.iter()
+            .any(|e| matches!(e, StateEffect::RecordWatchTime { .. }))
+    );
+
+    // Pausing flushes the 2.0s pending delta.
+    let e5 = state.on_event(PlaybackEvent::StateChanged(PlaybackStatus::Paused));
+    assert!(e5.iter().any(|e| matches!(
+        e,
+        StateEffect::RecordWatchTime { delta_secs, .. } if (*delta_secs - 2.0).abs() < 1e-6
+    )));
+
+    // Position changes while paused do not accumulate watch time.
+    let _ = state.on_event(PlaybackEvent::PositionChanged {
+        position: 26.0,
+        duration: 300.0,
+    });
+    assert!(state.flush_watch_time_effect().is_none());
+}
+
+#[test]
+fn sleep_timer_countdown_extend_cancel_and_expiry_actions() {
+    let mut h = Harness::new(config());
+    h.controller.load_playlist_and_play(
+        vec![
+            MediaSource::Uri("https://example.com/a.mp4".into()),
+            MediaSource::Uri("https://example.com/b.mp4".into()),
+        ],
+        0,
+    );
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("a", 120.0, true)));
+    let _ = h.drain_commands();
+
+    // Set 60s Pause timer, tick 20s, extend by 30s -> 70s remaining.
+    let _ = h.controller.set_sleep_timer(
+        SleepTimerMode::Duration { remaining_secs: 60 },
+        SleepTimerAction::Pause,
+    );
+    assert!(h.controller.snapshot().sleep_timer.is_active());
+    let (events, should_quit) = h.controller.tick_sleep_timer(20);
+    assert!(!should_quit);
+    assert!(events.contains(&ControllerEvent::StateChanged));
+    assert_eq!(
+        h.controller.snapshot().sleep_timer.mode,
+        SleepTimerMode::Duration { remaining_secs: 40 }
+    );
+    let _ = h.controller.extend_sleep_timer(30);
+    assert_eq!(
+        h.controller.snapshot().sleep_timer.mode,
+        SleepTimerMode::Duration { remaining_secs: 70 }
+    );
+
+    // Cancel clears the timer cleanly.
+    let _ = h.controller.cancel_sleep_timer();
+    assert!(!h.controller.snapshot().sleep_timer.is_active());
+
+    // Expire with Pause action: pauses playback and clears timer.
+    let _ = h.controller.set_sleep_timer(
+        SleepTimerMode::Duration { remaining_secs: 5 },
+        SleepTimerAction::Pause,
+    );
+    let (events, should_quit) = h.controller.tick_sleep_timer(5);
+    assert!(!should_quit);
+    assert!(!h.controller.snapshot().sleep_timer.is_active());
+    assert_eq!(h.controller.snapshot().status, PlaybackStatus::Paused);
+    assert_eq!(h.take_command(), Some(PlaybackCommand::Pause));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, ControllerEvent::Osd(m) if m.contains("paused")))
+    );
+
+    // Expire with Quit action: returns should_quit = true and SleepTimerTriggeredQuit.
+    let _ = h.controller.set_sleep_timer(
+        SleepTimerMode::Duration { remaining_secs: 3 },
+        SleepTimerAction::Quit,
+    );
+    let (events, should_quit) = h.controller.tick_sleep_timer(4);
+    assert!(should_quit);
+    assert!(!h.controller.snapshot().sleep_timer.is_active());
+    assert!(events.contains(&ControllerEvent::SleepTimerTriggeredQuit));
+}
+
+#[test]
+fn sleep_timer_end_of_file_intercepts_auto_advance() {
+    let mut h = Harness::new(config());
+    h.controller.load_playlist_and_play(
+        vec![
+            MediaSource::Uri("https://example.com/1.mp4".into()),
+            MediaSource::Uri("https://example.com/2.mp4".into()),
+        ],
+        0,
+    );
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("1", 60.0, true)));
+    let _ = h.drain_commands();
+
+    // EOF with Pause suppresses AutoAdvance to track 2 and sends Pause.
+    let _ = h
+        .controller
+        .set_sleep_timer(SleepTimerMode::EndOfFile, SleepTimerAction::Pause);
+    let events = h.controller.handle_backend_event(PlaybackEvent::EndOfFile {
+        reason: EofReason::Eof,
+    });
+    assert!(!h.controller.snapshot().sleep_timer.is_active());
+    assert_eq!(h.controller.playlist().current_index(), Some(0));
+    let cmds = h.drain_commands();
+    assert!(cmds.contains(&PlaybackCommand::Pause));
+    assert!(
+        !cmds
+            .iter()
+            .any(|cmd| matches!(cmd, PlaybackCommand::Load { .. })),
+        "EOF sleep timer must suppress auto-advance"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, ControllerEvent::Osd(m) if m.contains("end of file")))
+    );
+
+    // EOF with Quit emits SleepTimerTriggeredQuit and suppresses AutoAdvance.
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("1", 60.0, true)));
+    let _ = h.drain_commands();
+    let _ = h
+        .controller
+        .set_sleep_timer(SleepTimerMode::EndOfFile, SleepTimerAction::Quit);
+    let events = h.controller.handle_backend_event(PlaybackEvent::EndOfFile {
+        reason: EofReason::Eof,
+    });
+    assert!(!h.controller.snapshot().sleep_timer.is_active());
+    assert!(events.contains(&ControllerEvent::SleepTimerTriggeredQuit));
+    assert!(
+        !h.drain_commands()
+            .iter()
+            .any(|cmd| matches!(cmd, PlaybackCommand::Load { .. }))
+    );
+}
+
+#[test]
+fn phase_5_av_subtitle_audio_device_and_stats_controller_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("config.toml");
+    let mut h = Harness::with_config_path(config(), config_path.clone());
+
+    // Zoom & pan adjust + reset.
+    let _ = h.controller.adjust_video_zoom(0.5);
+    assert_eq!(h.controller.snapshot().video_transform.zoom, 0.5);
+    assert_eq!(h.controller.snapshot().video_transform.zoom_percent(), 141);
+    let _ = h.controller.adjust_video_pan(0.2, -0.1);
+    assert_eq!(h.controller.snapshot().video_transform.pan_x, 0.2);
+    assert_eq!(h.controller.snapshot().video_transform.pan_y, -0.1);
+    let _ = h.controller.reset_video_zoom();
+    assert_eq!(h.controller.snapshot().video_transform.zoom, 0.0);
+    let _ = h.controller.reset_video_pan();
+    assert!(h.controller.snapshot().video_transform.is_default());
+
+    // Deinterlace & tone mapping persist to config.
+    let _ = h.controller.cycle_deinterlace();
+    assert_eq!(h.controller.snapshot().deinterlace, DeinterlaceMode::Auto);
+    let _ = h.controller.set_tone_mapping(ToneMappingMode::Spline);
+    assert_eq!(
+        h.controller.snapshot().tone_mapping,
+        ToneMappingMode::Spline
+    );
+
+    // Live subtitle scale & pos update snapshot + config + send UpdateSubtitleStyle.
+    let _ = h.controller.adjust_subtitle_scale(0.25);
+    assert_eq!(h.controller.snapshot().subtitle_scale, 1.25);
+    let _ = h.controller.adjust_subtitle_pos(-10);
+    assert_eq!(h.controller.snapshot().subtitle_pos, 90);
+    let _ = h.controller.reset_subtitle_scale();
+    assert_eq!(h.controller.snapshot().subtitle_scale, 1.0);
+    let _ = h.controller.reset_subtitle_pos();
+    assert_eq!(h.controller.snapshot().subtitle_pos, 100);
+
+    // Audio device & loudness normalization.
+    let _ = h
+        .controller
+        .handle_backend_event(PlaybackEvent::AudioDevicesUpdated {
+            devices: vec![
+                AudioDeviceInfo {
+                    name: "auto".into(),
+                    description: "Autoselect device".into(),
+                },
+                AudioDeviceInfo {
+                    name: "pipewire/hdmi".into(),
+                    description: "HDMI Audio".into(),
+                },
+            ],
+            active: "auto".into(),
+        });
+    assert_eq!(h.controller.snapshot().audio_devices.len(), 2);
+    let _ = h.controller.set_audio_device("pipewire/hdmi");
+    assert_eq!(h.controller.snapshot().active_audio_device, "pipewire/hdmi");
+    let _ = h
+        .controller
+        .set_audio_normalization(AudioNormalization::EbuR128);
+    assert_eq!(
+        h.controller.snapshot().audio_normalization,
+        AudioNormalization::EbuR128
+    );
+    let _ = h.controller.refresh_audio_devices();
+
+    let cmds = h.drain_commands();
+    assert!(cmds.contains(&PlaybackCommand::SetDeinterlace(DeinterlaceMode::Auto)));
+    assert!(cmds.contains(&PlaybackCommand::SetToneMapping(ToneMappingMode::Spline)));
+    assert!(cmds.contains(&PlaybackCommand::SetAudioDevice("pipewire/hdmi".into())));
+    assert!(cmds.contains(&PlaybackCommand::SetAudioNormalization(
+        AudioNormalization::EbuR128
+    )));
+    assert!(cmds.contains(&PlaybackCommand::RefreshAudioDevices));
+
+    let persisted = Config::load_from(&config_path).unwrap();
+    assert_eq!(persisted.video.deinterlace, DeinterlaceMode::Auto);
+    assert_eq!(persisted.video.tone_mapping, ToneMappingMode::Spline);
+    assert_eq!(
+        persisted.audio.output_device.as_deref(),
+        Some("pipewire/hdmi")
+    );
+    assert_eq!(persisted.audio.normalization, AudioNormalization::EbuR128);
+
+    // Watch stats controller accessors & reset.
+    h.controller.load_playlist_and_play(
+        vec![MediaSource::Uri("https://example.com/stats.mp4".into())],
+        0,
+    );
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("stats", 120.0, true)));
+    h.controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 6.0,
+            duration: 120.0,
+        });
+    let summary = h.controller.playback_stats();
+    assert!((summary.total_watch_secs - 6.0).abs() < 1e-6);
+    assert_eq!(summary.total_plays, 1);
+    let reset_events = h.controller.reset_watch_stats();
+    assert!(reset_events.contains(&ControllerEvent::HistoryChanged));
+    let cleared = h.controller.playback_stats();
+    assert_eq!(cleared.total_watch_secs, 0.0);
+    assert_eq!(cleared.total_plays, 0);
+}
+
+#[test]
+fn phase_6_smart_chapter_skip_prompt_dismiss_skip_and_reset() {
+    let mut h = Harness::new(config());
+    h.controller.load_playlist_and_play(
+        vec![MediaSource::Uri("https://example.com/a.mp4".into())],
+        0,
+    );
+    h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("A", 120.0, true)));
+    h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::ChaptersUpdated(sample_chapters()));
+    let prompt = h
+        .controller
+        .snapshot()
+        .active_skip_prompt
+        .clone()
+        .expect("intro prompt");
+    assert_eq!(prompt.chapter_index, 0);
+    assert_eq!(prompt.kind, ChapterSkipKind::Intro);
+    assert_eq!(prompt.chapter_title, "Intro");
+    assert_eq!(prompt.target_secs, Some(30.0));
+
+    let events = h.controller.dismiss_skip_prompt();
+    assert!(events.contains(&ControllerEvent::StateChanged));
+    assert!(h.controller.snapshot().active_skip_prompt.is_none());
+
+    // Re-entering the dismissed chapter in the same file must not re-prompt.
+    h.controller
+        .handle_backend_event(PlaybackEvent::CurrentChapterChanged(Some(1)));
+    h.controller
+        .handle_backend_event(PlaybackEvent::CurrentChapterChanged(Some(0)));
+    assert!(h.controller.snapshot().active_skip_prompt.is_none());
+
+    // Switching media resets the dismissed/auto-skipped sets.
+    h.controller
+        .open_source(MediaSource::Uri("https://example.com/b.mp4".into()));
+    h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("B", 120.0, true)));
+    h.controller
+        .handle_backend_event(PlaybackEvent::ChaptersUpdated(sample_chapters()));
+    assert!(h.controller.snapshot().active_skip_prompt.is_some());
+
+    h.drain_commands();
+    let events = h.controller.skip_active_chapter();
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, ControllerEvent::Notice(_)))
+    );
+    assert!(h.controller.snapshot().active_skip_prompt.is_none());
+    assert!(
+        h.drain_commands()
+            .contains(&PlaybackCommand::SeekAbsolute(30.0))
+    );
+
+    let off = ChapterSkipConfig {
+        mode: SkipChapterMode::Off,
+        ..ChapterSkipConfig::default()
+    };
+    let events = h.controller.update_chapter_skip_config(off);
+    assert!(events.contains(&ControllerEvent::StateChanged));
+    assert!(h.controller.snapshot().active_skip_prompt.is_none());
+}
+
+#[test]
+fn phase_6_auto_skip_does_not_loop_on_manual_seek_back_and_handles_outro() {
+    let mut cfg = config();
+    cfg.chapter_skip.mode = SkipChapterMode::AutoSkip;
+    let mut h = Harness::new(cfg);
+    h.controller.load_playlist_and_play(
+        vec![MediaSource::Uri("https://example.com/a.mp4".into())],
+        0,
+    );
+    h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("A", 120.0, true)));
+    h.drain_commands();
+    let events = h
+        .controller
+        .handle_backend_event(PlaybackEvent::ChaptersUpdated(sample_chapters()));
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, ControllerEvent::Notice(_)))
+    );
+    assert!(h.controller.snapshot().active_skip_prompt.is_none());
+    assert!(
+        h.drain_commands()
+            .contains(&PlaybackCommand::SeekAbsolute(30.0))
+    );
+
+    // Manual seek back into the already auto-skipped intro must not retrigger.
+    h.controller
+        .handle_backend_event(PlaybackEvent::CurrentChapterChanged(Some(1)));
+    let events = h
+        .controller
+        .handle_backend_event(PlaybackEvent::CurrentChapterChanged(Some(0)));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, ControllerEvent::Notice(_)))
+    );
+    assert!(h.drain_commands().is_empty());
+
+    // Final outro seeks near the end instead of looping when the queue has
+    // only one item.
+    h.controller
+        .handle_backend_event(PlaybackEvent::CurrentChapterChanged(Some(2)));
+    let commands = h.drain_commands();
+    assert!(commands.iter().any(
+        |command| matches!(command, PlaybackCommand::SeekAbsolute(position) if (position - 119.75).abs() < 1e-6)
+    ));
+    // Seeking back again is ignored (per-file auto-skip guard).
+    h.controller
+        .handle_backend_event(PlaybackEvent::CurrentChapterChanged(Some(0)));
+    h.controller
+        .handle_backend_event(PlaybackEvent::CurrentChapterChanged(Some(2)));
+    assert!(h.drain_commands().is_empty());
+}
+
+#[test]
+fn phase_6_auto_skip_final_outro_advances_multi_item_queue() {
+    let mut cfg = config();
+    cfg.chapter_skip.mode = SkipChapterMode::AutoSkip;
+    let mut h = Harness::new(cfg);
+    h.controller.load_playlist_and_play(
+        vec![
+            MediaSource::Uri("https://example.com/first.mp4".into()),
+            MediaSource::Uri("https://example.com/second.mp4".into()),
+        ],
+        0,
+    );
+    h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("first", 120.0, true)));
+    h.drain_commands();
+    let chapters = vec![ChapterInfo {
+        index: 0,
+        title: "Ending".into(),
+        start_secs: 0.0,
+    }];
+    let events = h
+        .controller
+        .handle_backend_event(PlaybackEvent::ChaptersUpdated(chapters));
+    assert!(events.contains(&ControllerEvent::PlaylistChanged));
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, ControllerEvent::Notice(_)))
+    );
+    assert_eq!(h.controller.playlist().current_index(), Some(1));
+    assert!(h.drain_commands().iter().any(|command| matches!(
+        command,
+        PlaybackCommand::Load { source: MediaSource::Uri(uri), .. }
+            if uri == "https://example.com/second.mp4"
+    )));
+}
+
+#[test]
+fn phase_6_controller_shader_stack_presets_enhancements_subtitles_and_languages() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("config.toml");
+    let mut h = Harness::with_config_path(config(), config_path.clone());
+    h.controller.load_playlist_and_play(
+        vec![MediaSource::Uri("https://example.com/a.mp4".into())],
+        0,
+    );
+    h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("A", 120.0, true)));
+    h.drain_commands();
+
+    let events = h.controller.toggle_deband();
+    assert!(events.contains(&ControllerEvent::StateChanged));
+    assert!(h.controller.snapshot().deband);
+    assert_eq!(h.drain_commands(), vec![PlaybackCommand::SetDeband(true)]);
+
+    h.controller.toggle_interpolation();
+    assert!(h.controller.snapshot().interpolation);
+    assert_eq!(
+        h.drain_commands(),
+        vec![PlaybackCommand::SetInterpolation(true)]
+    );
+
+    h.controller.add_shader("/tmp/a.glsl");
+    assert_eq!(h.controller.snapshot().active_shaders, vec!["/tmp/a.glsl"]);
+    assert_eq!(
+        h.drain_commands(),
+        vec![PlaybackCommand::SetGlslShaders(vec![PathBuf::from(
+            "/tmp/a.glsl"
+        )])]
+    );
+    h.controller.add_shader("/tmp/b.hook");
+    assert_eq!(
+        h.controller.snapshot().active_shaders,
+        vec!["/tmp/a.glsl", "/tmp/b.hook"]
+    );
+    h.drain_commands();
+    h.controller.move_shader_up(1);
+    assert_eq!(
+        h.controller.snapshot().active_shaders,
+        vec!["/tmp/b.hook", "/tmp/a.glsl"]
+    );
+    h.controller.move_shader_down(0);
+    assert_eq!(
+        h.controller.snapshot().active_shaders,
+        vec!["/tmp/a.glsl", "/tmp/b.hook"]
+    );
+    h.controller.reorder_shader(0, 1);
+    assert_eq!(
+        h.controller.snapshot().active_shaders,
+        vec!["/tmp/b.hook", "/tmp/a.glsl"]
+    );
+    h.drain_commands();
+    h.controller.remove_shader("/tmp/a.glsl");
+    assert_eq!(h.controller.snapshot().active_shaders, vec!["/tmp/b.hook"]);
+    assert_eq!(
+        h.drain_commands(),
+        vec![PlaybackCommand::SetGlslShaders(vec![PathBuf::from(
+            "/tmp/b.hook"
+        )])]
+    );
+    let invalid = h.controller.add_shader("/tmp/c.txt");
+    assert!(
+        invalid
+            .iter()
+            .any(|event| matches!(event, ControllerEvent::Osd(_)))
+    );
+    assert_eq!(h.controller.snapshot().active_shaders, vec!["/tmp/b.hook"]);
+
+    let events = h.controller.save_shader_preset("  Animes  ");
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, ControllerEvent::Osd(_)))
+    );
+    assert_eq!(h.controller.config().video.shader_presets.len(), 1);
+    assert_eq!(h.controller.config().video.shader_presets[0].name, "Animes");
+    h.controller.clear_shaders();
+    assert!(
+        h.drain_commands()
+            .contains(&PlaybackCommand::SetGlslShaders(Vec::new()))
+    );
+    assert!(h.controller.snapshot().active_shaders.is_empty());
+    h.controller.apply_shader_preset("animes");
+    assert_eq!(h.controller.snapshot().active_shaders, vec!["/tmp/b.hook"]);
+    assert!(
+        h.drain_commands()
+            .contains(&PlaybackCommand::SetGlslShaders(vec![PathBuf::from(
+                "/tmp/b.hook"
+            )]))
+    );
+    h.controller.delete_shader_preset("Animes");
+    assert!(h.controller.config().video.shader_presets.is_empty());
+
+    h.controller.set_subtitle_visibility(false);
+    assert!(!h.controller.snapshot().subtitle_visible);
+    assert!(
+        h.drain_commands()
+            .contains(&PlaybackCommand::SetSubtitleVisibility(false))
+    );
+    h.controller.toggle_subtitle_visibility();
+    assert!(h.controller.snapshot().subtitle_visible);
+    h.drain_commands();
+    h.controller.seek_prev_subtitle();
+    assert_eq!(h.drain_commands(), vec![PlaybackCommand::SeekSubtitle(-1)]);
+    h.controller.seek_next_subtitle();
+    assert_eq!(h.drain_commands(), vec![PlaybackCommand::SeekSubtitle(1)]);
+
+    h.controller
+        .set_preferred_languages(" JA, zh,ja ", "zh, CHS, zh");
+    assert_eq!(h.controller.config().audio.preferred_languages, "ja,zh");
+    assert_eq!(
+        h.controller.config().subtitles.preferred_languages,
+        "zh,chs"
+    );
+    assert_eq!(
+        h.drain_commands(),
+        vec![PlaybackCommand::SetPreferredLanguages {
+            audio: "ja,zh".into(),
+            subtitle: "zh,chs".into(),
+        }]
+    );
+    assert!(h.controller.snapshot().deband);
+    assert!(h.controller.snapshot().interpolation);
+    let persisted = Config::load_from(&config_path).unwrap();
+    assert_eq!(persisted.audio.preferred_languages, "ja,zh");
+    assert_eq!(persisted.subtitles.preferred_languages, "zh,chs");
+    assert!(persisted.video.deband);
+    assert!(persisted.video.interpolation);
+}
+
+#[test]
+fn phase_6_controller_queue_sort_reverse_and_deduplicate_persist() {
+    let mut h = Harness::new(config());
+    h.controller.load_playlist_and_play(
+        vec![
+            MediaSource::Uri("https://example.com/z.mp4".into()),
+            MediaSource::Uri("https://example.com/a.mp4".into()),
+            MediaSource::Uri("https://example.com/z.mp4".into()),
+        ],
+        0,
+    );
+    h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("z.mp4", 60.0, true)));
+    h.drain_commands();
+
+    let events = h.controller.sort_queue(QueueSortBy::TitleAsc);
+    assert!(events.contains(&ControllerEvent::PlaylistChanged));
+    assert_eq!(h.controller.playlist().items()[0].title, "a.mp4");
+    assert_eq!(h.controller.playlist().current_index(), Some(1));
+    assert_eq!(h.controller.playlist().current().unwrap().title, "z.mp4");
+    let (saved, cursor) = h.controller.db().load_queue().unwrap();
+    assert_eq!(saved.len(), 3);
+    assert_eq!(cursor, Some(1));
+
+    let events = h.controller.deduplicate_queue();
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, ControllerEvent::Osd(message) if message.contains("1")))
+    );
+    assert_eq!(h.controller.playlist().len(), 2);
+    assert_eq!(h.controller.playlist().current().unwrap().title, "z.mp4");
+
+    h.controller.reverse_queue();
+    assert_eq!(h.controller.playlist().items()[0].title, "z.mp4");
+    assert_eq!(h.controller.playlist().current_index(), Some(0));
+}

@@ -987,6 +987,10 @@ pub struct MediaStats {
     pub audio_device: String,
     #[serde(default)]
     pub cache_duration_secs: Option<f64>,
+    #[serde(default)]
+    pub file_format: String,
+    #[serde(default)]
+    pub file_size: Option<u64>,
 }
 
 /// Commands sent from the core/UI thread to a [`PlaybackBackend`].
@@ -1041,6 +1045,21 @@ pub enum PlaybackCommand {
     SetAudioNormalization(AudioNormalization),
     /// Live-apply streaming, proxy, header, yt-dlp and cache preferences.
     UpdateNetworkConfig(NetworkConfig),
+    /// Toggle libmpv's debanding filter.
+    SetDeband(bool),
+    /// Toggle motion interpolation (`video-sync` + `tscale`).
+    SetInterpolation(bool),
+    /// Replace the active GLSL shader stack.
+    SetGlslShaders(Vec<PathBuf>),
+    /// Show or hide subtitles (`sub-visibility`).
+    SetSubtitleVisibility(bool),
+    /// Step to the previous (`-1`) or next (`1`) subtitle cue.
+    SeekSubtitle(i32),
+    /// Update preferred audio/subtitle language lists (`alang` / `slang`).
+    SetPreferredLanguages {
+        audio: String,
+        subtitle: String,
+    },
 }
 
 /// Events produced by a [`PlaybackBackend`].

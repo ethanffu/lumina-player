@@ -96,6 +96,22 @@ pub async fn save_playlist_file(default_name: &str) -> Option<PathBuf> {
     Some(file.path().to_path_buf())
 }
 
+/// Pick one or more GLSL shader / hook files. Returns `None` when cancelled.
+pub async fn pick_shader_files() -> Option<Vec<PathBuf>> {
+    let files = rfd::AsyncFileDialog::new()
+        .set_title("Import GLSL Shaders")
+        .add_filter("GLSL shaders", &["glsl", "hook"])
+        .add_filter("All files", &["*"])
+        .pick_files()
+        .await?;
+    Some(
+        files
+            .into_iter()
+            .map(|handle| handle.path().to_path_buf())
+            .collect(),
+    )
+}
+
 /// Blocking convenience wrappers (used from CLI utilities and tests).
 pub fn pick_media_files_blocking() -> Option<Vec<PathBuf>> {
     let files = rfd::FileDialog::new()

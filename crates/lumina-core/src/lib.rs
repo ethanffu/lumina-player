@@ -13,6 +13,7 @@
 //! through the [`PlaybackBackend`] trait.
 
 pub mod backend;
+pub mod chapters;
 pub mod config;
 pub mod library;
 pub mod lyrics;
@@ -33,12 +34,17 @@ pub use backend::{
     clamp_audio_delay, clamp_eq_gain, clamp_speed, clamp_video_adjustment, clamp_video_pan,
     clamp_video_zoom, clamp_volume, format_duration,
 };
+pub use chapters::{
+    ActiveSkipPrompt, ChapterSkipConfig, ChapterSkipKind, DEFAULT_INTRO_PATTERNS,
+    DEFAULT_OUTRO_PATTERNS, SkipChapterMode, classify_chapter,
+};
 pub use config::{
     AccentColor, AppThemeMode, AppearanceConfig, AudioConfig, Config, Language, NetworkConfig,
-    ScreenshotConfig, SubtitleConfig, VideoConfig, artwork_cache_dir, bg_opacity_to_mpv_color,
-    cache_audio_artwork, config_file_path, data_dir, default_screenshot_dir, next_screenshot_path,
-    normalize_hex_color, sanitize_screenshot_title, screenshot_dir, screenshot_file_path,
-    screenshot_timestamp,
+    ScreenshotConfig, ShaderPreset, SubtitleConfig, VideoConfig, artwork_cache_dir,
+    bg_opacity_to_mpv_color, cache_audio_artwork, config_file_path, data_dir,
+    default_screenshot_dir, discover_shader_files, is_shader_path, next_screenshot_path,
+    normalize_hex_color, normalize_language_codes, sanitize_screenshot_title, screenshot_dir,
+    screenshot_file_path, screenshot_timestamp, shaders_dir,
 };
 pub use library::{
     ExistingMediaFingerprint, MAX_SCAN_DEPTH, MediaKind, ScannedMediaItem, classify_media_path,
@@ -50,10 +56,10 @@ pub use lyrics::{
 };
 pub use metadata::{AudioArtwork, AudioMetadata, extract_artwork, extract_audio_metadata};
 pub use playlist::{
-    AUDIO_EXTENSIONS, MEDIA_EXTENSIONS, PLAYLIST_EXTENSIONS, Playlist, PlaylistItem, RepeatMode,
-    SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS, discover_external_subtitles, discover_siblings,
-    find_media_in_dir, format_m3u, is_media_path, is_playlist_path, is_subtitle_path, parse_m3u,
-    title_from_source,
+    AUDIO_EXTENSIONS, MEDIA_EXTENSIONS, PLAYLIST_EXTENSIONS, Playlist, PlaylistItem, QueueSortBy,
+    RepeatMode, SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS, discover_external_subtitles,
+    discover_siblings, find_media_in_dir, format_m3u, is_media_path, is_playlist_path,
+    is_subtitle_path, parse_m3u, title_from_source,
 };
 pub use state::{
     ControllerEvent, GlobalSearchHit, GlobalSearchKind, PlaybackController, PlayerSnapshot,
@@ -61,7 +67,7 @@ pub use state::{
     resume_decision,
 };
 pub use storage::{
-    Bookmark, FavoriteEntry, HistoryEntry, LibraryDb, LibraryFolder, LibraryItem,
+    Bookmark, FavoriteEntry, HistoryEntry, LibraryDb, LibraryFolder, LibraryItem, LibrarySortBy,
     PlaybackStatsSummary, PlaylistRecord, ResumeEntry, TopPlayedItem,
 };
 pub use stream::{

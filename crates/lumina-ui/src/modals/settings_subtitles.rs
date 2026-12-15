@@ -1,0 +1,442 @@
+use super::*;
+
+const CODEPAGES: &[&str] = &["uchardet", "utf-8", "gb18030", "big5", "shift_jis"];
+const DELAY_STEPS: &[f64] = &[0.05, 0.1, 0.25, 0.5];
+const SUB_COLOR_PRESETS: &[(&str, Key, u32)] = &[
+    ("#FFFFFF", Key::SubColorWhite, 0xffffff),
+    ("#FFE066", Key::SubColorWarmYellow, 0xffe066),
+    ("#7DD3FC", Key::SubColorSky, 0x7dd3fc),
+    ("#86EFAC", Key::SubColorMint, 0x86efac),
+];
+const SUB_BORDER_SIZE_PRESETS: &[f32] = &[0.0, 1.5, 2.5, 4.0];
+const SUB_BG_OPACITY_PRESETS: &[f32] = &[0.0, 0.35, 0.60, 0.80];
+const SUB_SCALE_PRESETS: &[f32] = &[0.75, 1.0, 1.25, 1.5];
+const SUB_POS_PRESETS: &[u8] = &[85, 92, 100];
+
+pub(crate) fn render_subtitles_tab(
+    settings: &SettingsModal,
+    locale: Locale,
+    palette: UiPalette,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    let codepages = CODEPAGES
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(index, codepage)| {
+            let selected = settings.subtitle_codepage == codepage;
+            choice_button(("settings-codepage", index), codepage, selected, palette).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    if let Some(Modal::Settings(settings)) = &mut this.modal {
+                        settings.subtitle_codepage = codepage.to_string();
+                    }
+                    cx.notify();
+                }),
+            )
+        })
+        .collect::<Vec<_>>();
+
+    let delay_steps = DELAY_STEPS
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(index, step)| {
+            let selected = (settings.subtitle_delay_step - step).abs() < 1e-6;
+            choice_button(
+                ("settings-delay-step", index),
+                format!("{step}s"),
+                selected,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(Modal::Settings(settings)) = &mut this.modal {
+                    settings.subtitle_delay_step = step;
+                }
+                cx.notify();
+            }))
+        })
+        .collect::<Vec<_>>();
+
+    let primary_stepper = render_stepper(
+        "settings-font-size-minus",
+        "settings-font-size-plus",
+        settings.subtitle_font_size,
+        (2.0, 12.0, 160.0),
+        palette,
+        cx,
+        |settings, value| {
+            settings.subtitle_font_size = value.clamp(12.0, 160.0);
+        },
+    );
+    let secondary_stepper = render_stepper(
+        "settings-secondary-font-size-minus",
+        "settings-secondary-font-size-plus",
+        settings.subtitle_secondary_font_size,
+        (2.0, 10.0, 160.0),
+        palette,
+        cx,
+        |settings, value| {
+            settings.subtitle_secondary_font_size = value.clamp(10.0, 160.0);
+        },
+    );
+
+    let color_swatches = SUB_COLOR_PRESETS
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(index, (hex, label_key, color_u32))| {
+            let selected = settings.subtitle_color.eq_ignore_ascii_case(hex);
+            div()
+                .id(("settings-sub-color", index))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(3.))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(Modal::Settings(settings)) = &mut this.modal {
+                        settings.subtitle_color = hex.to_string();
+                    }
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .size(px(24.))
+                        .rounded_full()
+                        .bg(rgb(color_u32))
+                        .border_2()
+                        .border_color(if selected {
+                            palette.accent
+                        } else {
+                            hsla(0.0, 0.0, 1.0, 0.22)
+                        })
+                        .when(selected, |el| el.shadow_lg()),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.))
+                        .text_color(if selected { TEXT } else { TEXT_MUTED })
+                        .child(i18n::translate(locale, label_key)),
+                )
+                .into_any_element()
+        })
+        .collect::<Vec<_>>();
+
+    let border_chips = SUB_BORDER_SIZE_PRESETS
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(index, size)| {
+            let selected = (settings.subtitle_border_size - size).abs() < 0.05;
+            let label = if size == 0.0 {
+                "0".to_string()
+            } else {
+                format!("{size:.1}")
+            };
+            choice_button(("settings-sub-border", index), label, selected, palette).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    if let Some(Modal::Settings(settings)) = &mut this.modal {
+                        settings.subtitle_border_size = size;
+                    }
+                    cx.notify();
+                }),
+            )
+        })
+        .collect::<Vec<_>>();
+
+    let bg_opacity_chips = SUB_BG_OPACITY_PRESETS
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(index, opacity)| {
+            let selected = (settings.subtitle_bg_opacity - opacity).abs() < 0.02;
+            choice_button(
+                ("settings-sub-bg-opacity", index),
+                format!("{:.0}%", opacity * 100.0),
+                selected,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(Modal::Settings(settings)) = &mut this.modal {
+                    settings.subtitle_bg_opacity = opacity;
+                }
+                cx.notify();
+            }))
+        })
+        .collect::<Vec<_>>();
+
+    let scale_chips = SUB_SCALE_PRESETS
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(index, scale)| {
+            let selected = (settings.subtitle_scale - scale).abs() < 0.02;
+            choice_button(
+                ("settings-sub-scale", index),
+                format!("{:.0}%", scale * 100.0),
+                selected,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(Modal::Settings(settings)) = &mut this.modal {
+                    settings.subtitle_scale = scale;
+                }
+                cx.notify();
+            }))
+        })
+        .collect::<Vec<_>>();
+
+    let pos_chips = SUB_POS_PRESETS
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(index, pos)| {
+            let selected = settings.subtitle_pos == pos;
+            choice_button(
+                ("settings-sub-pos", index),
+                format!("{pos}%"),
+                selected,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(Modal::Settings(settings)) = &mut this.modal {
+                    settings.subtitle_pos = pos;
+                }
+                cx.notify();
+            }))
+        })
+        .collect::<Vec<_>>();
+
+    div()
+        .id("settings-panel-subtitles")
+        .flex_1()
+        .min_h(px(0.))
+        .overflow_y_scroll()
+        .px(px(18.))
+        .pb(px(12.))
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(TEXT)
+                        .child(i18n::translate(locale, Key::SettingsAutoLoadSubs)),
+                )
+                .child(
+                    Switch::new("settings-sub-auto-load")
+                        .checked(settings.subtitle_auto_load)
+                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                            if let Some(Modal::Settings(settings)) = &mut this.modal {
+                                settings.subtitle_auto_load = *checked;
+                            }
+                            cx.notify();
+                        })),
+                ),
+        )
+        .child(section_label(i18n::translate(
+            locale,
+            Key::SettingsSubtitleFont,
+        )))
+        .child(
+            div()
+                .w_full()
+                .child(Input::new(&settings.subtitle_font).w_full().cleanable(true)),
+        )
+        .child(section_label(i18n::translate(
+            locale,
+            Key::SettingsPreferredSubtitleLanguage,
+        )))
+        .child(
+            div().w_full().child(
+                Input::new(&settings.preferred_subtitle_input)
+                    .w_full()
+                    .cleanable(true),
+            ),
+        )
+        .child(
+            div()
+                .text_size(px(10.5))
+                .text_color(TEXT_MUTED)
+                .child(i18n::translate(
+                    locale,
+                    Key::SettingsPreferredSubtitleLanguageHint,
+                )),
+        )
+        .child(section_label(i18n::translate(
+            locale,
+            Key::SettingsFontSizes,
+        )))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(TEXT)
+                        .child(i18n::translate(locale, Key::SettingsPrimary)),
+                )
+                .child(primary_stepper),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(TEXT)
+                        .child(i18n::translate(locale, Key::SettingsSecondary)),
+                )
+                .child(secondary_stepper),
+        )
+        .child(section_label(i18n::translate(
+            locale,
+            Key::SettingsCodepage,
+        )))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(codepages),
+        )
+        .child(section_label(i18n::translate(
+            locale,
+            Key::SettingsDelayStep,
+        )))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(delay_steps),
+        )
+        .child(section_label(i18n::translate(
+            locale,
+            Key::SettingsSubtitleColor,
+        )))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(14.))
+                .children(color_swatches),
+        )
+        .child(section_label(i18n::translate(
+            locale,
+            Key::SettingsSubtitleBorderSize,
+        )))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(border_chips),
+        )
+        .child(section_label(i18n::translate(
+            locale,
+            Key::SettingsSubtitleBgOpacity,
+        )))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(bg_opacity_chips),
+        )
+        .child(section_label(i18n::translate(
+            locale,
+            Key::SettingsSubtitleScale,
+        )))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(scale_chips),
+        )
+        .child(section_label(i18n::translate(
+            locale,
+            Key::SettingsSubtitlePosition,
+        )))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(pos_chips),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .py(px(2.))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(TEXT)
+                        .child(i18n::translate(locale, Key::SettingsSubtitleBold)),
+                )
+                .child(
+                    Switch::new("settings-sub-bold")
+                        .checked(settings.subtitle_bold)
+                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                            if let Some(Modal::Settings(settings)) = &mut this.modal {
+                                settings.subtitle_bold = *checked;
+                            }
+                            cx.notify();
+                        })),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .py(px(2.))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(TEXT)
+                        .child(i18n::translate(locale, Key::SettingsSubtitleOverrideAss)),
+                )
+                .child(
+                    Switch::new("settings-sub-override-ass")
+                        .checked(settings.subtitle_override_ass)
+                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                            if let Some(Modal::Settings(settings)) = &mut this.modal {
+                                settings.subtitle_override_ass = *checked;
+                            }
+                            cx.notify();
+                        })),
+                ),
+        )
+        .into_any_element()
+}

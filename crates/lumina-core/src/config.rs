@@ -12,6 +12,7 @@ use crate::backend::{
     AudioNormalization, DeinterlaceMode, HwDecMode, MAX_SPEED, MAX_VOLUME, MIN_SPEED, MIN_VOLUME,
     ScreenshotFormat, ToneMappingMode, clamp_speed, clamp_volume,
 };
+use crate::chapters::ChapterSkipConfig;
 use crate::metadata::AudioArtwork;
 use crate::playlist::RepeatMode;
 use crate::stream::StreamQuality;
@@ -61,6 +62,61 @@ pub fn database_file_path() -> PathBuf {
 /// Directory holding cached embedded album artwork for MPRIS2.
 pub fn artwork_cache_dir() -> PathBuf {
     data_dir().join("artwork-cache")
+}
+
+/// Directory holding user GLSL shaders and shader hooks.
+pub fn shaders_dir() -> PathBuf {
+    config_dir().join("shaders")
+}
+
+/// True when the path uses a supported libmpv user shader extension
+/// (`.glsl` or `.hook`, case-insensitive).
+pub fn is_shader_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            let lower = ext.to_ascii_lowercase();
+            lower == "glsl" || lower == "hook"
+        })
+}
+
+/// Discover `.glsl` / `.hook` shader files in `dir`, sorted deterministically
+/// by lowercase file name (then full path).
+pub fn discover_shader_files(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file() && is_shader_path(path))
+        .collect();
+    files.sort_by(|a, b| {
+        let a_name = a
+            .file_name()
+            .map(|n| n.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        let b_name = b
+            .file_name()
+            .map(|n| n.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        a_name.cmp(&b_name).then_with(|| a.cmp(b))
+    });
+    files
+}
+
+/// Normalize a comma-separated language preference list (`alang` / `slang`):
+/// trim entries, lowercase ISO codes, drop empty tokens and deduplicate.
+pub fn normalize_language_codes(value: &str) -> String {
+    let mut seen = std::collections::HashSet::new();
+    let mut codes = Vec::new();
+    for raw in value.split(',') {
+        let code = raw.trim().to_lowercase();
+        if !code.is_empty() && seen.insert(code.clone()) {
+            codes.push(code);
+        }
+    }
+    codes.join(",")
 }
 
 /// Maximum number of cached artwork files retained on disk.
@@ -229,6 +285,9 @@ pub struct SubtitleConfig {
     pub bold: bool,
     /// Override embedded ASS/SSA styles with the configured styling.
     pub override_ass: bool,
+    /// Preferred subtitle language list passed to libmpv `slang`
+    /// (comma-separated, e.g. `zh,chs,chi,sc,en`).
+    pub preferred_languages: String,
 }
 
 impl Default for SubtitleConfig {
@@ -248,6 +307,7 @@ impl Default for SubtitleConfig {
             bg_opacity: 0.0,
             bold: false,
             override_ass: false,
+            preferred_languages: String::new(),
         }
     }
 }
@@ -289,6 +349,7 @@ impl SubtitleConfig {
             self.bg_opacity = defaults.bg_opacity;
         }
         self.bg_opacity = ((self.bg_opacity.clamp(0.0, 0.85)) * 100.0).round() / 100.0;
+        self.preferred_languages = normalize_language_codes(&self.preferred_languages);
     }
 
     /// Libmpv `#AARRGGBB` `sub-back-color` derived from `bg_opacity`.
@@ -297,12 +358,64 @@ impl SubtitleConfig {
     }
 }
 
+/// A named, ordered stack of GLSL shader paths.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShaderPreset {
+    pub name: String,
+    pub shaders: Vec<String>,
+}
+
 /// Video processing preferences stored under `[video]` in `config.toml`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VideoConfig {
     pub deinterlace: DeinterlaceMode,
     pub tone_mapping: ToneMappingMode,
+    /// Enable libmpv's debanding filter.
+    pub deband: bool,
+    /// Enable motion interpolation (`video-sync=display-resample` + tscale).
+    pub interpolation: bool,
+    /// Ordered list of active `.glsl` / `.hook` shader paths.
+    pub active_shaders: Vec<String>,
+    /// Named shader stacks for quick switching in the UI.
+    pub shader_presets: Vec<ShaderPreset>,
+}
+
+impl VideoConfig {
+    /// Validate/deduplicate active shader paths and sanitize presets.
+    pub fn validate(&mut self) {
+        self.active_shaders = sanitize_shader_paths(std::mem::take(&mut self.active_shaders));
+        let mut seen_names = std::collections::HashSet::new();
+        let mut presets = Vec::new();
+        for mut preset in std::mem::take(&mut self.shader_presets) {
+            preset.name = preset.name.trim().to_string();
+            preset.shaders = sanitize_shader_paths(std::mem::take(&mut preset.shaders));
+            if preset.name.is_empty() || preset.shaders.is_empty() {
+                continue;
+            }
+            if seen_names.insert(preset.name.to_lowercase()) {
+                presets.push(preset);
+            }
+        }
+        self.shader_presets = presets;
+    }
+}
+
+fn sanitize_shader_paths(paths: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for raw in paths {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || !is_shader_path(Path::new(trimmed)) {
+            continue;
+        }
+        let owned = trimmed.to_string();
+        if seen.insert(owned.clone()) {
+            out.push(owned);
+        }
+    }
+    out
 }
 
 /// Audio output & loudness preferences stored under `[audio]` in `config.toml`.
@@ -313,6 +426,9 @@ pub struct AudioConfig {
     /// `None` uses `auto`.
     pub output_device: Option<String>,
     pub normalization: AudioNormalization,
+    /// Preferred audio language list passed to libmpv `alang`
+    /// (comma-separated, e.g. `ja,zh,en`).
+    pub preferred_languages: String,
 }
 
 impl AudioConfig {
@@ -326,6 +442,7 @@ impl AudioConfig {
                 *device = trimmed.to_string();
             }
         }
+        self.preferred_languages = normalize_language_codes(&self.preferred_languages);
     }
 }
 
@@ -718,6 +835,9 @@ pub struct Config {
     /// Streaming, yt-dlp, proxy, headers and cache preferences.
     #[serde(default)]
     pub network: NetworkConfig,
+    /// Smart intro/outro chapter skipping preferences.
+    #[serde(default)]
+    pub chapter_skip: ChapterSkipConfig,
     /// Logical action name -> key chord (e.g. `play_pause = "space"`).
     pub keybindings: BTreeMap<String, String>,
 }
@@ -739,6 +859,7 @@ impl Default for Config {
             screenshots: ScreenshotConfig::default(),
             appearance: AppearanceConfig::default(),
             network: NetworkConfig::default(),
+            chapter_skip: ChapterSkipConfig::default(),
             keybindings: default_keybindings(),
         }
     }
@@ -798,6 +919,12 @@ pub fn default_keybindings() -> BTreeMap<String, String> {
         ("subtitle_scale_up", "shift-g"),
         ("subtitle_scale_down", "shift-f"),
         ("toggle_sleep_timer", "ctrl-t"),
+        ("toggle_sub_visibility", "u"),
+        ("sub_seek_prev", "ctrl-left"),
+        ("sub_seek_next", "ctrl-right"),
+        ("toggle_deband", "shift-d"),
+        ("open_media_info", "ctrl-i"),
+        ("skip_chapter", "g"),
     ]
     .into_iter()
     .map(|(action, chord)| (action.to_string(), chord.to_string()))
@@ -863,7 +990,9 @@ impl Config {
         self.volume = clamp_volume(self.volume);
         self.speed = clamp_speed(self.speed);
         self.subtitles.validate();
+        self.video.validate();
         self.audio.validate();
+        self.chapter_skip.validate();
         if self
             .screenshots
             .directory
@@ -896,6 +1025,7 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chapters::SkipChapterMode;
 
     #[test]
     fn defaults_are_valid_and_include_keybindings() {
@@ -1081,7 +1211,7 @@ mod tests {
         assert_eq!(defaults.keybinding("subtitle_scale_up"), Some("shift-g"));
         assert_eq!(defaults.keybinding("subtitle_scale_down"), Some("shift-f"));
         assert_eq!(defaults.keybinding("toggle_sleep_timer"), Some("ctrl-t"));
-        assert_eq!(defaults.resolved_keybindings().len(), 51);
+        assert_eq!(defaults.resolved_keybindings().len(), 57);
 
         let mut config = Config::default();
         config.keybindings.clear();
@@ -1098,7 +1228,7 @@ mod tests {
             resolved.get("add_bookmark").map(String::as_str),
             Some("ctrl-d")
         );
-        assert_eq!(resolved.len(), 51);
+        assert_eq!(resolved.len(), 57);
     }
 
     #[test]
@@ -1253,7 +1383,7 @@ mod tests {
         assert_eq!(config.keybinding("toggle_mini_player"), Some("ctrl-m"));
         assert_eq!(config.keybinding("global_search"), Some("ctrl-f"));
         assert_eq!(config.keybinding("toggle_favorite"), Some("h"));
-        assert_eq!(config.resolved_keybindings().len(), 51);
+        assert_eq!(config.resolved_keybindings().len(), 57);
     }
 
     #[test]
@@ -1435,5 +1565,114 @@ mod tests {
         let serialized = parsed.to_toml_string().unwrap();
         let reparsed = Config::from_toml_str(&serialized).unwrap();
         assert_eq!(parsed, reparsed);
+    }
+    #[test]
+    fn phase_6_legacy_defaults_and_keybindings() {
+        let legacy = Config::from_toml_str("volume = 75.0\n").unwrap();
+        assert!(!legacy.video.deband);
+        assert!(!legacy.video.interpolation);
+        assert!(legacy.video.active_shaders.is_empty());
+        assert!(legacy.video.shader_presets.is_empty());
+        assert_eq!(legacy.audio.preferred_languages, "");
+        assert_eq!(legacy.subtitles.preferred_languages, "");
+        assert_eq!(legacy.chapter_skip, ChapterSkipConfig::default());
+        assert_eq!(legacy.chapter_skip.mode, SkipChapterMode::Prompt);
+        let resolved = legacy.resolved_keybindings();
+        assert_eq!(resolved.len(), 57);
+        assert_eq!(
+            resolved.get("toggle_sub_visibility").map(String::as_str),
+            Some("u")
+        );
+        assert_eq!(
+            resolved.get("sub_seek_prev").map(String::as_str),
+            Some("ctrl-left")
+        );
+        assert_eq!(
+            resolved.get("sub_seek_next").map(String::as_str),
+            Some("ctrl-right")
+        );
+        assert_eq!(
+            resolved.get("toggle_deband").map(String::as_str),
+            Some("shift-d")
+        );
+        assert_eq!(
+            resolved.get("open_media_info").map(String::as_str),
+            Some("ctrl-i")
+        );
+        assert_eq!(resolved.get("skip_chapter").map(String::as_str), Some("g"));
+    }
+
+    #[test]
+    fn phase_6_video_shader_chapter_and_language_config_round_trip() {
+        let text = r#"
+            [video]
+            deband = true
+            interpolation = true
+            active_shaders = [" /a.glsl ", "/a.glsl", "/b.hook", "ignored.txt"]
+
+            [[video.shader_presets]]
+            name = "  Anime  "
+            shaders = ["/a.glsl", "/a.glsl", "/b.hook", "/bad.txt"]
+
+            [[video.shader_presets]]
+            name = "anime"
+            shaders = ["/other.glsl"]
+
+            [[video.shader_presets]]
+            name = "broken"
+            shaders = []
+
+            [audio]
+            preferred_languages = " JA, zh, ja , en "
+
+            [subtitles]
+            preferred_languages = "zh, CHS, zh, sc,en"
+
+            [chapter_skip]
+            mode = "auto_skip"
+            intro_patterns = [" op ", "op", "", "Opening"]
+            outro_patterns = ["ED", "ed", "Ending"]
+        "#;
+        let config = Config::from_toml_str(text).unwrap();
+        assert!(config.video.deband);
+        assert!(config.video.interpolation);
+        assert_eq!(config.video.active_shaders, vec!["/a.glsl", "/b.hook"]);
+        assert_eq!(config.video.shader_presets.len(), 1);
+        assert_eq!(config.video.shader_presets[0].name, "Anime");
+        assert_eq!(
+            config.video.shader_presets[0].shaders,
+            vec!["/a.glsl", "/b.hook"]
+        );
+        assert_eq!(config.audio.preferred_languages, "ja,zh,en");
+        assert_eq!(config.subtitles.preferred_languages, "zh,chs,sc,en");
+        assert_eq!(config.chapter_skip.mode, SkipChapterMode::AutoSkip);
+        assert_eq!(config.chapter_skip.intro_patterns, vec!["op", "Opening"]);
+        assert_eq!(config.chapter_skip.outro_patterns, vec!["ED", "Ending"]);
+
+        let serialized = config.to_toml_string().unwrap();
+        let reparsed = Config::from_toml_str(&serialized).unwrap();
+        assert_eq!(config, reparsed);
+    }
+
+    #[test]
+    fn shader_path_helpers_and_discovery_are_deterministic() {
+        assert!(is_shader_path(Path::new("/x/a.glsl")));
+        assert!(is_shader_path(Path::new("b.HOOK")));
+        assert!(!is_shader_path(Path::new("c.txt")));
+        assert!(!is_shader_path(Path::new("noext")));
+        assert!(shaders_dir().ends_with("shaders"));
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("b.glsl"), b"x").unwrap();
+        std::fs::write(dir.path().join("A.hook"), b"x").unwrap();
+        std::fs::write(dir.path().join("notes.txt"), b"x").unwrap();
+        std::fs::create_dir(dir.path().join("nested.glsl")).unwrap();
+        let discovered = discover_shader_files(dir.path());
+        let names: Vec<String> = discovered
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["A.hook", "b.glsl"]);
+        assert!(discover_shader_files(&dir.path().join("missing")).is_empty());
     }
 }

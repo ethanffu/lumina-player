@@ -1215,3 +1215,150 @@ fn phase5_av_controls_subtitle_styling_normalization_and_audio_devices() {
     );
     backend.shutdown();
 }
+
+#[test]
+fn phase6_shaders_enhancements_visibility_sub_seek_languages_and_stats() {
+    init_tracing();
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("phase6.mp4");
+    generate_test_video(&video);
+
+    let subtitle = dir.path().join("phase6.srt");
+    std::fs::write(
+        &subtitle,
+        "1\n00:00:00,000 --> 00:00:01,000\nHello\n\n2\n00:00:01,500 --> 00:00:02,500\nWorld\n",
+    )
+    .unwrap();
+
+    let shader = dir.path().join("minimal.glsl");
+    std::fs::write(
+        &shader,
+        "//!HOOK MAIN\n//!BIND HOOKED\n//!DESC Lumina minimal passthrough\nvec4 hook() { return HOOKED_tex(HOOKED_pos); }\n",
+    )
+    .unwrap();
+
+    let mut config = Config::default();
+    config.video.deband = true;
+    config.audio.preferred_languages = "ja,en".into();
+    config.subtitles.preferred_languages = "zh,en".into();
+    let mut engine_config = EngineConfig::from_config(&config);
+    engine_config.initial_viewport = (160, 90);
+    engine_config.force_software_renderer = true;
+
+    let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
+    let events = backend.subscribe_events();
+    load(&backend, &video, None);
+    let _ = wait_for_event(&events, Duration::from_secs(10), |event| {
+        matches!(event, PlaybackEvent::MediaLoaded(_))
+    })
+    .expect("MediaLoaded event");
+
+    // MediaStats now reports container format and file size.
+    let stats_event = wait_for_event(&events, Duration::from_secs(8), |event| {
+        matches!(
+            event,
+            PlaybackEvent::StatsUpdated(stats)
+                if !stats.file_format.is_empty() && stats.file_size.is_some()
+        )
+    })
+    .expect("StatsUpdated with file_format and file_size");
+    let PlaybackEvent::StatsUpdated(stats) = stats_event else {
+        unreachable!()
+    };
+    assert!(
+        stats.file_format.to_ascii_lowercase().contains("mp4")
+            || stats.file_format.to_ascii_lowercase().contains("mov"),
+        "unexpected file_format {:?}",
+        stats.file_format
+    );
+    assert_eq!(
+        stats.file_size,
+        Some(std::fs::metadata(&video).unwrap().len()),
+        "file_size should match the local file length"
+    );
+
+    backend
+        .send_command(PlaybackCommand::AddExternalSubtitle(subtitle))
+        .unwrap();
+
+    // Missing shader files emit a non-fatal warning and are skipped.
+    let missing = dir.path().join("missing.glsl");
+    backend
+        .send_command(PlaybackCommand::SetGlslShaders(vec![missing]))
+        .unwrap();
+    let warning = wait_for_event(&events, Duration::from_secs(5), |event| {
+        matches!(
+            event,
+            PlaybackEvent::Warning(message) if message.contains("shader file not found")
+        )
+    })
+    .expect("missing shader warning");
+    let PlaybackEvent::Warning(message) = warning else {
+        unreachable!()
+    };
+    assert!(message.contains("missing.glsl"));
+
+    // Apply a valid shader hook, then clear the stack.
+    backend
+        .send_command(PlaybackCommand::SetGlslShaders(vec![shader]))
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::SetGlslShaders(Vec::new()))
+        .unwrap();
+
+    backend
+        .send_command(PlaybackCommand::SetDeband(false))
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::SetDeband(true))
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::SetInterpolation(true))
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::SetInterpolation(false))
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::SetSubtitleVisibility(false))
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::SetSubtitleVisibility(true))
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::SeekSubtitle(-1))
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::SeekSubtitle(1))
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::SetPreferredLanguages {
+            audio: "ja,en".into(),
+            subtitle: "zh,en".into(),
+        })
+        .unwrap();
+    backend.send_command(PlaybackCommand::Pause).unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut paused = false;
+    let mut failures = Vec::new();
+    while Instant::now() < deadline && !paused {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match events.recv_timeout(remaining) {
+            Ok(PlaybackEvent::StateChanged(PlaybackStatus::Paused)) => paused = true,
+            Ok(PlaybackEvent::Error(message)) => failures.push(format!("error: {message}")),
+            Ok(PlaybackEvent::Warning(message)) => failures.push(format!("warning: {message}")),
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    assert!(paused, "Pause was not processed after phase 6 commands");
+    assert!(
+        failures.is_empty(),
+        "unexpected phase 6 command failures: {failures:?}"
+    );
+    backend.shutdown();
+}

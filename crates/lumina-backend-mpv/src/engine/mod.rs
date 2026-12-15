@@ -1,0 +1,942 @@
+//! Dedicated libmpv engine thread.
+//!
+//! Owns the `Mpv` instance, the renderer (headless EGL/OpenGL with PBO
+//! readback, or the software fallback) and all event/property plumbing. The
+//! public [`MpvBackend`] handle only sends commands through a channel and
+//! receives [`PlaybackEvent`]s / frame notifications through broadcast hubs.
+
+mod commands;
+mod events;
+mod filters;
+
+#[cfg(test)]
+mod tests;
+
+use std::ffi::CString;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::{Receiver, Sender, TryRecvError, unbounded};
+use libmpv2::{Format, Mpv, MpvInitializer};
+use libmpv2_sys as sys;
+use lumina_core::{
+    AudioConfig, AudioDeviceInfo, AudioEqualizer, AudioNormalization, ChapterInfo, Config,
+    CoreError, DeinterlaceMode, HwDecMode, MediaStats, NetworkConfig, PlaybackBackend,
+    PlaybackCommand, PlaybackEvent, SubtitleConfig, ToneMappingMode, TrackInfo, VideoAdjustments,
+    VideoConfig, VideoTransform, clamp_speed, clamp_volume,
+};
+use parking_lot::Mutex;
+
+use crate::frame::FrameExchange;
+use crate::renderer_egl::EglRenderer;
+use crate::renderer_sw::SwRenderer;
+
+use commands::handle_command;
+use events::{handle_mpv_event, publish_stats, refresh_audio_devices, refresh_tracks};
+use filters::{
+    apply_audio_norm_filter, apply_glsl_shaders, interpolation_tscale, interpolation_video_sync,
+    network_options, startup_language_options,
+};
+pub use filters::{build_audio_eq_filter, build_audio_norm_filter, encode_bgra_frame};
+
+const OBS_PAUSE: u64 = 1;
+const OBS_TIME_POS: u64 = 2;
+const OBS_DURATION: u64 = 3;
+const OBS_VOLUME: u64 = 4;
+const OBS_MUTE: u64 = 5;
+const OBS_SPEED: u64 = 6;
+/// `eof-reached` only flips to true at end of file when `keep-open=yes`
+/// (mpv defers MPV_EVENT_END_FILE until the file is unloaded in that mode).
+const OBS_EOF_REACHED: u64 = 7;
+/// `paused-for-cache` flips while network streams are buffering.
+const OBS_PAUSED_FOR_CACHE: u64 = 8;
+/// `cache-buffering-state` reports the buffering percentage (0-100).
+const OBS_CACHE_BUFFERING: u64 = 9;
+/// `chapter` reports the current zero-based chapter index (or -1).
+const OBS_CHAPTER: u64 = 10;
+/// `audio-device` reports the active audio output device identifier.
+const OBS_AUDIO_DEVICE: u64 = 11;
+
+/// How often diagnostics are polled while a file is loaded.
+const STATS_INTERVAL: Duration = Duration::from_millis(250);
+/// Grace period before flushing the in-flight PBO when no new frame arrives.
+const PBO_FLUSH_TIMEOUT: Duration = Duration::from_millis(4);
+/// Idle heartbeat while no PBO is in flight.
+const IDLE_HEARTBEAT: Duration = Duration::from_millis(50);
+
+/// Which rendering path the engine selected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RendererKind {
+    /// Headless EGL + OpenGL FBO with asynchronous double-buffered PBO readback.
+    EglPbo,
+    /// `MPV_RENDER_API_TYPE_SW` software fallback.
+    Software,
+}
+
+impl RendererKind {
+    /// Human readable label used in diagnostics and the stats overlay.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::EglPbo => "EGL/OpenGL (FBO + double PBO)",
+            Self::Software => "Software (libmpv SW)",
+        }
+    }
+
+    /// True when hardware decoding and GPU compositing feed the frames.
+    pub fn is_gpu(self) -> bool {
+        matches!(self, Self::EglPbo)
+    }
+}
+
+/// Configuration for spawning the libmpv engine.
+#[derive(Debug, Clone)]
+pub struct EngineConfig {
+    pub hwdec: HwDecMode,
+    pub volume: f64,
+    pub speed: f64,
+    pub subtitles: SubtitleConfig,
+    /// Video processing preferences (deinterlace, HDR tone mapping).
+    pub video: VideoConfig,
+    /// Audio output device and loudness normalization preferences.
+    pub audio: AudioConfig,
+    /// Streaming, yt-dlp, proxy, headers and cache settings.
+    pub network: NetworkConfig,
+    /// Initial offscreen render target size in physical pixels.
+    pub initial_viewport: (u32, u32),
+    /// Skip EGL and use the software renderer (tests / `LUMINA_RENDERER=sw`).
+    pub force_software_renderer: bool,
+}
+
+impl Default for EngineConfig {
+    fn default() -> Self {
+        Self::from_config(&Config::default())
+    }
+}
+
+impl EngineConfig {
+    /// Derive engine settings from the user configuration.
+    pub fn from_config(config: &Config) -> Self {
+        let force_sw = std::env::var("LUMINA_RENDERER")
+            .map(|value| value.eq_ignore_ascii_case("sw") || value.eq_ignore_ascii_case("software"))
+            .unwrap_or(false);
+        Self {
+            hwdec: config.hwdec,
+            volume: config.volume,
+            speed: config.speed,
+            subtitles: config.subtitles.clone(),
+            video: config.video.clone(),
+            audio: config.audio.clone(),
+            network: config.network.clone(),
+            initial_viewport: (1280, 720),
+            force_software_renderer: force_sw,
+        }
+    }
+}
+
+/// Broadcast hub for events: every [`EventHub::subscribe`] call gets an
+/// independent unbounded channel; disconnected receivers are pruned lazily.
+pub(crate) struct EventHub<T> {
+    subscribers: Arc<Mutex<Vec<Sender<T>>>>,
+}
+
+impl<T> Clone for EventHub<T> {
+    fn clone(&self) -> Self {
+        Self {
+            subscribers: self.subscribers.clone(),
+        }
+    }
+}
+
+impl<T> Default for EventHub<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T> EventHub<T> {
+    pub fn new() -> Self {
+        Self {
+            subscribers: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    pub fn subscribe(&self) -> Receiver<T> {
+        let (tx, rx) = unbounded();
+        self.subscribers.lock().push(tx);
+        rx
+    }
+}
+
+impl<T: Clone> EventHub<T> {
+    pub fn publish(&self, event: &T) {
+        let mut subscribers = self.subscribers.lock();
+        subscribers.retain(|tx| tx.send(event.clone()).is_ok());
+    }
+}
+
+#[derive(Debug)]
+enum EngineMessage {
+    Command(PlaybackCommand),
+    Shutdown,
+}
+
+/// Handle to the libmpv playback engine.
+///
+/// Implements [`PlaybackBackend`]: commands are sent to the dedicated engine
+/// thread, events arrive on receivers returned by `subscribe_events`, and the
+/// latest rendered frame is available through [`MpvBackend::frames`].
+pub struct MpvBackend {
+    command_tx: Sender<EngineMessage>,
+    event_hub: EventHub<PlaybackEvent>,
+    frame_hub: EventHub<u64>,
+    frames: FrameExchange,
+    renderer_kind: RendererKind,
+    thread: Mutex<Option<JoinHandle<()>>>,
+    shutdown: AtomicBool,
+}
+
+impl MpvBackend {
+    /// Spawn the engine thread and wait until libmpv and the renderer are ready.
+    pub fn spawn(config: EngineConfig) -> Result<Self, CoreError> {
+        let event_hub = EventHub::new();
+        let frame_hub = EventHub::new();
+        let frames = FrameExchange::new();
+        let (command_tx, command_rx) = unbounded();
+        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<RendererKind, String>>(1);
+
+        let thread_event_hub = event_hub.clone();
+        let thread_frame_hub = frame_hub.clone();
+        let thread_frames = frames.clone();
+        let thread = thread::Builder::new()
+            .name("lumina-mpv".to_string())
+            .spawn(move || {
+                engine_thread(
+                    config,
+                    command_rx,
+                    thread_event_hub,
+                    thread_frame_hub,
+                    thread_frames,
+                    ready_tx,
+                );
+            })
+            .map_err(|err| {
+                CoreError::Backend(format!("failed to spawn mpv engine thread: {err}"))
+            })?;
+
+        match ready_rx.recv() {
+            Ok(Ok(renderer_kind)) => Ok(Self {
+                command_tx,
+                event_hub,
+                frame_hub,
+                frames,
+                renderer_kind,
+                thread: Mutex::new(Some(thread)),
+                shutdown: AtomicBool::new(false),
+            }),
+            Ok(Err(message)) => {
+                let _ = thread.join();
+                Err(CoreError::Backend(message))
+            }
+            Err(_) => {
+                let _ = thread.join();
+                Err(CoreError::Backend(
+                    "mpv engine thread exited during startup".to_string(),
+                ))
+            }
+        }
+    }
+
+    /// Handle to the lock-light latest-frame exchange for the GPU canvas.
+    pub fn frames(&self) -> FrameExchange {
+        self.frames.clone()
+    }
+
+    /// Notifications carrying the generation of every published frame.
+    pub fn subscribe_frames(&self) -> Receiver<u64> {
+        self.frame_hub.subscribe()
+    }
+
+    /// Which rendering path is active.
+    pub fn renderer_kind(&self) -> RendererKind {
+        self.renderer_kind
+    }
+
+    /// Subscribe to [`PlaybackEvent`]s (same as the trait method).
+    #[allow(clippy::should_implement_trait)]
+    pub fn subscribe_events(&self) -> Receiver<PlaybackEvent> {
+        self.event_hub.subscribe()
+    }
+
+    fn shutdown_engine(&self) {
+        if self.shutdown.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        tracing::info!("shutdown requested");
+        let _ = self.command_tx.send(EngineMessage::Shutdown);
+        if let Some(handle) = self.thread.lock().take() {
+            tracing::info!("shutdown: joining engine thread");
+            let _ = handle.join();
+            tracing::info!("shutdown: engine thread joined");
+        }
+    }
+}
+
+impl PlaybackBackend for MpvBackend {
+    fn send_command(&self, cmd: PlaybackCommand) -> Result<(), CoreError> {
+        if self.shutdown.load(Ordering::SeqCst) {
+            return Err(CoreError::Backend(
+                "mpv engine has been shut down".to_string(),
+            ));
+        }
+        self.command_tx
+            .send(EngineMessage::Command(cmd))
+            .map_err(|_| CoreError::Backend("mpv engine thread is not running".to_string()))
+    }
+
+    fn subscribe_events(&self) -> Receiver<PlaybackEvent> {
+        self.event_hub.subscribe()
+    }
+
+    fn shutdown(&self) {
+        self.shutdown_engine();
+    }
+}
+
+impl Drop for MpvBackend {
+    fn drop(&mut self) {
+        self.shutdown_engine();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Renderer dispatch
+// ---------------------------------------------------------------------------
+
+enum Renderer<'a> {
+    Gpu(EglRenderer<'a>),
+    Sw(SwRenderer),
+}
+
+impl Renderer<'_> {
+    fn kind(&self) -> RendererKind {
+        match self {
+            Self::Gpu(_) => RendererKind::EglPbo,
+            Self::Sw(_) => RendererKind::Software,
+        }
+    }
+
+    fn resize(&mut self, width: u32, height: u32) -> Result<(), String> {
+        match self {
+            Self::Gpu(renderer) => renderer.resize(width, height),
+            Self::Sw(renderer) => renderer.resize(width, height),
+        }
+    }
+
+    fn render(
+        &mut self,
+        frames: &FrameExchange,
+        notify: &mut dyn FnMut(u64),
+    ) -> Result<(), String> {
+        match self {
+            Self::Gpu(renderer) => renderer.render(frames, notify),
+            Self::Sw(renderer) => renderer.render(frames, notify),
+        }
+    }
+
+    fn flush_pending(
+        &mut self,
+        frames: &FrameExchange,
+        notify: &mut dyn FnMut(u64),
+    ) -> Result<(), String> {
+        match self {
+            Self::Gpu(renderer) => renderer.flush_pending(frames, notify),
+            Self::Sw(renderer) => renderer.flush_pending(frames, notify),
+        }
+    }
+
+    fn has_pending(&self) -> bool {
+        match self {
+            Self::Gpu(renderer) => renderer.has_pending(),
+            Self::Sw(renderer) => renderer.has_pending(),
+        }
+    }
+}
+
+/// Mutable per-session state owned by the engine thread.
+struct EngineState {
+    media_loaded: bool,
+    /// True once the loaded file is known to have a video track. Audio-only
+    /// files never publish frames (the UI shows the album-art view instead).
+    has_video: bool,
+    /// Whether the EOF of the current file was already reported through the
+    /// `eof-reached` property (so a deferred END_FILE is not reported twice).
+    eof_emitted: bool,
+    last_position: f64,
+    last_duration: f64,
+    volume: f64,
+    muted: bool,
+    speed: f64,
+    last_tracks: Option<(Vec<TrackInfo>, Vec<TrackInfo>)>,
+    last_stats: Option<MediaStats>,
+    last_stats_at: Option<Instant>,
+    force_redraw: bool,
+    viewport: (u32, u32),
+    buffering: bool,
+    buffering_percent: Option<u8>,
+    chapters: Vec<ChapterInfo>,
+    video_transform: VideoTransform,
+    /// Session-scoped color adjustments retained across file loads.
+    video_adjustments: VideoAdjustments,
+    video_deinterlace: DeinterlaceMode,
+    tone_mapping: ToneMappingMode,
+    /// Session-scoped equalizer retained across file loads.
+    audio_eq: AudioEqualizer,
+    /// Session-scoped loudness normalization retained across file loads.
+    audio_normalization: AudioNormalization,
+    last_audio_devices: Option<(Vec<AudioDeviceInfo>, String)>,
+    audio_delay: f64,
+}
+
+impl EngineState {
+    fn new(config: &EngineConfig) -> Self {
+        Self {
+            media_loaded: false,
+            has_video: false,
+            eof_emitted: false,
+            last_position: 0.0,
+            last_duration: 0.0,
+            volume: clamp_volume(config.volume),
+            muted: false,
+            speed: clamp_speed(config.speed),
+            last_tracks: None,
+            last_stats: None,
+            last_stats_at: None,
+            force_redraw: false,
+            viewport: config.initial_viewport,
+            buffering: false,
+            buffering_percent: None,
+            chapters: Vec::new(),
+            video_transform: VideoTransform::default(),
+            video_adjustments: VideoAdjustments::default(),
+            video_deinterlace: config.video.deinterlace,
+            tone_mapping: config.video.tone_mapping,
+            audio_eq: AudioEqualizer::default(),
+            audio_normalization: config.audio.normalization,
+            last_audio_devices: None,
+            audio_delay: 0.0,
+        }
+    }
+}
+
+fn set_buffering(
+    state: &mut EngineState,
+    buffering: bool,
+    percent: Option<u8>,
+    event_hub: &EventHub<PlaybackEvent>,
+) {
+    let percent = if buffering { percent } else { None };
+    if state.buffering != buffering || state.buffering_percent != percent {
+        state.buffering = buffering;
+        state.buffering_percent = percent;
+        event_hub.publish(&PlaybackEvent::BufferingChanged { buffering, percent });
+    }
+}
+
+#[cfg(unix)]
+fn set_numeric_locale_c() -> Result<(), String> {
+    // SAFETY: plain libc call with a static NUL-terminated string.
+    let result = unsafe { libc::setlocale(libc::LC_NUMERIC, c"C".as_ptr()) };
+    if result.is_null() {
+        Err("setlocale(LC_NUMERIC, \"C\") failed".to_string())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(unix))]
+fn set_numeric_locale_c() -> Result<(), String> {
+    Ok(())
+}
+
+/// Choose a subtitle font that exists on the system, preferring the user's
+/// configured font and falling back to an installed CJK font so Chinese,
+/// Japanese and Korean subtitles never render as tofu boxes.
+pub fn detect_subtitle_font(preferred: &str) -> String {
+    if !cfg!(target_os = "linux") {
+        return preferred.trim().to_string();
+    }
+    let preferred = preferred.trim();
+    let font_available = |font: &str| -> bool {
+        if font.is_empty() {
+            return false;
+        }
+        std::process::Command::new("fc-match")
+            .args(["-f", "%{family}", font])
+            .output()
+            .ok()
+            .map(|out| {
+                let families = String::from_utf8_lossy(&out.stdout).to_lowercase();
+                let wanted = font.to_lowercase();
+                // `fc-match` always returns a fallback; require the exact
+                // requested family (possibly as one of several aliases).
+                families
+                    .split(',')
+                    .any(|family| family.trim().eq_ignore_ascii_case(&wanted))
+            })
+            .unwrap_or(false)
+    };
+    if font_available(preferred) {
+        return preferred.to_string();
+    }
+    // Ask fontconfig for any font supporting Chinese first.
+    if let Ok(output) = std::process::Command::new("fc-list")
+        .args([":lang=zh", "family"])
+        .output()
+        && output.status.success()
+    {
+        let text = String::from_utf8_lossy(&output.stdout);
+        if let Some(family) = text.lines().find_map(|line| {
+            line.split(',')
+                .next()
+                .map(str::trim)
+                .filter(|f| !f.is_empty())
+        }) {
+            return family.to_string();
+        }
+    }
+    for fallback in [
+        "Noto Sans CJK SC",
+        "Noto Sans CJK TC",
+        "Noto Sans CJK JP",
+        "Source Han Sans SC",
+        "WenQuanYi Micro Hei",
+        "Droid Sans Fallback",
+    ] {
+        if font_available(fallback) {
+            return fallback.to_string();
+        }
+    }
+    if preferred.is_empty() {
+        "Noto Sans CJK SC".to_string()
+    } else {
+        preferred.to_string()
+    }
+}
+
+fn configure_mpv(init: &MpvInitializer, config: &EngineConfig) -> Result<(), libmpv2::Error> {
+    let mut subtitles = config.subtitles.clone();
+    subtitles.validate();
+    let subtitle_font = detect_subtitle_font(&subtitles.font);
+    let scale = if subtitles.font_size > 0.0 {
+        (subtitles.secondary_font_size / subtitles.font_size).clamp(0.1, 10.0)
+    } else {
+        1.0
+    };
+    let mut options: Vec<(&str, String)> = vec![
+        ("config", "no".to_string()),
+        ("vo", "libmpv".to_string()),
+        ("hwdec", config.hwdec.as_mpv_value().to_string()),
+        (
+            "deinterlace",
+            config.video.deinterlace.as_mpv_value().to_string(),
+        ),
+        (
+            "tone-mapping",
+            config.video.tone_mapping.as_mpv_value().to_string(),
+        ),
+        (
+            "deband",
+            if config.video.deband { "yes" } else { "no" }.to_string(),
+        ),
+        (
+            "interpolation",
+            if config.video.interpolation {
+                "yes"
+            } else {
+                "no"
+            }
+            .to_string(),
+        ),
+        (
+            "video-sync",
+            interpolation_video_sync(config.video.interpolation).to_string(),
+        ),
+        ("tscale", interpolation_tscale().to_string()),
+        ("sub-visibility", "yes".to_string()),
+        ("hdr-compute-peak", "auto".to_string()),
+        // Pitch-preserving speed changes (scaletempo2 is mpv's default filter
+        // when audio-pitch-correction is enabled).
+        ("audio-pitch-correction", "yes".to_string()),
+        // Automatic external subtitle discovery and CJK codepage detection.
+        (
+            "sub-auto",
+            if subtitles.auto_load {
+                "fuzzy".to_string()
+            } else {
+                "no".to_string()
+            },
+        ),
+        ("sub-codepage", subtitles.codepage.clone()),
+        ("sub-font", subtitle_font),
+        ("sub-font-size", format!("{:.1}", subtitles.font_size)),
+        ("secondary-sub-scale", format!("{scale:.3}")),
+        ("sub-scale", format!("{:.2}", subtitles.scale)),
+        ("sub-pos", subtitles.pos.to_string()),
+        ("sub-color", subtitles.color.clone()),
+        ("sub-border-size", format!("{:.2}", subtitles.border_size)),
+        ("sub-border-color", subtitles.border_color.clone()),
+        ("sub-back-color", subtitles.mpv_back_color()),
+        (
+            "sub-bold",
+            if subtitles.bold { "yes" } else { "no" }.to_string(),
+        ),
+        (
+            "sub-ass-override",
+            if subtitles.override_ass {
+                "force"
+            } else {
+                "yes"
+            }
+            .to_string(),
+        ),
+        // Keep the last frame for the UI; we draw our own HUD/OSD.
+        ("keep-open", "yes".to_string()),
+        ("osc", "no".to_string()),
+        ("osd-level", "0".to_string()),
+        ("input-default-bindings", "no".to_string()),
+        ("input-vo-keyboard", "no".to_string()),
+        // Audio files go through the dedicated album-art view (lofty) rather
+        // than being turned into a fake video track by embedded covers.
+        ("audio-display", "no".to_string()),
+        // Render immediately when the render callback fires instead of
+        // blocking until the display time.
+        ("video-timing-offset", "0".to_string()),
+        ("volume-max", "150".to_string()),
+        ("volume", format!("{:.1}", clamp_volume(config.volume))),
+        ("speed", format!("{:.2}", clamp_speed(config.speed))),
+        ("idle", "yes".to_string()),
+        ("terminal", "no".to_string()),
+        ("msg-level", "all=warn".to_string()),
+    ];
+    options.extend(startup_language_options(
+        &config.audio.preferred_languages,
+        &subtitles.preferred_languages,
+    ));
+    if let Some(device) = config
+        .audio
+        .output_device
+        .as_deref()
+        .map(str::trim)
+        .filter(|device| !device.is_empty())
+    {
+        options.push(("audio-device", device.to_string()));
+    }
+    options.extend(network_options(&config.network));
+    for (name, value) in options {
+        if init.set_option(name, value).is_err() {
+            // Never log option values or libmpv error text here: proxy URLs
+            // and HTTP headers may carry credentials.
+            tracing::warn!(option = name, "failed to set libmpv option");
+        }
+    }
+    Ok(())
+}
+
+fn make_render_notifier(
+    update_flag: Arc<AtomicBool>,
+    wake_tx: Sender<()>,
+) -> impl Fn() + Send + 'static {
+    move || {
+        update_flag.store(true, Ordering::SeqCst);
+        let _ = wake_tx.try_send(());
+    }
+}
+
+/// Try the headless EGL/OpenGL path first, falling back to the libmpv
+/// software renderer when EGL is unavailable or forced off.
+fn create_renderer<'a>(
+    mpv: &'a Mpv,
+    config: &EngineConfig,
+    update_flag: Arc<AtomicBool>,
+    wake_tx: Sender<()>,
+) -> Result<Renderer<'a>, String> {
+    let (width, height) = config.initial_viewport;
+    if config.force_software_renderer {
+        tracing::info!("LUMINA_RENDERER=sw: using libmpv software renderer");
+        // SAFETY: `mpv` is borrowed for `'a` and the caller drops the
+        // renderer before `mpv`.
+        return unsafe {
+            SwRenderer::new(
+                mpv,
+                width,
+                height,
+                make_render_notifier(update_flag, wake_tx),
+            )
+        }
+        .map(Renderer::Sw);
+    }
+    match EglRenderer::new(
+        mpv,
+        width,
+        height,
+        make_render_notifier(update_flag.clone(), wake_tx.clone()),
+    ) {
+        Ok(gpu) => Ok(Renderer::Gpu(gpu)),
+        Err(gpu_error) => {
+            tracing::warn!(%gpu_error, "EGL/OpenGL unavailable; falling back to software renderer");
+            // SAFETY: same lifetime argument as above.
+            unsafe {
+                SwRenderer::new(
+                    mpv,
+                    width,
+                    height,
+                    make_render_notifier(update_flag, wake_tx),
+                )
+            }
+            .map(Renderer::Sw)
+            .map_err(|sw_error| {
+                format!(
+                    "no usable video renderer: EGL/OpenGL failed ({gpu_error}); software fallback failed ({sw_error})"
+                )
+            })
+        }
+    }
+}
+
+fn engine_thread(
+    config: EngineConfig,
+    command_rx: Receiver<EngineMessage>,
+    event_hub: EventHub<PlaybackEvent>,
+    frame_hub: EventHub<u64>,
+    frames: FrameExchange,
+    ready_tx: std::sync::mpsc::SyncSender<Result<RendererKind, String>>,
+) {
+    if let Err(err) = set_numeric_locale_c() {
+        tracing::warn!(%err, "LC_NUMERIC=C could not be set; libmpv may reject initialization");
+    }
+
+    let mut mpv = match Mpv::with_initializer(|init| configure_mpv(&init, &config)) {
+        Ok(mpv) => mpv,
+        Err(err) => {
+            let _ = ready_tx.send(Err(format!("failed to initialize libmpv: {err}")));
+            return;
+        }
+    };
+
+    // Wake the engine loop from both mpv events and render update callbacks.
+    let (wake_tx, wake_rx) = unbounded::<()>();
+    {
+        let wake_tx = wake_tx.clone();
+        mpv.set_wakeup_callback(move || {
+            let _ = wake_tx.try_send(());
+        });
+    }
+
+    // Forward libmpv warnings/errors into tracing.
+    let log_level = CString::new("warn").expect("static string");
+    // SAFETY: valid handle and NUL-terminated level string.
+    unsafe {
+        sys::mpv_request_log_messages(mpv.ctx.as_ptr(), log_level.as_ptr());
+    }
+
+    for (name, format, id) in [
+        ("pause", Format::Flag, OBS_PAUSE),
+        ("time-pos", Format::Double, OBS_TIME_POS),
+        ("duration", Format::Double, OBS_DURATION),
+        ("volume", Format::Double, OBS_VOLUME),
+        ("mute", Format::Flag, OBS_MUTE),
+        ("speed", Format::Double, OBS_SPEED),
+        ("eof-reached", Format::Flag, OBS_EOF_REACHED),
+        ("paused-for-cache", Format::Flag, OBS_PAUSED_FOR_CACHE),
+        ("cache-buffering-state", Format::Int64, OBS_CACHE_BUFFERING),
+        ("chapter", Format::Int64, OBS_CHAPTER),
+        ("audio-device", Format::String, OBS_AUDIO_DEVICE),
+    ] {
+        if let Err(err) = mpv.observe_property(name, format, id) {
+            tracing::warn!(%err, property = name, "failed to observe libmpv property");
+        }
+    }
+
+    let update_flag = Arc::new(AtomicBool::new(false));
+    let mut renderer = match create_renderer(&mpv, &config, update_flag.clone(), wake_tx.clone()) {
+        Ok(renderer) => renderer,
+        Err(message) => {
+            let _ = ready_tx.send(Err(message));
+            return;
+        }
+    };
+    let renderer_kind = renderer.kind();
+    tracing::info!(
+        renderer = renderer_kind.label(),
+        "libmpv engine started (mpv {})",
+        mpv.get_property::<String>("mpv-version")
+            .unwrap_or_default()
+    );
+    if ready_tx.send(Ok(renderer_kind)).is_err() {
+        // Caller disappeared during startup.
+        drop(renderer);
+        return;
+    }
+    drop(ready_tx);
+
+    let mut state = EngineState::new(&config);
+    state.volume = mpv
+        .get_property::<f64>("volume")
+        .map(clamp_volume)
+        .unwrap_or(state.volume);
+    state.speed = mpv
+        .get_property::<f64>("speed")
+        .map(clamp_speed)
+        .unwrap_or(state.speed);
+    apply_audio_norm_filter(&mpv, state.audio_normalization, &event_hub);
+    let initial_shaders: Vec<std::path::PathBuf> = config
+        .video
+        .active_shaders
+        .iter()
+        .map(std::path::PathBuf::from)
+        .collect();
+    apply_glsl_shaders(&mpv, &initial_shaders, &event_hub);
+    refresh_audio_devices(&mpv, &mut state, &event_hub, true);
+
+    let mut notify_frame = |generation: u64| {
+        tracing::debug!(generation, "frame published");
+        frame_hub.publish(&generation);
+    };
+
+    // When the currently in-flight PBO readback was issued. Flushed as soon as
+    // the grace period elapses, even if mpv wakeups keep arriving.
+    let mut pending_since: Option<Instant> = None;
+
+    'engine: loop {
+        // 1. Commands from the UI/core thread.
+        loop {
+            match command_rx.try_recv() {
+                Ok(EngineMessage::Command(command)) => {
+                    handle_command(
+                        &mpv,
+                        &mut renderer,
+                        &mut state,
+                        command,
+                        &event_hub,
+                        &frames,
+                    );
+                }
+                Ok(EngineMessage::Shutdown) | Err(TryRecvError::Disconnected) => break 'engine,
+                Err(TryRecvError::Empty) => break,
+            }
+        }
+
+        // 2. Drain all pending libmpv events.
+        loop {
+            match mpv.wait_event(0.0) {
+                Some(Ok(event)) => handle_mpv_event(&mpv, &mut state, event, &event_hub),
+                Some(Err(err)) => {
+                    // libmpv2 surfaces events carrying a negative error code
+                    // (for example END_FILE with MPV_END_FILE_REASON_ERROR)
+                    // as `Err`; treat those as playback errors so the UI can
+                    // tell the user why a file did not play.
+                    tracing::warn!(%err, "libmpv event error");
+                    event_hub.publish(&PlaybackEvent::Error(format!("libmpv: {err}")));
+                }
+                None => break,
+            }
+        }
+
+        // 3. Publish the in-flight PBO frame once its DMA grace period elapsed.
+        //    Checking here (and not only in the select timeout) guarantees
+        //    progress even when mpv wakeups arrive continuously.
+        if renderer.has_pending() {
+            let since = *pending_since.get_or_insert_with(Instant::now);
+            if since.elapsed() >= PBO_FLUSH_TIMEOUT {
+                pending_since = None;
+                if let Err(err) = renderer.flush_pending(&frames, &mut notify_frame) {
+                    tracing::warn!(%err, "PBO flush failed");
+                }
+            }
+        } else {
+            pending_since = None;
+        }
+
+        // 4. Render only when mpv signalled a new frame/redraw (or on resize).
+        //    Nothing is uploaded or rendered while paused, idle, or when the
+        //    current media is audio-only (the UI shows the album-art view).
+        let frame_requested = update_flag.swap(false, Ordering::SeqCst);
+        if state.media_loaded && state.has_video && (frame_requested || state.force_redraw) {
+            tracing::debug!(
+                frame_requested,
+                force_redraw = state.force_redraw,
+                "rendering frame"
+            );
+            state.force_redraw = false;
+            if let Err(err) = renderer.render(&frames, &mut notify_frame) {
+                tracing::warn!(%err, "frame render failed");
+                event_hub.publish(&PlaybackEvent::Warning(format!("render error: {err}")));
+            }
+            pending_since = if renderer.has_pending() {
+                Some(Instant::now())
+            } else {
+                None
+            };
+        } else if !state.has_video || !state.media_loaded {
+            state.force_redraw = false;
+        }
+
+        // 5. Periodic diagnostics + track refresh.
+        let stats_due = state
+            .last_stats_at
+            .map(|at| at.elapsed() >= STATS_INTERVAL)
+            .unwrap_or(true);
+        if stats_due {
+            state.last_stats_at = Some(Instant::now());
+            if state.media_loaded {
+                publish_stats(&mpv, &mut state, &event_hub, renderer_kind.label());
+                refresh_tracks(&mpv, &mut state, &event_hub);
+            }
+        }
+
+        // 6. Sleep until an mpv event, frame update or command wakes us.
+        let timeout = if state.force_redraw {
+            Duration::ZERO
+        } else if renderer.has_pending() {
+            let elapsed = pending_since.map(|at| at.elapsed()).unwrap_or_default();
+            PBO_FLUSH_TIMEOUT.saturating_sub(elapsed)
+        } else {
+            IDLE_HEARTBEAT
+        };
+        crossbeam_channel::select! {
+            recv(command_rx) -> message => {
+                // Handle the received message directly: a `select!` arm that
+                // discarded it would lose commands (including Shutdown).
+                match message {
+                    Ok(EngineMessage::Shutdown) | Err(_) => break 'engine,
+                    Ok(EngineMessage::Command(command)) => {
+                        handle_command(
+                            &mpv,
+                            &mut renderer,
+                            &mut state,
+                            command,
+                            &event_hub,
+                            &frames,
+                        );
+                    }
+                }
+            }
+            recv(wake_rx) -> _ => {}
+            default(timeout) => {}
+        }
+    }
+
+    tracing::info!("libmpv engine shutting down");
+    // Explicit teardown order: GL/mpv render context first, then mpv core.
+    tracing::info!("teardown: dropping renderer");
+    drop(renderer);
+    tracing::info!("teardown: renderer dropped; dropping mpv");
+    drop(mpv);
+    tracing::info!("teardown: mpv dropped");
+}
+
+// ---------------------------------------------------------------------------
+// Commands
+// ---------------------------------------------------------------------------

@@ -1,0 +1,1262 @@
+//! Main player view: composes the video canvas / audio view, HUD, OSD,
+//! diagnostics overlay, sidebar, menus, keybindings and the backend event pump.
+
+use std::cell::Cell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::Receiver;
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, AppContext, Bounds, ClickEvent, Context, FocusHandle, FontWeight, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Render, RenderImage, ScrollDelta,
+    ScrollEvent, ScrollHandle, Size, StatefulInteractiveElement, Styled, Subscription, Window,
+    WindowAppearance, div, hsla, linear_color_stop, linear_gradient, point, px, rgba,
+};
+use gpui_component::ActiveTheme as _;
+use gpui_component::input::InputState;
+use gpui_component::slider::{SliderEvent, SliderState, SliderValue};
+use gpui_kit_assets::IconName;
+use lumina_backend_mpv::{
+    FrameExchange, ThumbnailFrame, ThumbnailService, VideoFrame, thumbnail_bucket_secs,
+};
+use lumina_core::{
+    AppThemeMode, AudioMetadata, ControllerEvent, FavoriteEntry, HistoryEntry, LibraryFolder,
+    LibraryItem, LibrarySortBy, Lyrics, LyricsSource, MediaKind, MediaSource, PlaybackController,
+    PlaybackEvent, PlaybackStatus, PlaylistItem, PlaylistRecord, RepeatMode, ScreenshotMode,
+    VIDEO_ZOOM_STEP, cache_audio_artwork, decode_lyrics_bytes, extract_audio_metadata,
+    find_media_in_dir, is_playlist_path, is_subtitle_path, load_lyrics_for_audio, parse_lrc,
+    scan_library_folder,
+};
+use lumina_platform::{
+    LoopStatus as PlatformLoopStatus, PlatformBridge, PlatformCommand, source_from_arg,
+};
+use smallvec::SmallVec;
+
+use crate::audio_view::{self, AudioViewProps, decode_artwork};
+use crate::context_menu::{self, ContextMenuState};
+use crate::controls;
+use crate::i18n::{self, Key, Locale};
+use crate::keymap::*;
+use crate::mini_player;
+use crate::modals::{self, Modal};
+use crate::osd::{OsdState, render_osd};
+use crate::sidebar::{self, SidebarTab};
+use crate::stats_overlay;
+use crate::theme;
+use crate::video_canvas;
+
+/// Popup menu currently open above the HUD.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuKind {
+    Speed,
+    Audio,
+    Video,
+    Subtitles,
+    Chapters,
+    HwDec,
+    Bookmarks,
+    SleepTimer,
+}
+
+/// Hover state for the seek-bar preview card.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SeekHover {
+    pub fraction: f32,
+    pub position_secs: f64,
+}
+
+const VIEWPORT_DEBOUNCE: Duration = Duration::from_millis(120);
+const FRAME_POLL_ACTIVE: Duration = Duration::from_millis(8);
+const FRAME_POLL_IDLE: Duration = Duration::from_millis(30);
+
+/// Root GPUI view of the player window.
+pub struct PlayerView {
+    pub(crate) controller: PlaybackController,
+    frames: FrameExchange,
+    event_rx: Receiver<PlaybackEvent>,
+    last_frame_generation: u64,
+    current_frame: Option<Arc<RenderImage>>,
+
+    pub(crate) focus_handle: FocusHandle,
+    pub(crate) modal_focus_handle: FocusHandle,
+    pub(crate) controls_visible: bool,
+    pub(crate) last_mouse_activity: Instant,
+    pub(crate) hud_hovered: bool,
+    pub(crate) open_menu: Option<MenuKind>,
+
+    pub(crate) seek_slider: gpui::Entity<SliderState>,
+    pub(crate) volume_slider: gpui::Entity<SliderState>,
+    seek_dragging: bool,
+    seek_preview: Option<f64>,
+    volume_dragging: bool,
+    _slider_subscriptions: Vec<Subscription>,
+
+    pub(crate) seek_hover: Option<SeekHover>,
+    pub(crate) seek_bar_bounds: Rc<Cell<Bounds<gpui::Pixels>>>,
+    pub(crate) hover_thumbnail: Option<Arc<RenderImage>>,
+    hover_thumbnail_key: Option<(String, u64)>,
+    hover_thumbnail_request_key: Option<(String, u64)>,
+    thumbnail_service: ThumbnailService,
+    pub(crate) context_menu: Option<ContextMenuState>,
+
+    pub(crate) osd: OsdState,
+    pub(crate) sidebar_visible: bool,
+    pub(crate) sidebar_tab: SidebarTab,
+    pub(crate) history: Vec<HistoryEntry>,
+    history_dirty: bool,
+    pub(crate) history_filter: gpui::Entity<InputState>,
+    _history_filter_subscription: Subscription,
+    pub(crate) saved_playlists: Vec<PlaylistRecord>,
+    saved_playlists_dirty: bool,
+    pub(crate) expanded_playlist: Option<i64>,
+    pub(crate) expanded_playlist_items: Vec<PlaylistItem>,
+    pub(crate) queue_filter: gpui::Entity<InputState>,
+    _queue_filter_subscription: Subscription,
+    pub(crate) library_folders: Vec<LibraryFolder>,
+    pub(crate) library_items: Vec<LibraryItem>,
+    pub(crate) library_kind_filter: Option<MediaKind>,
+    pub(crate) library_sort: LibrarySortBy,
+    pub(crate) library_filter: gpui::Entity<InputState>,
+    _library_filter_subscription: Subscription,
+    library_dirty: bool,
+    pub(crate) library_scanning: bool,
+    pub(crate) favorites: Vec<FavoriteEntry>,
+    pub(crate) favorites_filter: gpui::Entity<InputState>,
+    _favorites_filter_subscription: Subscription,
+    favorites_dirty: bool,
+    pub(crate) modal: Option<Modal>,
+    pub(crate) show_stats: bool,
+    pub(crate) always_on_top: bool,
+    pub(crate) mini_mode: bool,
+    pre_mini_size: Option<Size<gpui::Pixels>>,
+    pre_mini_sidebar: bool,
+    pre_mini_always_on_top: bool,
+    pub(crate) mini_seek_bounds: Rc<Cell<Bounds<gpui::Pixels>>>,
+    pub(crate) locale: Locale,
+    platform: Option<PlatformBridge>,
+    platform_rx: Option<Receiver<PlatformCommand>>,
+
+    pub(crate) audio_metadata: Option<AudioMetadata>,
+    pub(crate) audio_artwork: Option<Arc<RenderImage>>,
+    pub(crate) art_url: Option<String>,
+    audio_loaded_key: Option<String>,
+    audio_path: Option<PathBuf>,
+    pub(crate) audio_lyrics: Option<Lyrics>,
+    pub(crate) show_lyrics: bool,
+    pub(crate) last_lyric_index: Option<usize>,
+    lyrics_scroll_handle: ScrollHandle,
+
+    last_appearance: WindowAppearance,
+    last_window_title: String,
+    pending_viewport: Option<(u32, u32)>,
+    last_viewport_sent: Option<(u32, u32)>,
+    viewport_token: u64,
+    last_sleep_tick: Instant,
+    shut_down: bool,
+}
+
+mod actions;
+mod pump;
+
+impl PlayerView {
+    pub fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        controller: PlaybackController,
+        frames: FrameExchange,
+        event_rx: Receiver<PlaybackEvent>,
+        platform: Option<PlatformBridge>,
+    ) -> Self {
+        let initial_locale = Locale::from_language(controller.config().appearance.language);
+        let initial_theme_mode = controller.config().appearance.theme_mode;
+        theme::apply_theme_mode(initial_theme_mode, window, cx);
+        let platform_rx = platform.as_ref().map(PlatformBridge::commands);
+
+        let focus_handle = cx.focus_handle();
+        let modal_focus_handle = cx.focus_handle();
+        let seek_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(1000.0)
+                .step(1.0)
+                .default_value(0.0)
+        });
+        let initial_volume = controller.snapshot().volume as f32;
+        let volume_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(150.0)
+                .step(1.0)
+                .default_value(initial_volume)
+        });
+
+        let seek_sub = cx.subscribe(&seek_slider, |this, _state, event: &SliderEvent, cx| {
+            this.on_seek_slider_event(event, cx)
+        });
+        let volume_sub = cx.subscribe(&volume_slider, |this, _state, event: &SliderEvent, cx| {
+            this.on_volume_slider_event(event, cx)
+        });
+        let queue_filter = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(i18n::translate(initial_locale, Key::FilterQueuePlaceholder))
+        });
+        let queue_filter_sub = cx.subscribe(
+            &queue_filter,
+            |_this, _, _: &gpui_component::input::InputEvent, cx| {
+                cx.notify();
+            },
+        );
+        let history_filter = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(i18n::translate(
+                initial_locale,
+                Key::SearchHistoryPlaceholder,
+            ))
+        });
+        let history_filter_sub = cx.subscribe(
+            &history_filter,
+            |_this, _, _: &gpui_component::input::InputEvent, cx| {
+                cx.notify();
+            },
+        );
+        let library_filter = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(i18n::translate(
+                initial_locale,
+                Key::SearchLibraryPlaceholder,
+            ))
+        });
+        let library_filter_sub = cx.subscribe(
+            &library_filter,
+            |_this, _, _: &gpui_component::input::InputEvent, cx| {
+                cx.notify();
+            },
+        );
+        let favorites_filter = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(i18n::translate(
+                initial_locale,
+                Key::SearchFavoritesPlaceholder,
+            ))
+        });
+        let favorites_filter_sub = cx.subscribe(
+            &favorites_filter,
+            |_this, _, _: &gpui_component::input::InputEvent, cx| {
+                cx.notify();
+            },
+        );
+
+        let weak = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            let _ = weak.update(cx, |this, _cx| this.shutdown(Some(window)));
+            true
+        });
+
+        let view = Self {
+            controller,
+            frames,
+            event_rx,
+            last_frame_generation: 0,
+            current_frame: None,
+            focus_handle: focus_handle.clone(),
+            modal_focus_handle,
+            controls_visible: true,
+            last_mouse_activity: Instant::now(),
+            hud_hovered: false,
+            open_menu: None,
+            seek_slider,
+            volume_slider,
+            seek_dragging: false,
+            seek_preview: None,
+            volume_dragging: false,
+            _slider_subscriptions: vec![seek_sub, volume_sub],
+            seek_hover: None,
+            seek_bar_bounds: Rc::new(Cell::new(Bounds {
+                origin: point(px(0.), px(0.)),
+                size: gpui::size(px(0.), px(0.)),
+            })),
+            hover_thumbnail: None,
+            hover_thumbnail_key: None,
+            hover_thumbnail_request_key: None,
+            thumbnail_service: ThumbnailService::new(),
+            context_menu: None,
+            osd: OsdState::new(),
+            sidebar_visible: false,
+            sidebar_tab: SidebarTab::Playlist,
+            history: Vec::new(),
+            history_dirty: true,
+            history_filter,
+            _history_filter_subscription: history_filter_sub,
+            saved_playlists: Vec::new(),
+            saved_playlists_dirty: true,
+            expanded_playlist: None,
+            expanded_playlist_items: Vec::new(),
+            queue_filter,
+            _queue_filter_subscription: queue_filter_sub,
+            library_folders: Vec::new(),
+            library_items: Vec::new(),
+            library_kind_filter: None,
+            library_sort: LibrarySortBy::TitleAsc,
+            library_filter,
+            _library_filter_subscription: library_filter_sub,
+            library_dirty: true,
+            library_scanning: false,
+            favorites: Vec::new(),
+            favorites_filter,
+            _favorites_filter_subscription: favorites_filter_sub,
+            favorites_dirty: true,
+            modal: None,
+            show_stats: false,
+            always_on_top: false,
+            mini_mode: false,
+            pre_mini_size: None,
+            pre_mini_sidebar: false,
+            pre_mini_always_on_top: false,
+            mini_seek_bounds: Rc::new(Cell::new(Bounds {
+                origin: point(px(0.), px(0.)),
+                size: gpui::size(px(0.), px(0.)),
+            })),
+            locale: initial_locale,
+            platform,
+            platform_rx,
+            audio_metadata: None,
+            audio_artwork: None,
+            art_url: None,
+            audio_loaded_key: None,
+            audio_path: None,
+            audio_lyrics: None,
+            show_lyrics: true,
+            last_lyric_index: None,
+            lyrics_scroll_handle: ScrollHandle::new(),
+            last_appearance: window.appearance(),
+            last_window_title: String::new(),
+            pending_viewport: None,
+            last_viewport_sent: None,
+            viewport_token: 0,
+            last_sleep_tick: Instant::now(),
+            shut_down: false,
+        };
+
+        focus_handle.focus(window, cx);
+
+        // Foreground pump: drains backend events and checks for new frames.
+        // It only calls cx.notify() when something actually changed, so a
+        // paused or idle player performs no uploads and no redraws.
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                let active = this.update_in(cx, |this, window, cx| {
+                    this.pump(window, cx);
+                    this.video_active()
+                });
+                let delay = match active {
+                    Ok(true) => FRAME_POLL_ACTIVE,
+                    Ok(false) => FRAME_POLL_IDLE,
+                    Err(_) => break,
+                };
+                cx.background_executor().timer(delay).await;
+            }
+        })
+        .detach();
+
+        view
+    }
+
+    pub(crate) fn snapshot(&self) -> lumina_core::PlayerSnapshot {
+        self.controller.snapshot().clone()
+    }
+
+    pub(crate) fn current_frame(&self) -> Option<Arc<RenderImage>> {
+        self.current_frame.clone()
+    }
+
+    fn render_skip_pill(
+        &self,
+        palette: crate::theme::UiPalette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if self.mini_mode {
+            return None;
+        }
+        let prompt = self.controller.snapshot().active_skip_prompt.clone()?;
+        let locale = self.locale;
+        let label = i18n::skip_chapter_kind_label(locale, prompt.kind);
+        let title = if prompt.chapter_title.trim().is_empty() {
+            String::new()
+        } else {
+            prompt.chapter_title.clone()
+        };
+        let hint_chord = self
+            .controller
+            .config()
+            .keybinding("skip_chapter")
+            .unwrap_or("g")
+            .trim()
+            .to_uppercase();
+        let hint = locale.fmt(Key::SkipChapterHint, &[&hint_chord]);
+        div()
+            .id("floating-skip-pill")
+            .absolute()
+            .bottom(px(118.))
+            .right(px(18.))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(10.))
+            .px(px(12.))
+            .py(px(8.))
+            .rounded_xl()
+            .bg(palette.menu_bg)
+            .border_1()
+            .border_color(palette.accent_border)
+            .shadow_2xl()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.))
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(palette.accent)
+                            .child(label),
+                    )
+                    .when(!title.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .max_w(px(190.))
+                                .truncate()
+                                .text_size(px(10.5))
+                                .text_color(controls::TEXT_MUTED)
+                                .child(title),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .px(px(6.))
+                    .py(px(2.))
+                    .rounded_md()
+                    .bg(hsla(0.0, 0.0, 1.0, 0.10))
+                    .text_size(px(10.))
+                    .text_color(controls::TEXT_MUTED)
+                    .child(hint),
+            )
+            .child(
+                div()
+                    .id("floating-skip-pill-action")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .h(px(28.))
+                    .px(px(9.))
+                    .rounded_md()
+                    .bg(palette.accent_solid)
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgba(0xffffffff))
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(palette.accent_solid_hover))
+                    .child(label)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        let events = this.controller.skip_active_chapter();
+                        this.apply_and_show(events, cx);
+                    })),
+            )
+            .child(
+                div()
+                    .id("floating-skip-pill-dismiss")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(24.))
+                    .rounded_md()
+                    .cursor_pointer()
+                    .text_size(px(14.))
+                    .text_color(controls::TEXT)
+                    .hover(|style| style.bg(hsla(0.0, 0.0, 1.0, 0.16)))
+                    .child("×")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        let events = this.controller.dismiss_skip_prompt();
+                        this.apply_and_show(events, cx);
+                    })),
+            )
+            .into_any_element()
+            .into()
+    }
+
+    fn render_stage(&self, cx: &mut Context<Self>) -> AnyElement {
+        let snapshot = self.controller.snapshot();
+        match snapshot.metadata.as_ref() {
+            Some(meta) if meta.has_video => {
+                let weak = cx.weak_entity();
+                let canvas = video_canvas::video_canvas(
+                    self.current_frame.clone(),
+                    move |size, window, cx| {
+                        let scale = window.scale_factor();
+                        let width = (size.width.as_f32() * scale).round().max(0.0) as u32;
+                        let height = (size.height.as_f32() * scale).round().max(0.0) as u32;
+                        let _ =
+                            weak.update(cx, |this, cx| this.note_canvas_size(width, height, cx));
+                    },
+                );
+                div()
+                    .id("stage-video")
+                    .size_full()
+                    .relative()
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                        this.on_stage_click(event, window, cx);
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.open_context_menu(event.position, window, cx);
+                        }),
+                    )
+                    .child(canvas)
+                    .into_any_element()
+            }
+            Some(_) => {
+                let active_lyric_index = self
+                    .audio_lyrics
+                    .as_ref()
+                    .and_then(|lyrics| lyrics.active_index(snapshot.position));
+                let weak_seek = cx.weak_entity();
+                let on_seek_lyric: audio_view::LyricSeekCallback =
+                    Rc::new(move |seconds, _window, cx| {
+                        let _ = weak_seek.update(cx, |this, cx| {
+                            let events = this.controller.seek_absolute(seconds);
+                            this.apply_and_show(events, cx);
+                        });
+                    });
+                let weak_toggle = cx.weak_entity();
+                let on_toggle_lyrics: audio_view::AudioCallback = Rc::new(move |_window, cx| {
+                    let _ = weak_toggle.update(cx, |this, cx| {
+                        this.action_toggle_lyrics(cx);
+                    });
+                });
+                let weak_favorite = cx.weak_entity();
+                let on_toggle_favorite: audio_view::AudioCallback = Rc::new(move |_window, cx| {
+                    let _ = weak_favorite.update(cx, |this, cx| {
+                        let events = this.controller.toggle_current_favorite();
+                        this.apply_and_show(events, cx);
+                    });
+                });
+                let palette = theme::palette(cx, &self.controller.config().appearance);
+                let locale = self.locale;
+                let audio_el = audio_view::render_audio_view(AudioViewProps {
+                    metadata: self.audio_metadata.as_ref(),
+                    artwork: self.audio_artwork.as_ref(),
+                    source: snapshot.source.as_ref(),
+                    snapshot,
+                    lyrics: self.audio_lyrics.as_ref(),
+                    show_lyrics: self.show_lyrics,
+                    active_lyric_index,
+                    lyrics_scroll: &self.lyrics_scroll_handle,
+                    on_seek_lyric: Some(on_seek_lyric),
+                    on_toggle_lyrics: Some(on_toggle_lyrics),
+                    on_toggle_favorite: Some(on_toggle_favorite),
+                    palette,
+                    locale,
+                });
+                div()
+                    .id("stage-audio")
+                    .size_full()
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                        this.on_stage_click(event, window, cx);
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.open_context_menu(event.position, window, cx);
+                        }),
+                    )
+                    .child(audio_el)
+                    .into_any_element()
+            }
+            None if snapshot.source.is_some() => {
+                let title = if snapshot.title.trim().is_empty() {
+                    i18n::translate(self.locale, Key::Unknown).to_string()
+                } else {
+                    snapshot.title.clone()
+                };
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(10.))
+                    .bg(rgba(0x05070cff))
+                    .child(
+                        div()
+                            .text_size(px(16.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(hsla(0.0, 0.0, 1.0, 0.88))
+                            .child(self.locale.fmt(Key::LoadingMedia, &[&title])),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(hsla(0.0, 0.0, 1.0, 0.45))
+                            .child(i18n::translate(self.locale, Key::PreparingPlayback)),
+                    )
+                    .into_any_element()
+            }
+            None => self.render_welcome(cx),
+        }
+    }
+
+    fn render_welcome(&self, cx: &mut Context<Self>) -> AnyElement {
+        // After `restore_saved_queue` the queue has a current item but no
+        // loaded source yet: offer to continue the last session.
+        let restored_title = if self.controller.snapshot().source.is_none() {
+            self.controller
+                .playlist()
+                .current()
+                .map(|item| item.title.clone())
+                .filter(|title| !title.is_empty())
+        } else {
+            None
+        };
+
+        let open_file = div()
+            .id("welcome-open-file")
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .px(px(18.))
+            .py(px(10.))
+            .rounded_lg()
+            .bg(linear_gradient(
+                135.0,
+                linear_color_stop(rgb(0x4f7cff), 0.0),
+                linear_color_stop(rgb(0x8b5cf6), 1.0),
+            ))
+            .text_color(rgba(0xffffffff))
+            .text_size(px(14.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .cursor_pointer()
+            .hover(|s| s.opacity(0.9))
+            .child(div().text_size(px(16.)).child(IconName::FolderOpen))
+            .child(i18n::translate(self.locale, Key::WelcomeOpenFile))
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.open_file_dialog(cx);
+            }));
+
+        let open_folder = div()
+            .id("welcome-open-folder")
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .px(px(18.))
+            .py(px(10.))
+            .rounded_lg()
+            .bg(hsla(0.0, 0.0, 1.0, 0.08))
+            .border_1()
+            .border_color(hsla(0.0, 0.0, 1.0, 0.16))
+            .text_color(rgba(0xffffffe6))
+            .text_size(px(14.))
+            .font_weight(FontWeight::MEDIUM)
+            .cursor_pointer()
+            .hover(|s| s.bg(hsla(0.0, 0.0, 1.0, 0.14)))
+            .child(div().text_size(px(16.)).child(IconName::Folder))
+            .child(i18n::translate(self.locale, Key::WelcomeOpenFolder))
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.open_folder_dialog(cx);
+            }));
+
+        let open_url = div()
+            .id("welcome-open-url")
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .px(px(18.))
+            .py(px(10.))
+            .rounded_lg()
+            .bg(hsla(0.0, 0.0, 1.0, 0.08))
+            .border_1()
+            .border_color(hsla(0.0, 0.0, 1.0, 0.16))
+            .text_color(rgba(0xffffffe6))
+            .text_size(px(14.))
+            .font_weight(FontWeight::MEDIUM)
+            .cursor_pointer()
+            .hover(|s| s.bg(hsla(0.0, 0.0, 1.0, 0.14)))
+            .child(div().text_size(px(16.)).child(IconName::Link))
+            .child(i18n::translate(self.locale, Key::WelcomeOpenUrl))
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.open_url_modal(window, cx);
+            }));
+
+        let mut column = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(14.))
+            .max_w(px(540.))
+            .text_center()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(64.))
+                    .rounded_2xl()
+                    .bg(linear_gradient(
+                        135.0,
+                        linear_color_stop(rgb(0x5b8cff), 0.0),
+                        linear_color_stop(rgb(0xa855f7), 1.0),
+                    ))
+                    .text_size(px(34.))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgba(0xffffffff))
+                    .child("L"),
+            )
+            .child(
+                div()
+                    .text_size(px(34.))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgba(0xffffffff))
+                    .child(i18n::translate(self.locale, Key::AppName)),
+            )
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .text_color(hsla(0.0, 0.0, 1.0, 0.62))
+                    .child(i18n::translate(self.locale, Key::WelcomeTagline)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(10.))
+                    .pt(px(8.))
+                    .child(open_file)
+                    .child(open_folder)
+                    .child(open_url),
+            );
+        if let Some(title) = restored_title {
+            column = column.child(
+                div()
+                    .mt(px(4.))
+                    .px(px(14.))
+                    .py(px(8.))
+                    .rounded_lg()
+                    .bg(hsla(0.0, 0.0, 1.0, 0.06))
+                    .border_1()
+                    .border_color(hsla(0.0, 0.0, 1.0, 0.10))
+                    .text_size(px(12.))
+                    .text_color(hsla(0.0, 0.0, 1.0, 0.7))
+                    .child(self.locale.fmt(Key::WelcomeLastSession, &[&title])),
+            );
+        }
+
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(linear_gradient(
+                135.0,
+                linear_color_stop(rgb(0x0a0f1e), 0.0),
+                linear_color_stop(rgb(0x1a1030), 1.0),
+            ))
+            .child(column)
+            .into_any_element()
+    }
+
+    // ------------------------------------------------------------------
+    // Shutdown
+    // ------------------------------------------------------------------
+}
+
+impl Drop for PlayerView {
+    fn drop(&mut self) {
+        self.controller.shutdown();
+    }
+}
+
+impl Render for PlayerView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Keep the audio view state fresh even before the pump's first tick.
+        self.sync_audio_view(window);
+
+        let snapshot = self.snapshot();
+        let controls_visible = self.controls_visible;
+        let sidebar_visible = self.sidebar_visible;
+        let palette = theme::palette(cx, &self.controller.config().appearance);
+        let mini_mode = self.mini_mode;
+
+        let mini_el = mini_mode.then(|| mini_player::render_mini_player(self, cx));
+        let stage = if mini_mode {
+            div().into_any_element()
+        } else {
+            self.render_stage(cx)
+        };
+        let title_bar = if controls_visible && !mini_mode {
+            Some(controls::render_title_bar(self, cx))
+        } else {
+            None
+        };
+        let hud = if controls_visible && !mini_mode {
+            Some(controls::render_hud(self, cx))
+        } else {
+            None
+        };
+        let menu = if mini_mode {
+            None
+        } else {
+            controls::render_menu(self, cx)
+        };
+        let skip_pill = self.render_skip_pill(palette, cx);
+        let mono_font = cx.theme().mono_font_family.to_string();
+        let ui_font = cx.theme().font_family.to_string();
+        let stats = if self.show_stats && !mini_mode {
+            Some(stats_overlay::render_stats_overlay(
+                &snapshot,
+                &mono_font,
+                &palette,
+                self.locale,
+            ))
+        } else {
+            None
+        };
+        let osd_el = self
+            .osd
+            .message()
+            .map(|message| render_osd(message, &palette).into_any_element());
+        let sidebar_el = if sidebar_visible && !mini_mode {
+            Some(sidebar::render_sidebar(self, cx))
+        } else {
+            None
+        };
+        let modal_el = modals::render_modal(self, cx);
+        let context_menu_el = if mini_mode {
+            None
+        } else {
+            self.context_menu.as_ref().map(|menu| {
+                context_menu::render_context_menu(self, menu, window.viewport_size(), cx)
+            })
+        };
+        let buffering = snapshot.buffering.then(|| {
+            let label = match snapshot.buffering_percent {
+                Some(percent) => self
+                    .locale
+                    .fmt(Key::BufferingPercent, &[&percent.to_string()]),
+                None => i18n::translate(self.locale, Key::Buffering).to_string(),
+            };
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .px(px(16.))
+                        .py(px(8.))
+                        .rounded_full()
+                        .bg(palette.osd_bg)
+                        .border_1()
+                        .border_color(palette.accent_border)
+                        .shadow_lg()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(hsla(0.0, 0.0, 1.0, 0.94))
+                        .child(label),
+                )
+                .into_any_element()
+        });
+
+        div()
+            .id("lumina-player-root")
+            .size_full()
+            .relative()
+            .overflow_hidden()
+            .bg(rgb(0x000000))
+            .text_color(rgba(0xffffffff))
+            .font_family(ui_font)
+            .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| {
+                this.on_mouse_activity(cx);
+            }))
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                this.on_scroll(event, cx);
+            }))
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if this.modal.is_some() && matches!(event.keystroke.key.as_str(), "escape" | "esc")
+                {
+                    this.close_modal(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .on_drop(
+                cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
+                    this.handle_drop_paths(paths.paths().to_vec(), window, cx);
+                }),
+            )
+            .on_action(cx.listener(|this, _: &TogglePlayback, _, cx| {
+                this.action_toggle_playback(cx);
+            }))
+            .on_action(cx.listener(|this, _: &SeekBackward, _, cx| {
+                this.action_seek_relative(-5.0, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SeekForward, _, cx| {
+                this.action_seek_relative(5.0, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SeekBackwardLarge, _, cx| {
+                this.action_seek_relative(-30.0, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SeekForwardLarge, _, cx| {
+                this.action_seek_relative(30.0, cx);
+            }))
+            .on_action(cx.listener(|this, _: &VolumeUp, _, cx| {
+                let events = this
+                    .controller
+                    .adjust_volume(lumina_core::backend::VOLUME_STEP);
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &VolumeDown, _, cx| {
+                let events = this
+                    .controller
+                    .adjust_volume(-lumina_core::backend::VOLUME_STEP);
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleMute, _, cx| {
+                let events = this.controller.toggle_mute();
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleFullscreen, window, cx| {
+                this.action_toggle_fullscreen(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ExitFullscreen, window, cx| {
+                this.action_exit(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SpeedDown, _, cx| {
+                let events = this
+                    .controller
+                    .adjust_speed(-lumina_core::backend::SPEED_STEP);
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SpeedUp, _, cx| {
+                let events = this
+                    .controller
+                    .adjust_speed(lumina_core::backend::SPEED_STEP);
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SpeedReset, _, cx| {
+                let events = this.controller.reset_speed();
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CycleSubtitle, _, cx| {
+                let events = this.controller.cycle_subtitle_track();
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CycleSecondarySubtitle, _, cx| {
+                let events = this.controller.cycle_secondary_subtitle_track();
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CycleAudio, _, cx| {
+                let events = this.controller.cycle_audio_track();
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SubtitleDelayDown, _, cx| {
+                let step = this.controller.config().subtitles.delay_step;
+                let events = this.controller.adjust_subtitle_delay(-step);
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SubtitleDelayUp, _, cx| {
+                let step = this.controller.config().subtitles.delay_step;
+                let events = this.controller.adjust_subtitle_delay(step);
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleStats, _, cx| {
+                this.action_toggle_stats(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
+                this.toggle_sidebar(cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenFile, _, cx| {
+                this.open_file_dialog(cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenUrl, window, cx| {
+                this.open_url_modal(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                this.open_settings_modal(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NextTrack, _, cx| {
+                let events = this.controller.next_track();
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PreviousTrack, _, cx| {
+                let events = this.controller.previous_track();
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ChapterPrev, _, cx| {
+                let events = this.controller.previous_chapter();
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ChapterNext, _, cx| {
+                let events = this.controller.next_chapter();
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &AbLoop, _, cx| {
+                let events = this.controller.cycle_ab_loop();
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &AbLoopClear, _, cx| {
+                let events = this.controller.clear_ab_loop();
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Screenshot, _, cx| {
+                let events = this.controller.take_screenshot(ScreenshotMode::Subtitles);
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ScreenshotVideo, _, cx| {
+                let events = this.controller.take_screenshot(ScreenshotMode::Video);
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FrameStepForward, _, cx| {
+                let events = this.controller.frame_step_forward();
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FrameStepBackward, _, cx| {
+                let events = this.controller.frame_step_backward();
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &AudioDelayDown, _, cx| {
+                let events = this
+                    .controller
+                    .adjust_audio_delay(-lumina_core::backend::AUDIO_DELAY_STEP_SECS);
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &AudioDelayUp, _, cx| {
+                let events = this
+                    .controller
+                    .adjust_audio_delay(lumina_core::backend::AUDIO_DELAY_STEP_SECS);
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RotateVideo, _, cx| {
+                let events = this.controller.rotate_video();
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleAlwaysOnTop, window, cx| {
+                this.toggle_always_on_top(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &AddBookmark, _, cx| {
+                let events = this.controller.add_bookmark(None);
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleBookmarks, _, cx| {
+                this.toggle_menu(MenuKind::Bookmarks, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleLyrics, _, cx| {
+                this.action_toggle_lyrics(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleMiniPlayer, window, cx| {
+                this.toggle_mini_player(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &GlobalSearch, window, cx| {
+                this.open_global_search_modal(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleFavorite, _, cx| {
+                let events = this.controller.toggle_current_favorite();
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| {
+                let events = this.controller.adjust_video_zoom(VIDEO_ZOOM_STEP);
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| {
+                let events = this.controller.adjust_video_zoom(-VIDEO_ZOOM_STEP);
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomReset, _, cx| {
+                let events = this.controller.reset_video_zoom();
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CycleDeinterlace, _, cx| {
+                let events = this.controller.cycle_deinterlace();
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SubtitleScaleUp, _, cx| {
+                let events = this.controller.adjust_subtitle_scale(0.1);
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SubtitleScaleDown, _, cx| {
+                let events = this.controller.adjust_subtitle_scale(-0.1);
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSleepTimer, _, cx| {
+                this.toggle_menu(MenuKind::SleepTimer, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSubVisibility, _, cx| {
+                let events = this.controller.toggle_subtitle_visibility();
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SubSeekPrev, _, cx| {
+                let events = this.controller.seek_prev_subtitle();
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SubSeekNext, _, cx| {
+                let events = this.controller.seek_next_subtitle();
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleDeband, _, cx| {
+                let events = this.controller.toggle_deband();
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenMediaInfo, window, cx| {
+                this.open_media_info_modal(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SkipChapter, _, cx| {
+                let events = this.controller.skip_active_chapter();
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Quit, window, cx| {
+                this.shutdown(Some(window));
+                window.remove_window();
+                cx.quit();
+            }))
+            .child(if mini_mode {
+                div()
+                    .key_context("LuminaPlayer")
+                    .track_focus(&self.focus_handle)
+                    .size_full()
+                    .relative()
+                    .overflow_hidden()
+                    .children(mini_el)
+                    .children(osd_el)
+                    .children(buffering)
+                    .into_any_element()
+            } else {
+                div()
+                    .flex()
+                    .flex_row()
+                    .size_full()
+                    .relative()
+                    .child(
+                        div()
+                            .key_context("LuminaPlayer")
+                            .track_focus(&self.focus_handle)
+                            .relative()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .h_full()
+                            .overflow_hidden()
+                            .child(stage)
+                            .children(title_bar)
+                            .children(hud)
+                            .children(menu)
+                            .children(skip_pill)
+                            .children(stats)
+                            .children(osd_el)
+                            .children(buffering),
+                    )
+                    .children(sidebar_el)
+                    .into_any_element()
+            })
+            .children(context_menu_el)
+            .children(modal_el)
+            .children(if window.is_fullscreen() {
+                Vec::new()
+            } else {
+                resize_handles()
+            })
+    }
+}
+
+/// Invisible window-edge resize handles for the borderless client-side
+/// decorated window (Wayland/X11 interactive resize).
+fn resize_handles() -> Vec<AnyElement> {
+    use gpui::ResizeEdge;
+    let edge = |id: &'static str, edge: ResizeEdge| -> gpui::Stateful<gpui::Div> {
+        div()
+            .id(id)
+            .occlude()
+            .on_mouse_down(MouseButton::Left, move |_, window, _| {
+                window.start_window_resize(edge);
+            })
+    };
+    vec![
+        edge("resize-top", ResizeEdge::Top)
+            .absolute()
+            .top_0()
+            .left(px(8.))
+            .right(px(8.))
+            .h(px(5.))
+            .cursor_ns_resize()
+            .into_any_element(),
+        edge("resize-bottom", ResizeEdge::Bottom)
+            .absolute()
+            .bottom_0()
+            .left(px(8.))
+            .right(px(8.))
+            .h(px(5.))
+            .cursor_ns_resize()
+            .into_any_element(),
+        edge("resize-left", ResizeEdge::Left)
+            .absolute()
+            .left_0()
+            .top(px(8.))
+            .bottom(px(8.))
+            .w(px(5.))
+            .cursor_ew_resize()
+            .into_any_element(),
+        edge("resize-right", ResizeEdge::Right)
+            .absolute()
+            .right_0()
+            .top(px(8.))
+            .bottom(px(8.))
+            .w(px(5.))
+            .cursor_ew_resize()
+            .into_any_element(),
+        edge("resize-top-left", ResizeEdge::TopLeft)
+            .absolute()
+            .top_0()
+            .left_0()
+            .size(px(10.))
+            .cursor_nwse_resize()
+            .into_any_element(),
+        edge("resize-top-right", ResizeEdge::TopRight)
+            .absolute()
+            .top_0()
+            .right_0()
+            .size(px(10.))
+            .cursor_nesw_resize()
+            .into_any_element(),
+        edge("resize-bottom-left", ResizeEdge::BottomLeft)
+            .absolute()
+            .bottom_0()
+            .left_0()
+            .size(px(10.))
+            .cursor_nesw_resize()
+            .into_any_element(),
+        edge("resize-bottom-right", ResizeEdge::BottomRight)
+            .absolute()
+            .bottom_0()
+            .right_0()
+            .size(px(10.))
+            .cursor_nwse_resize()
+            .into_any_element(),
+    ]
+}
+
+fn rgb(hex: u32) -> gpui::Rgba {
+    gpui::rgb(hex)
+}

@@ -12,8 +12,8 @@ use gpui_component::input::Input;
 use gpui_component::{ActiveTheme, Sizable};
 use gpui_kit_assets::IconName;
 use lumina_core::{
-    FavoriteEntry, HistoryEntry, LibraryItem, MediaKind, PlaylistItem, PlaylistRecord, RepeatMode,
-    format_duration,
+    FavoriteEntry, HistoryEntry, LibraryItem, LibrarySortBy, MediaKind, PlaylistItem,
+    PlaylistRecord, QueueSortBy, RepeatMode, format_duration,
 };
 
 use crate::i18n::{self, Key, Locale, repeat_label};
@@ -315,6 +315,70 @@ fn render_playlist_tab(
         .pb(px(8.))
         .child(Input::new(&view.queue_filter).small().cleanable(true));
 
+    let tools = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .flex_wrap()
+        .gap(px(4.))
+        .px(px(12.))
+        .pb(px(8.))
+        .child(pill_button(
+            "playlist-sort-az",
+            "A–Z",
+            None,
+            colors,
+            cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                let events = this.controller.sort_queue(QueueSortBy::TitleAsc);
+                this.apply_and_notify(events, cx);
+            }),
+        ))
+        .child(pill_button(
+            "playlist-sort-za",
+            "Z–A",
+            None,
+            colors,
+            cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                let events = this.controller.sort_queue(QueueSortBy::TitleDesc);
+                this.apply_and_notify(events, cx);
+            }),
+        ))
+        .child(pill_button(
+            "playlist-sort-duration",
+            i18n::translate(locale, Key::QueueSortDuration),
+            None,
+            colors,
+            cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                let events = this.controller.sort_queue(QueueSortBy::DurationAsc);
+                this.apply_and_notify(events, cx);
+            }),
+        ))
+        .child(pill_button(
+            "playlist-sort-reverse",
+            i18n::translate(locale, Key::QueueReverse),
+            None,
+            colors,
+            cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                let events = this.controller.reverse_queue();
+                this.apply_and_notify(events, cx);
+            }),
+        ))
+        .child(pill_button(
+            "playlist-deduplicate",
+            i18n::translate(locale, Key::QueueDeduplicate),
+            None,
+            colors,
+            cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                let events = this.controller.deduplicate_queue();
+                this.apply_and_notify(events, cx);
+            }),
+        ));
+
     let query = view.queue_filter.read(cx).value().trim().to_lowercase();
     let can_reorder = query.is_empty();
     let filtered: Vec<(usize, PlaylistItem)> = items
@@ -529,6 +593,7 @@ fn render_playlist_tab(
         .min_h(px(0.))
         .child(header)
         .child(filter)
+        .child(tools)
         .child(content)
         .into_any_element()
 }
@@ -1251,6 +1316,54 @@ fn render_library_tab(
         chip.into_any_element()
     });
 
+    let sort_pills = [
+        (
+            LibrarySortBy::TitleAsc,
+            Key::LibrarySortName,
+            [LibrarySortBy::TitleAsc, LibrarySortBy::TitleDesc].as_slice(),
+        ),
+        (
+            LibrarySortBy::RecentlyAdded,
+            Key::LibrarySortRecent,
+            [LibrarySortBy::RecentlyAdded].as_slice(),
+        ),
+        (
+            LibrarySortBy::DurationDesc,
+            Key::LibrarySortDuration,
+            [LibrarySortBy::DurationDesc, LibrarySortBy::DurationAsc].as_slice(),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, (sort, key, active_for))| {
+        let active = active_for.contains(&view.library_sort);
+        div()
+            .id(("library-sort-pill", index))
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(24.))
+            .px(px(10.))
+            .rounded_md()
+            .border_1()
+            .border_color(if active { colors.accent } else { colors.border })
+            .when(active, |el| el.bg(colors.accent_soft))
+            .text_size(px(11.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(if active { colors.accent } else { colors.fg })
+            .cursor_pointer()
+            .hover(move |s| s.bg(colors.hover))
+            .child(i18n::translate(locale, key))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                cx.stop_propagation();
+                this.library_sort = sort;
+                this.reload_library(cx);
+                cx.notify();
+            }))
+            .into_any_element()
+    })
+    .collect::<Vec<_>>();
+
     let controls = div()
         .flex()
         .flex_col()
@@ -1267,7 +1380,35 @@ fn render_library_tab(
                     .children(folder_chips),
             )
         })
-        .child(div().flex().flex_row().gap(px(4.)).children(kind_filters))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(4.))
+                .children(kind_filters),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(4.))
+                .children(sort_pills)
+                .child(
+                    div()
+                        .ml_auto()
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded_md()
+                        .bg(colors.subtle)
+                        .text_size(px(10.))
+                        .text_color(colors.muted_fg)
+                        .child(locale.fmt(Key::LibraryMatchedCount, &[&items.len().to_string()])),
+                ),
+        )
         .child(Input::new(&view.library_filter).small().cleanable(true));
 
     let content: AnyElement = if total_folders == 0 {

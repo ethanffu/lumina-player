@@ -1,0 +1,174 @@
+use super::commands::source_to_mpv_path;
+use super::filters::{
+    interpolation_tscale, interpolation_video_sync, shader_append_path, startup_language_options,
+};
+use super::*;
+use crate::frame::VideoFrame;
+use lumina_core::{MediaSource, SubtitleConfig};
+
+#[test]
+fn subtitle_font_detection_returns_installed_font() {
+    let font = detect_subtitle_font("Noto Sans CJK SC");
+    assert!(!font.is_empty());
+    // A bogus font must not be returned verbatim when fontconfig is present.
+    let fallback = detect_subtitle_font("Definitely Not A Real Font 12345");
+    assert!(!fallback.is_empty());
+    assert_ne!(fallback, "Definitely Not A Real Font 12345");
+}
+
+#[test]
+fn engine_config_from_config_copies_preferences() {
+    let config = Config {
+        hwdec: HwDecMode::VaApi,
+        volume: 80.0,
+        speed: 1.5,
+        subtitles: SubtitleConfig {
+            font: "Maple Mono NF CN".into(),
+            ..SubtitleConfig::default()
+        },
+        ..Config::default()
+    };
+    let engine = EngineConfig::from_config(&config);
+    assert_eq!(engine.hwdec, HwDecMode::VaApi);
+    assert_eq!(engine.volume, 80.0);
+    assert_eq!(engine.speed, 1.5);
+    assert_eq!(engine.subtitles.font, "Maple Mono NF CN");
+    assert_eq!(engine.network, config.network);
+    assert_eq!(engine.initial_viewport, (1280, 720));
+}
+
+#[test]
+fn renderer_kind_labels() {
+    assert!(RendererKind::EglPbo.is_gpu());
+    assert!(!RendererKind::Software.is_gpu());
+    assert!(RendererKind::EglPbo.label().contains("EGL"));
+    assert!(RendererKind::Software.label().contains("Software"));
+}
+
+#[test]
+fn audio_eq_filter_builds_labeled_lavfi_only_when_active() {
+    let mut eq = AudioEqualizer {
+        enabled: false,
+        preset: lumina_core::AudioEqPreset::BassBoost,
+        bands: [6.0, 4.0, 0.0, -1.0, -2.0],
+    };
+    assert_eq!(build_audio_eq_filter(&eq), None);
+    eq.enabled = true;
+    let filter = build_audio_eq_filter(&eq).expect("active filter");
+    assert!(filter.starts_with("@lumina_eq:lavfi=["));
+    assert!(filter.contains("equalizer=f=60:t=q:w=1.4:g=6"));
+    assert!(filter.contains("equalizer=f=230:t=q:w=1.4:g=4"));
+    assert!(filter.contains("equalizer=f=3600:t=q:w=1.4:g=-1"));
+    assert!(!filter.contains("f=910"));
+    assert!(filter.ends_with(']'));
+
+    let flat = AudioEqualizer {
+        enabled: true,
+        preset: lumina_core::AudioEqPreset::Flat,
+        bands: [0.0; 5],
+    };
+    assert_eq!(build_audio_eq_filter(&flat), None);
+}
+
+#[test]
+fn audio_norm_filter_builds_independent_labeled_lavfi() {
+    assert_eq!(build_audio_norm_filter(AudioNormalization::Off), None);
+    assert_eq!(
+        build_audio_norm_filter(AudioNormalization::Dynamic),
+        Some("@lumina_norm:lavfi=[dynaudnorm=f=150:g=15]".to_string())
+    );
+    assert_eq!(
+        build_audio_norm_filter(AudioNormalization::EbuR128),
+        Some("@lumina_norm:lavfi=[loudnorm=I=-16:TP=-1.5:LRA=11]".to_string())
+    );
+}
+
+#[test]
+fn bgra_frame_encodes_to_png_and_jpeg() {
+    // 2x1 stride-padded BGRA frame: red, then blue (with padding bytes).
+    let frame = VideoFrame::new(
+        2,
+        1,
+        12,
+        vec![0, 0, 255, 255, 255, 0, 0, 128, 9, 9, 9, 9],
+        crate::frame::PixelFormat::Bgra8,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let png_path = dir.path().join("nested").join("frame.png");
+    encode_bgra_frame(&frame, &png_path).expect("png encode");
+    let decoded = image::open(&png_path).expect("decode png").to_rgba8();
+    assert_eq!(decoded.dimensions(), (2, 1));
+    assert_eq!(decoded.get_pixel(0, 0).0, [255, 0, 0, 255]);
+    assert_eq!(decoded.get_pixel(1, 0).0, [0, 0, 255, 128]);
+
+    let jpeg_path = dir.path().join("frame.jpg");
+    encode_bgra_frame(&frame, &jpeg_path).expect("jpeg encode");
+    let bytes = std::fs::read(&jpeg_path).unwrap();
+    assert!(bytes.starts_with(&[0xFF, 0xD8]));
+    assert!(bytes.len() > 16);
+
+    let bad = VideoFrame::new(2, 2, 8, vec![0; 4], crate::frame::PixelFormat::Bgra8);
+    assert!(encode_bgra_frame(&bad, &png_path).is_err());
+}
+
+#[test]
+fn mpv_source_paths() {
+    assert_eq!(
+        source_to_mpv_path(&MediaSource::LocalPath("/tmp/a b.mp4".into())).unwrap(),
+        "/tmp/a b.mp4"
+    );
+    assert_eq!(
+        source_to_mpv_path(&MediaSource::Uri("https://example.com/a.m3u8".into())).unwrap(),
+        "https://example.com/a.m3u8"
+    );
+    assert!(
+        source_to_mpv_path(&MediaSource::FileDescriptor {
+            fd: 999_999,
+            display_name: "x".into()
+        })
+        .is_err()
+    );
+}
+
+#[test]
+fn phase_6_shader_and_option_helpers() {
+    assert_eq!(interpolation_video_sync(true), "display-resample");
+    assert_eq!(interpolation_video_sync(false), "audio");
+    assert_eq!(interpolation_tscale(), "oversample");
+    assert_eq!(
+        startup_language_options(" JA, zh,ja ", "zh, CHS"),
+        vec![
+            ("alang", "ja,zh".to_string()),
+            ("slang", "zh,chs".to_string())
+        ]
+    );
+    assert!(startup_language_options("  ", "").is_empty());
+
+    let dir = tempfile::tempdir().unwrap();
+    let shader = dir.path().join("test.glsl");
+    std::fs::write(&shader, b"//!HOOK MAIN\n").unwrap();
+    assert_eq!(
+        shader_append_path(&shader).unwrap(),
+        shader.to_string_lossy()
+    );
+    let missing = dir.path().join("missing.hook");
+    let message = shader_append_path(&missing).unwrap_err();
+    assert!(message.contains("shader file not found"));
+    assert!(message.contains("missing.hook"));
+}
+
+#[test]
+fn engine_config_from_config_copies_phase6_preferences() {
+    let mut config = Config::default();
+    config.video.deband = true;
+    config.video.interpolation = true;
+    config.video.active_shaders = vec!["/tmp/a.glsl".into()];
+    config.audio.preferred_languages = "ja,en".into();
+    config.subtitles.preferred_languages = "zh,en".into();
+    let engine = EngineConfig::from_config(&config);
+    assert!(engine.video.deband);
+    assert!(engine.video.interpolation);
+    assert_eq!(engine.video.active_shaders, vec!["/tmp/a.glsl"]);
+    assert_eq!(engine.audio.preferred_languages, "ja,en");
+    assert_eq!(engine.subtitles.preferred_languages, "zh,en");
+}

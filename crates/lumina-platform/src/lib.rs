@@ -14,6 +14,8 @@
 //! without touching `lumina-core`, `lumina-backend-mpv` or `lumina-ui`.
 
 pub mod dialog;
+
+pub use dialog::pick_shader_files;
 #[cfg(target_os = "linux")]
 pub mod inhibit;
 #[cfg(unix)]

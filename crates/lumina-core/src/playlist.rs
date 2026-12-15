@@ -1,5 +1,7 @@
 //! Playback queue management, repeat/shuffle modes and sibling discovery.
 
+use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -70,6 +72,17 @@ impl std::fmt::Display for RepeatMode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.label())
     }
+}
+
+/// Sort strategy for the playback queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueSortBy {
+    #[default]
+    TitleAsc,
+    TitleDesc,
+    DurationAsc,
+    DurationDesc,
 }
 
 /// A single queue entry.
@@ -323,6 +336,24 @@ fn sort_paths(paths: &mut [PathBuf]) {
             .unwrap_or_default();
         a_name.cmp(&b_name).then_with(|| a.cmp(b))
     });
+}
+
+fn compare_duration_asc(a: Option<f64>, b: Option<f64>) -> Ordering {
+    match (a, b) {
+        (Some(a), Some(b)) => a.partial_cmp(&b).unwrap_or(Ordering::Equal),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
+}
+
+fn compare_duration_desc(a: Option<f64>, b: Option<f64>) -> Ordering {
+    match (a, b) {
+        (Some(a), Some(b)) => b.partial_cmp(&a).unwrap_or(Ordering::Equal),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
 }
 
 /// Small deterministic xorshift RNG so shuffle ordering is testable and
@@ -644,6 +675,85 @@ impl Playlist {
         }
         self.current_index = Some(chosen);
         Some(chosen)
+    }
+
+    /// Sort the queue while keeping `current_index` pointing at the same
+    /// entry (even when duplicate titles/durations exist).
+    pub fn sort_by(&mut self, sort_by: QueueSortBy) {
+        let len = self.items.len();
+        if len == 0 {
+            return;
+        }
+        let old_current = self.current_index;
+        let mut indexed: Vec<(usize, PlaylistItem)> = std::mem::take(&mut self.items)
+            .into_iter()
+            .enumerate()
+            .collect();
+        indexed.sort_by(|(_, a), (_, b)| match sort_by {
+            QueueSortBy::TitleAsc => a
+                .title
+                .to_lowercase()
+                .cmp(&b.title.to_lowercase())
+                .then_with(|| a.title.cmp(&b.title)),
+            QueueSortBy::TitleDesc => b
+                .title
+                .to_lowercase()
+                .cmp(&a.title.to_lowercase())
+                .then_with(|| b.title.cmp(&a.title)),
+            QueueSortBy::DurationAsc => compare_duration_asc(a.duration_secs, b.duration_secs)
+                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())),
+            QueueSortBy::DurationDesc => compare_duration_desc(a.duration_secs, b.duration_secs)
+                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())),
+        });
+        self.current_index = old_current.and_then(|current| {
+            indexed
+                .iter()
+                .position(|(original, _)| *original == current)
+        });
+        self.items = indexed.into_iter().map(|(_, item)| item).collect();
+        self.history.clear();
+    }
+
+    /// Reverse the queue order, remapping the cursor to the same item.
+    pub fn reverse(&mut self) {
+        if self.items.is_empty() {
+            self.history.clear();
+            return;
+        }
+        let len = self.items.len();
+        self.items.reverse();
+        self.current_index = self.current_index.map(|index| len - 1 - index);
+        self.history.clear();
+    }
+
+    /// Remove duplicate entries (same media source), keeping the first
+    /// occurrence and preserving the cursor on the kept copy. Returns the
+    /// number of removed entries.
+    pub fn deduplicate(&mut self) -> usize {
+        let old_len = self.items.len();
+        if old_len <= 1 {
+            return 0;
+        }
+        let old_current = self.current_index;
+        let mut seen: HashSet<MediaSource> = HashSet::new();
+        let mut source_to_new: HashMap<MediaSource, usize> = HashMap::new();
+        let mut old_to_new: HashMap<usize, usize> = HashMap::new();
+        let mut kept = Vec::with_capacity(old_len);
+        for (old_index, item) in std::mem::take(&mut self.items).into_iter().enumerate() {
+            if seen.insert(item.source.clone()) {
+                let new_index = kept.len();
+                source_to_new.insert(item.source.clone(), new_index);
+                old_to_new.insert(old_index, new_index);
+                kept.push(item);
+            } else if let Some(&new_index) = source_to_new.get(&item.source) {
+                old_to_new.insert(old_index, new_index);
+            }
+        }
+        let removed = old_len - kept.len();
+        self.items = kept;
+        self.current_index = old_current.and_then(|index| old_to_new.get(&index).copied());
+        self.history.clear();
+        removed
     }
 
     /// Index of `source` in the queue, if present.
@@ -980,5 +1090,94 @@ mod tests {
         );
         assert_eq!(parsed[1].title, "Radio");
         assert_eq!(parsed[1].duration_secs, None);
+    }
+    #[test]
+    fn sort_reverse_and_deduplicate_preserve_current_index() {
+        let mut queue = Playlist::with_seed(7);
+        let mut a = item("c.mp4");
+        a.title = "charlie".into();
+        a.duration_secs = Some(30.0);
+        let mut b = item("a.mp4");
+        b.title = "Alpha".into();
+        b.duration_secs = Some(10.0);
+        let mut c = item("b.mp4");
+        c.title = "bravo".into();
+        c.duration_secs = None;
+        queue.set_items(vec![a, b, c]);
+        queue.select(1);
+        assert_eq!(queue.current().unwrap().title, "Alpha");
+
+        queue.sort_by(QueueSortBy::TitleAsc);
+        assert_eq!(
+            queue
+                .items()
+                .iter()
+                .map(|i| i.title.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Alpha", "bravo", "charlie"]
+        );
+        assert_eq!(queue.current_index(), Some(0));
+        assert_eq!(queue.current().unwrap().title, "Alpha");
+
+        queue.sort_by(QueueSortBy::TitleDesc);
+        assert_eq!(
+            queue
+                .items()
+                .iter()
+                .map(|i| i.title.as_str())
+                .collect::<Vec<_>>(),
+            vec!["charlie", "bravo", "Alpha"]
+        );
+        assert_eq!(queue.current_index(), Some(2));
+        assert_eq!(queue.current().unwrap().title, "Alpha");
+
+        queue.sort_by(QueueSortBy::DurationAsc);
+        assert_eq!(
+            queue
+                .items()
+                .iter()
+                .map(|i| i.title.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Alpha", "charlie", "bravo"]
+        );
+        assert_eq!(queue.current().unwrap().title, "Alpha");
+
+        queue.sort_by(QueueSortBy::DurationDesc);
+        assert_eq!(
+            queue
+                .items()
+                .iter()
+                .map(|i| i.title.as_str())
+                .collect::<Vec<_>>(),
+            vec!["charlie", "Alpha", "bravo"]
+        );
+        assert_eq!(queue.current_index(), Some(1));
+        assert_eq!(queue.current().unwrap().title, "Alpha");
+
+        queue.reverse();
+        assert_eq!(
+            queue
+                .items()
+                .iter()
+                .map(|i| i.title.as_str())
+                .collect::<Vec<_>>(),
+            vec!["bravo", "Alpha", "charlie"]
+        );
+        assert_eq!(queue.current_index(), Some(1));
+        assert_eq!(queue.current().unwrap().title, "Alpha");
+
+        // Duplicate entries collapse to the first kept copy while keeping the
+        // cursor on the same media.
+        let mut dup = queue.items()[1].clone();
+        dup.title = "Alpha duplicate".into();
+        let original = queue.items().to_vec();
+        let mut with_dupes = Playlist::with_seed(9);
+        with_dupes.set_items(vec![original[0].clone(), original[1].clone(), dup]);
+        with_dupes.select(2);
+        assert_eq!(with_dupes.deduplicate(), 1);
+        assert_eq!(with_dupes.len(), 2);
+        assert_eq!(with_dupes.current_index(), Some(1));
+        assert_eq!(with_dupes.current().unwrap().title, "Alpha");
+        assert_eq!(with_dupes.deduplicate(), 0);
     }
 }
