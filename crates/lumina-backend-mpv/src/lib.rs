@@ -25,8 +25,8 @@ pub mod renderer_sw;
 pub mod thumbnail;
 
 pub use engine::{
-    EngineConfig, MpvBackend, RendererKind, build_audio_eq_filter, detect_subtitle_font,
-    encode_bgra_frame,
+    EngineConfig, MpvBackend, RendererKind, build_audio_eq_filter, build_audio_norm_filter,
+    detect_subtitle_font, encode_bgra_frame,
 };
 pub use frame::{FrameExchange, PixelFormat, VideoFrame};
 pub use thumbnail::{

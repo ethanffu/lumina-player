@@ -23,19 +23,22 @@ pub mod storage;
 pub mod stream;
 
 pub use backend::{
-    AUDIO_DELAY_STEP_SECS, AspectRatio, AudioEqPreset, AudioEqualizer, ChapterInfo, CoreError,
-    EQ_BAND_FREQS, EQ_MAX_GAIN_DB, EQ_MIN_GAIN_DB, EofReason, HwDecMode, MAX_AUDIO_DELAY_SECS,
-    MAX_VIDEO_ADJUSTMENT, MIN_AUDIO_DELAY_SECS, MIN_VIDEO_ADJUSTMENT, MediaMetadata, MediaSource,
-    MediaStats, PlaybackBackend, PlaybackCommand, PlaybackEvent, PlaybackStatus, ScreenshotFormat,
-    ScreenshotMode, TrackInfo, TrackType, VideoAdjustments, VideoRotation, VideoTransform,
-    clamp_audio_delay, clamp_eq_gain, clamp_speed, clamp_video_adjustment, clamp_volume,
-    format_duration,
+    AUDIO_DELAY_STEP_SECS, AspectRatio, AudioDeviceInfo, AudioEqPreset, AudioEqualizer,
+    AudioNormalization, ChapterInfo, CoreError, DeinterlaceMode, EQ_BAND_FREQS, EQ_MAX_GAIN_DB,
+    EQ_MIN_GAIN_DB, EofReason, HwDecMode, MAX_AUDIO_DELAY_SECS, MAX_VIDEO_ADJUSTMENT,
+    MAX_VIDEO_PAN, MAX_VIDEO_ZOOM, MIN_AUDIO_DELAY_SECS, MIN_VIDEO_ADJUSTMENT, MIN_VIDEO_PAN,
+    MIN_VIDEO_ZOOM, MediaMetadata, MediaSource, MediaStats, PlaybackBackend, PlaybackCommand,
+    PlaybackEvent, PlaybackStatus, ScreenshotFormat, ScreenshotMode, ToneMappingMode, TrackInfo,
+    TrackType, VIDEO_PAN_STEP, VIDEO_ZOOM_STEP, VideoAdjustments, VideoRotation, VideoTransform,
+    clamp_audio_delay, clamp_eq_gain, clamp_speed, clamp_video_adjustment, clamp_video_pan,
+    clamp_video_zoom, clamp_volume, format_duration,
 };
 pub use config::{
-    AccentColor, AppThemeMode, AppearanceConfig, Config, Language, NetworkConfig, ScreenshotConfig,
-    SubtitleConfig, artwork_cache_dir, cache_audio_artwork, config_file_path, data_dir,
-    default_screenshot_dir, next_screenshot_path, sanitize_screenshot_title, screenshot_dir,
-    screenshot_file_path, screenshot_timestamp,
+    AccentColor, AppThemeMode, AppearanceConfig, AudioConfig, Config, Language, NetworkConfig,
+    ScreenshotConfig, SubtitleConfig, VideoConfig, artwork_cache_dir, bg_opacity_to_mpv_color,
+    cache_audio_artwork, config_file_path, data_dir, default_screenshot_dir, next_screenshot_path,
+    normalize_hex_color, sanitize_screenshot_title, screenshot_dir, screenshot_file_path,
+    screenshot_timestamp,
 };
 pub use library::{
     ExistingMediaFingerprint, MAX_SCAN_DEPTH, MediaKind, ScannedMediaItem, classify_media_path,
@@ -54,11 +57,12 @@ pub use playlist::{
 };
 pub use state::{
     ControllerEvent, GlobalSearchHit, GlobalSearchKind, PlaybackController, PlayerSnapshot,
-    PlayerState, format_speed, resume_decision,
+    PlayerState, SleepTimerAction, SleepTimerMode, SleepTimerSnapshot, format_speed,
+    resume_decision,
 };
 pub use storage::{
-    Bookmark, FavoriteEntry, HistoryEntry, LibraryDb, LibraryFolder, LibraryItem, PlaylistRecord,
-    ResumeEntry,
+    Bookmark, FavoriteEntry, HistoryEntry, LibraryDb, LibraryFolder, LibraryItem,
+    PlaybackStatsSummary, PlaylistRecord, ResumeEntry, TopPlayedItem,
 };
 pub use stream::{
     StreamQuality, YTDL_TIMEOUT, build_mpv_http_headers, build_ytdl_raw_options,

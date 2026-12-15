@@ -14,8 +14,9 @@ use gpui_component::slider::Slider;
 use gpui_component::switch::Switch;
 use gpui_kit_assets::IconName;
 use lumina_core::{
-    AspectRatio, AudioEqPreset, EQ_BAND_FREQS, HwDecMode, PlaybackStatus, RepeatMode,
-    ScreenshotMode,
+    AspectRatio, AudioEqPreset, AudioNormalization, DeinterlaceMode, EQ_BAND_FREQS, HwDecMode,
+    PlaybackStatus, RepeatMode, ScreenshotMode, SleepTimerAction, SleepTimerMode, ToneMappingMode,
+    VIDEO_PAN_STEP, VIDEO_ZOOM_STEP,
     backend::{AUDIO_DELAY_STEP_SECS, SPEED_PRESETS},
     format_duration, format_speed,
 };
@@ -185,6 +186,43 @@ pub fn render_title_bar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyE
             this.toggle_menu(MenuKind::HwDec, cx);
         }))
         .child(badge_label);
+    let sleep_pill = snapshot.sleep_timer.is_active().then(|| {
+        let label = match snapshot.sleep_timer.mode {
+            SleepTimerMode::Duration { remaining_secs } => format_duration(remaining_secs as f64),
+            SleepTimerMode::EndOfFile => {
+                i18n::translate(locale, Key::SleepTimerEofShort).to_string()
+            }
+            SleepTimerMode::Off => String::new(),
+        };
+        div()
+            .id("title-sleep-timer-pill")
+            .flex_shrink_0()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.))
+            .px(px(7.))
+            .py(px(2.))
+            .rounded_md()
+            .bg(hsla(0.11, 0.9, 0.52, 0.22))
+            .border_1()
+            .border_color(hsla(0.11, 0.95, 0.60, 0.55))
+            .text_size(px(10.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(BOOKMARK_COLOR)
+            .cursor_pointer()
+            .hover(|style| style.bg(hsla(0.11, 0.9, 0.52, 0.34)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, _, cx| cx.stop_propagation()),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.toggle_menu(MenuKind::SleepTimer, cx);
+            }))
+            .child(div().text_size(px(11.)).child(IconName::Timer))
+            .child(label)
+    });
     let sidebar_icon = if view.sidebar_visible {
         IconName::PanelRightClose
     } else {
@@ -264,7 +302,8 @@ pub fn render_title_bar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyE
                         .text_color(rgba(0xffffffe6))
                         .child(title),
                 )
-                .child(hwdec_badge),
+                .child(hwdec_badge)
+                .children(sleep_pill),
         )
         .child(
             div()
@@ -824,6 +863,15 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
     extras = extras
         .child(
             icon_button(
+                "hud-sleep-timer",
+                IconName::Timer,
+                view.open_menu == Some(MenuKind::SleepTimer) || snapshot.sleep_timer.is_active(),
+                palette,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(MenuKind::SleepTimer, cx))),
+        )
+        .child(
+            icon_button(
                 "hud-repeat",
                 repeat_icon,
                 snapshot.repeat_mode != RepeatMode::Off,
@@ -1036,6 +1084,113 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     palette,
                 ));
             }
+
+            rows.push(
+                div()
+                    .px(px(12.))
+                    .pt(px(7.))
+                    .pb(px(3.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(10.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(TEXT_MUTED)
+                            .child(i18n::translate(locale, Key::AudioOutputDevice).to_uppercase()),
+                    )
+                    .child(
+                        chip_button(
+                            "audio-devices-refresh",
+                            i18n::translate(locale, Key::Refresh),
+                            false,
+                            palette,
+                        )
+                        .h(px(20.))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.refresh_audio_devices();
+                            this.apply_and_show(events, cx);
+                        })),
+                    )
+                    .into_any_element(),
+            );
+            if snapshot.audio_devices.is_empty() {
+                let selected = snapshot.active_audio_device.is_empty()
+                    || snapshot.active_audio_device == "auto";
+                rows.push(menu_row(
+                    "audio-device-auto",
+                    i18n::translate(locale, Key::AudioDeviceAuto).to_string(),
+                    selected,
+                    cx,
+                    |this, cx| {
+                        let events = this.controller.set_audio_device("auto");
+                        this.apply_and_show(events, cx);
+                    },
+                    palette,
+                ));
+            } else {
+                for (index, device) in snapshot.audio_devices.iter().enumerate() {
+                    let device_name = device.name.clone();
+                    let label = if device.name == "auto" {
+                        i18n::translate(locale, Key::AudioDeviceAuto).to_string()
+                    } else if device.description.trim().is_empty() {
+                        device.name.clone()
+                    } else {
+                        device.description.clone()
+                    };
+                    let selected = snapshot.active_audio_device == device.name
+                        || (snapshot.active_audio_device.is_empty() && device.name == "auto");
+                    rows.push(menu_row(
+                        ("audio-device", index),
+                        label,
+                        selected,
+                        cx,
+                        move |this, cx| {
+                            let events = this.controller.set_audio_device(device_name.clone());
+                            this.apply_and_show(events, cx);
+                        },
+                        palette,
+                    ));
+                }
+            }
+
+            rows.push(menu_header(i18n::translate(
+                locale,
+                Key::AudioNormalization,
+            )));
+            let norm_chips = AudioNormalization::ALL
+                .into_iter()
+                .enumerate()
+                .map(|(index, mode)| {
+                    let selected = snapshot.audio_normalization == mode;
+                    chip_button(
+                        ("audio-norm", index),
+                        i18n::audio_norm_label(locale, mode),
+                        selected,
+                        palette,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        let events = this.controller.set_audio_normalization(mode);
+                        this.apply_and_show(events, cx);
+                    }))
+                })
+                .collect::<Vec<_>>();
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .pb(px(4.))
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(4.))
+                    .children(norm_chips)
+                    .into_any_element(),
+            );
 
             rows.push(menu_header(i18n::translate(locale, Key::AudioDelay)));
             rows.push(
@@ -1337,6 +1492,122 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     .into_any_element(),
             );
 
+            // Live subtitle scale row.
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .mt(px(2.))
+                    .px(px(8.))
+                    .py(px(5.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(5.))
+                    .rounded_md()
+                    .bg(hsla(0.0, 0.0, 1.0, 0.06))
+                    .text_size(px(11.5))
+                    .text_color(TEXT)
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(i18n::translate(locale, Key::SubtitleScale)),
+                    )
+                    .child(small_pill("sub-scale-minus", "−").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.adjust_subtitle_scale(-0.1);
+                            this.apply_and_show(events, cx);
+                        },
+                    )))
+                    .child(
+                        div()
+                            .w(px(40.))
+                            .flex()
+                            .justify_center()
+                            .text_color(palette.accent)
+                            .child(format!("{:.0}%", snapshot.subtitle_scale * 100.0)),
+                    )
+                    .child(small_pill("sub-scale-plus", "+").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.adjust_subtitle_scale(0.1);
+                            this.apply_and_show(events, cx);
+                        },
+                    )))
+                    .child(
+                        chip_button(
+                            "sub-scale-reset",
+                            i18n::translate(locale, Key::Reset),
+                            (snapshot.subtitle_scale - 1.0).abs() > 0.01,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.reset_subtitle_scale();
+                            this.apply_and_show(events, cx);
+                        })),
+                    )
+                    .into_any_element(),
+            );
+
+            // Live subtitle vertical position row.
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .mt(px(2.))
+                    .px(px(8.))
+                    .py(px(5.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(5.))
+                    .rounded_md()
+                    .bg(hsla(0.0, 0.0, 1.0, 0.06))
+                    .text_size(px(11.5))
+                    .text_color(TEXT)
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(i18n::translate(locale, Key::SubtitlePosition)),
+                    )
+                    .child(
+                        small_pill("sub-pos-up", "↑").on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.adjust_subtitle_pos(-5);
+                            this.apply_and_show(events, cx);
+                        })),
+                    )
+                    .child(
+                        div()
+                            .w(px(40.))
+                            .flex()
+                            .justify_center()
+                            .text_color(palette.accent)
+                            .child(format!("{}%", snapshot.subtitle_pos)),
+                    )
+                    .child(small_pill("sub-pos-down", "↓").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.adjust_subtitle_pos(5);
+                            this.apply_and_show(events, cx);
+                        },
+                    )))
+                    .child(
+                        chip_button(
+                            "sub-pos-reset",
+                            i18n::translate(locale, Key::Reset),
+                            snapshot.subtitle_pos != 100,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.reset_subtitle_pos();
+                            this.apply_and_show(events, cx);
+                        })),
+                    )
+                    .into_any_element(),
+            );
+
             // Load external subtitle file.
             rows.push(menu_row(
                 "sub-load-external",
@@ -1597,10 +1868,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
         MenuKind::Video => {
             let transform = snapshot.video_transform;
             let adjustments = snapshot.video_adjustments;
-            let geometry_modified = transform.rotation.degrees() != 0
-                || transform.flip_h
-                || transform.flip_v
-                || transform.aspect != AspectRatio::Auto;
+            let geometry_modified = !transform.is_default();
 
             rows.push(menu_header(i18n::translate(locale, Key::Geometry)));
             rows.push(
@@ -1706,6 +1974,111 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                 div()
                     .mx(px(4.))
                     .px(px(8.))
+                    .py(px(3.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(5.))
+                    .text_size(px(11.5))
+                    .text_color(TEXT)
+                    .child(div().flex_1().child(i18n::translate(locale, Key::Zoom)))
+                    .child(small_pill("video-zoom-minus", "−").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.adjust_video_zoom(-VIDEO_ZOOM_STEP);
+                            this.apply_and_show(events, cx);
+                        },
+                    )))
+                    .child(
+                        div()
+                            .w(px(42.))
+                            .flex()
+                            .justify_center()
+                            .text_color(palette.accent)
+                            .child(format!("{}%", transform.zoom_percent())),
+                    )
+                    .child(small_pill("video-zoom-plus", "+").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.adjust_video_zoom(VIDEO_ZOOM_STEP);
+                            this.apply_and_show(events, cx);
+                        },
+                    )))
+                    .child(
+                        chip_button(
+                            "video-zoom-reset",
+                            i18n::translate(locale, Key::Reset),
+                            transform.zoom.abs() > 1e-6,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.reset_video_zoom();
+                            this.apply_and_show(events, cx);
+                        })),
+                    )
+                    .into_any_element(),
+            );
+            let pan_modified = transform.pan_x.abs() > 1e-6 || transform.pan_y.abs() > 1e-6;
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .py(px(3.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.))
+                    .text_size(px(11.5))
+                    .text_color(TEXT)
+                    .child(div().flex_1().child(i18n::translate(locale, Key::Pan)))
+                    .child(small_pill("video-pan-left", "←").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.adjust_video_pan(-VIDEO_PAN_STEP, 0.0);
+                            this.apply_and_show(events, cx);
+                        },
+                    )))
+                    .child(small_pill("video-pan-up", "↑").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.adjust_video_pan(0.0, -VIDEO_PAN_STEP);
+                            this.apply_and_show(events, cx);
+                        },
+                    )))
+                    .child(small_pill("video-pan-down", "↓").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.adjust_video_pan(0.0, VIDEO_PAN_STEP);
+                            this.apply_and_show(events, cx);
+                        },
+                    )))
+                    .child(small_pill("video-pan-right", "→").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.adjust_video_pan(VIDEO_PAN_STEP, 0.0);
+                            this.apply_and_show(events, cx);
+                        },
+                    )))
+                    .child(
+                        chip_button(
+                            "video-pan-center",
+                            i18n::translate(locale, Key::Center),
+                            pan_modified,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.reset_video_pan();
+                            this.apply_and_show(events, cx);
+                        })),
+                    )
+                    .into_any_element(),
+            );
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
                     .py(px(2.))
                     .flex()
                     .flex_row()
@@ -1723,6 +2096,82 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                             this.apply_and_show(events, cx);
                         })),
                     )
+                    .into_any_element(),
+            );
+
+            rows.push(menu_header(i18n::translate(locale, Key::Processing)));
+            let deint_chips = DeinterlaceMode::ALL
+                .into_iter()
+                .enumerate()
+                .map(|(index, mode)| {
+                    let active = snapshot.deinterlace == mode;
+                    chip_button(
+                        ("video-deinterlace", index),
+                        i18n::deinterlace_label(locale, mode),
+                        active,
+                        palette,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        let events = this.controller.set_deinterlace(mode);
+                        this.apply_and_show(events, cx);
+                    }))
+                })
+                .collect::<Vec<_>>();
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .py(px(3.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.))
+                    .text_size(px(11.5))
+                    .text_color(TEXT)
+                    .child(div().child(i18n::translate(locale, Key::Deinterlace)))
+                    .child(div().flex().flex_row().gap(px(4.)).children(deint_chips))
+                    .into_any_element(),
+            );
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .pt(px(2.))
+                    .text_size(px(11.))
+                    .text_color(TEXT_MUTED)
+                    .child(i18n::translate(locale, Key::HdrToneMapping))
+                    .into_any_element(),
+            );
+            let tone_chips = ToneMappingMode::ALL
+                .into_iter()
+                .enumerate()
+                .map(|(index, mode)| {
+                    let active = snapshot.tone_mapping == mode;
+                    chip_button(
+                        ("video-tone-mapping", index),
+                        i18n::tone_mapping_label(locale, mode),
+                        active,
+                        palette,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        let events = this.controller.set_tone_mapping(mode);
+                        this.apply_and_show(events, cx);
+                    }))
+                })
+                .collect::<Vec<_>>();
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .pb(px(4.))
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(4.))
+                    .children(tone_chips)
                     .into_any_element(),
             );
 
@@ -1986,6 +2435,176 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     palette,
                 ));
             }
+        }
+        MenuKind::SleepTimer => {
+            rows.push(menu_header(i18n::translate(locale, Key::SleepTimer)));
+            let timer = snapshot.sleep_timer;
+            if timer.is_active() {
+                let status_text = match timer.mode {
+                    SleepTimerMode::Duration { remaining_secs } => locale.fmt(
+                        Key::SleepTimerRemaining,
+                        &[&format_duration(remaining_secs as f64)],
+                    ),
+                    SleepTimerMode::EndOfFile => {
+                        i18n::translate(locale, Key::SleepTimerEndOfFileActive).to_string()
+                    }
+                    SleepTimerMode::Off => String::new(),
+                };
+                rows.push(
+                    div()
+                        .mx(px(4.))
+                        .px(px(8.))
+                        .py(px(6.))
+                        .rounded_md()
+                        .bg(hsla(0.11, 0.9, 0.52, 0.14))
+                        .border_1()
+                        .border_color(hsla(0.11, 0.95, 0.60, 0.35))
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(BOOKMARK_COLOR)
+                                .child(status_text),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap(px(6.))
+                                .child(
+                                    chip_button(
+                                        "sleep-extend-15",
+                                        i18n::translate(locale, Key::SleepTimerExtend15),
+                                        false,
+                                        palette,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            let events =
+                                                this.controller.extend_sleep_timer(15 * 60);
+                                            this.apply_and_show(events, cx);
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    chip_button(
+                                        "sleep-cancel",
+                                        i18n::translate(locale, Key::Cancel),
+                                        false,
+                                        palette,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            let events = this.controller.cancel_sleep_timer();
+                                            this.apply_and_show(events, cx);
+                                        },
+                                    )),
+                                ),
+                        )
+                        .into_any_element(),
+                );
+            }
+
+            let preset_minutes: &[u64] = &[15, 30, 45, 60, 90, 120];
+            let mut preset_chips = preset_minutes
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(index, mins)| {
+                    let secs = mins * 60;
+                    let active = matches!(
+                        timer.mode,
+                        SleepTimerMode::Duration { remaining_secs }
+                            if remaining_secs > secs.saturating_sub(60) && remaining_secs <= secs
+                    );
+                    let action = timer.action;
+                    chip_button(
+                        ("sleep-preset", index),
+                        locale.fmt(Key::SleepTimerPresetMin, &[&mins.to_string()]),
+                        active,
+                        palette,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        let events = this.controller.set_sleep_timer(
+                            SleepTimerMode::Duration {
+                                remaining_secs: secs,
+                            },
+                            action,
+                        );
+                        this.apply_and_show(events, cx);
+                    }))
+                })
+                .collect::<Vec<_>>();
+            let eof_action = timer.action;
+            preset_chips.push(
+                chip_button(
+                    "sleep-preset-eof",
+                    i18n::translate(locale, Key::SleepTimerEof),
+                    timer.mode == SleepTimerMode::EndOfFile,
+                    palette,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    let events = this
+                        .controller
+                        .set_sleep_timer(SleepTimerMode::EndOfFile, eof_action);
+                    this.apply_and_show(events, cx);
+                })),
+            );
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(5.))
+                    .children(preset_chips)
+                    .into_any_element(),
+            );
+
+            rows.push(menu_header(i18n::translate(locale, Key::SleepTimerAction)));
+            let current_mode = timer.mode;
+            let action_chips = [
+                (SleepTimerAction::Pause, Key::SleepTimerPause),
+                (SleepTimerAction::Quit, Key::SleepTimerQuit),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(index, (action, key))| {
+                let active = timer.action == action;
+                chip_button(
+                    ("sleep-action", index),
+                    i18n::translate(locale, key),
+                    active,
+                    palette,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    let events = this.controller.set_sleep_timer(current_mode, action);
+                    this.apply_and_show(events, cx);
+                }))
+            })
+            .collect::<Vec<_>>();
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .pb(px(6.))
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(5.))
+                    .children(action_chips)
+                    .into_any_element(),
+            );
         }
     }
 

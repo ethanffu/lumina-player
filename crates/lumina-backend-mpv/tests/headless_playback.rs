@@ -13,9 +13,10 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, RecvTimeoutError};
 use lumina_backend_mpv::{EngineConfig, MpvBackend, RendererKind, ThumbnailService, VideoFrame};
 use lumina_core::{
-    AspectRatio, AudioEqPreset, AudioEqualizer, Config, EofReason, HwDecMode, MediaSource,
-    NetworkConfig, PlaybackBackend, PlaybackCommand, PlaybackEvent, PlaybackStatus, ScreenshotMode,
-    StreamQuality, TrackType, VideoAdjustments, VideoRotation, VideoTransform,
+    AspectRatio, AudioEqPreset, AudioEqualizer, AudioNormalization, Config, DeinterlaceMode,
+    EofReason, HwDecMode, MediaSource, NetworkConfig, PlaybackBackend, PlaybackCommand,
+    PlaybackEvent, PlaybackStatus, ScreenshotMode, StreamQuality, SubtitleConfig, ToneMappingMode,
+    TrackType, VideoAdjustments, VideoRotation, VideoTransform,
 };
 
 fn init_tracing() {
@@ -644,13 +645,22 @@ fn subtitle_style_and_hwdec_switching_execute_cleanly() {
     .expect("MediaLoaded event");
 
     backend
-        .send_command(PlaybackCommand::UpdateSubtitleStyle {
+        .send_command(PlaybackCommand::UpdateSubtitleStyle(SubtitleConfig {
             font: "Noto Sans CJK SC".into(),
             font_size: 40.0,
             secondary_font_size: 28.0,
             codepage: "utf-8".into(),
             auto_load: true,
-        })
+            scale: 1.25,
+            pos: 92,
+            color: "#FFE066".into(),
+            border_size: 1.5,
+            border_color: "#CC000000".into(),
+            bg_opacity: 0.35,
+            bold: true,
+            override_ass: true,
+            ..SubtitleConfig::default()
+        }))
         .unwrap();
     backend
         .send_command(PlaybackCommand::SetHwDecMode(HwDecMode::Off))
@@ -829,6 +839,9 @@ fn chapters_ab_loop_frame_step_screenshots_and_video_audio_controls() {
             flip_h: true,
             flip_v: true,
             aspect: AspectRatio::Ratio4x3,
+            zoom: 0.4,
+            pan_x: 0.1,
+            pan_y: -0.05,
         }))
         .unwrap();
     let _ = wait_for_frame(
@@ -1056,6 +1069,149 @@ fn live_network_config_update_is_applied_and_playback_continues() {
     assert!(
         paused.is_some(),
         "playback should pause normally after network update"
+    );
+    backend.shutdown();
+}
+
+#[test]
+fn phase5_av_controls_subtitle_styling_normalization_and_audio_devices() {
+    init_tracing();
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("phase5.mp4");
+    generate_test_video(&video);
+
+    let mut engine_config = EngineConfig::from_config(&Config::default());
+    engine_config.initial_viewport = (160, 90);
+    engine_config.force_software_renderer = true;
+    let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
+    let events = backend.subscribe_events();
+    let frame_rx = backend.subscribe_frames();
+
+    // RefreshAudioDevices emits AudioDevicesUpdated with an active device string.
+    backend
+        .send_command(PlaybackCommand::RefreshAudioDevices)
+        .unwrap();
+    let device_event = wait_for_event(&events, Duration::from_secs(5), |event| {
+        matches!(event, PlaybackEvent::AudioDevicesUpdated { .. })
+    })
+    .expect("AudioDevicesUpdated event after RefreshAudioDevices");
+    let PlaybackEvent::AudioDevicesUpdated { devices, active } = device_event else {
+        unreachable!()
+    };
+    assert!(!active.is_empty(), "active audio device should be reported");
+    assert!(
+        !devices.is_empty(),
+        "libmpv audio-device-list should at least include auto"
+    );
+
+    load(&backend, &video, None);
+    let _ = wait_for_event(&events, Duration::from_secs(10), |event| {
+        matches!(event, PlaybackEvent::MediaLoaded(_))
+    })
+    .expect("MediaLoaded event");
+
+    backend.send_command(PlaybackCommand::Pause).unwrap();
+    let _ = wait_for_event(&events, Duration::from_secs(5), |event| {
+        matches!(event, PlaybackEvent::StateChanged(PlaybackStatus::Paused))
+    })
+    .expect("paused state");
+    std::thread::sleep(Duration::from_millis(250));
+
+    // Zoom + pan trigger a redraw while paused.
+    let before_zoom = backend.frames().latest_generation();
+    backend
+        .send_command(PlaybackCommand::SetVideoTransform(VideoTransform {
+            zoom: 0.5,
+            pan_x: 0.15,
+            pan_y: -0.1,
+            ..VideoTransform::default()
+        }))
+        .unwrap();
+    let after_zoom = wait_for_frame(&backend, &frame_rx, before_zoom, Duration::from_secs(5))
+        .expect("frame after zoom/pan");
+    assert!(after_zoom.pts_generation > before_zoom);
+
+    // Deinterlace & tone mapping live updates trigger redraws cleanly.
+    let before_deint = backend.frames().latest_generation();
+    backend
+        .send_command(PlaybackCommand::SetDeinterlace(DeinterlaceMode::Auto))
+        .unwrap();
+    let _ = wait_for_frame(&backend, &frame_rx, before_deint, Duration::from_secs(5))
+        .expect("frame after SetDeinterlace");
+    backend
+        .send_command(PlaybackCommand::SetDeinterlace(DeinterlaceMode::Off))
+        .unwrap();
+
+    let before_tm = backend.frames().latest_generation();
+    backend
+        .send_command(PlaybackCommand::SetToneMapping(ToneMappingMode::Bt2390))
+        .unwrap();
+    let _ = wait_for_frame(&backend, &frame_rx, before_tm, Duration::from_secs(5))
+        .expect("frame after SetToneMapping");
+
+    // Extended subtitle styling applies cleanly.
+    let before_sub = backend.frames().latest_generation();
+    backend
+        .send_command(PlaybackCommand::UpdateSubtitleStyle(SubtitleConfig {
+            scale: 1.5,
+            pos: 85,
+            color: "#7DD3FC".into(),
+            border_size: 4.0,
+            border_color: "#CC000000".into(),
+            bg_opacity: 0.6,
+            bold: true,
+            override_ass: true,
+            ..SubtitleConfig::default()
+        }))
+        .unwrap();
+    let _ = wait_for_frame(&backend, &frame_rx, before_sub, Duration::from_secs(5))
+        .expect("frame after extended UpdateSubtitleStyle");
+
+    // Loudness normalization composes alongside the 5-band equalizer without conflict.
+    backend
+        .send_command(PlaybackCommand::SetAudioEqualizer(AudioEqualizer {
+            enabled: true,
+            preset: AudioEqPreset::BassBoost,
+            bands: [6.0, 4.0, 0.0, -1.0, -2.0],
+        }))
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::SetAudioNormalization(
+            AudioNormalization::Dynamic,
+        ))
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::SetAudioNormalization(
+            AudioNormalization::EbuR128,
+        ))
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::SetAudioNormalization(
+            AudioNormalization::Off,
+        ))
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::SetAudioEqualizer(AudioEqualizer::default()))
+        .unwrap();
+
+    // Check no command errors or filter warnings were emitted.
+    let deadline = Instant::now() + Duration::from_millis(500);
+    let mut failures = Vec::new();
+    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+        match events.recv_timeout(remaining) {
+            Ok(PlaybackEvent::Error(message)) => failures.push(format!("error: {message}")),
+            Ok(PlaybackEvent::Warning(message)) => failures.push(format!("warning: {message}")),
+            Ok(_) => {}
+            Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "unexpected phase 5 command failures: {failures:?}"
     );
     backend.shutdown();
 }

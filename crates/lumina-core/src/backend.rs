@@ -12,7 +12,7 @@ use std::str::FromStr;
 use crossbeam_channel::Receiver;
 use serde::{Deserialize, Serialize};
 
-use crate::config::NetworkConfig;
+use crate::config::{NetworkConfig, SubtitleConfig};
 
 /// Minimum supported playback speed.
 pub const MIN_SPEED: f64 = 0.25;
@@ -38,6 +38,18 @@ pub const AUDIO_DELAY_STEP_SECS: f64 = 0.05;
 pub const MIN_VIDEO_ADJUSTMENT: f64 = -100.0;
 /// Maximum video color adjustment value.
 pub const MAX_VIDEO_ADJUSTMENT: f64 = 100.0;
+/// Minimum video zoom exponent (`2^-2 = 25%`).
+pub const MIN_VIDEO_ZOOM: f64 = -2.0;
+/// Maximum video zoom exponent (`2^3 = 800%`).
+pub const MAX_VIDEO_ZOOM: f64 = 3.0;
+/// Zoom adjustment step used by shortcuts and menu controls.
+pub const VIDEO_ZOOM_STEP: f64 = 0.1;
+/// Minimum video pan offset.
+pub const MIN_VIDEO_PAN: f64 = -1.0;
+/// Maximum video pan offset.
+pub const MAX_VIDEO_PAN: f64 = 1.0;
+/// Pan adjustment step used by menu controls.
+pub const VIDEO_PAN_STEP: f64 = 0.05;
 /// Center frequencies of the five-band audio equalizer, in Hz.
 pub const EQ_BAND_FREQS: [f32; 5] = [60.0, 230.0, 910.0, 3600.0, 14000.0];
 /// Minimum equalizer band gain in dB.
@@ -565,14 +577,221 @@ impl AspectRatio {
     }
 }
 
-/// Per-file video geometry transform (rotation, flips and aspect override).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+/// Per-file video geometry transform (rotation, flips, aspect override, zoom and pan).
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VideoTransform {
     pub rotation: VideoRotation,
     pub flip_h: bool,
     pub flip_v: bool,
     pub aspect: AspectRatio,
+    pub zoom: f64,
+    pub pan_x: f64,
+    pub pan_y: f64,
+}
+
+impl VideoTransform {
+    /// Return a copy with zoom and pan clamped into supported ranges.
+    pub fn clamped(mut self) -> Self {
+        self.zoom = clamp_video_zoom(self.zoom);
+        self.pan_x = clamp_video_pan(self.pan_x);
+        self.pan_y = clamp_video_pan(self.pan_y);
+        self
+    }
+
+    /// True when every geometry field is at its neutral default.
+    pub fn is_default(&self) -> bool {
+        self.rotation == VideoRotation::Deg0
+            && !self.flip_h
+            && !self.flip_v
+            && self.aspect == AspectRatio::Auto
+            && self.zoom.abs() < 1e-6
+            && self.pan_x.abs() < 1e-6
+            && self.pan_y.abs() < 1e-6
+    }
+
+    /// Zoom scale expressed as a percentage (`0.0` -> `100%`, `1.0` -> `200%`).
+    pub fn zoom_percent(&self) -> u32 {
+        (2.0_f64.powf(clamp_video_zoom(self.zoom)) * 100.0).round() as u32
+    }
+}
+
+/// Clamp and sanitize a video zoom exponent into `MIN_VIDEO_ZOOM..=MAX_VIDEO_ZOOM`.
+pub fn clamp_video_zoom(zoom: f64) -> f64 {
+    if !zoom.is_finite() {
+        return 0.0;
+    }
+    let clamped = zoom.clamp(MIN_VIDEO_ZOOM, MAX_VIDEO_ZOOM);
+    let rounded = (clamped * 100.0).round() / 100.0;
+    if rounded == 0.0 { 0.0 } else { rounded }
+}
+
+/// Clamp and sanitize a video pan offset into `MIN_VIDEO_PAN..=MAX_VIDEO_PAN`.
+pub fn clamp_video_pan(pan: f64) -> f64 {
+    if !pan.is_finite() {
+        return 0.0;
+    }
+    let clamped = pan.clamp(MIN_VIDEO_PAN, MAX_VIDEO_PAN);
+    let rounded = (clamped * 100.0).round() / 100.0;
+    if rounded == 0.0 { 0.0 } else { rounded }
+}
+
+/// Deinterlacing mode applied via libmpv's `deinterlace` property.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeinterlaceMode {
+    #[default]
+    Off,
+    Auto,
+    On,
+}
+
+impl DeinterlaceMode {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Auto, Self::On];
+
+    pub fn as_mpv_value(self) -> &'static str {
+        match self {
+            Self::Off => "no",
+            Self::Auto => "auto",
+            Self::On => "yes",
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Auto => "auto",
+            Self::On => "on",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Auto => "Auto",
+            Self::On => "On",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Off => Self::Auto,
+            Self::Auto => Self::On,
+            Self::On => Self::Off,
+        }
+    }
+}
+
+impl fmt::Display for DeinterlaceMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// HDR-to-SDR tone-mapping algorithm passed to libmpv's `tone-mapping` property.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToneMappingMode {
+    #[default]
+    Auto,
+    Clip,
+    Hable,
+    Reinhard,
+    Bt2390,
+    Spline,
+}
+
+impl ToneMappingMode {
+    pub const ALL: [Self; 6] = [
+        Self::Auto,
+        Self::Clip,
+        Self::Hable,
+        Self::Reinhard,
+        Self::Bt2390,
+        Self::Spline,
+    ];
+
+    pub fn as_mpv_value(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Clip => "clip",
+            Self::Hable => "hable",
+            Self::Reinhard => "reinhard",
+            Self::Bt2390 => "bt.2390",
+            Self::Spline => "spline",
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Clip => "clip",
+            Self::Hable => "hable",
+            Self::Reinhard => "reinhard",
+            Self::Bt2390 => "bt2390",
+            Self::Spline => "spline",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Clip => "Clip",
+            Self::Hable => "Hable",
+            Self::Reinhard => "Reinhard",
+            Self::Bt2390 => "BT.2390",
+            Self::Spline => "Spline",
+        }
+    }
+}
+
+impl fmt::Display for ToneMappingMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// An available audio output device reported by the playback backend.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioDeviceInfo {
+    pub name: String,
+    pub description: String,
+}
+
+/// Audio loudness normalization mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioNormalization {
+    #[default]
+    Off,
+    Dynamic,
+    EbuR128,
+}
+
+impl AudioNormalization {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Dynamic, Self::EbuR128];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Dynamic => "dynamic",
+            Self::EbuR128 => "ebu_r128",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Dynamic => "Dynamic",
+            Self::EbuR128 => "EBU R128",
+        }
+    }
+}
+
+impl fmt::Display for AudioNormalization {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 /// Video color adjustments mapped to libmpv's brightness/contrast/... properties.
@@ -760,6 +979,14 @@ pub struct MediaStats {
     pub audio_bitrate: Option<u64>,
     pub video_bitrate: Option<u64>,
     pub renderer: String,
+    #[serde(default)]
+    pub color_primaries: String,
+    #[serde(default)]
+    pub color_transfer: String,
+    #[serde(default)]
+    pub audio_device: String,
+    #[serde(default)]
+    pub cache_duration_secs: Option<f64>,
 }
 
 /// Commands sent from the core/UI thread to a [`PlaybackBackend`].
@@ -786,13 +1013,7 @@ pub enum PlaybackCommand {
     SetSecondarySubtitleTrack(Option<i64>),
     AddExternalSubtitle(PathBuf),
     SetSubtitleDelay(f64),
-    UpdateSubtitleStyle {
-        font: String,
-        font_size: f32,
-        secondary_font_size: f32,
-        codepage: String,
-        auto_load: bool,
-    },
+    UpdateSubtitleStyle(SubtitleConfig),
     SetHwDecMode(HwDecMode),
     ResizeViewport {
         width: u32,
@@ -811,8 +1032,13 @@ pub enum PlaybackCommand {
     FrameStepBackward,
     SetVideoTransform(VideoTransform),
     SetVideoAdjustments(VideoAdjustments),
+    SetDeinterlace(DeinterlaceMode),
+    SetToneMapping(ToneMappingMode),
     SetAudioDelay(f64),
     SetAudioEqualizer(AudioEqualizer),
+    SetAudioDevice(String),
+    RefreshAudioDevices,
+    SetAudioNormalization(AudioNormalization),
     /// Live-apply streaming, proxy, header, yt-dlp and cache preferences.
     UpdateNetworkConfig(NetworkConfig),
 }
@@ -847,6 +1073,10 @@ pub enum PlaybackEvent {
     CurrentChapterChanged(Option<usize>),
     ScreenshotSaved(PathBuf),
     ScreenshotFailed(String),
+    AudioDevicesUpdated {
+        devices: Vec<AudioDeviceInfo>,
+        active: String,
+    },
     Warning(String),
     Error(String),
 }
@@ -1034,6 +1264,83 @@ mod tests {
             let json = serde_json::to_string(&source).unwrap();
             let back: MediaSource = serde_json::from_str(&json).unwrap();
             assert_eq!(source, back);
+        }
+    }
+
+    #[test]
+    fn video_transform_zoom_pan_clamping_and_percent() {
+        let default = VideoTransform::default();
+        assert!(default.is_default());
+        assert_eq!(default.zoom_percent(), 100);
+
+        assert_eq!(clamp_video_zoom(-10.0), MIN_VIDEO_ZOOM);
+        assert_eq!(clamp_video_zoom(10.0), MAX_VIDEO_ZOOM);
+        assert_eq!(clamp_video_zoom(f64::NAN), 0.0);
+        assert_eq!(clamp_video_pan(-5.0), MIN_VIDEO_PAN);
+        assert_eq!(clamp_video_pan(5.0), MAX_VIDEO_PAN);
+        assert_eq!(clamp_video_pan(f64::INFINITY), 0.0);
+
+        let zoomed = VideoTransform {
+            zoom: 1.0,
+            pan_x: 0.25,
+            pan_y: -0.5,
+            ..VideoTransform::default()
+        };
+        assert!(!zoomed.is_default());
+        assert_eq!(zoomed.zoom_percent(), 200);
+
+        let shrunk = VideoTransform {
+            zoom: -1.0,
+            ..VideoTransform::default()
+        };
+        assert_eq!(shrunk.zoom_percent(), 50);
+
+        let clamped = VideoTransform {
+            zoom: 9.0,
+            pan_x: -4.0,
+            pan_y: f64::NAN,
+            ..VideoTransform::default()
+        }
+        .clamped();
+        assert_eq!(clamped.zoom, MAX_VIDEO_ZOOM);
+        assert_eq!(clamped.pan_x, MIN_VIDEO_PAN);
+        assert_eq!(clamped.pan_y, 0.0);
+        assert_eq!(clamped.zoom_percent(), 800);
+    }
+
+    #[test]
+    fn deinterlace_tone_mapping_and_audio_norm_round_trips() {
+        assert_eq!(DeinterlaceMode::Off.as_mpv_value(), "no");
+        assert_eq!(DeinterlaceMode::Auto.as_mpv_value(), "auto");
+        assert_eq!(DeinterlaceMode::On.as_mpv_value(), "yes");
+        assert_eq!(DeinterlaceMode::Off.next(), DeinterlaceMode::Auto);
+        assert_eq!(DeinterlaceMode::Auto.next(), DeinterlaceMode::On);
+        assert_eq!(DeinterlaceMode::On.next(), DeinterlaceMode::Off);
+        for mode in DeinterlaceMode::ALL {
+            let json = serde_json::to_string(&mode).unwrap();
+            let back: DeinterlaceMode = serde_json::from_str(&json).unwrap();
+            assert_eq!(back, mode);
+        }
+
+        assert_eq!(ToneMappingMode::Auto.as_mpv_value(), "auto");
+        assert_eq!(ToneMappingMode::Clip.as_mpv_value(), "clip");
+        assert_eq!(ToneMappingMode::Hable.as_mpv_value(), "hable");
+        assert_eq!(ToneMappingMode::Reinhard.as_mpv_value(), "reinhard");
+        assert_eq!(ToneMappingMode::Bt2390.as_mpv_value(), "bt.2390");
+        assert_eq!(ToneMappingMode::Spline.as_mpv_value(), "spline");
+        for mode in ToneMappingMode::ALL {
+            let json = serde_json::to_string(&mode).unwrap();
+            let back: ToneMappingMode = serde_json::from_str(&json).unwrap();
+            assert_eq!(back, mode);
+        }
+
+        assert_eq!(AudioNormalization::Off.as_str(), "off");
+        assert_eq!(AudioNormalization::Dynamic.as_str(), "dynamic");
+        assert_eq!(AudioNormalization::EbuR128.as_str(), "ebu_r128");
+        for mode in AudioNormalization::ALL {
+            let json = serde_json::to_string(&mode).unwrap();
+            let back: AudioNormalization = serde_json::from_str(&json).unwrap();
+            assert_eq!(back, mode);
         }
     }
 }

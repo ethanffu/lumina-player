@@ -55,6 +55,13 @@ actions!(
         ToggleMiniPlayer,
         GlobalSearch,
         ToggleFavorite,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset,
+        CycleDeinterlace,
+        SubtitleScaleUp,
+        SubtitleScaleDown,
+        ToggleSleepTimer,
         Quit,
     ]
 );
@@ -160,6 +167,21 @@ pub fn bindings(config: &Config) -> Vec<KeyBinding> {
         ),
         KeyBinding::new(key("global_search", "ctrl-f"), GlobalSearch, player),
         KeyBinding::new(key("toggle_favorite", "h"), ToggleFavorite, player),
+        KeyBinding::new(key("zoom_in", "ctrl-="), ZoomIn, player),
+        KeyBinding::new(key("zoom_out", "ctrl--"), ZoomOut, player),
+        KeyBinding::new(key("zoom_reset", "ctrl-0"), ZoomReset, player),
+        KeyBinding::new(key("cycle_deinterlace", "d"), CycleDeinterlace, player),
+        KeyBinding::new(key("subtitle_scale_up", "shift-g"), SubtitleScaleUp, player),
+        KeyBinding::new(
+            key("subtitle_scale_down", "shift-f"),
+            SubtitleScaleDown,
+            player,
+        ),
+        KeyBinding::new(
+            key("toggle_sleep_timer", "ctrl-t"),
+            ToggleSleepTimer,
+            player,
+        ),
         KeyBinding::new(key("quit", "ctrl-q"), Quit, None),
     ]
 }
@@ -214,13 +236,26 @@ mod tests {
     fn all_default_actions_have_bindings() {
         let config = Config::default();
         let bindings = bindings(&config);
-        assert_eq!(bindings.len(), 44);
-        assert_eq!(config.resolved_keybindings().len(), 44);
+        assert_eq!(bindings.len(), 51);
+        assert_eq!(config.resolved_keybindings().len(), 51);
         assert_eq!(chord_for(&config, "open_url", "ctrl-u"), "ctrl-u");
         assert_eq!(chord_for(&config, "open_settings", "ctrl-,"), "ctrl-,");
         assert_eq!(chord_for(&config, "add_bookmark", "ctrl-d"), "ctrl-d");
         assert_eq!(chord_for(&config, "toggle_bookmarks", "k"), "k");
         assert_eq!(chord_for(&config, "toggle_lyrics", "y"), "y");
+        assert_eq!(chord_for(&config, "zoom_in", "ctrl-="), "ctrl-=");
+        assert_eq!(chord_for(&config, "zoom_out", "ctrl--"), "ctrl--");
+        assert_eq!(chord_for(&config, "zoom_reset", "ctrl-0"), "ctrl-0");
+        assert_eq!(chord_for(&config, "cycle_deinterlace", "d"), "d");
+        assert_eq!(
+            chord_for(&config, "subtitle_scale_up", "shift-g"),
+            "shift-g"
+        );
+        assert_eq!(
+            chord_for(&config, "subtitle_scale_down", "shift-f"),
+            "shift-f"
+        );
+        assert_eq!(chord_for(&config, "toggle_sleep_timer", "ctrl-t"), "ctrl-t");
         assert!(Keystroke::parse("ctrl-,").is_ok());
         assert!(validate_chord("ctrl-u"));
         assert!(!validate_chord("secondary-not-bound"));
@@ -272,6 +307,13 @@ mod tests {
             "toggle_mini_player" => "ToggleMiniPlayer",
             "global_search" => "GlobalSearch",
             "toggle_favorite" => "ToggleFavorite",
+            "zoom_in" => "ZoomIn",
+            "zoom_out" => "ZoomOut",
+            "zoom_reset" => "ZoomReset",
+            "cycle_deinterlace" => "CycleDeinterlace",
+            "subtitle_scale_up" => "SubtitleScaleUp",
+            "subtitle_scale_down" => "SubtitleScaleDown",
+            "toggle_sleep_timer" => "ToggleSleepTimer",
             "quit" => "Quit",
             other => panic!("missing action short-name mapping for {other}"),
         }
@@ -282,8 +324,8 @@ mod tests {
         let config = Config::default();
         let resolved = config.resolved_keybindings();
         let bindings = bindings(&config);
-        assert_eq!(bindings.len(), 44);
-        assert_eq!(resolved.len(), 44);
+        assert_eq!(bindings.len(), 51);
+        assert_eq!(resolved.len(), 51);
 
         let labels = crate::modals::ACTION_LABELS
             .iter()
@@ -316,13 +358,13 @@ mod tests {
             );
             seen_bindings.insert(short_name);
         }
-        assert_eq!(seen_bindings.len(), 44);
+        assert_eq!(seen_bindings.len(), 51);
     }
 
     #[test]
     fn playback_actions_are_scoped_to_player_context() {
         let bindings = bindings(&Config::default());
-        assert_eq!(bindings.len(), 44);
+        assert_eq!(bindings.len(), 51);
         let mut names = Vec::new();
         for binding in &bindings {
             let name = binding.action().name();
@@ -341,7 +383,7 @@ mod tests {
         assert!(names.contains(&"OpenUrl"));
         assert!(names.contains(&"OpenSettings"));
         let default_actions = Config::default().resolved_keybindings();
-        assert_eq!(default_actions.len(), 44);
+        assert_eq!(default_actions.len(), 51);
         assert!(default_actions.contains_key("open_url"));
         assert!(default_actions.contains_key("open_settings"));
         assert!(default_actions.contains_key("add_bookmark"));
@@ -350,8 +392,22 @@ mod tests {
         assert!(default_actions.contains_key("toggle_mini_player"));
         assert!(default_actions.contains_key("global_search"));
         assert!(default_actions.contains_key("toggle_favorite"));
+        assert!(default_actions.contains_key("zoom_in"));
+        assert!(default_actions.contains_key("zoom_out"));
+        assert!(default_actions.contains_key("zoom_reset"));
+        assert!(default_actions.contains_key("cycle_deinterlace"));
+        assert!(default_actions.contains_key("subtitle_scale_up"));
+        assert!(default_actions.contains_key("subtitle_scale_down"));
+        assert!(default_actions.contains_key("toggle_sleep_timer"));
         assert!(names.contains(&"ToggleMiniPlayer"));
         assert!(names.contains(&"GlobalSearch"));
         assert!(names.contains(&"ToggleFavorite"));
+        assert!(names.contains(&"ZoomIn"));
+        assert!(names.contains(&"ZoomOut"));
+        assert!(names.contains(&"ZoomReset"));
+        assert!(names.contains(&"CycleDeinterlace"));
+        assert!(names.contains(&"SubtitleScaleUp"));
+        assert!(names.contains(&"SubtitleScaleDown"));
+        assert!(names.contains(&"ToggleSleepTimer"));
     }
 }

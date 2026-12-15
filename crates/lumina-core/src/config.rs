@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::backend::CoreError;
 use crate::backend::{
-    HwDecMode, MAX_SPEED, MAX_VOLUME, MIN_SPEED, MIN_VOLUME, ScreenshotFormat, clamp_speed,
-    clamp_volume,
+    AudioNormalization, DeinterlaceMode, HwDecMode, MAX_SPEED, MAX_VOLUME, MIN_SPEED, MIN_VOLUME,
+    ScreenshotFormat, ToneMappingMode, clamp_speed, clamp_volume,
 };
 use crate::metadata::AudioArtwork;
 use crate::playlist::RepeatMode;
@@ -173,6 +173,30 @@ pub fn cache_audio_artwork(uri: &str, artwork: &AudioArtwork) -> Result<PathBuf,
     cache_audio_artwork_in(&artwork_cache_dir(), uri, artwork)
 }
 
+/// Validate and normalize a `#RRGGBB` or `#AARRGGBB` hex color string,
+/// returning `fallback` when the input is malformed.
+pub fn normalize_hex_color(value: &str, fallback: &str) -> String {
+    let trimmed = value.trim();
+    if let Some(hex) = trimmed.strip_prefix('#')
+        && (hex.len() == 6 || hex.len() == 8)
+        && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return format!("#{}", hex.to_ascii_uppercase());
+    }
+    fallback.to_string()
+}
+
+/// Convert a subtitle background box opacity (`0.0..=0.85`) into a libmpv
+/// `#AARRGGBB` `sub-back-color` value (transparent `#00000000` when `0.0`).
+pub fn bg_opacity_to_mpv_color(opacity: f32) -> String {
+    if !opacity.is_finite() || opacity <= 0.0 {
+        return "#00000000".to_string();
+    }
+    let clamped = opacity.clamp(0.0, 0.85);
+    let alpha = (clamped * 255.0).round().clamp(0.0, 255.0) as u8;
+    format!("#{alpha:02X}000000")
+}
+
 /// Subtitle preferences applied to the libmpv engine and the subtitle menus.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -189,6 +213,22 @@ pub struct SubtitleConfig {
     pub delay_step: f64,
     /// Automatically discover sibling subtitle files.
     pub auto_load: bool,
+    /// Subtitle scale multiplier (`0.5..=2.5`, default `1.0`).
+    pub scale: f32,
+    /// Vertical subtitle position percentage (`0..=100`, default `100`).
+    pub pos: u8,
+    /// Primary subtitle text color (`#RRGGBB` or `#AARRGGBB`, default `#FFFFFF`).
+    pub color: String,
+    /// Outline border thickness (`0.0..=6.0`, default `2.5`).
+    pub border_size: f32,
+    /// Outline border color (`#RRGGBB` or `#AARRGGBB`, default `#CC000000`).
+    pub border_color: String,
+    /// Background box opacity (`0.0..=0.85`, default `0.0`).
+    pub bg_opacity: f32,
+    /// Render subtitles in bold weight.
+    pub bold: bool,
+    /// Override embedded ASS/SSA styles with the configured styling.
+    pub override_ass: bool,
 }
 
 impl Default for SubtitleConfig {
@@ -200,6 +240,91 @@ impl Default for SubtitleConfig {
             codepage: "uchardet".to_string(),
             delay_step: 0.1,
             auto_load: true,
+            scale: 1.0,
+            pos: 100,
+            color: "#FFFFFF".to_string(),
+            border_size: 2.5,
+            border_color: "#CC000000".to_string(),
+            bg_opacity: 0.0,
+            bold: false,
+            override_ass: false,
+        }
+    }
+}
+
+impl SubtitleConfig {
+    /// Clamp numeric fields and normalize colors into supported ranges.
+    pub fn validate(&mut self) {
+        let defaults = Self::default();
+        if !self.font_size.is_finite() {
+            self.font_size = defaults.font_size;
+        }
+        self.font_size = self.font_size.clamp(12.0, 160.0);
+        if !self.secondary_font_size.is_finite() {
+            self.secondary_font_size = defaults.secondary_font_size;
+        }
+        self.secondary_font_size = self.secondary_font_size.clamp(10.0, 160.0);
+        if !self.delay_step.is_finite() || self.delay_step <= 0.0 {
+            self.delay_step = defaults.delay_step;
+        }
+        self.delay_step = self.delay_step.clamp(0.01, 5.0);
+        if self.codepage.trim().is_empty() {
+            self.codepage = defaults.codepage;
+        }
+        if self.font.trim().is_empty() {
+            self.font = defaults.font;
+        }
+        if !self.scale.is_finite() {
+            self.scale = defaults.scale;
+        }
+        self.scale = ((self.scale.clamp(0.5, 2.5)) * 100.0).round() / 100.0;
+        self.pos = self.pos.min(100);
+        self.color = normalize_hex_color(&self.color, &defaults.color);
+        if !self.border_size.is_finite() {
+            self.border_size = defaults.border_size;
+        }
+        self.border_size = ((self.border_size.clamp(0.0, 6.0)) * 10.0).round() / 10.0;
+        self.border_color = normalize_hex_color(&self.border_color, &defaults.border_color);
+        if !self.bg_opacity.is_finite() {
+            self.bg_opacity = defaults.bg_opacity;
+        }
+        self.bg_opacity = ((self.bg_opacity.clamp(0.0, 0.85)) * 100.0).round() / 100.0;
+    }
+
+    /// Libmpv `#AARRGGBB` `sub-back-color` derived from `bg_opacity`.
+    pub fn mpv_back_color(&self) -> String {
+        bg_opacity_to_mpv_color(self.bg_opacity)
+    }
+}
+
+/// Video processing preferences stored under `[video]` in `config.toml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VideoConfig {
+    pub deinterlace: DeinterlaceMode,
+    pub tone_mapping: ToneMappingMode,
+}
+
+/// Audio output & loudness preferences stored under `[audio]` in `config.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioConfig {
+    /// Preferred output device identifier (e.g. `pulse/...`, `pipewire/...`);
+    /// `None` uses `auto`.
+    pub output_device: Option<String>,
+    pub normalization: AudioNormalization,
+}
+
+impl AudioConfig {
+    /// Normalize empty or `"auto"` device strings to `None`.
+    pub fn validate(&mut self) {
+        if let Some(device) = &mut self.output_device {
+            let trimmed = device.trim();
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+                self.output_device = None;
+            } else if trimmed.len() != device.len() {
+                *device = trimmed.to_string();
+            }
         }
     }
 }
@@ -578,6 +703,12 @@ pub struct Config {
     #[serde(default)]
     pub window_height: Option<u32>,
     pub subtitles: SubtitleConfig,
+    /// Video processing defaults (deinterlace, HDR tone mapping).
+    #[serde(default)]
+    pub video: VideoConfig,
+    /// Audio output device and loudness normalization preferences.
+    #[serde(default)]
+    pub audio: AudioConfig,
     /// Screenshot destination and image format.
     #[serde(default)]
     pub screenshots: ScreenshotConfig,
@@ -603,6 +734,8 @@ impl Default for Config {
             window_width: None,
             window_height: None,
             subtitles: SubtitleConfig::default(),
+            video: VideoConfig::default(),
+            audio: AudioConfig::default(),
             screenshots: ScreenshotConfig::default(),
             appearance: AppearanceConfig::default(),
             network: NetworkConfig::default(),
@@ -658,6 +791,13 @@ pub fn default_keybindings() -> BTreeMap<String, String> {
         ("toggle_mini_player", "ctrl-m"),
         ("global_search", "ctrl-f"),
         ("toggle_favorite", "h"),
+        ("zoom_in", "ctrl-="),
+        ("zoom_out", "ctrl--"),
+        ("zoom_reset", "ctrl-0"),
+        ("cycle_deinterlace", "d"),
+        ("subtitle_scale_up", "shift-g"),
+        ("subtitle_scale_down", "shift-f"),
+        ("toggle_sleep_timer", "ctrl-t"),
     ]
     .into_iter()
     .map(|(action, chord)| (action.to_string(), chord.to_string()))
@@ -722,24 +862,8 @@ impl Config {
     pub fn validate(&mut self) {
         self.volume = clamp_volume(self.volume);
         self.speed = clamp_speed(self.speed);
-        if !self.subtitles.font_size.is_finite() {
-            self.subtitles.font_size = SubtitleConfig::default().font_size;
-        }
-        self.subtitles.font_size = self.subtitles.font_size.clamp(12.0, 160.0);
-        if !self.subtitles.secondary_font_size.is_finite() {
-            self.subtitles.secondary_font_size = SubtitleConfig::default().secondary_font_size;
-        }
-        self.subtitles.secondary_font_size = self.subtitles.secondary_font_size.clamp(10.0, 160.0);
-        if !self.subtitles.delay_step.is_finite() || self.subtitles.delay_step <= 0.0 {
-            self.subtitles.delay_step = 0.1;
-        }
-        self.subtitles.delay_step = self.subtitles.delay_step.clamp(0.01, 5.0);
-        if self.subtitles.codepage.trim().is_empty() {
-            self.subtitles.codepage = "uchardet".to_string();
-        }
-        if self.subtitles.font.trim().is_empty() {
-            self.subtitles.font = SubtitleConfig::default().font;
-        }
+        self.subtitles.validate();
+        self.audio.validate();
         if self
             .screenshots
             .directory
@@ -950,7 +1074,14 @@ mod tests {
         assert_eq!(defaults.keybinding("add_bookmark"), Some("ctrl-d"));
         assert_eq!(defaults.keybinding("toggle_bookmarks"), Some("k"));
         assert_eq!(defaults.keybinding("toggle_lyrics"), Some("y"));
-        assert_eq!(defaults.resolved_keybindings().len(), 44);
+        assert_eq!(defaults.keybinding("zoom_in"), Some("ctrl-="));
+        assert_eq!(defaults.keybinding("zoom_out"), Some("ctrl--"));
+        assert_eq!(defaults.keybinding("zoom_reset"), Some("ctrl-0"));
+        assert_eq!(defaults.keybinding("cycle_deinterlace"), Some("d"));
+        assert_eq!(defaults.keybinding("subtitle_scale_up"), Some("shift-g"));
+        assert_eq!(defaults.keybinding("subtitle_scale_down"), Some("shift-f"));
+        assert_eq!(defaults.keybinding("toggle_sleep_timer"), Some("ctrl-t"));
+        assert_eq!(defaults.resolved_keybindings().len(), 51);
 
         let mut config = Config::default();
         config.keybindings.clear();
@@ -967,7 +1098,7 @@ mod tests {
             resolved.get("add_bookmark").map(String::as_str),
             Some("ctrl-d")
         );
-        assert_eq!(resolved.len(), 44);
+        assert_eq!(resolved.len(), 51);
     }
 
     #[test]
@@ -1122,7 +1253,7 @@ mod tests {
         assert_eq!(config.keybinding("toggle_mini_player"), Some("ctrl-m"));
         assert_eq!(config.keybinding("global_search"), Some("ctrl-f"));
         assert_eq!(config.keybinding("toggle_favorite"), Some("h"));
-        assert_eq!(config.resolved_keybindings().len(), 44);
+        assert_eq!(config.resolved_keybindings().len(), 51);
     }
 
     #[test]
@@ -1224,5 +1355,85 @@ mod tests {
         assert_eq!(Language::resolve_from_env(None, None, None), Language::En);
         assert_eq!(Language::En.resolve_locale(), Language::En);
         assert_eq!(Language::ZhCn.resolve_locale(), Language::ZhCn);
+    }
+
+    #[test]
+    fn phase_5_legacy_defaults_validation_and_color_helpers() {
+        let legacy = Config::from_toml_str(
+            r#"
+            volume = 85.0
+
+            [subtitles]
+            font = "Noto Sans CJK SC"
+            font_size = 42.0
+            "#,
+        )
+        .unwrap();
+        assert_eq!(legacy.video, VideoConfig::default());
+        assert_eq!(legacy.audio, AudioConfig::default());
+        assert_eq!(legacy.subtitles.scale, 1.0);
+        assert_eq!(legacy.subtitles.pos, 100);
+        assert_eq!(legacy.subtitles.color, "#FFFFFF");
+        assert_eq!(legacy.subtitles.border_size, 2.5);
+        assert_eq!(legacy.subtitles.border_color, "#CC000000");
+        assert_eq!(legacy.subtitles.bg_opacity, 0.0);
+        assert!(!legacy.subtitles.bold);
+        assert!(!legacy.subtitles.override_ass);
+        assert_eq!(legacy.subtitles.mpv_back_color(), "#00000000");
+
+        let parsed = Config::from_toml_str(
+            r##"
+            [video]
+            deinterlace = "auto"
+            tone_mapping = "bt2390"
+
+            [audio]
+            output_device = "  pipewire/alsa_output  "
+            normalization = "ebu_r128"
+
+            [subtitles]
+            scale = 9.0
+            pos = 250
+            color = "  #ffe066 "
+            border_size = 99.0
+            border_color = "not-a-hex"
+            bg_opacity = 0.99
+            bold = true
+            override_ass = true
+            "##,
+        )
+        .unwrap();
+        assert_eq!(parsed.video.deinterlace, DeinterlaceMode::Auto);
+        assert_eq!(parsed.video.tone_mapping, ToneMappingMode::Bt2390);
+        assert_eq!(
+            parsed.audio.output_device.as_deref(),
+            Some("pipewire/alsa_output")
+        );
+        assert_eq!(parsed.audio.normalization, AudioNormalization::EbuR128);
+        assert_eq!(parsed.subtitles.scale, 2.5);
+        assert_eq!(parsed.subtitles.pos, 100);
+        assert_eq!(parsed.subtitles.color, "#FFE066");
+        assert_eq!(parsed.subtitles.border_size, 6.0);
+        assert_eq!(parsed.subtitles.border_color, "#CC000000");
+        assert_eq!(parsed.subtitles.bg_opacity, 0.85);
+        assert!(parsed.subtitles.bold);
+        assert!(parsed.subtitles.override_ass);
+        assert_eq!(parsed.subtitles.mpv_back_color(), "#D9000000");
+
+        assert_eq!(bg_opacity_to_mpv_color(0.0), "#00000000");
+        assert_eq!(bg_opacity_to_mpv_color(-1.0), "#00000000");
+        assert_eq!(bg_opacity_to_mpv_color(f32::NAN), "#00000000");
+        assert_eq!(bg_opacity_to_mpv_color(0.5), "#80000000");
+        assert_eq!(normalize_hex_color(" #abc123 ", "#FFFFFF"), "#ABC123");
+        assert_eq!(normalize_hex_color("xyz", "#FFFFFF"), "#FFFFFF");
+
+        let mut auto_dev = Config::default();
+        auto_dev.audio.output_device = Some("  auto ".into());
+        auto_dev.validate();
+        assert_eq!(auto_dev.audio.output_device, None);
+
+        let serialized = parsed.to_toml_string().unwrap();
+        let reparsed = Config::from_toml_str(&serialized).unwrap();
+        assert_eq!(parsed, reparsed);
     }
 }

@@ -20,9 +20,11 @@ architecture is layered from day one for Windows, macOS and HarmonyOS NEXT.
   playing audio-only media.
 - **Subtitles**: automatic external subtitle discovery (`sub-auto=fuzzy`), `uchardet` codepage
   detection for UTF-8 / GB18030 / GBK / Big5 / Shift-JIS, CJK fallback font selection, ASS/SSA
-  rendering on the GPU, **dual subtitles** (`sid` + `secondary-sid`), delay adjustment and manual
-  external subtitle loading. Subtitle style, font sizes, codepage and auto-load are configurable
-  live in the Settings panel.
+  rendering on the GPU, **dual subtitles** (`sid` + `secondary-sid`), delay adjustment, live
+  scale (`Shift+G` / `Shift+F`) and vertical position controls in the Subtitles menu, and manual
+  external subtitle loading. Subtitle font, sizes, codepage, auto-load, text color swatches,
+  outline border size, background box opacity, scale, vertical position, bold weight and ASS style
+  override are configurable live in Settings → Subtitles.
 - **In-app Settings & shortcuts**: dark modal Settings panel (`Ctrl+,` or the title-bar gear) for
   playback, subtitle and shortcut preferences with live key-chord validation and immediate
   keybinding hot-reload. Runtime changes to volume, hardware decoding, repeat/shuffle mode and
@@ -35,9 +37,12 @@ architecture is layered from day one for Windows, macOS and HarmonyOS NEXT.
   Play Now and Enqueue, mpv stream cache defaults, and a centered buffering pill driven by libmpv
   `paused-for-cache` / `cache-buffering-state`.
 - **Audio**: pitch-preserving `0.25x–4.0x` speed (`audio-pitch-correction=yes`, `scaletempo2`),
-  live audio track switching, audio delay adjustment, a session-persistent 5-band equalizer with
-  presets (`Flat`, `Bass Boost`, `Vocal`, `Treble`, `Cinema`, `Rock`, `Custom`), and an audio-only
-  "now playing" view with `lofty` tags, embedded album artwork, gradient backdrop and spec badges
+  live audio track switching, **audio output device switching** (enumerated live from libmpv
+  `audio-device-list` with manual refresh), **loudness normalization** (`Off`, `Dynamic` via
+  `dynaudnorm`, `EBU R128` via `loudnorm` on an independent `@lumina_norm` filter chain), audio
+  delay adjustment, a session-persistent 5-band equalizer (`@lumina_eq`) with presets (`Flat`,
+  `Bass Boost`, `Vocal`, `Treble`, `Cinema`, `Rock`, `Custom`), and an audio-only "now playing"
+  view with `lofty` tags, embedded album artwork, gradient backdrop and spec badges
   (`FLAC · 96kHz · 24-bit · Stereo`).
 - **Playback UX**: borderless dark IINA-style HUD that auto-hides after 2.5 s, progress and volume
   sliders, speed / audio / video / chapter / dual-subtitle menus, OSD feedback, drag-and-drop,
@@ -69,9 +74,22 @@ architecture is layered from day one for Windows, macOS and HarmonyOS NEXT.
 - **Screenshots**: subtitles-included (`S`) and video-only (`Shift+S`) captures to
   `~/Pictures/Lumina Player` (configurable directory and PNG/JPEG format in Settings), with a
   rendered-frame fallback when libmpv cannot write the file directly.
-- **Frame stepping & video controls**: frame-by-frame stepping while paused (`.` / `,`),
-  per-file rotation, horizontal/vertical flip and aspect-ratio override, plus session-persistent
-  color adjustments (brightness, contrast, saturation, gamma, hue).
+- **Frame stepping & advanced video controls**: frame-by-frame stepping while paused (`.` / `,`),
+  per-file rotation, horizontal/vertical flip, aspect-ratio override, **zoom (`Ctrl+=` / `Ctrl+-` /
+  `Ctrl+0`) and pan (`←`/`↑`/`↓`/`→` + Center)**, live **deinterlace** (`Off` / `Auto` / `On`,
+  `D`), **HDR tone mapping** (`Auto` / `Clip` / `Hable` / `Reinhard` / `BT.2390` / `Spline` with
+  `hdr-compute-peak=auto`), plus session-persistent color adjustments (brightness, contrast,
+  saturation, gamma, hue).
+- **Sleep timer (`Ctrl+T`)**: in-app countdown presets (`15m`, `30m`, `45m`, `60m`, `90m`, `120m`)
+  and **End of File** mode (intercepting auto-advance at EOF), `+15m` extend and Cancel controls,
+  selectable expiry action (**Pause Playback** or **Quit App**), amber countdown pill in the title
+  bar, HUD button and stage context menu entry.
+- **Enhanced diagnostics & playback insights**: the `I` overlay adds Color/HDR transfer tagging
+  (`pq` / `hlg`), active Deinterlace & HDR Tone Mapping, active Audio Output Device, Stream Cache
+  duration and active Sleep Timer status. SQLite schema v4 tracks continuous watch time (filtering
+  out seeks) and powers **Settings → Stats** with summary cards (Total Watch Time, Total Plays,
+  Unique Items, Library Video/Audio counts, Favorites, Bookmarks), a clickable **Top 5 Most
+  Played** list, and **Reset Watch Stats** with inline confirmation.
 - **Always on top**: EWMH `_NET_WM_STATE_ABOVE` pin toggle on X11 (`T` or the title-bar pin);
   on Wayland the compositor window menu is opened with an OSD hint for compositor-managed pinning.
 - **Library**: playlists with repeat/shuffle modes, sibling media auto-scan, external subtitle
@@ -106,8 +124,8 @@ architecture is layered from day one for Windows, macOS and HarmonyOS NEXT.
   placeholders, System/Dark/Light theme mode, six accent colours (`Sky`, `Violet`, `Emerald`,
   `Amber`, `Rose`, `Coral`), HUD opacity presets (`60/75/85/95%`), HUD auto-hide presets
   (`1.5/2.5/4.0/6.0s`) and Mini Player always-on-top switch. A compile-time-checked typed catalog
-  (`lumina-ui::i18n`) covers title bar, welcome, HUD, all seven popup menus, context menu,
-  diagnostics, buffering, Mini Player, all five sidebar tabs, all modals and all 44 shortcut
+  (`lumina-ui::i18n`) covers title bar, welcome, HUD, all eight popup menus, context menu,
+  diagnostics, buffering, Mini Player, all five sidebar tabs, all modals and all 51 shortcut
   action labels.
 - **Local media library, favorites & global search**: SQLite schema v3 adds `library_folders`,
   `library_items` and `favorites` with automatic v1/v2 → v3 migrations. Library tab (sidebar
@@ -242,6 +260,11 @@ Environment variables:
 | `Ctrl+M` | Toggle Mini Player (`Esc` exits when no menu/modal is open) |
 | `Ctrl+F` | Open Global Search (queue / library / favorites / history / saved playlists) |
 | `H` | Toggle favorite for the currently loaded media |
+| `Ctrl+=` / `Ctrl+-` | Video zoom in / out |
+| `Ctrl+0` | Reset video zoom to 100% |
+| `D` | Cycle deinterlace mode (`Off` → `Auto` → `On`) |
+| `Shift+G` / `Shift+F` | Subtitle scale up / down |
+| `Ctrl+T` | Toggle Sleep Timer menu |
 | `Ctrl+Q` | Quit |
 
 Single left-click on the video/audio stage toggles playback and double-click toggles fullscreen;
@@ -272,6 +295,22 @@ secondary_font_size = 32.0
 codepage = "uchardet"
 delay_step = 0.1
 auto_load = true
+scale = 1.0                 # clamped 0.5..=2.5
+pos = 100                   # vertical position 0..=100
+color = "#FFFFFF"           # #RRGGBB or #AARRGGBB
+border_size = 2.5           # clamped 0.0..=6.0
+border_color = "#CC000000"
+bg_opacity = 0.0            # clamped 0.0..=0.85
+bold = false
+override_ass = false
+
+[video]
+deinterlace = "off"         # off | auto | on
+tone_mapping = "auto"       # auto | clip | hable | reinhard | bt2390 | spline
+
+[audio]
+# output_device = "pipewire/..."  # optional; omitted uses auto
+normalization = "off"       # off | dynamic | ebu_r128
 
 [screenshots]
 format = "png"              # png | jpeg
@@ -306,20 +345,22 @@ open_settings = "ctrl-,"
 ```
 
 Existing configuration files without the new `seek_thumbnails`, `default_repeat_mode`,
-`window_width`, `window_height`, `[screenshots]`, `[appearance]` or `[network]` sections load with
-defaults, and out-of-range numeric values are clamped on load. Screenshots default
+`window_width`, `window_height`, `[video]`, `[audio]`, `[screenshots]`, `[appearance]`,
+`[network]` or extended `[subtitles]` fields load with defaults, and out-of-range numeric values
+are clamped on load. Screenshots default
 to `~/Pictures/Lumina Player` via the platform Pictures directory, falling back to
 `$XDG_DATA_HOME/lumina-player/screenshots`; filenames are sanitized and collision-free
 (`<title>-<timestamp>.<ext>`). Embedded audio artwork is cached under
 `$XDG_DATA_HOME/lumina-player/artwork-cache/` (64 most recent files) for MPRIS2 `mpris:artUrl`.
 
-`library.db` (schema v3) stores `playback_history` (resume position, preferred tracks, play
-count), `playlists` / `playlist_items` (saved queue and user playlists), `bookmarks` (per-media
-timestamp bookmarks), `library_folders` (`id`, `path` unique, `added_at`, `last_scanned_at`),
-`library_items` (`folder_id` FK cascade, `uri` unique, title/artist/album, `media_kind`, duration,
-file size/modified fingerprints, `scanned_at`, indexed by folder and `(media_kind, title)`),
-`favorites` (`uri` primary key, title, `media_kind`, `added_at`, indexed newest-first) and app
-state. Existing v1 and v2 databases migrate automatically to v3 without data loss.
+`library.db` (schema v4) stores `playback_history` (resume position, preferred tracks, play
+count and accumulated `total_watch_secs`), `playlists` / `playlist_items` (saved queue and user
+playlists), `bookmarks` (per-media timestamp bookmarks), `library_folders` (`id`, `path` unique,
+`added_at`, `last_scanned_at`), `library_items` (`folder_id` FK cascade, `uri` unique,
+title/artist/album, `media_kind`, duration, file size/modified fingerprints, `scanned_at`, indexed
+by folder and `(media_kind, title)`), `favorites` (`uri` primary key, title, `media_kind`,
+`added_at`, indexed newest-first) and app state. Existing v1, v2 and v3 databases migrate
+automatically to v4 without data loss.
 
 ## Architecture notes
 
@@ -456,22 +497,27 @@ cargo test --workspace --locked
 cargo build --release --locked
 ```
 
-- `lumina-core`: 112 unit tests (state machine, auto-advance, resume boundaries, storage upserts,
-  queue persistence, v1/v2 → v3 migrations, library folder sync/cascade, favorites CRUD,
-  cross-table search, global search merging, `is_favorite` sync, appearance/network config
-  persistence and clamping, yt-dlp JSON parsing/options/headers and scan classification/incremental
-  fingerprints, metadata/artwork/embedded-lyrics extraction, LRC parsing, playlist/discovery,
-  config parsing including 44 keybindings, chapters, A-B loop, bookmarks, video transforms/color
-  adjustments, audio delay/5-band EQ and screenshot paths).
-- `lumina-backend-mpv`: 15 unit tests + 8 headless `ffmpeg`-generated integration tests covering
-  the EGL/PBO GPU path, software fallback, resize, pause quiescence, seek, speed, volume/mute,
-  resume offset, EOF, audio-only playback, invalid media, multi-chapter MKV chapter seeking,
-  A-B loop, paused frame stepping, both screenshot modes, video transforms/adjustments, audio
-  delay/EQ, live `UpdateNetworkConfig` followed by playback, thumbnail worker
+- `lumina-core`: unit tests covering state machine, auto-advance, resume boundaries, storage
+  upserts, queue persistence, v1/v2/v3 → v4 migrations, watch-time accumulation/seek filtering,
+  `playback_stats` / `reset_watch_stats`, library folder sync/cascade, favorites CRUD, cross-table
+  search, global search merging, `is_favorite` sync, appearance/network/video/audio/extended
+  subtitle config persistence and clamping, hex color normalization, sleep timer countdown /
+  extend / cancel / Pause vs Quit expiry / EOF interception, yt-dlp JSON parsing/options/headers
+  and scan classification/incremental fingerprints, metadata/artwork/embedded-lyrics extraction,
+  LRC parsing, playlist/discovery, config parsing including all 51 keybindings, chapters, A-B loop,
+  bookmarks, video transforms (zoom/pan/rotate/flip/aspect) and deinterlace/HDR tone mapping,
+  color adjustments, audio delay/5-band EQ/devices/normalization and screenshot paths.
+- `lumina-backend-mpv`: 16 unit tests (including `build_audio_eq_filter` and
+  `build_audio_norm_filter`) + 9 headless `ffmpeg`-generated integration tests covering the
+  EGL/PBO GPU path, software fallback, resize, pause quiescence, seek, speed, volume/mute, resume
+  offset, EOF, audio-only playback, invalid media, multi-chapter MKV chapter seeking, A-B loop,
+  paused frame stepping, both screenshot modes, video zoom/pan/transforms/deinterlace/tone mapping/
+  adjustments, extended subtitle styling, audio delay/EQ + loudness normalization composition,
+  `RefreshAudioDevices`, live `UpdateNetworkConfig` followed by playback, thumbnail worker
   rendering/aspect/cache/shutdown and clean shutdown.
 - `lumina-platform`: MPRIS mappings/metadata, IPC round-trip/conflict/stale-socket handling,
   inhibitor lifecycle, always-on-top outcomes.
-- `lumina-ui`: all 44 keybindings parse/match config and action labels, scoping, keymap overrides,
+- `lumina-ui`: all 51 keybindings parse/match config and action labels, scoping, keymap overrides,
   i18n catalog completeness in English and 简体中文, `Language::resolve_from_env`, all six accent
   palettes and HUD opacity clamping, Mini Player window sizing across aspect ratios, OSD expiry,
   aspect-ratio contain math, artwork decoding, context-menu clamping/size estimation and shortcut
@@ -538,7 +584,18 @@ cargo build --release --locked
     and search; use `H`/heart buttons to favorite/unfavorite from title bar, audio view, audio mini
     player and context menu; verify Favorites Play All and search; open Global Search (`Ctrl+F`)
     and test category chips, Up/Down selection, Enter play, Shift+Enter enqueue and Esc close; test
-    opening an existing v1/v2 `library.db` migrates to v3 without history/bookmark loss.
+    opening an existing v1/v2/v3 `library.db` migrates to v4 without history/bookmark loss.
+20. **Advanced A/V, subtitle styling, audio devices, sleep timer & stats**: test video zoom
+    (`Ctrl+=` / `Ctrl+-` / `Ctrl+0`), pan (`←`/`↑`/`↓`/`→`/Center), deinterlace (`D`), and HDR tone
+    mapping in the Video menu and Settings → Playback; adjust subtitle scale (`Shift+G` / `Shift+F`)
+    and vertical position live in the Subtitles menu and customize color swatches, outline size,
+    background box opacity, bold and ASS override in Settings → Subtitles; open the Audio menu to
+    refresh/switch audio output devices and toggle Loudness Normalization (`Off` / `Dynamic` /
+    `EBU R128`) alongside the 5-band EQ; arm Sleep Timer (`Ctrl+T`) with duration presets, `+15m`
+    extend, End of File and Pause vs Quit actions and confirm the amber title-bar countdown pill;
+    inspect `I` diagnostics for Color/HDR, Deinterlace, Tone Mapping, Output Device, Stream Cache
+    and Sleep Timer; open Settings → Stats to verify watch-time/play-count cards, clicking a Top 5
+    item plays it, and Reset Watch Stats clears counters after inline confirmation.
 
 ## License
 
