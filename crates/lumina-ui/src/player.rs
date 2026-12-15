@@ -13,13 +13,15 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Window, WindowAppearance, div, hsla,
     linear_color_stop, linear_gradient, px, rgba,
 };
+use gpui_component::input::InputState;
 use gpui_component::slider::{SliderEvent, SliderState, SliderValue};
 use gpui_component::{ActiveTheme as _, Theme};
 use gpui_kit_assets::IconName;
 use lumina_backend_mpv::{FrameExchange, VideoFrame};
 use lumina_core::{
     AudioMetadata, ControllerEvent, HistoryEntry, MediaSource, PlaybackController, PlaybackEvent,
-    PlaybackStatus, RepeatMode, extract_audio_metadata, find_media_in_dir, is_subtitle_path,
+    PlaybackStatus, PlaylistItem, PlaylistRecord, RepeatMode, cache_audio_artwork,
+    extract_audio_metadata, find_media_in_dir, is_playlist_path, is_subtitle_path,
 };
 use lumina_platform::{
     LoopStatus as PlatformLoopStatus, PlatformBridge, PlatformCommand, source_from_arg,
@@ -29,6 +31,7 @@ use smallvec::SmallVec;
 use crate::audio_view::{self, AudioViewProps, decode_artwork};
 use crate::controls;
 use crate::keymap::*;
+use crate::modals::{self, Modal};
 use crate::osd::{OsdState, render_osd};
 use crate::sidebar::{self, SidebarTab};
 use crate::stats_overlay;
@@ -40,6 +43,7 @@ pub enum MenuKind {
     Speed,
     Audio,
     Subtitles,
+    HwDec,
 }
 
 const HUD_AUTO_HIDE: Duration = Duration::from_millis(2500);
@@ -56,6 +60,7 @@ pub struct PlayerView {
     current_frame: Option<Arc<RenderImage>>,
 
     pub(crate) focus_handle: FocusHandle,
+    pub(crate) modal_focus_handle: FocusHandle,
     pub(crate) controls_visible: bool,
     pub(crate) last_mouse_activity: Instant,
     pub(crate) hud_hovered: bool,
@@ -73,12 +78,20 @@ pub struct PlayerView {
     pub(crate) sidebar_tab: SidebarTab,
     pub(crate) history: Vec<HistoryEntry>,
     history_dirty: bool,
+    pub(crate) saved_playlists: Vec<PlaylistRecord>,
+    saved_playlists_dirty: bool,
+    pub(crate) expanded_playlist: Option<i64>,
+    pub(crate) expanded_playlist_items: Vec<PlaylistItem>,
+    pub(crate) queue_filter: gpui::Entity<InputState>,
+    _queue_filter_subscription: Subscription,
+    pub(crate) modal: Option<Modal>,
     pub(crate) show_stats: bool,
     platform: Option<PlatformBridge>,
     platform_rx: Option<Receiver<PlatformCommand>>,
 
     pub(crate) audio_metadata: Option<AudioMetadata>,
     pub(crate) audio_artwork: Option<Arc<RenderImage>>,
+    pub(crate) art_url: Option<String>,
     audio_loaded_key: Option<String>,
     audio_path: Option<PathBuf>,
 
@@ -105,6 +118,7 @@ impl PlayerView {
         let platform_rx = platform.as_ref().map(PlatformBridge::commands);
 
         let focus_handle = cx.focus_handle();
+        let modal_focus_handle = cx.focus_handle();
         let seek_slider = cx.new(|_| {
             SliderState::new()
                 .min(0.0)
@@ -127,10 +141,17 @@ impl PlayerView {
         let volume_sub = cx.subscribe(&volume_slider, |this, _state, event: &SliderEvent, cx| {
             this.on_volume_slider_event(event, cx)
         });
+        let queue_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter queue…"));
+        let queue_filter_sub = cx.subscribe(
+            &queue_filter,
+            |_this, _, _: &gpui_component::input::InputEvent, cx| {
+                cx.notify();
+            },
+        );
 
         let weak = cx.weak_entity();
-        window.on_window_should_close(cx, move |_window, cx| {
-            let _ = weak.update(cx, |this, _cx| this.shutdown());
+        window.on_window_should_close(cx, move |window, cx| {
+            let _ = weak.update(cx, |this, _cx| this.shutdown(Some(window)));
             true
         });
 
@@ -141,6 +162,7 @@ impl PlayerView {
             last_frame_generation: 0,
             current_frame: None,
             focus_handle: focus_handle.clone(),
+            modal_focus_handle,
             controls_visible: true,
             last_mouse_activity: Instant::now(),
             hud_hovered: false,
@@ -156,11 +178,19 @@ impl PlayerView {
             sidebar_tab: SidebarTab::Playlist,
             history: Vec::new(),
             history_dirty: true,
+            saved_playlists: Vec::new(),
+            saved_playlists_dirty: true,
+            expanded_playlist: None,
+            expanded_playlist_items: Vec::new(),
+            queue_filter,
+            _queue_filter_subscription: queue_filter_sub,
+            modal: None,
             show_stats: false,
             platform,
             platform_rx,
             audio_metadata: None,
             audio_artwork: None,
+            art_url: None,
             audio_loaded_key: None,
             audio_path: None,
             last_appearance: window.appearance(),
@@ -245,6 +275,9 @@ impl PlayerView {
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        if self.modal.is_some() {
+            return;
+        }
         let delta_y = match event.delta {
             ScrollDelta::Lines(point) => point.y,
             ScrollDelta::Pixels(point) => point.y.as_f32() / 40.0,
@@ -308,6 +341,13 @@ impl PlayerView {
                         forced = true;
                     }
                 }
+                ControllerEvent::SavedPlaylistsChanged => {
+                    self.saved_playlists_dirty = true;
+                    if self.sidebar_visible && self.sidebar_tab == SidebarTab::Saved {
+                        self.reload_saved_playlists(cx);
+                        forced = true;
+                    }
+                }
                 ControllerEvent::Osd(message) => {
                     self.osd.show(message, Instant::now());
                     forced = true;
@@ -320,6 +360,7 @@ impl PlayerView {
                 || self.show_stats
                 || self.sidebar_visible
                 || self.open_menu.is_some()
+                || self.modal.is_some()
                 || self.seek_dragging
                 || self.volume_dragging
                 || self.osd.message().is_some();
@@ -363,10 +404,46 @@ impl PlayerView {
         let _ = cx;
     }
 
+    pub(crate) fn reload_saved_playlists(&mut self, _cx: &mut Context<Self>) {
+        self.saved_playlists = self.controller.saved_playlists();
+        self.saved_playlists_dirty = false;
+        if let Some(id) = self.expanded_playlist {
+            if self
+                .saved_playlists
+                .iter()
+                .any(|playlist| playlist.id == id)
+            {
+                self.expanded_playlist_items = self.controller.saved_playlist_items(id);
+            } else {
+                self.expanded_playlist = None;
+                self.expanded_playlist_items.clear();
+            }
+        }
+    }
+
+    pub(crate) fn toggle_saved_playlist_expanded(
+        &mut self,
+        playlist_id: i64,
+        cx: &mut Context<Self>,
+    ) {
+        if self.expanded_playlist == Some(playlist_id) {
+            self.expanded_playlist = None;
+            self.expanded_playlist_items.clear();
+        } else {
+            self.expanded_playlist = Some(playlist_id);
+            self.expanded_playlist_items = self.controller.saved_playlist_items(playlist_id);
+        }
+        cx.notify();
+    }
+
     pub(crate) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.sidebar_visible = !self.sidebar_visible;
-        if self.sidebar_visible && self.sidebar_tab == SidebarTab::History {
-            self.reload_history(cx);
+        if self.sidebar_visible {
+            match self.sidebar_tab {
+                SidebarTab::History => self.reload_history(cx),
+                SidebarTab::Saved => self.reload_saved_playlists(cx),
+                SidebarTab::Playlist => {}
+            }
         }
         self.last_mouse_activity = Instant::now();
         cx.notify();
@@ -374,8 +451,10 @@ impl PlayerView {
 
     pub(crate) fn set_sidebar_tab(&mut self, tab: SidebarTab, cx: &mut Context<Self>) {
         self.sidebar_tab = tab;
-        if tab == SidebarTab::History {
-            self.reload_history(cx);
+        match tab {
+            SidebarTab::History => self.reload_history(cx),
+            SidebarTab::Saved => self.reload_saved_playlists(cx),
+            SidebarTab::Playlist => {}
         }
         cx.notify();
     }
@@ -526,6 +605,7 @@ impl PlayerView {
                 let _ = window.drop_image(previous);
             }
             self.audio_metadata = None;
+            self.art_url = None;
             self.audio_path = snapshot
                 .source
                 .as_ref()
@@ -535,6 +615,22 @@ impl PlayerView {
                     Ok(metadata) => {
                         if let Some(artwork) = metadata.artwork.as_ref() {
                             self.audio_artwork = decode_artwork(artwork);
+                            let uri = snapshot
+                                .source
+                                .as_ref()
+                                .map(MediaSource::storage_uri)
+                                .unwrap_or_else(|| path.to_string_lossy().into_owned());
+                            match cache_audio_artwork(&uri, artwork) {
+                                Ok(cached) => {
+                                    let absolute = std::fs::canonicalize(&cached)
+                                        .unwrap_or_else(|_| cached.clone());
+                                    self.art_url =
+                                        Some(format!("file://{}", absolute.to_string_lossy()));
+                                }
+                                Err(err) => {
+                                    tracing::debug!(%err, "failed to cache audio artwork");
+                                }
+                            }
                         }
                         self.audio_metadata = Some(metadata);
                     }
@@ -551,6 +647,10 @@ impl PlayerView {
             }
             if let Some(previous) = self.audio_artwork.take() {
                 let _ = window.drop_image(previous);
+                changed = true;
+            }
+            if let Some(previous) = self.art_url.take() {
+                let _ = previous;
                 changed = true;
             }
             if self.audio_metadata.take().is_some() {
@@ -642,9 +742,17 @@ impl PlayerView {
             window.set_window_title(&title);
         }
 
-        // 8. Refresh history when its tab is visible and data changed.
+        // 8. Refresh history / saved playlists when their tab is visible and
+        //    data changed.
         if self.history_dirty && self.sidebar_visible && self.sidebar_tab == SidebarTab::History {
             self.reload_history(cx);
+            dirty = true;
+        }
+        if self.saved_playlists_dirty
+            && self.sidebar_visible
+            && self.sidebar_tab == SidebarTab::Saved
+        {
+            self.reload_saved_playlists(cx);
             dirty = true;
         }
 
@@ -658,11 +766,13 @@ impl PlayerView {
                 .audio_metadata
                 .as_ref()
                 .and_then(|meta| meta.album.as_deref());
+            let art_url = self.art_url.as_deref();
             platform.update(
                 self.controller.snapshot(),
                 self.controller.playlist(),
                 artist,
                 album,
+                art_url,
             );
         }
 
@@ -679,7 +789,7 @@ impl PlayerView {
         cx: &mut Context<Self>,
     ) {
         if matches!(command, PlatformCommand::Quit) {
-            self.shutdown();
+            self.shutdown(Some(window));
             window.remove_window();
             cx.quit();
             return;
@@ -828,6 +938,41 @@ impl PlayerView {
         .detach();
     }
 
+    pub(crate) fn import_m3u_dialog(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            if let Some(path) = lumina_platform::dialog::pick_playlist_file().await {
+                let _ = this.update(cx, |this, cx| {
+                    let events = this.controller.import_m3u_file(&path, false);
+                    this.apply_and_show(events, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn export_m3u_dialog(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            if let Some(path) =
+                lumina_platform::dialog::save_playlist_file("lumina-playlist.m3u").await
+            {
+                let _ = this.update(cx, |this, cx| {
+                    let (message, is_error) = match this.controller.export_queue_to_m3u(&path) {
+                        Ok(()) => ("Playlist exported".to_string(), false),
+                        Err(err) => (format!("Export failed: {err}"), true),
+                    };
+                    if is_error {
+                        tracing::warn!(%message, "playlist export failed");
+                    }
+                    this.osd.show(message, Instant::now());
+                    this.controls_visible = true;
+                    this.last_mouse_activity = Instant::now();
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     pub(crate) fn load_subtitle_dialog(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             if let Some(path) = lumina_platform::dialog::pick_subtitle_file().await {
@@ -850,8 +995,11 @@ impl PlayerView {
         let mut media_files = Vec::new();
         let mut directories = Vec::new();
         let mut subtitles = Vec::new();
+        let mut playlists = Vec::new();
         for path in paths {
-            if path.is_dir() {
+            if is_playlist_path(&path) && path.is_file() {
+                playlists.push(path);
+            } else if path.is_dir() {
                 directories.push(path);
             } else if is_subtitle_path(&path) {
                 subtitles.push(path);
@@ -872,6 +1020,14 @@ impl PlayerView {
             media_sources.push(MediaSource::LocalPath(path));
         }
 
+        if media_sources.is_empty() && !playlists.is_empty() {
+            for (index, playlist) in playlists.into_iter().enumerate() {
+                events.extend(self.controller.import_m3u_file(&playlist, index > 0));
+            }
+            self.apply_and_show(events, cx);
+            return;
+        }
+
         if media_sources.is_empty() {
             if subtitles.is_empty() {
                 return;
@@ -885,17 +1041,20 @@ impl PlayerView {
                     "Open a media file before loading subtitles".to_string(),
                 ));
             }
-        } else {
-            if let Some((first, rest)) = media_sources.split_first() {
+        } else if let Some((first, rest)) = media_sources.split_first() {
+            if subtitles.is_empty() {
                 events.extend(self.controller.open_source(first.clone()));
-                if !rest.is_empty() {
-                    events.extend(self.controller.enqueue_sources(rest.to_vec()));
-                }
+            } else {
+                events.extend(
+                    self.controller
+                        .open_source_with_subtitles(first.clone(), subtitles),
+                );
             }
-            if had_source {
-                for subtitle in subtitles {
-                    events.extend(self.controller.add_external_subtitle(subtitle));
-                }
+            if !rest.is_empty() {
+                events.extend(self.controller.enqueue_sources(rest.to_vec()));
+            }
+            for playlist in playlists {
+                events.extend(self.controller.import_m3u_file(&playlist, true));
             }
         }
         self.apply_and_show(events, cx);
@@ -1087,6 +1246,30 @@ impl PlayerView {
                 this.open_folder_dialog(cx);
             }));
 
+        let open_url = div()
+            .id("welcome-open-url")
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .px(px(18.))
+            .py(px(10.))
+            .rounded_lg()
+            .bg(hsla(0.0, 0.0, 1.0, 0.08))
+            .border_1()
+            .border_color(hsla(0.0, 0.0, 1.0, 0.16))
+            .text_color(rgba(0xffffffe6))
+            .text_size(px(14.))
+            .font_weight(FontWeight::MEDIUM)
+            .cursor_pointer()
+            .hover(|s| s.bg(hsla(0.0, 0.0, 1.0, 0.14)))
+            .child(div().text_size(px(16.)).child(IconName::Link))
+            .child("Open URL")
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.open_url_modal(window, cx);
+            }));
+
         let mut column = div()
             .flex()
             .flex_col()
@@ -1131,7 +1314,8 @@ impl PlayerView {
                     .gap(px(10.))
                     .pt(px(8.))
                     .child(open_file)
-                    .child(open_folder),
+                    .child(open_folder)
+                    .child(open_url),
             );
         if let Some(title) = restored_title {
             column = column.child(
@@ -1167,12 +1351,22 @@ impl PlayerView {
     // Shutdown
     // ------------------------------------------------------------------
 
-    /// Persist position/queue and stop the backend. Idempotent.
-    pub(crate) fn shutdown(&mut self) {
+    /// Persist position/queue/preferences and stop the backend. Idempotent.
+    pub(crate) fn shutdown(&mut self, window: Option<&Window>) {
         if self.shut_down {
             return;
         }
         self.shut_down = true;
+        if let Some(window) = window
+            && !window.is_fullscreen()
+        {
+            let bounds = window.bounds();
+            let width = bounds.size.width.as_f32().round().max(0.0) as u32;
+            let height = bounds.size.height.as_f32().round().max(0.0) as u32;
+            if width > 0 && height > 0 {
+                self.controller.set_window_size(width, height);
+            }
+        }
         if let Some(platform) = &mut self.platform {
             platform.shutdown();
         }
@@ -1223,11 +1417,40 @@ impl Render for PlayerView {
         } else {
             None
         };
+        let modal_el = modals::render_modal(self, cx);
+        let buffering = snapshot.buffering.then(|| {
+            let label = match snapshot.buffering_percent {
+                Some(percent) => format!("Buffering… {percent}%"),
+                None => "Buffering…".to_string(),
+            };
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .px(px(16.))
+                        .py(px(8.))
+                        .rounded_full()
+                        .bg(hsla(0.0, 0.0, 0.05, 0.78))
+                        .border_1()
+                        .border_color(hsla(0.0, 0.0, 1.0, 0.14))
+                        .shadow_lg()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(hsla(0.0, 0.0, 1.0, 0.94))
+                        .child(label),
+                )
+                .into_any_element()
+        });
 
         div()
             .id("lumina-player-root")
-            .key_context("LuminaPlayer")
-            .track_focus(&self.focus_handle)
             .size_full()
             .relative()
             .overflow_hidden()
@@ -1239,6 +1462,13 @@ impl Render for PlayerView {
             }))
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                 this.on_scroll(event, cx);
+            }))
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if this.modal.is_some() && matches!(event.keystroke.key.as_str(), "escape" | "esc")
+                {
+                    this.close_modal(window, cx);
+                    cx.stop_propagation();
+                }
             }))
             .on_drop(
                 cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
@@ -1329,6 +1559,12 @@ impl Render for PlayerView {
             .on_action(cx.listener(|this, _: &OpenFile, _, cx| {
                 this.open_file_dialog(cx);
             }))
+            .on_action(cx.listener(|this, _: &OpenUrl, window, cx| {
+                this.open_url_modal(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                this.open_settings_modal(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &NextTrack, _, cx| {
                 let events = this.controller.next_track();
                 this.apply_and_show(events, cx);
@@ -1338,7 +1574,7 @@ impl Render for PlayerView {
                 this.apply_and_show(events, cx);
             }))
             .on_action(cx.listener(|this, _: &Quit, window, cx| {
-                this.shutdown();
+                this.shutdown(Some(window));
                 window.remove_window();
                 cx.quit();
             }))
@@ -1350,6 +1586,8 @@ impl Render for PlayerView {
                     .relative()
                     .child(
                         div()
+                            .key_context("LuminaPlayer")
+                            .track_focus(&self.focus_handle)
                             .relative()
                             .flex_1()
                             .min_w(px(0.))
@@ -1360,10 +1598,12 @@ impl Render for PlayerView {
                             .children(hud)
                             .children(menu)
                             .children(stats)
-                            .children(osd_el),
+                            .children(osd_el)
+                            .children(buffering),
                     )
                     .children(sidebar_el),
             )
+            .children(modal_el)
             .children(if window.is_fullscreen() {
                 Vec::new()
             } else {

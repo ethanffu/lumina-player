@@ -6,6 +6,7 @@
 //! implementing auto-advance, sibling scanning and resume playback rules.
 //! Nothing in this module knows about GPUI, libmpv or D-Bus.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crossbeam_channel::Receiver;
@@ -17,9 +18,10 @@ use crate::backend::{
 };
 use crate::config::Config;
 use crate::playlist::{
-    Playlist, PlaylistItem, RepeatMode, discover_siblings, find_media_in_dir, title_from_source,
+    Playlist, PlaylistItem, RepeatMode, discover_siblings, find_media_in_dir, format_m3u,
+    parse_m3u, title_from_source,
 };
-use crate::storage::{HistoryEntry, LibraryDb, ResumeEntry};
+use crate::storage::{HistoryEntry, LibraryDb, PlaylistRecord, ResumeEntry, SAVED_QUEUE_NAME};
 
 /// Positions inside the first 5 seconds are never treated as resumable.
 pub const RESUME_MIN_SECS: f64 = 5.0;
@@ -71,6 +73,8 @@ pub struct PlayerSnapshot {
     pub volume: f64,
     pub muted: bool,
     pub speed: f64,
+    pub buffering: bool,
+    pub buffering_percent: Option<u8>,
     pub audio_tracks: Vec<TrackInfo>,
     pub subtitle_tracks: Vec<TrackInfo>,
     pub active_audio_track: Option<i64>,
@@ -99,6 +103,8 @@ impl Default for PlayerSnapshot {
             volume: 100.0,
             muted: false,
             speed: 1.0,
+            buffering: false,
+            buffering_percent: None,
             audio_tracks: Vec::new(),
             subtitle_tracks: Vec::new(),
             active_audio_track: None,
@@ -195,7 +201,7 @@ impl PlayerState {
     /// Create a state machine seeded with the persisted user preferences.
     pub fn new(config: &Config) -> Self {
         let mut playlist = Playlist::new();
-        playlist.set_repeat_mode(RepeatMode::Off);
+        playlist.set_repeat_mode(config.default_repeat_mode);
         let snapshot = PlayerSnapshot {
             volume: clamp_volume(config.volume),
             speed: clamp_speed(config.speed),
@@ -240,6 +246,8 @@ impl PlayerState {
         self.snapshot.source = Some(source.clone());
         self.snapshot.position = start.unwrap_or(0.0);
         self.snapshot.duration = 0.0;
+        self.snapshot.buffering = false;
+        self.snapshot.buffering_percent = None;
         self.snapshot.audio_tracks.clear();
         self.snapshot.subtitle_tracks.clear();
         self.snapshot.active_audio_track = None;
@@ -413,7 +421,14 @@ impl PlayerState {
                 self.snapshot.speed = clamp_speed(speed);
                 effects.push(StateEffect::Changed);
             }
+            PlaybackEvent::BufferingChanged { buffering, percent } => {
+                self.snapshot.buffering = buffering;
+                self.snapshot.buffering_percent = if buffering { percent } else { None };
+                effects.push(StateEffect::Changed);
+            }
             PlaybackEvent::EndOfFile { reason } => {
+                self.snapshot.buffering = false;
+                self.snapshot.buffering_percent = None;
                 if reason == EofReason::Eof {
                     // A finished file must not resume on the next launch, and
                     // reaching EOF triggers auto-advance in the controller.
@@ -453,6 +468,8 @@ pub enum ControllerEvent {
     PlaylistChanged,
     /// History rows changed.
     HistoryChanged,
+    /// Saved user playlists changed.
+    SavedPlaylistsChanged,
     /// Show a transient OSD message.
     Osd(String),
 }
@@ -466,8 +483,10 @@ pub struct PlaybackController {
     backend: Arc<dyn PlaybackBackend>,
     db: LibraryDb,
     config: Config,
+    config_path: Option<PathBuf>,
     state: PlayerState,
     pending_track_restore: Option<ResumeEntry>,
+    pending_external_subtitles: Vec<PathBuf>,
     is_shutdown: bool,
 }
 
@@ -478,10 +497,18 @@ impl PlaybackController {
             backend,
             db,
             config,
+            config_path: None,
             state,
             pending_track_restore: None,
+            pending_external_subtitles: Vec::new(),
             is_shutdown: false,
         }
+    }
+
+    /// Persist preference changes to `path` on settings save and shutdown.
+    pub fn with_config_path(mut self, path: PathBuf) -> Self {
+        self.config_path = Some(path);
+        self
     }
 
     // ------------------------------------------------------------------
@@ -564,6 +591,8 @@ impl PlaybackController {
         snapshot.title = String::new();
         snapshot.position = 0.0;
         snapshot.duration = 0.0;
+        snapshot.buffering = false;
+        snapshot.buffering_percent = None;
         snapshot.audio_tracks.clear();
         snapshot.subtitle_tracks.clear();
         snapshot.active_audio_track = None;
@@ -688,6 +717,21 @@ impl PlaybackController {
             .position(|candidate| candidate == &normalized)
             .unwrap_or(0);
         self.load_playlist_and_play(sources, target_index)
+    }
+
+    /// Open a source and attach external subtitle files once the media has
+    /// finished loading (avoids racing `MediaLoaded` during drag-and-drop).
+    pub fn open_source_with_subtitles(
+        &mut self,
+        source: MediaSource,
+        subtitles: Vec<PathBuf>,
+    ) -> Vec<ControllerEvent> {
+        self.pending_external_subtitles = subtitles;
+        let events = self.open_source(source);
+        if self.state.playlist.is_empty() || self.state.snapshot.source.is_none() {
+            self.pending_external_subtitles.clear();
+        }
+        events
     }
 
     /// Replace the queue with `sources` and start playing `start_index`.
@@ -897,6 +941,7 @@ impl PlaybackController {
         let volume = clamp_volume(volume);
         let _ = self.send_command(PlaybackCommand::SetVolume(volume));
         self.state.snapshot.volume = volume;
+        self.config.volume = volume;
         vec![
             ControllerEvent::StateChanged,
             ControllerEvent::Osd(format!("Volume {volume:.0}%")),
@@ -1092,10 +1137,43 @@ impl PlaybackController {
     pub fn set_hwdec(&mut self, mode: HwDecMode) -> Vec<ControllerEvent> {
         let _ = self.send_command(PlaybackCommand::SetHwDecMode(mode));
         self.state.snapshot.hwdec_requested = mode;
+        self.config.hwdec = mode;
         vec![
             ControllerEvent::StateChanged,
             ControllerEvent::Osd(format!("Hardware decoding: {mode}")),
         ]
+    }
+
+    /// Validate, persist and live-apply a full configuration from the
+    /// settings panel.
+    pub fn update_config(&mut self, mut next: Config) -> Result<Vec<ControllerEvent>, CoreError> {
+        next.validate();
+        if let Some(path) = &self.config_path {
+            next.save_to(path)?;
+        }
+        let _ = self.send_command(PlaybackCommand::SetHwDecMode(next.hwdec));
+        let _ = self.send_command(PlaybackCommand::UpdateSubtitleStyle {
+            font: next.subtitles.font.clone(),
+            font_size: next.subtitles.font_size,
+            secondary_font_size: next.subtitles.secondary_font_size,
+            codepage: next.subtitles.codepage.clone(),
+            auto_load: next.subtitles.auto_load,
+        });
+        let _ = self.send_command(PlaybackCommand::SetVolume(next.volume));
+        let _ = self.send_command(PlaybackCommand::SetSpeed(next.speed));
+        self.state.snapshot.volume = next.volume;
+        self.state.snapshot.speed = next.speed;
+        self.state.snapshot.hwdec_requested = next.hwdec;
+        self.state
+            .playlist
+            .set_repeat_mode(next.default_repeat_mode);
+        self.state.snapshot.repeat_mode = next.default_repeat_mode;
+        self.config = next;
+        Ok(vec![
+            ControllerEvent::StateChanged,
+            ControllerEvent::PlaylistChanged,
+            ControllerEvent::Osd("Settings saved".into()),
+        ])
     }
 
     pub fn resize_viewport(&mut self, width: u32, height: u32) {
@@ -1103,6 +1181,15 @@ impl PlaybackController {
             return;
         }
         let _ = self.send_command(PlaybackCommand::ResizeViewport { width, height });
+    }
+
+    /// Record the last non-fullscreen logical window size for persistence.
+    pub fn set_window_size(&mut self, width: u32, height: u32) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        self.config.window_width = Some(width);
+        self.config.window_height = Some(height);
     }
 
     // ------------------------------------------------------------------
@@ -1140,6 +1227,7 @@ impl PlaybackController {
     pub fn set_repeat_mode(&mut self, mode: RepeatMode) -> Vec<ControllerEvent> {
         self.state.playlist.set_repeat_mode(mode);
         self.state.snapshot.repeat_mode = mode;
+        self.config.default_repeat_mode = mode;
         vec![
             ControllerEvent::PlaylistChanged,
             ControllerEvent::Osd(format!("Playback mode: {}", mode.label())),
@@ -1149,6 +1237,7 @@ impl PlaybackController {
     pub fn cycle_repeat_mode(&mut self) -> Vec<ControllerEvent> {
         let mode = self.state.playlist.cycle_repeat_mode();
         self.state.snapshot.repeat_mode = mode;
+        self.config.default_repeat_mode = mode;
         vec![
             ControllerEvent::PlaylistChanged,
             ControllerEvent::Osd(format!("Playback mode: {}", mode.label())),
@@ -1204,6 +1293,267 @@ impl PlaybackController {
             ControllerEvent::PlaylistChanged,
             ControllerEvent::StateChanged,
         ]
+    }
+
+    // ------------------------------------------------------------------
+    // Saved user playlists
+    // ------------------------------------------------------------------
+
+    fn normalized_playlist_name(name: &str) -> Option<String> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() || trimmed == SAVED_QUEUE_NAME {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    }
+
+    pub fn saved_playlists(&self) -> Vec<PlaylistRecord> {
+        match self.db.list_playlists() {
+            Ok(lists) => lists,
+            Err(err) => {
+                tracing::warn!(%err, "failed to list saved playlists");
+                Vec::new()
+            }
+        }
+    }
+
+    pub fn saved_playlist_items(&self, playlist_id: i64) -> Vec<PlaylistItem> {
+        match self.db.playlist_items(playlist_id) {
+            Ok(items) => items,
+            Err(err) => {
+                tracing::warn!(%err, "failed to load saved playlist items");
+                Vec::new()
+            }
+        }
+    }
+
+    pub fn create_saved_playlist(&mut self, name: &str) -> Vec<ControllerEvent> {
+        let Some(name) = Self::normalized_playlist_name(name) else {
+            return vec![ControllerEvent::Osd("Invalid playlist name".into())];
+        };
+        match self.db.create_playlist(&name) {
+            Ok(_) => vec![
+                ControllerEvent::SavedPlaylistsChanged,
+                ControllerEvent::Osd(format!("Playlist created: {name}")),
+            ],
+            Err(err) => vec![ControllerEvent::Osd(format!(
+                "Failed to create playlist: {err}"
+            ))],
+        }
+    }
+
+    pub fn save_queue_as_playlist(&mut self, name: &str) -> Vec<ControllerEvent> {
+        let Some(name) = Self::normalized_playlist_name(name) else {
+            return vec![ControllerEvent::Osd("Invalid playlist name".into())];
+        };
+        let playlist_id = match self.db.create_playlist(&name) {
+            Ok(id) => id,
+            Err(err) => {
+                return vec![ControllerEvent::Osd(format!(
+                    "Failed to create playlist: {err}"
+                ))];
+            }
+        };
+        let items = self.state.playlist.items().to_vec();
+        if let Err(err) = self.db.replace_playlist_items(playlist_id, &items) {
+            return vec![ControllerEvent::Osd(format!(
+                "Failed to save playlist: {err}"
+            ))];
+        }
+        vec![
+            ControllerEvent::SavedPlaylistsChanged,
+            ControllerEvent::Osd(format!("Saved playlist: {name}")),
+        ]
+    }
+
+    pub fn add_current_to_playlist(&mut self, playlist_id: i64) -> Vec<ControllerEvent> {
+        let snapshot = self.state.snapshot.clone();
+        let Some(source) = snapshot.source.clone() else {
+            return vec![ControllerEvent::Osd("Nothing is playing".into())];
+        };
+        let title = if snapshot.title.trim().is_empty() {
+            title_from_source(&source)
+        } else {
+            snapshot.title.clone()
+        };
+        let item = PlaylistItem {
+            source,
+            title,
+            duration_secs: (snapshot.duration > 0.0).then_some(snapshot.duration),
+        };
+        match self.db.add_playlist_item(playlist_id, &item) {
+            Ok(()) => vec![
+                ControllerEvent::SavedPlaylistsChanged,
+                ControllerEvent::Osd("Added to playlist".into()),
+            ],
+            Err(err) => vec![ControllerEvent::Osd(format!(
+                "Failed to update playlist: {err}"
+            ))],
+        }
+    }
+
+    pub fn load_saved_playlist(&mut self, playlist_id: i64) -> Vec<ControllerEvent> {
+        let items = match self.db.playlist_items(playlist_id) {
+            Ok(items) => items,
+            Err(err) => {
+                return vec![ControllerEvent::Osd(format!(
+                    "Failed to load playlist: {err}"
+                ))];
+            }
+        };
+        if items.is_empty() {
+            return vec![ControllerEvent::Osd("Playlist is empty".into())];
+        }
+        self.state.playlist.set_items(items);
+        let mut events = self.load_index(0, true);
+        events.push(ControllerEvent::Osd("Loaded playlist".into()));
+        events
+    }
+
+    pub fn rename_saved_playlist(
+        &mut self,
+        playlist_id: i64,
+        new_name: &str,
+    ) -> Vec<ControllerEvent> {
+        let Some(new_name) = Self::normalized_playlist_name(new_name) else {
+            return vec![ControllerEvent::Osd("Invalid playlist name".into())];
+        };
+        match self.db.rename_playlist(playlist_id, &new_name) {
+            Ok(true) => vec![
+                ControllerEvent::SavedPlaylistsChanged,
+                ControllerEvent::Osd(format!("Renamed playlist to {new_name}")),
+            ],
+            Ok(false) => vec![ControllerEvent::Osd(
+                "Playlist not found or name is reserved".into(),
+            )],
+            Err(err) => vec![ControllerEvent::Osd(format!(
+                "Failed to rename playlist: {err}"
+            ))],
+        }
+    }
+
+    pub fn delete_saved_playlist(&mut self, playlist_id: i64) -> Vec<ControllerEvent> {
+        match self.db.delete_playlist(playlist_id) {
+            Ok(true) => vec![
+                ControllerEvent::SavedPlaylistsChanged,
+                ControllerEvent::Osd("Playlist deleted".into()),
+            ],
+            Ok(false) => vec![ControllerEvent::Osd("Playlist not found".into())],
+            Err(err) => vec![ControllerEvent::Osd(format!(
+                "Failed to delete playlist: {err}"
+            ))],
+        }
+    }
+
+    pub fn remove_saved_playlist_item(
+        &mut self,
+        playlist_id: i64,
+        position: usize,
+    ) -> Vec<ControllerEvent> {
+        match self.db.remove_playlist_item(playlist_id, position) {
+            Ok(true) => vec![
+                ControllerEvent::SavedPlaylistsChanged,
+                ControllerEvent::Osd("Removed from playlist".into()),
+            ],
+            Ok(false) => vec![ControllerEvent::Osd("Playlist item not found".into())],
+            Err(err) => vec![ControllerEvent::Osd(format!(
+                "Failed to update playlist: {err}"
+            ))],
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // URLs & M3U playlists
+    // ------------------------------------------------------------------
+
+    fn parse_url(raw_url: &str) -> Option<MediaSource> {
+        let url = raw_url.trim();
+        if url.is_empty() || url.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+            return None;
+        }
+        let (scheme, rest) = url.split_once("://")?;
+        if scheme.is_empty()
+            || rest.is_empty()
+            || !scheme.starts_with(|ch: char| ch.is_ascii_alphabetic())
+            || !scheme
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.'))
+        {
+            return None;
+        }
+        Some(MediaSource::Uri(url.to_string()))
+    }
+
+    pub fn open_url(&mut self, raw_url: &str, enqueue: bool) -> Vec<ControllerEvent> {
+        let Some(source) = Self::parse_url(raw_url) else {
+            let message = if raw_url.trim().is_empty() {
+                "URL cannot be empty".to_string()
+            } else {
+                format!("Invalid URL: {}", raw_url.trim())
+            };
+            return vec![ControllerEvent::Osd(message)];
+        };
+        if enqueue {
+            self.enqueue_sources(vec![source])
+        } else {
+            self.open_source(source)
+        }
+    }
+
+    pub fn import_m3u_file(&mut self, path: &Path, enqueue: bool) -> Vec<ControllerEvent> {
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                return vec![ControllerEvent::Osd(format!(
+                    "Failed to read playlist {}: {err}",
+                    path.display()
+                ))];
+            }
+        };
+        let content = String::from_utf8_lossy(&bytes);
+        let items = parse_m3u(&content, path.parent());
+        if items.is_empty() {
+            return vec![ControllerEvent::Osd(format!(
+                "No entries found in {}",
+                path.display()
+            ))];
+        }
+        let count = items.len();
+        let mut events = if enqueue {
+            let was_idle = self.state.playlist.is_empty()
+                || (!self.state.snapshot.status.is_active()
+                    && self.state.snapshot.source.is_none());
+            let first_new = self.state.playlist.len();
+            self.state.playlist.extend(items);
+            let mut events = vec![ControllerEvent::PlaylistChanged];
+            if was_idle {
+                events.extend(self.load_index(first_new, true));
+            } else {
+                self.save_queue_best_effort();
+            }
+            events
+        } else {
+            self.state.playlist.set_items(items);
+            self.load_index(0, true)
+        };
+        events.push(ControllerEvent::Osd(format!(
+            "Imported {count} playlist item{}",
+            if count == 1 { "" } else { "s" }
+        )));
+        events
+    }
+
+    pub fn export_queue_to_m3u(&self, path: &Path) -> Result<(), CoreError> {
+        let content = format_m3u(self.state.playlist.items());
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(path, content)?;
+        Ok(())
     }
 
     // ------------------------------------------------------------------
@@ -1295,6 +1645,12 @@ impl PlaybackController {
                     self.send_command(PlaybackCommand::SetSecondarySubtitleTrack(Some(secondary)));
             }
         }
+        if is_media_loaded && !self.pending_external_subtitles.is_empty() {
+            let subtitles = std::mem::take(&mut self.pending_external_subtitles);
+            for subtitle in subtitles {
+                let _ = self.send_command(PlaybackCommand::AddExternalSubtitle(subtitle));
+            }
+        }
         events
     }
 
@@ -1312,6 +1668,11 @@ impl PlaybackController {
             self.save_current_position();
         }
         self.save_queue_best_effort();
+        if let Some(path) = &self.config_path
+            && let Err(err) = self.config.save_to(path)
+        {
+            tracing::warn!(%err, path = %path.display(), "failed to persist config");
+        }
         self.backend.shutdown();
     }
 }
@@ -1360,6 +1721,19 @@ mod tests {
         }
 
         fn with_db(db: LibraryDb, config: Config) -> Self {
+            Self::with_db_and_config_path(db, config, None)
+        }
+
+        fn with_config_path(config: Config, path: PathBuf) -> Self {
+            let db = LibraryDb::open_in_memory().unwrap();
+            Self::with_db_and_config_path(db, config, Some(path))
+        }
+
+        fn with_db_and_config_path(
+            db: LibraryDb,
+            config: Config,
+            config_path: Option<PathBuf>,
+        ) -> Self {
             let (cmd_tx, commands) = crossbeam_channel::unbounded();
             let (event_tx, events) = crossbeam_channel::unbounded();
             let shutdown = Arc::new(AtomicBool::new(false));
@@ -1368,7 +1742,10 @@ mod tests {
                 events: events.clone(),
                 shutdown: shutdown.clone(),
             });
-            let controller = PlaybackController::new(backend, db, config);
+            let mut controller = PlaybackController::new(backend, db, config);
+            if let Some(path) = config_path {
+                controller = controller.with_config_path(path);
+            }
             Self {
                 controller,
                 commands,
@@ -2367,6 +2744,371 @@ mod tests {
                 .any(|e| matches!(e, ControllerEvent::Osd(m) if m.contains("engine unavailable")))
         );
         assert!(controller.snapshot().last_error.is_some());
+    }
+
+    #[test]
+    fn snapshot_tracks_buffering_and_resets_it() {
+        let mut state = PlayerState::new(&config());
+        state.begin_load(MediaSource::Uri("https://x/stream".into()), None);
+        state.on_event(PlaybackEvent::BufferingChanged {
+            buffering: true,
+            percent: Some(42),
+        });
+        assert!(state.snapshot().buffering);
+        assert_eq!(state.snapshot().buffering_percent, Some(42));
+        state.on_event(PlaybackEvent::BufferingChanged {
+            buffering: true,
+            percent: Some(77),
+        });
+        assert_eq!(state.snapshot().buffering_percent, Some(77));
+        state.on_event(PlaybackEvent::BufferingChanged {
+            buffering: false,
+            percent: Some(100),
+        });
+        assert!(!state.snapshot().buffering);
+        assert_eq!(state.snapshot().buffering_percent, None);
+
+        state.on_event(PlaybackEvent::BufferingChanged {
+            buffering: true,
+            percent: Some(12),
+        });
+        state.begin_load(MediaSource::Uri("https://x/next".into()), None);
+        assert!(!state.snapshot().buffering);
+        assert_eq!(state.snapshot().buffering_percent, None);
+
+        state.on_event(PlaybackEvent::BufferingChanged {
+            buffering: true,
+            percent: Some(30),
+        });
+        state.on_event(PlaybackEvent::EndOfFile {
+            reason: EofReason::Eof,
+        });
+        assert!(!state.snapshot().buffering);
+        assert_eq!(state.snapshot().buffering_percent, None);
+
+        // Default repeat mode initializes both playlist and snapshot.
+        let mut configured = config();
+        configured.default_repeat_mode = RepeatMode::Shuffle;
+        let state = PlayerState::new(&configured);
+        assert_eq!(state.playlist().repeat_mode(), RepeatMode::Shuffle);
+        assert_eq!(state.snapshot().repeat_mode, RepeatMode::Shuffle);
+    }
+
+    #[test]
+    fn update_config_persists_and_emits_live_commands() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.toml");
+        let mut h = Harness::with_config_path(config(), config_path.clone());
+        let next = Config {
+            hwdec: HwDecMode::NvDec,
+            volume: 55.0,
+            speed: 1.5,
+            default_repeat_mode: RepeatMode::RepeatAll,
+            subtitles: crate::config::SubtitleConfig {
+                font: "Maple Mono".into(),
+                font_size: 48.0,
+                secondary_font_size: 30.0,
+                codepage: "utf-8".into(),
+                delay_step: 0.25,
+                auto_load: false,
+            },
+            ..Config::default()
+        };
+        let events = h.controller.update_config(next.clone()).unwrap();
+        assert!(events.contains(&ControllerEvent::StateChanged));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, ControllerEvent::Osd(m) if m.contains("Settings")))
+        );
+        assert_eq!(
+            h.drain_commands(),
+            vec![
+                PlaybackCommand::SetHwDecMode(HwDecMode::NvDec),
+                PlaybackCommand::UpdateSubtitleStyle {
+                    font: "Maple Mono".into(),
+                    font_size: 48.0,
+                    secondary_font_size: 30.0,
+                    codepage: "utf-8".into(),
+                    auto_load: false,
+                },
+                PlaybackCommand::SetVolume(55.0),
+                PlaybackCommand::SetSpeed(1.5),
+            ]
+        );
+        assert_eq!(h.controller.config(), &next);
+        assert_eq!(h.controller.snapshot().repeat_mode, RepeatMode::RepeatAll);
+        assert_eq!(h.controller.snapshot().volume, 55.0);
+        assert_eq!(h.controller.snapshot().speed, 1.5);
+        assert_eq!(h.controller.snapshot().hwdec_requested, HwDecMode::NvDec);
+        let persisted = Config::load_from(&config_path).unwrap();
+        assert_eq!(persisted, next);
+    }
+
+    #[test]
+    fn runtime_preferences_persist_on_shutdown_but_ad_hoc_speed_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.toml");
+        let mut h = Harness::with_config_path(config(), config_path.clone());
+        h.controller.set_volume(42.0);
+        h.controller.set_hwdec(HwDecMode::VaApi);
+        h.controller.set_repeat_mode(RepeatMode::RepeatOne);
+        h.controller.set_window_size(1600, 900);
+        h.controller.set_speed(2.5);
+        h.controller.adjust_speed(0.25);
+        assert_eq!(h.controller.config().speed, 1.0);
+        h.controller.shutdown();
+        let persisted = Config::load_from(&config_path).unwrap();
+        assert_eq!(persisted.volume, 42.0);
+        assert_eq!(persisted.hwdec, HwDecMode::VaApi);
+        assert_eq!(persisted.default_repeat_mode, RepeatMode::RepeatOne);
+        assert_eq!(persisted.window_width, Some(1600));
+        assert_eq!(persisted.window_height, Some(900));
+        assert_eq!(persisted.speed, 1.0);
+        // Config is not written again after shutdown; idempotent.
+        h.controller.set_volume(10.0);
+        h.controller.shutdown();
+        assert_eq!(Config::load_from(&config_path).unwrap().volume, 42.0);
+    }
+
+    #[test]
+    fn open_source_with_subtitles_defers_until_media_loaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let media = media_file(dir.path(), "movie.mp4");
+        let sub1 = dir.path().join("movie.en.srt");
+        let sub2 = dir.path().join("movie.zh.ass");
+        std::fs::write(&sub1, b"1").unwrap();
+        std::fs::write(&sub2, b"2").unwrap();
+        let mut h = Harness::new(config());
+        assert_eq!(h.controller.snapshot().source, None);
+        h.controller.open_source_with_subtitles(
+            MediaSource::LocalPath(media.clone()),
+            vec![sub1.clone(), sub2.clone()],
+        );
+        let commands = h.drain_commands();
+        assert_eq!(
+            commands,
+            vec![PlaybackCommand::Load {
+                source: MediaSource::LocalPath(media),
+                start_position_secs: None,
+            }]
+        );
+        h.controller
+            .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+                "movie.mp4",
+                120.0,
+                true,
+            )));
+        assert_eq!(
+            h.drain_commands(),
+            vec![
+                PlaybackCommand::AddExternalSubtitle(sub1),
+                PlaybackCommand::AddExternalSubtitle(sub2),
+            ]
+        );
+        // Pending subtitles are flushed once.
+        h.controller
+            .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+                "movie.mp4",
+                120.0,
+                true,
+            )));
+        assert!(h.drain_commands().is_empty());
+        let _ = &mut h;
+    }
+
+    #[test]
+    fn open_url_validates_and_supports_play_now_and_enqueue() {
+        let mut h = Harness::new(config());
+        for invalid in [
+            "",
+            "   ",
+            "not a url",
+            "http://",
+            "://host/path",
+            "ht tp://x",
+        ] {
+            let events = h.controller.open_url(invalid, false);
+            assert!(
+                events
+                    .iter()
+                    .any(|event| matches!(event, ControllerEvent::Osd(message) if message.contains("URL"))),
+                "expected URL error for {invalid:?}, got {events:?}"
+            );
+            assert!(h.drain_commands().is_empty());
+        }
+
+        let events = h
+            .controller
+            .open_url("https://example.com/live.m3u8", false);
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, ControllerEvent::PlaylistChanged))
+        );
+        assert_eq!(h.controller.playlist().len(), 1);
+        assert_eq!(
+            h.take_command(),
+            Some(PlaybackCommand::Load {
+                source: MediaSource::Uri("https://example.com/live.m3u8".into()),
+                start_position_secs: None,
+            })
+        );
+        h.controller
+            .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("live.m3u8", 0.0, true)));
+        let _ = h.drain_commands();
+
+        let events = h
+            .controller
+            .open_url("  rtsp://camera.local/stream  ", true);
+        assert!(events.contains(&ControllerEvent::PlaylistChanged));
+        assert_eq!(h.controller.playlist().len(), 2);
+        assert_eq!(
+            h.controller.playlist().items()[1].source,
+            MediaSource::Uri("rtsp://camera.local/stream".into())
+        );
+        assert!(h.take_command().is_none());
+    }
+
+    #[test]
+    fn saved_playlist_workflow() {
+        let mut h = Harness::new(config());
+        let sources = vec![
+            MediaSource::Uri("https://x/one.mp4".into()),
+            MediaSource::Uri("https://x/two.mp4".into()),
+        ];
+        h.controller.load_playlist_and_play(sources, 1);
+        h.controller
+            .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("two.mp4", 80.0, true)));
+        let _ = h.drain_commands();
+
+        let events = h.controller.create_saved_playlist("Favorites");
+        assert!(events.contains(&ControllerEvent::SavedPlaylistsChanged));
+        assert_eq!(h.controller.saved_playlists().len(), 1);
+        let id = h.controller.saved_playlists()[0].id;
+
+        let events = h.controller.add_current_to_playlist(id);
+        assert!(events.contains(&ControllerEvent::SavedPlaylistsChanged));
+        let items = h.controller.saved_playlist_items(id);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].title, "two.mp4");
+        assert_eq!(items[0].duration_secs, Some(80.0));
+
+        h.controller.save_queue_as_playlist("Full Queue");
+        let lists = h.controller.saved_playlists();
+        assert_eq!(lists.len(), 2);
+        let full = lists
+            .iter()
+            .find(|playlist| playlist.name == "Full Queue")
+            .unwrap()
+            .clone();
+        assert_eq!(full.item_count, 2);
+
+        let events = h.controller.rename_saved_playlist(id, "Road Trip");
+        assert!(events.contains(&ControllerEvent::SavedPlaylistsChanged));
+        assert!(
+            h.controller
+                .saved_playlists()
+                .iter()
+                .any(|p| p.name == "Road Trip")
+        );
+
+        let events = h.controller.remove_saved_playlist_item(full.id, 0);
+        assert!(events.contains(&ControllerEvent::SavedPlaylistsChanged));
+        let remaining = h.controller.saved_playlist_items(full.id);
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].title, "two.mp4");
+
+        h.controller.clear_playlist();
+        let _ = h.drain_commands();
+        let events = h.controller.load_saved_playlist(full.id);
+        assert!(events.contains(&ControllerEvent::PlaylistChanged));
+        assert_eq!(h.controller.playlist().len(), 1);
+        assert_eq!(h.controller.playlist().current_index(), Some(0));
+        assert_eq!(
+            h.take_command(),
+            Some(PlaybackCommand::Load {
+                source: MediaSource::Uri("https://x/two.mp4".into()),
+                start_position_secs: None,
+            })
+        );
+
+        let events = h.controller.delete_saved_playlist(full.id);
+        assert!(events.contains(&ControllerEvent::SavedPlaylistsChanged));
+        assert_eq!(h.controller.saved_playlists().len(), 1);
+
+        let events = h.controller.create_saved_playlist("__lumina_saved_queue__");
+        assert!(events.iter().any(|e| matches!(e, ControllerEvent::Osd(_))));
+        assert!(!events.contains(&ControllerEvent::SavedPlaylistsChanged));
+    }
+
+    #[test]
+    fn m3u_import_and_export_through_controller() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = media_file(dir.path(), "a.mp4");
+        let b = media_file(dir.path(), "b.mp4");
+        let playlist_path = dir.path().join("mix.m3u8");
+        std::fs::write(
+            &playlist_path,
+            "#EXTM3U\n#EXTINF:12.5,First\n a.mp4\n#EXTINF:-1,Stream\nhttps://example.com/live\n",
+        )
+        .unwrap();
+        let mut h = Harness::new(config());
+        let events = h.controller.import_m3u_file(&playlist_path, false);
+        assert!(events.contains(&ControllerEvent::PlaylistChanged));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, ControllerEvent::Osd(m) if m.contains("Imported 2")))
+        );
+        let items = h.controller.playlist().items().to_vec();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].source, MediaSource::LocalPath(a.clone()));
+        assert_eq!(items[0].title, "First");
+        assert_eq!(items[0].duration_secs, Some(12.5));
+        assert_eq!(
+            items[1].source,
+            MediaSource::Uri("https://example.com/live".into())
+        );
+        assert_eq!(
+            h.take_command(),
+            Some(PlaybackCommand::Load {
+                source: MediaSource::LocalPath(a),
+                start_position_secs: None,
+            })
+        );
+        h.controller
+            .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("First", 12.5, true)));
+        let _ = h.drain_commands();
+
+        let export_path = dir.path().join("exported.m3u");
+        h.controller.export_queue_to_m3u(&export_path).unwrap();
+        let text = std::fs::read_to_string(&export_path).unwrap();
+        assert!(text.starts_with("#EXTM3U\n"));
+        assert!(text.contains("#EXTINF:13,First\n"));
+        assert!(
+            text.contains(
+                &std::fs::canonicalize(dir.path().join("a.mp4"))
+                    .unwrap()
+                    .to_string_lossy()
+                    .to_string()
+            )
+        );
+        assert!(text.contains("#EXTINF:-1,Stream\nhttps://example.com/live\n"));
+
+        // Importing with enqueue appends preserving titles.
+        let second = dir.path().join("second.m3u");
+        std::fs::write(&second, "#EXTM3U\n#EXTINF:5,Second\nb.mp4\n").unwrap();
+        let events = h.controller.import_m3u_file(&second, true);
+        assert!(events.contains(&ControllerEvent::PlaylistChanged));
+        assert_eq!(h.controller.playlist().len(), 3);
+        assert_eq!(h.controller.playlist().items()[2].title, "Second");
+        match &h.controller.playlist().items()[2].source {
+            MediaSource::LocalPath(path) => {
+                assert_eq!(std::fs::canonicalize(path).unwrap(), b);
+            }
+            other => panic!("expected local path, got {other:?}"),
+        }
     }
 
     #[test]

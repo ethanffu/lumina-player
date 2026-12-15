@@ -18,7 +18,7 @@ use gpui::{
 use gpui_component::Root;
 use gpui_platform::application;
 use lumina_backend_mpv::{EngineConfig, MpvBackend};
-use lumina_core::config::database_file_path;
+use lumina_core::config::{config_file_path, database_file_path};
 use lumina_core::{Config, HwDecMode, LibraryDb, MediaSource, PlaybackBackend, PlaybackController};
 use lumina_platform::ipc::{self, IpcRequest, IpcServer};
 use lumina_platform::{PlatformBridge, PlatformCommand};
@@ -112,8 +112,16 @@ fn build_controller(cli: &Cli) -> Result<(PlaybackController, Arc<MpvBackend>, C
         backend.clone() as Arc<dyn PlaybackBackend>,
         db,
         config.clone(),
-    );
+    )
+    .with_config_path(config_file_path());
     Ok((controller, backend, config))
+}
+
+/// Restore the last non-fullscreen logical window size, clamped to sane bounds.
+fn initial_window_size(config: &Config) -> (f32, f32) {
+    let width = config.window_width.unwrap_or(1280).clamp(720, 3840) as f32;
+    let height = config.window_height.unwrap_or(760).clamp(440, 2160) as f32;
+    (width, height)
 }
 
 fn apply_cli_media(controller: &mut PlaybackController, cli: &Cli) {
@@ -172,6 +180,7 @@ fn run(cli: Cli) -> Result<()> {
 
     let frames = backend.frames();
     let event_rx = controller.subscribe_backend_events();
+    let (initial_width, initial_height) = initial_window_size(&config);
     let ui_config = config;
     // The controller keeps its own Arc to the backend; release our extra handle.
     drop(backend);
@@ -210,7 +219,7 @@ fn run(cli: Cli) -> Result<()> {
             gpui_component::init(cx);
             keymap::register(cx, &ui_config);
 
-            let bounds = Bounds::centered(None, size(px(1280.), px(760.)), cx);
+            let bounds = Bounds::centered(None, size(px(initial_width), px(initial_height)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
@@ -246,5 +255,22 @@ fn main() -> ExitCode {
             eprintln!("lumina-player: {err:#}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn window_size_defaults_and_clamps() {
+        let mut config = Config::default();
+        assert_eq!(initial_window_size(&config), (1280.0, 760.0));
+        config.window_width = Some(100);
+        config.window_height = Some(9999);
+        assert_eq!(initial_window_size(&config), (720.0, 2160.0));
+        config.window_width = Some(1920);
+        config.window_height = Some(1080);
+        assert_eq!(initial_window_size(&config), (1920.0, 1080.0));
     }
 }

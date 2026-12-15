@@ -162,6 +162,7 @@ impl PlatformBridge {
         playlist: &Playlist,
         artist: Option<&str>,
         album: Option<&str>,
+        art_url: Option<&str>,
     ) {
         #[cfg(target_os = "linux")]
         {
@@ -175,8 +176,9 @@ impl PlatformBridge {
             }
 
             if let Some(mpris) = &self.mpris {
-                let state =
-                    mpris::MprisState::from_snapshot_with_tags(snapshot, playlist, artist, album);
+                let state = mpris::MprisState::from_snapshot_with_tags(
+                    snapshot, playlist, artist, album, art_url,
+                );
                 let now = Instant::now();
                 let significant = match &self.last_mpris {
                     Some(last) => !last.same_significant(&state),
@@ -195,7 +197,7 @@ impl PlatformBridge {
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = (snapshot, playlist, artist, album);
+            let _ = (snapshot, playlist, artist, album, art_url);
         }
     }
 

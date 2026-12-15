@@ -16,6 +16,9 @@ pub const MEDIA_EXTENSIONS: &[&str] = &[
 /// Subtitle extensions recognized for external subtitle discovery.
 pub const SUBTITLE_EXTENSIONS: &[&str] = &["srt", "ass", "ssa", "vtt", "sub"];
 
+/// Playlist file extensions supported for import and export.
+pub const PLAYLIST_EXTENSIONS: &[&str] = &["m3u", "m3u8"];
+
 /// Repeat / shuffle strategy for the queue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -105,6 +108,107 @@ pub fn is_media_path(path: &Path) -> bool {
 /// True if the path has a supported subtitle extension (case-insensitive).
 pub fn is_subtitle_path(path: &Path) -> bool {
     has_extension_in(path, SUBTITLE_EXTENSIONS)
+}
+
+/// True if the path has a supported playlist extension (case-insensitive).
+pub fn is_playlist_path(path: &Path) -> bool {
+    has_extension_in(path, PLAYLIST_EXTENSIONS)
+}
+
+/// Parse an M3U/M3U8 playlist. Supports `#EXTINF` metadata, UTF-8 BOM,
+/// comments, network URIs and relative paths resolved against `base_dir`.
+pub fn parse_m3u(content: &str, base_dir: Option<&Path>) -> Vec<PlaylistItem> {
+    let content = content.strip_prefix('\u{feff}').unwrap_or(content);
+    let mut items = Vec::new();
+    let mut pending_duration: Option<f64> = None;
+    let mut pending_title: Option<String> = None;
+
+    for raw_line in content.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("#EXTINF:") {
+            let (duration_part, title_part) = match rest.split_once(',') {
+                Some((duration, title)) => (duration.trim(), Some(title.trim())),
+                None => (rest.trim(), None),
+            };
+            pending_duration = duration_part
+                .parse::<f64>()
+                .ok()
+                .filter(|value| value.is_finite() && *value >= 0.0);
+            pending_title = title_part
+                .map(str::to_string)
+                .filter(|title| !title.is_empty());
+            continue;
+        }
+        if line.starts_with('#') {
+            continue;
+        }
+
+        let source = if line.contains("://") {
+            if let Some(file_path) = line.strip_prefix("file://") {
+                MediaSource::LocalPath(PathBuf::from(file_path))
+            } else {
+                MediaSource::Uri(line.to_string())
+            }
+        } else {
+            let mut path = PathBuf::from(line);
+            if path.is_relative()
+                && let Some(base) = base_dir
+            {
+                path = base.join(path);
+            }
+            MediaSource::LocalPath(path)
+        };
+
+        let title = pending_title
+            .take()
+            .unwrap_or_else(|| title_from_source(&source));
+        items.push(PlaylistItem {
+            source,
+            title,
+            duration_secs: pending_duration.take(),
+        });
+    }
+    items
+}
+
+fn absolute_path_string(path: &Path) -> String {
+    let absolute = std::fs::canonicalize(path).unwrap_or_else(|_| {
+        if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            std::env::current_dir()
+                .map(|dir| dir.join(path))
+                .unwrap_or_else(|_| path.to_path_buf())
+        }
+    });
+    absolute.to_string_lossy().into_owned()
+}
+
+/// Serialize queue entries as an extended M3U playlist.
+pub fn format_m3u(items: &[PlaylistItem]) -> String {
+    let mut output = String::from("#EXTM3U\n");
+    for item in items {
+        let duration = match item.duration_secs {
+            Some(secs) if secs.is_finite() && secs >= 0.0 => secs.round() as i64,
+            _ => -1,
+        };
+        let title = item.title.replace(['\r', '\n'], " ");
+        output.push_str(&format!("#EXTINF:{duration},{title}\n"));
+        match &item.source {
+            MediaSource::LocalPath(path) => {
+                output.push_str(&absolute_path_string(path));
+            }
+            MediaSource::Uri(uri) => output.push_str(uri),
+            MediaSource::FileDescriptor { display_name, .. } => {
+                output.push_str(&format!("fd://{display_name}"));
+            }
+        }
+        output.push('\n');
+    }
+    output
 }
 
 fn has_extension_in(path: &Path, extensions: &[&str]) -> bool {
@@ -779,5 +883,96 @@ mod tests {
             "Radio",
         );
         assert_eq!(explicit.title, "Radio");
+    }
+
+    #[test]
+    fn playlist_extension_detection() {
+        assert!(is_playlist_path(Path::new("mix.M3U")));
+        assert!(is_playlist_path(Path::new("stream.m3u8")));
+        assert!(!is_playlist_path(Path::new("movie.mp4")));
+        assert_eq!(PLAYLIST_EXTENSIONS, &["m3u", "m3u8"]);
+    }
+
+    #[test]
+    fn parse_m3u_handles_bom_comments_extinf_relative_paths_and_uris() {
+        let content = "\u{feff}#EXTM3U\r\n# a comment\r\n\r\n#EXTINF:125.4,First Song\r\nrelative/a.flac\r\n#EXTINF:-1,Live Stream\r\nhttps://example.com/live.m3u8\r\n#EXTINF:bad,Local File\r\nfile:///tmp/movie.mkv\r\n/abs/path.mp3\r\n#EXTINF:0,Zero\r\n#EXTINF:30.6,Second Song\r\nsub/b.mp4\r\n";
+        let base = Path::new("/library");
+        let items = parse_m3u(content, Some(base));
+        assert_eq!(items.len(), 5);
+
+        assert_eq!(
+            items[0].source,
+            MediaSource::LocalPath(PathBuf::from("/library/relative/a.flac"))
+        );
+        assert_eq!(items[0].title, "First Song");
+        assert_eq!(items[0].duration_secs, Some(125.4));
+
+        assert_eq!(
+            items[1].source,
+            MediaSource::Uri("https://example.com/live.m3u8".into())
+        );
+        assert_eq!(items[1].title, "Live Stream");
+        assert_eq!(items[1].duration_secs, None);
+
+        assert_eq!(
+            items[2].source,
+            MediaSource::LocalPath(PathBuf::from("/tmp/movie.mkv"))
+        );
+        assert_eq!(items[2].title, "Local File");
+        assert_eq!(items[2].duration_secs, None);
+
+        assert_eq!(
+            items[3].source,
+            MediaSource::LocalPath(PathBuf::from("/abs/path.mp3"))
+        );
+        assert_eq!(items[3].title, "path.mp3");
+        assert_eq!(items[3].duration_secs, None);
+
+        assert_eq!(
+            items[4].source,
+            MediaSource::LocalPath(PathBuf::from("/library/sub/b.mp4"))
+        );
+        assert_eq!(items[4].title, "Second Song");
+        assert_eq!(items[4].duration_secs, Some(30.6));
+    }
+
+    #[test]
+    fn format_m3u_emits_extm3u_absolute_paths_uris_and_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = dir.path().join("movie.mkv");
+        std::fs::write(&local, b"x").unwrap();
+        let canonical = std::fs::canonicalize(&local).unwrap();
+        let items = vec![
+            PlaylistItem {
+                source: MediaSource::LocalPath(local.clone()),
+                title: "Movie".into(),
+                duration_secs: Some(90.6),
+            },
+            PlaylistItem {
+                source: MediaSource::Uri("https://example.com/stream.m3u8?token=abc".into()),
+                title: "Radio".into(),
+                duration_secs: None,
+            },
+        ];
+        let text = format_m3u(&items);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], "#EXTM3U");
+        assert_eq!(lines[1], "#EXTINF:91,Movie");
+        assert_eq!(lines[2], canonical.to_string_lossy());
+        assert_eq!(lines[3], "#EXTINF:-1,Radio");
+        assert_eq!(lines[4], "https://example.com/stream.m3u8?token=abc");
+        assert!(text.ends_with('\n'));
+
+        let parsed = parse_m3u(&text, None);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].source, MediaSource::LocalPath(canonical));
+        assert_eq!(parsed[0].title, "Movie");
+        assert_eq!(parsed[0].duration_secs, Some(91.0));
+        assert_eq!(
+            parsed[1].source,
+            MediaSource::Uri("https://example.com/stream.m3u8?token=abc".into())
+        );
+        assert_eq!(parsed[1].title, "Radio");
+        assert_eq!(parsed[1].duration_secs, None);
     }
 }

@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use lumina_core::{MEDIA_EXTENSIONS, SUBTITLE_EXTENSIONS};
+use lumina_core::{MEDIA_EXTENSIONS, PLAYLIST_EXTENSIONS, SUBTITLE_EXTENSIONS};
 
 /// Pick one or more media files. Returns `None` when cancelled.
 pub async fn pick_media_files() -> Option<Vec<PathBuf>> {
@@ -48,6 +48,29 @@ pub async fn pick_subtitle_file() -> Option<PathBuf> {
         .add_filter("Subtitle files", SUBTITLE_EXTENSIONS)
         .add_filter("All files", &["*"])
         .pick_file()
+        .await?;
+    Some(file.path().to_path_buf())
+}
+
+/// Pick an M3U/M3U8 playlist file. Returns `None` when cancelled.
+pub async fn pick_playlist_file() -> Option<PathBuf> {
+    let file = rfd::AsyncFileDialog::new()
+        .set_title("Import Playlist")
+        .add_filter("Playlist files", PLAYLIST_EXTENSIONS)
+        .add_filter("All files", &["*"])
+        .pick_file()
+        .await?;
+    Some(file.path().to_path_buf())
+}
+
+/// Choose a destination for exporting the current queue as an M3U playlist.
+pub async fn save_playlist_file(default_name: &str) -> Option<PathBuf> {
+    let file = rfd::AsyncFileDialog::new()
+        .set_title("Export Playlist")
+        .set_file_name(default_name)
+        .add_filter("M3U playlist", PLAYLIST_EXTENSIONS)
+        .add_filter("All files", &["*"])
+        .save_file()
         .await?;
     Some(file.path().to_path_buf())
 }

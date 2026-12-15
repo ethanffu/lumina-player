@@ -24,12 +24,14 @@ pub use backend::{
     PlaybackCommand, PlaybackEvent, PlaybackStatus, TrackInfo, TrackType, clamp_speed,
     clamp_volume, format_duration,
 };
-pub use config::{Config, SubtitleConfig};
+pub use config::{
+    Config, SubtitleConfig, artwork_cache_dir, cache_audio_artwork, config_file_path, data_dir,
+};
 pub use metadata::{AudioArtwork, AudioMetadata, extract_artwork, extract_audio_metadata};
 pub use playlist::{
-    MEDIA_EXTENSIONS, Playlist, PlaylistItem, RepeatMode, SUBTITLE_EXTENSIONS,
-    discover_external_subtitles, discover_siblings, find_media_in_dir, is_media_path,
-    is_subtitle_path, title_from_source,
+    MEDIA_EXTENSIONS, PLAYLIST_EXTENSIONS, Playlist, PlaylistItem, RepeatMode, SUBTITLE_EXTENSIONS,
+    discover_external_subtitles, discover_siblings, find_media_in_dir, format_m3u, is_media_path,
+    is_playlist_path, is_subtitle_path, parse_m3u, title_from_source,
 };
 pub use state::{
     ControllerEvent, PlaybackController, PlayerSnapshot, PlayerState, format_speed, resume_decision,

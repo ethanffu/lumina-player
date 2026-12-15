@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, RecvTimeoutError};
 use lumina_backend_mpv::{EngineConfig, MpvBackend, RendererKind, VideoFrame};
 use lumina_core::{
-    Config, EofReason, MediaSource, PlaybackBackend, PlaybackCommand, PlaybackEvent,
+    Config, EofReason, HwDecMode, MediaSource, PlaybackBackend, PlaybackCommand, PlaybackEvent,
     PlaybackStatus, TrackType,
 };
 
@@ -558,6 +558,72 @@ fn audio_only_file_reports_no_video_and_produces_no_frames() {
         backend.frames().published_count(),
         0,
         "no video frames should be rendered for an audio-only file"
+    );
+    backend.shutdown();
+}
+
+#[test]
+fn subtitle_style_and_hwdec_switching_execute_cleanly() {
+    init_tracing();
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("style.mp4");
+    generate_test_video(&video);
+
+    let mut engine_config = EngineConfig::from_config(&Config::default());
+    engine_config.initial_viewport = (160, 90);
+    engine_config.force_software_renderer = true;
+    let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
+    let events = backend.subscribe_events();
+    load(&backend, &video, None);
+    let _ = wait_for_event(&events, Duration::from_secs(10), |event| {
+        matches!(event, PlaybackEvent::MediaLoaded(_))
+    })
+    .expect("MediaLoaded event");
+
+    backend
+        .send_command(PlaybackCommand::UpdateSubtitleStyle {
+            font: "Noto Sans CJK SC".into(),
+            font_size: 40.0,
+            secondary_font_size: 28.0,
+            codepage: "utf-8".into(),
+            auto_load: true,
+        })
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::SetHwDecMode(HwDecMode::Off))
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::SetHwDecMode(HwDecMode::AutoSafe))
+        .unwrap();
+    backend.send_command(PlaybackCommand::Pause).unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut paused = false;
+    let mut failures = Vec::new();
+    while Instant::now() < deadline && !paused {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match events.recv_timeout(remaining) {
+            Ok(PlaybackEvent::StateChanged(PlaybackStatus::Paused)) => paused = true,
+            Ok(PlaybackEvent::Error(message)) => failures.push(format!("error: {message}")),
+            Ok(PlaybackEvent::Warning(message))
+                if message.starts_with("sub-")
+                    || message.starts_with("hwdec")
+                    || message.starts_with("secondary-sub-scale") =>
+            {
+                failures.push(format!("warning: {message}"));
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    assert!(paused, "Pause was not processed after style/hwdec commands");
+    assert!(
+        failures.is_empty(),
+        "unexpected command failures: {failures:?}"
     );
     backend.shutdown();
 }

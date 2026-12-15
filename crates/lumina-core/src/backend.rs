@@ -391,6 +391,13 @@ pub enum PlaybackCommand {
     SetSecondarySubtitleTrack(Option<i64>),
     AddExternalSubtitle(PathBuf),
     SetSubtitleDelay(f64),
+    UpdateSubtitleStyle {
+        font: String,
+        font_size: f32,
+        secondary_font_size: f32,
+        codepage: String,
+        auto_load: bool,
+    },
     SetHwDecMode(HwDecMode),
     ResizeViewport {
         width: u32,
@@ -417,6 +424,10 @@ pub enum PlaybackEvent {
         muted: bool,
     },
     SpeedChanged(f64),
+    BufferingChanged {
+        buffering: bool,
+        percent: Option<u8>,
+    },
     EndOfFile {
         reason: EofReason,
     },

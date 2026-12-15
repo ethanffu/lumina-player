@@ -8,10 +8,12 @@ use gpui::{
     AnyElement, ClickEvent, Context, Div, FontWeight, Hsla, IntoElement, ParentElement, Pixels,
     StatefulInteractiveElement, Styled, div, px, relative,
 };
-use gpui_component::ActiveTheme;
+use gpui_component::input::Input;
+use gpui_component::{ActiveTheme, Sizable};
 use gpui_kit_assets::IconName;
-use lumina_core::{HistoryEntry, PlaylistItem, RepeatMode, format_duration};
+use lumina_core::{HistoryEntry, PlaylistItem, PlaylistRecord, RepeatMode, format_duration};
 
+use crate::modals::PlaylistNamePurpose;
 use crate::player::PlayerView;
 
 /// Width of the slide-out drawer in logical pixels.
@@ -24,6 +26,7 @@ pub fn sidebar_width() -> Pixels {
 pub enum SidebarTab {
     #[default]
     Playlist,
+    Saved,
     History,
 }
 
@@ -210,6 +213,46 @@ fn render_playlist_tab(
             }),
         ))
         .child(pill_button(
+            "playlist-open-url",
+            "Open URL",
+            Some(IconName::Link),
+            colors,
+            cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.open_url_modal(window, cx);
+            }),
+        ))
+        .child(pill_button(
+            "playlist-save",
+            "Save Playlist",
+            Some(IconName::Save),
+            colors,
+            cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.open_playlist_name_modal(PlaylistNamePurpose::SaveQueue, None, window, cx);
+            }),
+        ))
+        .child(pill_button(
+            "playlist-import",
+            "Import M3U",
+            Some(IconName::Upload),
+            colors,
+            cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.import_m3u_dialog(cx);
+            }),
+        ))
+        .child(pill_button(
+            "playlist-export",
+            "Export M3U",
+            Some(IconName::Download),
+            colors,
+            cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.export_m3u_dialog(cx);
+            }),
+        ))
+        .child(pill_button(
             "playlist-repeat",
             repeat_label,
             Some(repeat_icon),
@@ -219,16 +262,49 @@ fn render_playlist_tab(
                 let events = this.controller.cycle_repeat_mode();
                 this.apply_and_notify(events, cx);
             }),
+        ))
+        .child(pill_button(
+            "playlist-clear",
+            "Clear",
+            Some(IconName::Trash),
+            colors,
+            cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                let events = this.controller.clear_playlist();
+                this.apply_and_notify(events, cx);
+            }),
         ));
 
-    let content: AnyElement = if items.is_empty() {
+    let filter = div()
+        .px(px(12.))
+        .pb(px(8.))
+        .child(Input::new(&view.queue_filter).small().cleanable(true));
+
+    let query = view.queue_filter.read(cx).value().trim().to_lowercase();
+    let filtered: Vec<(usize, PlaylistItem)> = items
+        .into_iter()
+        .enumerate()
+        .filter(|(_, item)| {
+            query.is_empty()
+                || item.title.to_lowercase().contains(&query)
+                || item.source.display_name().to_lowercase().contains(&query)
+        })
+        .collect();
+
+    let content: AnyElement = if total == 0 {
         empty_state(
             "Playlist is empty",
             "Open a file or folder, or drop media anywhere in the window.",
             colors,
         )
+    } else if filtered.is_empty() {
+        empty_state(
+            "No matching items",
+            "Clear the filter to see the full queue.",
+            colors,
+        )
     } else {
-        let rows = items.into_iter().enumerate().map(|(index, item)| {
+        let rows = filtered.into_iter().map(|(index, item)| {
             let is_current = current == Some(index);
             let title = item.title.clone();
             let fg = if is_current {
@@ -342,6 +418,264 @@ fn render_playlist_tab(
 
         div()
             .id("playlist-scroll")
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .px(px(8.))
+            .pb(px(10.))
+            .children(rows)
+            .into_any_element()
+    };
+
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h(px(0.))
+        .child(header)
+        .child(filter)
+        .child(content)
+        .into_any_element()
+}
+
+fn render_saved_tab(
+    view: &PlayerView,
+    colors: &SidebarPalette,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    let playlists: Vec<PlaylistRecord> = view.saved_playlists.clone();
+    let header = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .flex_wrap()
+        .gap(px(6.))
+        .px(px(12.))
+        .pb(px(8.))
+        .child(pill_button(
+            "saved-new-playlist",
+            "New Playlist",
+            Some(IconName::Plus),
+            colors,
+            cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.open_playlist_name_modal(PlaylistNamePurpose::Create, None, window, cx);
+            }),
+        ))
+        .child(pill_button(
+            "saved-save-queue",
+            "Save Queue",
+            Some(IconName::Save),
+            colors,
+            cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.open_playlist_name_modal(PlaylistNamePurpose::SaveQueue, None, window, cx);
+            }),
+        ));
+
+    let content: AnyElement = if playlists.is_empty() {
+        empty_state(
+            "No saved playlists",
+            "Save the current queue as a named playlist or create a new one.",
+            colors,
+        )
+    } else {
+        let rows = playlists.into_iter().map(|playlist| {
+            let id = playlist.id;
+            let expanded = view.expanded_playlist == Some(id);
+            let name = playlist.name.clone();
+            let rename_name = name.clone();
+            let count = format!(
+                "{} item{}",
+                playlist.item_count,
+                if playlist.item_count == 1 { "" } else { "s" }
+            );
+            let row = div()
+                .id(("saved-playlist-row", id as usize))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(2.))
+                .px(px(8.))
+                .py(px(6.))
+                .rounded_md()
+                .hover(move |s| s.bg(colors.hover))
+                .child(
+                    div()
+                        .id(("saved-playlist-toggle", id as usize))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(5.))
+                        .flex_1()
+                        .min_w(px(0.))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            cx.stop_propagation();
+                            this.toggle_saved_playlist_expanded(id, cx);
+                        }))
+                        .child(div().text_size(px(11.)).text_color(colors.muted_fg).child(
+                            if expanded {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            },
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .min_w(px(0.))
+                                .gap(px(1.))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(colors.fg)
+                                        .child(name),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .text_color(colors.muted_fg)
+                                        .child(count),
+                                ),
+                        ),
+                )
+                .child(
+                    small_action(
+                        ("saved-playlist-play", id as usize),
+                        IconName::Play,
+                        colors.subtle,
+                        colors.fg,
+                    )
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, _window, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.load_saved_playlist(id);
+                            this.apply_and_show(events, cx);
+                        },
+                    )),
+                )
+                .child(
+                    small_action(
+                        ("saved-playlist-add-current", id as usize),
+                        IconName::Plus,
+                        colors.subtle,
+                        colors.fg,
+                    )
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, _window, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.add_current_to_playlist(id);
+                            this.apply_and_show(events, cx);
+                        },
+                    )),
+                )
+                .child(
+                    small_action(
+                        ("saved-playlist-rename", id as usize),
+                        IconName::PencilLine,
+                        colors.subtle,
+                        colors.fg,
+                    )
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.open_playlist_name_modal(
+                                PlaylistNamePurpose::Rename(id),
+                                Some(rename_name.clone()),
+                                window,
+                                cx,
+                            );
+                        },
+                    )),
+                )
+                .child(
+                    small_action(
+                        ("saved-playlist-delete", id as usize),
+                        IconName::Trash,
+                        colors.subtle,
+                        colors.muted_fg,
+                    )
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, _window, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.delete_saved_playlist(id);
+                            this.apply_and_show(events, cx);
+                        },
+                    )),
+                );
+
+            let mut column = div().flex().flex_col().child(row);
+            if expanded {
+                let preview_rows = if view.expanded_playlist_items.is_empty() {
+                    div()
+                        .px(px(26.))
+                        .pb(px(6.))
+                        .text_size(px(11.))
+                        .text_color(colors.muted_fg)
+                        .child("Empty playlist")
+                        .into_any_element()
+                } else {
+                    let items = view.expanded_playlist_items.clone();
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.))
+                        .pl(px(24.))
+                        .pr(px(8.))
+                        .pb(px(6.))
+                        .children(items.into_iter().enumerate().map(|(position, item)| {
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(4.))
+                                .px(px(4.))
+                                .py(px(2.))
+                                .rounded_md()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .truncate()
+                                        .text_size(px(11.5))
+                                        .text_color(colors.fg)
+                                        .child(item.title),
+                                )
+                                .child(
+                                    small_action(
+                                        ("saved-item-remove", position),
+                                        IconName::Close,
+                                        colors.subtle,
+                                        colors.muted_fg,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _: &ClickEvent, _window, cx| {
+                                            cx.stop_propagation();
+                                            let events = this
+                                                .controller
+                                                .remove_saved_playlist_item(id, position);
+                                            this.apply_and_show(events, cx);
+                                        },
+                                    )),
+                                )
+                                .into_any_element()
+                        }))
+                        .into_any_element()
+                };
+                column = column.child(preview_rows);
+            }
+            column.into_any_element()
+        });
+
+        div()
+            .id("saved-scroll")
             .flex_1()
             .min_h(px(0.))
             .overflow_y_scroll()
@@ -547,6 +881,17 @@ pub fn render_sidebar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyEle
             }),
         ))
         .child(tab_button(
+            "sidebar-tab-saved",
+            "Saved",
+            IconName::Star,
+            tab == SidebarTab::Saved,
+            &colors,
+            cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.set_sidebar_tab(SidebarTab::Saved, cx);
+            }),
+        ))
+        .child(tab_button(
             "sidebar-tab-history",
             "History",
             IconName::Clock,
@@ -571,6 +916,7 @@ pub fn render_sidebar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyEle
 
     let body = match tab {
         SidebarTab::Playlist => render_playlist_tab(view, &colors, cx),
+        SidebarTab::Saved => render_saved_tab(view, &colors, cx),
         SidebarTab::History => render_history_tab(view, &colors, cx),
     };
 

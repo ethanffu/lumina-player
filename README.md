@@ -15,12 +15,25 @@ architecture is layered from day one for Windows, macOS and HarmonyOS NEXT.
   PBO readback (`Arc<gpui::RenderImage>` + `window.paint_image`, strict `window.drop_image`
   cleanup), automatic `MPV_RENDER_API_TYPE_SW` software fallback.
 - **Hardware decoding**: `auto-safe`, VA-API, NVDEC, Vulkan Video and software-only modes with live
-  switching and an on-screen `HW NVDEC` / `HW VA-API` badge. Event-driven frame refresh: no
-  rendering, uploads or redraws while paused, idle or playing audio-only media.
+  switching from the clickable title-bar `SW` / `HW NVDEC` / `HW VA-API` badge or the Settings
+  panel. Event-driven frame refresh: no rendering, uploads or redraws while paused, idle or
+  playing audio-only media.
 - **Subtitles**: automatic external subtitle discovery (`sub-auto=fuzzy`), `uchardet` codepage
   detection for UTF-8 / GB18030 / GBK / Big5 / Shift-JIS, CJK fallback font selection, ASS/SSA
   rendering on the GPU, **dual subtitles** (`sid` + `secondary-sid`), delay adjustment and manual
-  external subtitle loading.
+  external subtitle loading. Subtitle style, font sizes, codepage and auto-load are configurable
+  live in the Settings panel.
+- **In-app Settings & shortcuts**: dark modal Settings panel (`Ctrl+,` or the title-bar gear) for
+  playback, subtitle and shortcut preferences with live key-chord validation and immediate
+  keybinding hot-reload. Runtime changes to volume, hardware decoding, repeat/shuffle mode and
+  non-fullscreen window size persist to `config.toml`; ad-hoc speed changes never overwrite the
+  configured default speed.
+- **Saved playlists & M3U/M3U8**: a **Saved** sidebar tab for creating/renaming/deleting named
+  playlists, saving the queue, adding the current item, loading/removing entries, plus `.m3u` /
+  `.m3u8` import (dialog and drag-and-drop) and export with `#EXTM3U` / `#EXTINF` metadata.
+- **Network streams**: **Open URL** modal (`Ctrl+U`, Welcome screen and Playlist sidebar) with
+  Play Now and Enqueue, mpv stream cache defaults, and a centered buffering pill driven by libmpv
+  `paused-for-cache` / `cache-buffering-state`.
 - **Audio**: pitch-preserving `0.25x–4.0x` speed (`audio-pitch-correction=yes`, `scaletempo2`),
   live audio track switching, and an audio-only "now playing" view with `lofty` tags, embedded
   album artwork, gradient backdrop and spec badges (`FLAC · 96kHz · 24-bit · Stereo`).
@@ -32,9 +45,12 @@ architecture is layered from day one for Windows, macOS and HarmonyOS NEXT.
   discovery, SQLite (bundled) history and resume positions saved every 5 seconds plus on
   pause/switch/exit. Resume is ignored within the first 5 s or last 10 s of a file.
 - **Desktop integration**: MPRIS2 (`org.mpris.MediaPlayer2.lumina_player`) bidirectional media
-  controls and metadata, idle/screen-saver inhibition released on pause/stop, single-instance
-  Unix-socket IPC, xdg-desktop-portal file dialogs, `.desktop` MIME associations, SVG icon and
-  AppStream metadata.
+  controls and metadata including cached embedded audio artwork via `mpris:artUrl`, idle/screen-saver
+  inhibition released on pause/stop, single-instance Unix-socket IPC, xdg-desktop-portal file
+  dialogs, `.desktop` MIME associations, SVG icon and AppStream metadata.
+- **UI polish**: scrollable HUD popup menus for large audio/subtitle track lists, buffering
+  indicator, modal focus isolation so typing in inputs never triggers playback shortcuts, and
+  reliable drag-and-drop of media + external subtitles together.
 
 ## Workspace layout
 
@@ -139,8 +155,10 @@ Environment variables:
 | `A` | Cycle audio track |
 | `Z` / `X` | Subtitle delay -0.1 s / +0.1 s |
 | `I` | Toggle media / hardware diagnostics overlay |
-| `L` | Toggle playlist & history sidebar |
+| `L` | Toggle playlist / saved / history sidebar |
 | `Ctrl+O` | Open file dialog |
+| `Ctrl+U` | Open URL / network stream |
+| `Ctrl+,` | Open Settings panel |
 | `N` / `P` | Next / previous item |
 | `Ctrl+Q` | Quit |
 
@@ -157,6 +175,9 @@ hwdec = "auto-safe"         # auto-safe | vaapi | nvdec | vulkan | off
 volume = 100.0
 speed = 1.0
 resume_playback = true
+default_repeat_mode = "off" # off | repeat_one | repeat_all | shuffle
+window_width = 1280         # last non-fullscreen logical size (optional)
+window_height = 760
 
 [subtitles]
 font = "Noto Sans CJK SC"
@@ -168,8 +189,14 @@ auto_load = true
 
 [keybindings]
 play_pause = "space"
+open_url = "ctrl-u"
+open_settings = "ctrl-,"
 # ... any action from the keybindings table
 ```
+
+Existing configuration files without the new `default_repeat_mode`, `window_width` or
+`window_height` fields load with defaults. Embedded audio artwork is cached under
+`$XDG_DATA_HOME/lumina-player/artwork-cache/` (64 most recent files) for MPRIS2 `mpris:artUrl`.
 
 `library.db` stores `playback_history` (resume position, preferred tracks, play count),
 `playlists` / `playlist_items` (saved queue and user playlists) and app state.
@@ -197,8 +224,8 @@ play_pause = "space"
 ### Linux desktop integration
 
 - **MPRIS2** (`org.mpris.MediaPlayer2.lumina_player`): PlaybackStatus, Metadata (title, artist,
-  album from `lofty` tags for audio, length, file URL), Volume, Rate, LoopStatus, Shuffle, Seek,
-  SetPosition, OpenUri and Quit.
+  album and cached artwork URL from `lofty` tags for audio, length, file URL), Volume, Rate,
+  LoopStatus, Shuffle, Seek, SetPosition, OpenUri and Quit.
 - **Idle inhibit**: cookie-based `org.freedesktop.ScreenSaver` / `org.gnome.SessionManager` with
   `org.freedesktop.portal.Inhibit` fallback; acquired while playing with a loaded source and
   released on pause/stop/EOF.

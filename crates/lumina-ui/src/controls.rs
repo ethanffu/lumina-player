@@ -13,7 +13,7 @@ use gpui::{
 use gpui_component::slider::Slider;
 use gpui_kit_assets::IconName;
 use lumina_core::{
-    PlaybackStatus, RepeatMode, backend::SPEED_PRESETS, format_duration, format_speed,
+    HwDecMode, PlaybackStatus, RepeatMode, backend::SPEED_PRESETS, format_duration, format_speed,
 };
 
 use crate::player::{MenuKind, PlayerView};
@@ -100,11 +100,40 @@ pub fn render_title_bar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyE
         format!("{} — Lumina Player", snapshot.title)
     };
     let badge = snapshot.hwdec_badge();
-    let badge_color = if badge == "SW" {
+    let software_decoding = badge == "SW";
+    let badge_label = if software_decoding {
+        "SW".to_string()
+    } else {
+        format!("HW {badge}")
+    };
+    let badge_color = if software_decoding {
         hsla(0.0, 0.0, 0.78, 0.88)
     } else {
         hsla(0.42, 0.9, 0.62, 1.0)
     };
+    let hwdec_badge = div()
+        .id("title-hwdec-badge")
+        .flex_shrink_0()
+        .px(px(7.))
+        .py(px(2.))
+        .rounded_md()
+        .bg(hsla(0.65, 0.2, 0.1, 0.55))
+        .border_1()
+        .border_color(hsla(0.0, 0.0, 1.0, 0.14))
+        .text_size(px(10.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(badge_color)
+        .cursor_pointer()
+        .hover(|style| style.bg(hsla(0.0, 0.0, 1.0, 0.16)))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|_, _, _, cx| cx.stop_propagation()),
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            cx.stop_propagation();
+            this.toggle_menu(MenuKind::HwDec, cx);
+        }))
+        .child(badge_label);
     let sidebar_icon = if view.sidebar_visible {
         IconName::PanelRightClose
     } else {
@@ -176,20 +205,7 @@ pub fn render_title_bar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyE
                         .text_color(rgba(0xffffffe6))
                         .child(title),
                 )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .px(px(7.))
-                        .py(px(2.))
-                        .rounded_md()
-                        .bg(hsla(0.65, 0.2, 0.1, 0.55))
-                        .border_1()
-                        .border_color(hsla(0.0, 0.0, 1.0, 0.14))
-                        .text_size(px(10.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(badge_color)
-                        .child(format!("HW {badge}")),
-                ),
+                .child(hwdec_badge),
         )
         .child(
             div()
@@ -200,6 +216,14 @@ pub fn render_title_bar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyE
                 .child(
                     window_button("title-sidebar", sidebar_icon, false)
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+                )
+                .child(
+                    window_button("title-settings", IconName::Settings, false).on_click(
+                        cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.open_settings_modal(window, cx);
+                        }),
+                    ),
                 )
                 .child(
                     window_button("title-fullscreen", IconName::Maximize2, false).on_click(
@@ -216,7 +240,7 @@ pub fn render_title_bar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyE
                 .child(
                     window_button("title-close", IconName::Close, true).on_click(cx.listener(
                         |this, _, window, cx| {
-                            this.shutdown();
+                            this.shutdown(Some(window));
                             window.remove_window();
                             cx.quit();
                         },
@@ -681,6 +705,30 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                 },
             ));
         }
+        MenuKind::HwDec => {
+            rows.push(menu_header("Hardware Decoding"));
+            for (index, mode) in HwDecMode::ALL.into_iter().enumerate() {
+                let selected = snapshot.hwdec_requested == mode;
+                let label = match mode {
+                    HwDecMode::AutoSafe => "Auto (safe)",
+                    HwDecMode::VaApi => "VA-API",
+                    HwDecMode::NvDec => "NVDEC",
+                    HwDecMode::Vulkan => "Vulkan Video",
+                    HwDecMode::Off => "Software",
+                };
+                rows.push(menu_row(
+                    ("hwdec-option", index),
+                    label.to_string(),
+                    selected,
+                    cx,
+                    move |this, cx| {
+                        this.open_menu = None;
+                        let events = this.controller.set_hwdec(mode);
+                        this.apply_and_show(events, cx);
+                    },
+                ));
+            }
+        }
     }
 
     let panel = div()
@@ -697,7 +745,16 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
         .border_1()
         .border_color(hsla(0.0, 0.0, 1.0, 0.14))
         .shadow_2xl()
-        .overflow_hidden()
-        .child(div().flex().flex_col().gap(px(1.)).children(rows));
+        .child(
+            div()
+                .id("menu-scroll")
+                .flex_1()
+                .min_h(px(0.))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(px(1.))
+                .children(rows),
+        );
     Some(panel.into_any_element())
 }

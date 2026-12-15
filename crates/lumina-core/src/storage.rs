@@ -12,7 +12,7 @@ use crate::backend::{CoreError, MediaSource};
 use crate::playlist::PlaylistItem;
 
 /// Reserved playlist name holding the queue persisted on exit.
-const SAVED_QUEUE_NAME: &str = "__lumina_saved_queue__";
+pub(crate) const SAVED_QUEUE_NAME: &str = "__lumina_saved_queue__";
 /// `app_state` key for the saved queue cursor.
 const QUEUE_CURSOR_KEY: &str = "saved_queue.current_index";
 /// Current schema version stored in `PRAGMA user_version`.
@@ -472,7 +472,7 @@ impl LibraryDb {
             ],
         )?;
         self.conn.execute(
-            "UPDATE playlists SET updated_at = ?1 WHERE id = ?2",
+            "UPDATE playlists SET updated_at = MAX(?1, updated_at + 1) WHERE id = ?2",
             params![now_millis(), playlist_id],
         )?;
         Ok(())
@@ -495,6 +495,100 @@ impl LibraryDb {
             })?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(items)
+    }
+
+    /// Rename a user playlist. Rejects empty/whitespace names and the reserved
+    /// saved-queue name.
+    pub fn rename_playlist(&self, playlist_id: i64, new_name: &str) -> Result<bool, CoreError> {
+        let new_name = new_name.trim();
+        if new_name.is_empty() || new_name == SAVED_QUEUE_NAME {
+            return Ok(false);
+        }
+        let changed = self.conn.execute(
+            "UPDATE playlists SET name = ?1, updated_at = MAX(?2, updated_at + 1)
+             WHERE id = ?3 AND name <> ?4",
+            params![new_name, now_millis(), playlist_id, SAVED_QUEUE_NAME],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Transactionally replace all entries of a playlist and bump its timestamp.
+    pub fn replace_playlist_items(
+        &mut self,
+        playlist_id: i64,
+        items: &[PlaylistItem],
+    ) -> Result<(), CoreError> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "DELETE FROM playlist_items WHERE playlist_id = ?1",
+            params![playlist_id],
+        )?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO playlist_items (playlist_id, position, uri, title, duration_secs)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for (position, item) in items.iter().enumerate() {
+                stmt.execute(params![
+                    playlist_id,
+                    position as i64,
+                    item.source.storage_uri(),
+                    item.title,
+                    item.duration_secs
+                ])?;
+            }
+        }
+        tx.execute(
+            "UPDATE playlists SET updated_at = MAX(?1, updated_at + 1) WHERE id = ?2",
+            params![now_millis(), playlist_id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Remove the item at `position` and compact the remaining positions.
+    pub fn remove_playlist_item(
+        &self,
+        playlist_id: i64,
+        position: usize,
+    ) -> Result<bool, CoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let target_id: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM playlist_items
+                 WHERE playlist_id = ?1 AND position = ?2
+                 ORDER BY id LIMIT 1",
+                params![playlist_id, position as i64],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(target_id) = target_id else {
+            return Ok(false);
+        };
+        tx.execute(
+            "DELETE FROM playlist_items WHERE id = ?1",
+            params![target_id],
+        )?;
+        let remaining: Vec<i64> = {
+            let mut stmt = tx.prepare(
+                "SELECT id FROM playlist_items
+                 WHERE playlist_id = ?1 ORDER BY position ASC, id ASC",
+            )?;
+            let rows = stmt.query_map(params![playlist_id], |row| row.get(0))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        {
+            let mut stmt = tx.prepare("UPDATE playlist_items SET position = ?1 WHERE id = ?2")?;
+            for (position, id) in remaining.iter().enumerate() {
+                stmt.execute(params![position as i64, id])?;
+            }
+        }
+        tx.execute(
+            "UPDATE playlists SET updated_at = MAX(?1, updated_at + 1) WHERE id = ?2",
+            params![now_millis(), playlist_id],
+        )?;
+        tx.commit()?;
+        Ok(true)
     }
 
     /// Delete a user playlist (the reserved saved queue cannot be deleted).
@@ -680,6 +774,65 @@ mod tests {
         assert!(db.delete_playlist(id).unwrap());
         assert!(!db.delete_playlist(id).unwrap());
         assert!(db.list_playlists().unwrap().is_empty());
+    }
+
+    #[test]
+    fn rename_replace_and_remove_playlist_items_with_reserved_protection() {
+        let mut db = LibraryDb::open_in_memory().unwrap();
+        let id = db.create_playlist("Road Trip").unwrap();
+        let items = vec![
+            PlaylistItem::with_title(MediaSource::LocalPath("/a.mp4".into()), "A"),
+            PlaylistItem::with_title(MediaSource::Uri("https://x/b".into()), "B"),
+            PlaylistItem::with_title(MediaSource::LocalPath("/c.mp4".into()), "C"),
+        ];
+        db.replace_playlist_items(id, &items).unwrap();
+        let loaded = db.playlist_items(id).unwrap();
+        assert_eq!(loaded.len(), 3);
+        assert_eq!(loaded[1].title, "B");
+
+        let replaced = vec![
+            PlaylistItem::with_title(MediaSource::LocalPath("/x.mp4".into()), "X"),
+            PlaylistItem::with_title(MediaSource::LocalPath("/y.mp4".into()), "Y"),
+            PlaylistItem::with_title(MediaSource::LocalPath("/z.mp4".into()), "Z"),
+        ];
+        db.replace_playlist_items(id, &replaced).unwrap();
+        let loaded = db.playlist_items(id).unwrap();
+        assert_eq!(
+            loaded.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(),
+            vec!["X", "Y", "Z"]
+        );
+
+        assert!(!db.rename_playlist(id, "   ").unwrap());
+        assert!(!db.rename_playlist(id, SAVED_QUEUE_NAME).unwrap());
+        assert!(db.rename_playlist(id, "  Summer Mix  ").unwrap());
+        let lists = db.list_playlists().unwrap();
+        assert_eq!(lists[0].name, "Summer Mix");
+        assert!(!db.rename_playlist(9999, "Missing").unwrap());
+
+        // Removing a middle entry compacts the remaining positions.
+        assert!(db.remove_playlist_item(id, 1).unwrap());
+        let loaded = db.playlist_items(id).unwrap();
+        assert_eq!(
+            loaded.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(),
+            vec!["X", "Z"]
+        );
+        assert!(!db.remove_playlist_item(id, 9).unwrap());
+        // Appending after removal continues from compacted positions.
+        db.add_playlist_item(
+            id,
+            &PlaylistItem::with_title(MediaSource::LocalPath("/w.mp4".into()), "W"),
+        )
+        .unwrap();
+        let loaded = db.playlist_items(id).unwrap();
+        assert_eq!(
+            loaded.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(),
+            vec!["X", "Z", "W"]
+        );
+
+        // The reserved saved queue cannot be renamed or deleted.
+        let reserved_id = db.create_playlist(SAVED_QUEUE_NAME).unwrap();
+        assert!(!db.rename_playlist(reserved_id, "Hijack").unwrap());
+        assert!(!db.delete_playlist(reserved_id).unwrap());
     }
 
     #[test]

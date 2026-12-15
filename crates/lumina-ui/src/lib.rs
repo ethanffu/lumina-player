@@ -15,10 +15,12 @@
 //! * [`sidebar`] – collapsible Playlist / History drawer following the system
 //!   light/dark theme.
 //! * [`keymap`] – GPUI actions and keybindings.
+//! * [`modals`] – Open URL, playlist naming and Settings overlay modals.
 
 pub mod audio_view;
 pub mod controls;
 pub mod keymap;
+pub mod modals;
 pub mod osd;
 pub mod player;
 pub mod sidebar;

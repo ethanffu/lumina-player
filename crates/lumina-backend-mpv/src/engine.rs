@@ -37,6 +37,10 @@ const OBS_SPEED: u64 = 6;
 /// `eof-reached` only flips to true at end of file when `keep-open=yes`
 /// (mpv defers MPV_EVENT_END_FILE until the file is unloaded in that mode).
 const OBS_EOF_REACHED: u64 = 7;
+/// `paused-for-cache` flips while network streams are buffering.
+const OBS_PAUSED_FOR_CACHE: u64 = 8;
+/// `cache-buffering-state` reports the buffering percentage (0-100).
+const OBS_CACHE_BUFFERING: u64 = 9;
 
 /// How often diagnostics are polled while a file is loaded.
 const STATS_INTERVAL: Duration = Duration::from_millis(250);
@@ -353,6 +357,8 @@ struct EngineState {
     last_stats_at: Option<Instant>,
     force_redraw: bool,
     viewport: (u32, u32),
+    buffering: bool,
+    buffering_percent: Option<u8>,
 }
 
 impl EngineState {
@@ -371,7 +377,23 @@ impl EngineState {
             last_stats_at: None,
             force_redraw: false,
             viewport: config.initial_viewport,
+            buffering: false,
+            buffering_percent: None,
         }
+    }
+}
+
+fn set_buffering(
+    state: &mut EngineState,
+    buffering: bool,
+    percent: Option<u8>,
+    event_hub: &EventHub<PlaybackEvent>,
+) {
+    let percent = if buffering { percent } else { None };
+    if state.buffering != buffering || state.buffering_percent != percent {
+        state.buffering = buffering;
+        state.buffering_percent = percent;
+        event_hub.publish(&PlaybackEvent::BufferingChanged { buffering, percent });
     }
 }
 
@@ -467,6 +489,10 @@ fn configure_mpv(init: &MpvInitializer, config: &EngineConfig) -> Result<(), lib
         ("config", "no".to_string()),
         ("vo", "libmpv".to_string()),
         ("hwdec", config.hwdec.as_mpv_value().to_string()),
+        // Network stream buffering: let mpv size the cache adaptively and cap
+        // demuxer memory at a reasonable default.
+        ("cache", "auto".to_string()),
+        ("demuxer-max-bytes", "64MiB".to_string()),
         // Pitch-preserving speed changes (scaletempo2 is mpv's default filter
         // when audio-pitch-correction is enabled).
         ("audio-pitch-correction", "yes".to_string()),
@@ -618,6 +644,8 @@ fn engine_thread(
         ("mute", Format::Flag, OBS_MUTE),
         ("speed", Format::Double, OBS_SPEED),
         ("eof-reached", Format::Flag, OBS_EOF_REACHED),
+        ("paused-for-cache", Format::Flag, OBS_PAUSED_FOR_CACHE),
+        ("cache-buffering-state", Format::Int64, OBS_CACHE_BUFFERING),
     ] {
         if let Err(err) = mpv.observe_property(name, format, id) {
             tracing::warn!(%err, property = name, "failed to observe libmpv property");
@@ -840,6 +868,7 @@ fn handle_command(
             };
             // Reset per-file state before mpv starts emitting events for the
             // next file.
+            set_buffering(state, false, None, event_hub);
             state.media_loaded = false;
             state.has_video = false;
             state.eof_emitted = false;
@@ -945,6 +974,53 @@ fn handle_command(
                 report_command_result("sub-delay", mpv.set_property("sub-delay", delay), event_hub);
             }
         }
+        PlaybackCommand::UpdateSubtitleStyle {
+            font,
+            font_size,
+            secondary_font_size,
+            codepage,
+            auto_load,
+        } => {
+            let default_font_size = SubtitleConfig::default().font_size;
+            let default_secondary = SubtitleConfig::default().secondary_font_size;
+            let font_size = if font_size.is_finite() && font_size > 0.0 {
+                font_size
+            } else {
+                default_font_size
+            };
+            let secondary = if secondary_font_size.is_finite() && secondary_font_size > 0.0 {
+                secondary_font_size
+            } else {
+                default_secondary
+            };
+            let scale = (secondary / font_size).clamp(0.1, 10.0);
+            let font = detect_subtitle_font(&font);
+            report_command_result("sub-font", mpv.set_property("sub-font", font), event_hub);
+            report_command_result(
+                "sub-font-size",
+                mpv.set_property("sub-font-size", font_size as f64),
+                event_hub,
+            );
+            report_command_result(
+                "secondary-sub-scale",
+                mpv.set_property("secondary-sub-scale", scale as f64),
+                event_hub,
+            );
+            report_command_result(
+                "sub-codepage",
+                mpv.set_property("sub-codepage", codepage),
+                event_hub,
+            );
+            let auto_value = if auto_load { "fuzzy" } else { "no" };
+            report_command_result(
+                "sub-auto",
+                mpv.set_property("sub-auto", auto_value),
+                event_hub,
+            );
+            if state.media_loaded && state.has_video {
+                state.force_redraw = true;
+            }
+        }
         PlaybackCommand::SetHwDecMode(mode) => {
             let result = mpv.set_property("hwdec", mode.as_mpv_value());
             report_command_result("hwdec", result, event_hub);
@@ -1045,6 +1121,22 @@ fn handle_mpv_event(
                 state.speed = speed;
                 event_hub.publish(&PlaybackEvent::SpeedChanged(speed));
             }
+            (OBS_PAUSED_FOR_CACHE, PropertyData::Flag(paused)) => {
+                let percent = if paused {
+                    mpv.get_property::<i64>("cache-buffering-state")
+                        .ok()
+                        .map(|value| value.clamp(0, 100) as u8)
+                        .or(state.buffering_percent)
+                } else {
+                    None
+                };
+                set_buffering(state, paused, percent, event_hub);
+            }
+            (OBS_CACHE_BUFFERING, PropertyData::Int64(value)) => {
+                let percent = Some(value.clamp(0, 100) as u8);
+                let buffering = state.buffering;
+                set_buffering(state, buffering, percent, event_hub);
+            }
             (OBS_EOF_REACHED, PropertyData::Flag(true)) => {
                 // With keep-open=yes mpv keeps the last frame on screen and
                 // defers MPV_EVENT_END_FILE; report EOF as soon as the
@@ -1054,6 +1146,7 @@ fn handle_mpv_event(
                     state.media_loaded = false;
                     state.has_video = false;
                     state.force_redraw = false;
+                    set_buffering(state, false, None, event_hub);
                     event_hub.publish(&PlaybackEvent::EndOfFile {
                         reason: EofReason::Eof,
                     });
@@ -1155,6 +1248,7 @@ fn handle_mpv_event(
         Event::EndFile(reason) => {
             let was_loaded = state.media_loaded;
             let eof_already_emitted = state.eof_emitted;
+            set_buffering(state, false, None, event_hub);
             state.media_loaded = false;
             state.has_video = false;
             state.eof_emitted = false;

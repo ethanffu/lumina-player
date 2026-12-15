@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use directories::BaseDirs;
 use serde::{Deserialize, Serialize};
@@ -10,6 +11,8 @@ use crate::backend::CoreError;
 use crate::backend::{
     HwDecMode, MAX_SPEED, MAX_VOLUME, MIN_SPEED, MIN_VOLUME, clamp_speed, clamp_volume,
 };
+use crate::metadata::AudioArtwork;
+use crate::playlist::RepeatMode;
 
 /// Application directory name under the user's config/data directories.
 pub const APP_DIR_NAME: &str = "lumina-player";
@@ -51,6 +54,121 @@ pub fn config_file_path() -> PathBuf {
 /// Full path to the SQLite library database.
 pub fn database_file_path() -> PathBuf {
     data_dir().join(DATABASE_FILE_NAME)
+}
+
+/// Directory holding cached embedded album artwork for MPRIS2.
+pub fn artwork_cache_dir() -> PathBuf {
+    data_dir().join("artwork-cache")
+}
+
+/// Maximum number of cached artwork files retained on disk.
+pub const ARTWORK_CACHE_LIMIT: usize = 64;
+
+fn artwork_extension(artwork: &AudioArtwork) -> &'static str {
+    if let Some(mime) = artwork.mime.as_deref() {
+        let lower = mime.trim().to_ascii_lowercase();
+        if lower.starts_with("image/png") {
+            return "png";
+        }
+        if lower.starts_with("image/jpeg") || lower.starts_with("image/jpg") {
+            return "jpg";
+        }
+        if lower.starts_with("image/webp") {
+            return "webp";
+        }
+        if lower.starts_with("image/gif") {
+            return "gif";
+        }
+    }
+    let data = artwork.data.as_slice();
+    if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "png"
+    } else if data.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "jpg"
+    } else if data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"WEBP" {
+        "webp"
+    } else if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") {
+        "gif"
+    } else {
+        "img"
+    }
+}
+
+fn fnv1a64(parts: &[&[u8]]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for part in parts {
+        for &byte in *part {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    hash
+}
+
+fn prune_artwork_cache(dir: &Path, keep: &Path, max_files: usize) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(SystemTime, PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if !path.is_file() {
+                return None;
+            }
+            let name = path.file_name().and_then(|name| name.to_str());
+            if name.is_some_and(|name| name.starts_with('.') || name.ends_with(".tmp")) {
+                return None;
+            }
+            let modified = entry
+                .metadata()
+                .ok()
+                .and_then(|meta| meta.modified().ok())
+                .unwrap_or(SystemTime::UNIX_EPOCH);
+            Some((modified, path))
+        })
+        .collect();
+    if files.len() <= max_files {
+        return;
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    // Never prune the entry that was just written, even if filesystem
+    // timestamps have coarse resolution.
+    if let Some(index) = files.iter().position(|(_, path)| path == keep) {
+        let entry = files.remove(index);
+        files.push(entry);
+    }
+    let excess = files.len().saturating_sub(max_files);
+    for (_, path) in files.into_iter().take(excess) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+pub(crate) fn cache_audio_artwork_in(
+    dir: &Path,
+    uri: &str,
+    artwork: &AudioArtwork,
+) -> Result<PathBuf, CoreError> {
+    std::fs::create_dir_all(dir)?;
+    let extension = artwork_extension(artwork);
+    let hash = fnv1a64(&[uri.as_bytes(), b"\0", artwork.data.as_slice()]);
+    let file_name = format!("{hash:016x}.{extension}");
+    let target = dir.join(&file_name);
+    let temp = dir.join(format!(".{file_name}.{}.tmp", std::process::id()));
+    std::fs::write(&temp, &artwork.data)?;
+    if std::fs::rename(&temp, &target).is_err() {
+        let _ = std::fs::remove_file(&temp);
+        std::fs::write(&target, &artwork.data)?;
+    }
+    prune_artwork_cache(dir, &target, ARTWORK_CACHE_LIMIT);
+    Ok(target)
+}
+
+/// Write embedded audio artwork into `$XDG_DATA_HOME/lumina-player/artwork-cache/`
+/// using a content-addressed file name, pruning the cache to the 64 most recent
+/// files so MPRIS `mpris:artUrl` can point at a real `file://` URL.
+pub fn cache_audio_artwork(uri: &str, artwork: &AudioArtwork) -> Result<PathBuf, CoreError> {
+    cache_audio_artwork_in(&artwork_cache_dir(), uri, artwork)
 }
 
 /// Subtitle preferences applied to the libmpv engine and the subtitle menus.
@@ -95,6 +213,14 @@ pub struct Config {
     pub speed: f64,
     /// Persist and restore playback positions across sessions.
     pub resume_playback: bool,
+    /// Repeat / shuffle mode used when the queue is initialized.
+    #[serde(default)]
+    pub default_repeat_mode: RepeatMode,
+    /// Last non-fullscreen logical window size.
+    #[serde(default)]
+    pub window_width: Option<u32>,
+    #[serde(default)]
+    pub window_height: Option<u32>,
     pub subtitles: SubtitleConfig,
     /// Logical action name -> key chord (e.g. `play_pause = "space"`).
     pub keybindings: BTreeMap<String, String>,
@@ -107,6 +233,9 @@ impl Default for Config {
             volume: 100.0,
             speed: 1.0,
             resume_playback: true,
+            default_repeat_mode: RepeatMode::Off,
+            window_width: None,
+            window_height: None,
             subtitles: SubtitleConfig::default(),
             keybindings: default_keybindings(),
         }
@@ -139,6 +268,8 @@ pub fn default_keybindings() -> BTreeMap<String, String> {
         ("open_file", "ctrl-o"),
         ("next", "n"),
         ("previous", "p"),
+        ("open_url", "ctrl-u"),
+        ("open_settings", "ctrl-,"),
         ("quit", "ctrl-q"),
     ]
     .into_iter()
@@ -229,6 +360,15 @@ impl Config {
     /// Look up the configured chord for a logical action.
     pub fn keybinding(&self, action: &str) -> Option<&str> {
         self.keybindings.get(action).map(String::as_str)
+    }
+
+    /// Merge built-in default keybindings with user overrides.
+    pub fn resolved_keybindings(&self) -> BTreeMap<String, String> {
+        let mut resolved = default_keybindings();
+        for (action, chord) in &self.keybindings {
+            resolved.insert(action.clone(), chord.clone());
+        }
+        resolved
     }
 }
 
@@ -339,5 +479,115 @@ mod tests {
 
         let missing = Config::load_from(dir.path().join("missing.toml")).unwrap();
         assert_eq!(missing, Config::default());
+    }
+
+    #[test]
+    fn legacy_config_defaults_new_phase_1_5_fields() {
+        let legacy = r#"
+            hwdec = "off"
+            volume = 70.0
+            speed = 1.5
+            resume_playback = false
+
+            [subtitles]
+            font = "Noto Sans CJK SC"
+            font_size = 40.0
+
+            [keybindings]
+            play_pause = "k"
+        "#;
+        let config = Config::from_toml_str(legacy).unwrap();
+        assert_eq!(config.hwdec, HwDecMode::Off);
+        assert_eq!(config.default_repeat_mode, RepeatMode::Off);
+        assert_eq!(config.window_width, None);
+        assert_eq!(config.window_height, None);
+        assert_eq!(config.keybinding("play_pause"), Some("k"));
+
+        let modern = Config::from_toml_str(
+            r#"
+            default_repeat_mode = "repeat_all"
+            window_width = 1600
+            window_height = 900
+            "#,
+        )
+        .unwrap();
+        assert_eq!(modern.default_repeat_mode, RepeatMode::RepeatAll);
+        assert_eq!(modern.window_width, Some(1600));
+        assert_eq!(modern.window_height, Some(900));
+    }
+
+    #[test]
+    fn resolved_keybindings_merge_defaults_and_overrides() {
+        let defaults = Config::default();
+        assert_eq!(defaults.keybinding("open_url"), Some("ctrl-u"));
+        assert_eq!(defaults.keybinding("open_settings"), Some("ctrl-,"));
+        assert_eq!(defaults.resolved_keybindings().len(), 26);
+
+        let mut config = Config::default();
+        config.keybindings.clear();
+        config.keybindings.insert("play_pause".into(), "k".into());
+        let resolved = config.resolved_keybindings();
+        assert_eq!(resolved.get("play_pause").map(String::as_str), Some("k"));
+        assert_eq!(resolved.get("open_url").map(String::as_str), Some("ctrl-u"));
+        assert_eq!(
+            resolved.get("open_settings").map(String::as_str),
+            Some("ctrl-,")
+        );
+        assert_eq!(resolved.get("stats").map(String::as_str), Some("i"));
+        assert_eq!(resolved.len(), 26);
+    }
+
+    #[test]
+    fn artwork_cache_writes_deduplicates_and_prunes_to_64() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = AudioArtwork {
+            data: b"\x89PNG\r\n\x1a\nfake-image".to_vec(),
+            mime: Some("image/png".into()),
+        };
+        let path = cache_audio_artwork_in(dir.path(), "/music/a.flac", &png).unwrap();
+        assert_eq!(path.extension().and_then(|ext| ext.to_str()), Some("png"));
+        assert_eq!(std::fs::read(&path).unwrap(), png.data);
+        assert!(
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .ends_with(".png")
+        );
+
+        // Same URI/content maps to the same file; magic bytes determine the
+        // extension when the MIME type is missing.
+        let jpeg = AudioArtwork {
+            data: vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10],
+            mime: None,
+        };
+        let jpeg_path = cache_audio_artwork_in(dir.path(), "/music/b.flac", &jpeg).unwrap();
+        assert_eq!(
+            jpeg_path.extension().and_then(|ext| ext.to_str()),
+            Some("jpg")
+        );
+        let again = cache_audio_artwork_in(dir.path(), "/music/a.flac", &png).unwrap();
+        assert_eq!(path, again);
+
+        let mut paths = Vec::new();
+        for index in 0..70u32 {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            let mut data = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+            data.extend_from_slice(format!("cover-{index}").as_bytes());
+            let artwork = AudioArtwork {
+                data,
+                mime: Some("image/png".into()),
+            };
+            paths.push(
+                cache_audio_artwork_in(dir.path(), &format!("/music/{index}.flac"), &artwork)
+                    .unwrap(),
+            );
+        }
+        let count = std::fs::read_dir(dir.path()).unwrap().flatten().count();
+        assert_eq!(count, ARTWORK_CACHE_LIMIT);
+        assert!(!paths[0].exists(), "oldest cached artwork should be pruned");
+        assert!(paths.last().unwrap().exists(), "newest artwork is kept");
+        assert!(cache_audio_artwork_in(dir.path(), "/music/final.flac", &png).is_ok());
+        let count = std::fs::read_dir(dir.path()).unwrap().flatten().count();
+        assert_eq!(count, ARTWORK_CACHE_LIMIT);
     }
 }

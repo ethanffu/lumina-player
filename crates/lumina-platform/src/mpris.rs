@@ -30,6 +30,7 @@ pub struct MprisState {
     pub title: String,
     pub artist: Option<String>,
     pub album: Option<String>,
+    pub art_url: Option<String>,
     pub source: Option<MediaSource>,
     pub playback_status: PlaybackStatus,
     pub position_secs: f64,
@@ -58,6 +59,7 @@ impl MprisState {
             title,
             artist,
             album,
+            art_url: None,
             source: snapshot.source.clone(),
             playback_status: snapshot.status,
             position_secs: snapshot.position.max(0.0),
@@ -78,6 +80,7 @@ impl MprisState {
         playlist: &Playlist,
         artist: Option<&str>,
         album: Option<&str>,
+        art_url: Option<&str>,
     ) -> Self {
         let mut state = Self::from_snapshot(snapshot, playlist);
         if state.artist.is_none() {
@@ -92,6 +95,10 @@ impl MprisState {
                 .filter(|value| !value.is_empty())
                 .map(str::to_string);
         }
+        state.art_url = art_url
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
         state
     }
 
@@ -101,6 +108,7 @@ impl MprisState {
         self.title == other.title
             && self.artist == other.artist
             && self.album == other.album
+            && self.art_url == other.art_url
             && self.source == other.source
             && self.playback_status == other.playback_status
             && (self.duration_secs - other.duration_secs).abs() < 0.001
@@ -190,6 +198,9 @@ pub fn build_metadata(state: &MprisState) -> Metadata {
         .filter(|uri| !uri.is_empty())
     {
         builder = builder.url(uri);
+    }
+    if let Some(art_url) = state.art_url.as_ref().filter(|url| !url.trim().is_empty()) {
+        builder = builder.art_url(art_url.clone());
     }
     builder.build()
 }
@@ -465,6 +476,31 @@ mod tests {
         let mut paused = base.clone();
         paused.playback_status = PlaybackStatus::Paused;
         assert!(!base.same_significant(&paused));
+
+        let mut artwork = base.clone();
+        artwork.art_url = Some("file:///tmp/cover.png".into());
+        assert!(!base.same_significant(&artwork));
+        let mut artwork_changed = artwork.clone();
+        artwork_changed.art_url = Some("file:///tmp/cover2.png".into());
+        assert!(!artwork.same_significant(&artwork_changed));
+        let mut same_artwork = artwork.clone();
+        same_artwork.position_secs += 0.5;
+        assert!(artwork.same_significant(&same_artwork));
+    }
+
+    #[test]
+    fn from_snapshot_with_tags_includes_artwork_url() {
+        let playlist = Playlist::new();
+        let state = MprisState::from_snapshot_with_tags(
+            &snapshot(),
+            &playlist,
+            Some("Artist"),
+            Some("Album"),
+            Some(" file:///tmp/cover.jpg "),
+        );
+        assert_eq!(state.artist.as_deref(), Some("Artist"));
+        assert_eq!(state.album.as_deref(), Some("Album"));
+        assert_eq!(state.art_url.as_deref(), Some("file:///tmp/cover.jpg"));
     }
 
     #[test]
@@ -521,6 +557,7 @@ mod tests {
         let mut state = MprisState::from_snapshot(&snapshot(), &playlist);
         state.artist = Some("Artist".into());
         state.album = Some("Album".into());
+        state.art_url = Some("file:///tmp/cover.png".into());
         let metadata = build_metadata(&state);
         assert_eq!(metadata.title(), Some("Movie"));
         assert_eq!(metadata.length(), Some(secs_to_time(120.0)));
@@ -528,6 +565,7 @@ mod tests {
             metadata.url().as_deref(),
             Some("https://example.com/movie.mkv")
         );
+        assert_eq!(metadata.art_url().as_deref(), Some("file:///tmp/cover.png"));
         let first = track_id_for(&state);
         let second = track_id_for(&state);
         assert_eq!(first, second);
