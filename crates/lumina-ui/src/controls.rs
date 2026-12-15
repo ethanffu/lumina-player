@@ -8,12 +8,16 @@ use gpui::prelude::*;
 use gpui::{
     AnyElement, ClickEvent, Context, Div, FontWeight, IntoElement, MouseButton, MouseDownEvent,
     ParentElement, StatefulInteractiveElement, Styled, div, hsla, linear_color_stop,
-    linear_gradient, px, rgba,
+    linear_gradient, px, relative, rgba,
 };
 use gpui_component::slider::Slider;
+use gpui_component::switch::Switch;
 use gpui_kit_assets::IconName;
 use lumina_core::{
-    HwDecMode, PlaybackStatus, RepeatMode, backend::SPEED_PRESETS, format_duration, format_speed,
+    AspectRatio, AudioEqPreset, EQ_BAND_FREQS, HwDecMode, PlaybackStatus, RepeatMode,
+    ScreenshotMode,
+    backend::{AUDIO_DELAY_STEP_SECS, SPEED_PRESETS},
+    format_duration, format_speed,
 };
 
 use crate::player::{MenuKind, PlayerView};
@@ -68,7 +72,7 @@ fn window_button(id: &'static str, icon: IconName, danger: bool) -> gpui::Statef
         .child(icon)
 }
 
-fn text_button(id: &'static str, label: String, active: bool) -> gpui::Stateful<Div> {
+fn text_button(id: impl Into<gpui::ElementId>, label: String, active: bool) -> gpui::Stateful<Div> {
     div()
         .id(id)
         .flex()
@@ -88,6 +92,35 @@ fn text_button(id: &'static str, label: String, active: bool) -> gpui::Stateful<
         })
         .cursor_pointer()
         .child(label)
+}
+
+fn compact_icon_button(id: &'static str, icon: IconName) -> gpui::Stateful<Div> {
+    icon_button(id, icon, false)
+        .size(px(30.))
+        .text_size(px(15.))
+}
+
+fn chip_button(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<String>,
+    active: bool,
+) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(px(24.))
+        .px(px(7.))
+        .rounded_md()
+        .text_size(px(10.5))
+        .font_weight(FontWeight::MEDIUM)
+        .bg(hsla(0.0, 0.0, 1.0, 0.07))
+        .text_color(if active { ACCENT } else { TEXT })
+        .when(active, |el| el.bg(hsla(0.58, 0.9, 0.55, 0.22)))
+        .hover(|style| style.bg(hsla(0.0, 0.0, 1.0, 0.16)))
+        .cursor_pointer()
+        .child(label.into())
 }
 
 /// Top borderless title bar: app mark, media title, hardware-decoding badge
@@ -178,6 +211,14 @@ pub fn render_title_bar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyE
                         }
                     }),
                 )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.show_controls(cx);
+                        window.show_window_menu(event.position);
+                    }),
+                )
                 .child(
                     div()
                         .flex()
@@ -213,6 +254,24 @@ pub fn render_title_bar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyE
                 .flex_row()
                 .items_center()
                 .gap(px(2.))
+                .child(
+                    window_button(
+                        "title-pin",
+                        if view.always_on_top {
+                            IconName::PinOff
+                        } else {
+                            IconName::Pin
+                        },
+                        false,
+                    )
+                    .when(view.always_on_top, |el| {
+                        el.text_color(ACCENT).bg(hsla(0.58, 0.9, 0.55, 0.22))
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.toggle_always_on_top(window, cx);
+                    })),
+                )
                 .child(
                     window_button("title-sidebar", sidebar_icon, false)
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
@@ -284,6 +343,64 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
         || snapshot.active_secondary_subtitle_track.is_some();
     let speed_label = format_speed(snapshot.speed);
 
+    let seek_wrap = {
+        let mut wrapper = div().relative().flex_1().min_w(px(120.));
+        if duration > 0.0 {
+            if let (Some(a), Some(b)) = (snapshot.ab_loop_a, snapshot.ab_loop_b) {
+                let start = (a / duration).clamp(0.0, 1.0) as f32;
+                let end = (b / duration).clamp(0.0, 1.0) as f32;
+                if end > start {
+                    wrapper = wrapper.child(
+                        div()
+                            .absolute()
+                            .left(relative(start))
+                            .w(relative(end - start))
+                            .top(px(9.))
+                            .h(px(6.))
+                            .rounded_full()
+                            .bg(hsla(0.58, 0.9, 0.55, 0.42)),
+                    );
+                }
+            } else if let Some(a) = snapshot.ab_loop_a {
+                let position = (a / duration).clamp(0.0, 1.0) as f32;
+                wrapper = wrapper.child(
+                    div()
+                        .absolute()
+                        .left(relative(position))
+                        .top(px(5.))
+                        .h(px(14.))
+                        .w(px(2.))
+                        .bg(ACCENT),
+                );
+            }
+        }
+        wrapper = wrapper.child(
+            Slider::new(&view.seek_slider)
+                .w_full()
+                .tab_stop(false)
+                .accessibility_label("Seek"),
+        );
+        if duration > 0.0 {
+            for chapter in snapshot
+                .chapters
+                .iter()
+                .filter(|chapter| chapter.start_secs > 0.0 && chapter.start_secs < duration)
+            {
+                let fraction = (chapter.start_secs / duration).clamp(0.0, 1.0) as f32;
+                wrapper = wrapper.child(
+                    div()
+                        .absolute()
+                        .left(relative(fraction))
+                        .top(px(5.))
+                        .h(px(14.))
+                        .w(px(1.5))
+                        .bg(hsla(0.0, 0.0, 1.0, 0.45)),
+                );
+            }
+        }
+        wrapper
+    };
+
     let seek_row = div()
         .flex()
         .flex_row()
@@ -298,14 +415,7 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
                 .text_color(TEXT)
                 .child(time_now),
         )
-        .child(
-            div().flex_1().min_w(px(120.)).child(
-                Slider::new(&view.seek_slider)
-                    .w_full()
-                    .tab_stop(false)
-                    .accessibility_label("Seek"),
-            ),
-        )
+        .child(seek_wrap)
         .child(
             div()
                 .w(px(48.))
@@ -317,26 +427,46 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
                 .child(time_total),
         );
 
-    let transport = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(4.))
-        .child(
-            icon_button(
-                "hud-play",
-                if playing {
-                    IconName::Pause
-                } else {
-                    IconName::Play
+    let paused_on_video = snapshot.status == PlaybackStatus::Paused
+        && snapshot.has_video
+        && snapshot.source.is_some();
+    let mut transport = div().flex().flex_row().items_center().gap(px(4.));
+    if paused_on_video {
+        transport = transport.child(
+            compact_icon_button("hud-step-back", IconName::StepBack).on_click(cx.listener(
+                |this, _, _, cx| {
+                    let events = this.controller.frame_step_backward();
+                    this.apply_and_show(events, cx);
                 },
-                false,
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                let events = this.controller.toggle_pause();
-                this.apply_and_show(events, cx);
-            })),
+            )),
+        );
+    }
+    transport = transport.child(
+        icon_button(
+            "hud-play",
+            if playing {
+                IconName::Pause
+            } else {
+                IconName::Play
+            },
+            false,
         )
+        .on_click(cx.listener(|this, _, _, cx| {
+            let events = this.controller.toggle_pause();
+            this.apply_and_show(events, cx);
+        })),
+    );
+    if paused_on_video {
+        transport = transport.child(
+            compact_icon_button("hud-step-forward", IconName::StepForward).on_click(cx.listener(
+                |this, _, _, cx| {
+                    let events = this.controller.frame_step_forward();
+                    this.apply_and_show(events, cx);
+                },
+            )),
+        );
+    }
+    transport = transport
         .child(
             icon_button("hud-prev", IconName::SkipBack, false).on_click(cx.listener(
                 |this, _, _, cx| {
@@ -354,11 +484,13 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
             )),
         );
 
-    let extras = div()
+    let ab_active = snapshot.ab_loop_a.is_some() || snapshot.ab_loop_b.is_some();
+    let video_loaded = snapshot.has_video && snapshot.source.is_some();
+    let mut extras = div()
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(4.))
+        .gap(px(3.))
         .child(
             icon_button("hud-mute", mute_icon, snapshot.muted).on_click(cx.listener(
                 |this, _, _, cx| {
@@ -368,14 +500,14 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
             )),
         )
         .child(
-            div().w(px(92.)).child(
+            div().w(px(84.)).child(
                 Slider::new(&view.volume_slider)
                     .w_full()
                     .tab_stop(false)
                     .accessibility_label("Volume"),
             ),
         )
-        .child(div().w(px(6.)))
+        .child(div().w(px(4.)))
         .child(
             text_button(
                 "hud-speed",
@@ -394,12 +526,51 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
         )
         .child(
             icon_button(
+                "hud-video",
+                IconName::SlidersHorizontal,
+                view.open_menu == Some(MenuKind::Video),
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(MenuKind::Video, cx))),
+        )
+        .child(
+            icon_button(
                 "hud-subtitles",
                 IconName::Captions,
                 view.open_menu == Some(MenuKind::Subtitles) || has_subtitle,
             )
             .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(MenuKind::Subtitles, cx))),
-        )
+        );
+    if !snapshot.chapters.is_empty() {
+        extras = extras.child(
+            icon_button(
+                "hud-chapters",
+                IconName::ListOrdered,
+                view.open_menu == Some(MenuKind::Chapters),
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(MenuKind::Chapters, cx))),
+        );
+    }
+    if video_loaded {
+        extras = extras.child(
+            icon_button("hud-screenshot", IconName::Camera, false).on_click(cx.listener(
+                |this, _, _, cx| {
+                    let events = this.controller.take_screenshot(ScreenshotMode::Subtitles);
+                    this.apply_and_show(events, cx);
+                },
+            )),
+        );
+    }
+    if ab_active {
+        extras = extras.child(
+            text_button("hud-ab-loop", "A-B".to_string(), true).on_click(cx.listener(
+                |this, _, _, cx| {
+                    let events = this.controller.cycle_ab_loop();
+                    this.apply_and_show(events, cx);
+                },
+            )),
+        );
+    }
+    extras = extras
         .child(
             icon_button(
                 "hud-repeat",
@@ -517,7 +688,7 @@ fn menu_row(
         .into_any_element()
 }
 
-fn small_pill(id: &'static str, label: &'static str) -> gpui::Stateful<Div> {
+fn small_pill(id: impl Into<gpui::ElementId>, label: &'static str) -> gpui::Stateful<Div> {
     div()
         .id(id)
         .flex()
@@ -590,6 +761,174 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     },
                 ));
             }
+
+            rows.push(menu_header("Audio Delay"));
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .py(px(6.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.))
+                    .rounded_md()
+                    .bg(hsla(0.0, 0.0, 1.0, 0.06))
+                    .text_size(px(12.))
+                    .text_color(TEXT)
+                    .child(div().flex_1().child("Audio Delay"))
+                    .child(small_pill("audio-delay-minus", "−").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.adjust_audio_delay(-AUDIO_DELAY_STEP_SECS);
+                            this.apply_and_show(events, cx);
+                        },
+                    )))
+                    .child(
+                        div()
+                            .w(px(46.))
+                            .flex()
+                            .justify_center()
+                            .text_size(px(11.5))
+                            .text_color(ACCENT)
+                            .child(format!("{:+.2}s", snapshot.audio_delay)),
+                    )
+                    .child(small_pill("audio-delay-plus", "+").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.adjust_audio_delay(AUDIO_DELAY_STEP_SECS);
+                            this.apply_and_show(events, cx);
+                        },
+                    )))
+                    .child(
+                        text_button("audio-delay-reset", "Reset".into(), false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                let events = this.controller.reset_audio_delay();
+                                this.apply_and_show(events, cx);
+                            }),
+                        ),
+                    )
+                    .into_any_element(),
+            );
+
+            rows.push(menu_header("Audio Equalizer"));
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .text_size(px(12.))
+                    .text_color(TEXT)
+                    .child(div().flex_1().child("Enable"))
+                    .child(
+                        Switch::new("audio-eq-enable")
+                            .checked(snapshot.audio_eq.enabled)
+                            .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                cx.stop_propagation();
+                                let mut eq = this.controller.snapshot().audio_eq;
+                                if eq.enabled == *checked {
+                                    return;
+                                }
+                                eq.enabled = *checked;
+                                let events = this.controller.set_audio_equalizer(eq);
+                                this.apply_and_show(events, cx);
+                            })),
+                    )
+                    .into_any_element(),
+            );
+            let preset_chips = AudioEqPreset::ALL
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(index, preset)| {
+                    let selected = snapshot.audio_eq.preset == preset;
+                    chip_button(("audio-eq-preset", index), preset.label(), selected).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.set_audio_eq_preset(preset);
+                            this.apply_and_show(events, cx);
+                        }),
+                    )
+                })
+                .collect::<Vec<_>>();
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .pb(px(4.))
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(4.))
+                    .children(preset_chips)
+                    .into_any_element(),
+            );
+            for (band, freq) in EQ_BAND_FREQS.iter().copied().enumerate() {
+                let gain = snapshot.audio_eq.bands[band];
+                rows.push(
+                    div()
+                        .mx(px(4.))
+                        .px(px(8.))
+                        .py(px(3.))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.))
+                        .rounded_md()
+                        .text_size(px(11.5))
+                        .text_color(TEXT)
+                        .child(div().flex_1().child(format!("{} Hz", freq as u32)))
+                        .child(small_pill(("audio-eq-band-minus", band), "−").on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                let events = this.controller.adjust_audio_eq_band(band, -1.0);
+                                this.apply_and_show(events, cx);
+                            }),
+                        ))
+                        .child(
+                            div()
+                                .w(px(52.))
+                                .flex()
+                                .justify_center()
+                                .text_color(ACCENT)
+                                .child(format!("{gain:+.1} dB")),
+                        )
+                        .child(
+                            small_pill(("audio-eq-band-plus", band), "+").on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    let events = this.controller.adjust_audio_eq_band(band, 1.0);
+                                    this.apply_and_show(events, cx);
+                                },
+                            )),
+                        )
+                        .into_any_element(),
+                );
+            }
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .py(px(2.))
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .child(
+                        text_button("audio-eq-reset", "Reset Equalizer".into(), false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                let events = this.controller.reset_audio_equalizer();
+                                this.apply_and_show(events, cx);
+                            }),
+                        ),
+                    )
+                    .into_any_element(),
+            );
         }
         MenuKind::Subtitles => {
             rows.push(menu_header("Primary Subtitle"));
@@ -704,6 +1043,399 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     this.load_subtitle_dialog(cx);
                 },
             ));
+        }
+        MenuKind::Chapters => {
+            rows.push(menu_header("Chapters"));
+            let current = snapshot.active_chapter_index();
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(text_button("chapters-prev", "Prev".into(), false).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.previous_chapter();
+                            this.apply_and_show(events, cx);
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .justify_center()
+                            .text_size(px(11.5))
+                            .text_color(TEXT_MUTED)
+                            .child(match current {
+                                Some(index) => {
+                                    format!("{} / {}", index + 1, snapshot.chapters.len())
+                                }
+                                None => format!("– / {}", snapshot.chapters.len()),
+                            }),
+                    )
+                    .child(text_button("chapters-next", "Next".into(), false).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.next_chapter();
+                            this.apply_and_show(events, cx);
+                        }),
+                    ))
+                    .into_any_element(),
+            );
+            if snapshot.chapters.is_empty() {
+                rows.push(
+                    div()
+                        .px(px(12.))
+                        .py(px(8.))
+                        .text_size(px(12.))
+                        .text_color(TEXT_MUTED)
+                        .child("No chapters in this media")
+                        .into_any_element(),
+                );
+            }
+            for (index, chapter) in snapshot.chapters.iter().enumerate() {
+                let title = chapter.title.trim();
+                let label = if title.is_empty() {
+                    format_duration(chapter.start_secs)
+                } else {
+                    format!("{} · {}", format_duration(chapter.start_secs), title)
+                };
+                rows.push(menu_row(
+                    ("chapter-option", index),
+                    label,
+                    current == Some(index),
+                    cx,
+                    move |this, cx| {
+                        this.open_menu = None;
+                        let events = this.controller.jump_to_chapter(index);
+                        this.apply_and_show(events, cx);
+                    },
+                ));
+            }
+        }
+        MenuKind::Video => {
+            let transform = snapshot.video_transform;
+            let adjustments = snapshot.video_adjustments;
+            let geometry_modified = transform.rotation.degrees() != 0
+                || transform.flip_h
+                || transform.flip_v
+                || transform.aspect != AspectRatio::Auto;
+
+            rows.push(menu_header("Geometry"));
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(px(12.))
+                    .text_color(TEXT)
+                    .child(div().flex_1().child("Rotate"))
+                    .child(
+                        text_button(
+                            "video-rotate",
+                            transform.rotation.label().to_string(),
+                            transform.rotation.degrees() != 0,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.rotate_video();
+                            this.apply_and_show(events, cx);
+                        })),
+                    )
+                    .into_any_element(),
+            );
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .py(px(2.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(12.))
+                            .text_color(TEXT)
+                            .child("Flip"),
+                    )
+                    .child(
+                        text_button("video-flip-h", "Flip H".into(), transform.flip_h).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                let events = this.controller.toggle_flip_horizontal();
+                                this.apply_and_show(events, cx);
+                            }),
+                        ),
+                    )
+                    .child(
+                        text_button("video-flip-v", "Flip V".into(), transform.flip_v).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                let events = this.controller.toggle_flip_vertical();
+                                this.apply_and_show(events, cx);
+                            }),
+                        ),
+                    )
+                    .into_any_element(),
+            );
+            rows.push(menu_header("Aspect Ratio"));
+            let aspect_chips = AspectRatio::ALL
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(index, aspect)| {
+                    let active = transform.aspect == aspect;
+                    chip_button(("video-aspect", index), aspect.label(), active).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.set_aspect_ratio(aspect);
+                            this.apply_and_show(events, cx);
+                        }),
+                    )
+                })
+                .collect::<Vec<_>>();
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .pb(px(4.))
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(4.))
+                    .children(aspect_chips)
+                    .into_any_element(),
+            );
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .py(px(2.))
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .child(
+                        text_button(
+                            "video-transform-reset",
+                            "Reset Geometry".into(),
+                            geometry_modified,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.reset_video_transform();
+                            this.apply_and_show(events, cx);
+                        })),
+                    )
+                    .into_any_element(),
+            );
+
+            rows.push(menu_header("Color"));
+            let color_fields = [
+                ("Brightness", adjustments.brightness),
+                ("Contrast", adjustments.contrast),
+                ("Saturation", adjustments.saturation),
+                ("Gamma", adjustments.gamma),
+                ("Hue", adjustments.hue),
+            ];
+            for (index, (label, value)) in color_fields.into_iter().enumerate() {
+                rows.push(
+                    div()
+                        .mx(px(4.))
+                        .px(px(8.))
+                        .py(px(3.))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.))
+                        .rounded_md()
+                        .text_size(px(11.5))
+                        .text_color(TEXT)
+                        .child(div().flex_1().child(label))
+                        .child(
+                            small_pill(("video-color-minus", index), "−").on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    let events = match index {
+                                        0 => this.controller.adjust_video_brightness(-5.0),
+                                        1 => this.controller.adjust_video_contrast(-5.0),
+                                        2 => this.controller.adjust_video_saturation(-5.0),
+                                        3 => this.controller.adjust_video_gamma(-5.0),
+                                        _ => this.controller.adjust_video_hue(-5.0),
+                                    };
+                                    this.apply_and_show(events, cx);
+                                },
+                            )),
+                        )
+                        .child(
+                            div()
+                                .w(px(42.))
+                                .flex()
+                                .justify_center()
+                                .text_color(ACCENT)
+                                .child(format!("{value:+.0}")),
+                        )
+                        .child(
+                            small_pill(("video-color-plus", index), "+").on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    let events = match index {
+                                        0 => this.controller.adjust_video_brightness(5.0),
+                                        1 => this.controller.adjust_video_contrast(5.0),
+                                        2 => this.controller.adjust_video_saturation(5.0),
+                                        3 => this.controller.adjust_video_gamma(5.0),
+                                        _ => this.controller.adjust_video_hue(5.0),
+                                    };
+                                    this.apply_and_show(events, cx);
+                                },
+                            )),
+                        )
+                        .into_any_element(),
+                );
+            }
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .py(px(2.))
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .child(
+                        text_button(
+                            "video-color-reset",
+                            "Reset Color".into(),
+                            !adjustments.is_default(),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.reset_video_adjustments();
+                            this.apply_and_show(events, cx);
+                        })),
+                    )
+                    .into_any_element(),
+            );
+
+            rows.push(menu_header("Playback Tools"));
+            let ab_state = match (snapshot.ab_loop_a, snapshot.ab_loop_b) {
+                (Some(a), Some(b)) => {
+                    format!("{} – {}", format_duration(a), format_duration(b))
+                }
+                (Some(a), None) => format!("A {}", format_duration(a)),
+                _ => "Off".to_string(),
+            };
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(px(11.5))
+                    .text_color(TEXT)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .child(format!("A-B Loop · {ab_state}")),
+                    )
+                    .child(
+                        text_button("video-ab-cycle", "Cycle".into(), false).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                cx.stop_propagation();
+                                let events = this.controller.cycle_ab_loop();
+                                this.apply_and_show(events, cx);
+                            },
+                        )),
+                    )
+                    .child(
+                        text_button("video-ab-clear", "Clear".into(), false).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                cx.stop_propagation();
+                                let events = this.controller.clear_ab_loop();
+                                this.apply_and_show(events, cx);
+                            },
+                        )),
+                    )
+                    .into_any_element(),
+            );
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(px(11.5))
+                    .text_color(TEXT)
+                    .child(div().flex_1().child("Frame Step"))
+                    .child(
+                        text_button("video-frame-back", "-1 Frame".into(), false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                let events = this.controller.frame_step_backward();
+                                this.apply_and_show(events, cx);
+                            }),
+                        ),
+                    )
+                    .child(
+                        text_button("video-frame-forward", "+1 Frame".into(), false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                let events = this.controller.frame_step_forward();
+                                this.apply_and_show(events, cx);
+                            }),
+                        ),
+                    )
+                    .into_any_element(),
+            );
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(px(11.5))
+                    .text_color(TEXT)
+                    .child(div().flex_1().child("Screenshot"))
+                    .child(
+                        text_button("video-shot-subtitles", "With Subs".into(), false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                let events =
+                                    this.controller.take_screenshot(ScreenshotMode::Subtitles);
+                                this.apply_and_show(events, cx);
+                            }),
+                        ),
+                    )
+                    .child(
+                        text_button("video-shot-video", "Video Only".into(), false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                let events = this.controller.take_screenshot(ScreenshotMode::Video);
+                                this.apply_and_show(events, cx);
+                            }),
+                        ),
+                    )
+                    .into_any_element(),
+            );
         }
         MenuKind::HwDec => {
             rows.push(menu_header("Hardware Decoding"));

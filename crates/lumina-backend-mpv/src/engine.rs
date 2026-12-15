@@ -17,13 +17,14 @@ use libmpv2::events::{Event, PropertyData};
 use libmpv2::{Format, Mpv, MpvInitializer};
 use libmpv2_sys as sys;
 use lumina_core::{
-    Config, CoreError, EofReason, HwDecMode, MediaMetadata, MediaSource, MediaStats,
-    PlaybackBackend, PlaybackCommand, PlaybackEvent, PlaybackStatus, SubtitleConfig, TrackInfo,
-    TrackType, clamp_speed, clamp_volume,
+    AudioEqualizer, ChapterInfo, Config, CoreError, EQ_BAND_FREQS, EofReason, HwDecMode,
+    MediaMetadata, MediaSource, MediaStats, PlaybackBackend, PlaybackCommand, PlaybackEvent,
+    PlaybackStatus, ScreenshotMode, SubtitleConfig, TrackInfo, TrackType, VideoAdjustments,
+    VideoTransform, clamp_audio_delay, clamp_speed, clamp_volume,
 };
 use parking_lot::Mutex;
 
-use crate::frame::FrameExchange;
+use crate::frame::{FrameExchange, VideoFrame};
 use crate::renderer_egl::EglRenderer;
 use crate::renderer_sw::SwRenderer;
 
@@ -41,6 +42,8 @@ const OBS_EOF_REACHED: u64 = 7;
 const OBS_PAUSED_FOR_CACHE: u64 = 8;
 /// `cache-buffering-state` reports the buffering percentage (0-100).
 const OBS_CACHE_BUFFERING: u64 = 9;
+/// `chapter` reports the current zero-based chapter index (or -1).
+const OBS_CHAPTER: u64 = 10;
 
 /// How often diagnostics are polled while a file is loaded.
 const STATS_INTERVAL: Duration = Duration::from_millis(250);
@@ -359,6 +362,13 @@ struct EngineState {
     viewport: (u32, u32),
     buffering: bool,
     buffering_percent: Option<u8>,
+    chapters: Vec<ChapterInfo>,
+    video_transform: VideoTransform,
+    /// Session-scoped color adjustments retained across file loads.
+    video_adjustments: VideoAdjustments,
+    /// Session-scoped equalizer retained across file loads.
+    audio_eq: AudioEqualizer,
+    audio_delay: f64,
 }
 
 impl EngineState {
@@ -379,6 +389,11 @@ impl EngineState {
             viewport: config.initial_viewport,
             buffering: false,
             buffering_percent: None,
+            chapters: Vec::new(),
+            video_transform: VideoTransform::default(),
+            video_adjustments: VideoAdjustments::default(),
+            audio_eq: AudioEqualizer::default(),
+            audio_delay: 0.0,
         }
     }
 }
@@ -646,6 +661,7 @@ fn engine_thread(
         ("eof-reached", Format::Flag, OBS_EOF_REACHED),
         ("paused-for-cache", Format::Flag, OBS_PAUSED_FOR_CACHE),
         ("cache-buffering-state", Format::Int64, OBS_CACHE_BUFFERING),
+        ("chapter", Format::Int64, OBS_CHAPTER),
     ] {
         if let Err(err) = mpv.observe_property(name, format, id) {
             tracing::warn!(%err, property = name, "failed to observe libmpv property");
@@ -698,7 +714,14 @@ fn engine_thread(
         loop {
             match command_rx.try_recv() {
                 Ok(EngineMessage::Command(command)) => {
-                    handle_command(&mpv, &mut renderer, &mut state, command, &event_hub);
+                    handle_command(
+                        &mpv,
+                        &mut renderer,
+                        &mut state,
+                        command,
+                        &event_hub,
+                        &frames,
+                    );
                 }
                 Ok(EngineMessage::Shutdown) | Err(TryRecvError::Disconnected) => break 'engine,
                 Err(TryRecvError::Empty) => break,
@@ -789,7 +812,14 @@ fn engine_thread(
                 match message {
                     Ok(EngineMessage::Shutdown) | Err(_) => break 'engine,
                     Ok(EngineMessage::Command(command)) => {
-                        handle_command(&mpv, &mut renderer, &mut state, command, &event_hub);
+                        handle_command(
+                            &mpv,
+                            &mut renderer,
+                            &mut state,
+                            command,
+                            &event_hub,
+                            &frames,
+                        );
                     }
                 }
             }
@@ -846,12 +876,222 @@ fn report_command_result(
     }
 }
 
+/// Build the labeled libmpv audio filter for a five-band equalizer. Bands
+/// within 0.0001 dB of zero are omitted; disabled or flat equalizers return
+/// `None` so the `@lumina_eq` filter can be removed.
+pub fn build_audio_eq_filter(eq: &AudioEqualizer) -> Option<String> {
+    if !eq.enabled {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for (freq, gain) in EQ_BAND_FREQS.iter().copied().zip(eq.bands.iter().copied()) {
+        if gain.abs() < 1e-4 {
+            continue;
+        }
+        parts.push(format!("equalizer=f={freq}:t=q:w=1.4:g={gain}"));
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(format!("@lumina_eq:lavfi=[{}]", parts.join(",")))
+    }
+}
+
+fn set_labeled_filter(
+    mpv: &Mpv,
+    chain: &str,
+    label: &str,
+    filter: Option<String>,
+    event_hub: &EventHub<PlaybackEvent>,
+) {
+    let remove_target = format!("@{label}");
+    let _ = mpv.command(chain, &["remove", remove_target.as_str()]);
+    if let Some(filter) = filter {
+        report_command_result(
+            chain,
+            mpv.command(chain, &["add", filter.as_str()]),
+            event_hub,
+        );
+    }
+}
+
+fn apply_audio_eq_filter(mpv: &Mpv, eq: &AudioEqualizer, event_hub: &EventHub<PlaybackEvent>) {
+    set_labeled_filter(mpv, "af", "lumina_eq", build_audio_eq_filter(eq), event_hub);
+}
+
+fn apply_flip_filters(mpv: &Mpv, transform: VideoTransform, event_hub: &EventHub<PlaybackEvent>) {
+    let hflip = transform.flip_h.then(|| "@lumina_hflip:hflip".to_string());
+    set_labeled_filter(mpv, "vf", "lumina_hflip", hflip, event_hub);
+    let vflip = transform.flip_v.then(|| "@lumina_vflip:vflip".to_string());
+    set_labeled_filter(mpv, "vf", "lumina_vflip", vflip, event_hub);
+}
+
+fn apply_color_properties(
+    mpv: &Mpv,
+    adjustments: VideoAdjustments,
+    event_hub: Option<&EventHub<PlaybackEvent>>,
+) {
+    for (name, value) in [
+        ("brightness", adjustments.brightness),
+        ("contrast", adjustments.contrast),
+        ("saturation", adjustments.saturation),
+        ("gamma", adjustments.gamma),
+        ("hue", adjustments.hue),
+    ] {
+        let result = mpv.set_property(name, value);
+        if let Some(event_hub) = event_hub {
+            report_command_result(name, result, event_hub);
+        } else if let Err(err) = result {
+            tracing::debug!(%err, property = name, "failed to apply color adjustment");
+        }
+    }
+}
+
+/// Encode a rendered BGRA frame to PNG or JPEG (chosen by the destination
+/// extension), swizzling BGRA to RGBA for the `image` crate.
+pub fn encode_bgra_frame(frame: &VideoFrame, path: &Path) -> Result<(), String> {
+    if !frame.is_consistent() {
+        return Err("frame has inconsistent dimensions or pixel buffer".to_string());
+    }
+    let width = frame.width;
+    let height = frame.height;
+    let row_bytes = width as usize * 4;
+    let stride = frame.stride as usize;
+    let mut rgba = vec![0u8; row_bytes * height as usize];
+    for row in 0..height as usize {
+        let src_start = row * stride;
+        let dst_start = row * row_bytes;
+        let src = &frame.pixels[src_start..src_start + row_bytes];
+        let dst = &mut rgba[dst_start..dst_start + row_bytes];
+        for (src_px, dst_px) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+            dst_px[0] = src_px[2];
+            dst_px[1] = src_px[1];
+            dst_px[2] = src_px[0];
+            dst_px[3] = src_px[3];
+        }
+    }
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(parent).map_err(|err| {
+            format!(
+                "failed to create screenshot directory {}: {err}",
+                parent.display()
+            )
+        })?;
+    }
+    let is_jpeg = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg"));
+    if is_jpeg {
+        let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
+        for pixel in rgba.chunks_exact(4) {
+            rgb.extend_from_slice(&pixel[..3]);
+        }
+        let image = image::RgbImage::from_raw(width, height, rgb)
+            .ok_or_else(|| "failed to allocate JPEG image buffer".to_string())?;
+        image
+            .save(path)
+            .map_err(|err| format!("failed to encode JPEG: {err}"))
+    } else {
+        let image = image::RgbaImage::from_raw(width, height, rgba)
+            .ok_or_else(|| "failed to allocate PNG image buffer".to_string())?;
+        image
+            .save(path)
+            .map_err(|err| format!("failed to encode PNG: {err}"))
+    }
+}
+
+fn wait_for_screenshot_file(path: &Path, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if std::fs::metadata(path)
+            .map(|meta| meta.is_file() && meta.len() > 0)
+            .unwrap_or(false)
+        {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn take_screenshot(
+    mpv: &Mpv,
+    renderer: &mut Renderer<'_>,
+    state: &mut EngineState,
+    path: &Path,
+    mode: ScreenshotMode,
+    event_hub: &EventHub<PlaybackEvent>,
+    frames: &FrameExchange,
+) {
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        && let Err(err) = std::fs::create_dir_all(parent)
+    {
+        event_hub.publish(&PlaybackEvent::ScreenshotFailed(format!(
+            "failed to create screenshot directory {}: {err}",
+            parent.display()
+        )));
+        return;
+    }
+
+    let path_string = path.to_string_lossy().into_owned();
+    let mpv_saved = match mpv.command(
+        "screenshot-to-file",
+        &[path_string.as_str(), mode.as_mpv_arg()],
+    ) {
+        Ok(()) => wait_for_screenshot_file(path, Duration::from_millis(500)),
+        Err(err) => {
+            tracing::debug!(%err, "libmpv screenshot-to-file failed; using frame fallback");
+            false
+        }
+    };
+    if mpv_saved {
+        event_hub.publish(&PlaybackEvent::ScreenshotSaved(path.to_path_buf()));
+        return;
+    }
+
+    let mut latest = frames.peek_latest();
+    if latest.is_none() && state.media_loaded && state.has_video {
+        let mut ignore_notify = |_generation: u64| {};
+        if let Err(err) = renderer.render(frames, &mut ignore_notify) {
+            tracing::debug!(%err, "failed to render frame for screenshot fallback");
+        } else if let Err(err) = renderer.flush_pending(frames, &mut ignore_notify) {
+            tracing::debug!(%err, "failed to flush frame for screenshot fallback");
+        }
+        latest = frames.peek_latest();
+    }
+
+    match latest {
+        Some(frame) if frame.is_consistent() => match encode_bgra_frame(&frame, path) {
+            Ok(()) => {
+                event_hub.publish(&PlaybackEvent::ScreenshotSaved(path.to_path_buf()));
+            }
+            Err(message) => {
+                event_hub.publish(&PlaybackEvent::ScreenshotFailed(message));
+            }
+        },
+        _ => {
+            event_hub.publish(&PlaybackEvent::ScreenshotFailed(
+                "libmpv screenshot failed and no rendered frame is available".to_string(),
+            ));
+        }
+    }
+}
+
 fn handle_command(
     mpv: &Mpv,
     renderer: &mut Renderer<'_>,
     state: &mut EngineState,
     command: PlaybackCommand,
     event_hub: &EventHub<PlaybackEvent>,
+    frames: &FrameExchange,
 ) {
     tracing::debug!(?command, "handling playback command");
     match command {
@@ -878,12 +1118,24 @@ fn handle_command(
             state.last_tracks = None;
             state.last_stats = None;
             state.last_stats_at = None;
+            state.chapters.clear();
+            state.video_transform = VideoTransform::default();
+            state.audio_delay = 0.0;
 
             let _ = mpv.set_property("pause", false);
             let _ = mpv.set_property("sub-delay", 0.0);
+            let _ = mpv.set_property("audio-delay", 0.0);
+            let _ = mpv.set_property("video-rotate", 0i64);
+            let _ = mpv.set_property("video-aspect-override", "-1");
+            let _ = mpv.set_property("ab-loop-a", "no");
+            let _ = mpv.set_property("ab-loop-b", "no");
+            let _ = mpv.command("vf", &["remove", "@lumina_hflip"]);
+            let _ = mpv.command("vf", &["remove", "@lumina_vflip"]);
             let _ = mpv.set_property("secondary-sid", "no");
             let _ = mpv.set_property("sid", "auto");
             let _ = mpv.set_property("aid", "auto");
+            // Session-scoped color adjustments remain active across files.
+            apply_color_properties(mpv, state.video_adjustments, None);
 
             let result = match start_position_secs.filter(|p| p.is_finite() && *p > 0.0) {
                 Some(position) => mpv.command(
@@ -1045,6 +1297,112 @@ fn handle_command(
                 }
             }
         }
+        PlaybackCommand::SeekChapter(index) => {
+            if state.media_loaded
+                && let Some(chapter) = state.chapters.get(index).cloned()
+            {
+                state.last_position = chapter.start_secs;
+                report_command_result(
+                    "seek chapter",
+                    mpv.command(
+                        "seek",
+                        &[&format!("{:.3}", chapter.start_secs), "absolute+exact"],
+                    ),
+                    event_hub,
+                );
+            }
+        }
+        PlaybackCommand::SetAbLoop { a, b } => {
+            let normalize = |value: Option<f64>| {
+                value
+                    .filter(|value| value.is_finite())
+                    .map(|value| value.max(0.0))
+            };
+            let a = normalize(a);
+            let b = normalize(b);
+            let value_string = |value: Option<f64>| match value {
+                Some(value) => format!("{value:.3}"),
+                None => "no".to_string(),
+            };
+            report_command_result(
+                "ab-loop-a",
+                mpv.set_property("ab-loop-a", value_string(a)),
+                event_hub,
+            );
+            report_command_result(
+                "ab-loop-b",
+                mpv.set_property("ab-loop-b", value_string(b)),
+                event_hub,
+            );
+            if let (Some(a_value), Some(b_value)) = (a, b)
+                && state.last_position > b_value
+            {
+                state.last_position = a_value;
+                report_command_result(
+                    "ab-loop seek",
+                    mpv.command("seek", &[&format!("{a_value:.3}"), "absolute+exact"]),
+                    event_hub,
+                );
+            }
+        }
+        PlaybackCommand::TakeScreenshot { path, mode } => {
+            take_screenshot(mpv, renderer, state, &path, mode, event_hub, frames);
+        }
+        PlaybackCommand::FrameStepForward => {
+            if state.media_loaded && state.has_video {
+                report_command_result("frame-step", mpv.command("frame-step", &[]), event_hub);
+                state.force_redraw = true;
+            }
+        }
+        PlaybackCommand::FrameStepBackward => {
+            if state.media_loaded && state.has_video {
+                report_command_result(
+                    "frame-back-step",
+                    mpv.command("frame-back-step", &[]),
+                    event_hub,
+                );
+                state.force_redraw = true;
+            }
+        }
+        PlaybackCommand::SetVideoTransform(transform) => {
+            state.video_transform = transform;
+            report_command_result(
+                "video-rotate",
+                mpv.set_property("video-rotate", transform.rotation.degrees() as i64),
+                event_hub,
+            );
+            report_command_result(
+                "video-aspect-override",
+                mpv.set_property("video-aspect-override", transform.aspect.mpv_value()),
+                event_hub,
+            );
+            apply_flip_filters(mpv, transform, event_hub);
+            if state.media_loaded && state.has_video {
+                state.force_redraw = true;
+            }
+        }
+        PlaybackCommand::SetVideoAdjustments(adjustments) => {
+            let adjustments = adjustments.clamped();
+            state.video_adjustments = adjustments;
+            apply_color_properties(mpv, adjustments, Some(event_hub));
+            if state.media_loaded && state.has_video {
+                state.force_redraw = true;
+            }
+        }
+        PlaybackCommand::SetAudioDelay(delay) => {
+            let delay = clamp_audio_delay(delay);
+            state.audio_delay = delay;
+            report_command_result(
+                "audio-delay",
+                mpv.set_property("audio-delay", delay),
+                event_hub,
+            );
+        }
+        PlaybackCommand::SetAudioEqualizer(eq) => {
+            let eq = eq.clamped();
+            state.audio_eq = eq;
+            apply_audio_eq_filter(mpv, &eq, event_hub);
+        }
     }
 }
 
@@ -1137,6 +1495,12 @@ fn handle_mpv_event(
                 let buffering = state.buffering;
                 set_buffering(state, buffering, percent, event_hub);
             }
+            (OBS_CHAPTER, PropertyData::Int64(chapter)) => {
+                if state.media_loaded {
+                    let index = usize::try_from(chapter).ok();
+                    event_hub.publish(&PlaybackEvent::CurrentChapterChanged(index));
+                }
+            }
             (OBS_EOF_REACHED, PropertyData::Flag(true)) => {
                 // With keep-open=yes mpv keeps the last frame on screen and
                 // defers MPV_EVENT_END_FILE; report EOF as soon as the
@@ -1183,6 +1547,24 @@ fn handle_mpv_event(
                 "FileLoaded track snapshot"
             );
             refresh_tracks_from_snapshot(state, &tracks, event_hub);
+
+            let chapters = match query_raw_chapters(mpv) {
+                Ok(chapters) => chapters,
+                Err(err) => {
+                    tracing::warn!(%err, "failed to query chapter-list after FileLoaded");
+                    Vec::new()
+                }
+            };
+            state.chapters = chapters.clone();
+            event_hub.publish(&PlaybackEvent::ChaptersUpdated(chapters));
+            let initial_chapter = mpv
+                .get_property::<i64>("chapter")
+                .ok()
+                .and_then(|chapter| usize::try_from(chapter).ok());
+            event_hub.publish(&PlaybackEvent::CurrentChapterChanged(initial_chapter));
+            // Session-scoped adjustments and equalizer survive file loads.
+            apply_color_properties(mpv, state.video_adjustments, None);
+            apply_audio_eq_filter(mpv, &state.audio_eq, event_hub);
 
             let video_track = tracks.video.first();
             let video_codec = video_track
@@ -1370,6 +1752,14 @@ unsafe fn node_as_i64(node: &sys::mpv_node) -> Option<i64> {
     }
 }
 
+unsafe fn node_as_f64(node: &sys::mpv_node) -> Option<f64> {
+    match node.format {
+        sys::mpv_format_MPV_FORMAT_DOUBLE => Some(unsafe { node.u.double_ }),
+        sys::mpv_format_MPV_FORMAT_INT64 => Some(unsafe { node.u.int64 as f64 }),
+        _ => None,
+    }
+}
+
 unsafe fn node_as_bool(node: &sys::mpv_node) -> Option<bool> {
     match node.format {
         sys::mpv_format_MPV_FORMAT_FLAG => Some(unsafe { node.u.flag } != 0),
@@ -1449,6 +1839,71 @@ unsafe fn parse_track_list(node: &sys::mpv_node) -> Result<Vec<RawTrack>, String
         });
     }
     Ok(tracks)
+}
+
+unsafe fn parse_chapter_list(node: &sys::mpv_node) -> Result<Vec<ChapterInfo>, String> {
+    if node.format != sys::mpv_format_MPV_FORMAT_NODE_ARRAY {
+        return Err("chapter-list is not an array".to_string());
+    }
+    // SAFETY: format guarantees `u.list` points to a valid node list.
+    let list_ptr = unsafe { node.u.list };
+    if list_ptr.is_null() {
+        return Ok(Vec::new());
+    }
+    let list = unsafe { &*list_ptr };
+    if list.num <= 0 || list.values.is_null() {
+        return Ok(Vec::new());
+    }
+    let values = unsafe { std::slice::from_raw_parts(list.values, list.num as usize) };
+    let mut chapters = Vec::with_capacity(values.len());
+    for item in values {
+        if item.format != sys::mpv_format_MPV_FORMAT_NODE_MAP {
+            continue;
+        }
+        // SAFETY: NODE_MAP guarantees `u.list` is a valid map.
+        let map_ptr = unsafe { item.u.list };
+        if map_ptr.is_null() {
+            continue;
+        }
+        let map = unsafe { &*map_ptr };
+        let title = unsafe { node_map_get(map, "title") }
+            .and_then(|node| unsafe { node_as_string(node) })
+            .map(|title| title.trim().to_string())
+            .unwrap_or_default();
+        let start_secs = unsafe { node_map_get(map, "time") }
+            .and_then(|node| unsafe { node_as_f64(node) })
+            .filter(|time| time.is_finite())
+            .map(|time| time.max(0.0))
+            .unwrap_or(0.0);
+        chapters.push(ChapterInfo {
+            index: chapters.len(),
+            title,
+            start_secs,
+        });
+    }
+    Ok(chapters)
+}
+
+/// Query `chapter-list` as a raw `mpv_node`.
+fn query_raw_chapters(mpv: &Mpv) -> Result<Vec<ChapterInfo>, String> {
+    let mut node = std::mem::MaybeUninit::<sys::mpv_node>::zeroed();
+    // SAFETY: valid handle, static property name, node is owned by us until
+    // mpv_free_node_contents.
+    let err = unsafe {
+        sys::mpv_get_property(
+            mpv.ctx.as_ptr(),
+            c"chapter-list".as_ptr(),
+            sys::mpv_format_MPV_FORMAT_NODE,
+            node.as_mut_ptr() as *mut c_void,
+        )
+    };
+    if err < 0 {
+        return Err(sys::mpv_error_str(err).to_string());
+    }
+    let mut node = unsafe { node.assume_init() };
+    let parsed = unsafe { parse_chapter_list(&node) };
+    unsafe { sys::mpv_free_node_contents(&mut node) };
+    parsed
 }
 
 /// Query `track-list` as a raw `mpv_node` (the safe libmpv2 API panics on
@@ -1718,6 +2173,59 @@ mod tests {
         assert!(!RendererKind::Software.is_gpu());
         assert!(RendererKind::EglPbo.label().contains("EGL"));
         assert!(RendererKind::Software.label().contains("Software"));
+    }
+
+    #[test]
+    fn audio_eq_filter_builds_labeled_lavfi_only_when_active() {
+        let mut eq = AudioEqualizer {
+            enabled: false,
+            preset: lumina_core::AudioEqPreset::BassBoost,
+            bands: [6.0, 4.0, 0.0, -1.0, -2.0],
+        };
+        assert_eq!(build_audio_eq_filter(&eq), None);
+        eq.enabled = true;
+        let filter = build_audio_eq_filter(&eq).expect("active filter");
+        assert!(filter.starts_with("@lumina_eq:lavfi=["));
+        assert!(filter.contains("equalizer=f=60:t=q:w=1.4:g=6"));
+        assert!(filter.contains("equalizer=f=230:t=q:w=1.4:g=4"));
+        assert!(filter.contains("equalizer=f=3600:t=q:w=1.4:g=-1"));
+        assert!(!filter.contains("f=910"));
+        assert!(filter.ends_with(']'));
+
+        let flat = AudioEqualizer {
+            enabled: true,
+            preset: lumina_core::AudioEqPreset::Flat,
+            bands: [0.0; 5],
+        };
+        assert_eq!(build_audio_eq_filter(&flat), None);
+    }
+
+    #[test]
+    fn bgra_frame_encodes_to_png_and_jpeg() {
+        // 2x1 stride-padded BGRA frame: red, then blue (with padding bytes).
+        let frame = VideoFrame::new(
+            2,
+            1,
+            12,
+            vec![0, 0, 255, 255, 255, 0, 0, 128, 9, 9, 9, 9],
+            crate::frame::PixelFormat::Bgra8,
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let png_path = dir.path().join("nested").join("frame.png");
+        encode_bgra_frame(&frame, &png_path).expect("png encode");
+        let decoded = image::open(&png_path).expect("decode png").to_rgba8();
+        assert_eq!(decoded.dimensions(), (2, 1));
+        assert_eq!(decoded.get_pixel(0, 0).0, [255, 0, 0, 255]);
+        assert_eq!(decoded.get_pixel(1, 0).0, [0, 0, 255, 128]);
+
+        let jpeg_path = dir.path().join("frame.jpg");
+        encode_bgra_frame(&frame, &jpeg_path).expect("jpeg encode");
+        let bytes = std::fs::read(&jpeg_path).unwrap();
+        assert!(bytes.starts_with(&[0xFF, 0xD8]));
+        assert!(bytes.len() > 16);
+
+        let bad = VideoFrame::new(2, 2, 8, vec![0; 4], crate::frame::PixelFormat::Bgra8);
+        assert!(encode_bgra_frame(&bad, &png_path).is_err());
     }
 
     #[test]

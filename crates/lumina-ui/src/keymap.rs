@@ -37,6 +37,18 @@ actions!(
         OpenSettings,
         NextTrack,
         PreviousTrack,
+        ChapterPrev,
+        ChapterNext,
+        AbLoop,
+        AbLoopClear,
+        Screenshot,
+        ScreenshotVideo,
+        FrameStepForward,
+        FrameStepBackward,
+        AudioDelayDown,
+        AudioDelayUp,
+        RotateVideo,
+        ToggleAlwaysOnTop,
         Quit,
     ]
 );
@@ -120,6 +132,18 @@ pub fn bindings(config: &Config) -> Vec<KeyBinding> {
         KeyBinding::new(key("open_settings", "ctrl-,"), OpenSettings, player),
         KeyBinding::new(key("next", "n"), NextTrack, player),
         KeyBinding::new(key("previous", "p"), PreviousTrack, player),
+        KeyBinding::new(key("chapter_prev", "pageup"), ChapterPrev, player),
+        KeyBinding::new(key("chapter_next", "pagedown"), ChapterNext, player),
+        KeyBinding::new(key("ab_loop", "b"), AbLoop, player),
+        KeyBinding::new(key("ab_loop_clear", "shift-b"), AbLoopClear, player),
+        KeyBinding::new(key("screenshot", "s"), Screenshot, player),
+        KeyBinding::new(key("screenshot_video", "shift-s"), ScreenshotVideo, player),
+        KeyBinding::new(key("frame_step_forward", "."), FrameStepForward, player),
+        KeyBinding::new(key("frame_step_backward", ","), FrameStepBackward, player),
+        KeyBinding::new(key("audio_delay_down", "shift-z"), AudioDelayDown, player),
+        KeyBinding::new(key("audio_delay_up", "shift-x"), AudioDelayUp, player),
+        KeyBinding::new(key("rotate_video", "r"), RotateVideo, player),
+        KeyBinding::new(key("toggle_always_on_top", "t"), ToggleAlwaysOnTop, player),
         KeyBinding::new(key("quit", "ctrl-q"), Quit, None),
     ]
 }
@@ -174,8 +198,8 @@ mod tests {
     fn all_default_actions_have_bindings() {
         let config = Config::default();
         let bindings = bindings(&config);
-        assert_eq!(bindings.len(), 26);
-        assert_eq!(config.resolved_keybindings().len(), 26);
+        assert_eq!(bindings.len(), 38);
+        assert_eq!(config.resolved_keybindings().len(), 38);
         assert_eq!(chord_for(&config, "open_url", "ctrl-u"), "ctrl-u");
         assert_eq!(chord_for(&config, "open_settings", "ctrl-,"), "ctrl-,");
         assert!(Keystroke::parse("ctrl-,").is_ok());
@@ -184,10 +208,96 @@ mod tests {
         assert!(!validate_chord("   "));
     }
 
+    fn action_short_name(action: &str) -> &'static str {
+        match action {
+            "play_pause" => "TogglePlayback",
+            "seek_backward" => "SeekBackward",
+            "seek_forward" => "SeekForward",
+            "seek_backward_large" => "SeekBackwardLarge",
+            "seek_forward_large" => "SeekForwardLarge",
+            "volume_up" => "VolumeUp",
+            "volume_down" => "VolumeDown",
+            "mute" => "ToggleMute",
+            "fullscreen" => "ToggleFullscreen",
+            "exit_fullscreen" => "ExitFullscreen",
+            "speed_down" => "SpeedDown",
+            "speed_up" => "SpeedUp",
+            "speed_reset" => "SpeedReset",
+            "cycle_subtitle" => "CycleSubtitle",
+            "cycle_secondary_subtitle" => "CycleSecondarySubtitle",
+            "cycle_audio" => "CycleAudio",
+            "subtitle_delay_down" => "SubtitleDelayDown",
+            "subtitle_delay_up" => "SubtitleDelayUp",
+            "stats" => "ToggleStats",
+            "toggle_sidebar" => "ToggleSidebar",
+            "open_file" => "OpenFile",
+            "open_url" => "OpenUrl",
+            "open_settings" => "OpenSettings",
+            "next" => "NextTrack",
+            "previous" => "PreviousTrack",
+            "chapter_prev" => "ChapterPrev",
+            "chapter_next" => "ChapterNext",
+            "ab_loop" => "AbLoop",
+            "ab_loop_clear" => "AbLoopClear",
+            "screenshot" => "Screenshot",
+            "screenshot_video" => "ScreenshotVideo",
+            "frame_step_forward" => "FrameStepForward",
+            "frame_step_backward" => "FrameStepBackward",
+            "audio_delay_down" => "AudioDelayDown",
+            "audio_delay_up" => "AudioDelayUp",
+            "rotate_video" => "RotateVideo",
+            "toggle_always_on_top" => "ToggleAlwaysOnTop",
+            "quit" => "Quit",
+            other => panic!("missing action short-name mapping for {other}"),
+        }
+    }
+
+    #[test]
+    fn all_default_chords_parse_and_match_config_and_action_labels() {
+        let config = Config::default();
+        let resolved = config.resolved_keybindings();
+        let bindings = bindings(&config);
+        assert_eq!(bindings.len(), 38);
+        assert_eq!(resolved.len(), 38);
+
+        let labels = crate::modals::ACTION_LABELS
+            .iter()
+            .map(|(action, _)| *action)
+            .collect::<std::collections::BTreeSet<_>>();
+        let config_actions = resolved
+            .keys()
+            .map(String::as_str)
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(labels, config_actions);
+
+        let mut seen_bindings = std::collections::BTreeSet::new();
+        for (action, chord) in &resolved {
+            assert!(
+                Keystroke::parse(intern_chord(chord)).is_ok(),
+                "config chord for {action} should parse: {chord}"
+            );
+            let expected_chord = Keystroke::parse(intern_chord(chord)).unwrap();
+            let short_name = action_short_name(action);
+            let binding = bindings
+                .iter()
+                .find(|binding| binding.action().name().rsplit("::").next() == Some(short_name))
+                .unwrap_or_else(|| panic!("missing binding for {action} ({short_name})"));
+            assert_eq!(binding.keystrokes().len(), 1, "{action}");
+            assert_eq!(binding.keystrokes()[0].inner(), &expected_chord, "{action}");
+            assert_eq!(
+                chord_for(&config, action, intern_chord(chord)),
+                intern_chord(chord),
+                "{action}"
+            );
+            seen_bindings.insert(short_name);
+        }
+        assert_eq!(seen_bindings.len(), 38);
+    }
+
     #[test]
     fn playback_actions_are_scoped_to_player_context() {
         let bindings = bindings(&Config::default());
-        assert_eq!(bindings.len(), 26);
+        assert_eq!(bindings.len(), 38);
         let mut names = Vec::new();
         for binding in &bindings {
             let name = binding.action().name();
@@ -206,7 +316,7 @@ mod tests {
         assert!(names.contains(&"OpenUrl"));
         assert!(names.contains(&"OpenSettings"));
         let default_actions = Config::default().resolved_keybindings();
-        assert_eq!(default_actions.len(), 26);
+        assert_eq!(default_actions.len(), 38);
         assert!(default_actions.contains_key("open_url"));
         assert!(default_actions.contains_key("open_settings"));
     }

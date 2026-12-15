@@ -20,6 +20,8 @@ pub mod inhibit;
 pub mod ipc;
 #[cfg(target_os = "linux")]
 pub mod mpris;
+#[cfg(target_os = "linux")]
+pub mod window;
 
 use std::time::{Duration, Instant};
 

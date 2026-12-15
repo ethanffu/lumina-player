@@ -41,6 +41,16 @@ pub async fn pick_media_folder() -> Option<PathBuf> {
     Some(folder.path().to_path_buf())
 }
 
+/// Pick an arbitrary folder (e.g. the screenshot destination directory).
+/// Returns `None` when cancelled.
+pub async fn pick_folder() -> Option<PathBuf> {
+    let folder = rfd::AsyncFileDialog::new()
+        .set_title("Choose Folder")
+        .pick_folder()
+        .await?;
+    Some(folder.path().to_path_buf())
+}
+
 /// Pick an external subtitle file. Returns `None` when cancelled.
 pub async fn pick_subtitle_file() -> Option<PathBuf> {
     let file = rfd::AsyncFileDialog::new()

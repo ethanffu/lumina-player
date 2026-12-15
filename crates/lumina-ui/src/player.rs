@@ -20,7 +20,7 @@ use gpui_kit_assets::IconName;
 use lumina_backend_mpv::{FrameExchange, VideoFrame};
 use lumina_core::{
     AudioMetadata, ControllerEvent, HistoryEntry, MediaSource, PlaybackController, PlaybackEvent,
-    PlaybackStatus, PlaylistItem, PlaylistRecord, RepeatMode, cache_audio_artwork,
+    PlaybackStatus, PlaylistItem, PlaylistRecord, RepeatMode, ScreenshotMode, cache_audio_artwork,
     extract_audio_metadata, find_media_in_dir, is_playlist_path, is_subtitle_path,
 };
 use lumina_platform::{
@@ -42,7 +42,9 @@ use crate::video_canvas;
 pub enum MenuKind {
     Speed,
     Audio,
+    Video,
     Subtitles,
+    Chapters,
     HwDec,
 }
 
@@ -86,6 +88,7 @@ pub struct PlayerView {
     _queue_filter_subscription: Subscription,
     pub(crate) modal: Option<Modal>,
     pub(crate) show_stats: bool,
+    pub(crate) always_on_top: bool,
     platform: Option<PlatformBridge>,
     platform_rx: Option<Receiver<PlatformCommand>>,
 
@@ -186,6 +189,7 @@ impl PlayerView {
             _queue_filter_subscription: queue_filter_sub,
             modal: None,
             show_stats: false,
+            always_on_top: false,
             platform,
             platform_rx,
             audio_metadata: None,
@@ -393,6 +397,40 @@ impl PlayerView {
     /// Apply events, reveal the HUD briefly and repaint (used by user actions).
     pub(crate) fn apply_and_show(&mut self, events: Vec<ControllerEvent>, cx: &mut Context<Self>) {
         let _ = self.apply_controller_events(events, cx);
+        self.controls_visible = true;
+        self.last_mouse_activity = Instant::now();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_always_on_top(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use lumina_platform::window::{AlwaysOnTopOutcome, set_always_on_top};
+        let target = !self.always_on_top;
+        match set_always_on_top(window, target) {
+            AlwaysOnTopOutcome::Applied(applied) => {
+                self.always_on_top = applied;
+                let message = if applied {
+                    "Always on top: on"
+                } else {
+                    "Always on top: off"
+                };
+                self.osd.show(message, Instant::now());
+            }
+            AlwaysOnTopOutcome::WaylandCompositorManaged => {
+                self.always_on_top = false;
+                window.show_window_menu(gpui::point(px(24.), px(24.)));
+                self.osd.show(
+                    "Wayland: use window menu or compositor rule to pin",
+                    Instant::now(),
+                );
+            }
+            AlwaysOnTopOutcome::Unsupported(message) => {
+                self.always_on_top = false;
+                self.osd.show(
+                    format!("Always on top unavailable: {message}"),
+                    Instant::now(),
+                );
+            }
+        }
         self.controls_visible = true;
         self.last_mouse_activity = Instant::now();
         cx.notify();
@@ -1572,6 +1610,57 @@ impl Render for PlayerView {
             .on_action(cx.listener(|this, _: &PreviousTrack, _, cx| {
                 let events = this.controller.previous_track();
                 this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ChapterPrev, _, cx| {
+                let events = this.controller.previous_chapter();
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ChapterNext, _, cx| {
+                let events = this.controller.next_chapter();
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &AbLoop, _, cx| {
+                let events = this.controller.cycle_ab_loop();
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &AbLoopClear, _, cx| {
+                let events = this.controller.clear_ab_loop();
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Screenshot, _, cx| {
+                let events = this.controller.take_screenshot(ScreenshotMode::Subtitles);
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ScreenshotVideo, _, cx| {
+                let events = this.controller.take_screenshot(ScreenshotMode::Video);
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FrameStepForward, _, cx| {
+                let events = this.controller.frame_step_forward();
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FrameStepBackward, _, cx| {
+                let events = this.controller.frame_step_backward();
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &AudioDelayDown, _, cx| {
+                let events = this
+                    .controller
+                    .adjust_audio_delay(-lumina_core::backend::AUDIO_DELAY_STEP_SECS);
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &AudioDelayUp, _, cx| {
+                let events = this
+                    .controller
+                    .adjust_audio_delay(lumina_core::backend::AUDIO_DELAY_STEP_SECS);
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &RotateVideo, _, cx| {
+                let events = this.controller.rotate_video();
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleAlwaysOnTop, window, cx| {
+                this.toggle_always_on_top(window, cx);
             }))
             .on_action(cx.listener(|this, _: &Quit, window, cx| {
                 this.shutdown(Some(window));
