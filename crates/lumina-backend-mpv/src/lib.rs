@@ -22,9 +22,15 @@ pub mod engine;
 pub mod frame;
 pub mod renderer_egl;
 pub mod renderer_sw;
+pub mod thumbnail;
 
 pub use engine::{
     EngineConfig, MpvBackend, RendererKind, build_audio_eq_filter, detect_subtitle_font,
     encode_bgra_frame,
 };
 pub use frame::{FrameExchange, PixelFormat, VideoFrame};
+pub use thumbnail::{
+    THUMBNAIL_CACHE_CAPACITY, THUMBNAIL_DEFAULT_HEIGHT, THUMBNAIL_MAX_HEIGHT, THUMBNAIL_MAX_WIDTH,
+    THUMBNAIL_MIN_HEIGHT, ThumbnailFrame, ThumbnailService, thumbnail_bucket_secs,
+    thumbnail_bucket_width, thumbnail_dimensions,
+};

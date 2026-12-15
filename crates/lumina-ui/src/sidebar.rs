@@ -6,7 +6,7 @@
 use gpui::prelude::*;
 use gpui::{
     AnyElement, ClickEvent, Context, Div, FontWeight, Hsla, IntoElement, ParentElement, Pixels,
-    StatefulInteractiveElement, Styled, div, px, relative,
+    Render, StatefulInteractiveElement, Styled, Window, div, px, relative,
 };
 use gpui_component::input::Input;
 use gpui_component::{ActiveTheme, Sizable};
@@ -15,6 +15,32 @@ use lumina_core::{HistoryEntry, PlaylistItem, PlaylistRecord, RepeatMode, format
 
 use crate::modals::PlaylistNamePurpose;
 use crate::player::PlayerView;
+
+#[derive(Clone)]
+struct DraggedQueueItem {
+    index: usize,
+    title: String,
+}
+
+struct DragGhost {
+    title: String,
+}
+
+impl Render for DragGhost {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(12.))
+            .py(px(6.))
+            .rounded_md()
+            .bg(gpui::hsla(0.65, 0.14, 0.08, 0.96))
+            .border_1()
+            .border_color(gpui::hsla(0.0, 0.0, 1.0, 0.18))
+            .shadow_lg()
+            .text_size(px(12.))
+            .text_color(gpui::hsla(0.0, 0.0, 1.0, 0.92))
+            .child(self.title.clone())
+    }
+}
 
 /// Width of the slide-out drawer in logical pixels.
 pub fn sidebar_width() -> Pixels {
@@ -281,6 +307,7 @@ fn render_playlist_tab(
         .child(Input::new(&view.queue_filter).small().cleanable(true));
 
     let query = view.queue_filter.read(cx).value().trim().to_lowercase();
+    let can_reorder = query.is_empty();
     let filtered: Vec<(usize, PlaylistItem)> = items
         .into_iter()
         .enumerate()
@@ -333,7 +360,61 @@ fn render_playlist_tab(
                 .rounded_md()
                 .cursor_pointer()
                 .when(is_current, |el| el.bg(colors.accent))
-                .hover(move |s| s.bg(row_hover))
+                .hover(move |s| s.bg(row_hover));
+            if can_reorder {
+                let drag_item = DraggedQueueItem {
+                    index,
+                    title: title.clone(),
+                };
+                let accent = colors.accent;
+                row = row
+                    .child(
+                        div()
+                            .id(("playlist-drag", index))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(18.))
+                            .flex_shrink_0()
+                            .rounded_sm()
+                            .text_size(px(12.))
+                            .text_color(sub_fg)
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(colors.subtle))
+                            .child(IconName::GripVertical)
+                            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                            }))
+                            .on_drag(
+                                drag_item,
+                                |drag: &DraggedQueueItem, _offset, _window, cx| {
+                                    cx.new(|_| DragGhost {
+                                        title: drag.title.clone(),
+                                    })
+                                },
+                            ),
+                    )
+                    .drag_over::<DraggedQueueItem>(move |style, drag, _, _| {
+                        if drag.index > index {
+                            style.border_t_2().border_color(accent)
+                        } else if drag.index < index {
+                            style.border_b_2().border_color(accent)
+                        } else {
+                            style
+                        }
+                    })
+                    .on_drop(
+                        cx.listener(move |this, drag: &DraggedQueueItem, _window, cx| {
+                            cx.stop_propagation();
+                            if drag.index == index {
+                                return;
+                            }
+                            let events = this.controller.move_playlist_item(drag.index, index);
+                            this.apply_and_notify(events, cx);
+                        }),
+                    );
+            }
+            row = row
                 .child(
                     div()
                         .flex()
@@ -704,20 +785,39 @@ fn render_history_tab(
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
     let entries: Vec<HistoryEntry> = view.history.clone();
-    let mut header = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .px(px(14.))
-        .pb(px(8.))
-        .child(
-            div()
-                .text_size(px(11.5))
-                .text_color(colors.muted_fg)
-                .child(format!("{} recent items", entries.len())),
-        );
-    if !entries.is_empty() {
+    let total = entries.len();
+    let query = view.history_filter.read(cx).value().trim().to_lowercase();
+    let filtered: Vec<(usize, HistoryEntry)> = entries
+        .into_iter()
+        .enumerate()
+        .filter(|(_, entry)| {
+            if query.is_empty() {
+                return true;
+            }
+            let title = if entry.title.trim().is_empty() {
+                entry.source().display_name()
+            } else {
+                entry.title.clone()
+            };
+            title.to_lowercase().contains(&query) || entry.uri.to_lowercase().contains(&query)
+        })
+        .collect();
+    let mut header =
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .px(px(14.))
+            .pb(px(8.))
+            .child(div().text_size(px(11.5)).text_color(colors.muted_fg).child(
+                if query.is_empty() {
+                    format!("{total} recent items")
+                } else {
+                    format!("{} of {total} recent items", filtered.len())
+                },
+            ));
+    if total > 0 {
         header = header.child(pill_button(
             "history-clear",
             "Clear",
@@ -731,15 +831,25 @@ fn render_history_tab(
             }),
         ));
     }
+    let filter = div()
+        .px(px(12.))
+        .pb(px(8.))
+        .child(Input::new(&view.history_filter).small().cleanable(true));
 
-    let content: AnyElement = if entries.is_empty() {
+    let content: AnyElement = if total == 0 {
         empty_state(
             "No playback history yet",
             "Media you play shows up here with its resume position.",
             colors,
         )
+    } else if filtered.is_empty() {
+        empty_state(
+            "No matching history",
+            "Clear the search to see all recent items.",
+            colors,
+        )
     } else {
-        let rows = entries.into_iter().enumerate().map(|(index, entry)| {
+        let rows = filtered.into_iter().map(|(index, entry)| {
             let progress = entry.progress().clamp(0.0, 1.0);
             let uri = entry.uri.clone();
             let title = if entry.title.trim().is_empty() {
@@ -855,6 +965,7 @@ fn render_history_tab(
         .flex_1()
         .min_h(px(0.))
         .child(header)
+        .child(filter)
         .child(content)
         .into_any_element()
 }

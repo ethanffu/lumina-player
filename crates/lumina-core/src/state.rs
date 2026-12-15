@@ -22,7 +22,9 @@ use crate::playlist::{
     Playlist, PlaylistItem, RepeatMode, discover_siblings, find_media_in_dir, format_m3u,
     parse_m3u, title_from_source,
 };
-use crate::storage::{HistoryEntry, LibraryDb, PlaylistRecord, ResumeEntry, SAVED_QUEUE_NAME};
+use crate::storage::{
+    Bookmark, HistoryEntry, LibraryDb, PlaylistRecord, ResumeEntry, SAVED_QUEUE_NAME,
+};
 
 /// Positions inside the first 5 seconds are never treated as resumable.
 pub const RESUME_MIN_SECS: f64 = 5.0;
@@ -84,6 +86,7 @@ pub struct PlayerSnapshot {
     pub subtitle_delay: f64,
     pub chapters: Vec<ChapterInfo>,
     pub current_chapter: Option<usize>,
+    pub bookmarks: Vec<Bookmark>,
     pub ab_loop_a: Option<f64>,
     pub ab_loop_b: Option<f64>,
     pub video_transform: VideoTransform,
@@ -122,6 +125,7 @@ impl Default for PlayerSnapshot {
             subtitle_delay: 0.0,
             chapters: Vec::new(),
             current_chapter: None,
+            bookmarks: Vec::new(),
             ab_loop_a: None,
             ab_loop_b: None,
             video_transform: VideoTransform::default(),
@@ -291,6 +295,7 @@ impl PlayerState {
         self.snapshot.subtitle_delay = 0.0;
         self.snapshot.chapters.clear();
         self.snapshot.current_chapter = None;
+        self.snapshot.bookmarks.clear();
         self.snapshot.ab_loop_a = None;
         self.snapshot.ab_loop_b = None;
         self.snapshot.video_transform = VideoTransform::default();
@@ -630,6 +635,25 @@ impl PlaybackController {
         result
     }
 
+    fn reload_bookmarks_for_source(&mut self, source: &MediaSource) {
+        let uri = source.storage_uri();
+        match self.db.list_bookmarks(&uri) {
+            Ok(bookmarks) => self.state.snapshot.bookmarks = bookmarks,
+            Err(err) => {
+                tracing::warn!(%err, "failed to load bookmarks");
+                self.state.snapshot.bookmarks.clear();
+            }
+        }
+    }
+
+    fn refresh_bookmarks(&mut self) {
+        let Some(source) = self.state.snapshot.source.clone() else {
+            self.state.snapshot.bookmarks.clear();
+            return;
+        };
+        self.reload_bookmarks_for_source(&source);
+    }
+
     fn save_current_position(&mut self) -> bool {
         let Some(source) = self.state.snapshot.source.clone() else {
             return false;
@@ -670,6 +694,7 @@ impl PlaybackController {
         snapshot.subtitle_delay = 0.0;
         snapshot.chapters.clear();
         snapshot.current_chapter = None;
+        snapshot.bookmarks.clear();
         snapshot.ab_loop_a = None;
         snapshot.ab_loop_b = None;
         snapshot.video_transform = VideoTransform::default();
@@ -716,6 +741,7 @@ impl PlaybackController {
 
         self.state.playlist.select(index);
         let command = self.state.begin_load(item.source.clone(), start);
+        self.reload_bookmarks_for_source(&item.source);
         self.pending_track_restore = resume_entry
             .as_ref()
             .filter(|entry| {
@@ -1329,6 +1355,138 @@ impl PlaybackController {
 
     pub fn clear_ab_loop(&mut self) -> Vec<ControllerEvent> {
         self.set_ab_loop(None, None)
+    }
+
+    // ------------------------------------------------------------------
+    // Timestamp bookmarks & seek thumbnails preference
+    // ------------------------------------------------------------------
+
+    fn bookmark_message(bookmark: &Bookmark) -> String {
+        let label = bookmark.label.trim();
+        if label.is_empty() {
+            format!("Bookmark at {}", format_duration(bookmark.position_secs))
+        } else {
+            format!("{label} ({})", format_duration(bookmark.position_secs))
+        }
+    }
+
+    fn auto_bookmark_label(&self, position: f64) -> String {
+        if let Some(index) = self.state.snapshot.active_chapter_index()
+            && let Some(chapter) = self.state.snapshot.chapters.get(index)
+            && !chapter.title.trim().is_empty()
+        {
+            return chapter.title.trim().to_string();
+        }
+        format!("Bookmark at {}", format_duration(position))
+    }
+
+    pub fn add_bookmark(&mut self, label: Option<String>) -> Vec<ControllerEvent> {
+        let Some(source) = self.state.snapshot.source.clone() else {
+            return vec![ControllerEvent::Osd("No media loaded".into())];
+        };
+        let duration = self.state.snapshot.duration;
+        let mut position = self.state.snapshot.position;
+        if !position.is_finite() {
+            position = 0.0;
+        }
+        position = position.max(0.0);
+        if duration > 0.0 {
+            position = position.min(duration);
+        }
+        let label = label
+            .map(|label| label.trim().to_string())
+            .filter(|label| !label.is_empty())
+            .unwrap_or_else(|| self.auto_bookmark_label(position));
+        let uri = source.storage_uri();
+        match self.db.add_bookmark(&uri, position, &label) {
+            Ok(bookmark) => {
+                self.refresh_bookmarks();
+                vec![
+                    ControllerEvent::StateChanged,
+                    ControllerEvent::Osd(format!(
+                        "Bookmark added: {}",
+                        Self::bookmark_message(&bookmark)
+                    )),
+                ]
+            }
+            Err(err) => vec![ControllerEvent::Osd(format!(
+                "Failed to add bookmark: {err}"
+            ))],
+        }
+    }
+
+    pub fn jump_to_bookmark(&mut self, id: i64) -> Vec<ControllerEvent> {
+        let Some(bookmark) = self
+            .state
+            .snapshot
+            .bookmarks
+            .iter()
+            .find(|bookmark| bookmark.id == id)
+            .cloned()
+        else {
+            return vec![ControllerEvent::Osd("Bookmark not found".into())];
+        };
+        if self.state.snapshot.source.is_none() {
+            return vec![ControllerEvent::Osd("No media loaded".into())];
+        }
+        let duration = self.state.snapshot.duration;
+        let mut target = bookmark.position_secs.max(0.0);
+        if duration > 0.0 {
+            target = target.min(duration);
+        }
+        let _ = self.send_command(PlaybackCommand::SeekAbsolute(target));
+        self.state.note_seek(target);
+        vec![
+            ControllerEvent::StateChanged,
+            ControllerEvent::Osd(format!("Bookmark: {}", Self::bookmark_message(&bookmark))),
+        ]
+    }
+
+    pub fn rename_bookmark(&mut self, id: i64, label: impl Into<String>) -> Vec<ControllerEvent> {
+        let label = label.into().trim().to_string();
+        if label.is_empty() {
+            return vec![ControllerEvent::Osd(
+                "Bookmark label cannot be empty".into(),
+            )];
+        }
+        match self.db.rename_bookmark(id, &label) {
+            Ok(()) => {
+                self.refresh_bookmarks();
+                vec![
+                    ControllerEvent::StateChanged,
+                    ControllerEvent::Osd("Bookmark renamed".into()),
+                ]
+            }
+            Err(err) => vec![ControllerEvent::Osd(format!(
+                "Failed to rename bookmark: {err}"
+            ))],
+        }
+    }
+
+    pub fn delete_bookmark(&mut self, id: i64) -> Vec<ControllerEvent> {
+        match self.db.delete_bookmark(id) {
+            Ok(()) => {
+                self.refresh_bookmarks();
+                vec![
+                    ControllerEvent::StateChanged,
+                    ControllerEvent::Osd("Bookmark deleted".into()),
+                ]
+            }
+            Err(err) => vec![ControllerEvent::Osd(format!(
+                "Failed to delete bookmark: {err}"
+            ))],
+        }
+    }
+
+    pub fn set_seek_thumbnails(&mut self, enabled: bool) -> Vec<ControllerEvent> {
+        self.config.seek_thumbnails = enabled;
+        vec![
+            ControllerEvent::StateChanged,
+            ControllerEvent::Osd(format!(
+                "Seek-bar thumbnails {}",
+                if enabled { "on" } else { "off" }
+            )),
+        ]
     }
 
     // ------------------------------------------------------------------
@@ -4006,6 +4164,151 @@ mod tests {
             }
         );
         assert_eq!(snapshot.audio_eq, eq);
+    }
+
+    #[test]
+    fn bookmarks_add_jump_rename_delete_and_reload_on_track_switch() {
+        let mut h = Harness::new(config());
+        let events = h.controller.add_bookmark(None);
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, ControllerEvent::Osd(m) if m.contains("No media")))
+        );
+
+        let first = MediaSource::Uri("https://x/one.mkv".into());
+        let second = MediaSource::Uri("https://x/two.mkv".into());
+        h.controller
+            .load_playlist_and_play(vec![first.clone(), second.clone()], 0);
+        h.controller
+            .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("one.mkv", 100.0, true)));
+        h.controller
+            .handle_backend_event(PlaybackEvent::PositionChanged {
+                position: 12.5,
+                duration: 100.0,
+            });
+        let _ = h.drain_commands();
+
+        // Auto-label falls back to the timestamp when no chapter title applies.
+        let events = h.controller.add_bookmark(None);
+        assert!(events.contains(&ControllerEvent::StateChanged));
+        assert_eq!(h.controller.snapshot().bookmarks.len(), 1);
+        let bookmark = h.controller.snapshot().bookmarks[0].clone();
+        assert_eq!(bookmark.label, "Bookmark at 0:12");
+        assert!((bookmark.position_secs - 12.5).abs() < 1e-9);
+
+        // Inside a named chapter the chapter title is used as the label.
+        h.controller
+            .handle_backend_event(PlaybackEvent::ChaptersUpdated(sample_chapters()));
+        h.controller
+            .handle_backend_event(PlaybackEvent::PositionChanged {
+                position: 5.0,
+                duration: 100.0,
+            });
+        h.controller.add_bookmark(None);
+        let bookmarks = h.controller.snapshot().bookmarks.clone();
+        assert_eq!(bookmarks.len(), 2);
+        assert_eq!(bookmarks[0].label, "Intro");
+        assert!((bookmarks[0].position_secs - 5.0).abs() < 1e-9);
+        assert_eq!(bookmarks[1].label, "Bookmark at 0:12");
+
+        // Explicit labels are trimmed; storing persists to the DB.
+        h.controller
+            .handle_backend_event(PlaybackEvent::PositionChanged {
+                position: 45.0,
+                duration: 100.0,
+            });
+        h.controller.add_bookmark(Some("  Chorus  ".into()));
+        let bookmarks = h.controller.snapshot().bookmarks.clone();
+        assert_eq!(bookmarks.len(), 3);
+        assert_eq!(bookmarks[2].label, "Chorus");
+        assert!((bookmarks[2].position_secs - 45.0).abs() < 1e-9);
+        assert_eq!(
+            h.controller
+                .db()
+                .list_bookmarks(&first.storage_uri())
+                .unwrap()
+                .len(),
+            3
+        );
+
+        let events = h.controller.jump_to_bookmark(bookmarks[1].id);
+        assert_eq!(h.take_command(), Some(PlaybackCommand::SeekAbsolute(12.5)));
+        assert_eq!(h.controller.snapshot().position, 12.5);
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, ControllerEvent::Osd(m) if m.contains("Bookmark")))
+        );
+        let events = h.controller.jump_to_bookmark(9999);
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, ControllerEvent::Osd(m) if m.contains("not found")))
+        );
+
+        let events = h.controller.rename_bookmark(bookmarks[1].id, "Opening");
+        assert!(events.contains(&ControllerEvent::StateChanged));
+        assert_eq!(h.controller.snapshot().bookmarks[1].label, "Opening");
+        let events = h.controller.rename_bookmark(bookmarks[1].id, "   ");
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, ControllerEvent::Osd(m) if m.contains("empty")))
+        );
+        h.controller.rename_bookmark(bookmarks[0].id, "Checkpoint");
+
+        // Switching tracks reloads that track's bookmarks.
+        h.controller.rename_bookmark(bookmarks[2].id, "Finale");
+        h.controller.play_index(1);
+        let _ = h.drain_commands();
+        h.controller
+            .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("two.mkv", 80.0, false)));
+        assert!(h.controller.snapshot().bookmarks.is_empty());
+        h.controller.play_index(0);
+        let _ = h.drain_commands();
+        h.controller
+            .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("one.mkv", 100.0, true)));
+        let orders: Vec<String> = h
+            .controller
+            .snapshot()
+            .bookmarks
+            .iter()
+            .map(|b| b.label.clone())
+            .collect();
+        assert_eq!(orders, vec!["Checkpoint", "Opening", "Finale"]);
+
+        let third = MediaSource::Uri("https://x/three.mkv".into());
+        let third_uri = third.storage_uri();
+        h.controller
+            .db()
+            .add_bookmark(&third_uri, 30.0, "Third only")
+            .unwrap();
+        h.controller.load_playlist_and_play(vec![third.clone()], 0);
+        let labels: Vec<String> = h
+            .controller
+            .snapshot()
+            .bookmarks
+            .iter()
+            .map(|b| b.label.clone())
+            .collect();
+        assert_eq!(labels, vec!["Third only"]);
+        let events = h.controller.delete_bookmark(9999);
+        assert!(events.contains(&ControllerEvent::StateChanged));
+        assert_eq!(h.controller.snapshot().bookmarks.len(), 1);
+        let bookmark_id = h.controller.snapshot().bookmarks[0].id;
+        h.controller.delete_bookmark(bookmark_id);
+        assert!(h.controller.snapshot().bookmarks.is_empty());
+
+        // Toggling the seek thumbnail preference updates config.
+        let events = h.controller.set_seek_thumbnails(false);
+        assert!(events.contains(&ControllerEvent::StateChanged));
+        assert!(!h.controller.config().seek_thumbnails);
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, ControllerEvent::Osd(m) if m.contains("off")))
+        );
     }
 
     #[test]

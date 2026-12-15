@@ -1,16 +1,26 @@
 //! Audio-only "now playing" view with `lofty` metadata, embedded album art,
-//! a soft gradient backdrop and format specification badges.
+//! a soft gradient backdrop, format specification badges and synchronized
+//! lyrics with click-to-seek.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, IntoElement, ParentElement, RenderImage, SharedString, Styled, div, hsla, img,
-    linear_color_stop, linear_gradient, px, rgb,
+    AnyElement, App, IntoElement, ParentElement, RenderImage, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, hsla, img, linear_color_stop, linear_gradient,
+    px, rgb,
 };
 use gpui_kit_assets::IconName;
-use lumina_core::{AudioArtwork, AudioMetadata, MediaSource, PlayerSnapshot, format_duration};
+use lumina_core::{
+    AudioArtwork, AudioMetadata, Lyrics, MediaSource, PlayerSnapshot, format_duration,
+};
 use smallvec::SmallVec;
+
+/// Callback for toggling the lyrics pane.
+pub type AudioCallback = Rc<dyn Fn(&mut Window, &mut App)>;
+/// Callback for seeking to a lyric line timestamp.
+pub type LyricSeekCallback = Rc<dyn Fn(f64, &mut Window, &mut App)>;
 
 /// Decode embedded artwork bytes into a BGRA GPUI `RenderImage`.
 pub fn decode_artwork(artwork: &AudioArtwork) -> Option<Arc<RenderImage>> {
@@ -35,6 +45,12 @@ pub struct AudioViewProps<'a> {
     pub artwork: Option<&'a Arc<RenderImage>>,
     pub source: Option<&'a MediaSource>,
     pub snapshot: &'a PlayerSnapshot,
+    pub lyrics: Option<&'a Lyrics>,
+    pub show_lyrics: bool,
+    pub active_lyric_index: Option<usize>,
+    pub lyrics_scroll: &'a ScrollHandle,
+    pub on_seek_lyric: Option<LyricSeekCallback>,
+    pub on_toggle_lyrics: Option<AudioCallback>,
 }
 
 fn badge(label: impl Into<SharedString>) -> AnyElement {
@@ -50,6 +66,187 @@ fn badge(label: impl Into<SharedString>) -> AnyElement {
         .text_color(hsla(0.0, 0.0, 1.0, 0.88))
         .child(label.into())
         .into_any_element()
+}
+
+fn placeholder_art(size: f32) -> AnyElement {
+    div()
+        .w(px(size))
+        .h(px(size))
+        .rounded_2xl()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(linear_gradient(
+            160.0,
+            linear_color_stop(hsla(0.72, 0.45, 0.34, 1.0), 0.0),
+            linear_color_stop(hsla(0.58, 0.55, 0.26, 1.0), 1.0),
+        ))
+        .border_1()
+        .border_color(hsla(0.0, 0.0, 1.0, 0.14))
+        .shadow_2xl()
+        .text_size(px(size * 0.34))
+        .text_color(hsla(0.0, 0.0, 1.0, 0.85))
+        .child(IconName::Disc)
+        .into_any_element()
+}
+
+fn artwork_element(
+    artwork: Option<&Arc<RenderImage>>,
+    metadata: Option<&AudioMetadata>,
+    size: f32,
+) -> AnyElement {
+    match (artwork, metadata.and_then(|m| m.artwork.as_ref())) {
+        (Some(image), _) => div()
+            .w(px(size))
+            .h(px(size))
+            .rounded_2xl()
+            .overflow_hidden()
+            .shadow_2xl()
+            .border_1()
+            .border_color(hsla(0.0, 0.0, 1.0, 0.14))
+            .child(img(image.clone()).size(px(size)).rounded_2xl())
+            .into_any_element(),
+        (None, Some(_)) => placeholder_art(size),
+        (None, None) => placeholder_art(size),
+    }
+}
+
+fn status_row(snapshot: &PlayerSnapshot) -> AnyElement {
+    let is_paused = snapshot.status == lumina_core::PlaybackStatus::Paused;
+    div()
+        .mt(px(4.))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.))
+        .text_size(px(12.))
+        .text_color(hsla(0.0, 0.0, 1.0, 0.55))
+        .child(if snapshot.status == lumina_core::PlaybackStatus::Playing {
+            div()
+                .size(px(7.))
+                .rounded_full()
+                .bg(hsla(0.42, 0.85, 0.55, 1.0))
+                .into_any_element()
+        } else {
+            div()
+                .size(px(7.))
+                .rounded_full()
+                .bg(hsla(0.0, 0.0, 1.0, 0.35))
+                .into_any_element()
+        })
+        .child(match snapshot.status {
+            lumina_core::PlaybackStatus::Playing => "Now Playing",
+            lumina_core::PlaybackStatus::Paused => "Paused",
+            lumina_core::PlaybackStatus::Loading => "Loading…",
+            lumina_core::PlaybackStatus::Stopped => "Stopped",
+            lumina_core::PlaybackStatus::Idle => "Ready",
+        })
+        .when(is_paused, |el| el.child("· Press Space to resume"))
+        .into_any_element()
+}
+
+fn toggle_lyrics_button(show_lyrics: bool, callback: Option<AudioCallback>) -> Option<AnyElement> {
+    let callback = callback?;
+    Some(
+        div()
+            .id("audio-toggle-lyrics")
+            .px(px(11.))
+            .py(px(5.))
+            .rounded_full()
+            .bg(hsla(0.0, 0.0, 1.0, 0.08))
+            .border_1()
+            .border_color(hsla(0.0, 0.0, 1.0, 0.14))
+            .text_size(px(11.5))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(hsla(0.0, 0.0, 1.0, 0.82))
+            .cursor_pointer()
+            .hover(|style| style.bg(hsla(0.0, 0.0, 1.0, 0.16)))
+            .child(if show_lyrics {
+                "Hide Lyrics"
+            } else {
+                "Show Lyrics"
+            })
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                callback(window, cx);
+            })
+            .into_any_element(),
+    )
+}
+
+fn render_lyrics_pane(props: &AudioViewProps<'_>) -> AnyElement {
+    let lyrics = props.lyrics.expect("lyrics pane requires lyrics");
+    let mut container = div()
+        .id("audio-lyrics-scroll")
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w(px(0.))
+        .max_w(px(460.))
+        .max_h(px(430.))
+        .overflow_y_scroll()
+        .track_scroll(props.lyrics_scroll)
+        .gap(px(1.))
+        .px(px(6.))
+        .py(px(8.));
+    for (index, line) in lyrics.lines.iter().enumerate() {
+        let is_active = props.active_lyric_index == Some(index);
+        let clickable = lyrics.synced && props.on_seek_lyric.is_some();
+        let text_color = if is_active {
+            hsla(0.0, 0.0, 1.0, 1.0)
+        } else if lyrics.synced {
+            hsla(0.0, 0.0, 1.0, 0.42)
+        } else {
+            hsla(0.0, 0.0, 1.0, 0.78)
+        };
+        let mut line_el = div()
+            .id(("lyric-line", index))
+            .py(px(6.))
+            .px(px(10.))
+            .rounded_lg()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .when(is_active, |el| el.bg(hsla(0.58, 0.9, 0.55, 0.12)))
+            .when(clickable, |el| el.cursor_pointer())
+            .hover(|style| style.bg(hsla(0.0, 0.0, 1.0, 0.07)))
+            .child(
+                div()
+                    .text_size(if is_active { px(18.) } else { px(15.) })
+                    .font_weight(if is_active {
+                        gpui::FontWeight::SEMIBOLD
+                    } else {
+                        gpui::FontWeight::NORMAL
+                    })
+                    .text_color(text_color)
+                    .child(line.text.clone()),
+            );
+        if let Some(translation) = &line.translation {
+            line_el = line_el.child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(if is_active {
+                        hsla(0.58, 0.7, 0.78, 0.95)
+                    } else {
+                        hsla(0.0, 0.0, 1.0, 0.34)
+                    })
+                    .child(translation.clone()),
+            );
+        }
+        if clickable {
+            let callback = props
+                .on_seek_lyric
+                .clone()
+                .expect("clickable lyric requires callback");
+            let target = (line.time_secs + lyrics.offset_secs).max(0.0);
+            line_el = line_el.on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                callback(target, window, cx);
+            });
+        }
+        container = container.child(line_el);
+    }
+    container.into_any_element()
 }
 
 /// Render the full-stage audio view.
@@ -99,28 +296,12 @@ pub fn render_audio_view(props: AudioViewProps<'_>) -> AnyElement {
         badges.push(format_duration(snapshot.duration));
     }
 
-    let artwork_el: AnyElement = match (props.artwork, metadata.and_then(|m| m.artwork.as_ref())) {
-        (Some(image), _) => div()
-            .w(px(280.))
-            .h(px(280.))
-            .rounded_2xl()
-            .overflow_hidden()
-            .shadow_2xl()
-            .border_1()
-            .border_color(hsla(0.0, 0.0, 1.0, 0.14))
-            .child(img(image.clone()).size(px(280.)).rounded_2xl())
-            .into_any_element(),
-        (None, Some(artwork)) => {
-            // Artwork bytes exist but failed to decode; show a styled placeholder.
-            let _ = &artwork.data;
-            placeholder_art()
-        }
-        (None, None) => placeholder_art(),
-    };
+    let lyrics_visible = props.lyrics.is_some() && props.show_lyrics;
+    let art_size = if lyrics_visible { 220.0 } else { 280.0 };
+    let artwork_el = artwork_element(props.artwork, metadata, art_size);
+    let toggle = toggle_lyrics_button(props.show_lyrics, props.on_toggle_lyrics.clone());
 
-    let is_paused = snapshot.status == lumina_core::PlaybackStatus::Paused;
-
-    div()
+    let mut root = div()
         .size_full()
         .relative()
         .flex()
@@ -152,95 +333,123 @@ pub fn render_audio_view(props: AudioViewProps<'_>) -> AnyElement {
                 .h(px(460.))
                 .rounded_full()
                 .bg(hsla(0.58, 0.7, 0.5, 0.12)),
-        )
-        .child(artwork_el)
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(6.))
-                .max_w(px(560.))
-                .px(px(16.))
-                .text_center()
-                .child(
-                    div()
-                        .text_size(px(26.))
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .text_color(rgb(0xffffff))
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .text_size(px(15.))
-                        .text_color(hsla(0.0, 0.0, 1.0, 0.72))
-                        .child(subtitle_line),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .justify_center()
-                .gap(px(8.))
-                .max_w(px(600.))
-                .children(badges.into_iter().map(badge)),
-        )
-        .child(
-            div()
-                .mt(px(4.))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(8.))
-                .text_size(px(12.))
-                .text_color(hsla(0.0, 0.0, 1.0, 0.55))
-                .child(if snapshot.status == lumina_core::PlaybackStatus::Playing {
-                    div()
-                        .size(px(7.))
-                        .rounded_full()
-                        .bg(hsla(0.42, 0.85, 0.55, 1.0))
-                        .into_any_element()
-                } else {
-                    div()
-                        .size(px(7.))
-                        .rounded_full()
-                        .bg(hsla(0.0, 0.0, 1.0, 0.35))
-                        .into_any_element()
-                })
-                .child(match snapshot.status {
-                    lumina_core::PlaybackStatus::Playing => "Now Playing",
-                    lumina_core::PlaybackStatus::Paused => "Paused",
-                    lumina_core::PlaybackStatus::Loading => "Loading…",
-                    lumina_core::PlaybackStatus::Stopped => "Stopped",
-                    lumina_core::PlaybackStatus::Idle => "Ready",
-                })
-                .when(is_paused, |el| el.child("· Press Space to resume")),
-        )
-        .into_any_element()
-}
+        );
 
-fn placeholder_art() -> AnyElement {
-    div()
-        .w(px(280.))
-        .h(px(280.))
-        .rounded_2xl()
-        .flex()
-        .items_center()
-        .justify_center()
-        .bg(linear_gradient(
-            160.0,
-            linear_color_stop(hsla(0.72, 0.45, 0.34, 1.0), 0.0),
-            linear_color_stop(hsla(0.58, 0.55, 0.26, 1.0), 1.0),
-        ))
-        .border_1()
-        .border_color(hsla(0.0, 0.0, 1.0, 0.14))
-        .shadow_2xl()
-        .text_size(px(96.))
-        .text_color(hsla(0.0, 0.0, 1.0, 0.85))
-        .child(IconName::Disc)
-        .into_any_element()
+    if lyrics_visible {
+        let left = div()
+            .w(px(300.))
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(10.))
+            .px(px(8.))
+            .text_center()
+            .child(artwork_el)
+            .child(
+                div()
+                    .text_size(px(22.))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(rgb(0xffffff))
+                    .child(title),
+            )
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .text_color(hsla(0.0, 0.0, 1.0, 0.72))
+                    .child(subtitle_line),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap(px(8.))
+                    .max_w(px(300.))
+                    .children(badges.into_iter().map(badge)),
+            )
+            .child(status_row(snapshot))
+            .children(toggle);
+
+        let right = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.))
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(hsla(0.0, 0.0, 1.0, 0.45))
+                    .child("LYRICS"),
+            )
+            .child(render_lyrics_pane(&props));
+
+        root = root.child(
+            div()
+                .w_full()
+                .max_w(px(920.))
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .gap(px(44.))
+                .px(px(20.))
+                .child(left)
+                .child(right),
+        );
+    } else {
+        let mut column = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(18.))
+            .child(artwork_el)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(6.))
+                    .max_w(px(560.))
+                    .px(px(16.))
+                    .text_center()
+                    .child(
+                        div()
+                            .text_size(px(26.))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(rgb(0xffffff))
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(15.))
+                            .text_color(hsla(0.0, 0.0, 1.0, 0.72))
+                            .child(subtitle_line),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap(px(8.))
+                    .max_w(px(600.))
+                    .children(badges.into_iter().map(badge)),
+            )
+            .child(status_row(snapshot));
+        if let Some(toggle) = toggle {
+            column = column.child(toggle);
+        }
+        root = root.child(column);
+    }
+
+    root.into_any_element()
 }
 
 /// Convenience helper for unit tests: encode a tiny PNG used as fake artwork.

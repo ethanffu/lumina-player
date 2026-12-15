@@ -42,6 +42,8 @@ pub struct AudioMetadata {
     /// Human readable format label, e.g. `FLAC`, `MP3`, `M4A`.
     pub format: String,
     pub artwork: Option<AudioArtwork>,
+    /// Embedded lyrics text (USLT / LYRICS / ©lyr / APE Lyrics).
+    pub lyrics: Option<String>,
 }
 
 impl AudioMetadata {
@@ -164,6 +166,10 @@ pub fn extract_audio_metadata(path: &Path) -> Result<AudioMetadata, CoreError> {
         metadata.track_number = tag.track();
         metadata.year = tag.year();
         metadata.genre = clean_string(tag.genre());
+        metadata.lyrics = clean_string(
+            tag.get_string(&ItemKey::Lyrics)
+                .map(std::borrow::Cow::Borrowed),
+        );
 
         let pictures = tag.pictures();
         let preferred = pictures
@@ -296,6 +302,23 @@ mod tests {
         assert!(badges.contains(&"48kHz".to_string()));
         assert!(badges.contains(&"16-bit".to_string()));
         assert!(badges.contains(&"Stereo".to_string()));
+    }
+
+    #[test]
+    fn extracts_embedded_lyrics_from_tags() {
+        use lofty::tag::{Tag, TagType};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lyrics.wav");
+        silent_wav(&path, 44_100, 1, 0.25);
+        let mut tag = Tag::new(TagType::Id3v2);
+        tag.set_title("Lyrics Song".to_string());
+        assert!(tag.insert_text(ItemKey::Lyrics, "[00:01.00]Hello".to_string()));
+        tag.save_to_path(&path, WriteOptions::default()).unwrap();
+
+        let metadata = extract_audio_metadata(&path).unwrap();
+        assert_eq!(metadata.title.as_deref(), Some("Lyrics Song"));
+        assert_eq!(metadata.lyrics.as_deref(), Some("[00:01.00]Hello"));
     }
 
     #[test]
