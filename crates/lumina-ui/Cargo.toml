@@ -1,0 +1,24 @@
+[package]
+name = "lumina-ui"
+description = "GPUI 0.3 + gpui-component desktop interface for Lumina Player"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+lumina-core.workspace = true
+lumina-backend-mpv.workspace = true
+lumina-platform.workspace = true
+gpui.workspace = true
+gpui-component.workspace = true
+gpui-kit-assets.workspace = true
+image.workspace = true
+smallvec.workspace = true
+tracing.workspace = true
+crossbeam-channel.workspace = true
+
+[lints]
+workspace = true

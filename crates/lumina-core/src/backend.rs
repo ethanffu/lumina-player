@@ -1,0 +1,612 @@
+//! Backend-agnostic playback protocol shared by every platform.
+//!
+//! The types in this module are plain serializable data structures. A Linux
+//! desktop build drives libmpv through them; future Windows, macOS and
+//! HarmonyOS NEXT builds can implement [`PlaybackBackend`] with SMTC/D3D11,
+//! VideoToolbox/Metal or ArkUI `AVPlayer` without touching the core logic.
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+
+use crossbeam_channel::Receiver;
+use serde::{Deserialize, Serialize};
+
+/// Minimum supported playback speed.
+pub const MIN_SPEED: f64 = 0.25;
+/// Maximum supported playback speed.
+pub const MAX_SPEED: f64 = 4.0;
+/// Speed step used by keyboard shortcuts.
+pub const SPEED_STEP: f64 = 0.25;
+/// Presets offered in the speed menu.
+pub const SPEED_PRESETS: [f64; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0];
+/// Minimum volume percentage.
+pub const MIN_VOLUME: f64 = 0.0;
+/// Maximum volume percentage (mpv allows up to 150% with soft clipping).
+pub const MAX_VOLUME: f64 = 150.0;
+/// Volume step used by keyboard shortcuts and the mouse wheel.
+pub const VOLUME_STEP: f64 = 5.0;
+
+/// Platform-neutral description of something that can be played.
+///
+/// * Linux / Windows / macOS local files use [`MediaSource::LocalPath`].
+/// * Network streams, macOS security-scoped bookmarks and HarmonyOS NEXT
+///   `file://` / `fd://` URIs use [`MediaSource::Uri`].
+/// * HarmonyOS NEXT `AVPlayer` and sandboxed portals may hand over an already
+///   opened file descriptor via [`MediaSource::FileDescriptor`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaSource {
+    LocalPath(PathBuf),
+    Uri(String),
+    FileDescriptor { fd: i32, display_name: String },
+}
+
+impl MediaSource {
+    /// Convenience constructor for a local path.
+    pub fn from_path(path: impl Into<PathBuf>) -> Self {
+        Self::LocalPath(path.into())
+    }
+
+    /// A short human readable name suitable for titles and OSD messages.
+    pub fn display_name(&self) -> String {
+        match self {
+            Self::LocalPath(path) => path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.to_string_lossy().into_owned()),
+            Self::Uri(uri) => uri
+                .trim_end_matches('/')
+                .rsplit(['/', '\\'])
+                .next()
+                .filter(|segment| !segment.is_empty())
+                .unwrap_or(uri)
+                .to_string(),
+            Self::FileDescriptor { display_name, .. } => display_name.clone(),
+        }
+    }
+
+    /// Stable key used for history / resume persistence and MPRIS track IDs.
+    ///
+    /// Local paths are stored as absolute (ideally canonicalized) paths, URIs
+    /// verbatim, and file descriptors by their display name since an fd is
+    /// only valid for the lifetime of the process.
+    pub fn storage_uri(&self) -> String {
+        match self {
+            Self::LocalPath(path) => {
+                let absolute = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+                absolute.to_string_lossy().into_owned()
+            }
+            Self::Uri(uri) => uri.clone(),
+            Self::FileDescriptor { display_name, .. } => format!("fd://{display_name}"),
+        }
+    }
+
+    /// Inverse of [`MediaSource::storage_uri`] for persisted queues.
+    pub fn from_storage_uri(uri: &str) -> Self {
+        if uri.contains("://") {
+            Self::Uri(uri.to_string())
+        } else {
+            Self::LocalPath(PathBuf::from(uri))
+        }
+    }
+
+    /// A `file://` URI for MPRIS `xesam:url` metadata when the source is local.
+    pub fn file_uri(&self) -> Option<String> {
+        match self {
+            Self::LocalPath(path) => {
+                let absolute = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+                Some(format!("file://{}", absolute.to_string_lossy()))
+            }
+            Self::Uri(uri) => Some(uri.clone()),
+            Self::FileDescriptor { .. } => None,
+        }
+    }
+
+    /// Local filesystem path, if this source refers to one.
+    pub fn local_path(&self) -> Option<&Path> {
+        match self {
+            Self::LocalPath(path) => Some(path.as_path()),
+            _ => None,
+        }
+    }
+}
+
+/// High level playback state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaybackStatus {
+    #[default]
+    Idle,
+    Loading,
+    Playing,
+    Paused,
+    Stopped,
+}
+
+impl PlaybackStatus {
+    /// True while audio/video is actively advancing.
+    pub fn is_playing(self) -> bool {
+        matches!(self, Self::Playing)
+    }
+
+    /// True when a media item is loaded (playing or paused).
+    pub fn is_active(self) -> bool {
+        matches!(self, Self::Playing | Self::Paused)
+    }
+}
+
+impl fmt::Display for PlaybackStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let label = match self {
+            Self::Idle => "Idle",
+            Self::Loading => "Loading",
+            Self::Playing => "Playing",
+            Self::Paused => "Paused",
+            Self::Stopped => "Stopped",
+        };
+        f.write_str(label)
+    }
+}
+
+/// Hardware decoding mode requested from the backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum HwDecMode {
+    /// Let libmpv pick a safe hardware path (VA-API / NVDEC / Vulkan) with
+    /// software fallback when no GPU decoder is usable.
+    #[default]
+    AutoSafe,
+    /// Intel/AMD VA-API (copy-back, required by the libmpv render API).
+    VaApi,
+    /// NVIDIA NVDEC (copy-back).
+    NvDec,
+    /// Vulkan Video (copy-back).
+    Vulkan,
+    /// Software decoding only.
+    Off,
+}
+
+impl HwDecMode {
+    /// Value passed to libmpv's `hwdec` option.
+    pub fn as_mpv_value(self) -> &'static str {
+        match self {
+            Self::AutoSafe => "auto-safe",
+            Self::VaApi => "vaapi-copy",
+            Self::NvDec => "nvdec-copy",
+            Self::Vulkan => "vulkan-copy",
+            Self::Off => "no",
+        }
+    }
+
+    /// Stable identifier used in config files and CLI flags.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AutoSafe => "auto-safe",
+            Self::VaApi => "vaapi",
+            Self::NvDec => "nvdec",
+            Self::Vulkan => "vulkan",
+            Self::Off => "off",
+        }
+    }
+
+    /// Compact badge label shown in the title bar.
+    pub fn badge_label(self) -> &'static str {
+        match self {
+            Self::AutoSafe => "AUTO",
+            Self::VaApi => "VA-API",
+            Self::NvDec => "NVDEC",
+            Self::Vulkan => "VULKAN",
+            Self::Off => "SW",
+        }
+    }
+
+    /// All modes in menu order.
+    pub const ALL: [HwDecMode; 5] = [
+        HwDecMode::AutoSafe,
+        HwDecMode::VaApi,
+        HwDecMode::NvDec,
+        HwDecMode::Vulkan,
+        HwDecMode::Off,
+    ];
+}
+
+impl fmt::Display for HwDecMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for HwDecMode {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let normalized = value.trim().to_ascii_lowercase().replace('_', "-");
+        match normalized.as_str() {
+            "auto" | "auto-safe" | "autosafe" | "copy" => Ok(Self::AutoSafe),
+            "vaapi" | "va-api" | "vaapi-copy" => Ok(Self::VaApi),
+            "nvdec" | "nvdec-copy" | "cuda" => Ok(Self::NvDec),
+            "vulkan" | "vulkan-copy" | "vulkan-video" => Ok(Self::Vulkan),
+            "off" | "no" | "none" | "sw" | "software" => Ok(Self::Off),
+            other => Err(format!(
+                "unknown hwdec mode '{other}' (expected auto-safe, vaapi, nvdec, vulkan or off)"
+            )),
+        }
+    }
+}
+
+impl Serialize for HwDecMode {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for HwDecMode {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct HwDecVisitor;
+        impl serde::de::Visitor<'_> for HwDecVisitor {
+            type Value = HwDecMode;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("one of auto-safe, vaapi, nvdec, vulkan, off")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                value.parse::<HwDecMode>().map_err(E::custom)
+            }
+        }
+        deserializer.deserialize_str(HwDecVisitor)
+    }
+}
+
+/// Why playback of the current file ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EofReason {
+    Eof,
+    Stopped,
+    Error,
+    Quit,
+    Redirect,
+}
+
+/// Kind of a selectable track.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrackType {
+    Video,
+    Audio,
+    Subtitle,
+}
+
+/// A selectable audio or subtitle track reported by the backend.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrackInfo {
+    /// Backend track id (`track-list[i].id` in libmpv).
+    pub id: i64,
+    pub track_type: TrackType,
+    pub title: Option<String>,
+    pub lang: Option<String>,
+    pub codec: Option<String>,
+    /// Currently selected (`selected` in libmpv).
+    pub selected: bool,
+    /// Loaded from an external file rather than the container.
+    pub external: bool,
+    /// Container default flag.
+    pub default: bool,
+}
+
+impl TrackInfo {
+    /// Short label for menus, e.g. `English · subrip` or `Track 2`.
+    pub fn label(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(title) = self.title.as_deref().filter(|s| !s.trim().is_empty()) {
+            parts.push(title.trim().to_string());
+        }
+        if let Some(lang) = self.lang.as_deref().filter(|s| !s.trim().is_empty()) {
+            let lang = lang.trim();
+            if !parts.iter().any(|p| p.eq_ignore_ascii_case(lang)) {
+                parts.push(lang.to_string());
+            }
+        }
+        if let Some(codec) = self.codec.as_deref().filter(|s| !s.trim().is_empty())
+            && parts.is_empty()
+        {
+            parts.push(codec.to_uppercase());
+        }
+        if parts.is_empty() {
+            parts.push(format!("Track {}", self.id));
+        }
+        if self.external {
+            format!("{} (external)", parts.join(" · "))
+        } else {
+            parts.join(" · ")
+        }
+    }
+}
+
+/// Metadata reported once a media file has been loaded.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct MediaMetadata {
+    pub title: String,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub duration_secs: f64,
+    pub has_video: bool,
+    pub has_audio: bool,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub video_codec: Option<String>,
+    pub audio_codec: Option<String>,
+}
+
+/// Diagnostics for the `I` stats overlay and the title bar hardware badge.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct MediaStats {
+    pub video_codec: String,
+    pub video_width: u32,
+    pub video_height: u32,
+    pub pixel_format: String,
+    pub hwdec_current: String,
+    pub fps: f64,
+    pub container_fps: Option<f64>,
+    pub dropped_frames: u64,
+    pub audio_codec: String,
+    pub audio_sample_rate: u32,
+    pub audio_channels: u32,
+    pub audio_bitrate: Option<u64>,
+    pub video_bitrate: Option<u64>,
+    pub renderer: String,
+}
+
+/// Commands sent from the core/UI thread to a [`PlaybackBackend`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum PlaybackCommand {
+    Load {
+        source: MediaSource,
+        start_position_secs: Option<f64>,
+    },
+    Play,
+    Pause,
+    TogglePause,
+    Stop,
+    SeekAbsolute(f64),
+    SeekRelative(f64),
+    /// Volume in percent, `0.0..=150.0`.
+    SetVolume(f64),
+    SetMute(bool),
+    /// Speed in `0.25..=4.0`.
+    SetSpeed(f64),
+    SetAudioTrack(Option<i64>),
+    SetSubtitleTrack(Option<i64>),
+    /// Bilingual secondary subtitle (`secondary-sid` in libmpv).
+    SetSecondarySubtitleTrack(Option<i64>),
+    AddExternalSubtitle(PathBuf),
+    SetSubtitleDelay(f64),
+    SetHwDecMode(HwDecMode),
+    ResizeViewport {
+        width: u32,
+        height: u32,
+    },
+}
+
+/// Events produced by a [`PlaybackBackend`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum PlaybackEvent {
+    StateChanged(PlaybackStatus),
+    PositionChanged {
+        position: f64,
+        duration: f64,
+    },
+    MediaLoaded(MediaMetadata),
+    TracksUpdated {
+        audio: Vec<TrackInfo>,
+        subtitle: Vec<TrackInfo>,
+    },
+    StatsUpdated(MediaStats),
+    VolumeChanged {
+        volume: f64,
+        muted: bool,
+    },
+    SpeedChanged(f64),
+    EndOfFile {
+        reason: EofReason,
+    },
+    Warning(String),
+    Error(String),
+}
+
+/// Abstract playback backend implemented by libmpv (desktop), AVPlayer
+/// (HarmonyOS NEXT), or any other native engine.
+pub trait PlaybackBackend: Send + 'static {
+    fn send_command(&self, cmd: PlaybackCommand) -> Result<(), CoreError>;
+    fn subscribe_events(&self) -> Receiver<PlaybackEvent>;
+    fn shutdown(&self);
+}
+
+/// Errors surfaced by `lumina-core`.
+#[derive(Debug, thiserror::Error)]
+pub enum CoreError {
+    #[error("playback backend error: {0}")]
+    Backend(String),
+    #[error("storage error: {0}")]
+    Storage(#[from] rusqlite::Error),
+    #[error("i/o error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("config error: {0}")]
+    Config(String),
+    #[error("metadata error: {0}")]
+    Metadata(String),
+    #[error("invalid input: {0}")]
+    InvalidInput(String),
+}
+
+/// Clamp a speed into the supported range, rounding to two decimals.
+pub fn clamp_speed(speed: f64) -> f64 {
+    if !speed.is_finite() {
+        return 1.0;
+    }
+    let clamped = speed.clamp(MIN_SPEED, MAX_SPEED);
+    (clamped * 100.0).round() / 100.0
+}
+
+/// Clamp a volume percentage into `0.0..=150.0`.
+pub fn clamp_volume(volume: f64) -> f64 {
+    if !volume.is_finite() {
+        return 100.0;
+    }
+    volume.clamp(MIN_VOLUME, MAX_VOLUME)
+}
+
+/// Convert a duration in seconds into `M:SS` or `H:MM:SS`.
+pub fn format_duration(secs: f64) -> String {
+    if !secs.is_finite() || secs < 0.0 {
+        return "0:00".to_string();
+    }
+    let total = secs.floor() as u64;
+    let hours = total / 3600;
+    let minutes = (total % 3600) / 60;
+    let seconds = total % 60;
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn media_source_storage_round_trip() {
+        let path = MediaSource::LocalPath(PathBuf::from("/tmp/movie.mkv"));
+        let key = path.storage_uri();
+        assert!(key.ends_with("/tmp/movie.mkv"));
+        let restored = MediaSource::from_storage_uri(&key);
+        assert!(matches!(restored, MediaSource::LocalPath(_)));
+
+        let uri = MediaSource::Uri("https://example.com/live.m3u8".into());
+        assert_eq!(uri.storage_uri(), "https://example.com/live.m3u8");
+        assert_eq!(
+            MediaSource::from_storage_uri(&uri.storage_uri()),
+            MediaSource::Uri("https://example.com/live.m3u8".into())
+        );
+        assert_eq!(
+            MediaSource::FileDescriptor {
+                fd: 7,
+                display_name: "clip.mp4".into()
+            }
+            .storage_uri(),
+            "fd://clip.mp4"
+        );
+    }
+
+    #[test]
+    fn media_source_display_names() {
+        assert_eq!(
+            MediaSource::LocalPath(PathBuf::from("/home/u/Videos/demo.mp4")).display_name(),
+            "demo.mp4"
+        );
+        assert_eq!(
+            MediaSource::Uri("https://example.com/a/b/stream.m3u8?x=1".into()).display_name(),
+            "stream.m3u8?x=1"
+        );
+        assert_eq!(
+            MediaSource::FileDescriptor {
+                fd: 3,
+                display_name: "ohos-video".into()
+            }
+            .display_name(),
+            "ohos-video"
+        );
+    }
+
+    #[test]
+    fn hwdec_mode_maps_to_mpv_values() {
+        assert_eq!(HwDecMode::AutoSafe.as_mpv_value(), "auto-safe");
+        assert_eq!(HwDecMode::VaApi.as_mpv_value(), "vaapi-copy");
+        assert_eq!(HwDecMode::NvDec.as_mpv_value(), "nvdec-copy");
+        assert_eq!(HwDecMode::Vulkan.as_mpv_value(), "vulkan-copy");
+        assert_eq!(HwDecMode::Off.as_mpv_value(), "no");
+        for mode in HwDecMode::ALL {
+            assert_eq!(mode.to_string().parse::<HwDecMode>().unwrap(), mode);
+        }
+        assert_eq!("va-api".parse::<HwDecMode>().unwrap(), HwDecMode::VaApi);
+        assert_eq!("NVDEC".parse::<HwDecMode>().unwrap(), HwDecMode::NvDec);
+        assert_eq!("software".parse::<HwDecMode>().unwrap(), HwDecMode::Off);
+        assert!("bogus".parse::<HwDecMode>().is_err());
+    }
+
+    #[test]
+    fn speed_and_volume_clamping() {
+        assert_eq!(clamp_speed(0.01), MIN_SPEED);
+        assert_eq!(clamp_speed(10.0), MAX_SPEED);
+        assert_eq!(clamp_speed(1.333), 1.33);
+        assert_eq!(clamp_speed(f64::NAN), 1.0);
+        assert_eq!(clamp_volume(-20.0), 0.0);
+        assert_eq!(clamp_volume(300.0), 150.0);
+        assert_eq!(clamp_volume(42.0), 42.0);
+        assert_eq!(clamp_volume(f64::INFINITY), 100.0);
+    }
+
+    #[test]
+    fn duration_formatting() {
+        assert_eq!(format_duration(0.0), "0:00");
+        assert_eq!(format_duration(65.2), "1:05");
+        assert_eq!(format_duration(3661.0), "1:01:01");
+        assert_eq!(format_duration(-3.0), "0:00");
+        assert_eq!(format_duration(f64::NAN), "0:00");
+    }
+
+    #[test]
+    fn track_labels() {
+        let track = TrackInfo {
+            id: 1,
+            track_type: TrackType::Subtitle,
+            title: Some("English".into()),
+            lang: Some("eng".into()),
+            codec: Some("subrip".into()),
+            selected: false,
+            external: true,
+            default: false,
+        };
+        assert_eq!(track.label(), "English · eng (external)");
+        let plain = TrackInfo {
+            id: 2,
+            track_type: TrackType::Audio,
+            title: None,
+            lang: None,
+            codec: None,
+            selected: false,
+            external: false,
+            default: false,
+        };
+        assert_eq!(plain.label(), "Track 2");
+    }
+
+    #[test]
+    fn media_source_serde_round_trip() {
+        let sources = [
+            MediaSource::LocalPath(PathBuf::from("/a/b.mp4")),
+            MediaSource::Uri("file:///a/b.mp4".into()),
+            MediaSource::FileDescriptor {
+                fd: 9,
+                display_name: "x.mkv".into(),
+            },
+        ];
+        for source in sources {
+            let json = serde_json::to_string(&source).unwrap();
+            let back: MediaSource = serde_json::from_str(&json).unwrap();
+            assert_eq!(source, back);
+        }
+    }
+}

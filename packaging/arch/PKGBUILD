@@ -1,0 +1,60 @@
+# Maintainer: Lumina Player Contributors <lumina-player@users.noreply.github.com>
+#
+# Builds the native Arch Linux package (.pkg.tar.zst) from the current
+# repository checkout. `packaging/scripts/package-all-linux.sh` invokes
+# makepkg with PKGDEST=dist/ and a shared CARGO_TARGET_DIR so the release
+# binary is built only once.
+#
+# For a reproducible standalone build from a source tarball, set
+# LUMINA_REPO_ROOT to the extracted source directory (or replace the local
+# checkout with a `source=()` tarball entry).
+
+pkgname=lumina-player
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Fast, native media player with hardware decoding (GPUI + libmpv)"
+arch=('x86_64')
+url="https://github.com/lumina-player/lumina-player"
+license=('Apache-2.0')
+depends=(
+    'mpv'
+    'vulkan-icd-loader'
+    'wayland'
+    'libxcb'
+    'libxkbcommon'
+    'fontconfig'
+    'freetype2'
+    'expat'
+    'gcc-libs'
+    'glibc'
+)
+makedepends=('cargo' 'rust')
+options=('!lto' '!strip' '!debug')
+source=()
+sha256sums=()
+
+_repo_root="${LUMINA_REPO_ROOT:-$(cd "$startdir/../.." && pwd)}"
+_target_dir="${CARGO_TARGET_DIR:-$_repo_root/target}"
+
+build() {
+    cd "$_repo_root"
+    export CARGO_TARGET_DIR="$_target_dir"
+    cargo build --release --locked --bin lumina-player
+}
+
+package() {
+    cd "$_repo_root"
+
+    install -Dm755 "$_target_dir/release/lumina-player" \
+        "$pkgdir/usr/bin/lumina-player"
+    install -Dm644 assets/linux/lumina-player.desktop \
+        "$pkgdir/usr/share/applications/lumina-player.desktop"
+    install -Dm644 assets/icons/lumina-player.svg \
+        "$pkgdir/usr/share/icons/hicolor/scalable/apps/lumina-player.svg"
+    install -Dm644 assets/icons/lumina-player.svg \
+        "$pkgdir/usr/share/pixmaps/lumina-player.svg"
+    install -Dm644 assets/linux/io.github.lumina-player.LuminaPlayer.metainfo.xml \
+        "$pkgdir/usr/share/metainfo/io.github.lumina-player.LuminaPlayer.metainfo.xml"
+    install -Dm644 LICENSE \
+        "$pkgdir/usr/share/licenses/lumina-player/LICENSE"
+}

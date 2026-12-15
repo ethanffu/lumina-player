@@ -1,0 +1,29 @@
+//! # lumina-ui
+//!
+//! Desktop interface for **Lumina Player**, built with GPUI 0.3 and
+//! gpui-component 1.0:
+//!
+//! * [`PlayerView`] – root view wiring the core controller, backend event pump
+//!   and all UI surfaces together.
+//! * [`video_canvas`] – custom GPUI canvas presenting BGRA frames via
+//!   `RenderImage` with strict `window.drop_image` cleanup and debounced
+//!   viewport resize reporting.
+//! * [`audio_view`] – audio-only now-playing view with embedded artwork.
+//! * [`controls`] – IINA-style dark borderless HUD, auto-hide, menus.
+//! * [`stats_overlay`] – `I`-key media/hardware diagnostics.
+//! * [`osd`] – lightweight feedback toast.
+//! * [`sidebar`] – collapsible Playlist / History drawer following the system
+//!   light/dark theme.
+//! * [`keymap`] – GPUI actions and keybindings.
+
+pub mod audio_view;
+pub mod controls;
+pub mod keymap;
+pub mod osd;
+pub mod player;
+pub mod sidebar;
+pub mod stats_overlay;
+pub mod video_canvas;
+
+pub use player::{MenuKind, PlayerView};
+pub use sidebar::SidebarTab;

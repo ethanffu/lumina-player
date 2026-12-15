@@ -1,0 +1,703 @@
+//! IINA-style immersive dark HUD: custom borderless title bar, auto-hiding
+//! transport controls, progress/volume sliders and speed / audio / dual
+//! subtitle popup menus.
+
+use std::time::Instant;
+
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, ClickEvent, Context, Div, FontWeight, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, StatefulInteractiveElement, Styled, div, hsla, linear_color_stop,
+    linear_gradient, px, rgba,
+};
+use gpui_component::slider::Slider;
+use gpui_kit_assets::IconName;
+use lumina_core::{
+    PlaybackStatus, RepeatMode, backend::SPEED_PRESETS, format_duration, format_speed,
+};
+
+use crate::player::{MenuKind, PlayerView};
+
+const ACCENT: gpui::Hsla = hsla(0.58, 0.95, 0.68, 1.0);
+const TEXT: gpui::Hsla = hsla(0.0, 0.0, 1.0, 0.90);
+const TEXT_MUTED: gpui::Hsla = hsla(0.0, 0.0, 1.0, 0.55);
+
+fn icon_button(id: &'static str, icon: IconName, active: bool) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(34.))
+        .rounded_md()
+        .text_size(px(18.))
+        .text_color(if active { ACCENT } else { TEXT })
+        .when(active, |el| el.bg(hsla(0.58, 0.9, 0.55, 0.22)))
+        .hover(|style| {
+            style
+                .bg(hsla(0.0, 0.0, 1.0, 0.14))
+                .text_color(rgba(0xffffffff))
+        })
+        .active(|style| style.bg(hsla(0.0, 0.0, 1.0, 0.22)))
+        .cursor_pointer()
+        .child(icon)
+}
+
+fn window_button(id: &'static str, icon: IconName, danger: bool) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(30.))
+        .rounded_md()
+        .text_size(px(16.))
+        .text_color(hsla(0.0, 0.0, 1.0, 0.82))
+        .cursor_pointer()
+        .hover(move |style| {
+            if danger {
+                style
+                    .bg(hsla(0.0, 0.75, 0.5, 0.92))
+                    .text_color(rgba(0xffffffff))
+            } else {
+                style
+                    .bg(hsla(0.0, 0.0, 1.0, 0.14))
+                    .text_color(rgba(0xffffffff))
+            }
+        })
+        .child(icon)
+}
+
+fn text_button(id: &'static str, label: String, active: bool) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(px(30.))
+        .px(px(9.))
+        .rounded_md()
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(if active { ACCENT } else { TEXT })
+        .when(active, |el| el.bg(hsla(0.58, 0.9, 0.55, 0.22)))
+        .hover(|style| {
+            style
+                .bg(hsla(0.0, 0.0, 1.0, 0.14))
+                .text_color(rgba(0xffffffff))
+        })
+        .cursor_pointer()
+        .child(label)
+}
+
+/// Top borderless title bar: app mark, media title, hardware-decoding badge
+/// and custom window buttons. The left area doubles as the window drag handle.
+pub fn render_title_bar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement {
+    let snapshot = view.controller.snapshot();
+    let title = if snapshot.title.trim().is_empty() {
+        "Lumina Player".to_string()
+    } else {
+        format!("{} — Lumina Player", snapshot.title)
+    };
+    let badge = snapshot.hwdec_badge();
+    let badge_color = if badge == "SW" {
+        hsla(0.0, 0.0, 0.78, 0.88)
+    } else {
+        hsla(0.42, 0.9, 0.62, 1.0)
+    };
+    let sidebar_icon = if view.sidebar_visible {
+        IconName::PanelRightClose
+    } else {
+        IconName::PanelRightOpen
+    };
+
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .h(px(46.))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .pl(px(12.))
+        .pr(px(8.))
+        .bg(linear_gradient(
+            180.0,
+            linear_color_stop(hsla(0.0, 0.0, 0.0, 0.72), 0.0),
+            linear_color_stop(hsla(0.0, 0.0, 0.0, 0.0), 1.0),
+        ))
+        .child(
+            div()
+                .id("title-drag-region")
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.))
+                .flex_1()
+                .min_w(px(0.))
+                .h_full()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                        this.show_controls(cx);
+                        if event.click_count >= 2 {
+                            window.toggle_fullscreen();
+                        } else {
+                            window.start_window_move();
+                        }
+                    }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(22.))
+                        .rounded_md()
+                        .bg(linear_gradient(
+                            135.0,
+                            linear_color_stop(rgb(0x5b8cff), 0.0),
+                            linear_color_stop(rgb(0xa855f7), 1.0),
+                        ))
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgba(0xffffffff))
+                        .child("L"),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgba(0xffffffe6))
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .px(px(7.))
+                        .py(px(2.))
+                        .rounded_md()
+                        .bg(hsla(0.65, 0.2, 0.1, 0.55))
+                        .border_1()
+                        .border_color(hsla(0.0, 0.0, 1.0, 0.14))
+                        .text_size(px(10.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(badge_color)
+                        .child(format!("HW {badge}")),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(2.))
+                .child(
+                    window_button("title-sidebar", sidebar_icon, false)
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+                )
+                .child(
+                    window_button("title-fullscreen", IconName::Maximize2, false).on_click(
+                        cx.listener(|this, _, window, cx| {
+                            window.toggle_fullscreen();
+                            this.show_controls(cx);
+                        }),
+                    ),
+                )
+                .child(
+                    window_button("title-minimize", IconName::Minus, false)
+                        .on_click(cx.listener(|_, _, window, _| window.minimize_window())),
+                )
+                .child(
+                    window_button("title-close", IconName::Close, true).on_click(cx.listener(
+                        |this, _, window, cx| {
+                            this.shutdown();
+                            window.remove_window();
+                            cx.quit();
+                        },
+                    )),
+                ),
+        )
+        .into_any_element()
+}
+
+fn rgb(hex: u32) -> gpui::Rgba {
+    gpui::rgb(hex)
+}
+
+/// Bottom auto-hiding HUD: seek slider with live time labels and transport /
+/// volume / speed / track / subtitle / repeat / sidebar buttons.
+pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement {
+    let snapshot = view.controller.snapshot();
+    let playing = matches!(
+        snapshot.status,
+        PlaybackStatus::Playing | PlaybackStatus::Loading
+    );
+    let displayed = view.displayed_position();
+    let duration = snapshot.duration;
+    let time_now = format_duration(displayed);
+    let time_total = format_duration(duration);
+
+    let mute_icon = if snapshot.muted || snapshot.volume <= 0.0 {
+        IconName::VolumeX
+    } else if snapshot.volume < 50.0 {
+        IconName::Volume1
+    } else {
+        IconName::Volume2
+    };
+    let repeat_icon = match snapshot.repeat_mode {
+        RepeatMode::Off => IconName::RepeatOff,
+        RepeatMode::RepeatAll => IconName::Repeat,
+        RepeatMode::RepeatOne => IconName::Repeat1,
+        RepeatMode::Shuffle => IconName::Shuffle,
+    };
+    let has_subtitle = snapshot.active_subtitle_track.is_some()
+        || snapshot.active_secondary_subtitle_track.is_some();
+    let speed_label = format_speed(snapshot.speed);
+
+    let seek_row = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(10.))
+        .w_full()
+        .child(
+            div()
+                .w(px(48.))
+                .flex_shrink_0()
+                .text_size(px(11.5))
+                .text_color(TEXT)
+                .child(time_now),
+        )
+        .child(
+            div().flex_1().min_w(px(120.)).child(
+                Slider::new(&view.seek_slider)
+                    .w_full()
+                    .tab_stop(false)
+                    .accessibility_label("Seek"),
+            ),
+        )
+        .child(
+            div()
+                .w(px(48.))
+                .flex_shrink_0()
+                .flex()
+                .justify_end()
+                .text_size(px(11.5))
+                .text_color(TEXT_MUTED)
+                .child(time_total),
+        );
+
+    let transport = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(4.))
+        .child(
+            icon_button(
+                "hud-play",
+                if playing {
+                    IconName::Pause
+                } else {
+                    IconName::Play
+                },
+                false,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                let events = this.controller.toggle_pause();
+                this.apply_and_show(events, cx);
+            })),
+        )
+        .child(
+            icon_button("hud-prev", IconName::SkipBack, false).on_click(cx.listener(
+                |this, _, _, cx| {
+                    let events = this.controller.previous_track();
+                    this.apply_and_show(events, cx);
+                },
+            )),
+        )
+        .child(
+            icon_button("hud-next", IconName::SkipForward, false).on_click(cx.listener(
+                |this, _, _, cx| {
+                    let events = this.controller.next_track();
+                    this.apply_and_show(events, cx);
+                },
+            )),
+        );
+
+    let extras = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(4.))
+        .child(
+            icon_button("hud-mute", mute_icon, snapshot.muted).on_click(cx.listener(
+                |this, _, _, cx| {
+                    let events = this.controller.toggle_mute();
+                    this.apply_and_show(events, cx);
+                },
+            )),
+        )
+        .child(
+            div().w(px(92.)).child(
+                Slider::new(&view.volume_slider)
+                    .w_full()
+                    .tab_stop(false)
+                    .accessibility_label("Volume"),
+            ),
+        )
+        .child(div().w(px(6.)))
+        .child(
+            text_button(
+                "hud-speed",
+                speed_label,
+                view.open_menu == Some(MenuKind::Speed),
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(MenuKind::Speed, cx))),
+        )
+        .child(
+            icon_button(
+                "hud-audio",
+                IconName::AudioLines,
+                view.open_menu == Some(MenuKind::Audio),
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(MenuKind::Audio, cx))),
+        )
+        .child(
+            icon_button(
+                "hud-subtitles",
+                IconName::Captions,
+                view.open_menu == Some(MenuKind::Subtitles) || has_subtitle,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(MenuKind::Subtitles, cx))),
+        )
+        .child(
+            icon_button(
+                "hud-repeat",
+                repeat_icon,
+                snapshot.repeat_mode != RepeatMode::Off,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                let events = this.controller.cycle_repeat_mode();
+                this.apply_and_show(events, cx);
+            })),
+        )
+        .child(
+            icon_button(
+                "hud-sidebar",
+                if view.sidebar_visible {
+                    IconName::PanelRightClose
+                } else {
+                    IconName::PanelRightOpen
+                },
+                view.sidebar_visible,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+        );
+
+    div()
+        .id("hud-root")
+        .absolute()
+        .bottom_0()
+        .left_0()
+        .right_0()
+        .px(px(14.))
+        .pb(px(10.))
+        .pt(px(48.))
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .bg(linear_gradient(
+            180.0,
+            linear_color_stop(hsla(0.0, 0.0, 0.0, 0.0), 0.0),
+            linear_color_stop(hsla(0.0, 0.0, 0.0, 0.86), 1.0),
+        ))
+        .on_hover(cx.listener(|this, hovered: &bool, _, _cx| {
+            this.hud_hovered = *hovered;
+            if *hovered {
+                this.last_mouse_activity = Instant::now();
+            }
+        }))
+        .child(seek_row)
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .w_full()
+                .gap(px(4.))
+                .child(transport)
+                .child(div().ml_auto())
+                .child(extras),
+        )
+        .into_any_element()
+}
+
+fn menu_header(title: &str) -> AnyElement {
+    div()
+        .px(px(12.))
+        .pt(px(7.))
+        .pb(px(3.))
+        .text_size(px(10.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(TEXT_MUTED)
+        .child(title.to_uppercase())
+        .into_any_element()
+}
+
+fn menu_row(
+    id: impl Into<gpui::ElementId>,
+    label: String,
+    selected: bool,
+    cx: &mut Context<PlayerView>,
+    handler: impl Fn(&mut PlayerView, &mut Context<PlayerView>) + 'static,
+) -> AnyElement {
+    div()
+        .id(id)
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.))
+        .mx(px(4.))
+        .px(px(8.))
+        .py(px(6.))
+        .rounded_md()
+        .cursor_pointer()
+        .text_size(px(12.5))
+        .text_color(if selected { ACCENT } else { TEXT })
+        .when(selected, |el| el.bg(hsla(0.58, 0.9, 0.55, 0.20)))
+        .hover(|style| style.bg(hsla(0.0, 0.0, 1.0, 0.10)))
+        .child(
+            div()
+                .w(px(16.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(14.))
+                .child(if selected {
+                    IconName::Check.into_any_element()
+                } else {
+                    div().into_any_element()
+                }),
+        )
+        .child(div().flex_1().min_w(px(0.)).truncate().child(label))
+        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+            cx.stop_propagation();
+            handler(this, cx);
+        }))
+        .into_any_element()
+}
+
+fn small_pill(id: &'static str, label: &'static str) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(26.))
+        .rounded_md()
+        .bg(hsla(0.0, 0.0, 1.0, 0.10))
+        .text_color(TEXT)
+        .text_size(px(14.))
+        .font_weight(FontWeight::BOLD)
+        .cursor_pointer()
+        .hover(|style| style.bg(hsla(0.0, 0.0, 1.0, 0.20)))
+        .child(label)
+}
+
+/// Render the currently open popup menu (speed / audio / subtitles), anchored
+/// above the HUD.
+pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<AnyElement> {
+    let kind = view.open_menu?;
+    let snapshot = view.controller.snapshot().clone();
+    let delay_step = view.controller.config().subtitles.delay_step;
+
+    let mut rows: Vec<AnyElement> = Vec::new();
+    match kind {
+        MenuKind::Speed => {
+            rows.push(menu_header("Playback Speed"));
+            for (index, preset) in SPEED_PRESETS.iter().copied().enumerate() {
+                let selected = (snapshot.speed - preset).abs() < 0.005;
+                rows.push(menu_row(
+                    ("speed-option", index),
+                    format_speed(preset),
+                    selected,
+                    cx,
+                    move |this, cx| {
+                        this.open_menu = None;
+                        let events = this.controller.set_speed(preset);
+                        this.apply_and_show(events, cx);
+                    },
+                ));
+            }
+        }
+        MenuKind::Audio => {
+            rows.push(menu_header("Audio Track"));
+            let selected_off = snapshot.active_audio_track.is_none();
+            rows.push(menu_row(
+                "audio-off",
+                "Off".to_string(),
+                selected_off,
+                cx,
+                |this, cx| {
+                    this.open_menu = None;
+                    let events = this.controller.set_audio_track(None);
+                    this.apply_and_show(events, cx);
+                },
+            ));
+            for (index, track) in snapshot.audio_tracks.iter().enumerate() {
+                let id = track.id;
+                let label = format!("#{} {}", track.id, track.label());
+                let selected = snapshot.active_audio_track == Some(id);
+                rows.push(menu_row(
+                    ("audio-track", index),
+                    label,
+                    selected,
+                    cx,
+                    move |this, cx| {
+                        this.open_menu = None;
+                        let events = this.controller.set_audio_track(Some(id));
+                        this.apply_and_show(events, cx);
+                    },
+                ));
+            }
+        }
+        MenuKind::Subtitles => {
+            rows.push(menu_header("Primary Subtitle"));
+            let primary = snapshot.active_subtitle_track;
+            let secondary = snapshot.active_secondary_subtitle_track;
+            rows.push(menu_row(
+                "sub-off",
+                "Off".to_string(),
+                primary.is_none(),
+                cx,
+                |this, cx| {
+                    let events = this.controller.set_subtitle_track(None);
+                    this.apply_and_show(events, cx);
+                },
+            ));
+            for (index, track) in snapshot.subtitle_tracks.iter().enumerate() {
+                let id = track.id;
+                let label = format!("#{} {}", track.id, track.label());
+                rows.push(menu_row(
+                    ("sub-track", index),
+                    label,
+                    primary == Some(id),
+                    cx,
+                    move |this, cx| {
+                        let events = this.controller.set_subtitle_track(Some(id));
+                        this.apply_and_show(events, cx);
+                    },
+                ));
+            }
+
+            rows.push(menu_header("Secondary Subtitle (Bilingual)"));
+            rows.push(menu_row(
+                "sub2-off",
+                "Off".to_string(),
+                secondary.is_none(),
+                cx,
+                |this, cx| {
+                    let events = this.controller.set_secondary_subtitle_track(None);
+                    this.apply_and_show(events, cx);
+                },
+            ));
+            for (index, track) in snapshot
+                .subtitle_tracks
+                .iter()
+                .enumerate()
+                .filter(|(_, track)| Some(track.id) != primary)
+            {
+                let id = track.id;
+                let label = format!("#{} {}", track.id, track.label());
+                rows.push(menu_row(
+                    ("sub2-track", index),
+                    label,
+                    secondary == Some(id),
+                    cx,
+                    move |this, cx| {
+                        let events = this.controller.set_secondary_subtitle_track(Some(id));
+                        this.apply_and_show(events, cx);
+                    },
+                ));
+            }
+
+            // Subtitle delay adjustment row.
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .mt(px(4.))
+                    .px(px(8.))
+                    .py(px(6.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .rounded_md()
+                    .bg(hsla(0.0, 0.0, 1.0, 0.06))
+                    .text_size(px(12.))
+                    .text_color(TEXT)
+                    .child(div().flex_1().child("Subtitle Delay"))
+                    .child(small_pill("sub-delay-minus", "−").on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.adjust_subtitle_delay(-delay_step);
+                            this.apply_and_show(events, cx);
+                        },
+                    )))
+                    .child(
+                        div()
+                            .w(px(48.))
+                            .flex()
+                            .justify_center()
+                            .text_size(px(12.))
+                            .text_color(ACCENT)
+                            .child(format!("{:+.1}s", snapshot.subtitle_delay)),
+                    )
+                    .child(small_pill("sub-delay-plus", "+").on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.adjust_subtitle_delay(delay_step);
+                            this.apply_and_show(events, cx);
+                        },
+                    )))
+                    .into_any_element(),
+            );
+
+            // Load external subtitle file.
+            rows.push(menu_row(
+                "sub-load-external",
+                "Load External Subtitle…".to_string(),
+                false,
+                cx,
+                |this, cx| {
+                    this.open_menu = None;
+                    this.load_subtitle_dialog(cx);
+                },
+            ));
+        }
+    }
+
+    let panel = div()
+        .absolute()
+        .bottom(px(104.))
+        .right(px(14.))
+        .w(px(292.))
+        .max_h(px(430.))
+        .flex()
+        .flex_col()
+        .py(px(4.))
+        .rounded_xl()
+        .bg(hsla(0.65, 0.14, 0.08, 0.97))
+        .border_1()
+        .border_color(hsla(0.0, 0.0, 1.0, 0.14))
+        .shadow_2xl()
+        .overflow_hidden()
+        .child(div().flex().flex_col().gap(px(1.)).children(rows));
+    Some(panel.into_any_element())
+}

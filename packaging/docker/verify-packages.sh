@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Verify built Linux packages with cross-distribution containers.
+#
+# Usage: packaging/docker/verify-packages.sh [DIST_DIR]
+#
+# - .rpm    : Fedora container (rpm -qip / -qlp / -qpR)
+# - .deb    : Ubuntu 24.04 container (dpkg-deb -I / -c)
+# - .pacman : local tar (zstd) listing (bsdtar works without Arch)
+# - .AppImage: local --version run and bundled-library audit (excludelist)
+#
+# Requires a running Docker daemon for the RPM/DEB metadata checks.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+DIST="${1:-$ROOT/dist}"
+DIST="$(cd "$DIST" && pwd)"
+
+fail=0
+
+echo "==> Verifying .rpm metadata with fedora:latest"
+RPM="$(ls "$DIST"/lumina-player-*.rpm 2>/dev/null | head -n1 || true)"
+if [ -n "$RPM" ]; then
+    docker run --rm -v "$DIST:/dist:ro" fedora:latest \
+        sh -c 'rpm -qip /dist/lumina-player-*.rpm && rpm -qlp /dist/lumina-player-*.rpm && rpm -qpR /dist/lumina-player-*.rpm' \
+        | sed -n '1,80p'
+else
+    echo "error: no .rpm found in $DIST" >&2
+    fail=1
+fi
+
+echo
+echo "==> Verifying .deb metadata with ubuntu:24.04"
+DEB="$(ls "$DIST"/lumina-player_*.deb 2>/dev/null | head -n1 || true)"
+if [ -n "$DEB" ]; then
+    docker run --rm -v "$DIST:/dist:ro" ubuntu:24.04 \
+        sh -c 'dpkg-deb -I /dist/lumina-player_*.deb && dpkg-deb -c /dist/lumina-player_*.deb' \
+        | sed -n '1,80p'
+else
+    echo "error: no .deb found in $DIST" >&2
+    fail=1
+fi
+
+echo
+echo "==> Verifying .pacman (zstd tar) contents"
+PACMAN="$(ls "$DIST"/lumina-player-*.pkg.tar.zst 2>/dev/null | head -n1 || true)"
+if [ -n "$PACMAN" ]; then
+    if command -v bsdtar >/dev/null 2>&1; then
+        bsdtar -tf "$PACMAN"
+    else
+        tar --zstd -tf "$PACMAN"
+    fi
+else
+    echo "error: no .pkg.tar.zst found in $DIST" >&2
+    fail=1
+fi
+
+echo
+echo "==> Verifying .AppImage version and excludelist"
+APPIMAGE="$(ls "$DIST"/Lumina_Player-*.AppImage 2>/dev/null | head -n1 || true)"
+if [ -n "$APPIMAGE" ]; then
+    "$APPIMAGE" --appimage-extract-and-run --version
+    WORK="$(mktemp -d "${TMPDIR:-/tmp}/lumina-appimage-verify.XXXXXX")"
+    trap 'rm -rf "$WORK"' EXIT
+    (
+        cd "$WORK"
+        "$APPIMAGE" --appimage-extract >/dev/null
+    )
+    LIBS="$WORK/squashfs-root/usr/lib/lumina-player"
+    echo "Bundled libraries: $(find "$LIBS" -maxdepth 1 -type f | wc -l)"
+    if find "$LIBS" -maxdepth 1 -type f -printf '%f\n' \
+        | grep -Eq '^(libc\.so|libm\.so|libGL\.so|libGLX.*\.so|libEGL.*\.so|libOpenGL\.so|libvulkan.*\.so|libva.*\.so|libdrm.*\.so|ld-linux.*\.so)$'; then
+        echo "error: AppImage bundles forbidden host/driver libraries" >&2
+        find "$LIBS" -maxdepth 1 -type f -printf '%f\n' \
+            | grep -E '^(libc\.so|libm\.so|libGL\.so|libGLX.*\.so|libEGL.*\.so|libOpenGL\.so|libvulkan.*\.so|libva.*\.so|libdrm.*\.so|ld-linux.*\.so)$' >&2
+        fail=1
+    else
+        echo "Excludelist check passed: no libc/libGL/libEGL/libvulkan/libva/libdrm bundled"
+    fi
+else
+    echo "error: no .AppImage found in $DIST" >&2
+    fail=1
+fi
+
+exit "$fail"

@@ -1,0 +1,601 @@
+//! Collapsible right drawer with Playlist and History/Resume tabs.
+//!
+//! Colours come from the gpui-component theme so the drawer follows the
+//! system light/dark appearance while the video HUD stays dark.
+
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, ClickEvent, Context, Div, FontWeight, Hsla, IntoElement, ParentElement, Pixels,
+    StatefulInteractiveElement, Styled, div, px, relative,
+};
+use gpui_component::ActiveTheme;
+use gpui_kit_assets::IconName;
+use lumina_core::{HistoryEntry, PlaylistItem, RepeatMode, format_duration};
+
+use crate::player::PlayerView;
+
+/// Width of the slide-out drawer in logical pixels.
+pub fn sidebar_width() -> Pixels {
+    px(318.)
+}
+
+/// Active tab in the sidebar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SidebarTab {
+    #[default]
+    Playlist,
+    History,
+}
+
+struct SidebarPalette {
+    bg: Hsla,
+    fg: Hsla,
+    border: Hsla,
+    accent: Hsla,
+    accent_fg: Hsla,
+    muted_fg: Hsla,
+    hover: Hsla,
+    subtle: Hsla,
+}
+
+fn palette(cx: &Context<PlayerView>) -> SidebarPalette {
+    let theme = cx.theme();
+    let colors = &theme.colors;
+    SidebarPalette {
+        bg: colors.sidebar,
+        fg: colors.sidebar_foreground,
+        border: colors.sidebar_border,
+        accent: colors.sidebar_accent,
+        accent_fg: colors.sidebar_accent_foreground,
+        muted_fg: colors.muted_foreground,
+        hover: colors.list_hover,
+        subtle: colors.muted,
+    }
+}
+
+fn tab_button(
+    id: &'static str,
+    label: &'static str,
+    icon: IconName,
+    active: bool,
+    colors: &SidebarPalette,
+    on_click: impl Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.))
+        .px(px(10.))
+        .py(px(5.))
+        .rounded_md()
+        .cursor_pointer()
+        .text_size(px(12.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(if active { colors.accent_fg } else { colors.fg })
+        .when(active, |el| el.bg(colors.accent))
+        .when(!active, |el| el.hover(move |s| s.bg(colors.hover)))
+        .child(div().text_size(px(14.)).child(icon))
+        .child(label)
+        .on_click(on_click)
+}
+
+fn small_action(
+    id: impl Into<gpui::ElementId>,
+    icon: IconName,
+    hover: Hsla,
+    fg: Hsla,
+) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(24.))
+        .rounded_md()
+        .text_size(px(13.))
+        .text_color(fg)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .child(icon)
+}
+
+fn pill_button(
+    id: &'static str,
+    label: &'static str,
+    icon: Option<IconName>,
+    colors: &SidebarPalette,
+    on_click: impl Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(5.))
+        .px(px(8.))
+        .py(px(4.))
+        .rounded_md()
+        .border_1()
+        .border_color(colors.border)
+        .text_size(px(11.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(colors.fg)
+        .cursor_pointer()
+        .hover(move |s| s.bg(colors.hover))
+        .when_some(icon, |el, icon| {
+            el.child(div().text_size(px(13.)).child(icon))
+        })
+        .child(label)
+        .on_click(on_click)
+}
+
+fn empty_state(title: &'static str, hint: &'static str, colors: &SidebarPalette) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(6.))
+        .flex_1()
+        .px(px(24.))
+        .text_center()
+        .child(
+            div()
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(colors.fg)
+                .child(title),
+        )
+        .child(
+            div()
+                .text_size(px(11.5))
+                .text_color(colors.muted_fg)
+                .child(hint),
+        )
+        .into_any_element()
+}
+
+fn render_playlist_tab(
+    view: &PlayerView,
+    colors: &SidebarPalette,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    let playlist = view.controller.playlist();
+    let items: Vec<PlaylistItem> = playlist.items().to_vec();
+    let current = playlist.current_index();
+    let repeat = playlist.repeat_mode();
+    let total = items.len();
+
+    let repeat_label = match repeat {
+        RepeatMode::Off => "Repeat Off",
+        RepeatMode::RepeatAll => "Repeat All",
+        RepeatMode::RepeatOne => "Repeat One",
+        RepeatMode::Shuffle => "Shuffle",
+    };
+    let repeat_icon = match repeat {
+        RepeatMode::Off => IconName::RepeatOff,
+        RepeatMode::RepeatAll => IconName::Repeat,
+        RepeatMode::RepeatOne => IconName::Repeat1,
+        RepeatMode::Shuffle => IconName::Shuffle,
+    };
+
+    let header = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .flex_wrap()
+        .gap(px(6.))
+        .px(px(12.))
+        .pb(px(8.))
+        .child(pill_button(
+            "playlist-open-file",
+            "Open File",
+            Some(IconName::FolderOpen),
+            colors,
+            cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.open_file_dialog(cx);
+            }),
+        ))
+        .child(pill_button(
+            "playlist-open-folder",
+            "Open Folder",
+            Some(IconName::Folder),
+            colors,
+            cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.open_folder_dialog(cx);
+            }),
+        ))
+        .child(pill_button(
+            "playlist-repeat",
+            repeat_label,
+            Some(repeat_icon),
+            colors,
+            cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                let events = this.controller.cycle_repeat_mode();
+                this.apply_and_notify(events, cx);
+            }),
+        ));
+
+    let content: AnyElement = if items.is_empty() {
+        empty_state(
+            "Playlist is empty",
+            "Open a file or folder, or drop media anywhere in the window.",
+            colors,
+        )
+    } else {
+        let rows = items.into_iter().enumerate().map(|(index, item)| {
+            let is_current = current == Some(index);
+            let title = item.title.clone();
+            let fg = if is_current {
+                colors.accent_fg
+            } else {
+                colors.fg
+            };
+            let sub_fg = if is_current {
+                colors.accent_fg
+            } else {
+                colors.muted_fg
+            };
+            let row_hover = if is_current {
+                colors.accent
+            } else {
+                colors.hover
+            };
+            let mut row = div()
+                .id(("playlist-row", index))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(2.))
+                .px(px(8.))
+                .py(px(6.))
+                .rounded_md()
+                .cursor_pointer()
+                .when(is_current, |el| el.bg(colors.accent))
+                .hover(move |s| s.bg(row_hover))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .gap(px(1.))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(12.5))
+                                .font_weight(if is_current {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(fg)
+                                .child(format!("{}. {}", index + 1, title)),
+                        )
+                        .when_some(item.duration_secs, |el, duration| {
+                            el.child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(sub_fg)
+                                    .child(format_duration(duration)),
+                            )
+                        }),
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                    cx.stop_propagation();
+                    let events = this.controller.play_index(index);
+                    this.apply_and_show(events, cx);
+                }));
+            if index > 0 {
+                row = row.child(
+                    small_action(
+                        ("playlist-up", index),
+                        IconName::ChevronUp,
+                        colors.subtle,
+                        fg,
+                    )
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, _window, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.move_playlist_item(index, index - 1);
+                            this.apply_and_notify(events, cx);
+                        },
+                    )),
+                );
+            }
+            if index + 1 < total {
+                row = row.child(
+                    small_action(
+                        ("playlist-down", index),
+                        IconName::ChevronDown,
+                        colors.subtle,
+                        fg,
+                    )
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, _window, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.move_playlist_item(index, index + 1);
+                            this.apply_and_notify(events, cx);
+                        },
+                    )),
+                );
+            }
+            row.child(
+                small_action(
+                    ("playlist-remove", index),
+                    IconName::Close,
+                    colors.subtle,
+                    fg,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                    cx.stop_propagation();
+                    let events = this.controller.remove_playlist_item(index);
+                    this.apply_and_notify(events, cx);
+                })),
+            )
+        });
+
+        div()
+            .id("playlist-scroll")
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .px(px(8.))
+            .pb(px(10.))
+            .children(rows)
+            .into_any_element()
+    };
+
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h(px(0.))
+        .child(header)
+        .child(content)
+        .into_any_element()
+}
+
+fn render_history_tab(
+    view: &PlayerView,
+    colors: &SidebarPalette,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    let entries: Vec<HistoryEntry> = view.history.clone();
+    let mut header = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .px(px(14.))
+        .pb(px(8.))
+        .child(
+            div()
+                .text_size(px(11.5))
+                .text_color(colors.muted_fg)
+                .child(format!("{} recent items", entries.len())),
+        );
+    if !entries.is_empty() {
+        header = header.child(pill_button(
+            "history-clear",
+            "Clear",
+            Some(IconName::Trash),
+            colors,
+            cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                let events = this.controller.clear_history();
+                this.reload_history(cx);
+                this.apply_and_notify(events, cx);
+            }),
+        ));
+    }
+
+    let content: AnyElement = if entries.is_empty() {
+        empty_state(
+            "No playback history yet",
+            "Media you play shows up here with its resume position.",
+            colors,
+        )
+    } else {
+        let rows = entries.into_iter().enumerate().map(|(index, entry)| {
+            let progress = entry.progress().clamp(0.0, 1.0);
+            let uri = entry.uri.clone();
+            let title = if entry.title.trim().is_empty() {
+                entry.source().display_name()
+            } else {
+                entry.title.clone()
+            };
+            let plays = format!(
+                "{} play{}",
+                entry.play_count,
+                if entry.play_count == 1 { "" } else { "s" }
+            );
+            let detail = if entry.duration_secs > 0.0 {
+                format!(
+                    "{}% · {} / {} · {plays}",
+                    (progress * 100.0).round() as u32,
+                    format_duration(entry.position_secs),
+                    format_duration(entry.duration_secs),
+                )
+            } else {
+                format!("{} · {plays}", format_duration(entry.position_secs))
+            };
+            let source = entry.source();
+            div()
+                .id(("history-row", index))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.))
+                .px(px(8.))
+                .py(px(7.))
+                .rounded_md()
+                .cursor_pointer()
+                .hover(move |s| s.bg(colors.hover))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(colors.fg)
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(3.))
+                                .rounded_full()
+                                .bg(colors.subtle)
+                                .relative()
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .top_0()
+                                        .bottom_0()
+                                        .left_0()
+                                        .w(relative(progress.max(0.015)))
+                                        .rounded_full()
+                                        .bg(colors.accent),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(colors.muted_fg)
+                                .child(detail),
+                        ),
+                )
+                .child(
+                    small_action(
+                        ("history-remove", index),
+                        IconName::Trash,
+                        colors.subtle,
+                        colors.muted_fg,
+                    )
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, _window, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.delete_history(&uri);
+                            this.apply_and_notify(events, cx);
+                        },
+                    )),
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                    let events = this.controller.open_source(source.clone());
+                    this.apply_and_show(events, cx);
+                }))
+        });
+
+        div()
+            .id("history-scroll")
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .px(px(8.))
+            .pb(px(10.))
+            .children(rows)
+            .into_any_element()
+    };
+
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h(px(0.))
+        .child(header)
+        .child(content)
+        .into_any_element()
+}
+
+/// Render the right-hand sidebar drawer.
+pub fn render_sidebar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement {
+    let colors = palette(cx);
+    let tab = view.sidebar_tab;
+
+    let tabs = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(4.))
+        .child(tab_button(
+            "sidebar-tab-playlist",
+            "Playlist",
+            IconName::ListVideo,
+            tab == SidebarTab::Playlist,
+            &colors,
+            cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.set_sidebar_tab(SidebarTab::Playlist, cx);
+            }),
+        ))
+        .child(tab_button(
+            "sidebar-tab-history",
+            "History",
+            IconName::Clock,
+            tab == SidebarTab::History,
+            &colors,
+            cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.set_sidebar_tab(SidebarTab::History, cx);
+            }),
+        ));
+
+    let close = small_action(
+        "sidebar-close",
+        IconName::Close,
+        colors.subtle,
+        colors.muted_fg,
+    )
+    .on_click(cx.listener(|this, _, _, cx| {
+        cx.stop_propagation();
+        this.toggle_sidebar(cx);
+    }));
+
+    let body = match tab {
+        SidebarTab::Playlist => render_playlist_tab(view, &colors, cx),
+        SidebarTab::History => render_history_tab(view, &colors, cx),
+    };
+
+    div()
+        .w(sidebar_width())
+        .h_full()
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .bg(colors.bg)
+        .text_color(colors.fg)
+        .border_l_1()
+        .border_color(colors.border)
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .px(px(10.))
+                .pt(px(10.))
+                .pb(px(8.))
+                .child(tabs)
+                .child(close),
+        )
+        .child(body)
+        .into_any_element()
+}

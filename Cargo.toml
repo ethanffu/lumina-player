@@ -1,0 +1,82 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/lumina-core",
+    "crates/lumina-backend-mpv",
+    "crates/lumina-platform",
+    "crates/lumina-ui",
+    "crates/lumina-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+authors = ["Lumina Player Contributors"]
+repository = "https://github.com/lumina-player/lumina-player"
+rust-version = "1.85"
+description = "A fast, native cross-platform media player with a GPUI interface and libmpv backend"
+
+[workspace.dependencies]
+lumina-core = { path = "crates/lumina-core" }
+lumina-backend-mpv = { path = "crates/lumina-backend-mpv" }
+lumina-platform = { path = "crates/lumina-platform" }
+lumina-ui = { path = "crates/lumina-ui" }
+
+# Desktop UI stack (Apache-2.0)
+gpui = "0.3.0"
+gpui-component = "1.0.0"
+gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
+gpui-kit-assets = "1.0.0"
+smallvec = "1"
+
+# Playback backend
+libmpv2 = "7.0.1"
+libmpv2-sys = "4.0.1"
+
+# Core / data (pure Rust where possible)
+rusqlite = { version = "0.44", features = ["bundled"] }
+lofty = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.9"
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+directories = "6"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+parking_lot = "0.12"
+crossbeam-channel = "0.5"
+clap = { version = "4", features = ["derive"] }
+
+# Async runtime & Linux desktop integration
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "sync", "time", "net", "io-util", "signal"] }
+zbus = { version = "6", default-features = false, features = ["tokio"] }
+mpris-server = { version = "0.11.0", features = ["tokio"] }
+rfd = "0.18.0"
+
+# Headless EGL/OpenGL rendering
+khronos-egl = { version = "6", features = ["dynamic"] }
+gl = "0.14"
+libloading = "0.8"
+libc = "0.2"
+
+# Dev
+tempfile = "3"
+
+[workspace.lints.cargo]
+unused_workspace_dependencies = "allow"
+unused_workspace_package_fields = "allow"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
+# Keep debug symbols for local profiling with `cargo build --profile release-debug`.
+[profile.release-debug]
+inherits = "release"
+strip = "none"
+debug = 1

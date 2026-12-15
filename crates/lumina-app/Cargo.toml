@@ -1,0 +1,92 @@
+[package]
+name = "lumina-app"
+description = "Fast, native media player with hardware decoding"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+default-run = "lumina-player"
+
+[[bin]]
+name = "lumina-player"
+path = "src/main.rs"
+
+[dependencies]
+lumina-core.workspace = true
+lumina-backend-mpv.workspace = true
+lumina-platform.workspace = true
+lumina-ui.workspace = true
+gpui.workspace = true
+gpui-component.workspace = true
+gpui_platform.workspace = true
+gpui-kit-assets.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true
+
+# ---------------------------------------------------------------------------
+# Linux packaging metadata (cargo-deb / cargo-generate-rpm)
+# ---------------------------------------------------------------------------
+
+[package.metadata.deb]
+name = "lumina-player"
+maintainer = "Lumina Player Contributors <lumina-player@users.noreply.github.com>"
+copyright = "2026, Lumina Player Contributors"
+section = "video"
+priority = "optional"
+extended-description = """
+Lumina Player is a fast, native desktop media player built with Rust, GPUI and
+libmpv. It features VA-API/NVDEC/Vulkan hardware decoding, GPU-composited
+subtitles with CJK codepage detection and dual subtitles, pitch-preserving
+playback speed, an audio-only album-art view, resume playback, MPRIS2 controls,
+idle inhibition and single-instance file handling.
+"""
+# The binary dynamically links the system libmpv (LGPL-2.1) and desktop
+# libraries. When built on LTS distributions (see .github/workflows) these
+# dependencies resolve against the distribution packages.
+depends = "libc6, libgcc-s1, libmpv2 | libmpv1, libvulkan1, libwayland-client0, libwayland-cursor0, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libfontconfig1, libfreetype6, libexpat1, libstdc++6"
+maintainer-scripts = "debian"
+assets = [
+    ["target/release/lumina-player", "usr/bin/lumina-player", "755"],
+    ["../../assets/linux/lumina-player.desktop", "usr/share/applications/lumina-player.desktop", "644"],
+    ["../../assets/icons/lumina-player.svg", "usr/share/icons/hicolor/scalable/apps/lumina-player.svg", "644"],
+    ["../../assets/icons/lumina-player.svg", "usr/share/pixmaps/lumina-player.svg", "644"],
+    ["../../assets/linux/io.github.lumina-player.LuminaPlayer.metainfo.xml", "usr/share/metainfo/io.github.lumina-player.LuminaPlayer.metainfo.xml", "644"],
+    ["../../LICENSE", "usr/share/doc/lumina-player/copyright", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "lumina-player"
+summary = "Fast, native media player with hardware decoding"
+license = "Apache-2.0"
+category = "Applications/Multimedia"
+url = "https://github.com/lumina-player/lumina-player"
+vendor = "Lumina Player Contributors"
+auto-req = "disabled"
+assets = [
+    { source = "target/release/lumina-player", dest = "/usr/bin/lumina-player", mode = "755" },
+    { source = "../../assets/linux/lumina-player.desktop", dest = "/usr/share/applications/lumina-player.desktop", mode = "644" },
+    { source = "../../assets/icons/lumina-player.svg", dest = "/usr/share/icons/hicolor/scalable/apps/lumina-player.svg", mode = "644" },
+    { source = "../../assets/icons/lumina-player.svg", dest = "/usr/share/pixmaps/lumina-player.svg", mode = "644" },
+    { source = "../../assets/linux/io.github.lumina-player.LuminaPlayer.metainfo.xml", dest = "/usr/share/metainfo/io.github.lumina-player.LuminaPlayer.metainfo.xml", mode = "644" },
+    { source = "../../LICENSE", dest = "/usr/share/licenses/lumina-player/LICENSE", mode = "644", doc = true },
+]
+
+[package.metadata.generate-rpm.requires]
+mpv-libs = "*"
+vulkan-loader = "*"
+libwayland-client = "*"
+libxkbcommon = "*"
+libxkbcommon-x11 = "*"
+fontconfig = "*"
+freetype = "*"
+expat = "*"
+glibc = "*"
+libgcc = "*"
+"libstdc++" = "*"

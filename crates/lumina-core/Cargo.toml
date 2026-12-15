@@ -1,0 +1,29 @@
+[package]
+name = "lumina-core"
+description = "Platform-agnostic playback state machine, playlist, storage, metadata and config for Lumina Player"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+# IMPORTANT: keep this crate free of GPUI, libmpv, D-Bus, X11, Wayland and other
+# desktop-only dependencies. It must stay portable to Windows, macOS and
+# HarmonyOS NEXT (aarch64-unknown-linux-ohos via ohos-rs/NAPI).
+[dependencies]
+rusqlite.workspace = true
+lofty.workspace = true
+serde.workspace = true
+toml.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+directories.workspace = true
+crossbeam-channel.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

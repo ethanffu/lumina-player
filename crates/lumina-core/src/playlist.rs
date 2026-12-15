@@ -1,0 +1,783 @@
+//! Playback queue management, repeat/shuffle modes and sibling discovery.
+
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+use crate::backend::MediaSource;
+
+/// Media container extensions recognized when scanning folders.
+pub const MEDIA_EXTENSIONS: &[&str] = &[
+    "mp4", "mkv", "webm", "mov", "avi", "flv", "ts", "m4v", "mp3", "flac", "wav", "ogg", "opus",
+    "m4a", "aac",
+];
+
+/// Subtitle extensions recognized for external subtitle discovery.
+pub const SUBTITLE_EXTENSIONS: &[&str] = &["srt", "ass", "ssa", "vtt", "sub"];
+
+/// Repeat / shuffle strategy for the queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RepeatMode {
+    #[default]
+    Off,
+    RepeatOne,
+    RepeatAll,
+    Shuffle,
+}
+
+impl RepeatMode {
+    /// All modes in menu / cycle order.
+    pub const ALL: [RepeatMode; 4] = [
+        RepeatMode::Off,
+        RepeatMode::RepeatAll,
+        RepeatMode::RepeatOne,
+        RepeatMode::Shuffle,
+    ];
+
+    /// Next mode when the user clicks the repeat button.
+    pub fn next(self) -> Self {
+        match self {
+            Self::Off => Self::RepeatAll,
+            Self::RepeatAll => Self::RepeatOne,
+            Self::RepeatOne => Self::Shuffle,
+            Self::Shuffle => Self::Off,
+        }
+    }
+
+    /// Human readable label.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Repeat Off",
+            Self::RepeatAll => "Repeat All",
+            Self::RepeatOne => "Repeat One",
+            Self::Shuffle => "Shuffle",
+        }
+    }
+}
+
+impl std::fmt::Display for RepeatMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
+/// A single queue entry.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlaylistItem {
+    pub source: MediaSource,
+    pub title: String,
+    pub duration_secs: Option<f64>,
+}
+
+impl PlaylistItem {
+    /// Build an item with a title derived from the source.
+    pub fn new(source: MediaSource) -> Self {
+        let title = title_from_source(&source);
+        Self {
+            source,
+            title,
+            duration_secs: None,
+        }
+    }
+
+    /// Build an item with an explicit title.
+    pub fn with_title(source: MediaSource, title: impl Into<String>) -> Self {
+        Self {
+            source,
+            title: title.into(),
+            duration_secs: None,
+        }
+    }
+}
+
+/// Derive a display title from a media source.
+pub fn title_from_source(source: &MediaSource) -> String {
+    source.display_name()
+}
+
+/// True if the path has a supported media extension (case-insensitive).
+pub fn is_media_path(path: &Path) -> bool {
+    has_extension_in(path, MEDIA_EXTENSIONS)
+}
+
+/// True if the path has a supported subtitle extension (case-insensitive).
+pub fn is_subtitle_path(path: &Path) -> bool {
+    has_extension_in(path, SUBTITLE_EXTENSIONS)
+}
+
+fn has_extension_in(path: &Path, extensions: &[&str]) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| {
+            let lower = ext.to_ascii_lowercase();
+            extensions.iter().any(|candidate| *candidate == lower)
+        })
+        .unwrap_or(false)
+}
+
+/// Scan `dir` (non-recursively) for supported media files, sorted naturally
+/// by lowercase file name.
+pub fn find_media_in_dir(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file() && is_media_path(path))
+        .collect();
+    sort_paths(&mut files);
+    files
+}
+
+/// Return every supported media file in the same directory as `media`,
+/// including `media` itself when it still exists on disk.
+pub fn discover_siblings(media: &Path) -> Vec<PathBuf> {
+    let Some(parent) = media.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return Vec::new();
+    };
+    let dir = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    let mut files = find_media_in_dir(dir);
+    if files.is_empty() && is_media_path(media) && media.is_file() {
+        files.push(media.to_path_buf());
+    } else if media.is_file() && is_media_path(media) {
+        let canonical = std::fs::canonicalize(media).ok();
+        let present = files.iter().any(|candidate| {
+            candidate == media
+                || (canonical.is_some() && std::fs::canonicalize(candidate).ok() == canonical)
+        });
+        if !present {
+            files.push(media.to_path_buf());
+            sort_paths(&mut files);
+        }
+    }
+    files
+}
+
+/// Discover external subtitle files next to `media`.
+///
+/// Matches both exact sidecars (`movie.srt`) and language/fuzzy sidecars
+/// (`movie.en.srt`, `movie.zh-hans.ass`, `movie.forced.ass`).
+pub fn discover_external_subtitles(media: &Path) -> Vec<PathBuf> {
+    let Some(file_name) = media.file_name().and_then(|n| n.to_str()) else {
+        return Vec::new();
+    };
+    let Some(parent) = media.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return Vec::new();
+    };
+    let Some(stem) = media.file_stem().and_then(|s| s.to_str()) else {
+        return Vec::new();
+    };
+    let stem_lower = stem.to_ascii_lowercase();
+    let self_lower = file_name.to_ascii_lowercase();
+    let _ = self_lower;
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    let mut subtitles: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            if !path.is_file() || !is_subtitle_path(path) {
+                return false;
+            }
+            let Some(candidate_stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                return false;
+            };
+            let candidate_lower = candidate_stem.to_ascii_lowercase();
+            candidate_lower == stem_lower
+                || candidate_lower.starts_with(&format!("{stem_lower}."))
+                || candidate_lower.starts_with(&format!("{stem_lower}_"))
+                || candidate_lower.starts_with(&format!("{stem_lower}-"))
+        })
+        .collect();
+    sort_paths(&mut subtitles);
+    subtitles
+}
+
+fn sort_paths(paths: &mut [PathBuf]) {
+    paths.sort_by(|a, b| {
+        let a_name = a
+            .file_name()
+            .map(|n| n.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        let b_name = b
+            .file_name()
+            .map(|n| n.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        a_name.cmp(&b_name).then_with(|| a.cmp(b))
+    });
+}
+
+/// Small deterministic xorshift RNG so shuffle ordering is testable and
+/// dependency-free across platforms.
+#[derive(Debug, Clone)]
+struct XorShift64(u64);
+
+impl XorShift64 {
+    fn new(seed: u64) -> Self {
+        Self(if seed == 0 {
+            0x9E37_79B9_7F4A_7C15
+        } else {
+            seed
+        })
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+
+    fn below(&mut self, bound: usize) -> usize {
+        debug_assert!(bound > 0);
+        (self.next_u64() % bound as u64) as usize
+    }
+}
+
+fn seed_from_clock() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0xA5A5_5A5A_1234_5678)
+}
+
+/// Ordered playback queue with cursor, repeat/shuffle behavior and shuffle
+/// history for "previous".
+#[derive(Debug, Clone)]
+pub struct Playlist {
+    items: Vec<PlaylistItem>,
+    current_index: Option<usize>,
+    repeat: RepeatMode,
+    rng: XorShift64,
+    /// Previously played indices (most recent last) used by Shuffle "previous".
+    history: Vec<usize>,
+}
+
+impl Default for Playlist {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Playlist {
+    pub fn new() -> Self {
+        Self::with_seed(seed_from_clock())
+    }
+
+    /// Construct a playlist with a deterministic RNG seed (tests).
+    pub fn with_seed(seed: u64) -> Self {
+        Self {
+            items: Vec::new(),
+            current_index: None,
+            repeat: RepeatMode::Off,
+            rng: XorShift64::new(seed),
+            history: Vec::new(),
+        }
+    }
+
+    pub fn items(&self) -> &[PlaylistItem] {
+        &self.items
+    }
+
+    pub fn items_mut(&mut self) -> &mut [PlaylistItem] {
+        &mut self.items
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    pub fn current_index(&self) -> Option<usize> {
+        self.current_index
+    }
+
+    pub fn current(&self) -> Option<&PlaylistItem> {
+        self.current_index.and_then(|index| self.items.get(index))
+    }
+
+    pub fn get(&self, index: usize) -> Option<&PlaylistItem> {
+        self.items.get(index)
+    }
+
+    pub fn repeat_mode(&self) -> RepeatMode {
+        self.repeat
+    }
+
+    pub fn set_repeat_mode(&mut self, mode: RepeatMode) {
+        self.repeat = mode;
+    }
+
+    pub fn cycle_repeat_mode(&mut self) -> RepeatMode {
+        self.repeat = self.repeat.next();
+        self.repeat
+    }
+
+    /// Replace the whole queue. The cursor is reset.
+    pub fn set_items(&mut self, items: Vec<PlaylistItem>) {
+        self.items = items;
+        self.current_index = None;
+        self.history.clear();
+    }
+
+    pub fn push(&mut self, item: PlaylistItem) -> usize {
+        self.items.push(item);
+        self.items.len() - 1
+    }
+
+    pub fn extend(&mut self, items: impl IntoIterator<Item = PlaylistItem>) {
+        self.items.extend(items);
+    }
+
+    pub fn clear(&mut self) {
+        self.items.clear();
+        self.current_index = None;
+        self.history.clear();
+    }
+
+    /// Select an index as the current entry, recording shuffle history.
+    pub fn select(&mut self, index: usize) -> Option<usize> {
+        if index >= self.items.len() {
+            return None;
+        }
+        if self.current_index != Some(index)
+            && let Some(previous) = self.current_index
+        {
+            self.history.push(previous);
+        }
+        self.current_index = Some(index);
+        Some(index)
+    }
+
+    /// Remove an entry and keep the cursor pointing at the same media when
+    /// possible. Returns the removed item.
+    pub fn remove(&mut self, index: usize) -> Option<PlaylistItem> {
+        if index >= self.items.len() {
+            return None;
+        }
+        let removed = self.items.remove(index);
+        self.current_index = match self.current_index {
+            Some(current) if current == index => {
+                if self.items.is_empty() {
+                    None
+                } else if index >= self.items.len() {
+                    Some(self.items.len() - 1)
+                } else {
+                    Some(index)
+                }
+            }
+            Some(current) if current > index => Some(current - 1),
+            other => other,
+        };
+        self.history.retain(|&h| h != index);
+        for h in &mut self.history {
+            if *h > index {
+                *h -= 1;
+            }
+        }
+        Some(removed)
+    }
+
+    /// Reorder an entry (drag-and-drop in the playlist sidebar), keeping the
+    /// cursor on the same media item.
+    pub fn move_item(&mut self, from: usize, to: usize) -> bool {
+        let len = self.items.len();
+        if from >= len || to >= len || from == to {
+            return false;
+        }
+        let item = self.items.remove(from);
+        self.items.insert(to, item);
+        let remap = |index: usize| -> usize {
+            if index == from {
+                to
+            } else if from < to && index > from && index <= to {
+                index - 1
+            } else if from > to && index >= to && index < from {
+                index + 1
+            } else {
+                index
+            }
+        };
+        self.current_index = self.current_index.map(remap);
+        for h in &mut self.history {
+            *h = remap(*h);
+        }
+        true
+    }
+
+    /// Called when the current media reached EOF. Applies repeat/shuffle rules
+    /// and moves the cursor to the entry that should play next.
+    pub fn next_after_end(&mut self) -> Option<usize> {
+        if self.items.is_empty() {
+            return None;
+        }
+        let len = self.items.len();
+        match self.repeat {
+            RepeatMode::RepeatOne => {
+                let index = self.current_index.unwrap_or(0).min(len - 1);
+                self.current_index = Some(index);
+                Some(index)
+            }
+            RepeatMode::RepeatAll => {
+                let index = match self.current_index {
+                    Some(current) => (current + 1) % len,
+                    None => 0,
+                };
+                self.select(index)
+            }
+            RepeatMode::Shuffle => self.pick_shuffle(None),
+            RepeatMode::Off => {
+                let index = match self.current_index {
+                    Some(current) if current + 1 < len => current + 1,
+                    Some(_) => return None,
+                    None => 0,
+                };
+                self.select(index)
+            }
+        }
+    }
+
+    /// Manual "next" action. Unlike auto-advance, RepeatOne moves on to the
+    /// following item.
+    pub fn next_manual(&mut self) -> Option<usize> {
+        if self.items.is_empty() {
+            return None;
+        }
+        let len = self.items.len();
+        match self.repeat {
+            RepeatMode::Shuffle => self.pick_shuffle(None),
+            RepeatMode::RepeatAll | RepeatMode::RepeatOne => {
+                let index = match self.current_index {
+                    Some(current) => (current + 1) % len,
+                    None => 0,
+                };
+                self.select(index)
+            }
+            RepeatMode::Off => {
+                let index = match self.current_index {
+                    Some(current) if current + 1 < len => current + 1,
+                    Some(_) => return None,
+                    None => 0,
+                };
+                self.select(index)
+            }
+        }
+    }
+
+    /// Manual "previous" action. In shuffle mode this walks back through the
+    /// shuffle history.
+    pub fn previous_manual(&mut self) -> Option<usize> {
+        if self.items.is_empty() {
+            return None;
+        }
+        let len = self.items.len();
+        if self.repeat == RepeatMode::Shuffle {
+            while let Some(previous) = self.history.pop() {
+                if previous < len && self.current_index != Some(previous) {
+                    self.current_index = Some(previous);
+                    return Some(previous);
+                }
+            }
+            return self.pick_shuffle(None);
+        }
+        let current = self.current_index.unwrap_or(0).min(len - 1);
+        if current > 0 {
+            self.select(current - 1)
+        } else if self.repeat == RepeatMode::RepeatAll {
+            self.select(len - 1)
+        } else {
+            None
+        }
+    }
+
+    /// Pick a random index different from `avoid` (and from the current entry
+    /// when there is more than one item).
+    fn pick_shuffle(&mut self, avoid: Option<usize>) -> Option<usize> {
+        let len = self.items.len();
+        if len == 0 {
+            return None;
+        }
+        if len == 1 {
+            self.current_index = Some(0);
+            return Some(0);
+        }
+        let current = self.current_index;
+        let mut chosen = self.rng.below(len);
+        for _ in 0..8 {
+            let conflicts_current = Some(chosen) == current && current != avoid;
+            let conflicts_avoid = Some(chosen) == avoid && avoid != current;
+            if !conflicts_current && !conflicts_avoid {
+                break;
+            }
+            chosen = (chosen + 1 + self.rng.below(len - 1)) % len;
+        }
+        if Some(chosen) == current && avoid != current {
+            chosen = (chosen + 1) % len;
+        }
+        if let Some(previous) = current
+            && previous != chosen
+        {
+            self.history.push(previous);
+        }
+        self.current_index = Some(chosen);
+        Some(chosen)
+    }
+
+    /// Index of `source` in the queue, if present.
+    pub fn index_of(&self, source: &MediaSource) -> Option<usize> {
+        self.items.iter().position(|item| &item.source == source)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(name: &str) -> PlaylistItem {
+        PlaylistItem::new(MediaSource::LocalPath(PathBuf::from(format!(
+            "/media/{name}"
+        ))))
+    }
+
+    fn playlist(names: &[&str], repeat: RepeatMode) -> Playlist {
+        let mut playlist = Playlist::with_seed(42);
+        playlist.set_items(names.iter().map(|name| item(name)).collect());
+        playlist.set_repeat_mode(repeat);
+        playlist
+    }
+
+    #[test]
+    fn extension_filtering() {
+        assert!(is_media_path(Path::new("/a/b.MKV")));
+        assert!(is_media_path(Path::new("song.flac")));
+        assert!(!is_media_path(Path::new("notes.txt")));
+        assert!(!is_media_path(Path::new("noext")));
+        assert!(is_subtitle_path(Path::new("movie.zh.srt")));
+        assert!(is_subtitle_path(Path::new("movie.ASS")));
+        assert!(!is_subtitle_path(Path::new("movie.mp4")));
+    }
+
+    #[test]
+    fn queue_operations_keep_cursor_consistent() {
+        let mut playlist = playlist(&["a.mp4", "b.mp4", "c.mp4", "d.mp4"], RepeatMode::Off);
+        assert_eq!(playlist.select(2), Some(2));
+        assert_eq!(playlist.current().unwrap().title, "c.mp4");
+        assert_eq!(playlist.select(9), None);
+
+        // Remove before current -> cursor shifts down but still points at c.mp4.
+        let removed = playlist.remove(0).unwrap();
+        assert_eq!(removed.title, "a.mp4");
+        assert_eq!(playlist.current_index(), Some(1));
+        assert_eq!(playlist.current().unwrap().title, "c.mp4");
+
+        // Move current to the front.
+        assert!(playlist.move_item(1, 0));
+        assert_eq!(playlist.current_index(), Some(0));
+        assert_eq!(playlist.current().unwrap().title, "c.mp4");
+        assert_eq!(
+            playlist
+                .items()
+                .iter()
+                .map(|i| i.title.as_str())
+                .collect::<Vec<_>>(),
+            vec!["c.mp4", "b.mp4", "d.mp4"]
+        );
+
+        // Move another item in front of the current one.
+        assert!(playlist.move_item(2, 0));
+        assert_eq!(playlist.current_index(), Some(1));
+        assert_eq!(playlist.current().unwrap().title, "c.mp4");
+        assert!(!playlist.move_item(0, 99));
+
+        // Removing the current entry advances to the next one.
+        playlist.remove(1);
+        assert_eq!(playlist.current().unwrap().title, "b.mp4");
+        playlist.remove(0);
+        playlist.remove(0);
+        assert!(playlist.is_empty());
+        assert_eq!(playlist.current_index(), None);
+    }
+
+    #[test]
+    fn repeat_off_advances_then_stops() {
+        let mut playlist = playlist(&["a", "b", "c"], RepeatMode::Off);
+        assert_eq!(playlist.next_after_end(), Some(0));
+        assert_eq!(playlist.next_after_end(), Some(1));
+        assert_eq!(playlist.next_after_end(), Some(2));
+        assert_eq!(playlist.next_after_end(), None);
+        // Cursor stays on the last item.
+        assert_eq!(playlist.current_index(), Some(2));
+        assert_eq!(playlist.next_manual(), None);
+    }
+
+    #[test]
+    fn repeat_one_repeats_on_eof_but_manual_next_advances() {
+        let mut playlist = playlist(&["a", "b", "c"], RepeatMode::RepeatOne);
+        playlist.select(1);
+        assert_eq!(playlist.next_after_end(), Some(1));
+        assert_eq!(playlist.next_after_end(), Some(1));
+        assert_eq!(playlist.next_manual(), Some(2));
+        assert_eq!(playlist.next_after_end(), Some(2));
+    }
+
+    #[test]
+    fn repeat_all_wraps_both_directions() {
+        let mut playlist = playlist(&["a", "b", "c"], RepeatMode::RepeatAll);
+        playlist.select(2);
+        assert_eq!(playlist.next_after_end(), Some(0));
+        assert_eq!(playlist.next_manual(), Some(1));
+        assert_eq!(playlist.previous_manual(), Some(0));
+        assert_eq!(playlist.previous_manual(), Some(2));
+    }
+
+    #[test]
+    fn mode_cycles_through_all_variants() {
+        assert_eq!(RepeatMode::Off.next(), RepeatMode::RepeatAll);
+        assert_eq!(RepeatMode::RepeatAll.next(), RepeatMode::RepeatOne);
+        assert_eq!(RepeatMode::RepeatOne.next(), RepeatMode::Shuffle);
+        assert_eq!(RepeatMode::Shuffle.next(), RepeatMode::Off);
+    }
+
+    #[test]
+    fn shuffle_never_repeats_current_until_exhausted() {
+        let mut playlist = playlist(&["a", "b", "c", "d", "e", "f"], RepeatMode::Shuffle);
+        playlist.select(0);
+        let mut current = 0usize;
+        let mut visited = std::collections::BTreeSet::new();
+        visited.insert(current);
+        for _ in 0..200 {
+            let next = playlist.next_after_end().unwrap();
+            assert_ne!(next, current, "shuffle must change the track");
+            assert_eq!(playlist.current_index(), Some(next));
+            current = next;
+            visited.insert(current);
+        }
+        // Over 200 steps every track must have been visited.
+        assert_eq!(
+            visited.into_iter().collect::<Vec<_>>(),
+            vec![0, 1, 2, 3, 4, 5]
+        );
+    }
+
+    #[test]
+    fn shuffle_previous_walks_history() {
+        let mut playlist = playlist(&["a", "b", "c", "d", "e"], RepeatMode::Shuffle);
+        playlist.select(0);
+        let first = playlist.next_after_end().unwrap();
+        assert_ne!(first, 0);
+        let second = playlist.next_after_end().unwrap();
+        assert_ne!(second, first);
+        assert_eq!(playlist.previous_manual(), Some(first));
+        assert_eq!(playlist.current_index(), Some(first));
+        assert_eq!(playlist.previous_manual(), Some(0));
+        assert_eq!(playlist.current_index(), Some(0));
+        // Moving forward again should not immediately return to the same item.
+        let next_again = playlist.next_after_end().unwrap();
+        assert_ne!(next_again, 0);
+    }
+
+    #[test]
+    fn shuffle_single_item_stays_put() {
+        let mut playlist = playlist(&["only"], RepeatMode::Shuffle);
+        playlist.select(0);
+        assert_eq!(playlist.next_after_end(), Some(0));
+        assert_eq!(playlist.next_after_end(), Some(0));
+        assert_eq!(playlist.previous_manual(), Some(0));
+    }
+
+    #[test]
+    fn sibling_media_and_subtitle_discovery() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "Movie.2024.mkv",
+            "movie.2024.srt",
+            "movie.2024.zh-hans.ass",
+            "movie.2024.en.vtt",
+            "movie.2024.forced.ssa",
+            "song.flac",
+            "Soundtrack.MP3",
+            "clip.mp4",
+            "movie.2024.txt",
+            "movie.2024.png",
+            "unrelated.srt",
+        ] {
+            std::fs::write(dir.path().join(name), b"x").unwrap();
+        }
+        let media = dir.path().join("Movie.2024.mkv");
+        let media_canon = std::fs::canonicalize(&media).unwrap();
+
+        let siblings: Vec<String> = discover_siblings(&media)
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            siblings,
+            vec!["clip.mp4", "Movie.2024.mkv", "song.flac", "Soundtrack.MP3"]
+        );
+        let sibling_canon: Vec<PathBuf> = discover_siblings(&media)
+            .into_iter()
+            .map(|p| std::fs::canonicalize(&p).unwrap())
+            .collect();
+        assert!(sibling_canon.contains(&media_canon));
+
+        let subs: Vec<String> = discover_external_subtitles(&media)
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            subs,
+            vec![
+                "movie.2024.en.vtt",
+                "movie.2024.forced.ssa",
+                "movie.2024.srt",
+                "movie.2024.zh-hans.ass",
+            ]
+        );
+
+        // A different stem does not pick up unrelated subtitles.
+        let other = dir.path().join("clip.mp4");
+        assert!(discover_external_subtitles(&other).is_empty());
+        // Missing directories/files degrade gracefully.
+        assert!(discover_siblings(Path::new("/nonexistent/dir/a.mp4")).is_empty());
+        assert!(discover_external_subtitles(Path::new("/nonexistent/dir/a.mp4")).is_empty());
+    }
+
+    #[test]
+    fn find_media_in_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("b.webm"), b"x").unwrap();
+        std::fs::write(dir.path().join("A.mp4"), b"x").unwrap();
+        std::fs::write(dir.path().join("readme.md"), b"x").unwrap();
+        std::fs::create_dir(dir.path().join("nested.mp4")).unwrap();
+        let names: Vec<String> = find_media_in_dir(dir.path())
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["A.mp4", "b.webm"]);
+    }
+
+    #[test]
+    fn playlist_item_titles() {
+        let from_path =
+            PlaylistItem::new(MediaSource::LocalPath(PathBuf::from("/videos/My Film.mkv")));
+        assert_eq!(from_path.title, "My Film.mkv");
+        let explicit = PlaylistItem::with_title(
+            MediaSource::Uri("https://radio.example/stream".into()),
+            "Radio",
+        );
+        assert_eq!(explicit.title, "Radio");
+    }
+}

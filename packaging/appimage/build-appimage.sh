@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+# Build a portable x86_64 AppImage for Lumina Player.
+#
+# Usage: packaging/appimage/build-appimage.sh [OUTPUT_DIR]
+#
+# The script:
+#   1. creates an AppDir containing the release binary, desktop entry, icon,
+#      AppStream metadata, licenses and AppRun;
+#   2. resolves the binary's shared-library dependencies with `ldd` and
+#      bundles libmpv.so.2 plus its non-core codec dependencies;
+#   3. strictly refuses to bundle host-provided core/driver libraries
+#      (glibc, libGL/libEGL, libvulkan, libva, libdrm, X11/Wayland, audio
+#      servers, font stack) that must come from the host for GPU drivers,
+#      hardware decoding and the active display server to work;
+#   4. patches RPATHs with patchelf and packages the AppDir with appimagetool.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+OUT_DIR="${1:-$ROOT/dist}"
+BIN="${LUMINA_BIN:-$ROOT/target/release/lumina-player}"
+APPIMAGETOOL="${APPIMAGETOOL:-appimagetool}"
+ARCH="${ARCH:-x86_64}"
+
+VERSION="${VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -n1)}"
+if [ -z "$VERSION" ]; then
+    echo "error: could not determine version from $ROOT/Cargo.toml" >&2
+    exit 1
+fi
+
+for tool in patchelf ldd find install du awk; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+        echo "error: required tool '$tool' is not installed" >&2
+        exit 1
+    fi
+done
+if ! command -v "$APPIMAGETOOL" >/dev/null 2>&1; then
+    echo "error: appimagetool not found (set APPIMAGETOOL=/path/to/appimagetool)" >&2
+    exit 1
+fi
+if [ ! -x "$BIN" ]; then
+    echo "error: release binary not found at $BIN (run: cargo build --release)" >&2
+    exit 1
+fi
+
+mkdir -p "$OUT_DIR"
+OUT_DIR="$(cd "$OUT_DIR" && pwd)"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/lumina-appimage.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
+
+APPDIR="$WORK/AppDir"
+LIBDIR="$APPDIR/usr/lib/lumina-player"
+mkdir -p \
+    "$APPDIR/usr/bin" \
+    "$LIBDIR" \
+    "$APPDIR/usr/share/applications" \
+    "$APPDIR/usr/share/icons/hicolor/scalable/apps" \
+    "$APPDIR/usr/share/metainfo" \
+    "$APPDIR/usr/share/doc/lumina-player"
+
+# ---------------------------------------------------------------------------
+# 1. Application files
+# ---------------------------------------------------------------------------
+install -Dm755 "$BIN" "$APPDIR/usr/bin/lumina-player"
+install -Dm644 "$ROOT/assets/linux/lumina-player.desktop" \
+    "$APPDIR/usr/share/applications/lumina-player.desktop"
+install -Dm644 "$ROOT/assets/icons/lumina-player.svg" \
+    "$APPDIR/usr/share/icons/hicolor/scalable/apps/lumina-player.svg"
+install -Dm644 "$ROOT/assets/linux/io.github.lumina-player.LuminaPlayer.metainfo.xml" \
+    "$APPDIR/usr/share/metainfo/io.github.lumina-player.LuminaPlayer.metainfo.xml"
+install -Dm644 "$ROOT/LICENSE" "$APPDIR/usr/share/doc/lumina-player/LICENSE"
+cat > "$APPDIR/usr/share/doc/lumina-player/THIRD-PARTY.md" <<'EOF'
+# Third-party components
+
+Lumina Player is licensed under the Apache License 2.0 (see LICENSE).
+
+This AppImage bundles `libmpv.so.2` and its non-core codec dependencies,
+which are free software under LGPL-2.1-or-later / GPL-compatible licenses
+(mpv, FFmpeg, libass, libplacebo and related projects). The AppImage keeps
+libmpv as a separate dynamically linked shared library in
+`usr/lib/lumina-player` so it can be replaced by the user. Source code for
+these components is available from their respective upstream projects
+(https://mpv.io, https://ffmpeg.org, https://github.com/libass/libass,
+https://code.videolan.org/videolan/libplacebo).
+
+Host-provided libraries (glibc, libGL, libEGL, libvulkan, libva, libdrm,
+Wayland/X11, PipeWire/PulseAudio, fontconfig) are intentionally NOT bundled.
+EOF
+
+# AppDir root metadata required by appimagetool.
+cp "$ROOT/assets/linux/lumina-player.desktop" "$APPDIR/lumina-player.desktop"
+cp "$ROOT/assets/icons/lumina-player.svg" "$APPDIR/lumina-player.svg"
+ln -sf lumina-player.svg "$APPDIR/.DirIcon"
+
+cat > "$APPDIR/AppRun" <<'EOF'
+#!/bin/sh
+# AppRun for Lumina Player: prepend bundled libraries (libmpv and codec deps)
+# while letting host GPU, display-server and audio libraries win.
+HERE="$(dirname "$(readlink -f "$0")")"
+export LD_LIBRARY_PATH="$HERE/usr/lib/lumina-player${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export LUMINA_APPIMAGE=1
+exec "$HERE/usr/bin/lumina-player" "$@"
+EOF
+chmod 755 "$APPDIR/AppRun"
+
+# ---------------------------------------------------------------------------
+# 2. Bundle libmpv.so.2 + non-core dependencies
+# ---------------------------------------------------------------------------
+# Never bundle host-provided / driver / system libraries. This strict list
+# covers the AppImage excludelist plus everything that must match the host
+# GPU stack, display server and audio server.
+EXCLUDE_REGEX='^(ld-linux.*\.so|libc\.so|libm\.so|libpthread.*\.so|libdl\.so|librt\.so|libresolv\.so|libutil\.so|libnsl\.so|libanl\.so|libnss_.*\.so|libGL\.so|libGLX.*\.so|libGLdispatch\.so|libOpenGL\.so|libGLU\.so|libGLES.*\.so|libEGL.*\.so|libvulkan.*\.so|libva.*\.so|libdrm.*\.so|libgbm\.so|libglapi\.so|libnvidia.*\.so|libcuda.*\.so|libvdpau.*\.so|libX11.*\.so|libXext\.so|libXfixes\.so|libXrandr\.so|libXrender\.so|libXi\.so|libXcursor\.so|libXinerama\.so|libXau\.so|libXdmcp\.so|libXxf86vm\.so|libxcb.*\.so|libxkbcommon.*\.so|libwayland-.*\.so|libSM\.so|libICE\.so|libasound\.so|libpulse.*\.so|libpipewire.*\.so|libjack.*\.so|libdbus-1\.so|libsystemd\.so|libudev\.so|libfontconfig\.so|libfreetype\.so|libexpat\.so)'
+
+# Critical libraries that must never appear inside the AppDir.
+CRITICAL_REGEX='^(libc\.so|libm\.so|libGL\.so|libGLX.*\.so|libEGL.*\.so|libOpenGL\.so|libvulkan.*\.so|libva.*\.so|libdrm.*\.so|ld-linux.*\.so)'
+
+# Collect `ldd` output for the binary (already transitive) + libmpv trees.
+declare -A VISITED=()
+queue=("$APPDIR/usr/bin/lumina-player")
+bundled_count=0
+skipped_count=0
+
+while [ "${#queue[@]}" -gt 0 ]; do
+    current="${queue[0]}"
+    queue=("${queue[@]:1}")
+    while IFS= read -r lib; do
+        [ -n "$lib" ] || continue
+        [ -f "$lib" ] || continue
+        name="$(basename "$lib")"
+        if [ -n "${VISITED[$name]:-}" ]; then
+            continue
+        fi
+        VISITED[$name]=1
+        if [[ "$name" =~ $EXCLUDE_REGEX ]]; then
+            skipped_count=$((skipped_count + 1))
+            continue
+        fi
+        src="$(readlink -f "$lib")"
+        cp -L "$src" "$LIBDIR/$name"
+        chmod 644 "$LIBDIR/$name"
+        bundled_count=$((bundled_count + 1))
+        queue+=("$LIBDIR/$name")
+    done < <(ldd "$current" 2>/dev/null | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^\//) { print $i; break } }')
+done
+
+if [ ! -f "$LIBDIR/libmpv.so.2" ] && [ ! -f "$LIBDIR/libmpv.so" ]; then
+    echo "error: libmpv.so.2 was not bundled; check the ldd output of $BIN" >&2
+    exit 1
+fi
+
+# Hard safety check: no critical system/driver library may be bundled.
+if find "$LIBDIR" -maxdepth 1 -type f -printf '%f\n' | grep -Eq "$CRITICAL_REGEX"; then
+    echo "error: excludelist violation - a critical host library was bundled:" >&2
+    find "$LIBDIR" -maxdepth 1 -type f -printf '%f\n' | grep -E "$CRITICAL_REGEX" >&2
+    exit 1
+fi
+
+# ---------------------------------------------------------------------------
+# 3. RPATH fixes (patchelf)
+# ---------------------------------------------------------------------------
+patchelf --set-rpath '$ORIGIN/../lib/lumina-player' "$APPDIR/usr/bin/lumina-player"
+while IFS= read -r -d '' lib; do
+    patchelf --set-rpath '$ORIGIN' "$lib"
+done < <(find "$LIBDIR" -maxdepth 1 -type f -name '*.so*' -print0)
+
+# ---------------------------------------------------------------------------
+# 4. Package with appimagetool
+# ---------------------------------------------------------------------------
+OUTPUT="$OUT_DIR/Lumina_Player-${VERSION}-${ARCH}.AppImage"
+rm -f "$OUTPUT"
+ARCH="$ARCH" "$APPIMAGETOOL" -n --no-check-permissions "$APPDIR" "$OUTPUT"
+chmod 755 "$OUTPUT"
+
+echo "AppImage created: $OUTPUT"
+echo "  bundled libraries: $bundled_count (skipped host/driver libraries: $skipped_count)"
+du -h "$OUTPUT" | awk '{print "  size: " $1}'

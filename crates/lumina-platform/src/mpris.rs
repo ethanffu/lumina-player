@@ -1,0 +1,552 @@
+//! MPRIS2 D-Bus server (`org.mpris.MediaPlayer2.lumina_player`) with
+//! bidirectional control: playback state/metadata sync from the core snapshot
+//! and remote Play/Pause/Next/Previous/Seek/SetPosition/Volume/Rate/OpenUri
+//! routed back to the UI as [`PlatformCommand`]s.
+
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::thread::{self, JoinHandle};
+
+use crossbeam_channel::Sender;
+use mpris_server::zbus::Result as ZbusResult;
+use mpris_server::{
+    LoopStatus, Metadata, PlaybackStatus as MprisPlaybackStatus, Player, Time, TrackId,
+};
+use parking_lot::Mutex;
+use tokio::sync::mpsc;
+
+use lumina_core::{MediaSource, PlaybackStatus, PlayerSnapshot, Playlist, RepeatMode};
+
+use crate::{LoopStatus as PlatformLoopStatus, PlatformCommand, PlatformError};
+
+/// Bus-name suffix; the exported name is `org.mpris.MediaPlayer2.lumina_player`.
+pub const BUS_NAME_SUFFIX: &str = "lumina_player";
+/// Human readable identity exposed on D-Bus.
+pub const IDENTITY: &str = "Lumina Player";
+
+/// MPRIS-relevant projection of the player state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MprisState {
+    pub title: String,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub source: Option<MediaSource>,
+    pub playback_status: PlaybackStatus,
+    pub position_secs: f64,
+    pub duration_secs: f64,
+    pub volume_percent: f64,
+    pub muted: bool,
+    pub speed: f64,
+    pub repeat_mode: RepeatMode,
+    pub can_go_next: bool,
+    pub can_go_previous: bool,
+}
+
+impl MprisState {
+    /// Build the MPRIS projection from a core snapshot and queue.
+    pub fn from_snapshot(snapshot: &PlayerSnapshot, playlist: &Playlist) -> Self {
+        let title = snapshot.title.clone();
+        let artist = snapshot
+            .metadata
+            .as_ref()
+            .and_then(|meta| meta.artist.clone());
+        let album = snapshot
+            .metadata
+            .as_ref()
+            .and_then(|meta| meta.album.clone());
+        Self {
+            title,
+            artist,
+            album,
+            source: snapshot.source.clone(),
+            playback_status: snapshot.status,
+            position_secs: snapshot.position.max(0.0),
+            duration_secs: snapshot.duration.max(0.0),
+            volume_percent: snapshot.volume,
+            muted: snapshot.muted,
+            speed: snapshot.speed,
+            repeat_mode: snapshot.repeat_mode,
+            can_go_next: playlist.len() > 1,
+            can_go_previous: playlist.len() > 1,
+        }
+    }
+
+    /// Build the projection and fill artist/album from audio tags (lofty)
+    /// when mpv did not report them.
+    pub fn from_snapshot_with_tags(
+        snapshot: &PlayerSnapshot,
+        playlist: &Playlist,
+        artist: Option<&str>,
+        album: Option<&str>,
+    ) -> Self {
+        let mut state = Self::from_snapshot(snapshot, playlist);
+        if state.artist.is_none() {
+            state.artist = artist
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string);
+        }
+        if state.album.is_none() {
+            state.album = album
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string);
+        }
+        state
+    }
+
+    /// True when anything other than the drifting playback position changed
+    /// (a seek jump of more than two seconds also counts).
+    pub fn same_significant(&self, other: &Self) -> bool {
+        self.title == other.title
+            && self.artist == other.artist
+            && self.album == other.album
+            && self.source == other.source
+            && self.playback_status == other.playback_status
+            && (self.duration_secs - other.duration_secs).abs() < 0.001
+            && (self.volume_percent - other.volume_percent).abs() < 0.01
+            && self.muted == other.muted
+            && (self.speed - other.speed).abs() < 0.001
+            && self.repeat_mode == other.repeat_mode
+            && self.can_go_next == other.can_go_next
+            && self.can_go_previous == other.can_go_previous
+            && (self.position_secs - other.position_secs).abs() <= 2.0
+    }
+}
+
+/// Map a core playback status to the MPRIS enum (idle/loading/stopped -> Stopped).
+pub fn mpris_playback_status(status: PlaybackStatus) -> MprisPlaybackStatus {
+    match status {
+        PlaybackStatus::Playing => MprisPlaybackStatus::Playing,
+        PlaybackStatus::Paused => MprisPlaybackStatus::Paused,
+        PlaybackStatus::Idle | PlaybackStatus::Loading | PlaybackStatus::Stopped => {
+            MprisPlaybackStatus::Stopped
+        }
+    }
+}
+
+/// Map a core repeat mode to MPRIS loop status.
+pub fn mpris_loop_status(mode: RepeatMode) -> LoopStatus {
+    match mode {
+        RepeatMode::Off | RepeatMode::Shuffle => LoopStatus::None,
+        RepeatMode::RepeatOne => LoopStatus::Track,
+        RepeatMode::RepeatAll => LoopStatus::Playlist,
+    }
+}
+
+/// Map an incoming MPRIS loop status to a core repeat mode.
+pub fn loop_status_to_platform(status: LoopStatus) -> PlatformLoopStatus {
+    match status {
+        LoopStatus::None => PlatformLoopStatus::None,
+        LoopStatus::Track => PlatformLoopStatus::Track,
+        LoopStatus::Playlist => PlatformLoopStatus::Playlist,
+    }
+}
+
+/// Convert seconds to an MPRIS microsecond timestamp, clamping invalid values.
+pub fn secs_to_time(secs: f64) -> Time {
+    if !secs.is_finite() || secs <= 0.0 {
+        Time::ZERO
+    } else {
+        let micros = (secs * 1_000_000.0).min(i64::MAX as f64) as i64;
+        Time::from_micros(micros)
+    }
+}
+
+/// Stable D-Bus object path for the current track (`/io/github/lumina_player/track/<hash>`).
+pub fn track_id_for(state: &MprisState) -> TrackId {
+    let mut hasher = DefaultHasher::new();
+    state
+        .source
+        .as_ref()
+        .map(MediaSource::storage_uri)
+        .unwrap_or_default()
+        .hash(&mut hasher);
+    state.title.hash(&mut hasher);
+    let hash = hasher.finish();
+    let path = format!("/io/github/lumina_player/track/{hash:016x}");
+    TrackId::try_from(path.as_str()).unwrap_or(TrackId::NO_TRACK)
+}
+
+/// Build the MPRIS metadata map for the current state.
+pub fn build_metadata(state: &MprisState) -> Metadata {
+    let mut builder = Metadata::builder().trackid(track_id_for(state));
+    if !state.title.trim().is_empty() {
+        builder = builder.title(state.title.clone());
+    }
+    if let Some(artist) = state.artist.as_ref().filter(|a| !a.trim().is_empty()) {
+        builder = builder.artist([artist.clone()]);
+    }
+    if let Some(album) = state.album.as_ref().filter(|a| !a.trim().is_empty()) {
+        builder = builder.album(album.clone());
+    }
+    if state.duration_secs > 0.0 {
+        builder = builder.length(secs_to_time(state.duration_secs));
+    }
+    if let Some(uri) = state
+        .source
+        .as_ref()
+        .and_then(MediaSource::file_uri)
+        .filter(|uri| !uri.is_empty())
+    {
+        builder = builder.url(uri);
+    }
+    builder.build()
+}
+
+enum MprisUpdate {
+    State(MprisState),
+}
+
+async fn apply_state(player: &Player, state: &MprisState) -> ZbusResult<()> {
+    player
+        .set_playback_status(mpris_playback_status(state.playback_status))
+        .await?;
+    player.set_metadata(build_metadata(state)).await?;
+    let volume = if state.muted {
+        0.0
+    } else {
+        (state.volume_percent / 100.0).max(0.0)
+    };
+    player.set_volume(volume).await?;
+    player.set_rate(state.speed).await?;
+    player
+        .set_loop_status(mpris_loop_status(state.repeat_mode))
+        .await?;
+    player
+        .set_shuffle(state.repeat_mode == RepeatMode::Shuffle)
+        .await?;
+    player.set_can_go_next(state.can_go_next).await?;
+    player.set_can_go_previous(state.can_go_previous).await?;
+    player.set_can_play(true).await?;
+    player.set_can_pause(true).await?;
+    player.set_can_seek(state.duration_secs > 0.0).await?;
+    player.set_position(secs_to_time(state.position_secs));
+    Ok(())
+}
+
+/// Running MPRIS2 service. Dropping (or calling [`MprisService::shutdown`])
+/// stops the D-Bus thread and releases `org.mpris.MediaPlayer2.lumina_player`.
+pub struct MprisService {
+    update_tx: Option<mpsc::UnboundedSender<MprisUpdate>>,
+    thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl MprisService {
+    /// Start the MPRIS2 service on a dedicated thread. Returns an error when
+    /// no D-Bus session is available or the bus name cannot be acquired.
+    pub fn start(commands: Sender<PlatformCommand>) -> Result<Self, PlatformError> {
+        let (update_tx, mut update_rx) = mpsc::unbounded_channel::<MprisUpdate>();
+        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
+
+        let thread = thread::Builder::new()
+            .name("lumina-mpris".into())
+            .spawn(move || {
+                let runtime = match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(runtime) => runtime,
+                    Err(err) => {
+                        let _ = ready_tx.send(Err(format!("tokio runtime: {err}")));
+                        return;
+                    }
+                };
+                let local = tokio::task::LocalSet::new();
+                local.block_on(&runtime, async move {
+                    let builder = Player::builder(BUS_NAME_SUFFIX)
+                        .identity(IDENTITY)
+                        .desktop_entry("lumina-player")
+                        .supported_uri_schemes(["file", "http", "https", "rtsp", "rtmp", "mms"])
+                        .supported_mime_types([
+                            "video/mp4",
+                            "video/x-matroska",
+                            "video/webm",
+                            "video/quicktime",
+                            "video/x-msvideo",
+                            "audio/mpeg",
+                            "audio/flac",
+                            "audio/ogg",
+                            "audio/opus",
+                            "audio/mp4",
+                            "audio/wav",
+                        ])
+                        .can_quit(true)
+                        .can_raise(true)
+                        .can_play(true)
+                        .can_pause(true)
+                        .can_seek(true)
+                        .can_go_next(true)
+                        .can_go_previous(true)
+                        .can_control(true)
+                        .minimum_rate(lumina_core::backend::MIN_SPEED)
+                        .maximum_rate(lumina_core::backend::MAX_SPEED);
+                    let player = match builder.build().await {
+                        Ok(player) => player,
+                        Err(err) => {
+                            let _ = ready_tx.send(Err(format!("D-Bus session: {err}")));
+                            return;
+                        }
+                    };
+
+                    connect_commands(&player, commands);
+
+                    let server = player.run();
+                    tokio::pin!(server);
+                    let _ = ready_tx.send(Ok(()));
+                    loop {
+                        tokio::select! {
+                            _ = &mut server => {
+                                tracing::debug!("MPRIS server task ended");
+                                break;
+                            }
+                            update = update_rx.recv() => match update {
+                                Some(MprisUpdate::State(state)) => {
+                                    if let Err(err) = apply_state(&player, &state).await {
+                                        tracing::debug!(%err, "MPRIS state update failed");
+                                    }
+                                }
+                                None => break,
+                            }
+                        }
+                    }
+                    // Dropping `server` and `player` releases the bus name.
+                });
+            })
+            .map_err(|err| PlatformError::Mpris(format!("failed to spawn MPRIS thread: {err}")))?;
+
+        match ready_rx.recv() {
+            Ok(Ok(())) => Ok(Self {
+                update_tx: Some(update_tx),
+                thread: Mutex::new(Some(thread)),
+            }),
+            Ok(Err(message)) => {
+                let _ = thread.join();
+                Err(PlatformError::Mpris(message))
+            }
+            Err(_) => {
+                let _ = thread.join();
+                Err(PlatformError::Mpris(
+                    "MPRIS thread exited before becoming ready".into(),
+                ))
+            }
+        }
+    }
+
+    /// Queue a state update (coalesced by the service thread).
+    pub fn update(&self, state: MprisState) {
+        if let Some(tx) = &self.update_tx {
+            let _ = tx.send(MprisUpdate::State(state));
+        }
+    }
+
+    /// Stop the service and join its thread.
+    pub fn shutdown(&mut self) {
+        self.update_tx.take();
+        if let Some(thread) = self.thread.lock().take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for MprisService {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn connect_commands(player: &Player, commands: Sender<PlatformCommand>) {
+    macro_rules! simple_cb {
+        ($connect:ident, $command:expr) => {{
+            let commands = commands.clone();
+            player.$connect(move |_| {
+                let _ = commands.send($command);
+            });
+        }};
+    }
+
+    simple_cb!(connect_play, PlatformCommand::Play);
+    simple_cb!(connect_pause, PlatformCommand::Pause);
+    simple_cb!(connect_play_pause, PlatformCommand::TogglePlayPause);
+    simple_cb!(connect_stop, PlatformCommand::Stop);
+    simple_cb!(connect_next, PlatformCommand::Next);
+    simple_cb!(connect_previous, PlatformCommand::Previous);
+    simple_cb!(connect_raise, PlatformCommand::Raise);
+    simple_cb!(connect_quit, PlatformCommand::Quit);
+
+    {
+        let commands = commands.clone();
+        player.connect_seek(move |_, offset: Time| {
+            let _ = commands.send(PlatformCommand::SeekRelativeMicros(offset.as_micros()));
+        });
+    }
+    {
+        let commands = commands.clone();
+        player.connect_set_position(move |_, _track_id: &TrackId, position: Time| {
+            let _ = commands.send(PlatformCommand::SetPositionMicros(position.as_micros()));
+        });
+    }
+    {
+        let commands = commands.clone();
+        player.connect_set_volume(move |_, volume: f64| {
+            let _ = commands.send(PlatformCommand::SetVolumePercent(volume * 100.0));
+        });
+    }
+    {
+        let commands = commands.clone();
+        player.connect_set_rate(move |_, rate: f64| {
+            let _ = commands.send(PlatformCommand::SetRate(rate));
+        });
+    }
+    {
+        let commands = commands.clone();
+        player.connect_set_loop_status(move |_, status: LoopStatus| {
+            let _ = commands.send(PlatformCommand::SetLoopStatus(loop_status_to_platform(
+                status,
+            )));
+        });
+    }
+    {
+        let commands = commands.clone();
+        player.connect_set_shuffle(move |_, shuffle: bool| {
+            let _ = commands.send(PlatformCommand::SetShuffle(shuffle));
+        });
+    }
+    {
+        let commands = commands.clone();
+        player.connect_open_uri(move |_, uri: &str| {
+            let _ = commands.send(PlatformCommand::OpenUri(uri.to_string()));
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lumina_core::{HwDecMode, PlaybackStatus, PlaylistItem};
+
+    fn snapshot() -> PlayerSnapshot {
+        PlayerSnapshot {
+            status: PlaybackStatus::Playing,
+            source: Some(MediaSource::Uri("https://example.com/movie.mkv".into())),
+            title: "Movie".into(),
+            position: 42.5,
+            duration: 120.0,
+            volume: 80.0,
+            speed: 1.25,
+            hwdec_requested: HwDecMode::AutoSafe,
+            ..PlayerSnapshot::default()
+        }
+    }
+
+    #[test]
+    fn state_projection_and_significance() {
+        let playlist = Playlist::new();
+        let base = MprisState::from_snapshot(&snapshot(), &playlist);
+        assert_eq!(base.title, "Movie");
+        assert_eq!(base.playback_status, PlaybackStatus::Playing);
+        assert_eq!(base.volume_percent, 80.0);
+        assert!(!base.can_go_next);
+
+        // Position drift under 2s is not significant.
+        let mut drifted = base.clone();
+        drifted.position_secs += 1.5;
+        assert!(base.same_significant(&drifted));
+
+        // Seek jump is significant.
+        let mut seeked = base.clone();
+        seeked.position_secs += 30.0;
+        assert!(!base.same_significant(&seeked));
+
+        // Any other field change is significant.
+        let mut louder = base.clone();
+        louder.volume_percent = 100.0;
+        assert!(!base.same_significant(&louder));
+        let mut paused = base.clone();
+        paused.playback_status = PlaybackStatus::Paused;
+        assert!(!base.same_significant(&paused));
+    }
+
+    #[test]
+    fn playlist_controls_can_go_next_and_previous() {
+        let mut playlist = Playlist::new();
+        playlist.push(PlaylistItem::new(MediaSource::Uri("https://x/1".into())));
+        playlist.push(PlaylistItem::new(MediaSource::Uri("https://x/2".into())));
+        let state = MprisState::from_snapshot(&snapshot(), &playlist);
+        assert!(state.can_go_next);
+        assert!(state.can_go_previous);
+    }
+
+    #[test]
+    fn status_and_loop_mappings() {
+        assert_eq!(
+            mpris_playback_status(PlaybackStatus::Playing),
+            MprisPlaybackStatus::Playing
+        );
+        assert_eq!(
+            mpris_playback_status(PlaybackStatus::Paused),
+            MprisPlaybackStatus::Paused
+        );
+        for status in [
+            PlaybackStatus::Idle,
+            PlaybackStatus::Loading,
+            PlaybackStatus::Stopped,
+        ] {
+            assert_eq!(mpris_playback_status(status), MprisPlaybackStatus::Stopped);
+        }
+        assert_eq!(mpris_loop_status(RepeatMode::Off), LoopStatus::None);
+        assert_eq!(mpris_loop_status(RepeatMode::Shuffle), LoopStatus::None);
+        assert_eq!(mpris_loop_status(RepeatMode::RepeatOne), LoopStatus::Track);
+        assert_eq!(
+            mpris_loop_status(RepeatMode::RepeatAll),
+            LoopStatus::Playlist
+        );
+        assert_eq!(
+            loop_status_to_platform(LoopStatus::Track),
+            PlatformLoopStatus::Track
+        );
+        assert_eq!(
+            loop_status_to_platform(LoopStatus::Playlist),
+            PlatformLoopStatus::Playlist
+        );
+        assert_eq!(
+            loop_status_to_platform(LoopStatus::None),
+            PlatformLoopStatus::None
+        );
+    }
+
+    #[test]
+    fn metadata_and_track_ids_are_stable_and_valid() {
+        let playlist = Playlist::new();
+        let mut state = MprisState::from_snapshot(&snapshot(), &playlist);
+        state.artist = Some("Artist".into());
+        state.album = Some("Album".into());
+        let metadata = build_metadata(&state);
+        assert_eq!(metadata.title(), Some("Movie"));
+        assert_eq!(metadata.length(), Some(secs_to_time(120.0)));
+        assert_eq!(
+            metadata.url().as_deref(),
+            Some("https://example.com/movie.mkv")
+        );
+        let first = track_id_for(&state);
+        let second = track_id_for(&state);
+        assert_eq!(first, second);
+        assert!(
+            first
+                .as_str()
+                .starts_with("/io/github/lumina_player/track/")
+        );
+        assert_ne!(first, TrackId::NO_TRACK);
+
+        state.title = "Other".into();
+        assert_ne!(track_id_for(&state), first);
+    }
+
+    #[test]
+    fn time_conversion_clamps_invalid_values() {
+        assert_eq!(secs_to_time(-5.0), Time::ZERO);
+        assert_eq!(secs_to_time(f64::NAN), Time::ZERO);
+        assert_eq!(secs_to_time(0.0), Time::ZERO);
+        assert_eq!(secs_to_time(1.5).as_micros(), 1_500_000);
+    }
+}

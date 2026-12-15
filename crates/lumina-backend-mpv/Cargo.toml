@@ -1,0 +1,28 @@
+[package]
+name = "lumina-backend-mpv"
+description = "libmpv playback backend with headless EGL/PBO GPU rendering and software fallback for Lumina Player"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+lumina-core.workspace = true
+libmpv2.workspace = true
+libmpv2-sys.workspace = true
+khronos-egl.workspace = true
+gl.workspace = true
+libloading.workspace = true
+libc.workspace = true
+parking_lot.workspace = true
+crossbeam-channel.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

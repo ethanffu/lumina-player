@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.lumina-player.LuminaPlayer</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <name>Lumina Player</name>
+  <summary>Fast, native media player with hardware decoding</summary>
+  <summary xml:lang="zh_CN">支持硬件解码的高性能原生媒体播放器</summary>
+
+  <description>
+    <p>
+      Lumina Player is a fast, native desktop media player built with Rust, GPUI and libmpv.
+      It combines GPU-accelerated video presentation with a clean IINA-style dark interface
+      designed for Wayland and X11 desktops.
+    </p>
+    <ul>
+      <li>Hardware decoding via VA-API, NVDEC and Vulkan Video with automatic software fallback</li>
+      <li>Hardware-composited ASS/SSA subtitles with CJK codepage auto-detection and dual subtitles</li>
+      <li>Pitch-preserving playback speed from 0.25x to 4.0x</li>
+      <li>Audio-only view with embedded album artwork and format badges</li>
+      <li>Resume playback, playback history, playlists and repeat/shuffle modes</li>
+      <li>MPRIS2 media controls, idle inhibition and single-instance file handling</li>
+    </ul>
+  </description>
+
+  <developer id="io.github.lumina-player">
+    <name>Lumina Player Contributors</name>
+  </developer>
+
+  <launchable type="desktop-id">lumina-player.desktop</launchable>
+  <provides>
+    <binary>lumina-player</binary>
+    <id>lumina-player.desktop</id>
+  </provides>
+
+  <categories>
+    <category>AudioVideo</category>
+    <category>Video</category>
+    <category>Audio</category>
+    <category>Player</category>
+  </categories>
+
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+
+  <content_rating type="oars-1.1"/>
+
+  <releases>
+    <release version="0.1.0" date="2026-12-15">
+      <description>
+        <p>Initial Linux MVP release.</p>
+      </description>
+    </release>
+  </releases>
+</component>
