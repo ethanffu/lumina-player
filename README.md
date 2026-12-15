@@ -44,6 +44,25 @@ architecture is layered from day one for Windows, macOS and HarmonyOS NEXT.
   custom title bar with window controls, pin-to-top toggle, edge resize handles, and a
   `StatsOverlay` (`I`) with codec, pixel format, hwdec, FPS, dropped frames, renderer and audio
   diagnostics.
+- **Seek-bar hover preview & thumbnails**: hovering the seek bar shows a floating preview card
+  with timestamp, active chapter and nearest bookmark; for local videos a lazy isolated headless
+  `libmpv` software worker decodes compact `200×112` BGRA thumbnails with request coalescing and a
+  64-entry per-file LRU cache. Network streams and audio show the timestamp/chapter pill; toggle
+  `seek_thumbnails` in Settings → Playback.
+- **Timestamp bookmarks**: SQLite-persisted per-media bookmarks (schema v1 → v2 migration), amber
+  markers on the seek bar, `Ctrl+D` quick add (auto-labelled from the active chapter), a `K`
+  Bookmarks menu with jump/rename/delete and scrollable list, plus a label-rename modal.
+- **Stage context menu**: right-clicking the video or audio stage opens an IINA-style floating
+  menu with Transport, Open (including Load Lyrics for audio), Markers & Capture, Menus and
+  Window & App sections, live shortcut hints and viewport-edge clamping; `Esc` or outside click
+  dismisses it without toggling playback.
+- **Playlist drag-and-drop & history search**: drag queue rows by the grip handle to reorder with
+  a 2 px accent drop-edge highlight (up/down buttons remain as keyboard/filtered fallback), and
+  filter the History tab live by title or URI.
+- **Synchronized lyrics (LRC)**: sidecar `.lrc` discovery and `lofty` embedded lyrics with UTF-8,
+  UTF-16 LE/BE and GB18030/GBK decoding, multi-timestamp lines, `[offset:]` adjustment and
+  bilingual translation merging; the audio view shows a split album-art + scrolling lyrics pane
+  with active-line highlighting, click-to-seek, `Y` toggle and manual `.lrc` loading.
 - **Chapters & A-B loop**: container chapter parsing from libmpv `chapter-list`, subtle chapter
   tick marks on the seek bar, a scrollable chapter menu with timestamps and Prev/Next navigation,
   and a three-state A-B loop (`A → A–B → Clear`) with a translucent range highlight on the seek bar.
@@ -72,10 +91,10 @@ architecture is layered from day one for Windows, macOS and HarmonyOS NEXT.
 lumina-player/
 ├── crates/
 │   ├── lumina-core/          # Pure-Rust platform-agnostic core (no UI/OS deps)
-│   │   └── backend, state, playlist, storage, metadata, config
-│   ├── lumina-backend-mpv/   # libmpv engine, EGL/PBO renderer, SW fallback, FrameExchange
+│   │   └── backend, state, playlist, storage, metadata, lyrics, config
+│   ├── lumina-backend-mpv/   # libmpv engine, EGL/PBO renderer, SW fallback, thumbnail worker, FrameExchange
 │   ├── lumina-platform/      # MPRIS2, idle inhibit, IPC, portal dialogs, window EWMH, PlatformBridge
-│   ├── lumina-ui/            # GPUI 0.3 + gpui-component 1.0 player view and widgets
+│   ├── lumina-ui/            # GPUI 0.3 + gpui-component 1.0 player view, context menu and widgets
 │   └── lumina-app/           # `lumina-player` binary, CLI, packaging metadata
 ├── assets/                   # SVG icon, .desktop entry, AppStream metainfo
 ├── packaging/                # Arch PKGBUILD, AppImage script, packaging orchestrator, Docker
@@ -181,10 +200,16 @@ Environment variables:
 | `Shift+Z` / `Shift+X` | Audio delay -0.05 s / +0.05 s |
 | `R` | Rotate video 90° |
 | `T` | Toggle always-on-top (X11; opens compositor menu on Wayland) |
+| `Ctrl+D` | Add timestamp bookmark at current position |
+| `K` | Toggle bookmarks menu |
+| `Y` | Toggle synchronized lyrics in the audio view |
 | `Ctrl+Q` | Quit |
 
-Single left-click on the video/audio stage toggles playback and double-click toggles fullscreen.
-All shortcuts can be overridden under `[keybindings]` in the configuration file.
+Single left-click on the video/audio stage toggles playback and double-click toggles fullscreen;
+right-click opens the stage context menu. Hovering the seek bar previews the timestamp, chapter,
+nearest bookmark and a decoded thumbnail for local videos; lyrics lines are clickable to seek.
+Playlist rows reorder by dragging the grip handle. All shortcuts can be overridden under
+`[keybindings]` in the configuration file.
 
 ## Configuration & data
 
@@ -196,6 +221,7 @@ hwdec = "auto-safe"         # auto-safe | vaapi | nvdec | vulkan | off
 volume = 100.0
 speed = 1.0
 resume_playback = true
+seek_thumbnails = true      # decoded preview thumbnails when hovering the seek bar
 default_repeat_mode = "off" # off | repeat_one | repeat_all | shuffle
 window_width = 1280         # last non-fullscreen logical size (optional)
 window_height = 760
@@ -219,15 +245,16 @@ open_settings = "ctrl-,"
 # ... any action from the keybindings table
 ```
 
-Existing configuration files without the new `default_repeat_mode`, `window_width`,
-`window_height` or `[screenshots]` fields load with defaults. Screenshots default to
-`~/Pictures/Lumina Player` via the platform Pictures directory, falling back to
+Existing configuration files without the new `seek_thumbnails`, `default_repeat_mode`,
+`window_width`, `window_height` or `[screenshots]` fields load with defaults. Screenshots default
+to `~/Pictures/Lumina Player` via the platform Pictures directory, falling back to
 `$XDG_DATA_HOME/lumina-player/screenshots`; filenames are sanitized and collision-free
 (`<title>-<timestamp>.<ext>`). Embedded audio artwork is cached under
 `$XDG_DATA_HOME/lumina-player/artwork-cache/` (64 most recent files) for MPRIS2 `mpris:artUrl`.
 
 `library.db` stores `playback_history` (resume position, preferred tracks, play count),
-`playlists` / `playlist_items` (saved queue and user playlists) and app state.
+`playlists` / `playlist_items` (saved queue and user playlists), `bookmarks` (per-media timestamp
+bookmarks, schema v2 with automatic v1 → v2 migration) and app state.
 
 ## Architecture notes
 
@@ -265,6 +292,21 @@ Existing configuration files without the new `default_repeat_mode`, `window_widt
   always-on-top request: pressing `T`/the title-bar pin opens the compositor window menu and shows
   the hint "Wayland: use window menu or compositor rule to pin"; right-clicking the title bar also
   opens the window menu.
+
+### Playback interaction details
+
+- **Seek thumbnails**: `lumina-backend-mpv::thumbnail::ThumbnailService` lazily spawns an isolated
+  paused libmpv software-render worker (`vo=libmpv`, `ao=null`, `aid=no`, `sid=no`, `hwdec=no`,
+  `MPV_RENDER_API_TYPE_SW`), quantizes requests into `(duration / 240).clamp(1, 5)`-second buckets,
+  coalesces rapid hover moves through a latest-request slot and caches up to 64 buckets per active
+  local URI. `PlayerView` strictly releases every hover `RenderImage` through `window.drop_image`
+  on replace/hide/shutdown.
+- **Bookmarks & context menu**: bookmarks live in `lumina-core` `LibraryDb` and are refreshed on
+  every track change; `PlayerView` renders amber seek-bar ticks, hover chapter/bookmark labels and
+  a floating stage context menu clamped to `window.viewport_size()`.
+- **Lyrics**: `lumina-core::lyrics` is pure Rust (`encoding_rs` GB18030 fallback), prefers sidecar
+  `.lrc` files over embedded tags and feeds `audio_view`'s synchronized split view; the scroll
+  handle auto-scrolls only when the active line index changes.
 
 ## Packaging (four Linux formats)
 
@@ -349,18 +391,22 @@ cargo test --workspace --locked
 cargo build --release --locked
 ```
 
-- `lumina-core`: 83 unit tests (state machine, auto-advance, resume boundaries, storage upserts and
-  queue persistence, metadata/artwork extraction, playlist/discovery, config parsing, chapters,
-  A-B loop, video transforms/color adjustments, audio delay/5-band EQ and screenshot paths).
-- `lumina-backend-mpv`: unit tests + headless `ffmpeg`-generated integration tests covering the
-  EGL/PBO GPU path, software fallback, resize, pause quiescence, seek, speed, volume/mute, resume
-  offset, EOF, audio-only playback, invalid media, multi-chapter MKV chapter seeking, A-B loop,
-  paused frame stepping, both screenshot modes, video transforms/adjustments, audio delay/EQ and
-  clean shutdown.
+- `lumina-core`: 92 unit tests (state machine, auto-advance, resume boundaries, storage upserts,
+  queue persistence, v1 → v2 bookmark migration and CRUD, metadata/artwork/embedded-lyrics
+  extraction, LRC parsing/encoding/offset/bilingual merging and sidecar discovery,
+  playlist/discovery, config parsing including `seek_thumbnails` and 41 keybindings, chapters,
+  A-B loop, bookmarks, video transforms/color adjustments, audio delay/5-band EQ and screenshot
+  paths).
+- `lumina-backend-mpv`: 15 unit tests + 7 headless `ffmpeg`-generated integration tests covering
+  the EGL/PBO GPU path, software fallback, resize, pause quiescence, seek, speed, volume/mute,
+  resume offset, EOF, audio-only playback, invalid media, multi-chapter MKV chapter seeking,
+  A-B loop, paused frame stepping, both screenshot modes, video transforms/adjustments, audio
+  delay/EQ, thumbnail worker rendering/aspect/cache/shutdown and clean shutdown.
 - `lumina-platform`: MPRIS mappings/metadata, IPC round-trip/conflict/stale-socket handling,
   inhibitor lifecycle, always-on-top outcomes.
-- `lumina-ui`: all 38 keybindings parse/match config and action labels, scoping, keymap overrides,
-  OSD expiry, aspect-ratio contain math, artwork decoding.
+- `lumina-ui`: all 41 keybindings parse/match config and action labels, scoping, keymap overrides,
+  OSD expiry, aspect-ratio contain math, artwork decoding, context-menu clamping/size estimation
+  and shortcut hint formatting.
 
 ### Manual verification checklist (Linux Wayland, e.g. niri/sway/GNOME)
 
@@ -387,6 +433,22 @@ cargo build --release --locked
 9. **Idle inhibition**: play video, verify the desktop's idle inhibitor is held; pause/stop and
    verify it is released (debug logs: `idle inhibitor acquired` / `released`).
 10. **AppImage**: run `dist/Lumina_Player-*.AppImage` on Wayland and repeat a quick video playback.
+11. **Seek thumbnails**: open a local 1080p/4K video, hover/scrub along the seek bar and confirm
+    the preview card shows a decoded thumbnail, timestamp, chapter and nearest bookmark without
+    stuttering playback; disable `Seek-bar video thumbnails` in Settings → Playback and confirm it
+    switches to the compact timestamp/chapter pill; network streams skip thumbnails cleanly.
+12. **Bookmarks**: press `Ctrl+D` at multiple positions, verify amber seek-bar markers and the `K`
+    Bookmarks menu; jump, rename and delete bookmarks; restart and confirm SQLite persistence.
+13. **Stage context menu**: right-click the video and audio stages (including near a corner),
+    confirm the menu clamps inside the window, actions and shortcut hints work, and `Esc`/outside
+    click dismisses without pausing or exiting fullscreen.
+14. **Playlist DnD & History search**: drag queue rows by the grip handle (verifying the accent
+    drop-edge highlight and current-playing highlight after reorder), use up/down fallback, and
+    filter History live by title/URI.
+15. **Lyrics**: open an audio file with a sidecar `.lrc` (including Chinese UTF-8 or GBK) or an
+    embedded `USLT`/`LYRICS` tag; confirm the split album-art + lyrics layout, active-line
+    highlighting/auto-scroll, click-a-line seek, `Y` toggle, Show/Hide Lyrics button and manual
+    Load Lyrics from the audio stage context menu.
 
 ## License
 

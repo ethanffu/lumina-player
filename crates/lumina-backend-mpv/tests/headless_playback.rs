@@ -11,7 +11,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError};
-use lumina_backend_mpv::{EngineConfig, MpvBackend, RendererKind, VideoFrame};
+use lumina_backend_mpv::{EngineConfig, MpvBackend, RendererKind, ThumbnailService, VideoFrame};
 use lumina_core::{
     AspectRatio, AudioEqPreset, AudioEqualizer, Config, EofReason, HwDecMode, MediaSource,
     PlaybackBackend, PlaybackCommand, PlaybackEvent, PlaybackStatus, ScreenshotMode, TrackType,
@@ -886,6 +886,96 @@ fn chapters_ab_loop_frame_step_screenshots_and_video_audio_controls() {
     );
 
     backend.shutdown();
+}
+
+#[test]
+fn thumbnail_service_renders_caches_and_shuts_down() {
+    init_tracing();
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let video: PathBuf = dir.path().join("thumbs.mp4");
+    generate_test_video(&video);
+    let source = MediaSource::LocalPath(video);
+
+    let service = ThumbnailService::new();
+    // Non-local sources are skipped cleanly.
+    assert!(
+        service
+            .request(
+                &MediaSource::Uri("https://example.com/stream.m3u8".into()),
+                1.0,
+                3.0
+            )
+            .is_none()
+    );
+
+    // First request queues a frame; subsequent polling receives it.
+    assert!(service.request(&source, 1.0, 3.0).is_none());
+    let frame = service
+        .recv_timeout(Duration::from_secs(10))
+        .expect("thumbnail frame");
+    assert_eq!(frame.uri, source.storage_uri());
+    assert_eq!(frame.bucket_secs, 1);
+    assert!((frame.timestamp_secs - 1.0).abs() < 1e-9);
+    assert_eq!(frame.width, 200);
+    assert_eq!(frame.height, 112);
+    assert_eq!(frame.pixels.len(), (200 * 112 * 4) as usize);
+    // Opaque BGRA and non-uniform test pattern content.
+    assert!(frame.pixels.chunks_exact(4).all(|px| px[3] == 255));
+    let first = frame.pixels[0];
+    assert!(
+        frame.pixels.iter().step_by(257).any(|&byte| byte != first),
+        "thumbnail looks blank"
+    );
+    assert!(frame.pixels.iter().step_by(101).copied().max().unwrap_or(0) > 32);
+
+    // Same bucket (even at a slightly different timestamp) is a cache hit.
+    let cached = service
+        .request(&source, 1.2, 3.0)
+        .expect("cache hit should be returned synchronously");
+    assert_eq!(cached.bucket_secs, frame.bucket_secs);
+    assert_eq!(cached.width, frame.width);
+    assert_eq!(cached.height, frame.height);
+    assert_eq!(cached.pixels, frame.pixels);
+    assert!(service.try_recv().is_none());
+
+    // A different bucket decodes another frame.
+    assert!(service.request(&source, 2.0, 3.0).is_none());
+    let second = service
+        .recv_timeout(Duration::from_secs(10))
+        .expect("second thumbnail frame");
+    assert_eq!(second.bucket_secs, 2);
+    assert_eq!(second.width, 200);
+    assert_eq!(second.height, 112);
+    assert_eq!(second.pixels.len(), frame.pixels.len());
+
+    // Timestamp zero also renders via the fast keyframe seek path.
+    assert!(service.request(&source, 0.0, 3.0).is_none());
+    let first_bucket = service
+        .recv_timeout(Duration::from_secs(10))
+        .expect("first-bucket thumbnail frame");
+    assert_eq!(first_bucket.bucket_secs, 0);
+    assert_eq!(first_bucket.width, 200);
+    assert_eq!(first_bucket.height, 112);
+    assert_eq!(first_bucket.pixels.len(), frame.pixels.len());
+
+    // Known audio-only sources are skipped without spawning/rendering.
+    let audio: PathBuf = dir.path().join("song.flac");
+    std::fs::write(&audio, b"not really audio").unwrap();
+    assert!(
+        service
+            .request(&MediaSource::LocalPath(audio), 1.0, 3.0)
+            .is_none()
+    );
+    assert!(service.try_recv().is_none());
+
+    service.shutdown();
+    // Idempotent shutdown and requests after shutdown.
+    service.shutdown();
+    assert!(service.request(&source, 0.0, 3.0).is_none());
 }
 
 #[test]

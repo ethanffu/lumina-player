@@ -14,6 +14,7 @@
 
 pub mod backend;
 pub mod config;
+pub mod lyrics;
 pub mod metadata;
 pub mod playlist;
 pub mod state;
@@ -33,6 +34,10 @@ pub use config::{
     config_file_path, data_dir, default_screenshot_dir, next_screenshot_path,
     sanitize_screenshot_title, screenshot_dir, screenshot_file_path, screenshot_timestamp,
 };
+pub use lyrics::{
+    LyricLine, Lyrics, LyricsSource, decode_lyrics_bytes, discover_sidecar_lrc,
+    load_lyrics_for_audio, parse_lrc,
+};
 pub use metadata::{AudioArtwork, AudioMetadata, extract_artwork, extract_audio_metadata};
 pub use playlist::{
     MEDIA_EXTENSIONS, PLAYLIST_EXTENSIONS, Playlist, PlaylistItem, RepeatMode, SUBTITLE_EXTENSIONS,
@@ -42,4 +47,4 @@ pub use playlist::{
 pub use state::{
     ControllerEvent, PlaybackController, PlayerSnapshot, PlayerState, format_speed, resume_decision,
 };
-pub use storage::{HistoryEntry, LibraryDb, PlaylistRecord, ResumeEntry};
+pub use storage::{Bookmark, HistoryEntry, LibraryDb, PlaylistRecord, ResumeEntry};

@@ -330,6 +330,10 @@ pub fn next_screenshot_path(config: &ScreenshotConfig, title: &str) -> PathBuf {
     )
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// User configuration loaded from `config.toml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -341,6 +345,9 @@ pub struct Config {
     pub speed: f64,
     /// Persist and restore playback positions across sessions.
     pub resume_playback: bool,
+    /// Decode live preview thumbnails when hovering the seek bar.
+    #[serde(default = "default_true")]
+    pub seek_thumbnails: bool,
     /// Repeat / shuffle mode used when the queue is initialized.
     #[serde(default)]
     pub default_repeat_mode: RepeatMode,
@@ -364,6 +371,7 @@ impl Default for Config {
             volume: 100.0,
             speed: 1.0,
             resume_playback: true,
+            seek_thumbnails: true,
             default_repeat_mode: RepeatMode::Off,
             window_width: None,
             window_height: None,
@@ -415,6 +423,9 @@ pub fn default_keybindings() -> BTreeMap<String, String> {
         ("audio_delay_up", "shift-x"),
         ("rotate_video", "r"),
         ("toggle_always_on_top", "t"),
+        ("add_bookmark", "ctrl-d"),
+        ("toggle_bookmarks", "k"),
+        ("toggle_lyrics", "y"),
     ]
     .into_iter()
     .map(|(action, chord)| (action.to_string(), chord.to_string()))
@@ -535,6 +546,7 @@ mod tests {
         assert_eq!(config.volume, 100.0);
         assert_eq!(config.speed, 1.0);
         assert!(config.resume_playback);
+        assert!(config.seek_thumbnails);
         assert_eq!(config.subtitles.codepage, "uchardet");
         assert_eq!(config.subtitles.font, "Noto Sans CJK SC");
         assert_eq!(config.keybinding("play_pause"), Some("space"));
@@ -544,6 +556,9 @@ mod tests {
         );
         assert_eq!(config.keybinding("toggle_sidebar"), Some("l"));
         assert_eq!(config.keybinding("open_file"), Some("ctrl-o"));
+        assert_eq!(config.keybinding("add_bookmark"), Some("ctrl-d"));
+        assert_eq!(config.keybinding("toggle_bookmarks"), Some("k"));
+        assert_eq!(config.keybinding("toggle_lyrics"), Some("y"));
     }
 
     #[test]
@@ -653,19 +668,32 @@ mod tests {
         assert_eq!(config.default_repeat_mode, RepeatMode::Off);
         assert_eq!(config.window_width, None);
         assert_eq!(config.window_height, None);
+        assert!(config.seek_thumbnails);
         assert_eq!(config.keybinding("play_pause"), Some("k"));
+        let resolved = config.resolved_keybindings();
+        assert_eq!(
+            resolved.get("add_bookmark").map(String::as_str),
+            Some("ctrl-d")
+        );
+        assert_eq!(
+            resolved.get("toggle_bookmarks").map(String::as_str),
+            Some("k")
+        );
+        assert_eq!(resolved.get("toggle_lyrics").map(String::as_str), Some("y"));
 
         let modern = Config::from_toml_str(
             r#"
             default_repeat_mode = "repeat_all"
             window_width = 1600
             window_height = 900
+            seek_thumbnails = false
             "#,
         )
         .unwrap();
         assert_eq!(modern.default_repeat_mode, RepeatMode::RepeatAll);
         assert_eq!(modern.window_width, Some(1600));
         assert_eq!(modern.window_height, Some(900));
+        assert!(!modern.seek_thumbnails);
     }
 
     #[test]
@@ -685,7 +713,10 @@ mod tests {
         assert_eq!(defaults.keybinding("audio_delay_up"), Some("shift-x"));
         assert_eq!(defaults.keybinding("rotate_video"), Some("r"));
         assert_eq!(defaults.keybinding("toggle_always_on_top"), Some("t"));
-        assert_eq!(defaults.resolved_keybindings().len(), 38);
+        assert_eq!(defaults.keybinding("add_bookmark"), Some("ctrl-d"));
+        assert_eq!(defaults.keybinding("toggle_bookmarks"), Some("k"));
+        assert_eq!(defaults.keybinding("toggle_lyrics"), Some("y"));
+        assert_eq!(defaults.resolved_keybindings().len(), 41);
 
         let mut config = Config::default();
         config.keybindings.clear();
@@ -698,7 +729,11 @@ mod tests {
             Some("ctrl-,")
         );
         assert_eq!(resolved.get("stats").map(String::as_str), Some("i"));
-        assert_eq!(resolved.len(), 38);
+        assert_eq!(
+            resolved.get("add_bookmark").map(String::as_str),
+            Some("ctrl-d")
+        );
+        assert_eq!(resolved.len(), 41);
     }
 
     #[test]

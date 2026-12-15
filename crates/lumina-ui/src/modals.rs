@@ -70,6 +70,9 @@ pub(crate) const ACTION_LABELS: &[(&str, &str)] = &[
     ("audio_delay_up", "Audio Delay Up"),
     ("rotate_video", "Rotate Video"),
     ("toggle_always_on_top", "Toggle Always on Top"),
+    ("add_bookmark", "Add Bookmark"),
+    ("toggle_bookmarks", "Toggle Bookmarks"),
+    ("toggle_lyrics", "Toggle Lyrics"),
 ];
 
 const CODEPAGES: &[&str] = &["uchardet", "utf-8", "gb18030", "big5", "shift_jis"];
@@ -101,10 +104,17 @@ pub(crate) struct PlaylistNameModal {
     pub _subscription: Subscription,
 }
 
+pub(crate) struct BookmarkLabelModal {
+    pub bookmark_id: i64,
+    pub input: Entity<InputState>,
+    pub _subscription: Subscription,
+}
+
 pub(crate) struct SettingsModal {
     pub tab: SettingsTab,
     pub hwdec: HwDecMode,
     pub resume_playback: bool,
+    pub seek_thumbnails: bool,
     pub repeat_mode: RepeatMode,
     pub volume: f64,
     pub speed: f64,
@@ -123,6 +133,7 @@ pub(crate) struct SettingsModal {
 pub(crate) enum Modal {
     OpenUrl(OpenUrlModal),
     PlaylistName(PlaylistNameModal),
+    BookmarkLabel(BookmarkLabelModal),
     Settings(SettingsModal),
 }
 
@@ -390,6 +401,58 @@ fn render_playlist_name(modal: &PlaylistNameModal, cx: &mut Context<PlayerView>)
     modal_shell(title, Some(hint), 460.0, None, body, footer)
 }
 
+fn render_bookmark_label(modal: &BookmarkLabelModal, cx: &mut Context<PlayerView>) -> AnyElement {
+    let body = div()
+        .px(px(18.))
+        .pb(px(12.))
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(
+            div()
+                .text_size(px(11.5))
+                .text_color(TEXT_MUTED)
+                .child("Enter a new label for this bookmark."),
+        )
+        .child(
+            div()
+                .w_full()
+                .child(Input::new(&modal.input).w_full().cleanable(true)),
+        )
+        .into_any_element();
+    let footer = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.))
+        .child(
+            modal_button("modal-bookmark-cancel", "Cancel", false).on_click(cx.listener(
+                |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.close_modal(window, cx);
+                },
+            )),
+        )
+        .child(div().ml_auto())
+        .child(
+            modal_button("modal-bookmark-confirm", "Rename", true).on_click(cx.listener(
+                |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.submit_bookmark_label(window, cx);
+                },
+            )),
+        )
+        .into_any_element();
+    modal_shell(
+        "Rename Bookmark",
+        Some("Update the bookmark label"),
+        460.0,
+        None,
+        body,
+        footer,
+    )
+}
+
 fn render_playback_tab(settings: &SettingsModal, cx: &mut Context<PlayerView>) -> AnyElement {
     let hwdec_modes = HwDecMode::ALL
         .into_iter()
@@ -529,6 +592,40 @@ fn render_playback_tab(settings: &SettingsModal, cx: &mut Context<PlayerView>) -
                         .on_change(cx.listener(|this, checked: &bool, _, cx| {
                             if let Some(Modal::Settings(settings)) = &mut this.modal {
                                 settings.resume_playback = *checked;
+                            }
+                            cx.notify();
+                        })),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .py(px(2.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(TEXT)
+                                .child("Seek-bar video thumbnails"),
+                        )
+                        .child(div().text_size(px(10.5)).text_color(TEXT_MUTED).child(
+                            "Decode preview frames when hovering the seek bar (local video)",
+                        )),
+                )
+                .child(
+                    Switch::new("settings-seek-thumbnails")
+                        .checked(settings.seek_thumbnails)
+                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                            if let Some(Modal::Settings(settings)) = &mut this.modal {
+                                settings.seek_thumbnails = *checked;
                             }
                             cx.notify();
                         })),
@@ -984,6 +1081,7 @@ pub(crate) fn render_modal(view: &PlayerView, cx: &mut Context<PlayerView>) -> O
     let panel = match modal {
         Modal::OpenUrl(modal) => render_open_url(view, modal, cx),
         Modal::PlaylistName(modal) => render_playlist_name(modal, cx),
+        Modal::BookmarkLabel(modal) => render_bookmark_label(modal, cx),
         Modal::Settings(modal) => render_settings(view, modal, cx),
     };
     let overlay = div()
@@ -1016,6 +1114,7 @@ pub(crate) fn render_modal(view: &PlayerView, cx: &mut Context<PlayerView>) -> O
 impl PlayerView {
     pub(crate) fn open_url_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_menu = None;
+        self.context_menu = None;
         let input =
             cx.new(|cx| InputState::new(window, cx).placeholder("https://example.com/stream.m3u8"));
         let subscription =
@@ -1040,6 +1139,7 @@ impl PlayerView {
         cx: &mut Context<Self>,
     ) {
         self.open_menu = None;
+        self.context_menu = None;
         let placeholder = match purpose {
             PlaylistNamePurpose::SaveQueue => "Playlist name",
             PlaylistNamePurpose::Create => "New playlist name",
@@ -1067,8 +1167,59 @@ impl PlayerView {
         cx.notify();
     }
 
+    pub(crate) fn open_bookmark_label_modal(
+        &mut self,
+        bookmark_id: i64,
+        initial_label: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_menu = None;
+        self.context_menu = None;
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder("Bookmark label");
+            if !initial_label.is_empty() {
+                state = state.default_value(initial_label);
+            }
+            state
+        });
+        let subscription =
+            cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.submit_bookmark_label(window, cx);
+                }
+            });
+        self.modal = Some(Modal::BookmarkLabel(BookmarkLabelModal {
+            bookmark_id,
+            input: input.clone(),
+            _subscription: subscription,
+        }));
+        input.update(cx, |state, cx| state.focus(window, cx));
+        cx.notify();
+    }
+
+    pub(crate) fn submit_bookmark_label(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (bookmark_id, value) = match self.modal.as_ref() {
+            Some(Modal::BookmarkLabel(modal)) => (
+                modal.bookmark_id,
+                modal.input.read(cx).value().trim().to_string(),
+            ),
+            _ => return,
+        };
+        if value.is_empty() {
+            self.osd
+                .show("Bookmark label cannot be empty", Instant::now());
+            cx.notify();
+            return;
+        }
+        self.close_modal(window, cx);
+        let events = self.controller.rename_bookmark(bookmark_id, value);
+        self.apply_and_show(events, cx);
+    }
+
     pub(crate) fn open_settings_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_menu = None;
+        self.context_menu = None;
         let config = self.controller.config().clone();
         let subtitle_font = cx.new(|cx| {
             InputState::new(window, cx)
@@ -1093,6 +1244,7 @@ impl PlayerView {
             tab: SettingsTab::Playback,
             hwdec: config.hwdec,
             resume_playback: config.resume_playback,
+            seek_thumbnails: config.seek_thumbnails,
             repeat_mode: config.default_repeat_mode,
             volume: config.volume,
             speed: config.speed,
@@ -1177,6 +1329,7 @@ impl PlayerView {
         };
         settings.hwdec = defaults.hwdec;
         settings.resume_playback = defaults.resume_playback;
+        settings.seek_thumbnails = defaults.seek_thumbnails;
         settings.repeat_mode = defaults.default_repeat_mode;
         settings.volume = defaults.volume;
         settings.speed = defaults.speed;
@@ -1221,6 +1374,7 @@ impl PlayerView {
                 let font = settings.subtitle_font.read(cx).value().trim().to_string();
                 next.hwdec = settings.hwdec;
                 next.resume_playback = settings.resume_playback;
+                next.seek_thumbnails = settings.seek_thumbnails;
                 next.default_repeat_mode = settings.repeat_mode;
                 next.volume = settings.volume;
                 next.speed = settings.speed;

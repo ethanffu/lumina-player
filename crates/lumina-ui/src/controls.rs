@@ -7,8 +7,8 @@ use std::time::Instant;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, ClickEvent, Context, Div, FontWeight, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, StatefulInteractiveElement, Styled, div, hsla, linear_color_stop,
-    linear_gradient, px, relative, rgba,
+    MouseMoveEvent, ParentElement, StatefulInteractiveElement, Styled, div, hsla,
+    linear_color_stop, linear_gradient, px, relative, rgba,
 };
 use gpui_component::slider::Slider;
 use gpui_component::switch::Switch;
@@ -25,6 +25,7 @@ use crate::player::{MenuKind, PlayerView};
 const ACCENT: gpui::Hsla = hsla(0.58, 0.95, 0.68, 1.0);
 const TEXT: gpui::Hsla = hsla(0.0, 0.0, 1.0, 0.90);
 const TEXT_MUTED: gpui::Hsla = hsla(0.0, 0.0, 1.0, 0.55);
+const BOOKMARK_COLOR: gpui::Hsla = hsla(0.11, 0.95, 0.60, 0.95);
 
 fn icon_button(id: &'static str, icon: IconName, active: bool) -> gpui::Stateful<Div> {
     div()
@@ -313,6 +314,134 @@ fn rgb(hex: u32) -> gpui::Rgba {
     gpui::rgb(hex)
 }
 
+fn render_seek_preview(
+    view: &PlayerView,
+    snapshot: &lumina_core::PlayerSnapshot,
+) -> Option<AnyElement> {
+    let hover = view.seek_hover?;
+    let duration = snapshot.duration;
+    if !duration.is_finite() || duration <= 0.0 {
+        return None;
+    }
+    let position = hover.position_secs.clamp(0.0, duration);
+    let chapter_title = snapshot
+        .chapters
+        .iter()
+        .rposition(|chapter| chapter.start_secs <= position + 1e-3)
+        .and_then(|index| snapshot.chapters.get(index))
+        .map(|chapter| chapter.label())
+        .filter(|label| !label.trim().is_empty());
+    let tolerance = (duration * 0.015).max(2.0);
+    let nearest_bookmark = snapshot
+        .bookmarks
+        .iter()
+        .filter(|bookmark| (bookmark.position_secs - position).abs() <= tolerance)
+        .min_by(|a, b| {
+            (a.position_secs - position)
+                .abs()
+                .total_cmp(&(b.position_secs - position).abs())
+        });
+    let bookmark_label = nearest_bookmark.map(|bookmark| {
+        let label = bookmark.label.trim();
+        if label.is_empty() {
+            format_duration(bookmark.position_secs)
+        } else {
+            label.to_string()
+        }
+    });
+
+    let thumbnail = view.hover_thumbnail.clone();
+    let has_detail = chapter_title.is_some() || bookmark_label.is_some();
+    let card_width = if thumbnail.is_some() {
+        216.0
+    } else if has_detail {
+        200.0
+    } else {
+        96.0
+    };
+    let bar_width = view.seek_bar_bounds.get().size.width.as_f32();
+    let left = if bar_width > 0.0 {
+        (hover.fraction * bar_width - card_width / 2.0)
+            .clamp(0.0, (bar_width - card_width).max(0.0))
+    } else {
+        0.0
+    };
+
+    let mut card = div()
+        .absolute()
+        .bottom(px(26.))
+        .left(px(left))
+        .w(px(card_width))
+        .p(px(8.))
+        .rounded_lg()
+        .bg(hsla(0.65, 0.14, 0.08, 0.98))
+        .border_1()
+        .border_color(hsla(0.0, 0.0, 1.0, 0.16))
+        .shadow_2xl()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(4.));
+
+    if let Some(image) = thumbnail {
+        let size = image.size(0);
+        let source_w = size.width.0.max(0) as f32;
+        let source_h = size.height.0.max(0) as f32;
+        let (display_w, display_h) = if source_w > 0.0 && source_h > 0.0 {
+            let scale = (200.0 / source_w).min(1.0);
+            (source_w * scale, source_h * scale)
+        } else {
+            (200.0, 112.0)
+        };
+        card = card.child(
+            div()
+                .flex()
+                .justify_center()
+                .rounded_md()
+                .overflow_hidden()
+                .border_1()
+                .border_color(hsla(0.0, 0.0, 1.0, 0.14))
+                .child(gpui::img(image).w(px(display_w)).h(px(display_h))),
+        );
+    }
+    card = card.child(
+        div()
+            .text_size(px(13.))
+            .font_weight(FontWeight::BOLD)
+            .text_color(rgba(0xffffffff))
+            .child(format_duration(position)),
+    );
+    if let Some(chapter) = chapter_title {
+        card = card.child(
+            div()
+                .max_w(px(184.))
+                .truncate()
+                .text_size(px(10.5))
+                .text_color(hsla(0.0, 0.0, 1.0, 0.72))
+                .child(chapter),
+        );
+    }
+    if let Some(label) = bookmark_label {
+        card = card.child(
+            div()
+                .max_w(px(184.))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(4.))
+                .child(div().size(px(5.)).rounded_full().bg(BOOKMARK_COLOR))
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(10.5))
+                        .text_color(BOOKMARK_COLOR)
+                        .child(label),
+                ),
+        );
+    }
+    Some(card.into_any_element())
+}
+
 /// Bottom auto-hiding HUD: seek slider with live time labels and transport /
 /// volume / speed / track / subtitle / repeat / sidebar buttons.
 pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement {
@@ -344,7 +473,7 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
     let speed_label = format_speed(snapshot.speed);
 
     let seek_wrap = {
-        let mut wrapper = div().relative().flex_1().min_w(px(120.));
+        let mut wrapper = div().id("seek-wrap").relative().flex_1().min_w(px(120.));
         if duration > 0.0 {
             if let (Some(a), Some(b)) = (snapshot.ab_loop_a, snapshot.ab_loop_b) {
                 let start = (a / duration).clamp(0.0, 1.0) as f32;
@@ -397,7 +526,60 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
                         .bg(hsla(0.0, 0.0, 1.0, 0.45)),
                 );
             }
+            for bookmark in snapshot.bookmarks.iter().filter(|bookmark| {
+                bookmark.position_secs >= 0.0 && bookmark.position_secs <= duration
+            }) {
+                let fraction = (bookmark.position_secs / duration).clamp(0.0, 1.0) as f32;
+                wrapper = wrapper.child(
+                    div()
+                        .absolute()
+                        .left(relative(fraction))
+                        .top(px(2.))
+                        .h(px(18.))
+                        .w(px(2.5))
+                        .rounded_full()
+                        .bg(BOOKMARK_COLOR),
+                );
+            }
         }
+        if let Some(preview) = render_seek_preview(view, snapshot) {
+            wrapper = wrapper.child(preview);
+        }
+        let bounds_cell = view.seek_bar_bounds.clone();
+        wrapper = wrapper.child(
+            gpui::canvas(
+                move |bounds, _window, _cx| {
+                    bounds_cell.set(bounds);
+                },
+                |_bounds, (), _window, _cx| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .bottom_0(),
+        );
+        let move_bounds = view.seek_bar_bounds.clone();
+        wrapper = wrapper
+            .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
+                if *hovered {
+                    this.show_controls(cx);
+                } else {
+                    this.clear_seek_hover(window, cx);
+                }
+            }))
+            .on_mouse_move(
+                cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
+                    let bounds = move_bounds.get();
+                    let width = bounds.size.width.as_f32();
+                    if width > 0.0 {
+                        let fraction = ((event.position.x.as_f32() - bounds.origin.x.as_f32())
+                            / width)
+                            .clamp(0.0, 1.0);
+                        this.update_seek_hover(fraction, window, cx);
+                    }
+                }),
+            );
         wrapper
     };
 
@@ -550,6 +732,14 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
             .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(MenuKind::Chapters, cx))),
         );
     }
+    extras = extras.child(
+        icon_button(
+            "hud-bookmarks",
+            IconName::Bookmark,
+            view.open_menu == Some(MenuKind::Bookmarks) || !snapshot.bookmarks.is_empty(),
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(MenuKind::Bookmarks, cx))),
+    );
     if video_loaded {
         extras = extras.child(
             icon_button("hud-screenshot", IconName::Camera, false).on_click(cx.listener(
@@ -1115,6 +1305,152 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                         this.apply_and_show(events, cx);
                     },
                 ));
+            }
+        }
+        MenuKind::Bookmarks => {
+            rows.push(menu_header("Bookmarks"));
+            let add_shortcut = view
+                .controller
+                .config()
+                .keybinding("add_bookmark")
+                .unwrap_or("ctrl-d")
+                .to_uppercase();
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(4.))
+                    .py(px(2.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        text_button("bookmarks-add", "+ Add at current time".into(), false)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                let events = this.controller.add_bookmark(None);
+                                this.apply_and_show(events, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .ml_auto()
+                            .pr(px(6.))
+                            .text_size(px(10.))
+                            .text_color(TEXT_MUTED)
+                            .child(add_shortcut),
+                    )
+                    .into_any_element(),
+            );
+            if snapshot.bookmarks.is_empty() {
+                rows.push(
+                    div()
+                        .px(px(12.))
+                        .py(px(8.))
+                        .text_size(px(12.))
+                        .text_color(TEXT_MUTED)
+                        .child("No bookmarks in this media yet")
+                        .into_any_element(),
+                );
+            } else {
+                for (index, bookmark) in snapshot.bookmarks.iter().enumerate() {
+                    let id = bookmark.id;
+                    let position = bookmark.position_secs;
+                    let label = if bookmark.label.trim().is_empty() {
+                        format!("Bookmark at {}", format_duration(position))
+                    } else {
+                        bookmark.label.clone()
+                    };
+                    let rename_label = bookmark.label.clone();
+                    rows.push(
+                        div()
+                            .id(("bookmark-row", index))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.))
+                            .mx(px(4.))
+                            .px(px(8.))
+                            .py(px(5.))
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(|style| style.bg(hsla(0.0, 0.0, 1.0, 0.10)))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                cx.stop_propagation();
+                                this.open_menu = None;
+                                let events = this.controller.jump_to_bookmark(id);
+                                this.apply_and_show(events, cx);
+                            }))
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .px(px(6.))
+                                    .py(px(1.))
+                                    .rounded_md()
+                                    .bg(hsla(0.11, 0.9, 0.55, 0.18))
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(BOOKMARK_COLOR)
+                                    .child(format_duration(position)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .text_color(TEXT)
+                                    .child(label),
+                            )
+                            .child(
+                                div()
+                                    .id(("bookmark-rename", index))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(24.))
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .text_size(px(13.))
+                                    .text_color(TEXT)
+                                    .hover(|style| style.bg(hsla(0.0, 0.0, 1.0, 0.16)))
+                                    .child(IconName::PencilLine)
+                                    .on_click(cx.listener(
+                                        move |this, _: &ClickEvent, window, cx| {
+                                            cx.stop_propagation();
+                                            this.open_bookmark_label_modal(
+                                                id,
+                                                rename_label.clone(),
+                                                window,
+                                                cx,
+                                            );
+                                        },
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .id(("bookmark-delete", index))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(24.))
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .text_size(px(13.))
+                                    .text_color(TEXT_MUTED)
+                                    .hover(|style| style.bg(hsla(0.0, 0.0, 1.0, 0.16)))
+                                    .child(IconName::Trash)
+                                    .on_click(cx.listener(
+                                        move |this, _: &ClickEvent, _window, cx| {
+                                            cx.stop_propagation();
+                                            let events = this.controller.delete_bookmark(id);
+                                            this.apply_and_show(events, cx);
+                                        },
+                                    )),
+                            )
+                            .into_any_element(),
+                    );
+                }
             }
         }
         MenuKind::Video => {

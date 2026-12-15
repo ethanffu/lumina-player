@@ -1,27 +1,32 @@
 //! Main player view: composes the video canvas / audio view, HUD, OSD,
 //! diagnostics overlay, sidebar, menus, keybindings and the backend event pump.
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::Receiver;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, AppContext, ClickEvent, Context, FocusHandle, FontWeight, IntoElement, MouseButton,
-    MouseMoveEvent, ParentElement, Render, RenderImage, ScrollDelta, ScrollEvent,
-    StatefulInteractiveElement, Styled, Subscription, Window, WindowAppearance, div, hsla,
-    linear_color_stop, linear_gradient, px, rgba,
+    AnyElement, AppContext, Bounds, ClickEvent, Context, FocusHandle, FontWeight, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Render, RenderImage, ScrollDelta,
+    ScrollEvent, ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Window,
+    WindowAppearance, div, hsla, linear_color_stop, linear_gradient, point, px, rgba,
 };
 use gpui_component::input::InputState;
 use gpui_component::slider::{SliderEvent, SliderState, SliderValue};
 use gpui_component::{ActiveTheme as _, Theme};
 use gpui_kit_assets::IconName;
-use lumina_backend_mpv::{FrameExchange, VideoFrame};
+use lumina_backend_mpv::{
+    FrameExchange, ThumbnailFrame, ThumbnailService, VideoFrame, thumbnail_bucket_secs,
+};
 use lumina_core::{
-    AudioMetadata, ControllerEvent, HistoryEntry, MediaSource, PlaybackController, PlaybackEvent,
-    PlaybackStatus, PlaylistItem, PlaylistRecord, RepeatMode, ScreenshotMode, cache_audio_artwork,
-    extract_audio_metadata, find_media_in_dir, is_playlist_path, is_subtitle_path,
+    AudioMetadata, ControllerEvent, HistoryEntry, Lyrics, LyricsSource, MediaSource,
+    PlaybackController, PlaybackEvent, PlaybackStatus, PlaylistItem, PlaylistRecord, RepeatMode,
+    ScreenshotMode, cache_audio_artwork, decode_lyrics_bytes, extract_audio_metadata,
+    find_media_in_dir, is_playlist_path, is_subtitle_path, load_lyrics_for_audio, parse_lrc,
 };
 use lumina_platform::{
     LoopStatus as PlatformLoopStatus, PlatformBridge, PlatformCommand, source_from_arg,
@@ -29,6 +34,7 @@ use lumina_platform::{
 use smallvec::SmallVec;
 
 use crate::audio_view::{self, AudioViewProps, decode_artwork};
+use crate::context_menu::{self, ContextMenuState};
 use crate::controls;
 use crate::keymap::*;
 use crate::modals::{self, Modal};
@@ -46,6 +52,14 @@ pub enum MenuKind {
     Subtitles,
     Chapters,
     HwDec,
+    Bookmarks,
+}
+
+/// Hover state for the seek-bar preview card.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SeekHover {
+    pub fraction: f32,
+    pub position_secs: f64,
 }
 
 const HUD_AUTO_HIDE: Duration = Duration::from_millis(2500);
@@ -75,11 +89,21 @@ pub struct PlayerView {
     volume_dragging: bool,
     _slider_subscriptions: Vec<Subscription>,
 
+    pub(crate) seek_hover: Option<SeekHover>,
+    pub(crate) seek_bar_bounds: Rc<Cell<Bounds<gpui::Pixels>>>,
+    pub(crate) hover_thumbnail: Option<Arc<RenderImage>>,
+    hover_thumbnail_key: Option<(String, u64)>,
+    hover_thumbnail_request_key: Option<(String, u64)>,
+    thumbnail_service: ThumbnailService,
+    pub(crate) context_menu: Option<ContextMenuState>,
+
     pub(crate) osd: OsdState,
     pub(crate) sidebar_visible: bool,
     pub(crate) sidebar_tab: SidebarTab,
     pub(crate) history: Vec<HistoryEntry>,
     history_dirty: bool,
+    pub(crate) history_filter: gpui::Entity<InputState>,
+    _history_filter_subscription: Subscription,
     pub(crate) saved_playlists: Vec<PlaylistRecord>,
     saved_playlists_dirty: bool,
     pub(crate) expanded_playlist: Option<i64>,
@@ -97,6 +121,10 @@ pub struct PlayerView {
     pub(crate) art_url: Option<String>,
     audio_loaded_key: Option<String>,
     audio_path: Option<PathBuf>,
+    pub(crate) audio_lyrics: Option<Lyrics>,
+    pub(crate) show_lyrics: bool,
+    pub(crate) last_lyric_index: Option<usize>,
+    lyrics_scroll_handle: ScrollHandle,
 
     last_appearance: WindowAppearance,
     last_window_title: String,
@@ -151,6 +179,14 @@ impl PlayerView {
                 cx.notify();
             },
         );
+        let history_filter =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search history…"));
+        let history_filter_sub = cx.subscribe(
+            &history_filter,
+            |_this, _, _: &gpui_component::input::InputEvent, cx| {
+                cx.notify();
+            },
+        );
 
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
@@ -176,11 +212,23 @@ impl PlayerView {
             seek_preview: None,
             volume_dragging: false,
             _slider_subscriptions: vec![seek_sub, volume_sub],
+            seek_hover: None,
+            seek_bar_bounds: Rc::new(Cell::new(Bounds {
+                origin: point(px(0.), px(0.)),
+                size: gpui::size(px(0.), px(0.)),
+            })),
+            hover_thumbnail: None,
+            hover_thumbnail_key: None,
+            hover_thumbnail_request_key: None,
+            thumbnail_service: ThumbnailService::new(),
+            context_menu: None,
             osd: OsdState::new(),
             sidebar_visible: false,
             sidebar_tab: SidebarTab::Playlist,
             history: Vec::new(),
             history_dirty: true,
+            history_filter,
+            _history_filter_subscription: history_filter_sub,
             saved_playlists: Vec::new(),
             saved_playlists_dirty: true,
             expanded_playlist: None,
@@ -197,6 +245,10 @@ impl PlayerView {
             art_url: None,
             audio_loaded_key: None,
             audio_path: None,
+            audio_lyrics: None,
+            show_lyrics: true,
+            last_lyric_index: None,
+            lyrics_scroll_handle: ScrollHandle::new(),
             last_appearance: window.appearance(),
             last_window_title: String::new(),
             pending_viewport: None,
@@ -268,11 +320,20 @@ impl PlayerView {
     }
 
     pub(crate) fn toggle_menu(&mut self, kind: MenuKind, cx: &mut Context<Self>) {
+        self.context_menu = None;
         self.open_menu = if self.open_menu == Some(kind) {
             None
         } else {
             Some(kind)
         };
+        self.controls_visible = true;
+        self.last_mouse_activity = Instant::now();
+        cx.notify();
+    }
+
+    pub(crate) fn open_hud_menu(&mut self, kind: MenuKind, cx: &mut Context<Self>) {
+        self.context_menu = None;
+        self.open_menu = Some(kind);
         self.controls_visible = true;
         self.last_mouse_activity = Instant::now();
         cx.notify();
@@ -308,6 +369,12 @@ impl PlayerView {
         if double_click {
             window.toggle_fullscreen();
             self.show_controls(cx);
+            return;
+        }
+        if self.context_menu.is_some() {
+            self.context_menu = None;
+            self.last_mouse_activity = Instant::now();
+            cx.notify();
             return;
         }
         if self.open_menu.is_some() {
@@ -364,6 +431,7 @@ impl PlayerView {
                 || self.show_stats
                 || self.sidebar_visible
                 || self.open_menu.is_some()
+                || self.context_menu.is_some()
                 || self.modal.is_some()
                 || self.seek_dragging
                 || self.volume_dragging
@@ -643,6 +711,9 @@ impl PlayerView {
                 let _ = window.drop_image(previous);
             }
             self.audio_metadata = None;
+            self.audio_lyrics = None;
+            self.last_lyric_index = None;
+            self.lyrics_scroll_handle.set_offset(point(px(0.), px(0.)));
             self.art_url = None;
             self.audio_path = snapshot
                 .source
@@ -676,12 +747,24 @@ impl PlayerView {
                         tracing::debug!(%err, path = %path.display(), "audio metadata unavailable");
                     }
                 }
+                let embedded_lyrics = self
+                    .audio_metadata
+                    .as_ref()
+                    .and_then(|metadata| metadata.lyrics.clone());
+                self.audio_lyrics = load_lyrics_for_audio(&path, embedded_lyrics.as_deref());
+                self.show_lyrics = true;
+                self.last_lyric_index = None;
+                self.lyrics_scroll_handle.set_offset(point(px(0.), px(0.)));
             }
             true
         } else {
             let mut changed = false;
             if self.audio_loaded_key.take().is_some() {
                 changed = true;
+                self.audio_lyrics = None;
+                self.last_lyric_index = None;
+                self.show_lyrics = true;
+                self.lyrics_scroll_handle.set_offset(point(px(0.), px(0.)));
             }
             if let Some(previous) = self.audio_artwork.take() {
                 let _ = window.drop_image(previous);
@@ -697,6 +780,202 @@ impl PlayerView {
             self.audio_path = None;
             changed
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Seek-bar hover preview & lyrics
+    // ------------------------------------------------------------------
+
+    fn install_hover_thumbnail(&mut self, frame: ThumbnailFrame, window: &mut Window) {
+        let Some(buffer) = image::RgbaImage::from_raw(frame.width, frame.height, frame.pixels)
+        else {
+            return;
+        };
+        let render_image = Arc::new(RenderImage::new(SmallVec::from_elem(
+            image::Frame::new(buffer),
+            1,
+        )));
+        if let Some(previous) = self.hover_thumbnail.replace(render_image) {
+            let _ = window.drop_image(previous);
+        }
+        self.hover_thumbnail_key = Some((frame.uri, frame.bucket_secs));
+    }
+
+    fn clear_hover_thumbnail(&mut self, window: &mut Window) {
+        if let Some(previous) = self.hover_thumbnail.take() {
+            let _ = window.drop_image(previous);
+        }
+        self.hover_thumbnail_key = None;
+    }
+
+    pub(crate) fn clear_seek_hover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let changed = self.seek_hover.take().is_some()
+            || self.hover_thumbnail.is_some()
+            || self.hover_thumbnail_request_key.take().is_some();
+        if changed {
+            self.clear_hover_thumbnail(window);
+            self.thumbnail_service.cancel_pending();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn update_seek_hover(
+        &mut self,
+        fraction: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let snapshot = self.controller.snapshot().clone();
+        let duration = snapshot.duration;
+        if !duration.is_finite() || duration <= 0.0 {
+            self.clear_seek_hover(window, cx);
+            return;
+        }
+        let fraction = fraction.clamp(0.0, 1.0);
+        let position_secs = fraction as f64 * duration;
+        self.seek_hover = Some(SeekHover {
+            fraction,
+            position_secs,
+        });
+
+        let target = if self.controller.config().seek_thumbnails && snapshot.has_video {
+            snapshot
+                .source
+                .as_ref()
+                .filter(|source| source.local_path().is_some())
+                .map(|source| {
+                    let uri = source.storage_uri();
+                    let bucket = thumbnail_bucket_secs(position_secs, duration);
+                    (source.clone(), (uri, bucket))
+                })
+        } else {
+            None
+        };
+
+        match target {
+            Some((source, key)) => {
+                if self.hover_thumbnail_request_key.as_ref() != Some(&key) {
+                    self.hover_thumbnail_request_key = Some(key.clone());
+                    match self
+                        .thumbnail_service
+                        .request(&source, position_secs, duration)
+                    {
+                        Some(frame) => self.install_hover_thumbnail(frame, window),
+                        None => {
+                            if self.hover_thumbnail_key.as_ref() != Some(&key) {
+                                self.clear_hover_thumbnail(window);
+                            }
+                        }
+                    }
+                }
+            }
+            None => {
+                self.hover_thumbnail_request_key = None;
+                if self.hover_thumbnail.is_some() {
+                    self.clear_hover_thumbnail(window);
+                }
+                self.thumbnail_service.cancel_pending();
+            }
+        }
+        self.controls_visible = true;
+        self.last_mouse_activity = Instant::now();
+        cx.notify();
+    }
+
+    fn handle_thumbnail_result(&mut self, frame: ThumbnailFrame, window: &mut Window) -> bool {
+        let snapshot = self.controller.snapshot();
+        let duration = snapshot.duration;
+        let Some(hover) = self.seek_hover else {
+            return false;
+        };
+        if !self.controller.config().seek_thumbnails
+            || !snapshot.has_video
+            || !duration.is_finite()
+            || duration <= 0.0
+        {
+            return false;
+        }
+        let Some(source) = snapshot
+            .source
+            .as_ref()
+            .filter(|source| source.local_path().is_some())
+        else {
+            return false;
+        };
+        if source.storage_uri() != frame.uri {
+            return false;
+        }
+        let expected_bucket = thumbnail_bucket_secs(hover.position_secs, duration);
+        if expected_bucket != frame.bucket_secs {
+            return false;
+        }
+        self.install_hover_thumbnail(frame, window);
+        true
+    }
+
+    pub(crate) fn load_lyrics_dialog(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let Some(path) = lumina_platform::dialog::pick_lyrics_file().await else {
+                return;
+            };
+            let lyrics = std::fs::read(&path).ok().and_then(|bytes| {
+                let raw = decode_lyrics_bytes(&bytes);
+                parse_lrc(&raw, LyricsSource::ManualFile)
+            });
+            let _ = this.update(cx, |this, cx| {
+                if let Some(lyrics) = lyrics {
+                    this.audio_lyrics = Some(lyrics);
+                    this.show_lyrics = true;
+                    this.last_lyric_index = None;
+                    this.lyrics_scroll_handle.set_offset(point(px(0.), px(0.)));
+                    let name = path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| path.to_string_lossy().into_owned());
+                    this.osd
+                        .show(format!("Lyrics loaded: {name}"), Instant::now());
+                } else {
+                    this.osd.show(
+                        format!("No lyrics found in {}", path.display()),
+                        Instant::now(),
+                    );
+                }
+                this.controls_visible = true;
+                this.last_mouse_activity = Instant::now();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn action_toggle_lyrics(&mut self, cx: &mut Context<Self>) {
+        if self.audio_lyrics.is_none() {
+            self.osd.show("No lyrics available", Instant::now());
+            self.controls_visible = true;
+            self.last_mouse_activity = Instant::now();
+            cx.notify();
+            return;
+        }
+        self.show_lyrics = !self.show_lyrics;
+        if self.show_lyrics {
+            let active = self
+                .audio_lyrics
+                .as_ref()
+                .and_then(|lyrics| lyrics.active_index(self.controller.snapshot().position));
+            self.last_lyric_index = active;
+            if let Some(index) = active {
+                self.lyrics_scroll_handle.scroll_to_item(index);
+            }
+        }
+        let message = if self.show_lyrics {
+            "Lyrics shown"
+        } else {
+            "Lyrics hidden"
+        };
+        self.osd.show(message, Instant::now());
+        self.controls_visible = true;
+        self.last_mouse_activity = Instant::now();
+        cx.notify();
     }
 
     // ------------------------------------------------------------------
@@ -741,8 +1020,42 @@ impl PlayerView {
             dirty = true;
         }
 
+        // 2b. Seek-bar hover thumbnail results.
+        if let Some(frame) = self.thumbnail_service.try_recv()
+            && self.handle_thumbnail_result(frame, window)
+        {
+            dirty = true;
+        }
+        let snapshot_has_video = self.controller.snapshot().has_video;
+        let thumbnails_enabled = self.controller.config().seek_thumbnails;
+        if (!thumbnails_enabled || !snapshot_has_video)
+            && (self.seek_hover.is_some()
+                || self.hover_thumbnail.is_some()
+                || self.hover_thumbnail_request_key.is_some())
+        {
+            self.seek_hover = None;
+            self.hover_thumbnail_request_key = None;
+            self.clear_hover_thumbnail(window);
+            self.thumbnail_service.cancel_pending();
+            dirty = true;
+        }
+
         // 3. Audio metadata / artwork sync and frame release in audio mode.
         if self.sync_audio_view(window) {
+            dirty = true;
+        }
+
+        // 3b. Follow the active lyric line, scrolling only when it changes.
+        let lyric_position = self.controller.snapshot().position;
+        let active_lyric = self
+            .audio_lyrics
+            .as_ref()
+            .and_then(|lyrics| lyrics.active_index(lyric_position));
+        if active_lyric != self.last_lyric_index {
+            self.last_lyric_index = active_lyric;
+            if let Some(index) = active_lyric {
+                self.lyrics_scroll_handle.scroll_to_item(index);
+            }
             dirty = true;
         }
 
@@ -1118,7 +1431,9 @@ impl PlayerView {
     }
 
     fn action_exit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if window.is_fullscreen() {
+        if self.context_menu.take().is_some() {
+            cx.notify();
+        } else if window.is_fullscreen() {
             window.toggle_fullscreen();
             self.show_controls(cx);
         } else if self.open_menu.take().is_some() {
@@ -1132,7 +1447,7 @@ impl PlayerView {
         }
     }
 
-    fn action_toggle_stats(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn action_toggle_stats(&mut self, cx: &mut Context<Self>) {
         self.show_stats = !self.show_stats;
         if self.show_stats {
             self.controls_visible = true;
@@ -1168,15 +1483,46 @@ impl PlayerView {
                     .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                         this.on_stage_click(event, window, cx);
                     }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.open_context_menu(event.position, window, cx);
+                        }),
+                    )
                     .child(canvas)
                     .into_any_element()
             }
             Some(_) => {
+                let active_lyric_index = self
+                    .audio_lyrics
+                    .as_ref()
+                    .and_then(|lyrics| lyrics.active_index(snapshot.position));
+                let weak_seek = cx.weak_entity();
+                let on_seek_lyric: audio_view::LyricSeekCallback =
+                    Rc::new(move |seconds, _window, cx| {
+                        let _ = weak_seek.update(cx, |this, cx| {
+                            let events = this.controller.seek_absolute(seconds);
+                            this.apply_and_show(events, cx);
+                        });
+                    });
+                let weak_toggle = cx.weak_entity();
+                let on_toggle_lyrics: audio_view::AudioCallback = Rc::new(move |_window, cx| {
+                    let _ = weak_toggle.update(cx, |this, cx| {
+                        this.action_toggle_lyrics(cx);
+                    });
+                });
                 let audio_el = audio_view::render_audio_view(AudioViewProps {
                     metadata: self.audio_metadata.as_ref(),
                     artwork: self.audio_artwork.as_ref(),
                     source: snapshot.source.as_ref(),
                     snapshot,
+                    lyrics: self.audio_lyrics.as_ref(),
+                    show_lyrics: self.show_lyrics,
+                    active_lyric_index,
+                    lyrics_scroll: &self.lyrics_scroll_handle,
+                    on_seek_lyric: Some(on_seek_lyric),
+                    on_toggle_lyrics: Some(on_toggle_lyrics),
                 });
                 div()
                     .id("stage-audio")
@@ -1185,6 +1531,13 @@ impl PlayerView {
                     .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                         this.on_stage_click(event, window, cx);
                     }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.open_context_menu(event.position, window, cx);
+                        }),
+                    )
                     .child(audio_el)
                     .into_any_element()
             }
@@ -1390,12 +1743,12 @@ impl PlayerView {
     // ------------------------------------------------------------------
 
     /// Persist position/queue/preferences and stop the backend. Idempotent.
-    pub(crate) fn shutdown(&mut self, window: Option<&Window>) {
+    pub(crate) fn shutdown(&mut self, window: Option<&mut Window>) {
         if self.shut_down {
             return;
         }
         self.shut_down = true;
-        if let Some(window) = window
+        if let Some(window) = window.as_deref()
             && !window.is_fullscreen()
         {
             let bounds = window.bounds();
@@ -1408,6 +1761,16 @@ impl PlayerView {
         if let Some(platform) = &mut self.platform {
             platform.shutdown();
         }
+        if let Some(window) = window {
+            self.clear_hover_thumbnail(window);
+            if let Some(previous) = self.current_frame.take() {
+                let _ = window.drop_image(previous);
+            }
+            if let Some(previous) = self.audio_artwork.take() {
+                let _ = window.drop_image(previous);
+            }
+        }
+        self.thumbnail_service.shutdown();
         self.controller.shutdown();
     }
 }
@@ -1456,6 +1819,10 @@ impl Render for PlayerView {
             None
         };
         let modal_el = modals::render_modal(self, cx);
+        let context_menu_el = self
+            .context_menu
+            .as_ref()
+            .map(|menu| context_menu::render_context_menu(self, menu, window.viewport_size(), cx));
         let buffering = snapshot.buffering.then(|| {
             let label = match snapshot.buffering_percent {
                 Some(percent) => format!("Buffering… {percent}%"),
@@ -1662,6 +2029,16 @@ impl Render for PlayerView {
             .on_action(cx.listener(|this, _: &ToggleAlwaysOnTop, window, cx| {
                 this.toggle_always_on_top(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &AddBookmark, _, cx| {
+                let events = this.controller.add_bookmark(None);
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleBookmarks, _, cx| {
+                this.toggle_menu(MenuKind::Bookmarks, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleLyrics, _, cx| {
+                this.action_toggle_lyrics(cx);
+            }))
             .on_action(cx.listener(|this, _: &Quit, window, cx| {
                 this.shutdown(Some(window));
                 window.remove_window();
@@ -1692,6 +2069,7 @@ impl Render for PlayerView {
                     )
                     .children(sidebar_el),
             )
+            .children(context_menu_el)
             .children(modal_el)
             .children(if window.is_fullscreen() {
                 Vec::new()

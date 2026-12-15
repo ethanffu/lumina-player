@@ -1,0 +1,492 @@
+//! IINA-style floating dark context menu opened by right-clicking the video
+//! or audio stage. Clamps inside the window viewport and exposes common
+//! playback, open, bookmark, screenshot, track-menu and window actions.
+
+use std::time::Instant;
+
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, ClickEvent, Context, FontWeight, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, Pixels, Point, Size, StatefulInteractiveElement, Styled, Window, div, hsla,
+    point, px, size,
+};
+use lumina_core::{PlaybackStatus, ScreenshotMode};
+
+use crate::player::{MenuKind, PlayerView};
+
+pub const CONTEXT_MENU_WIDTH: f32 = 240.0;
+const CONTEXT_MENU_MARGIN: f32 = 8.0;
+const CONTEXT_MENU_ROW_HEIGHT: f32 = 27.0;
+const CONTEXT_MENU_HEADER_HEIGHT: f32 = 20.0;
+const CONTEXT_MENU_SEPARATOR_HEIGHT: f32 = 9.0;
+const CONTEXT_MENU_PADDING: f32 = 10.0;
+const TEXT: gpui::Hsla = hsla(0.0, 0.0, 1.0, 0.90);
+const TEXT_MUTED: gpui::Hsla = hsla(0.0, 0.0, 1.0, 0.45);
+
+/// State of the floating stage context menu. `position` is already clamped
+/// into the window viewport.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ContextMenuState {
+    pub position: Point<Pixels>,
+}
+
+/// Clamp the menu's top-left corner so it stays inside the window viewport
+/// with a small margin on every edge.
+pub fn clamp_menu_position(
+    anchor: Point<Pixels>,
+    menu_size: Size<Pixels>,
+    viewport: Size<Pixels>,
+) -> Point<Pixels> {
+    let max_x = (viewport.width.as_f32() - menu_size.width.as_f32() - CONTEXT_MENU_MARGIN)
+        .max(CONTEXT_MENU_MARGIN);
+    let max_y = (viewport.height.as_f32() - menu_size.height.as_f32() - CONTEXT_MENU_MARGIN)
+        .max(CONTEXT_MENU_MARGIN);
+    point(
+        px(anchor.x.as_f32().clamp(CONTEXT_MENU_MARGIN, max_x)),
+        px(anchor.y.as_f32().clamp(CONTEXT_MENU_MARGIN, max_y)),
+    )
+}
+
+/// Conservative menu-size estimate used for viewport clamping. The rendered
+/// panel is additionally capped to the viewport height and scrolls if needed.
+pub fn estimated_menu_size(audio_mode: bool) -> Size<Pixels> {
+    let rows: f32 = if audio_mode { 21.0 } else { 20.0 };
+    let headers: f32 = 5.0;
+    let separators: f32 = 4.0;
+    let height = CONTEXT_MENU_PADDING * 2.0
+        + rows * CONTEXT_MENU_ROW_HEIGHT
+        + headers * CONTEXT_MENU_HEADER_HEIGHT
+        + separators * CONTEXT_MENU_SEPARATOR_HEIGHT;
+    size(px(CONTEXT_MENU_WIDTH), px(height))
+}
+
+fn format_chord(chord: &str) -> String {
+    chord
+        .split('-')
+        .filter(|part| !part.trim().is_empty())
+        .map(|part| match part.trim().to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => "Ctrl".to_string(),
+            "shift" => "Shift".to_string(),
+            "alt" | "option" => "Alt".to_string(),
+            "cmd" | "super" | "meta" => "Super".to_string(),
+            "space" => "Space".to_string(),
+            "escape" | "esc" => "Esc".to_string(),
+            "backspace" => "Backspace".to_string(),
+            "pageup" => "PageUp".to_string(),
+            "pagedown" => "PageDown".to_string(),
+            "left" => "Left".to_string(),
+            "right" => "Right".to_string(),
+            "up" => "Up".to_string(),
+            "down" => "Down".to_string(),
+            other if other.chars().count() == 1 => other.to_ascii_uppercase(),
+            other => {
+                let mut chars = other.chars();
+                match chars.next() {
+                    Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+                    None => String::new(),
+                }
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+fn shortcut_hint(view: &PlayerView, action: &str) -> String {
+    view.controller
+        .config()
+        .resolved_keybindings()
+        .get(action)
+        .map(|chord| format_chord(chord))
+        .unwrap_or_default()
+}
+
+fn context_header(title: &str) -> AnyElement {
+    div()
+        .h(px(CONTEXT_MENU_HEADER_HEIGHT))
+        .flex()
+        .items_center()
+        .px(px(14.))
+        .pt(px(2.))
+        .text_size(px(10.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(TEXT_MUTED)
+        .child(title.to_uppercase())
+        .into_any_element()
+}
+
+fn context_separator() -> AnyElement {
+    div()
+        .h(px(CONTEXT_MENU_SEPARATOR_HEIGHT))
+        .flex()
+        .items_center()
+        .px(px(8.))
+        .child(div().w_full().h(px(1.)).bg(hsla(0.0, 0.0, 1.0, 0.10)))
+        .into_any_element()
+}
+
+fn context_item(
+    id: &'static str,
+    label: impl Into<String>,
+    hint: String,
+    cx: &mut Context<PlayerView>,
+    handler: impl Fn(&mut PlayerView, &mut Window, &mut Context<PlayerView>) + 'static,
+) -> AnyElement {
+    let label = label.into();
+    let mut row = div()
+        .id(id)
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.))
+        .mx(px(4.))
+        .px(px(10.))
+        .h(px(CONTEXT_MENU_ROW_HEIGHT - 1.0))
+        .rounded_md()
+        .cursor_pointer()
+        .text_size(px(12.5))
+        .text_color(TEXT)
+        .hover(|style| style.bg(hsla(0.0, 0.0, 1.0, 0.12)))
+        .child(div().flex_1().min_w(px(0.)).truncate().child(label));
+    if !hint.is_empty() {
+        row = row.child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(10.5))
+                .text_color(TEXT_MUTED)
+                .child(hint),
+        );
+    }
+    row.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+        cx.stop_propagation();
+        this.context_menu = None;
+        handler(this, window, cx);
+    }))
+    .into_any_element()
+}
+
+/// Render the active stage context menu overlay (backdrop + panel).
+pub(crate) fn render_context_menu(
+    view: &PlayerView,
+    menu: &ContextMenuState,
+    viewport: Size<Pixels>,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    let snapshot = view.controller.snapshot();
+    let audio_mode = snapshot
+        .metadata
+        .as_ref()
+        .is_some_and(|meta| !meta.has_video);
+    let playing = matches!(
+        snapshot.status,
+        PlaybackStatus::Playing | PlaybackStatus::Loading
+    );
+
+    let mut rows: Vec<AnyElement> = Vec::new();
+
+    rows.push(context_header("Transport"));
+    rows.push(context_item(
+        "ctx-play-pause",
+        if playing { "Pause" } else { "Play" },
+        shortcut_hint(view, "play_pause"),
+        cx,
+        |this, _window, cx| {
+            let events = this.controller.toggle_pause();
+            this.apply_and_show(events, cx);
+        },
+    ));
+    rows.push(context_item(
+        "ctx-previous",
+        "Previous Item",
+        shortcut_hint(view, "previous"),
+        cx,
+        |this, _window, cx| {
+            let events = this.controller.previous_track();
+            this.apply_and_show(events, cx);
+        },
+    ));
+    rows.push(context_item(
+        "ctx-next",
+        "Next Item",
+        shortcut_hint(view, "next"),
+        cx,
+        |this, _window, cx| {
+            let events = this.controller.next_track();
+            this.apply_and_show(events, cx);
+        },
+    ));
+    rows.push(context_separator());
+
+    rows.push(context_header("Open"));
+    rows.push(context_item(
+        "ctx-open-file",
+        "Open File…",
+        shortcut_hint(view, "open_file"),
+        cx,
+        |this, _window, cx| this.open_file_dialog(cx),
+    ));
+    rows.push(context_item(
+        "ctx-open-folder",
+        "Open Folder…",
+        String::new(),
+        cx,
+        |this, _window, cx| this.open_folder_dialog(cx),
+    ));
+    rows.push(context_item(
+        "ctx-open-url",
+        "Open URL…",
+        shortcut_hint(view, "open_url"),
+        cx,
+        |this, window, cx| this.open_url_modal(window, cx),
+    ));
+    if audio_mode {
+        rows.push(context_item(
+            "ctx-load-lyrics",
+            "Load Lyrics (.lrc)…",
+            String::new(),
+            cx,
+            |this, _window, cx| this.load_lyrics_dialog(cx),
+        ));
+    }
+    rows.push(context_separator());
+
+    rows.push(context_header("Markers & Capture"));
+    rows.push(context_item(
+        "ctx-add-bookmark",
+        "Add Bookmark Here",
+        shortcut_hint(view, "add_bookmark"),
+        cx,
+        |this, _window, cx| {
+            let events = this.controller.add_bookmark(None);
+            this.apply_and_show(events, cx);
+        },
+    ));
+    rows.push(context_item(
+        "ctx-bookmarks",
+        "Bookmarks…",
+        shortcut_hint(view, "toggle_bookmarks"),
+        cx,
+        |this, _window, cx| this.toggle_menu(MenuKind::Bookmarks, cx),
+    ));
+    rows.push(context_item(
+        "ctx-screenshot",
+        "Screenshot (with subtitles)",
+        shortcut_hint(view, "screenshot"),
+        cx,
+        |this, _window, cx| {
+            let events = this.controller.take_screenshot(ScreenshotMode::Subtitles);
+            this.apply_and_show(events, cx);
+        },
+    ));
+    rows.push(context_item(
+        "ctx-screenshot-video",
+        "Screenshot (video only)",
+        shortcut_hint(view, "screenshot_video"),
+        cx,
+        |this, _window, cx| {
+            let events = this.controller.take_screenshot(ScreenshotMode::Video);
+            this.apply_and_show(events, cx);
+        },
+    ));
+    rows.push(context_separator());
+
+    rows.push(context_header("Menus"));
+    for (id, label, kind) in [
+        ("ctx-menu-speed", "Speed…", MenuKind::Speed),
+        ("ctx-menu-audio", "Audio Track & EQ…", MenuKind::Audio),
+        ("ctx-menu-video", "Video & Color…", MenuKind::Video),
+        ("ctx-menu-subtitles", "Subtitles…", MenuKind::Subtitles),
+        ("ctx-menu-chapters", "Chapters…", MenuKind::Chapters),
+    ] {
+        rows.push(context_item(
+            id,
+            label,
+            String::new(),
+            cx,
+            move |this, _window, cx| this.open_hud_menu(kind, cx),
+        ));
+    }
+    rows.push(context_separator());
+
+    rows.push(context_header("Window & App"));
+    rows.push(context_item(
+        "ctx-always-on-top",
+        "Always on Top",
+        shortcut_hint(view, "toggle_always_on_top"),
+        cx,
+        |this, window, cx| this.toggle_always_on_top(window, cx),
+    ));
+    rows.push(context_item(
+        "ctx-fullscreen",
+        "Fullscreen",
+        shortcut_hint(view, "fullscreen"),
+        cx,
+        |this, window, cx| {
+            window.toggle_fullscreen();
+            this.show_controls(cx);
+        },
+    ));
+    rows.push(context_item(
+        "ctx-media-info",
+        "Media Info",
+        shortcut_hint(view, "stats"),
+        cx,
+        |this, _window, cx| this.action_toggle_stats(cx),
+    ));
+    rows.push(context_item(
+        "ctx-sidebar",
+        "Playlist Sidebar",
+        shortcut_hint(view, "toggle_sidebar"),
+        cx,
+        |this, _window, cx| this.toggle_sidebar(cx),
+    ));
+    rows.push(context_item(
+        "ctx-settings",
+        "Settings…",
+        shortcut_hint(view, "open_settings"),
+        cx,
+        |this, window, cx| this.open_settings_modal(window, cx),
+    ));
+
+    let max_height = (viewport.height.as_f32() - CONTEXT_MENU_MARGIN * 2.0).max(200.0);
+    let panel = div()
+        .id("stage-context-menu")
+        .absolute()
+        .left(menu.position.x)
+        .top(menu.position.y)
+        .w(px(CONTEXT_MENU_WIDTH))
+        .max_h(px(max_height))
+        .flex()
+        .flex_col()
+        .py(px(5.))
+        .rounded_xl()
+        .bg(hsla(0.65, 0.14, 0.08, 0.97))
+        .border_1()
+        .border_color(hsla(0.0, 0.0, 1.0, 0.14))
+        .shadow_2xl()
+        .occlude()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
+        )
+        .child(
+            div()
+                .id("stage-context-menu-scroll")
+                .flex_1()
+                .min_h(px(0.))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .children(rows),
+        );
+
+    let backdrop = div()
+        .id("stage-context-menu-backdrop")
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .occlude()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                this.context_menu = None;
+                cx.notify();
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                this.context_menu = None;
+                cx.notify();
+            }),
+        );
+
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .child(backdrop)
+        .child(panel)
+        .into_any_element()
+}
+
+impl PlayerView {
+    pub(crate) fn open_context_menu(
+        &mut self,
+        anchor: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let audio_mode = self
+            .controller
+            .snapshot()
+            .metadata
+            .as_ref()
+            .is_some_and(|meta| !meta.has_video);
+        let menu_size = estimated_menu_size(audio_mode);
+        let position = clamp_menu_position(anchor, menu_size, window.viewport_size());
+        self.open_menu = None;
+        self.context_menu = Some(ContextMenuState { position });
+        self.controls_visible = true;
+        self.last_mouse_activity = Instant::now();
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn menu_position_clamps_to_inside_viewport_edges() {
+        let menu = size(px(240.), px(500.));
+        let viewport = size(px(1000.), px(700.));
+        // Interior anchors stay put.
+        assert_eq!(
+            clamp_menu_position(point(px(120.), px(80.)), menu, viewport),
+            point(px(120.), px(80.))
+        );
+        // Bottom-right anchors shift fully inside the margin.
+        let clamped = clamp_menu_position(point(px(950.), px(690.)), menu, viewport);
+        assert_eq!(clamped, point(px(752.), px(192.)));
+        // Negative / zero anchors clamp to the margin.
+        let clamped = clamp_menu_position(point(px(-40.), px(-10.)), menu, viewport);
+        assert_eq!(clamped, point(px(8.), px(8.)));
+    }
+
+    #[test]
+    fn menu_position_handles_viewport_smaller_than_menu() {
+        let menu = size(px(240.), px(700.));
+        let viewport = size(px(200.), px(400.));
+        let clamped = clamp_menu_position(point(px(150.), px(350.)), menu, viewport);
+        assert_eq!(clamped, point(px(8.), px(8.)));
+    }
+
+    #[test]
+    fn estimated_menu_size_includes_audio_lyrics_row_and_is_tall_enough() {
+        let video = estimated_menu_size(false);
+        let audio = estimated_menu_size(true);
+        assert_eq!(video.width, px(CONTEXT_MENU_WIDTH));
+        assert!(audio.height > video.height);
+        assert!(video.height > px(600.));
+    }
+
+    #[test]
+    fn shortcut_hints_format_modifiers_and_keys() {
+        assert_eq!(format_chord("ctrl-d"), "Ctrl+D");
+        assert_eq!(format_chord("shift-v"), "Shift+V");
+        assert_eq!(format_chord("space"), "Space");
+        assert_eq!(format_chord("ctrl-,"), "Ctrl+,");
+        assert_eq!(format_chord("pageup"), "PageUp");
+    }
+}

@@ -62,6 +62,17 @@ pub async fn pick_subtitle_file() -> Option<PathBuf> {
     Some(file.path().to_path_buf())
 }
 
+/// Pick a lyrics file (`.lrc` / `.txt`). Returns `None` when cancelled.
+pub async fn pick_lyrics_file() -> Option<PathBuf> {
+    let file = rfd::AsyncFileDialog::new()
+        .set_title("Load Lyrics")
+        .add_filter("Lyrics files", &["lrc", "txt"])
+        .add_filter("All files", &["*"])
+        .pick_file()
+        .await?;
+    Some(file.path().to_path_buf())
+}
+
 /// Pick an M3U/M3U8 playlist file. Returns `None` when cancelled.
 pub async fn pick_playlist_file() -> Option<PathBuf> {
     let file = rfd::AsyncFileDialog::new()
@@ -100,6 +111,15 @@ pub fn pick_subtitle_file_blocking() -> Option<PathBuf> {
     rfd::FileDialog::new()
         .set_title("Load External Subtitle")
         .add_filter("Subtitle files", SUBTITLE_EXTENSIONS)
+        .add_filter("All files", &["*"])
+        .pick_file()
+}
+
+/// Blocking lyrics file picker.
+pub fn pick_lyrics_file_blocking() -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .set_title("Load Lyrics")
+        .add_filter("Lyrics files", &["lrc", "txt"])
         .add_filter("All files", &["*"])
         .pick_file()
 }
