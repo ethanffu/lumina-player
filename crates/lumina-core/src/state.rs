@@ -12,11 +12,12 @@ use std::sync::Arc;
 use crossbeam_channel::Receiver;
 
 use crate::backend::{
-    CoreError, EofReason, HwDecMode, MediaMetadata, MediaSource, MediaStats, PlaybackBackend,
-    PlaybackCommand, PlaybackEvent, PlaybackStatus, TrackInfo, clamp_speed, clamp_volume,
-    format_duration,
+    AspectRatio, AudioEqPreset, AudioEqualizer, ChapterInfo, CoreError, EofReason, HwDecMode,
+    MediaMetadata, MediaSource, MediaStats, PlaybackBackend, PlaybackCommand, PlaybackEvent,
+    PlaybackStatus, ScreenshotMode, TrackInfo, VideoAdjustments, VideoRotation, VideoTransform,
+    clamp_audio_delay, clamp_speed, clamp_video_adjustment, clamp_volume, format_duration,
 };
-use crate::config::Config;
+use crate::config::{Config, next_screenshot_path};
 use crate::playlist::{
     Playlist, PlaylistItem, RepeatMode, discover_siblings, find_media_in_dir, format_m3u,
     parse_m3u, title_from_source,
@@ -81,6 +82,14 @@ pub struct PlayerSnapshot {
     pub active_subtitle_track: Option<i64>,
     pub active_secondary_subtitle_track: Option<i64>,
     pub subtitle_delay: f64,
+    pub chapters: Vec<ChapterInfo>,
+    pub current_chapter: Option<usize>,
+    pub ab_loop_a: Option<f64>,
+    pub ab_loop_b: Option<f64>,
+    pub video_transform: VideoTransform,
+    pub video_adjustments: VideoAdjustments,
+    pub audio_delay: f64,
+    pub audio_eq: AudioEqualizer,
     pub hwdec_requested: HwDecMode,
     /// Hardware decode mode actually in use, as reported by the backend
     /// (`vaapi`, `nvdec`, `vulkan`, `no`, `auto-safe`, ...).
@@ -111,6 +120,14 @@ impl Default for PlayerSnapshot {
             active_subtitle_track: None,
             active_secondary_subtitle_track: None,
             subtitle_delay: 0.0,
+            chapters: Vec::new(),
+            current_chapter: None,
+            ab_loop_a: None,
+            ab_loop_b: None,
+            video_transform: VideoTransform::default(),
+            video_adjustments: VideoAdjustments::default(),
+            audio_delay: 0.0,
+            audio_eq: AudioEqualizer::default(),
             hwdec_requested: HwDecMode::AutoSafe,
             hwdec_current: String::new(),
             stats: MediaStats::default(),
@@ -130,6 +147,24 @@ impl PlayerSnapshot {
         } else {
             0.0
         }
+    }
+
+    /// Index of the chapter containing the current position. Uses the
+    /// backend-reported chapter when available, otherwise derives it from the
+    /// chapter start times and playback position.
+    pub fn active_chapter_index(&self) -> Option<usize> {
+        if self.chapters.is_empty() {
+            return None;
+        }
+        if let Some(index) = self
+            .current_chapter
+            .filter(|index| *index < self.chapters.len())
+        {
+            return Some(index);
+        }
+        self.chapters
+            .iter()
+            .rposition(|chapter| chapter.start_secs <= self.position + 1e-3)
     }
 
     /// Compact hardware badge text for the title bar (`VA-API`, `NVDEC`, `SW`, ...).
@@ -254,6 +289,12 @@ impl PlayerState {
         self.snapshot.active_subtitle_track = None;
         self.snapshot.active_secondary_subtitle_track = None;
         self.snapshot.subtitle_delay = 0.0;
+        self.snapshot.chapters.clear();
+        self.snapshot.current_chapter = None;
+        self.snapshot.ab_loop_a = None;
+        self.snapshot.ab_loop_b = None;
+        self.snapshot.video_transform = VideoTransform::default();
+        self.snapshot.audio_delay = 0.0;
         self.snapshot.has_video = false;
         self.snapshot.metadata = None;
         self.snapshot.last_error = None;
@@ -444,6 +485,34 @@ impl PlayerState {
                 self.snapshot.status = PlaybackStatus::Stopped;
                 effects.push(StateEffect::Changed);
             }
+            PlaybackEvent::ChaptersUpdated(chapters) => {
+                self.snapshot.chapters = chapters;
+                if self
+                    .snapshot
+                    .current_chapter
+                    .is_some_and(|index| index >= self.snapshot.chapters.len())
+                {
+                    self.snapshot.current_chapter = None;
+                }
+                effects.push(StateEffect::Changed);
+            }
+            PlaybackEvent::CurrentChapterChanged(index) => {
+                let valid = index.filter(|index| {
+                    self.snapshot.chapters.is_empty() || *index < self.snapshot.chapters.len()
+                });
+                self.snapshot.current_chapter = valid;
+                effects.push(StateEffect::Changed);
+            }
+            PlaybackEvent::ScreenshotSaved(path) => {
+                effects.push(StateEffect::Osd(format!(
+                    "Screenshot saved: {}",
+                    path.display()
+                )));
+            }
+            PlaybackEvent::ScreenshotFailed(message) => {
+                tracing::warn!(%message, "screenshot failed");
+                effects.push(StateEffect::Osd(format!("Screenshot failed: {message}")));
+            }
             PlaybackEvent::Warning(message) => {
                 tracing::warn!(%message, "playback backend warning");
             }
@@ -599,6 +668,12 @@ impl PlaybackController {
         snapshot.active_subtitle_track = None;
         snapshot.active_secondary_subtitle_track = None;
         snapshot.subtitle_delay = 0.0;
+        snapshot.chapters.clear();
+        snapshot.current_chapter = None;
+        snapshot.ab_loop_a = None;
+        snapshot.ab_loop_b = None;
+        snapshot.video_transform = VideoTransform::default();
+        snapshot.audio_delay = 0.0;
         snapshot.has_video = false;
         snapshot.metadata = None;
         snapshot.stats = MediaStats::default();
@@ -1132,6 +1207,368 @@ impl PlaybackController {
     pub fn adjust_subtitle_delay(&mut self, delta_secs: f64) -> Vec<ControllerEvent> {
         let target = self.state.snapshot.subtitle_delay + delta_secs;
         self.set_subtitle_delay(target)
+    }
+
+    // ------------------------------------------------------------------
+    // Chapters
+    // ------------------------------------------------------------------
+
+    pub fn jump_to_chapter(&mut self, index: usize) -> Vec<ControllerEvent> {
+        let Some(chapter) = self.state.snapshot.chapters.get(index).cloned() else {
+            return vec![ControllerEvent::Osd(
+                if self.state.snapshot.chapters.is_empty() {
+                    "No chapters".into()
+                } else {
+                    "Chapter not found".into()
+                },
+            )];
+        };
+        let _ = self.send_command(PlaybackCommand::SeekChapter(index));
+        self.state.note_seek(chapter.start_secs);
+        self.state.snapshot.current_chapter = Some(index);
+        vec![
+            ControllerEvent::StateChanged,
+            ControllerEvent::Osd(format!(
+                "Chapter {}: {} ({})",
+                index + 1,
+                chapter.label(),
+                format_duration(chapter.start_secs)
+            )),
+        ]
+    }
+
+    pub fn next_chapter(&mut self) -> Vec<ControllerEvent> {
+        if self.state.snapshot.chapters.is_empty() {
+            return vec![ControllerEvent::Osd("No chapters".into())];
+        }
+        let target = match self.state.snapshot.active_chapter_index() {
+            Some(current) => current + 1,
+            None => 0,
+        };
+        if target >= self.state.snapshot.chapters.len() {
+            vec![ControllerEvent::Osd("Last chapter".into())]
+        } else {
+            self.jump_to_chapter(target)
+        }
+    }
+
+    pub fn previous_chapter(&mut self) -> Vec<ControllerEvent> {
+        if self.state.snapshot.chapters.is_empty() {
+            return vec![ControllerEvent::Osd("No chapters".into())];
+        }
+        let target = match self.state.snapshot.active_chapter_index() {
+            Some(0) => {
+                return vec![ControllerEvent::Osd("First chapter".into())];
+            }
+            Some(current) => current - 1,
+            None => 0,
+        };
+        self.jump_to_chapter(target)
+    }
+
+    // ------------------------------------------------------------------
+    // A-B loop
+    // ------------------------------------------------------------------
+
+    fn ab_loop_message(a: Option<f64>, b: Option<f64>) -> String {
+        match (a, b) {
+            (None, None) => "A-B loop cleared".to_string(),
+            (Some(a), None) => format!("A-B loop: A at {}", format_duration(a)),
+            (Some(a), Some(b)) => {
+                format!("A-B loop: {} – {}", format_duration(a), format_duration(b))
+            }
+            (None, Some(b)) => format!("A-B loop: B at {}", format_duration(b)),
+        }
+    }
+
+    pub fn set_ab_loop(&mut self, a: Option<f64>, b: Option<f64>) -> Vec<ControllerEvent> {
+        let duration = self.state.snapshot.duration;
+        let normalize = |value: Option<f64>| {
+            value.filter(|value| value.is_finite()).map(|value| {
+                let value = value.max(0.0);
+                if duration > 0.0 {
+                    value.min(duration)
+                } else {
+                    value
+                }
+            })
+        };
+        let mut a = normalize(a);
+        let mut b = normalize(b);
+        if let (Some(a_value), Some(b_value)) = (a, b)
+            && b_value < a_value
+        {
+            a = Some(b_value);
+            b = Some(a_value);
+        }
+        let _ = self.send_command(PlaybackCommand::SetAbLoop { a, b });
+        self.state.snapshot.ab_loop_a = a;
+        self.state.snapshot.ab_loop_b = b;
+        vec![
+            ControllerEvent::StateChanged,
+            ControllerEvent::Osd(Self::ab_loop_message(a, b)),
+        ]
+    }
+
+    pub fn cycle_ab_loop(&mut self) -> Vec<ControllerEvent> {
+        let a = self.state.snapshot.ab_loop_a;
+        let b = self.state.snapshot.ab_loop_b;
+        let position = self.state.snapshot.position;
+        match (a, b) {
+            (None, None) => self.set_ab_loop(Some(position), None),
+            (Some(a_value), None) => {
+                if position < a_value {
+                    self.set_ab_loop(Some(position), Some(a_value))
+                } else {
+                    self.set_ab_loop(Some(a_value), Some(position))
+                }
+            }
+            _ => self.set_ab_loop(None, None),
+        }
+    }
+
+    pub fn clear_ab_loop(&mut self) -> Vec<ControllerEvent> {
+        self.set_ab_loop(None, None)
+    }
+
+    // ------------------------------------------------------------------
+    // Screenshots
+    // ------------------------------------------------------------------
+
+    pub fn take_screenshot(&mut self, mode: ScreenshotMode) -> Vec<ControllerEvent> {
+        if self.state.snapshot.source.is_none() {
+            return vec![ControllerEvent::Osd("No media loaded".into())];
+        }
+        let title = if self.state.snapshot.title.trim().is_empty() {
+            "screenshot".to_string()
+        } else {
+            self.state.snapshot.title.clone()
+        };
+        let path = next_screenshot_path(&self.config.screenshots, &title);
+        let _ = self.send_command(PlaybackCommand::TakeScreenshot { path, mode });
+        vec![ControllerEvent::StateChanged]
+    }
+
+    // ------------------------------------------------------------------
+    // Frame stepping
+    // ------------------------------------------------------------------
+
+    pub fn frame_step_forward(&mut self) -> Vec<ControllerEvent> {
+        if !self.state.snapshot.has_video {
+            return vec![ControllerEvent::Osd("No video loaded".into())];
+        }
+        let _ = self.send_command(PlaybackCommand::FrameStepForward);
+        vec![
+            ControllerEvent::StateChanged,
+            ControllerEvent::Osd("Frame +1".into()),
+        ]
+    }
+
+    pub fn frame_step_backward(&mut self) -> Vec<ControllerEvent> {
+        if !self.state.snapshot.has_video {
+            return vec![ControllerEvent::Osd("No video loaded".into())];
+        }
+        let _ = self.send_command(PlaybackCommand::FrameStepBackward);
+        vec![
+            ControllerEvent::StateChanged,
+            ControllerEvent::Osd("Frame -1".into()),
+        ]
+    }
+
+    // ------------------------------------------------------------------
+    // Video transform and color adjustments
+    // ------------------------------------------------------------------
+
+    fn apply_video_transform(
+        &mut self,
+        transform: VideoTransform,
+        message: String,
+    ) -> Vec<ControllerEvent> {
+        let _ = self.send_command(PlaybackCommand::SetVideoTransform(transform));
+        self.state.snapshot.video_transform = transform;
+        vec![ControllerEvent::StateChanged, ControllerEvent::Osd(message)]
+    }
+
+    pub fn set_video_transform(&mut self, transform: VideoTransform) -> Vec<ControllerEvent> {
+        self.apply_video_transform(transform, "Video transform updated".to_string())
+    }
+
+    pub fn rotate_video(&mut self) -> Vec<ControllerEvent> {
+        let mut transform = self.state.snapshot.video_transform;
+        transform.rotation = transform.rotation.next();
+        let osd = format!("Rotation {}", transform.rotation.label());
+        self.apply_video_transform(transform, osd)
+    }
+
+    pub fn set_video_rotation(&mut self, rotation: VideoRotation) -> Vec<ControllerEvent> {
+        let mut transform = self.state.snapshot.video_transform;
+        transform.rotation = rotation;
+        let osd = format!("Rotation {}", rotation.label());
+        self.apply_video_transform(transform, osd)
+    }
+
+    pub fn toggle_flip_horizontal(&mut self) -> Vec<ControllerEvent> {
+        let mut transform = self.state.snapshot.video_transform;
+        transform.flip_h = !transform.flip_h;
+        let osd = format!(
+            "Flip horizontal {}",
+            if transform.flip_h { "on" } else { "off" }
+        );
+        self.apply_video_transform(transform, osd)
+    }
+
+    pub fn toggle_flip_vertical(&mut self) -> Vec<ControllerEvent> {
+        let mut transform = self.state.snapshot.video_transform;
+        transform.flip_v = !transform.flip_v;
+        let osd = format!(
+            "Flip vertical {}",
+            if transform.flip_v { "on" } else { "off" }
+        );
+        self.apply_video_transform(transform, osd)
+    }
+
+    pub fn set_aspect_ratio(&mut self, aspect: AspectRatio) -> Vec<ControllerEvent> {
+        let mut transform = self.state.snapshot.video_transform;
+        transform.aspect = aspect;
+        let osd = format!("Aspect ratio {}", aspect.label());
+        self.apply_video_transform(transform, osd)
+    }
+
+    pub fn reset_video_transform(&mut self) -> Vec<ControllerEvent> {
+        self.apply_video_transform(
+            VideoTransform::default(),
+            "Video transform reset".to_string(),
+        )
+    }
+
+    fn apply_video_adjustments(
+        &mut self,
+        adjustments: VideoAdjustments,
+        message: String,
+    ) -> Vec<ControllerEvent> {
+        let adjustments = adjustments.clamped();
+        let _ = self.send_command(PlaybackCommand::SetVideoAdjustments(adjustments));
+        self.state.snapshot.video_adjustments = adjustments;
+        vec![ControllerEvent::StateChanged, ControllerEvent::Osd(message)]
+    }
+
+    pub fn set_video_adjustments(&mut self, adjustments: VideoAdjustments) -> Vec<ControllerEvent> {
+        self.apply_video_adjustments(adjustments, "Color adjustments updated".to_string())
+    }
+
+    pub fn adjust_video_brightness(&mut self, delta: f64) -> Vec<ControllerEvent> {
+        let mut adjustments = self.state.snapshot.video_adjustments;
+        adjustments.brightness = clamp_video_adjustment(adjustments.brightness + delta);
+        let message = format!("Brightness {:+.0}", adjustments.brightness);
+        self.apply_video_adjustments(adjustments, message)
+    }
+
+    pub fn adjust_video_contrast(&mut self, delta: f64) -> Vec<ControllerEvent> {
+        let mut adjustments = self.state.snapshot.video_adjustments;
+        adjustments.contrast = clamp_video_adjustment(adjustments.contrast + delta);
+        let message = format!("Contrast {:+.0}", adjustments.contrast);
+        self.apply_video_adjustments(adjustments, message)
+    }
+
+    pub fn adjust_video_saturation(&mut self, delta: f64) -> Vec<ControllerEvent> {
+        let mut adjustments = self.state.snapshot.video_adjustments;
+        adjustments.saturation = clamp_video_adjustment(adjustments.saturation + delta);
+        let message = format!("Saturation {:+.0}", adjustments.saturation);
+        self.apply_video_adjustments(adjustments, message)
+    }
+
+    pub fn adjust_video_gamma(&mut self, delta: f64) -> Vec<ControllerEvent> {
+        let mut adjustments = self.state.snapshot.video_adjustments;
+        adjustments.gamma = clamp_video_adjustment(adjustments.gamma + delta);
+        let message = format!("Gamma {:+.0}", adjustments.gamma);
+        self.apply_video_adjustments(adjustments, message)
+    }
+
+    pub fn adjust_video_hue(&mut self, delta: f64) -> Vec<ControllerEvent> {
+        let mut adjustments = self.state.snapshot.video_adjustments;
+        adjustments.hue = clamp_video_adjustment(adjustments.hue + delta);
+        let message = format!("Hue {:+.0}", adjustments.hue);
+        self.apply_video_adjustments(adjustments, message)
+    }
+
+    pub fn reset_video_adjustments(&mut self) -> Vec<ControllerEvent> {
+        self.apply_video_adjustments(
+            VideoAdjustments::default(),
+            "Color adjustments reset".to_string(),
+        )
+    }
+
+    // ------------------------------------------------------------------
+    // Audio delay and equalizer
+    // ------------------------------------------------------------------
+
+    pub fn set_audio_delay(&mut self, delay_secs: f64) -> Vec<ControllerEvent> {
+        if !delay_secs.is_finite() {
+            return Vec::new();
+        }
+        let delay = clamp_audio_delay(delay_secs);
+        let _ = self.send_command(PlaybackCommand::SetAudioDelay(delay));
+        self.state.snapshot.audio_delay = delay;
+        vec![
+            ControllerEvent::StateChanged,
+            ControllerEvent::Osd(format!("Audio delay {delay:+.2}s")),
+        ]
+    }
+
+    pub fn adjust_audio_delay(&mut self, delta_secs: f64) -> Vec<ControllerEvent> {
+        if !delta_secs.is_finite() {
+            return Vec::new();
+        }
+        let target = ((self.state.snapshot.audio_delay + delta_secs) * 100.0).round() / 100.0;
+        self.set_audio_delay(target)
+    }
+
+    pub fn reset_audio_delay(&mut self) -> Vec<ControllerEvent> {
+        self.set_audio_delay(0.0)
+    }
+
+    fn eq_message(eq: &AudioEqualizer) -> String {
+        if !eq.enabled {
+            "Equalizer off".to_string()
+        } else if eq.preset == AudioEqPreset::Custom {
+            "Equalizer: Custom".to_string()
+        } else {
+            format!("Equalizer: {}", eq.preset.label())
+        }
+    }
+
+    pub fn set_audio_equalizer(&mut self, eq: AudioEqualizer) -> Vec<ControllerEvent> {
+        let eq = eq.clamped();
+        let _ = self.send_command(PlaybackCommand::SetAudioEqualizer(eq));
+        self.state.snapshot.audio_eq = eq;
+        vec![
+            ControllerEvent::StateChanged,
+            ControllerEvent::Osd(Self::eq_message(&eq)),
+        ]
+    }
+
+    pub fn toggle_audio_equalizer(&mut self) -> Vec<ControllerEvent> {
+        let mut eq = self.state.snapshot.audio_eq;
+        eq.enabled = !eq.enabled;
+        self.set_audio_equalizer(eq)
+    }
+
+    pub fn set_audio_eq_preset(&mut self, preset: AudioEqPreset) -> Vec<ControllerEvent> {
+        let eq = self.state.snapshot.audio_eq.with_preset(preset);
+        self.set_audio_equalizer(eq)
+    }
+
+    pub fn adjust_audio_eq_band(&mut self, band: usize, delta: f32) -> Vec<ControllerEvent> {
+        let mut eq = self.state.snapshot.audio_eq;
+        let Some(current) = eq.bands.get(band).copied() else {
+            return Vec::new();
+        };
+        eq = eq.with_band(band, current + delta);
+        self.set_audio_equalizer(eq)
+    }
+
+    pub fn reset_audio_equalizer(&mut self) -> Vec<ControllerEvent> {
+        self.set_audio_equalizer(AudioEqualizer::default())
     }
 
     pub fn set_hwdec(&mut self, mode: HwDecMode) -> Vec<ControllerEvent> {
@@ -3185,6 +3622,443 @@ mod tests {
             ControllerEvent::PlaylistChanged,
             ControllerEvent::StateChanged,
         ]
+    }
+
+    fn sample_chapters() -> Vec<ChapterInfo> {
+        vec![
+            ChapterInfo {
+                index: 0,
+                title: "Intro".into(),
+                start_secs: 0.0,
+            },
+            ChapterInfo {
+                index: 1,
+                title: String::new(),
+                start_secs: 30.0,
+            },
+            ChapterInfo {
+                index: 2,
+                title: "Ending".into(),
+                start_secs: 90.0,
+            },
+        ]
+    }
+
+    #[test]
+    fn chapter_active_index_and_navigation_boundaries() {
+        let mut snapshot = PlayerSnapshot {
+            chapters: sample_chapters(),
+            ..PlayerSnapshot::default()
+        };
+        snapshot.position = 45.0;
+        assert_eq!(snapshot.active_chapter_index(), Some(1));
+        snapshot.position = 5.0;
+        assert_eq!(snapshot.active_chapter_index(), Some(0));
+        snapshot.position = 120.0;
+        assert_eq!(snapshot.active_chapter_index(), Some(2));
+        snapshot.current_chapter = Some(2);
+        assert_eq!(snapshot.active_chapter_index(), Some(2));
+        snapshot.current_chapter = Some(99);
+        assert_eq!(snapshot.active_chapter_index(), Some(2));
+        snapshot.chapters.clear();
+        assert_eq!(snapshot.active_chapter_index(), None);
+
+        let mut h = Harness::new(config());
+        h.controller
+            .load_playlist_and_play(vec![MediaSource::Uri("https://x/movie.mkv".into())], 0);
+        h.controller
+            .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("movie", 150.0, true)));
+        let _ = h.drain_commands();
+        h.controller
+            .handle_backend_event(PlaybackEvent::ChaptersUpdated(sample_chapters()));
+        assert_eq!(h.controller.snapshot().chapters.len(), 3);
+
+        let events = h.controller.jump_to_chapter(1);
+        assert_eq!(h.take_command(), Some(PlaybackCommand::SeekChapter(1)));
+        assert_eq!(h.controller.snapshot().position, 30.0);
+        assert_eq!(h.controller.snapshot().current_chapter, Some(1));
+        assert!(events.iter().any(
+            |event| matches!(event, ControllerEvent::Osd(message) if message.contains("Chapter 2"))
+        ));
+
+        h.controller.next_chapter();
+        assert_eq!(h.take_command(), Some(PlaybackCommand::SeekChapter(2)));
+        assert_eq!(h.controller.snapshot().current_chapter, Some(2));
+        let events = h.controller.next_chapter();
+        assert!(h.take_command().is_none());
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, ControllerEvent::Osd(message) if message.contains("Last chapter")))
+        );
+
+        h.controller.jump_to_chapter(0);
+        let _ = h.take_command();
+        let events = h.controller.previous_chapter();
+        assert!(h.take_command().is_none());
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, ControllerEvent::Osd(message) if message.contains("First chapter")))
+        );
+        let events = h.controller.jump_to_chapter(99);
+        assert!(h.take_command().is_none());
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, ControllerEvent::Osd(_)))
+        );
+
+        h.controller
+            .handle_backend_event(PlaybackEvent::CurrentChapterChanged(Some(2)));
+        assert_eq!(h.controller.snapshot().current_chapter, Some(2));
+        h.controller
+            .handle_backend_event(PlaybackEvent::CurrentChapterChanged(None));
+        assert_eq!(h.controller.snapshot().current_chapter, None);
+    }
+
+    #[test]
+    fn ab_loop_cycles_swaps_clears_and_resets_on_load() {
+        let mut h = Harness::new(config());
+        h.controller
+            .load_playlist_and_play(vec![MediaSource::Uri("https://x/movie.mkv".into())], 0);
+        h.controller
+            .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("movie", 100.0, true)));
+        h.controller
+            .handle_backend_event(PlaybackEvent::PositionChanged {
+                position: 12.0,
+                duration: 100.0,
+            });
+        let _ = h.drain_commands();
+
+        h.controller.cycle_ab_loop();
+        assert_eq!(
+            h.take_command(),
+            Some(PlaybackCommand::SetAbLoop {
+                a: Some(12.0),
+                b: None
+            })
+        );
+        assert_eq!(h.controller.snapshot().ab_loop_a, Some(12.0));
+        assert_eq!(h.controller.snapshot().ab_loop_b, None);
+
+        // Setting B before A swaps the endpoints automatically.
+        h.controller
+            .handle_backend_event(PlaybackEvent::PositionChanged {
+                position: 5.0,
+                duration: 100.0,
+            });
+        let events = h.controller.cycle_ab_loop();
+        assert_eq!(
+            h.take_command(),
+            Some(PlaybackCommand::SetAbLoop {
+                a: Some(5.0),
+                b: Some(12.0)
+            })
+        );
+        assert_eq!(h.controller.snapshot().ab_loop_a, Some(5.0));
+        assert_eq!(h.controller.snapshot().ab_loop_b, Some(12.0));
+        assert!(events.iter().any(
+            |event| matches!(event, ControllerEvent::Osd(message) if message.contains("A-B loop"))
+        ));
+
+        h.controller.cycle_ab_loop();
+        assert_eq!(
+            h.take_command(),
+            Some(PlaybackCommand::SetAbLoop { a: None, b: None })
+        );
+        assert_eq!(h.controller.snapshot().ab_loop_a, None);
+        assert_eq!(h.controller.snapshot().ab_loop_b, None);
+
+        h.controller.set_ab_loop(Some(80.0), Some(20.0));
+        assert_eq!(
+            h.take_command(),
+            Some(PlaybackCommand::SetAbLoop {
+                a: Some(20.0),
+                b: Some(80.0)
+            })
+        );
+        let events = h.controller.clear_ab_loop();
+        assert_eq!(
+            h.take_command(),
+            Some(PlaybackCommand::SetAbLoop { a: None, b: None })
+        );
+        assert!(events.iter().any(
+            |event| matches!(event, ControllerEvent::Osd(message) if message == "A-B loop cleared")
+        ));
+
+        h.controller.set_ab_loop(Some(1.0), Some(50.0));
+        let _ = h.take_command();
+        h.controller
+            .load_playlist_and_play(vec![MediaSource::Uri("https://x/next.mkv".into())], 0);
+        assert_eq!(h.controller.snapshot().ab_loop_a, None);
+        assert_eq!(h.controller.snapshot().ab_loop_b, None);
+        assert_eq!(
+            h.take_command(),
+            Some(PlaybackCommand::Load {
+                source: MediaSource::Uri("https://x/next.mkv".into()),
+                start_position_secs: None,
+            })
+        );
+    }
+
+    #[test]
+    fn video_transform_adjustments_audio_delay_and_eq_commands() {
+        let mut h = Harness::new(config());
+        h.controller
+            .load_playlist_and_play(vec![MediaSource::Uri("https://x/movie.mkv".into())], 0);
+        h.controller
+            .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("movie", 100.0, true)));
+        let _ = h.drain_commands();
+
+        h.controller.rotate_video();
+        assert_eq!(
+            h.take_command(),
+            Some(PlaybackCommand::SetVideoTransform(VideoTransform {
+                rotation: VideoRotation::Deg90,
+                ..VideoTransform::default()
+            }))
+        );
+        assert_eq!(
+            h.controller.snapshot().video_transform.rotation,
+            VideoRotation::Deg90
+        );
+        h.controller.toggle_flip_horizontal();
+        assert_eq!(
+            h.take_command(),
+            Some(PlaybackCommand::SetVideoTransform(VideoTransform {
+                rotation: VideoRotation::Deg90,
+                flip_h: true,
+                flip_v: false,
+                aspect: AspectRatio::Auto,
+            }))
+        );
+        h.controller.toggle_flip_vertical();
+        let _ = h.take_command();
+        h.controller.set_aspect_ratio(AspectRatio::Ratio235);
+        let transform_command = h.take_command().unwrap();
+        assert!(matches!(
+            transform_command,
+            PlaybackCommand::SetVideoTransform(transform)
+                if transform.flip_h && transform.flip_v
+                    && transform.aspect == AspectRatio::Ratio235
+        ));
+        assert_eq!(AspectRatio::Auto.mpv_value(), "-1");
+        assert_eq!(AspectRatio::Ratio16x9.mpv_value(), "16:9");
+        h.controller.reset_video_transform();
+        assert_eq!(
+            h.take_command(),
+            Some(PlaybackCommand::SetVideoTransform(VideoTransform::default()))
+        );
+        assert_eq!(
+            h.controller.snapshot().video_transform,
+            VideoTransform::default()
+        );
+
+        let requested = VideoAdjustments {
+            brightness: 500.0,
+            contrast: -500.0,
+            saturation: 30.0,
+            gamma: f64::NAN,
+            hue: 25.0,
+        };
+        h.controller.set_video_adjustments(requested);
+        let clamped = VideoAdjustments {
+            brightness: 100.0,
+            contrast: -100.0,
+            saturation: 30.0,
+            gamma: 0.0,
+            hue: 25.0,
+        };
+        assert_eq!(
+            h.take_command(),
+            Some(PlaybackCommand::SetVideoAdjustments(clamped))
+        );
+        assert_eq!(h.controller.snapshot().video_adjustments, clamped);
+        h.controller.adjust_video_brightness(-5.0);
+        assert_eq!(h.controller.snapshot().video_adjustments.brightness, 95.0);
+        let _ = h.take_command();
+        h.controller.reset_video_adjustments();
+        assert_eq!(
+            h.take_command(),
+            Some(PlaybackCommand::SetVideoAdjustments(
+                VideoAdjustments::default()
+            ))
+        );
+
+        h.controller.set_audio_delay(42.0);
+        assert_eq!(h.take_command(), Some(PlaybackCommand::SetAudioDelay(10.0)));
+        assert_eq!(h.controller.snapshot().audio_delay, 10.0);
+        h.controller.set_audio_delay(-42.0);
+        assert_eq!(
+            h.take_command(),
+            Some(PlaybackCommand::SetAudioDelay(-10.0))
+        );
+        h.controller.set_audio_delay(0.0);
+        let _ = h.take_command();
+        h.controller.adjust_audio_delay(0.05);
+        assert_eq!(h.take_command(), Some(PlaybackCommand::SetAudioDelay(0.05)));
+        assert!((h.controller.snapshot().audio_delay - 0.05).abs() < 1e-9);
+        h.controller.reset_audio_delay();
+        assert_eq!(h.take_command(), Some(PlaybackCommand::SetAudioDelay(0.0)));
+
+        assert_eq!(
+            AudioEqPreset::BassBoost.bands(),
+            Some([6.0, 4.0, 0.0, -1.0, -2.0])
+        );
+        h.controller.set_audio_eq_preset(AudioEqPreset::BassBoost);
+        let command = h.take_command().unwrap();
+        match command {
+            PlaybackCommand::SetAudioEqualizer(eq) => {
+                assert_eq!(eq.preset, AudioEqPreset::BassBoost);
+                assert_eq!(eq.bands, [6.0, 4.0, 0.0, -1.0, -2.0]);
+                assert!(!eq.enabled);
+            }
+            other => panic!("expected SetAudioEqualizer, got {other:?}"),
+        }
+        h.controller.toggle_audio_equalizer();
+        let command = h.take_command().unwrap();
+        assert!(matches!(
+            command,
+            PlaybackCommand::SetAudioEqualizer(eq) if eq.enabled
+        ));
+        h.controller.adjust_audio_eq_band(0, 100.0);
+        let command = h.take_command().unwrap();
+        match command {
+            PlaybackCommand::SetAudioEqualizer(eq) => {
+                assert_eq!(eq.preset, AudioEqPreset::Custom);
+                assert_eq!(eq.bands[0], 12.0);
+            }
+            other => panic!("expected SetAudioEqualizer, got {other:?}"),
+        }
+        h.controller.set_audio_equalizer(AudioEqualizer {
+            enabled: true,
+            preset: AudioEqPreset::Custom,
+            bands: [-99.0, -12.5, 0.0, 12.5, 99.0],
+        });
+        let command = h.take_command().unwrap();
+        assert!(matches!(
+            command,
+            PlaybackCommand::SetAudioEqualizer(eq)
+                if eq.bands == [-12.0, -12.0, 0.0, 12.0, 12.0]
+        ));
+        h.controller.reset_audio_equalizer();
+        let command = h.take_command().unwrap();
+        assert!(matches!(
+            command,
+            PlaybackCommand::SetAudioEqualizer(eq) if eq == AudioEqualizer::default()
+        ));
+    }
+
+    #[test]
+    fn load_resets_per_file_state_but_retains_session_adjustments_and_eq() {
+        let mut h = Harness::new(config());
+        h.controller
+            .load_playlist_and_play(vec![MediaSource::Uri("https://x/one.mkv".into())], 0);
+        h.controller
+            .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("one", 100.0, true)));
+        h.controller
+            .handle_backend_event(PlaybackEvent::ChaptersUpdated(sample_chapters()));
+        h.controller
+            .handle_backend_event(PlaybackEvent::CurrentChapterChanged(Some(1)));
+        h.controller.set_video_transform(VideoTransform {
+            rotation: VideoRotation::Deg180,
+            flip_h: true,
+            flip_v: true,
+            aspect: AspectRatio::Ratio16x9,
+        });
+        h.controller.set_video_adjustments(VideoAdjustments {
+            brightness: 20.0,
+            contrast: 10.0,
+            saturation: -5.0,
+            gamma: 0.0,
+            hue: 15.0,
+        });
+        h.controller.set_audio_delay(0.5);
+        h.controller.set_subtitle_delay(0.25);
+        h.controller.set_ab_loop(Some(1.0), Some(2.0));
+        let eq = AudioEqualizer {
+            enabled: true,
+            ..AudioEqualizer::default()
+        }
+        .with_preset(AudioEqPreset::Rock);
+        h.controller.set_audio_equalizer(eq);
+        let _ = h.drain_commands();
+
+        h.controller
+            .load_playlist_and_play(vec![MediaSource::Uri("https://x/two.mkv".into())], 0);
+        let snapshot = h.controller.snapshot();
+        assert!(snapshot.chapters.is_empty());
+        assert_eq!(snapshot.current_chapter, None);
+        assert_eq!(snapshot.ab_loop_a, None);
+        assert_eq!(snapshot.ab_loop_b, None);
+        assert_eq!(snapshot.video_transform, VideoTransform::default());
+        assert_eq!(snapshot.subtitle_delay, 0.0);
+        assert_eq!(snapshot.audio_delay, 0.0);
+        assert_eq!(
+            snapshot.video_adjustments,
+            VideoAdjustments {
+                brightness: 20.0,
+                contrast: 10.0,
+                saturation: -5.0,
+                gamma: 0.0,
+                hue: 15.0,
+            }
+        );
+        assert_eq!(snapshot.audio_eq, eq);
+    }
+
+    #[test]
+    fn screenshot_controller_and_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = config();
+        cfg.screenshots.directory = Some(dir.path().to_path_buf());
+        cfg.screenshots.format = crate::backend::ScreenshotFormat::Png;
+        let mut h = Harness::new(cfg);
+        let events = h.controller.take_screenshot(ScreenshotMode::Subtitles);
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, ControllerEvent::Osd(_)))
+        );
+        assert!(h.take_command().is_none());
+
+        h.controller
+            .load_playlist_and_play(vec![MediaSource::Uri("https://x/movie.mkv".into())], 0);
+        h.controller
+            .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("movie", 100.0, true)));
+        let _ = h.drain_commands();
+        h.controller.take_screenshot(ScreenshotMode::Video);
+        let command = h.take_command().unwrap();
+        match command {
+            PlaybackCommand::TakeScreenshot { path, mode } => {
+                assert_eq!(mode, ScreenshotMode::Video);
+                assert_eq!(path.parent(), Some(dir.path()));
+                assert_eq!(path.extension().and_then(|ext| ext.to_str()), Some("png"));
+                assert!(
+                    path.file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with("movie")
+                );
+            }
+            other => panic!("expected TakeScreenshot, got {other:?}"),
+        }
+
+        let events = h
+            .controller
+            .handle_backend_event(PlaybackEvent::ScreenshotSaved(PathBuf::from(
+                "/tmp/shot.png",
+            )));
+        assert!(events.iter().any(
+            |event| matches!(event, ControllerEvent::Osd(message) if message.contains("Screenshot saved"))
+        ));
+        let events = h
+            .controller
+            .handle_backend_event(PlaybackEvent::ScreenshotFailed("boom".into()));
+        assert!(events.iter().any(
+            |event| matches!(event, ControllerEvent::Osd(message) if message.contains("Screenshot failed"))
+        ));
     }
 
     #[test]

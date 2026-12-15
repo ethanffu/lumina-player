@@ -23,5 +23,8 @@ pub mod frame;
 pub mod renderer_egl;
 pub mod renderer_sw;
 
-pub use engine::{EngineConfig, MpvBackend, RendererKind, detect_subtitle_font};
+pub use engine::{
+    EngineConfig, MpvBackend, RendererKind, build_audio_eq_filter, detect_subtitle_font,
+    encode_bgra_frame,
+};
 pub use frame::{FrameExchange, PixelFormat, VideoFrame};

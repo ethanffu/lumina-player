@@ -26,6 +26,22 @@ pub const MIN_VOLUME: f64 = 0.0;
 pub const MAX_VOLUME: f64 = 150.0;
 /// Volume step used by keyboard shortcuts and the mouse wheel.
 pub const VOLUME_STEP: f64 = 5.0;
+/// Minimum audio delay in seconds.
+pub const MIN_AUDIO_DELAY_SECS: f64 = -10.0;
+/// Maximum audio delay in seconds.
+pub const MAX_AUDIO_DELAY_SECS: f64 = 10.0;
+/// Audio delay step in seconds.
+pub const AUDIO_DELAY_STEP_SECS: f64 = 0.05;
+/// Minimum video color adjustment value.
+pub const MIN_VIDEO_ADJUSTMENT: f64 = -100.0;
+/// Maximum video color adjustment value.
+pub const MAX_VIDEO_ADJUSTMENT: f64 = 100.0;
+/// Center frequencies of the five-band audio equalizer, in Hz.
+pub const EQ_BAND_FREQS: [f32; 5] = [60.0, 230.0, 910.0, 3600.0, 14000.0];
+/// Minimum equalizer band gain in dB.
+pub const EQ_MIN_GAIN_DB: f32 = -12.0;
+/// Maximum equalizer band gain in dB.
+pub const EQ_MAX_GAIN_DB: f32 = 12.0;
 
 /// Platform-neutral description of something that can be played.
 ///
@@ -333,6 +349,383 @@ impl TrackInfo {
     }
 }
 
+/// A container chapter reported by the backend.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChapterInfo {
+    /// Zero-based chapter index.
+    pub index: usize,
+    pub title: String,
+    pub start_secs: f64,
+}
+
+impl ChapterInfo {
+    /// Display label, falling back to `Chapter N` when the container has no
+    /// chapter title.
+    pub fn label(&self) -> String {
+        let title = self.title.trim();
+        if title.is_empty() {
+            format!("Chapter {}", self.index + 1)
+        } else {
+            title.to_string()
+        }
+    }
+}
+
+/// Screenshot capture mode passed to libmpv's `screenshot-to-file`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenshotMode {
+    /// Include subtitles and OSD overlays.
+    #[default]
+    Subtitles,
+    /// Capture the decoded video frame only.
+    Video,
+}
+
+impl ScreenshotMode {
+    /// Value passed to libmpv's `screenshot-to-file` command.
+    pub fn as_mpv_arg(self) -> &'static str {
+        match self {
+            Self::Subtitles => "subtitles",
+            Self::Video => "video",
+        }
+    }
+}
+
+/// Image format used when saving screenshots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ScreenshotFormat {
+    #[default]
+    Png,
+    Jpeg,
+}
+
+impl Serialize for ScreenshotFormat {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for ScreenshotFormat {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct ScreenshotFormatVisitor;
+        impl serde::de::Visitor<'_> for ScreenshotFormatVisitor {
+            type Value = ScreenshotFormat;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("png or jpeg")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                value.parse::<ScreenshotFormat>().map_err(E::custom)
+            }
+        }
+        deserializer.deserialize_str(ScreenshotFormatVisitor)
+    }
+}
+
+impl ScreenshotFormat {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpeg => "jpeg",
+        }
+    }
+
+    /// File extension used for generated screenshot names.
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpeg => "jpg",
+        }
+    }
+}
+
+impl fmt::Display for ScreenshotFormat {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for ScreenshotFormat {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "png" => Ok(Self::Png),
+            "jpg" | "jpeg" => Ok(Self::Jpeg),
+            other => Err(format!(
+                "unknown screenshot format '{other}' (expected png or jpeg)"
+            )),
+        }
+    }
+}
+
+/// Video rotation applied via libmpv's `video-rotate` property.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoRotation {
+    #[default]
+    Deg0,
+    Deg90,
+    Deg180,
+    Deg270,
+}
+
+impl VideoRotation {
+    pub const ALL: [Self; 4] = [Self::Deg0, Self::Deg90, Self::Deg180, Self::Deg270];
+
+    pub fn degrees(self) -> u32 {
+        match self {
+            Self::Deg0 => 0,
+            Self::Deg90 => 90,
+            Self::Deg180 => 180,
+            Self::Deg270 => 270,
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Deg0 => Self::Deg90,
+            Self::Deg90 => Self::Deg180,
+            Self::Deg180 => Self::Deg270,
+            Self::Deg270 => Self::Deg0,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Deg0 => "0°",
+            Self::Deg90 => "90°",
+            Self::Deg180 => "180°",
+            Self::Deg270 => "270°",
+        }
+    }
+}
+
+/// Video aspect ratio override passed to `video-aspect-override`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AspectRatio {
+    #[default]
+    Auto,
+    Ratio16x9,
+    Ratio4x3,
+    Ratio21x9,
+    Ratio16x10,
+    Ratio1x1,
+    Ratio235,
+}
+
+impl AspectRatio {
+    pub const ALL: [Self; 7] = [
+        Self::Auto,
+        Self::Ratio16x9,
+        Self::Ratio4x3,
+        Self::Ratio21x9,
+        Self::Ratio16x10,
+        Self::Ratio1x1,
+        Self::Ratio235,
+    ];
+
+    /// Value for libmpv's `video-aspect-override` (`-1` resets to auto).
+    pub fn mpv_value(self) -> &'static str {
+        match self {
+            Self::Auto => "-1",
+            Self::Ratio16x9 => "16:9",
+            Self::Ratio4x3 => "4:3",
+            Self::Ratio21x9 => "21:9",
+            Self::Ratio16x10 => "16:10",
+            Self::Ratio1x1 => "1:1",
+            Self::Ratio235 => "2.35:1",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Ratio16x9 => "16:9",
+            Self::Ratio4x3 => "4:3",
+            Self::Ratio21x9 => "21:9",
+            Self::Ratio16x10 => "16:10",
+            Self::Ratio1x1 => "1:1",
+            Self::Ratio235 => "2.35:1",
+        }
+    }
+}
+
+/// Per-file video geometry transform (rotation, flips and aspect override).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VideoTransform {
+    pub rotation: VideoRotation,
+    pub flip_h: bool,
+    pub flip_v: bool,
+    pub aspect: AspectRatio,
+}
+
+/// Video color adjustments mapped to libmpv's brightness/contrast/... properties.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VideoAdjustments {
+    pub brightness: f64,
+    pub contrast: f64,
+    pub saturation: f64,
+    pub gamma: f64,
+    pub hue: f64,
+}
+
+impl VideoAdjustments {
+    pub fn clamped(mut self) -> Self {
+        self.brightness = clamp_video_adjustment(self.brightness);
+        self.contrast = clamp_video_adjustment(self.contrast);
+        self.saturation = clamp_video_adjustment(self.saturation);
+        self.gamma = clamp_video_adjustment(self.gamma);
+        self.hue = clamp_video_adjustment(self.hue);
+        self
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Clamp and sanitize a video color adjustment value.
+pub fn clamp_video_adjustment(value: f64) -> f64 {
+    if !value.is_finite() {
+        return 0.0;
+    }
+    value.clamp(MIN_VIDEO_ADJUSTMENT, MAX_VIDEO_ADJUSTMENT)
+}
+
+/// Clamp and round an audio delay in seconds (step 0.01 precision).
+pub fn clamp_audio_delay(delay_secs: f64) -> f64 {
+    if !delay_secs.is_finite() {
+        return 0.0;
+    }
+    let clamped = delay_secs.clamp(MIN_AUDIO_DELAY_SECS, MAX_AUDIO_DELAY_SECS);
+    (clamped * 100.0).round() / 100.0
+}
+
+/// Built-in five-band equalizer presets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioEqPreset {
+    #[default]
+    Flat,
+    BassBoost,
+    Vocal,
+    Treble,
+    Cinema,
+    Rock,
+    Custom,
+}
+
+impl AudioEqPreset {
+    pub const ALL: [Self; 7] = [
+        Self::Flat,
+        Self::BassBoost,
+        Self::Vocal,
+        Self::Treble,
+        Self::Cinema,
+        Self::Rock,
+        Self::Custom,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Flat => "Flat",
+            Self::BassBoost => "Bass Boost",
+            Self::Vocal => "Vocal",
+            Self::Treble => "Treble",
+            Self::Cinema => "Cinema",
+            Self::Rock => "Rock",
+            Self::Custom => "Custom",
+        }
+    }
+
+    /// Band gains in dB for `[60, 230, 910, 3600, 14000]` Hz.
+    pub fn bands(self) -> Option<[f32; 5]> {
+        match self {
+            Self::Flat => Some([0.0; 5]),
+            Self::BassBoost => Some([6.0, 4.0, 0.0, -1.0, -2.0]),
+            Self::Vocal => Some([-2.0, 0.0, 3.0, 4.0, 1.0]),
+            Self::Treble => Some([-2.0, -1.0, 0.0, 3.0, 5.0]),
+            Self::Cinema => Some([3.0, 1.0, -1.0, 2.0, 4.0]),
+            Self::Rock => Some([4.0, 2.0, -1.0, 2.0, 4.0]),
+            Self::Custom => None,
+        }
+    }
+}
+
+/// Five-band audio equalizer state (session-scoped).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioEqualizer {
+    pub enabled: bool,
+    pub preset: AudioEqPreset,
+    pub bands: [f32; 5],
+}
+
+impl Default for AudioEqualizer {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            preset: AudioEqPreset::Flat,
+            bands: [0.0; 5],
+        }
+    }
+}
+
+impl AudioEqualizer {
+    pub fn clamped(mut self) -> Self {
+        for gain in &mut self.bands {
+            *gain = clamp_eq_gain(*gain);
+        }
+        self
+    }
+
+    pub fn is_flat(&self) -> bool {
+        self.bands.iter().all(|gain| gain.abs() < 1e-4)
+    }
+
+    /// Apply a preset's band gains while keeping the enabled flag unless the
+    /// caller changes it explicitly.
+    pub fn with_preset(mut self, preset: AudioEqPreset) -> Self {
+        self.preset = preset;
+        if let Some(bands) = preset.bands() {
+            self.bands = bands;
+        }
+        self.clamped()
+    }
+
+    /// Update one band gain and switch the preset label to `Custom`.
+    pub fn with_band(mut self, band: usize, gain: f32) -> Self {
+        if let Some(slot) = self.bands.get_mut(band) {
+            *slot = clamp_eq_gain(gain);
+            self.preset = AudioEqPreset::Custom;
+        }
+        self
+    }
+}
+
+/// Clamp an equalizer band gain into `-12.0..=12.0` dB.
+pub fn clamp_eq_gain(gain: f32) -> f32 {
+    if !gain.is_finite() {
+        return 0.0;
+    }
+    gain.clamp(EQ_MIN_GAIN_DB, EQ_MAX_GAIN_DB)
+}
+
 /// Metadata reported once a media file has been loaded.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct MediaMetadata {
@@ -403,6 +796,21 @@ pub enum PlaybackCommand {
         width: u32,
         height: u32,
     },
+    SeekChapter(usize),
+    SetAbLoop {
+        a: Option<f64>,
+        b: Option<f64>,
+    },
+    TakeScreenshot {
+        path: PathBuf,
+        mode: ScreenshotMode,
+    },
+    FrameStepForward,
+    FrameStepBackward,
+    SetVideoTransform(VideoTransform),
+    SetVideoAdjustments(VideoAdjustments),
+    SetAudioDelay(f64),
+    SetAudioEqualizer(AudioEqualizer),
 }
 
 /// Events produced by a [`PlaybackBackend`].
@@ -431,6 +839,10 @@ pub enum PlaybackEvent {
     EndOfFile {
         reason: EofReason,
     },
+    ChaptersUpdated(Vec<ChapterInfo>),
+    CurrentChapterChanged(Option<usize>),
+    ScreenshotSaved(PathBuf),
+    ScreenshotFailed(String),
     Warning(String),
     Error(String),
 }

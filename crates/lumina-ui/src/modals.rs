@@ -4,6 +4,7 @@
 //! input fields never trigger playback shortcuts.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::time::Instant;
 
 use gpui::prelude::*;
@@ -16,8 +17,8 @@ use gpui_component::Sizable;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::switch::Switch;
 use lumina_core::backend::SPEED_PRESETS;
-use lumina_core::config::default_keybindings;
-use lumina_core::{Config, HwDecMode, RepeatMode, format_speed};
+use lumina_core::config::{ScreenshotConfig, default_keybindings, screenshot_dir};
+use lumina_core::{Config, HwDecMode, RepeatMode, ScreenshotFormat, format_speed};
 
 use crate::keymap;
 use crate::player::PlayerView;
@@ -57,6 +58,18 @@ pub(crate) const ACTION_LABELS: &[(&str, &str)] = &[
     ("next", "Next Item"),
     ("previous", "Previous Item"),
     ("quit", "Quit"),
+    ("chapter_prev", "Previous Chapter"),
+    ("chapter_next", "Next Chapter"),
+    ("ab_loop", "Cycle A-B Loop"),
+    ("ab_loop_clear", "Clear A-B Loop"),
+    ("screenshot", "Screenshot (with subtitles)"),
+    ("screenshot_video", "Screenshot (video only)"),
+    ("frame_step_forward", "Next Frame"),
+    ("frame_step_backward", "Previous Frame"),
+    ("audio_delay_down", "Audio Delay Down"),
+    ("audio_delay_up", "Audio Delay Up"),
+    ("rotate_video", "Rotate Video"),
+    ("toggle_always_on_top", "Toggle Always on Top"),
 ];
 
 const CODEPAGES: &[&str] = &["uchardet", "utf-8", "gb18030", "big5", "shift_jis"];
@@ -101,6 +114,8 @@ pub(crate) struct SettingsModal {
     pub subtitle_secondary_font_size: f32,
     pub subtitle_codepage: String,
     pub subtitle_delay_step: f64,
+    pub screenshot_directory: Option<PathBuf>,
+    pub screenshot_format: ScreenshotFormat,
     pub shortcut_inputs: Vec<(String, String, Entity<InputState>)>,
     pub _subscriptions: Vec<Subscription>,
 }
@@ -451,6 +466,30 @@ fn render_playback_tab(settings: &SettingsModal, cx: &mut Context<PlayerView>) -
         })
         .collect::<Vec<_>>();
 
+    let screenshot_directory = screenshot_dir(&ScreenshotConfig {
+        directory: settings.screenshot_directory.clone(),
+        format: settings.screenshot_format,
+    });
+    let screenshot_formats = [ScreenshotFormat::Png, ScreenshotFormat::Jpeg]
+        .into_iter()
+        .enumerate()
+        .map(|(index, format)| {
+            let selected = settings.screenshot_format == format;
+            let label = match format {
+                ScreenshotFormat::Png => "PNG",
+                ScreenshotFormat::Jpeg => "JPEG",
+            };
+            choice_button(("settings-screenshot-format", index), label, selected).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    if let Some(Modal::Settings(settings)) = &mut this.modal {
+                        settings.screenshot_format = format;
+                    }
+                    cx.notify();
+                }),
+            )
+        })
+        .collect::<Vec<_>>();
+
     div()
         .id("settings-panel-playback")
         .flex_1()
@@ -521,6 +560,61 @@ fn render_playback_tab(settings: &SettingsModal, cx: &mut Context<PlayerView>) -
                 .flex_wrap()
                 .gap(px(6.))
                 .children(speed_presets),
+        )
+        .child(section_label("Screenshots"))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .text_size(px(11.5))
+                                .text_color(TEXT_MUTED)
+                                .child(screenshot_directory.display().to_string()),
+                        )
+                        .child(
+                            modal_button("settings-screenshot-browse", "Choose Folder…", false)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.pick_screenshot_folder(cx);
+                                })),
+                        )
+                        .child(
+                            modal_button("settings-screenshot-default", "Default", false).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    if let Some(Modal::Settings(settings)) = &mut this.modal {
+                                        settings.screenshot_directory = None;
+                                    }
+                                    cx.notify();
+                                }),
+                            ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(TEXT_MUTED)
+                                .child("Format"),
+                        )
+                        .children(screenshot_formats),
+                ),
         )
         .into_any_element()
 }
@@ -1008,11 +1102,27 @@ impl PlayerView {
             subtitle_secondary_font_size: config.subtitles.secondary_font_size,
             subtitle_codepage: config.subtitles.codepage.clone(),
             subtitle_delay_step: config.subtitles.delay_step,
+            screenshot_directory: config.screenshots.directory.clone(),
+            screenshot_format: config.screenshots.format,
             shortcut_inputs,
             _subscriptions: subscriptions,
         }));
         window.focus(&self.modal_focus_handle, cx);
         cx.notify();
+    }
+
+    pub(crate) fn pick_screenshot_folder(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            if let Some(folder) = lumina_platform::dialog::pick_folder().await {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(Modal::Settings(settings)) = &mut this.modal {
+                        settings.screenshot_directory = Some(folder);
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     pub(crate) fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1075,6 +1185,8 @@ impl PlayerView {
         settings.subtitle_secondary_font_size = defaults.subtitles.secondary_font_size;
         settings.subtitle_codepage = defaults.subtitles.codepage.clone();
         settings.subtitle_delay_step = defaults.subtitles.delay_step;
+        settings.screenshot_directory = defaults.screenshots.directory.clone();
+        settings.screenshot_format = defaults.screenshots.format;
         settings.subtitle_font.update(cx, |state, cx| {
             state.set_value(defaults.subtitles.font.clone(), window, cx);
         });
@@ -1118,6 +1230,8 @@ impl PlayerView {
                 next.subtitles.secondary_font_size = settings.subtitle_secondary_font_size;
                 next.subtitles.codepage = settings.subtitle_codepage.clone();
                 next.subtitles.delay_step = settings.subtitle_delay_step;
+                next.screenshots.directory = settings.screenshot_directory.clone();
+                next.screenshots.format = settings.screenshot_format;
                 next.keybindings = keybindings;
             }
             error

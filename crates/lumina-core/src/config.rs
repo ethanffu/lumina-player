@@ -4,12 +4,13 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use directories::BaseDirs;
+use directories::{BaseDirs, UserDirs};
 use serde::{Deserialize, Serialize};
 
 use crate::backend::CoreError;
 use crate::backend::{
-    HwDecMode, MAX_SPEED, MAX_VOLUME, MIN_SPEED, MIN_VOLUME, clamp_speed, clamp_volume,
+    HwDecMode, MAX_SPEED, MAX_VOLUME, MIN_SPEED, MIN_VOLUME, ScreenshotFormat, clamp_speed,
+    clamp_volume,
 };
 use crate::metadata::AudioArtwork;
 use crate::playlist::RepeatMode;
@@ -202,6 +203,133 @@ impl Default for SubtitleConfig {
     }
 }
 
+/// Screenshot preferences stored under `[screenshots]` in `config.toml`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScreenshotConfig {
+    /// Destination directory; `None` uses the platform Pictures directory.
+    pub directory: Option<PathBuf>,
+    /// Image format (`png` or `jpeg`).
+    pub format: ScreenshotFormat,
+}
+
+/// Default directory for screenshots: `~/Pictures/Lumina Player`, falling
+/// back to `$XDG_DATA_HOME/lumina-player/screenshots`.
+pub fn default_screenshot_dir() -> PathBuf {
+    UserDirs::new()
+        .and_then(|dirs| {
+            dirs.picture_dir()
+                .map(|pictures| pictures.join("Lumina Player"))
+        })
+        .unwrap_or_else(|| data_dir().join("screenshots"))
+}
+
+/// Resolve the configured screenshot directory.
+pub fn screenshot_dir(config: &ScreenshotConfig) -> PathBuf {
+    config
+        .directory
+        .as_ref()
+        .filter(|path| !path.as_os_str().is_empty())
+        .cloned()
+        .unwrap_or_else(default_screenshot_dir)
+}
+
+/// Sanitize a media title into a safe filename component.
+pub fn sanitize_screenshot_title(title: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = false;
+    let mut chars = 0usize;
+    for ch in title.trim().chars() {
+        if chars >= 64 {
+            break;
+        }
+        if ch.is_alphanumeric() {
+            out.push(ch);
+            last_dash = false;
+            chars += 1;
+        } else if ch == ' ' || ch == '-' || ch == '_' || ch == '.' {
+            if !last_dash && !out.is_empty() {
+                out.push('-');
+                last_dash = true;
+                chars += 1;
+            }
+        } else if !last_dash && !out.is_empty() {
+            out.push('-');
+            last_dash = true;
+            chars += 1;
+        }
+    }
+    let trimmed = out.trim_matches('-');
+    if trimmed.is_empty() {
+        "screenshot".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Format a `SystemTime` as a filesystem-safe UTC timestamp
+/// (`YYYYMMDD-HHMMSS`).
+pub fn screenshot_timestamp(time: SystemTime) -> String {
+    let secs = time
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    let days = (secs / 86_400) as i64;
+    let sec_of_day = secs % 86_400;
+    let (year, month, day) = civil_from_days(days);
+    let hour = sec_of_day / 3600;
+    let minute = (sec_of_day % 3600) / 60;
+    let second = sec_of_day % 60;
+    format!("{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}")
+}
+
+fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
+    let z = days_since_epoch + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let year = year + i64::from(month <= 2);
+    (year, month, day)
+}
+
+/// Build a sanitized, collision-free screenshot path
+/// (`<title>-<timestamp>.<ext>`).
+pub fn screenshot_file_path(
+    directory: &Path,
+    title: &str,
+    format: ScreenshotFormat,
+    time: SystemTime,
+) -> PathBuf {
+    let stem = format!(
+        "{}-{}",
+        sanitize_screenshot_title(title),
+        screenshot_timestamp(time)
+    );
+    let extension = format.extension();
+    let mut candidate = directory.join(format!("{stem}.{extension}"));
+    let mut suffix = 1u32;
+    while candidate.exists() {
+        candidate = directory.join(format!("{stem}-{suffix}.{extension}"));
+        suffix += 1;
+    }
+    candidate
+}
+
+/// Resolve the next screenshot path using the current configuration and time.
+pub fn next_screenshot_path(config: &ScreenshotConfig, title: &str) -> PathBuf {
+    screenshot_file_path(
+        &screenshot_dir(config),
+        title,
+        config.format,
+        SystemTime::now(),
+    )
+}
+
 /// User configuration loaded from `config.toml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -222,6 +350,9 @@ pub struct Config {
     #[serde(default)]
     pub window_height: Option<u32>,
     pub subtitles: SubtitleConfig,
+    /// Screenshot destination and image format.
+    #[serde(default)]
+    pub screenshots: ScreenshotConfig,
     /// Logical action name -> key chord (e.g. `play_pause = "space"`).
     pub keybindings: BTreeMap<String, String>,
 }
@@ -237,6 +368,7 @@ impl Default for Config {
             window_width: None,
             window_height: None,
             subtitles: SubtitleConfig::default(),
+            screenshots: ScreenshotConfig::default(),
             keybindings: default_keybindings(),
         }
     }
@@ -271,6 +403,18 @@ pub fn default_keybindings() -> BTreeMap<String, String> {
         ("open_url", "ctrl-u"),
         ("open_settings", "ctrl-,"),
         ("quit", "ctrl-q"),
+        ("chapter_prev", "pageup"),
+        ("chapter_next", "pagedown"),
+        ("ab_loop", "b"),
+        ("ab_loop_clear", "shift-b"),
+        ("screenshot", "s"),
+        ("screenshot_video", "shift-s"),
+        ("frame_step_forward", "."),
+        ("frame_step_backward", ","),
+        ("audio_delay_down", "shift-z"),
+        ("audio_delay_up", "shift-x"),
+        ("rotate_video", "r"),
+        ("toggle_always_on_top", "t"),
     ]
     .into_iter()
     .map(|(action, chord)| (action.to_string(), chord.to_string()))
@@ -352,6 +496,14 @@ impl Config {
         }
         if self.subtitles.font.trim().is_empty() {
             self.subtitles.font = SubtitleConfig::default().font;
+        }
+        if self
+            .screenshots
+            .directory
+            .as_ref()
+            .is_some_and(|path| path.as_os_str().is_empty())
+        {
+            self.screenshots.directory = None;
         }
         debug_assert!((MIN_SPEED..=MAX_SPEED).contains(&self.speed));
         debug_assert!((MIN_VOLUME..=MAX_VOLUME).contains(&self.volume));
@@ -521,7 +673,19 @@ mod tests {
         let defaults = Config::default();
         assert_eq!(defaults.keybinding("open_url"), Some("ctrl-u"));
         assert_eq!(defaults.keybinding("open_settings"), Some("ctrl-,"));
-        assert_eq!(defaults.resolved_keybindings().len(), 26);
+        assert_eq!(defaults.keybinding("chapter_prev"), Some("pageup"));
+        assert_eq!(defaults.keybinding("chapter_next"), Some("pagedown"));
+        assert_eq!(defaults.keybinding("ab_loop"), Some("b"));
+        assert_eq!(defaults.keybinding("ab_loop_clear"), Some("shift-b"));
+        assert_eq!(defaults.keybinding("screenshot"), Some("s"));
+        assert_eq!(defaults.keybinding("screenshot_video"), Some("shift-s"));
+        assert_eq!(defaults.keybinding("frame_step_forward"), Some("."));
+        assert_eq!(defaults.keybinding("frame_step_backward"), Some(","));
+        assert_eq!(defaults.keybinding("audio_delay_down"), Some("shift-z"));
+        assert_eq!(defaults.keybinding("audio_delay_up"), Some("shift-x"));
+        assert_eq!(defaults.keybinding("rotate_video"), Some("r"));
+        assert_eq!(defaults.keybinding("toggle_always_on_top"), Some("t"));
+        assert_eq!(defaults.resolved_keybindings().len(), 38);
 
         let mut config = Config::default();
         config.keybindings.clear();
@@ -534,7 +698,83 @@ mod tests {
             Some("ctrl-,")
         );
         assert_eq!(resolved.get("stats").map(String::as_str), Some("i"));
-        assert_eq!(resolved.len(), 26);
+        assert_eq!(resolved.len(), 38);
+    }
+
+    #[test]
+    fn screenshot_config_round_trips_and_legacy_defaults() {
+        let legacy = Config::from_toml_str("volume = 80.0\n").unwrap();
+        assert_eq!(legacy.screenshots.directory, None);
+        assert_eq!(legacy.screenshots.format, ScreenshotFormat::Png);
+
+        let text = r#"
+            [screenshots]
+            directory = "/tmp/lumina-shots"
+            format = "jpeg"
+        "#;
+        let config = Config::from_toml_str(text).unwrap();
+        assert_eq!(
+            config.screenshots.directory,
+            Some(PathBuf::from("/tmp/lumina-shots"))
+        );
+        assert_eq!(config.screenshots.format, ScreenshotFormat::Jpeg);
+        assert_eq!(config.screenshots.format.as_str(), "jpeg");
+        assert_eq!(config.screenshots.format.extension(), "jpg");
+
+        let serialized = config.to_toml_string().unwrap();
+        let reparsed = Config::from_toml_str(&serialized).unwrap();
+        assert_eq!(config.screenshots, reparsed.screenshots);
+        assert_eq!(config, reparsed);
+
+        let explicit = ScreenshotConfig {
+            directory: Some(PathBuf::from("/tmp/explicit")),
+            format: ScreenshotFormat::Png,
+        };
+        assert_eq!(screenshot_dir(&explicit), PathBuf::from("/tmp/explicit"));
+        let fallback = screenshot_dir(&ScreenshotConfig::default());
+        assert!(!fallback.as_os_str().is_empty());
+    }
+
+    #[test]
+    fn screenshot_filenames_are_sanitized_and_collision_free() {
+        assert_eq!(
+            sanitize_screenshot_title("  My/Movie: Part 1?.mkv  "),
+            "My-Movie-Part-1-mkv"
+        );
+        assert_eq!(sanitize_screenshot_title("...."), "screenshot");
+        assert_eq!(sanitize_screenshot_title(""), "screenshot");
+        assert!(!sanitize_screenshot_title("../../etc/passwd").contains('/'));
+
+        let timestamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let stamp = screenshot_timestamp(timestamp);
+        assert_eq!(stamp.len(), 15);
+        assert!(stamp.contains('-'));
+
+        let dir = tempfile::tempdir().unwrap();
+        let first =
+            screenshot_file_path(dir.path(), "Movie: Title", ScreenshotFormat::Png, timestamp);
+        assert_eq!(
+            first.file_name().unwrap().to_string_lossy(),
+            format!("Movie-Title-{stamp}.png")
+        );
+        std::fs::write(&first, b"x").unwrap();
+        let second =
+            screenshot_file_path(dir.path(), "Movie: Title", ScreenshotFormat::Png, timestamp);
+        assert_eq!(
+            second.file_name().unwrap().to_string_lossy(),
+            format!("Movie-Title-{stamp}-1.png")
+        );
+        std::fs::write(&second, b"x").unwrap();
+        let third = screenshot_file_path(
+            dir.path(),
+            "Movie: Title",
+            ScreenshotFormat::Jpeg,
+            timestamp,
+        );
+        assert_eq!(
+            third.file_name().unwrap().to_string_lossy(),
+            format!("Movie-Title-{stamp}.jpg")
+        );
     }
 
     #[test]

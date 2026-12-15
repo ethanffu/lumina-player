@@ -20,12 +20,18 @@ pub mod state;
 pub mod storage;
 
 pub use backend::{
-    CoreError, EofReason, HwDecMode, MediaMetadata, MediaSource, MediaStats, PlaybackBackend,
-    PlaybackCommand, PlaybackEvent, PlaybackStatus, TrackInfo, TrackType, clamp_speed,
-    clamp_volume, format_duration,
+    AUDIO_DELAY_STEP_SECS, AspectRatio, AudioEqPreset, AudioEqualizer, ChapterInfo, CoreError,
+    EQ_BAND_FREQS, EQ_MAX_GAIN_DB, EQ_MIN_GAIN_DB, EofReason, HwDecMode, MAX_AUDIO_DELAY_SECS,
+    MAX_VIDEO_ADJUSTMENT, MIN_AUDIO_DELAY_SECS, MIN_VIDEO_ADJUSTMENT, MediaMetadata, MediaSource,
+    MediaStats, PlaybackBackend, PlaybackCommand, PlaybackEvent, PlaybackStatus, ScreenshotFormat,
+    ScreenshotMode, TrackInfo, TrackType, VideoAdjustments, VideoRotation, VideoTransform,
+    clamp_audio_delay, clamp_eq_gain, clamp_speed, clamp_video_adjustment, clamp_volume,
+    format_duration,
 };
 pub use config::{
-    Config, SubtitleConfig, artwork_cache_dir, cache_audio_artwork, config_file_path, data_dir,
+    Config, ScreenshotConfig, SubtitleConfig, artwork_cache_dir, cache_audio_artwork,
+    config_file_path, data_dir, default_screenshot_dir, next_screenshot_path,
+    sanitize_screenshot_title, screenshot_dir, screenshot_file_path, screenshot_timestamp,
 };
 pub use metadata::{AudioArtwork, AudioMetadata, extract_artwork, extract_audio_metadata};
 pub use playlist::{

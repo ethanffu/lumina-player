@@ -179,10 +179,16 @@ impl FrameExchange {
         self.inner.state.lock().latest.take()
     }
 
+    /// Non-destructively clone the latest published frame without consuming
+    /// it (used by the screenshot fallback and diagnostics).
+    pub fn peek_latest(&self) -> Option<VideoFrame> {
+        self.inner.state.lock().latest.clone()
+    }
+
     /// Clone the latest frame (used by tests and diagnostics; the hot path
     /// should use [`Self::take_if_newer`]).
     pub fn snapshot(&self) -> Option<VideoFrame> {
-        self.inner.state.lock().latest.clone()
+        self.peek_latest()
     }
 
     /// Number of buffers currently parked in the reuse pool.
@@ -237,6 +243,25 @@ mod tests {
         let taken = exchange.take_if_newer(generation).unwrap();
         assert_eq!(taken.pts_generation, next);
         assert_eq!(taken.pixels[0], 0xBB);
+    }
+
+    #[test]
+    fn peek_latest_is_non_destructive() {
+        let exchange = FrameExchange::new();
+        assert!(exchange.peek_latest().is_none());
+        let generation = exchange.publish(frame(3, 2, 0x44));
+        let peeked = exchange.peek_latest().expect("latest frame");
+        assert_eq!(peeked.pts_generation, generation);
+        assert_eq!(peeked.pixels[0], 0x44);
+        // Peeking does not consume the frame.
+        assert!(exchange.peek_latest().is_some());
+        let taken = exchange.take_latest().expect("frame still present");
+        assert_eq!(taken.pts_generation, generation);
+        assert!(exchange.peek_latest().is_none());
+        let _ = exchange.publish(frame(3, 2, 0x55));
+        let consumed = exchange.take_if_newer(0).expect("frame newer than 0");
+        assert_eq!(consumed.pixels[0], 0x55);
+        assert!(exchange.peek_latest().is_none());
     }
 
     #[test]

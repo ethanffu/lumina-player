@@ -13,8 +13,9 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, RecvTimeoutError};
 use lumina_backend_mpv::{EngineConfig, MpvBackend, RendererKind, VideoFrame};
 use lumina_core::{
-    Config, EofReason, HwDecMode, MediaSource, PlaybackBackend, PlaybackCommand, PlaybackEvent,
-    PlaybackStatus, TrackType,
+    AspectRatio, AudioEqPreset, AudioEqualizer, Config, EofReason, HwDecMode, MediaSource,
+    PlaybackBackend, PlaybackCommand, PlaybackEvent, PlaybackStatus, ScreenshotMode, TrackType,
+    VideoAdjustments, VideoRotation, VideoTransform,
 };
 
 fn init_tracing() {
@@ -69,6 +70,64 @@ fn generate_test_video(path: &Path) {
         "ffmpeg failed to generate {}",
         path.display()
     );
+}
+
+fn generate_chaptered_video(path: &Path) {
+    let metadata_path = path.with_extension("ffmetadata");
+    std::fs::write(
+        &metadata_path,
+        ";FFMETADATA1\n\
+         [CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=2000\ntitle=Intro\n\
+         [CHAPTER]\nTIMEBASE=1/1000\nSTART=2000\nEND=4000\ntitle=Middle\n\
+         [CHAPTER]\nTIMEBASE=1/1000\nSTART=4000\nEND=6000\ntitle=Outro\n",
+    )
+    .unwrap();
+    let status = Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=6:size=320x180:rate=30",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=6",
+            "-i",
+        ])
+        .arg(&metadata_path)
+        .args([
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-map_metadata",
+            "2",
+            "-map_chapters",
+            "2",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "64k",
+            "-shortest",
+        ])
+        .arg(path)
+        .status()
+        .expect("failed to run ffmpeg");
+    assert!(
+        status.success(),
+        "ffmpeg failed to generate {}",
+        path.display()
+    );
+    let _ = std::fs::remove_file(metadata_path);
 }
 
 fn generate_test_audio(path: &Path) {
@@ -625,6 +684,207 @@ fn subtitle_style_and_hwdec_switching_execute_cleanly() {
         failures.is_empty(),
         "unexpected command failures: {failures:?}"
     );
+    backend.shutdown();
+}
+
+#[test]
+fn chapters_ab_loop_frame_step_screenshots_and_video_audio_controls() {
+    init_tracing();
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("chapters.mkv");
+    generate_chaptered_video(&video);
+
+    let mut engine_config = EngineConfig::from_config(&Config::default());
+    engine_config.initial_viewport = (160, 90);
+    engine_config.force_software_renderer = true;
+    let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
+    let events = backend.subscribe_events();
+    let frame_rx = backend.subscribe_frames();
+    load(&backend, &video, None);
+
+    let chapters_event = wait_for_event(&events, Duration::from_secs(10), |event| {
+        matches!(event, PlaybackEvent::ChaptersUpdated(_))
+    })
+    .expect("ChaptersUpdated event");
+    let PlaybackEvent::ChaptersUpdated(chapters) = chapters_event else {
+        unreachable!();
+    };
+    assert_eq!(chapters.len(), 3, "three chapters expected: {chapters:?}");
+    assert!((chapters[0].start_secs - 0.0).abs() < 0.2);
+    assert!((chapters[1].start_secs - 2.0).abs() < 0.2);
+    assert!((chapters[2].start_secs - 4.0).abs() < 0.2);
+    assert_eq!(chapters[0].title, "Intro");
+    assert_eq!(chapters[1].title, "Middle");
+    assert_eq!(chapters[2].title, "Outro");
+
+    let _ = wait_for_event(&events, Duration::from_secs(10), |event| {
+        matches!(event, PlaybackEvent::MediaLoaded(_))
+    })
+    .expect("MediaLoaded event");
+
+    // Seek to chapter 1 (starts at 2s).
+    backend
+        .send_command(PlaybackCommand::SeekChapter(1))
+        .unwrap();
+    let _ = wait_for_event(&events, Duration::from_secs(5), |event| {
+        matches!(
+            event,
+            PlaybackEvent::PositionChanged { position, .. } if *position >= 1.75 && *position < 2.8
+        )
+    })
+    .expect("position after SeekChapter(1)");
+
+    // Pause and confirm frame stepping produces a new frame for both directions.
+    backend.send_command(PlaybackCommand::Pause).unwrap();
+    let _ = wait_for_event(&events, Duration::from_secs(5), |event| {
+        matches!(event, PlaybackEvent::StateChanged(PlaybackStatus::Paused))
+    })
+    .expect("paused state");
+    std::thread::sleep(Duration::from_millis(250));
+    let before_step = backend.frames().latest_generation();
+    backend
+        .send_command(PlaybackCommand::FrameStepForward)
+        .unwrap();
+    let stepped_forward = wait_for_frame(&backend, &frame_rx, before_step, Duration::from_secs(5))
+        .expect("frame after FrameStepForward while paused");
+    assert!(stepped_forward.pts_generation > before_step);
+    backend
+        .send_command(PlaybackCommand::FrameStepBackward)
+        .unwrap();
+    let stepped_back = wait_for_frame(
+        &backend,
+        &frame_rx,
+        stepped_forward.pts_generation,
+        Duration::from_secs(5),
+    )
+    .expect("frame after FrameStepBackward while paused");
+    assert!(stepped_back.pts_generation > stepped_forward.pts_generation);
+
+    // A-B loop seeks back to A when the current position is beyond B.
+    backend
+        .send_command(PlaybackCommand::SeekAbsolute(3.5))
+        .unwrap();
+    let _ = wait_for_event(&events, Duration::from_secs(5), |event| {
+        matches!(
+            event,
+            PlaybackEvent::PositionChanged { position, .. } if *position >= 3.2
+        )
+    })
+    .expect("position after SeekAbsolute(3.5)");
+    backend
+        .send_command(PlaybackCommand::SetAbLoop {
+            a: Some(1.0),
+            b: Some(2.0),
+        })
+        .unwrap();
+    let _ = wait_for_event(&events, Duration::from_secs(5), |event| {
+        matches!(
+            event,
+            PlaybackEvent::PositionChanged { position, .. } if *position >= 0.9 && *position < 1.6
+        )
+    })
+    .expect("A-B loop seek back to A");
+
+    // Screenshots in both modes (valid non-empty PNG files).
+    let shots = dir.path().join("screenshots");
+    for (name, mode) in [
+        ("with_subtitles.png", ScreenshotMode::Subtitles),
+        ("video_only.png", ScreenshotMode::Video),
+    ] {
+        let path = shots.join(name);
+        backend
+            .send_command(PlaybackCommand::TakeScreenshot {
+                path: path.clone(),
+                mode,
+            })
+            .unwrap();
+        let outcome = wait_for_event(&events, Duration::from_secs(8), |event| {
+            matches!(
+                event,
+                PlaybackEvent::ScreenshotSaved(_) | PlaybackEvent::ScreenshotFailed(_)
+            )
+        })
+        .expect("screenshot outcome event");
+        match outcome {
+            PlaybackEvent::ScreenshotSaved(saved) => assert_eq!(saved, path),
+            PlaybackEvent::ScreenshotFailed(message) => {
+                panic!("screenshot {name} failed: {message}");
+            }
+            _ => unreachable!(),
+        }
+        let bytes = std::fs::read(&path).expect("screenshot file");
+        assert!(bytes.len() > 100, "screenshot should not be empty");
+        assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"), "valid PNG header");
+    }
+
+    // Video transform and color adjustments force immediate redraws while paused.
+    let before_transform = backend.frames().latest_generation();
+    backend
+        .send_command(PlaybackCommand::SetVideoTransform(VideoTransform {
+            rotation: VideoRotation::Deg90,
+            flip_h: true,
+            flip_v: true,
+            aspect: AspectRatio::Ratio4x3,
+        }))
+        .unwrap();
+    let _ = wait_for_frame(
+        &backend,
+        &frame_rx,
+        before_transform,
+        Duration::from_secs(5),
+    )
+    .expect("frame after SetVideoTransform while paused");
+    let before_color = backend.frames().latest_generation();
+    backend
+        .send_command(PlaybackCommand::SetVideoAdjustments(VideoAdjustments {
+            brightness: 20.0,
+            contrast: 15.0,
+            saturation: 10.0,
+            gamma: 5.0,
+            hue: -10.0,
+        }))
+        .unwrap();
+    let _ = wait_for_frame(&backend, &frame_rx, before_color, Duration::from_secs(5))
+        .expect("frame after SetVideoAdjustments while paused");
+
+    backend
+        .send_command(PlaybackCommand::SetAudioDelay(0.25))
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::SetAudioEqualizer(AudioEqualizer {
+            enabled: true,
+            preset: AudioEqPreset::Custom,
+            bands: [6.0, 4.0, 0.0, -1.0, -2.0],
+        }))
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::SetAudioEqualizer(AudioEqualizer::default()))
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::SetAudioDelay(0.0))
+        .unwrap();
+
+    // Surface any command failures/warnings that libmpv reported.
+    let deadline = Instant::now() + Duration::from_millis(500);
+    let mut failures = Vec::new();
+    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+        match events.recv_timeout(remaining) {
+            Ok(PlaybackEvent::Error(message)) => failures.push(format!("error: {message}")),
+            Ok(PlaybackEvent::Warning(message)) => failures.push(format!("warning: {message}")),
+            Ok(_) => {}
+            Err(RecvTimeoutError::Timeout) => break,
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "unexpected command failures: {failures:?}"
+    );
+
     backend.shutdown();
 }
 

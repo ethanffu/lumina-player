@@ -35,12 +35,26 @@ architecture is layered from day one for Windows, macOS and HarmonyOS NEXT.
   Play Now and Enqueue, mpv stream cache defaults, and a centered buffering pill driven by libmpv
   `paused-for-cache` / `cache-buffering-state`.
 - **Audio**: pitch-preserving `0.25x–4.0x` speed (`audio-pitch-correction=yes`, `scaletempo2`),
-  live audio track switching, and an audio-only "now playing" view with `lofty` tags, embedded
-  album artwork, gradient backdrop and spec badges (`FLAC · 96kHz · 24-bit · Stereo`).
+  live audio track switching, audio delay adjustment, a session-persistent 5-band equalizer with
+  presets (`Flat`, `Bass Boost`, `Vocal`, `Treble`, `Cinema`, `Rock`, `Custom`), and an audio-only
+  "now playing" view with `lofty` tags, embedded album artwork, gradient backdrop and spec badges
+  (`FLAC · 96kHz · 24-bit · Stereo`).
 - **Playback UX**: borderless dark IINA-style HUD that auto-hides after 2.5 s, progress and volume
-  sliders, speed / audio / dual-subtitle menus, OSD feedback, drag-and-drop, custom title bar with
-  window controls, edge resize handles, and a `StatsOverlay` (`I`) with codec, pixel format,
-  hwdec, FPS, dropped frames, renderer and audio diagnostics.
+  sliders, speed / audio / video / chapter / dual-subtitle menus, OSD feedback, drag-and-drop,
+  custom title bar with window controls, pin-to-top toggle, edge resize handles, and a
+  `StatsOverlay` (`I`) with codec, pixel format, hwdec, FPS, dropped frames, renderer and audio
+  diagnostics.
+- **Chapters & A-B loop**: container chapter parsing from libmpv `chapter-list`, subtle chapter
+  tick marks on the seek bar, a scrollable chapter menu with timestamps and Prev/Next navigation,
+  and a three-state A-B loop (`A → A–B → Clear`) with a translucent range highlight on the seek bar.
+- **Screenshots**: subtitles-included (`S`) and video-only (`Shift+S`) captures to
+  `~/Pictures/Lumina Player` (configurable directory and PNG/JPEG format in Settings), with a
+  rendered-frame fallback when libmpv cannot write the file directly.
+- **Frame stepping & video controls**: frame-by-frame stepping while paused (`.` / `,`),
+  per-file rotation, horizontal/vertical flip and aspect-ratio override, plus session-persistent
+  color adjustments (brightness, contrast, saturation, gamma, hue).
+- **Always on top**: EWMH `_NET_WM_STATE_ABOVE` pin toggle on X11 (`T` or the title-bar pin);
+  on Wayland the compositor window menu is opened with an OSD hint for compositor-managed pinning.
 - **Library**: playlists with repeat/shuffle modes, sibling media auto-scan, external subtitle
   discovery, SQLite (bundled) history and resume positions saved every 5 seconds plus on
   pause/switch/exit. Resume is ignored within the first 5 s or last 10 s of a file.
@@ -60,7 +74,7 @@ lumina-player/
 │   ├── lumina-core/          # Pure-Rust platform-agnostic core (no UI/OS deps)
 │   │   └── backend, state, playlist, storage, metadata, config
 │   ├── lumina-backend-mpv/   # libmpv engine, EGL/PBO renderer, SW fallback, FrameExchange
-│   ├── lumina-platform/      # MPRIS2, idle inhibit, IPC, portal dialogs, PlatformBridge
+│   ├── lumina-platform/      # MPRIS2, idle inhibit, IPC, portal dialogs, window EWMH, PlatformBridge
 │   ├── lumina-ui/            # GPUI 0.3 + gpui-component 1.0 player view and widgets
 │   └── lumina-app/           # `lumina-player` binary, CLI, packaging metadata
 ├── assets/                   # SVG icon, .desktop entry, AppStream metainfo
@@ -160,6 +174,13 @@ Environment variables:
 | `Ctrl+U` | Open URL / network stream |
 | `Ctrl+,` | Open Settings panel |
 | `N` / `P` | Next / previous item |
+| `PageUp` / `PageDown` | Previous / next chapter |
+| `B` / `Shift+B` | Cycle A-B loop (`A → A–B → Clear`) / clear A-B loop |
+| `S` / `Shift+S` | Screenshot with subtitles / video-only screenshot |
+| `.` / `,` | Step one frame forward / backward (when paused on video) |
+| `Shift+Z` / `Shift+X` | Audio delay -0.05 s / +0.05 s |
+| `R` | Rotate video 90° |
+| `T` | Toggle always-on-top (X11; opens compositor menu on Wayland) |
 | `Ctrl+Q` | Quit |
 
 Single left-click on the video/audio stage toggles playback and double-click toggles fullscreen.
@@ -187,6 +208,10 @@ codepage = "uchardet"
 delay_step = 0.1
 auto_load = true
 
+[screenshots]
+format = "png"              # png | jpeg
+# directory = "/path/to/screenshots"  # optional; default ~/Pictures/Lumina Player
+
 [keybindings]
 play_pause = "space"
 open_url = "ctrl-u"
@@ -194,8 +219,11 @@ open_settings = "ctrl-,"
 # ... any action from the keybindings table
 ```
 
-Existing configuration files without the new `default_repeat_mode`, `window_width` or
-`window_height` fields load with defaults. Embedded audio artwork is cached under
+Existing configuration files without the new `default_repeat_mode`, `window_width`,
+`window_height` or `[screenshots]` fields load with defaults. Screenshots default to
+`~/Pictures/Lumina Player` via the platform Pictures directory, falling back to
+`$XDG_DATA_HOME/lumina-player/screenshots`; filenames are sanitized and collision-free
+(`<title>-<timestamp>.<ext>`). Embedded audio artwork is cached under
 `$XDG_DATA_HOME/lumina-player/artwork-cache/` (64 most recent files) for MPRIS2 `mpris:artUrl`.
 
 `library.db` stores `playback_history` (resume position, preferred tracks, play count),
@@ -232,6 +260,11 @@ Existing configuration files without the new `default_repeat_mode`, `window_widt
 - **Single instance**: secondary invocations forward paths/`--enqueue` to the primary instance over
   `$XDG_RUNTIME_DIR/lumina-player.sock` and exit.
 - **Dialogs**: `rfd` xdg-desktop-portal async file/folder/subtitle pickers (no GTK dependency).
+- **Always on top**: on X11 (Xcb/Xlib) an EWMH `_NET_WM_STATE` ClientMessage toggles
+  `_NET_WM_STATE_ABOVE` via `x11rb` + `raw-window-handle`. Wayland has no client-side
+  always-on-top request: pressing `T`/the title-bar pin opens the compositor window menu and shows
+  the hint "Wayland: use window menu or compositor rule to pin"; right-clicking the title bar also
+  opens the window menu.
 
 ## Packaging (four Linux formats)
 
@@ -316,14 +349,18 @@ cargo test --workspace --locked
 cargo build --release --locked
 ```
 
-- `lumina-core`: 62 unit tests (state machine, auto-advance, resume boundaries, storage upserts and
-  queue persistence, metadata/artwork extraction, playlist/discovery, config parsing).
+- `lumina-core`: 83 unit tests (state machine, auto-advance, resume boundaries, storage upserts and
+  queue persistence, metadata/artwork extraction, playlist/discovery, config parsing, chapters,
+  A-B loop, video transforms/color adjustments, audio delay/5-band EQ and screenshot paths).
 - `lumina-backend-mpv`: unit tests + headless `ffmpeg`-generated integration tests covering the
   EGL/PBO GPU path, software fallback, resize, pause quiescence, seek, speed, volume/mute, resume
-  offset, EOF, audio-only playback, invalid media and clean shutdown.
+  offset, EOF, audio-only playback, invalid media, multi-chapter MKV chapter seeking, A-B loop,
+  paused frame stepping, both screenshot modes, video transforms/adjustments, audio delay/EQ and
+  clean shutdown.
 - `lumina-platform`: MPRIS mappings/metadata, IPC round-trip/conflict/stale-socket handling,
-  inhibitor lifecycle.
-- `lumina-ui`: keymap overrides, OSD expiry, aspect-ratio contain math, artwork decoding.
+  inhibitor lifecycle, always-on-top outcomes.
+- `lumina-ui`: all 38 keybindings parse/match config and action labels, scoping, keymap overrides,
+  OSD expiry, aspect-ratio contain math, artwork decoding.
 
 ### Manual verification checklist (Linux Wayland, e.g. niri/sway/GNOME)
 
