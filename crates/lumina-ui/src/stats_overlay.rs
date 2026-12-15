@@ -216,6 +216,29 @@ pub fn render_stats_overlay(
             t(Key::StatsToneMapping),
             i18n::tone_mapping_label(locale, snapshot.tone_mapping),
         ))
+        .child(line(
+            t(Key::StatsDeband),
+            t(if snapshot.deband { Key::On } else { Key::Off }),
+        ))
+        .child(line(
+            t(Key::StatsInterpolation),
+            t(if snapshot.interpolation {
+                Key::On
+            } else {
+                Key::Off
+            }),
+        ))
+        .child(line(
+            t(Key::StatsGlslShaders),
+            if snapshot.active_shaders.is_empty() {
+                t(Key::Off).to_string()
+            } else {
+                locale.fmt(
+                    Key::ShadersActiveCount,
+                    &[&snapshot.active_shaders.len().to_string()],
+                )
+            },
+        ))
         .child(line(t(Key::StatsHwRequested), requested))
         .child(line(t(Key::StatsHwActive), current))
         .child(line(t(Key::StatsRenderFps), format_fps(stats.fps, locale)))

@@ -1,0 +1,412 @@
+use super::*;
+
+fn filtered_global_hits(
+    hits: Vec<GlobalSearchHit>,
+    filter: Option<GlobalSearchKind>,
+) -> Vec<GlobalSearchHit> {
+    match filter {
+        None => hits,
+        Some(kind) => hits.into_iter().filter(|hit| hit.kind == kind).collect(),
+    }
+}
+
+fn kind_label(locale: Locale, kind: GlobalSearchKind) -> &'static str {
+    match kind {
+        GlobalSearchKind::Queue => i18n::translate(locale, Key::GlobalSearchQueue),
+        GlobalSearchKind::Library => i18n::translate(locale, Key::GlobalSearchLibrary),
+        GlobalSearchKind::Favorite => i18n::translate(locale, Key::GlobalSearchFavorites),
+        GlobalSearchKind::History => i18n::translate(locale, Key::GlobalSearchHistory),
+        GlobalSearchKind::SavedPlaylist => i18n::translate(locale, Key::GlobalSearchSaved),
+    }
+}
+
+pub(crate) fn render_global_search(
+    view: &PlayerView,
+    modal: &GlobalSearchModal,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    let locale = view.locale;
+    let palette = palette(cx, &view.controller.config().appearance);
+    let query = modal.input.read(cx).value().trim().to_string();
+    let hits = filtered_global_hits(view.controller.global_search(&query), modal.filter);
+    let selected = modal.selected.min(hits.len().saturating_sub(1));
+
+    let filters = [
+        (None, Key::All),
+        (Some(GlobalSearchKind::Queue), Key::GlobalSearchQueue),
+        (Some(GlobalSearchKind::Library), Key::GlobalSearchLibrary),
+        (Some(GlobalSearchKind::Favorite), Key::GlobalSearchFavorites),
+        (Some(GlobalSearchKind::History), Key::GlobalSearchHistory),
+        (
+            Some(GlobalSearchKind::SavedPlaylist),
+            Key::GlobalSearchSaved,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, (kind, key))| {
+        let active = modal.filter == kind;
+        choice_button(
+            ("global-search-filter", index),
+            i18n::translate(locale, key),
+            active,
+            palette,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if let Some(Modal::GlobalSearch(modal)) = &mut this.modal {
+                modal.filter = kind;
+                modal.selected = 0;
+            }
+            cx.notify();
+        }))
+    })
+    .collect::<Vec<_>>();
+
+    let rows = if hits.is_empty() {
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(4.))
+            .py(px(28.))
+            .text_center()
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(TEXT)
+                    .child(i18n::translate(locale, Key::GlobalSearchNoResults)),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(TEXT_MUTED)
+                    .child(i18n::translate(locale, Key::GlobalSearchNoResultsHint)),
+            )
+            .into_any_element()
+    } else {
+        let rows = hits.iter().cloned().enumerate().map(|(index, hit)| {
+            let is_selected = index == selected;
+            let hit_clone = hit.clone();
+            let hit_enqueue = hit.clone();
+            let mut row = div()
+                .id(("global-search-row", index))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.))
+                .px(px(8.))
+                .py(px(6.))
+                .rounded_md()
+                .cursor_pointer()
+                .when(is_selected, |el| el.bg(palette.accent_soft_bg))
+                .hover(move |style| style.bg(hsla(0.0, 0.0, 1.0, 0.08)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.play_global_search_hit(&hit_clone, false, window, cx);
+                }))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .px(px(6.))
+                        .py(px(1.))
+                        .rounded_md()
+                        .bg(palette.accent_soft_bg)
+                        .text_size(px(9.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(palette.accent)
+                        .child(kind_label(locale, hit.kind)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .gap(px(1.))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(12.5))
+                                .font_weight(if is_selected {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(TEXT)
+                                .child(if hit.title.trim().is_empty() {
+                                    hit.uri.clone()
+                                } else {
+                                    hit.title.clone()
+                                }),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(10.5))
+                                .text_color(TEXT_MUTED)
+                                .child(hit.subtitle.clone()),
+                        ),
+                );
+            let hit_play = hit.clone();
+            row = row
+                .child(
+                    modal_button(
+                        ("global-search-play", index),
+                        i18n::translate(locale, Key::Play),
+                        false,
+                        palette,
+                    )
+                    .h(px(24.))
+                    .px(px(8.))
+                    .text_size(px(10.5))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.play_global_search_hit(&hit_play, false, window, cx);
+                    })),
+                )
+                .child(
+                    modal_button(
+                        ("global-search-enqueue", index),
+                        i18n::translate(locale, Key::GlobalSearchEnqueue),
+                        false,
+                        palette,
+                    )
+                    .h(px(24.))
+                    .px(px(8.))
+                    .text_size(px(10.5))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.play_global_search_hit(&hit_enqueue, true, window, cx);
+                    })),
+                );
+            row.into_any_element()
+        });
+        div()
+            .id("global-search-scroll")
+            .flex_1()
+            .min_h(px(0.))
+            .max_h(px(320.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .children(rows)
+            .into_any_element()
+    };
+
+    let body = div()
+        .px(px(18.))
+        .pb(px(10.))
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(
+            div()
+                .w_full()
+                .child(Input::new(&modal.input).w_full().cleanable(true)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(filters),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .text_size(px(10.5))
+                .text_color(TEXT_MUTED)
+                .child(locale.fmt(Key::GlobalSearchResults, &[&hits.len().to_string()]))
+                .child(i18n::translate(locale, Key::GlobalSearchPlayHint)),
+        )
+        .child(rows)
+        .into_any_element();
+    let footer = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.))
+        .child(div().ml_auto())
+        .child(
+            modal_button(
+                "global-search-close",
+                i18n::translate(locale, Key::Close),
+                false,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.close_modal(window, cx);
+            })),
+        )
+        .into_any_element();
+
+    modal_shell(
+        i18n::translate(locale, Key::GlobalSearchTitle),
+        Some(i18n::translate(locale, Key::GlobalSearchSubtitle)),
+        620.0,
+        None,
+        body,
+        footer,
+        palette,
+    )
+}
+
+impl PlayerView {
+    fn global_search_hits_for_modal(
+        &self,
+        cx: &Context<Self>,
+        modal: &GlobalSearchModal,
+    ) -> Vec<GlobalSearchHit> {
+        let query = modal.input.read(cx).value().trim().to_string();
+        filtered_global_hits(self.controller.global_search(&query), modal.filter)
+    }
+
+    fn activate_global_search_selection(
+        &mut self,
+        enqueue: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Modal::GlobalSearch(modal)) = self.modal.as_ref() else {
+            return;
+        };
+        let hits = self.global_search_hits_for_modal(cx, modal);
+        let selected = modal.selected.min(hits.len().saturating_sub(1));
+        let Some(hit) = hits.get(selected).cloned() else {
+            return;
+        };
+        self.play_global_search_hit(&hit, enqueue, window, cx);
+    }
+
+    pub(crate) fn play_global_search_hit(
+        &mut self,
+        hit: &GlobalSearchHit,
+        enqueue: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_modal(window, cx);
+        let events = if hit.kind == GlobalSearchKind::SavedPlaylist {
+            match hit.playlist_id {
+                Some(id) => {
+                    if enqueue {
+                        let items = self.controller.saved_playlist_items(id);
+                        self.controller.open_resolved_items(items, true)
+                    } else {
+                        self.controller.load_saved_playlist(id)
+                    }
+                }
+                None => Vec::new(),
+            }
+        } else if let Some(source) = hit.source.clone() {
+            if enqueue {
+                self.controller.enqueue_sources(vec![source])
+            } else if hit.kind == GlobalSearchKind::Queue
+                && let Some(index) = self.controller.playlist().index_of(&source)
+            {
+                self.controller.play_index(index)
+            } else {
+                self.controller.open_source(source)
+            }
+        } else {
+            Vec::new()
+        };
+        self.apply_and_show(events, cx);
+    }
+
+    pub(crate) fn open_global_search_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_menu = None;
+        self.context_menu = None;
+        let locale = self.locale;
+        let placeholder = i18n::translate(locale, Key::GlobalSearchPlaceholder);
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    this.activate_global_search_selection(false, window, cx);
+                }
+                InputEvent::Change => {
+                    if let Some(Modal::GlobalSearch(modal)) = &mut this.modal {
+                        modal.selected = 0;
+                    }
+                    cx.notify();
+                }
+                _ => {}
+            },
+        );
+        let weak = cx.weak_entity();
+        let keystroke_subscription = cx.intercept_keystrokes(move |event, window, cx| {
+            let key = event.keystroke.key.as_str();
+            if !matches!(key, "up" | "down" | "enter" | "escape" | "esc") {
+                return;
+            }
+            let shift = event.keystroke.modifiers.shift;
+            let handled = weak
+                .update(cx, |this, cx| {
+                    if !matches!(this.modal, Some(Modal::GlobalSearch(_))) {
+                        return false;
+                    }
+                    match key {
+                        "escape" | "esc" => {
+                            this.close_modal(window, cx);
+                            true
+                        }
+                        "up" => {
+                            if let Some(Modal::GlobalSearch(modal)) = &mut this.modal {
+                                modal.selected = modal.selected.saturating_sub(1);
+                            }
+                            cx.notify();
+                            true
+                        }
+                        "down" => {
+                            let hits = match this.modal.as_ref() {
+                                Some(Modal::GlobalSearch(modal)) => {
+                                    let query = modal.input.read(cx).value().trim().to_string();
+                                    filtered_global_hits(
+                                        this.controller.global_search(&query),
+                                        modal.filter,
+                                    )
+                                }
+                                _ => Vec::new(),
+                            };
+                            if let Some(Modal::GlobalSearch(modal)) = &mut this.modal {
+                                if !hits.is_empty() {
+                                    modal.selected = (modal.selected + 1).min(hits.len() - 1);
+                                }
+                            }
+                            cx.notify();
+                            true
+                        }
+                        "enter" => {
+                            this.activate_global_search_selection(shift, window, cx);
+                            true
+                        }
+                        _ => false,
+                    }
+                })
+                .unwrap_or(false);
+            if handled {
+                cx.stop_propagation();
+            }
+        });
+        self.modal = Some(Modal::GlobalSearch(GlobalSearchModal {
+            input: input.clone(),
+            filter: None,
+            selected: 0,
+            _subscription: subscription,
+            _keystroke_subscription: keystroke_subscription,
+        }));
+        input.update(cx, |state, cx| state.focus(window, cx));
+        cx.notify();
+    }
+}

@@ -196,17 +196,27 @@ impl EglHeadless {
                 ?err,
                 "surfaceless eglMakeCurrent failed; creating a 1x1 pbuffer"
             );
-            let pbuffer = core
-                .egl
-                .create_pbuffer_surface(
-                    display,
-                    config,
-                    &[egl::WIDTH, 1, egl::HEIGHT, 1, egl::NONE],
-                )
-                .map_err(|err| format!("eglCreatePbufferSurface failed: {err:?}"))?;
-            core.egl
-                .make_current(display, Some(pbuffer), Some(pbuffer), Some(context))
-                .map_err(|err| format!("eglMakeCurrent(pbuffer) failed: {err:?}"))?;
+            let pbuffer = match core.egl.create_pbuffer_surface(
+                display,
+                config,
+                &[egl::WIDTH, 1, egl::HEIGHT, 1, egl::NONE],
+            ) {
+                Ok(pbuffer) => pbuffer,
+                Err(err) => {
+                    let _ = core.egl.destroy_context(display, context);
+                    let _ = core.egl.terminate(display);
+                    return Err(format!("eglCreatePbufferSurface failed: {err:?}"));
+                }
+            };
+            if let Err(err) =
+                core.egl
+                    .make_current(display, Some(pbuffer), Some(pbuffer), Some(context))
+            {
+                let _ = core.egl.destroy_surface(display, pbuffer);
+                let _ = core.egl.destroy_context(display, context);
+                let _ = core.egl.terminate(display);
+                return Err(format!("eglMakeCurrent(pbuffer) failed: {err:?}"));
+            }
             surface = Some(pbuffer);
         }
 
@@ -256,10 +266,10 @@ impl Drop for EglHeadless {
         // All GL objects and the mpv render context are dropped before this
         // type (see `EglRenderer` field order), so the context can go away.
         let _ = self.core.egl.make_current(self.display, None, None, None);
-        let _ = self.core.egl.destroy_context(self.display, self.context);
         if let Some(surface) = self.surface {
             let _ = self.core.egl.destroy_surface(self.display, surface);
         }
+        let _ = self.core.egl.destroy_context(self.display, self.context);
         let _ = self.core.egl.terminate(self.display);
     }
 }
@@ -442,7 +452,11 @@ impl<'a> EglRenderer<'a> {
         self.resources = Some(resources);
         self.width = width;
         self.height = height;
-        self.pending = None;
+        if self.pending.take().is_some() {
+            // Complete the swap for the discarded in-flight frame so mpv does
+            // not stall waiting for the previous readback to be acknowledged.
+            self.render_ctx.report_swap();
+        }
         self.next_pbo = 0;
         let _ = &self.gl_ctx;
         Ok(())
@@ -462,10 +476,12 @@ impl<'a> EglRenderer<'a> {
             return Ok(());
         };
         let Some(resources) = self.resources.as_ref() else {
+            self.render_ctx.report_swap();
             return Ok(());
         };
         if pending.width != resources.width || pending.height != resources.height {
             // Target was resized while this readback was in flight.
+            self.render_ctx.report_swap();
             return Ok(());
         }
         let byte_len = resources.byte_len;

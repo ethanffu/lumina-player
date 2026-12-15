@@ -1,0 +1,632 @@
+use super::*;
+
+pub(crate) fn render_settings(
+    view: &PlayerView,
+    modal: &SettingsModal,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    let locale = view.locale;
+    let palette = palette(cx, &view.controller.config().appearance);
+    let tabs = [
+        (SettingsTab::Playback, Key::TabPlayback),
+        (SettingsTab::Subtitles, Key::TabSubtitles),
+        (SettingsTab::Network, Key::TabNetwork),
+        (SettingsTab::Appearance, Key::TabAppearance),
+        (SettingsTab::Shortcuts, Key::TabShortcuts),
+        (SettingsTab::Stats, Key::TabStats),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, (tab, key))| {
+        let active = modal.tab == tab;
+        choice_button(
+            ("settings-tab", index),
+            i18n::translate(locale, key),
+            active,
+            palette,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if let Some(Modal::Settings(settings)) = &mut this.modal {
+                settings.tab = tab;
+                if tab != SettingsTab::Stats {
+                    settings.confirm_reset_stats = false;
+                }
+            }
+            cx.notify();
+        }))
+    })
+    .collect::<Vec<_>>();
+
+    let tab_content = match modal.tab {
+        SettingsTab::Playback => render_playback_tab(modal, locale, palette, cx),
+        SettingsTab::Subtitles => render_subtitles_tab(modal, locale, palette, cx),
+        SettingsTab::Network => render_network_tab(modal, locale, palette, cx),
+        SettingsTab::Appearance => render_appearance_tab(modal, locale, palette, cx),
+        SettingsTab::Shortcuts => render_shortcuts_tab(modal, locale, palette, cx),
+        SettingsTab::Stats => render_stats_tab(view, modal, locale, palette, cx),
+    };
+
+    let body = div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h(px(0.))
+        .gap(px(10.))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .flex_wrap()
+                .gap(px(6.))
+                .px(px(18.))
+                .pb(px(2.))
+                .children(tabs),
+        )
+        .child(tab_content)
+        .into_any_element();
+
+    let footer = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.))
+        .child(
+            modal_button(
+                "settings-reset",
+                i18n::translate(locale, Key::ResetDefaults),
+                false,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.reset_settings_modal(window, cx);
+            })),
+        )
+        .child(div().ml_auto())
+        .child(
+            modal_button(
+                "settings-cancel",
+                i18n::translate(locale, Key::Cancel),
+                false,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.close_modal(window, cx);
+            })),
+        )
+        .child(
+            modal_button(
+                "settings-save",
+                i18n::translate(locale, Key::SaveApply),
+                true,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.save_settings_modal(window, cx);
+            })),
+        )
+        .into_any_element();
+
+    modal_shell(
+        i18n::translate(locale, Key::SettingsTitle),
+        Some(i18n::translate(locale, Key::SettingsSubtitle)),
+        680.0,
+        Some(560.0),
+        body,
+        footer,
+        palette,
+    )
+}
+
+impl PlayerView {
+    pub(crate) fn open_settings_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_menu = None;
+        self.context_menu = None;
+        let locale = self.locale;
+        let config = self.controller.config().clone();
+        let subtitle_font = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Noto Sans CJK SC")
+                .default_value(config.subtitles.font.clone())
+        });
+        let mut subscriptions = Vec::new();
+        subscriptions
+            .push(cx.subscribe(&subtitle_font, |_this, _, _: &InputEvent, cx| cx.notify()));
+
+        let ytdl_path_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(i18n::translate(locale, Key::SettingsYtdlPathPlaceholder))
+                .default_value(
+                    config
+                        .network
+                        .ytdl_path
+                        .as_ref()
+                        .map(|path| path.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                )
+        });
+        let proxy_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(i18n::translate(locale, Key::SettingsProxyPlaceholder))
+                .default_value(config.network.proxy.clone().unwrap_or_default())
+        });
+        let user_agent_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(i18n::translate(locale, Key::SettingsUserAgentPlaceholder))
+                .default_value(config.network.user_agent.clone().unwrap_or_default())
+        });
+        let referrer_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(i18n::translate(locale, Key::SettingsReferrerPlaceholder))
+                .default_value(config.network.referrer.clone().unwrap_or_default())
+        });
+        let headers_initial = config
+            .network
+            .headers
+            .iter()
+            .map(|(name, value)| format!("{name}: {value}"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        let headers_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(i18n::translate(locale, Key::SettingsHeadersPlaceholder))
+                .default_value(headers_initial)
+        });
+        let chapter_skip_intro = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("op, opening, intro, prologue, 片头, 片头曲, 主题曲")
+                .default_value(config.chapter_skip.intro_patterns.join(", "))
+        });
+        let chapter_skip_outro = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(
+                    "ed, ending, outro, credits, preview, next episode, 片尾, 片尾曲, 下集预告",
+                )
+                .default_value(config.chapter_skip.outro_patterns.join(", "))
+        });
+        let preferred_audio_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("ja,zh,en")
+                .default_value(config.audio.preferred_languages.clone())
+        });
+        let preferred_subtitle_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("zh,chs,chi,sc,en")
+                .default_value(config.subtitles.preferred_languages.clone())
+        });
+        for input in [
+            &ytdl_path_input,
+            &proxy_input,
+            &user_agent_input,
+            &referrer_input,
+            &headers_input,
+            &chapter_skip_intro,
+            &chapter_skip_outro,
+            &preferred_audio_input,
+            &preferred_subtitle_input,
+        ] {
+            subscriptions.push(cx.subscribe(input, |_this, _, _: &InputEvent, cx| cx.notify()));
+        }
+
+        let resolved = config.resolved_keybindings();
+        let shortcut_inputs = ACTION_LABELS
+            .iter()
+            .map(|(action, label)| {
+                let chord = resolved.get(*action).cloned().unwrap_or_default();
+                let input = cx.new(|cx| InputState::new(window, cx).default_value(chord));
+                subscriptions
+                    .push(cx.subscribe(&input, |_this, _, _: &InputEvent, cx| cx.notify()));
+                (action.to_string(), label.to_string(), input)
+            })
+            .collect();
+        self.modal = Some(Modal::Settings(Box::new(SettingsModal {
+            tab: SettingsTab::Playback,
+            hwdec: config.hwdec,
+            deinterlace: config.video.deinterlace,
+            tone_mapping: config.video.tone_mapping,
+            deband: config.video.deband,
+            interpolation: config.video.interpolation,
+            active_shaders: config.video.active_shaders.clone(),
+            shader_presets: config.video.shader_presets.clone(),
+            discovered_shaders: discover_shader_files(&shaders_dir()),
+            chapter_skip_mode: config.chapter_skip.mode,
+            chapter_skip_intro,
+            chapter_skip_outro,
+            preferred_audio_input,
+            preferred_subtitle_input,
+            audio_normalization: config.audio.normalization,
+            resume_playback: config.resume_playback,
+            seek_thumbnails: config.seek_thumbnails,
+            repeat_mode: config.default_repeat_mode,
+            volume: config.volume,
+            speed: config.speed,
+            subtitle_auto_load: config.subtitles.auto_load,
+            subtitle_font,
+            subtitle_font_size: config.subtitles.font_size,
+            subtitle_secondary_font_size: config.subtitles.secondary_font_size,
+            subtitle_codepage: config.subtitles.codepage.clone(),
+            subtitle_delay_step: config.subtitles.delay_step,
+            subtitle_scale: config.subtitles.scale,
+            subtitle_pos: config.subtitles.pos,
+            subtitle_color: config.subtitles.color.clone(),
+            subtitle_border_size: config.subtitles.border_size,
+            subtitle_bg_opacity: config.subtitles.bg_opacity,
+            subtitle_bold: config.subtitles.bold,
+            subtitle_override_ass: config.subtitles.override_ass,
+            screenshot_directory: config.screenshots.directory.clone(),
+            screenshot_format: config.screenshots.format,
+            ytdl_enabled: config.network.ytdl_enabled,
+            ytdl_path_input,
+            ytdl_quality: config.network.ytdl_quality,
+            proxy_input,
+            user_agent_input,
+            referrer_input,
+            headers_input,
+            cache_max_mib: config.network.cache_max_mib,
+            readahead_secs: config.network.readahead_secs,
+            language: config.appearance.language,
+            theme_mode: config.appearance.theme_mode,
+            accent_color: config.appearance.accent_color,
+            hud_opacity: config.appearance.hud_opacity,
+            hud_auto_hide_secs: config.appearance.hud_auto_hide_secs,
+            mini_player_always_on_top: config.appearance.mini_player_always_on_top,
+            confirm_reset_stats: false,
+            shortcut_inputs,
+            _subscriptions: subscriptions,
+        })));
+        window.focus(&self.modal_focus_handle, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn import_shaders_dialog(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let Some(files) = lumina_platform::dialog::pick_shader_files().await else {
+                return;
+            };
+            let dir = shaders_dir();
+            let copied = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut copied = Vec::new();
+                    if std::fs::create_dir_all(&dir).is_err() {
+                        return copied;
+                    }
+                    for source in files {
+                        if !is_shader_path(&source) {
+                            continue;
+                        }
+                        let Some(file_name) = source.file_name() else {
+                            continue;
+                        };
+                        let mut target = dir.join(file_name);
+                        let stem = source
+                            .file_stem()
+                            .map(|value| value.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "shader".to_string());
+                        let extension = source
+                            .extension()
+                            .map(|value| value.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "glsl".to_string());
+                        let mut suffix = 1u32;
+                        while target.exists() && target != source {
+                            target = dir.join(format!("{stem}-{suffix}.{extension}"));
+                            suffix += 1;
+                        }
+                        if target == source || std::fs::copy(&source, &target).is_ok() {
+                            copied.push(target);
+                        }
+                    }
+                    copied
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let count = copied.len();
+                if let Some(Modal::Settings(settings)) = &mut this.modal {
+                    settings.discovered_shaders = discover_shader_files(&shaders_dir());
+                    for path in copied {
+                        let path_string = path.to_string_lossy().into_owned();
+                        if !settings.active_shaders.contains(&path_string) {
+                            settings.active_shaders.push(path_string);
+                        }
+                    }
+                }
+                if count > 0 {
+                    this.osd.show(
+                        this.locale.fmt(Key::ShadersImported, &[&count.to_string()]),
+                        Instant::now(),
+                    );
+                    if this.is_software_renderer() {
+                        this.osd.show(
+                            i18n::translate(this.locale, Key::ShadersSoftwareNote),
+                            Instant::now(),
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn rescan_shaders(&mut self, cx: &mut Context<Self>) {
+        if let Some(Modal::Settings(settings)) = &mut self.modal {
+            settings.discovered_shaders = discover_shader_files(&shaders_dir());
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn pick_screenshot_folder(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            if let Some(folder) = lumina_platform::dialog::pick_folder().await {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(Modal::Settings(settings)) = &mut this.modal {
+                        settings.screenshot_directory = Some(folder);
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn reset_settings_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let defaults = Config::default();
+        let locale = self.locale;
+        let Some(Modal::Settings(settings)) = self.modal.as_mut() else {
+            return;
+        };
+        settings.hwdec = defaults.hwdec;
+        settings.deinterlace = defaults.video.deinterlace;
+        settings.tone_mapping = defaults.video.tone_mapping;
+        settings.deband = defaults.video.deband;
+        settings.interpolation = defaults.video.interpolation;
+        settings.active_shaders = defaults.video.active_shaders.clone();
+        settings.shader_presets = defaults.video.shader_presets.clone();
+        settings.discovered_shaders = discover_shader_files(&shaders_dir());
+        settings.chapter_skip_mode = defaults.chapter_skip.mode;
+        settings.audio_normalization = defaults.audio.normalization;
+        settings.resume_playback = defaults.resume_playback;
+        settings.seek_thumbnails = defaults.seek_thumbnails;
+        settings.repeat_mode = defaults.default_repeat_mode;
+        settings.volume = defaults.volume;
+        settings.speed = defaults.speed;
+        settings.subtitle_auto_load = defaults.subtitles.auto_load;
+        settings.subtitle_font_size = defaults.subtitles.font_size;
+        settings.subtitle_secondary_font_size = defaults.subtitles.secondary_font_size;
+        settings.subtitle_codepage = defaults.subtitles.codepage.clone();
+        settings.subtitle_delay_step = defaults.subtitles.delay_step;
+        settings.subtitle_scale = defaults.subtitles.scale;
+        settings.subtitle_pos = defaults.subtitles.pos;
+        settings.subtitle_color = defaults.subtitles.color.clone();
+        settings.subtitle_border_size = defaults.subtitles.border_size;
+        settings.subtitle_bg_opacity = defaults.subtitles.bg_opacity;
+        settings.subtitle_bold = defaults.subtitles.bold;
+        settings.subtitle_override_ass = defaults.subtitles.override_ass;
+        settings.screenshot_directory = defaults.screenshots.directory.clone();
+        settings.screenshot_format = defaults.screenshots.format;
+        settings.ytdl_enabled = defaults.network.ytdl_enabled;
+        settings.ytdl_quality = defaults.network.ytdl_quality;
+        settings.cache_max_mib = defaults.network.cache_max_mib;
+        settings.readahead_secs = defaults.network.readahead_secs;
+        settings.language = defaults.appearance.language;
+        settings.theme_mode = defaults.appearance.theme_mode;
+        settings.accent_color = defaults.appearance.accent_color;
+        settings.hud_opacity = defaults.appearance.hud_opacity;
+        settings.hud_auto_hide_secs = defaults.appearance.hud_auto_hide_secs;
+        settings.mini_player_always_on_top = defaults.appearance.mini_player_always_on_top;
+        settings.subtitle_font.update(cx, |state, cx| {
+            state.set_value(defaults.subtitles.font.clone(), window, cx);
+        });
+        settings.ytdl_path_input.update(cx, |state, cx| {
+            state.set_value(
+                defaults
+                    .network
+                    .ytdl_path
+                    .as_ref()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                window,
+                cx,
+            );
+        });
+        settings.proxy_input.update(cx, |state, cx| {
+            state.set_value(
+                defaults.network.proxy.clone().unwrap_or_default(),
+                window,
+                cx,
+            );
+        });
+        settings.user_agent_input.update(cx, |state, cx| {
+            state.set_value(
+                defaults.network.user_agent.clone().unwrap_or_default(),
+                window,
+                cx,
+            );
+        });
+        settings.referrer_input.update(cx, |state, cx| {
+            state.set_value(
+                defaults.network.referrer.clone().unwrap_or_default(),
+                window,
+                cx,
+            );
+        });
+        settings.headers_input.update(cx, |state, cx| {
+            state.set_value(String::new(), window, cx);
+        });
+        settings.chapter_skip_intro.update(cx, |state, cx| {
+            state.set_value(defaults.chapter_skip.intro_patterns.join(", "), window, cx);
+        });
+        settings.chapter_skip_outro.update(cx, |state, cx| {
+            state.set_value(defaults.chapter_skip.outro_patterns.join(", "), window, cx);
+        });
+        settings.preferred_audio_input.update(cx, |state, cx| {
+            state.set_value(defaults.audio.preferred_languages.clone(), window, cx);
+        });
+        settings.preferred_subtitle_input.update(cx, |state, cx| {
+            state.set_value(defaults.subtitles.preferred_languages.clone(), window, cx);
+        });
+        let resolved = defaults.resolved_keybindings();
+        for (action, _label, input) in &settings.shortcut_inputs {
+            let chord = resolved.get(action).cloned().unwrap_or_default();
+            input.update(cx, |state, cx| state.set_value(chord, window, cx));
+        }
+        let next_locale = Locale::from_language(settings.language);
+        if next_locale != locale {
+            self.locale = next_locale;
+            self.refresh_placeholders(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn save_settings_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let defaults = default_keybindings();
+        let mut next = self.controller.config().clone();
+        let invalid_error = {
+            let Some(Modal::Settings(settings)) = self.modal.as_ref() else {
+                return;
+            };
+            let mut keybindings = BTreeMap::new();
+            let mut error = None;
+            for (action, label, input) in &settings.shortcut_inputs {
+                let chord = input.read(cx).value().trim().to_string();
+                if !keymap::validate_chord(&chord) {
+                    error = Some(
+                        self.locale
+                            .fmt(Key::InvalidShortcut, &[label, &format!("'{chord}'")]),
+                    );
+                    break;
+                }
+                if defaults.get(action).map(String::as_str) != Some(chord.as_str()) {
+                    keybindings.insert(action.clone(), chord);
+                }
+            }
+            if error.is_none() {
+                let font = settings.subtitle_font.read(cx).value().trim().to_string();
+                next.hwdec = settings.hwdec;
+                next.video.deinterlace = settings.deinterlace;
+                next.video.tone_mapping = settings.tone_mapping;
+                next.video.deband = settings.deband;
+                next.video.interpolation = settings.interpolation;
+                next.video.active_shaders = settings.active_shaders.clone();
+                next.video.shader_presets = settings.shader_presets.clone();
+                let split_patterns = |value: String| -> Vec<String> {
+                    value
+                        .split(',')
+                        .map(|part| part.trim().to_string())
+                        .filter(|part| !part.is_empty())
+                        .collect()
+                };
+                next.chapter_skip = ChapterSkipConfig {
+                    mode: settings.chapter_skip_mode,
+                    intro_patterns: split_patterns(
+                        settings.chapter_skip_intro.read(cx).value().to_string(),
+                    ),
+                    outro_patterns: split_patterns(
+                        settings.chapter_skip_outro.read(cx).value().to_string(),
+                    ),
+                };
+                next.audio.preferred_languages =
+                    settings.preferred_audio_input.read(cx).value().to_string();
+                next.subtitles.preferred_languages = settings
+                    .preferred_subtitle_input
+                    .read(cx)
+                    .value()
+                    .to_string();
+                next.audio.normalization = settings.audio_normalization;
+                next.resume_playback = settings.resume_playback;
+                next.seek_thumbnails = settings.seek_thumbnails;
+                next.default_repeat_mode = settings.repeat_mode;
+                next.volume = settings.volume;
+                next.speed = settings.speed;
+                next.subtitles.auto_load = settings.subtitle_auto_load;
+                next.subtitles.font = font;
+                next.subtitles.font_size = settings.subtitle_font_size;
+                next.subtitles.secondary_font_size = settings.subtitle_secondary_font_size;
+                next.subtitles.codepage = settings.subtitle_codepage.clone();
+                next.subtitles.delay_step = settings.subtitle_delay_step;
+                next.subtitles.scale = settings.subtitle_scale;
+                next.subtitles.pos = settings.subtitle_pos;
+                next.subtitles.color = settings.subtitle_color.clone();
+                next.subtitles.border_size = settings.subtitle_border_size;
+                next.subtitles.bg_opacity = settings.subtitle_bg_opacity;
+                next.subtitles.bold = settings.subtitle_bold;
+                next.subtitles.override_ass = settings.subtitle_override_ass;
+                next.screenshots.directory = settings.screenshot_directory.clone();
+                next.screenshots.format = settings.screenshot_format;
+                next.keybindings = keybindings;
+
+                let ytdl_path = settings.ytdl_path_input.read(cx).value().trim().to_string();
+                let proxy = settings.proxy_input.read(cx).value().trim().to_string();
+                let user_agent = settings
+                    .user_agent_input
+                    .read(cx)
+                    .value()
+                    .trim()
+                    .to_string();
+                let referrer = settings.referrer_input.read(cx).value().trim().to_string();
+                let headers_raw = settings.headers_input.read(cx).value().to_string();
+                next.network = NetworkConfig {
+                    ytdl_enabled: settings.ytdl_enabled,
+                    ytdl_path: if ytdl_path.is_empty() {
+                        None
+                    } else {
+                        Some(PathBuf::from(ytdl_path))
+                    },
+                    ytdl_quality: settings.ytdl_quality,
+                    proxy: (!proxy.is_empty()).then_some(proxy),
+                    user_agent: (!user_agent.is_empty()).then_some(user_agent),
+                    referrer: (!referrer.is_empty()).then_some(referrer),
+                    headers: parse_custom_headers(&headers_raw),
+                    cache_max_mib: settings.cache_max_mib,
+                    readahead_secs: settings.readahead_secs,
+                };
+                next.appearance.language = settings.language;
+                next.appearance.theme_mode = settings.theme_mode;
+                next.appearance.accent_color = settings.accent_color;
+                next.appearance.hud_opacity = settings.hud_opacity;
+                next.appearance.hud_auto_hide_secs = settings.hud_auto_hide_secs;
+                next.appearance.mini_player_always_on_top = settings.mini_player_always_on_top;
+            }
+            error
+        };
+        if let Some(error) = invalid_error {
+            self.osd.show(error, Instant::now());
+            self.controls_visible = true;
+            cx.notify();
+            return;
+        }
+        match self.controller.update_config(next) {
+            Ok(events) => {
+                let config = self.controller.config().clone();
+                apply_theme_mode(config.appearance.theme_mode, window, cx);
+                self.locale = Locale::from_language(config.appearance.language);
+                self.refresh_placeholders(window, cx);
+                keymap::register(cx, &config);
+                let software_shader_note =
+                    !config.video.active_shaders.is_empty() && self.is_software_renderer();
+                self.close_modal(window, cx);
+                self.apply_and_show(events, cx);
+                if software_shader_note {
+                    self.osd.show(
+                        i18n::translate(self.locale, Key::ShadersSoftwareNote),
+                        Instant::now(),
+                    );
+                    self.controls_visible = true;
+                    cx.notify();
+                }
+            }
+            Err(err) => {
+                self.osd.show(
+                    self.locale
+                        .fmt(Key::FailedSaveSettings, &[&err.to_string()]),
+                    Instant::now(),
+                );
+                self.controls_visible = true;
+                cx.notify();
+            }
+        }
+    }
+}

@@ -3,7 +3,7 @@
 //! Defaults follow the desktop player conventions documented in the README
 //! and can be overridden through `[keybindings]` in `config.toml`.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
 use gpui::{App, KeyBinding, Keystroke, actions};
@@ -62,6 +62,12 @@ actions!(
         SubtitleScaleUp,
         SubtitleScaleDown,
         ToggleSleepTimer,
+        ToggleSubVisibility,
+        SubSeekPrev,
+        SubSeekNext,
+        ToggleDeband,
+        OpenMediaInfo,
+        SkipChapter,
         Quit,
     ]
 );
@@ -69,25 +75,66 @@ actions!(
 /// Key context that contains every playback-scoped binding.
 pub const PLAYER_KEY_CONTEXT: &str = "LuminaPlayer";
 
-fn intern_chord(chord: &str) -> &'static str {
+/// Maximum accepted user-entered chord length (printable ASCII characters).
+pub const MAX_CHORD_LEN: usize = 64;
+/// Upper bound for interned chord strings so typing invalid/partial chords in
+/// Settings cannot leak unbounded memory.
+pub const MAX_INTERNED_CHORDS: usize = 512;
+
+fn is_valid_chord_format(chord: &str) -> bool {
+    !chord.is_empty()
+        && chord.chars().count() <= MAX_CHORD_LEN
+        && chord
+            .chars()
+            .all(|ch| ch.is_ascii() && ch.is_ascii_graphic() && !ch.is_ascii_whitespace())
+}
+
+fn intern_chord(chord: &str) -> Option<&'static str> {
+    let chord = chord.trim();
+    if !is_valid_chord_format(chord) {
+        return None;
+    }
     static INTERNED: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
     let cache = INTERNED.get_or_init(|| Mutex::new(HashSet::new()));
     let mut cache = cache
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(existing) = cache.get(chord) {
-        return existing;
+        return Some(existing);
+    }
+    if cache.len() >= MAX_INTERNED_CHORDS {
+        return None;
     }
     let leaked: &'static str = Box::leak(chord.to_string().into_boxed_str());
     cache.insert(leaked);
-    leaked
+    Some(leaked)
 }
 
 /// Validate a key chord with [`gpui::Keystroke::parse`]. Used by the Settings
 /// panel for live validation of editable shortcuts.
 pub fn validate_chord(chord: &str) -> bool {
     let chord = chord.trim();
-    !chord.is_empty() && Keystroke::parse(intern_chord(chord)).is_ok()
+    if !is_valid_chord_format(chord) {
+        return false;
+    }
+    intern_chord(chord)
+        .map(|interned| Keystroke::parse(interned).is_ok())
+        .unwrap_or(false)
+}
+
+/// Find logical actions that share the same key chord (case-insensitive after
+/// trimming). Returns a map from normalized chord to conflicting action names.
+pub fn find_duplicate_chords(bindings: &BTreeMap<String, String>) -> HashMap<String, Vec<String>> {
+    let mut groups: HashMap<String, Vec<String>> = HashMap::new();
+    for (action, chord) in bindings {
+        let normalized = chord.trim().to_ascii_lowercase();
+        if normalized.is_empty() {
+            continue;
+        }
+        groups.entry(normalized).or_default().push(action.clone());
+    }
+    groups.retain(|_, actions| actions.len() > 1);
+    groups
 }
 
 /// Resolve the chord configured for `action`, falling back to `default`
@@ -97,7 +144,9 @@ pub fn chord_for(config: &Config, action: &str, default: &'static str) -> &'stat
     if let Some(chord) = config.keybinding(action) {
         let chord = chord.trim();
         if !chord.is_empty() && chord != default && validate_chord(chord) {
-            return intern_chord(chord);
+            if let Some(interned) = intern_chord(chord) {
+                return interned;
+            }
         }
     }
     default
@@ -182,6 +231,16 @@ pub fn bindings(config: &Config) -> Vec<KeyBinding> {
             ToggleSleepTimer,
             player,
         ),
+        KeyBinding::new(
+            key("toggle_sub_visibility", "u"),
+            ToggleSubVisibility,
+            player,
+        ),
+        KeyBinding::new(key("sub_seek_prev", "ctrl-left"), SubSeekPrev, player),
+        KeyBinding::new(key("sub_seek_next", "ctrl-right"), SubSeekNext, player),
+        KeyBinding::new(key("toggle_deband", "shift-d"), ToggleDeband, player),
+        KeyBinding::new(key("open_media_info", "ctrl-i"), OpenMediaInfo, player),
+        KeyBinding::new(key("skip_chapter", "g"), SkipChapter, player),
         KeyBinding::new(key("quit", "ctrl-q"), Quit, None),
     ]
 }
@@ -236,8 +295,8 @@ mod tests {
     fn all_default_actions_have_bindings() {
         let config = Config::default();
         let bindings = bindings(&config);
-        assert_eq!(bindings.len(), 51);
-        assert_eq!(config.resolved_keybindings().len(), 51);
+        assert_eq!(bindings.len(), 57);
+        assert_eq!(config.resolved_keybindings().len(), 57);
         assert_eq!(chord_for(&config, "open_url", "ctrl-u"), "ctrl-u");
         assert_eq!(chord_for(&config, "open_settings", "ctrl-,"), "ctrl-,");
         assert_eq!(chord_for(&config, "add_bookmark", "ctrl-d"), "ctrl-d");
@@ -314,6 +373,12 @@ mod tests {
             "subtitle_scale_up" => "SubtitleScaleUp",
             "subtitle_scale_down" => "SubtitleScaleDown",
             "toggle_sleep_timer" => "ToggleSleepTimer",
+            "toggle_sub_visibility" => "ToggleSubVisibility",
+            "sub_seek_prev" => "SubSeekPrev",
+            "sub_seek_next" => "SubSeekNext",
+            "toggle_deband" => "ToggleDeband",
+            "open_media_info" => "OpenMediaInfo",
+            "skip_chapter" => "SkipChapter",
             "quit" => "Quit",
             other => panic!("missing action short-name mapping for {other}"),
         }
@@ -324,8 +389,8 @@ mod tests {
         let config = Config::default();
         let resolved = config.resolved_keybindings();
         let bindings = bindings(&config);
-        assert_eq!(bindings.len(), 51);
-        assert_eq!(resolved.len(), 51);
+        assert_eq!(bindings.len(), 57);
+        assert_eq!(resolved.len(), 57);
 
         let labels = crate::modals::ACTION_LABELS
             .iter()
@@ -340,10 +405,10 @@ mod tests {
         let mut seen_bindings = std::collections::BTreeSet::new();
         for (action, chord) in &resolved {
             assert!(
-                Keystroke::parse(intern_chord(chord)).is_ok(),
+                Keystroke::parse(intern_chord(chord).unwrap()).is_ok(),
                 "config chord for {action} should parse: {chord}"
             );
-            let expected_chord = Keystroke::parse(intern_chord(chord)).unwrap();
+            let expected_chord = Keystroke::parse(intern_chord(chord).unwrap()).unwrap();
             let short_name = action_short_name(action);
             let binding = bindings
                 .iter()
@@ -352,19 +417,19 @@ mod tests {
             assert_eq!(binding.keystrokes().len(), 1, "{action}");
             assert_eq!(binding.keystrokes()[0].inner(), &expected_chord, "{action}");
             assert_eq!(
-                chord_for(&config, action, intern_chord(chord)),
-                intern_chord(chord),
+                chord_for(&config, action, intern_chord(chord).unwrap()),
+                intern_chord(chord).unwrap(),
                 "{action}"
             );
             seen_bindings.insert(short_name);
         }
-        assert_eq!(seen_bindings.len(), 51);
+        assert_eq!(seen_bindings.len(), 57);
     }
 
     #[test]
     fn playback_actions_are_scoped_to_player_context() {
         let bindings = bindings(&Config::default());
-        assert_eq!(bindings.len(), 51);
+        assert_eq!(bindings.len(), 57);
         let mut names = Vec::new();
         for binding in &bindings {
             let name = binding.action().name();
@@ -383,7 +448,7 @@ mod tests {
         assert!(names.contains(&"OpenUrl"));
         assert!(names.contains(&"OpenSettings"));
         let default_actions = Config::default().resolved_keybindings();
-        assert_eq!(default_actions.len(), 51);
+        assert_eq!(default_actions.len(), 57);
         assert!(default_actions.contains_key("open_url"));
         assert!(default_actions.contains_key("open_settings"));
         assert!(default_actions.contains_key("add_bookmark"));
@@ -409,5 +474,38 @@ mod tests {
         assert!(names.contains(&"SubtitleScaleUp"));
         assert!(names.contains(&"SubtitleScaleDown"));
         assert!(names.contains(&"ToggleSleepTimer"));
+    }
+    #[test]
+    fn chord_validation_rejects_garbage_and_bounds_length() {
+        assert!(validate_chord("ctrl-u"));
+        assert!(validate_chord("shift-d"));
+        assert!(validate_chord("ctrl-left"));
+        assert!(validate_chord("space"));
+        assert!(!validate_chord(""));
+        assert!(!validate_chord("   "));
+        assert!(!validate_chord("ctrl u"));
+        assert!(!validate_chord("ctrl-é"));
+        assert!(!validate_chord("bad\u{0007}"));
+        assert!(!validate_chord(&"a".repeat(MAX_CHORD_LEN + 1)));
+        assert!(!validate_chord(&"ctrl-".repeat(20)));
+        assert!(validate_chord(&"a".repeat(MAX_CHORD_LEN)));
+        let cap = MAX_INTERNED_CHORDS;
+        assert!((64..=1024).contains(&cap));
+    }
+
+    #[test]
+    fn duplicate_chords_are_reported_case_insensitively() {
+        let mut bindings = BTreeMap::new();
+        bindings.insert("play_pause".to_string(), "i".to_string());
+        bindings.insert("stats".to_string(), " I ".to_string());
+        bindings.insert("mute".to_string(), "m".to_string());
+        bindings.insert("empty".to_string(), "  ".to_string());
+        let duplicates = find_duplicate_chords(&bindings);
+        assert_eq!(duplicates.len(), 1);
+        assert_eq!(
+            duplicates.get("i").unwrap(),
+            &vec!["play_pause".to_string(), "stats".to_string()]
+        );
+        assert!(find_duplicate_chords(&Config::default().resolved_keybindings()).is_empty());
     }
 }

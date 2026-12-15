@@ -52,7 +52,7 @@ pub fn clamp_menu_position(
 /// Conservative menu-size estimate used for viewport clamping. The rendered
 /// panel is additionally capped to the viewport height and scrolls if needed.
 pub fn estimated_menu_size(audio_mode: bool) -> Size<Pixels> {
-    let rows: f32 = if audio_mode { 25.0 } else { 24.0 };
+    let rows: f32 = if audio_mode { 27.0 } else { 26.0 };
     let headers: f32 = 5.0;
     let separators: f32 = 4.0;
     let height = CONTEXT_MENU_PADDING * 2.0
@@ -233,6 +233,18 @@ pub(crate) fn render_context_menu(
             this.apply_and_show(events, cx);
         },
     ));
+    if let Some(prompt) = snapshot.active_skip_prompt.as_ref() {
+        rows.push(context_item(
+            "ctx-skip-chapter",
+            i18n::skip_chapter_kind_label(locale, prompt.kind).to_string(),
+            shortcut_hint(view, "skip_chapter"),
+            cx,
+            |this, _window, cx| {
+                let events = this.controller.skip_active_chapter();
+                this.apply_and_show(events, cx);
+            },
+        ));
+    }
     rows.push(context_separator());
 
     rows.push(context_header(t(Key::CtxOpen)));
@@ -316,6 +328,16 @@ pub(crate) fn render_context_menu(
     rows.push(context_separator());
 
     rows.push(context_header(t(Key::CtxMenus)));
+    rows.push(context_item(
+        "ctx-toggle-subtitles",
+        t(Key::CtxToggleSubtitles),
+        shortcut_hint(view, "toggle_sub_visibility"),
+        cx,
+        |this, _window, cx| {
+            let events = this.controller.toggle_subtitle_visibility();
+            this.apply_and_show(events, cx);
+        },
+    ));
     for (id, label, kind) in [
         ("ctx-menu-speed", t(Key::CtxSpeed), MenuKind::Speed),
         ("ctx-menu-audio", t(Key::CtxAudio), MenuKind::Audio),
@@ -375,9 +397,9 @@ pub(crate) fn render_context_menu(
     rows.push(context_item(
         "ctx-media-info",
         t(Key::CtxMediaInfo),
-        shortcut_hint(view, "stats"),
+        shortcut_hint(view, "open_media_info"),
         cx,
-        |this, _window, cx| this.action_toggle_stats(cx),
+        |this, window, cx| this.open_media_info_modal(window, cx),
     ));
     rows.push(context_item(
         "ctx-sidebar",
@@ -526,9 +548,9 @@ mod tests {
         assert_eq!(video.width, px(CONTEXT_MENU_WIDTH));
         assert!(audio.height > video.height);
         assert!(video.height > px(600.));
-        // Phase 5 added Sleep Timer entry (24/25 rows).
+        // Phase 6 adds Toggle Subtitles and an optional Skip Chapter row.
         let expected_video_height = CONTEXT_MENU_PADDING * 2.0
-            + 24.0 * CONTEXT_MENU_ROW_HEIGHT
+            + 26.0 * CONTEXT_MENU_ROW_HEIGHT
             + 5.0 * CONTEXT_MENU_HEADER_HEIGHT
             + 4.0 * CONTEXT_MENU_SEPARATOR_HEIGHT;
         assert_eq!(video.height, px(expected_video_height));

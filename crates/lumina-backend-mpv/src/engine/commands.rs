@@ -1,0 +1,526 @@
+use std::path::Path;
+
+use libmpv2::Mpv;
+use lumina_core::{
+    MediaSource, PlaybackCommand, PlaybackEvent, VideoTransform, clamp_audio_delay, clamp_speed,
+    clamp_volume,
+};
+
+use super::events::refresh_audio_devices;
+use super::filters::{
+    apply_audio_eq_filter, apply_audio_norm_filter, apply_color_properties, apply_flip_filters,
+    apply_glsl_shaders, apply_network_options, interpolation_tscale, interpolation_video_sync,
+    take_screenshot,
+};
+use super::{EngineState, EventHub, Renderer, detect_subtitle_font, set_buffering};
+use crate::frame::FrameExchange;
+
+pub(super) fn source_to_mpv_path(source: &MediaSource) -> Result<String, String> {
+    match source {
+        MediaSource::LocalPath(path) => Ok(path.to_string_lossy().into_owned()),
+        MediaSource::Uri(uri) => Ok(uri.clone()),
+        MediaSource::FileDescriptor { fd, .. } => {
+            let proc_path = format!("/proc/self/fd/{fd}");
+            if cfg!(target_os = "linux") && Path::new(&proc_path).exists() {
+                Ok(proc_path)
+            } else {
+                Err(format!(
+                    "file descriptor {fd} playback is only supported on Linux"
+                ))
+            }
+        }
+    }
+}
+
+pub(super) fn track_property_value(id: Option<i64>) -> String {
+    match id {
+        Some(id) => id.to_string(),
+        None => "no".to_string(),
+    }
+}
+
+pub(super) fn report_command_result(
+    action: &str,
+    result: Result<(), libmpv2::Error>,
+    event_hub: &EventHub<PlaybackEvent>,
+) {
+    if let Err(err) = result {
+        tracing::warn!(%err, action, "libmpv command failed");
+        event_hub.publish(&PlaybackEvent::Warning(format!("{action}: {err}")));
+    }
+}
+
+pub(super) fn handle_command(
+    mpv: &Mpv,
+    renderer: &mut Renderer<'_>,
+    state: &mut EngineState,
+    command: PlaybackCommand,
+    event_hub: &EventHub<PlaybackEvent>,
+    frames: &FrameExchange,
+) {
+    match &command {
+        PlaybackCommand::UpdateNetworkConfig(_) => {
+            tracing::debug!("handling playback command UpdateNetworkConfig");
+        }
+        _ => tracing::debug!(?command, "handling playback command"),
+    }
+    match command {
+        PlaybackCommand::Load {
+            source,
+            start_position_secs,
+        } => {
+            let path = match source_to_mpv_path(&source) {
+                Ok(path) => path,
+                Err(message) => {
+                    event_hub.publish(&PlaybackEvent::Error(message));
+                    return;
+                }
+            };
+            // Reset per-file state before mpv starts emitting events for the
+            // next file.
+            set_buffering(state, false, None, event_hub);
+            state.media_loaded = false;
+            state.has_video = false;
+            state.eof_emitted = false;
+            state.force_redraw = false;
+            state.last_position = 0.0;
+            state.last_duration = 0.0;
+            state.last_tracks = None;
+            state.last_stats = None;
+            state.last_stats_at = None;
+            state.chapters.clear();
+            state.video_transform = VideoTransform::default();
+            state.audio_delay = 0.0;
+
+            let _ = mpv.set_property("pause", false);
+            let _ = mpv.set_property("sub-delay", 0.0);
+            let _ = mpv.set_property("audio-delay", 0.0);
+            let _ = mpv.set_property("video-rotate", 0i64);
+            let _ = mpv.set_property("video-aspect-override", "-1");
+            let _ = mpv.set_property("video-zoom", 0.0f64);
+            let _ = mpv.set_property("video-pan-x", 0.0f64);
+            let _ = mpv.set_property("video-pan-y", 0.0f64);
+            let _ = mpv.set_property("ab-loop-a", "no");
+            let _ = mpv.set_property("ab-loop-b", "no");
+            let _ = mpv.command("vf", &["remove", "@lumina_hflip"]);
+            let _ = mpv.command("vf", &["remove", "@lumina_vflip"]);
+            let _ = mpv.set_property("secondary-sid", "no");
+            let _ = mpv.set_property("sid", "auto");
+            let _ = mpv.set_property("aid", "auto");
+            // Session-scoped color adjustments remain active across files.
+            apply_color_properties(mpv, state.video_adjustments, None);
+
+            let result = match start_position_secs.filter(|p| p.is_finite() && *p > 0.0) {
+                Some(position) => mpv.command(
+                    "loadfile",
+                    &[&path, "replace", "-1", &format!("start=+{position:.3}")],
+                ),
+                None => mpv.command("loadfile", &[&path, "replace"]),
+            };
+            if let Err(err) = result {
+                event_hub.publish(&PlaybackEvent::Error(format!(
+                    "failed to load {path}: {err}"
+                )));
+            }
+        }
+        PlaybackCommand::Play => {
+            report_command_result("play", mpv.set_property("pause", false), event_hub);
+        }
+        PlaybackCommand::Pause => {
+            report_command_result("pause", mpv.set_property("pause", true), event_hub);
+        }
+        PlaybackCommand::TogglePause => {
+            report_command_result("toggle pause", mpv.command("cycle", &["pause"]), event_hub);
+        }
+        PlaybackCommand::Stop => {
+            report_command_result("stop", mpv.command("stop", &[]), event_hub);
+        }
+        PlaybackCommand::SeekAbsolute(seconds) => {
+            // Ignore seeks while no file is loaded (mpv rejects them).
+            if state.media_loaded && seconds.is_finite() {
+                let target = seconds.max(0.0);
+                state.last_position = target;
+                report_command_result(
+                    "seek",
+                    mpv.command("seek", &[&format!("{target:.3}"), "absolute+exact"]),
+                    event_hub,
+                );
+            }
+        }
+        PlaybackCommand::SeekRelative(delta) => {
+            if state.media_loaded && delta.is_finite() {
+                report_command_result(
+                    "seek",
+                    mpv.command("seek", &[&format!("{delta:.3}"), "relative"]),
+                    event_hub,
+                );
+            }
+        }
+        PlaybackCommand::SetVolume(volume) => {
+            let volume = clamp_volume(volume);
+            state.volume = volume;
+            report_command_result("volume", mpv.set_property("volume", volume), event_hub);
+        }
+        PlaybackCommand::SetMute(muted) => {
+            state.muted = muted;
+            report_command_result("mute", mpv.set_property("mute", muted), event_hub);
+        }
+        PlaybackCommand::SetSpeed(speed) => {
+            let speed = clamp_speed(speed);
+            state.speed = speed;
+            report_command_result("speed", mpv.set_property("speed", speed), event_hub);
+        }
+        PlaybackCommand::SetAudioTrack(id) => {
+            let value = track_property_value(id);
+            report_command_result("aid", mpv.set_property("aid", value), event_hub);
+        }
+        PlaybackCommand::SetSubtitleTrack(id) => {
+            let value = track_property_value(id);
+            report_command_result("sid", mpv.set_property("sid", value), event_hub);
+        }
+        PlaybackCommand::SetSecondarySubtitleTrack(id) => {
+            let value = track_property_value(id);
+            report_command_result(
+                "secondary-sid",
+                mpv.set_property("secondary-sid", value),
+                event_hub,
+            );
+        }
+        PlaybackCommand::AddExternalSubtitle(path) => {
+            let path = path.to_string_lossy().into_owned();
+            report_command_result(
+                "sub-add",
+                mpv.command("sub-add", &[&path, "select"]),
+                event_hub,
+            );
+        }
+        PlaybackCommand::SetSubtitleDelay(delay) => {
+            if delay.is_finite() {
+                report_command_result("sub-delay", mpv.set_property("sub-delay", delay), event_hub);
+            }
+        }
+        PlaybackCommand::UpdateSubtitleStyle(mut style) => {
+            style.validate();
+            let scale = (style.secondary_font_size / style.font_size).clamp(0.1, 10.0);
+            let font = detect_subtitle_font(&style.font);
+            report_command_result("sub-font", mpv.set_property("sub-font", font), event_hub);
+            report_command_result(
+                "sub-font-size",
+                mpv.set_property("sub-font-size", style.font_size as f64),
+                event_hub,
+            );
+            report_command_result(
+                "secondary-sub-scale",
+                mpv.set_property("secondary-sub-scale", scale as f64),
+                event_hub,
+            );
+            report_command_result(
+                "sub-codepage",
+                mpv.set_property("sub-codepage", style.codepage.as_str()),
+                event_hub,
+            );
+            let auto_value = if style.auto_load { "fuzzy" } else { "no" };
+            report_command_result(
+                "sub-auto",
+                mpv.set_property("sub-auto", auto_value),
+                event_hub,
+            );
+            report_command_result(
+                "sub-scale",
+                mpv.set_property("sub-scale", style.scale as f64),
+                event_hub,
+            );
+            report_command_result(
+                "sub-pos",
+                mpv.set_property("sub-pos", i64::from(style.pos)),
+                event_hub,
+            );
+            report_command_result(
+                "sub-color",
+                mpv.set_property("sub-color", style.color.as_str()),
+                event_hub,
+            );
+            report_command_result(
+                "sub-border-size",
+                mpv.set_property("sub-border-size", style.border_size as f64),
+                event_hub,
+            );
+            report_command_result(
+                "sub-border-color",
+                mpv.set_property("sub-border-color", style.border_color.as_str()),
+                event_hub,
+            );
+            let back_color = style.mpv_back_color();
+            report_command_result(
+                "sub-back-color",
+                mpv.set_property("sub-back-color", back_color.as_str()),
+                event_hub,
+            );
+            let bold_value = if style.bold { "yes" } else { "no" };
+            report_command_result(
+                "sub-bold",
+                mpv.set_property("sub-bold", bold_value),
+                event_hub,
+            );
+            let ass_override = if style.override_ass { "force" } else { "yes" };
+            report_command_result(
+                "sub-ass-override",
+                mpv.set_property("sub-ass-override", ass_override),
+                event_hub,
+            );
+            if state.media_loaded && state.has_video {
+                state.force_redraw = true;
+            }
+        }
+        PlaybackCommand::SetHwDecMode(mode) => {
+            let result = mpv.set_property("hwdec", mode.as_mpv_value());
+            report_command_result("hwdec", result, event_hub);
+            state.last_stats_at = None;
+            if state.media_loaded {
+                // Force the video decoder to be re-created with the new mode.
+                let _ = mpv.command("seek", &["0", "relative"]);
+            }
+        }
+        PlaybackCommand::ResizeViewport { width, height } => {
+            if width == 0 || height == 0 {
+                return;
+            }
+            state.viewport = (width, height);
+            match renderer.resize(width, height) {
+                Ok(()) => {
+                    state.force_redraw = true;
+                }
+                Err(err) => {
+                    tracing::warn!(%err, width, height, "failed to resize video target");
+                    event_hub.publish(&PlaybackEvent::Warning(format!("resize failed: {err}")));
+                }
+            }
+        }
+        PlaybackCommand::SeekChapter(index) => {
+            if state.media_loaded
+                && let Some(chapter) = state.chapters.get(index).cloned()
+            {
+                state.last_position = chapter.start_secs;
+                report_command_result(
+                    "seek chapter",
+                    mpv.command(
+                        "seek",
+                        &[&format!("{:.3}", chapter.start_secs), "absolute+exact"],
+                    ),
+                    event_hub,
+                );
+            }
+        }
+        PlaybackCommand::SetAbLoop { a, b } => {
+            let normalize = |value: Option<f64>| {
+                value
+                    .filter(|value| value.is_finite())
+                    .map(|value| value.max(0.0))
+            };
+            let a = normalize(a);
+            let b = normalize(b);
+            let value_string = |value: Option<f64>| match value {
+                Some(value) => format!("{value:.3}"),
+                None => "no".to_string(),
+            };
+            report_command_result(
+                "ab-loop-a",
+                mpv.set_property("ab-loop-a", value_string(a)),
+                event_hub,
+            );
+            report_command_result(
+                "ab-loop-b",
+                mpv.set_property("ab-loop-b", value_string(b)),
+                event_hub,
+            );
+            if let (Some(a_value), Some(b_value)) = (a, b)
+                && state.last_position > b_value
+            {
+                state.last_position = a_value;
+                report_command_result(
+                    "ab-loop seek",
+                    mpv.command("seek", &[&format!("{a_value:.3}"), "absolute+exact"]),
+                    event_hub,
+                );
+            }
+        }
+        PlaybackCommand::TakeScreenshot { path, mode } => {
+            take_screenshot(mpv, renderer, state, &path, mode, event_hub, frames);
+        }
+        PlaybackCommand::FrameStepForward => {
+            if state.media_loaded && state.has_video {
+                report_command_result("frame-step", mpv.command("frame-step", &[]), event_hub);
+                state.force_redraw = true;
+            }
+        }
+        PlaybackCommand::FrameStepBackward => {
+            if state.media_loaded && state.has_video {
+                report_command_result(
+                    "frame-back-step",
+                    mpv.command("frame-back-step", &[]),
+                    event_hub,
+                );
+                state.force_redraw = true;
+            }
+        }
+        PlaybackCommand::SetVideoTransform(transform) => {
+            let transform = transform.clamped();
+            state.video_transform = transform;
+            report_command_result(
+                "video-rotate",
+                mpv.set_property("video-rotate", transform.rotation.degrees() as i64),
+                event_hub,
+            );
+            report_command_result(
+                "video-aspect-override",
+                mpv.set_property("video-aspect-override", transform.aspect.mpv_value()),
+                event_hub,
+            );
+            report_command_result(
+                "video-zoom",
+                mpv.set_property("video-zoom", transform.zoom),
+                event_hub,
+            );
+            report_command_result(
+                "video-pan-x",
+                mpv.set_property("video-pan-x", transform.pan_x),
+                event_hub,
+            );
+            report_command_result(
+                "video-pan-y",
+                mpv.set_property("video-pan-y", transform.pan_y),
+                event_hub,
+            );
+            apply_flip_filters(mpv, transform, event_hub);
+            if state.media_loaded && state.has_video {
+                state.force_redraw = true;
+            }
+        }
+        PlaybackCommand::SetVideoAdjustments(adjustments) => {
+            let adjustments = adjustments.clamped();
+            state.video_adjustments = adjustments;
+            apply_color_properties(mpv, adjustments, Some(event_hub));
+            if state.media_loaded && state.has_video {
+                state.force_redraw = true;
+            }
+        }
+        PlaybackCommand::SetDeinterlace(mode) => {
+            state.video_deinterlace = mode;
+            report_command_result(
+                "deinterlace",
+                mpv.set_property("deinterlace", mode.as_mpv_value()),
+                event_hub,
+            );
+            if state.media_loaded && state.has_video {
+                state.force_redraw = true;
+            }
+        }
+        PlaybackCommand::SetToneMapping(mode) => {
+            state.tone_mapping = mode;
+            report_command_result(
+                "tone-mapping",
+                mpv.set_property("tone-mapping", mode.as_mpv_value()),
+                event_hub,
+            );
+            if state.media_loaded && state.has_video {
+                state.force_redraw = true;
+            }
+        }
+        PlaybackCommand::SetAudioDelay(delay) => {
+            let delay = clamp_audio_delay(delay);
+            state.audio_delay = delay;
+            report_command_result(
+                "audio-delay",
+                mpv.set_property("audio-delay", delay),
+                event_hub,
+            );
+        }
+        PlaybackCommand::SetAudioEqualizer(eq) => {
+            let eq = eq.clamped();
+            state.audio_eq = eq;
+            apply_audio_eq_filter(mpv, &eq, event_hub);
+        }
+        PlaybackCommand::SetAudioDevice(name) => {
+            let value = {
+                let trimmed = name.trim();
+                if trimmed.is_empty() { "auto" } else { trimmed }
+            };
+            report_command_result(
+                "audio-device",
+                mpv.set_property("audio-device", value),
+                event_hub,
+            );
+            refresh_audio_devices(mpv, state, event_hub, true);
+        }
+        PlaybackCommand::RefreshAudioDevices => {
+            refresh_audio_devices(mpv, state, event_hub, true);
+        }
+        PlaybackCommand::SetAudioNormalization(mode) => {
+            state.audio_normalization = mode;
+            apply_audio_norm_filter(mpv, mode, event_hub);
+        }
+        PlaybackCommand::UpdateNetworkConfig(network) => {
+            apply_network_options(mpv, &network, event_hub);
+        }
+        PlaybackCommand::SetDeband(enabled) => {
+            report_command_result("deband", mpv.set_property("deband", enabled), event_hub);
+            if state.media_loaded && state.has_video {
+                state.force_redraw = true;
+            }
+        }
+        PlaybackCommand::SetInterpolation(enabled) => {
+            let video_sync = interpolation_video_sync(enabled);
+            report_command_result(
+                "video-sync",
+                mpv.set_property("video-sync", video_sync),
+                event_hub,
+            );
+            report_command_result(
+                "tscale",
+                mpv.set_property("tscale", interpolation_tscale()),
+                event_hub,
+            );
+            report_command_result(
+                "interpolation",
+                mpv.set_property("interpolation", enabled),
+                event_hub,
+            );
+            if state.media_loaded && state.has_video {
+                state.force_redraw = true;
+            }
+        }
+        PlaybackCommand::SetGlslShaders(paths) => {
+            apply_glsl_shaders(mpv, &paths, event_hub);
+            if state.media_loaded && state.has_video {
+                state.force_redraw = true;
+            }
+        }
+        PlaybackCommand::SetSubtitleVisibility(visible) => {
+            report_command_result(
+                "sub-visibility",
+                mpv.set_property("sub-visibility", visible),
+                event_hub,
+            );
+        }
+        PlaybackCommand::SeekSubtitle(delta) => {
+            let delta = delta.to_string();
+            report_command_result(
+                "sub-seek",
+                mpv.command("sub-seek", &[delta.as_str()]),
+                event_hub,
+            );
+        }
+        PlaybackCommand::SetPreferredLanguages { audio, subtitle } => {
+            report_command_result(
+                "alang",
+                mpv.set_property("alang", audio.as_str()),
+                event_hub,
+            );
+            report_command_result(
+                "slang",
+                mpv.set_property("slang", subtitle.as_str()),
+                event_hub,
+            );
+        }
+    }
+}

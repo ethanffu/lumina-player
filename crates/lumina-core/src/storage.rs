@@ -7,6 +7,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use serde::{Deserialize, Serialize};
+
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::backend::{CoreError, MediaSource};
@@ -120,6 +122,35 @@ impl LibraryItem {
             source: self.source(),
             title: self.title.clone(),
             duration_secs: self.duration_secs,
+        }
+    }
+}
+
+/// Sort order for indexed library items.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LibrarySortBy {
+    #[default]
+    TitleAsc,
+    TitleDesc,
+    RecentlyAdded,
+    DurationDesc,
+    DurationAsc,
+}
+
+impl LibrarySortBy {
+    /// Explicit allowlisted SQL `ORDER BY` clause for this sort mode.
+    fn order_by_clause(self) -> &'static str {
+        match self {
+            Self::TitleAsc => "lower(title) ASC, id ASC",
+            Self::TitleDesc => "lower(title) DESC, id DESC",
+            Self::RecentlyAdded => "scanned_at DESC, id DESC",
+            Self::DurationDesc => {
+                "CASE WHEN duration_secs IS NULL THEN 1 ELSE 0 END ASC, duration_secs DESC, lower(title) ASC, id ASC"
+            }
+            Self::DurationAsc => {
+                "CASE WHEN duration_secs IS NULL THEN 1 ELSE 0 END ASC, duration_secs ASC, lower(title) ASC, id ASC"
+            }
         }
     }
 }
@@ -1145,11 +1176,23 @@ impl LibraryDb {
         Ok(())
     }
 
-    /// List indexed library items, optionally filtered by kind and search query.
+    /// List indexed library items, optionally filtered by kind and search query,
+    /// sorted by title ascending.
     pub fn list_library_items(
         &self,
         kind_filter: Option<MediaKind>,
         query: &str,
+        limit: usize,
+    ) -> Result<Vec<LibraryItem>, CoreError> {
+        self.list_library_items_sorted(kind_filter, query, LibrarySortBy::TitleAsc, limit)
+    }
+
+    /// List indexed library items with an explicit allowlisted sort order.
+    pub fn list_library_items_sorted(
+        &self,
+        kind_filter: Option<MediaKind>,
+        query: &str,
+        sort_by: LibrarySortBy,
         limit: usize,
     ) -> Result<Vec<LibraryItem>, CoreError> {
         if limit == 0 {
@@ -1178,7 +1221,9 @@ impl LibraryDb {
                 values.push(rusqlite::types::Value::Text(pattern.clone()));
             }
         }
-        sql.push_str(" ORDER BY lower(title) ASC, id ASC LIMIT ?");
+        sql.push_str(" ORDER BY ");
+        sql.push_str(sort_by.order_by_clause());
+        sql.push_str(" LIMIT ?");
         values.push(rusqlite::types::Value::Integer(limit as i64));
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(values.iter()), |row| {
@@ -2064,5 +2109,78 @@ mod tests {
         assert_eq!(after.favorite_count, 1);
         assert_eq!(after.bookmark_count, 2);
         assert_eq!(db.resume_position("/media/v1.mp4").unwrap(), Some(75.0));
+    }
+    #[test]
+    fn list_library_items_sorted_supports_all_five_orders() {
+        let db = LibraryDb::open_in_memory().unwrap();
+        let folder = db.add_library_folder("/media/sort").unwrap();
+        let mut charlie = scanned_item("/media/sort/c.mp4", "Charlie", MediaKind::Video);
+        charlie.duration_secs = Some(30.0);
+        let mut alpha = scanned_item("/media/sort/a.mp4", "alpha", MediaKind::Video);
+        alpha.duration_secs = Some(10.0);
+        let mut bravo = scanned_item("/media/sort/b.mp4", "Bravo", MediaKind::Video);
+        bravo.duration_secs = None;
+        db.sync_folder_items(folder.id, &[charlie, alpha, bravo])
+            .unwrap();
+        db.conn
+            .execute(
+                "UPDATE library_items SET scanned_at = 200 WHERE title = 'Charlie'",
+                [],
+            )
+            .unwrap();
+        db.conn
+            .execute(
+                "UPDATE library_items SET scanned_at = 100 WHERE title = 'alpha'",
+                [],
+            )
+            .unwrap();
+        db.conn
+            .execute(
+                "UPDATE library_items SET scanned_at = 300 WHERE title = 'Bravo'",
+                [],
+            )
+            .unwrap();
+
+        let titles = |sort: LibrarySortBy| {
+            db.list_library_items_sorted(None, "", sort, 10)
+                .unwrap()
+                .into_iter()
+                .map(|item| item.title)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            titles(LibrarySortBy::TitleAsc),
+            vec!["alpha", "Bravo", "Charlie"]
+        );
+        assert_eq!(
+            titles(LibrarySortBy::TitleDesc),
+            vec!["Charlie", "Bravo", "alpha"]
+        );
+        assert_eq!(
+            titles(LibrarySortBy::RecentlyAdded),
+            vec!["Bravo", "Charlie", "alpha"]
+        );
+        assert_eq!(
+            titles(LibrarySortBy::DurationDesc),
+            vec!["Charlie", "alpha", "Bravo"]
+        );
+        assert_eq!(
+            titles(LibrarySortBy::DurationAsc),
+            vec!["alpha", "Charlie", "Bravo"]
+        );
+        assert_eq!(
+            db.list_library_items(None, "", 10)
+                .unwrap()
+                .into_iter()
+                .map(|item| item.title)
+                .collect::<Vec<_>>(),
+            vec!["alpha", "Bravo", "Charlie"]
+        );
+        assert_eq!(
+            db.list_library_items_sorted(Some(MediaKind::Audio), "", LibrarySortBy::TitleAsc, 10)
+                .unwrap()
+                .len(),
+            0
+        );
     }
 }

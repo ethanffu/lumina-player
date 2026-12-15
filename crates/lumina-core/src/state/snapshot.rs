@@ -1,0 +1,276 @@
+use crate::backend::{
+    AudioDeviceInfo, AudioEqualizer, AudioNormalization, ChapterInfo, DeinterlaceMode, HwDecMode,
+    MediaMetadata, MediaSource, MediaStats, PlaybackStatus, ToneMappingMode, TrackInfo,
+    VideoAdjustments, VideoTransform,
+};
+use crate::chapters::ActiveSkipPrompt;
+use crate::library::MediaKind;
+use crate::playlist::RepeatMode;
+use crate::storage::Bookmark;
+
+use super::{RESUME_END_MARGIN_SECS, RESUME_MIN_SECS};
+
+/// Sleep timer trigger mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SleepTimerMode {
+    #[default]
+    Off,
+    Duration {
+        remaining_secs: u64,
+    },
+    EndOfFile,
+}
+
+/// Action taken when the sleep timer expires.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SleepTimerAction {
+    #[default]
+    Pause,
+    Quit,
+}
+
+/// Observable sleep timer state on [`PlayerSnapshot`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SleepTimerSnapshot {
+    pub mode: SleepTimerMode,
+    pub action: SleepTimerAction,
+}
+
+impl SleepTimerSnapshot {
+    /// True while a duration countdown or end-of-file timer is armed.
+    pub fn is_active(&self) -> bool {
+        !matches!(self.mode, SleepTimerMode::Off)
+    }
+}
+
+/// Decide whether a saved position should be resumed.
+///
+/// Returns `None` (start from the beginning) when the position falls within
+/// the first 5 seconds, within the last 10 seconds, or is otherwise invalid.
+pub fn resume_decision(position_secs: f64, duration_secs: f64) -> Option<f64> {
+    if !position_secs.is_finite() || position_secs < RESUME_MIN_SECS {
+        return None;
+    }
+    if duration_secs.is_finite() && duration_secs > 0.0 {
+        let end_margin_start = duration_secs - RESUME_END_MARGIN_SECS;
+        if position_secs > end_margin_start || position_secs >= duration_secs {
+            return None;
+        }
+    }
+    Some(position_secs)
+}
+
+/// Format a playback speed compactly: `1.0x`, `1.25x`, `0.75x`.
+pub fn format_speed(speed: f64) -> String {
+    let text = format!("{speed:.2}");
+    let trimmed = text.trim_end_matches('0');
+    let trimmed = if trimmed.ends_with('.') {
+        format!("{trimmed}0")
+    } else {
+        trimmed.to_string()
+    };
+    format!("{trimmed}x")
+}
+
+/// Observable snapshot of the player, rendered directly by the UI.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlayerSnapshot {
+    pub status: PlaybackStatus,
+    /// Source currently loaded (or remembered from the restored queue).
+    pub source: Option<MediaSource>,
+    pub title: String,
+    pub position: f64,
+    pub duration: f64,
+    pub volume: f64,
+    pub muted: bool,
+    pub speed: f64,
+    pub buffering: bool,
+    pub buffering_percent: Option<u8>,
+    pub audio_tracks: Vec<TrackInfo>,
+    pub subtitle_tracks: Vec<TrackInfo>,
+    pub active_audio_track: Option<i64>,
+    pub active_subtitle_track: Option<i64>,
+    pub active_secondary_subtitle_track: Option<i64>,
+    pub subtitle_delay: f64,
+    pub subtitle_scale: f32,
+    pub subtitle_pos: u8,
+    pub chapters: Vec<ChapterInfo>,
+    pub current_chapter: Option<usize>,
+    pub bookmarks: Vec<Bookmark>,
+    pub ab_loop_a: Option<f64>,
+    pub ab_loop_b: Option<f64>,
+    pub video_transform: VideoTransform,
+    pub video_adjustments: VideoAdjustments,
+    pub deinterlace: DeinterlaceMode,
+    pub tone_mapping: ToneMappingMode,
+    /// Debanding enabled (`deband` in libmpv).
+    pub deband: bool,
+    /// Motion interpolation enabled (`video-sync=display-resample`).
+    pub interpolation: bool,
+    /// Ordered stack of active `.glsl` / `.hook` shader paths.
+    pub active_shaders: Vec<String>,
+    /// Subtitle visibility (`sub-visibility` in libmpv).
+    pub subtitle_visible: bool,
+    /// Pending smart chapter skip prompt, if any.
+    pub active_skip_prompt: Option<ActiveSkipPrompt>,
+    pub audio_delay: f64,
+    pub audio_eq: AudioEqualizer,
+    pub audio_devices: Vec<AudioDeviceInfo>,
+    pub active_audio_device: String,
+    pub audio_normalization: AudioNormalization,
+    pub sleep_timer: SleepTimerSnapshot,
+    pub hwdec_requested: HwDecMode,
+    /// Hardware decode mode actually in use, as reported by the backend
+    /// (`vaapi`, `nvdec`, `vulkan`, `no`, `auto-safe`, ...).
+    pub hwdec_current: String,
+    pub stats: MediaStats,
+    pub repeat_mode: RepeatMode,
+    pub has_video: bool,
+    pub metadata: Option<MediaMetadata>,
+    pub last_error: Option<String>,
+    /// Whether the current media source is marked as a favorite.
+    pub is_favorite: bool,
+}
+
+impl Default for PlayerSnapshot {
+    fn default() -> Self {
+        Self {
+            status: PlaybackStatus::Idle,
+            source: None,
+            title: String::new(),
+            position: 0.0,
+            duration: 0.0,
+            volume: 100.0,
+            muted: false,
+            speed: 1.0,
+            buffering: false,
+            buffering_percent: None,
+            audio_tracks: Vec::new(),
+            subtitle_tracks: Vec::new(),
+            active_audio_track: None,
+            active_subtitle_track: None,
+            active_secondary_subtitle_track: None,
+            subtitle_delay: 0.0,
+            subtitle_scale: 1.0,
+            subtitle_pos: 100,
+            chapters: Vec::new(),
+            current_chapter: None,
+            bookmarks: Vec::new(),
+            ab_loop_a: None,
+            ab_loop_b: None,
+            video_transform: VideoTransform::default(),
+            video_adjustments: VideoAdjustments::default(),
+            deinterlace: DeinterlaceMode::default(),
+            tone_mapping: ToneMappingMode::default(),
+            deband: false,
+            interpolation: false,
+            active_shaders: Vec::new(),
+            subtitle_visible: true,
+            active_skip_prompt: None,
+            audio_delay: 0.0,
+            audio_eq: AudioEqualizer::default(),
+            audio_devices: Vec::new(),
+            active_audio_device: "auto".to_string(),
+            audio_normalization: AudioNormalization::default(),
+            sleep_timer: SleepTimerSnapshot::default(),
+            hwdec_requested: HwDecMode::AutoSafe,
+            hwdec_current: String::new(),
+            stats: MediaStats::default(),
+            repeat_mode: RepeatMode::Off,
+            has_video: false,
+            metadata: None,
+            last_error: None,
+            is_favorite: false,
+        }
+    }
+}
+
+impl PlayerSnapshot {
+    /// Progress fraction in `0.0..=1.0`.
+    pub fn progress(&self) -> f32 {
+        if self.duration > 0.0 {
+            (self.position / self.duration).clamp(0.0, 1.0) as f32
+        } else {
+            0.0
+        }
+    }
+
+    /// Index of the chapter containing the current position. Uses the
+    /// backend-reported chapter when available, otherwise derives it from the
+    /// chapter start times and playback position.
+    pub fn active_chapter_index(&self) -> Option<usize> {
+        if self.chapters.is_empty() {
+            return None;
+        }
+        if let Some(index) = self
+            .current_chapter
+            .filter(|index| *index < self.chapters.len())
+        {
+            return Some(index);
+        }
+        self.chapters
+            .iter()
+            .rposition(|chapter| chapter.start_secs <= self.position + 1e-3)
+    }
+
+    /// Compact hardware badge text for the title bar (`VA-API`, `NVDEC`, `SW`, ...).
+    pub fn hwdec_badge(&self) -> String {
+        let current = self.hwdec_current.to_ascii_lowercase();
+        if current.is_empty() {
+            return self.hwdec_requested.badge_label().to_string();
+        }
+        if current.contains("vaapi") {
+            "VA-API".to_string()
+        } else if current.contains("nvdec") || current.contains("cuda") {
+            "NVDEC".to_string()
+        } else if current.contains("vulkan") || current.contains("vdpau") {
+            if current.contains("vulkan") {
+                "VULKAN".to_string()
+            } else {
+                "VDPAU".to_string()
+            }
+        } else if current == "no" || current.contains("software") || current.contains("none") {
+            "SW".to_string()
+        } else if current.contains("d3d11") {
+            "D3D11".to_string()
+        } else if current.contains("videotoolbox") {
+            "VT".to_string()
+        } else {
+            current.to_uppercase()
+        }
+    }
+}
+/// Source category for one global search result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GlobalSearchKind {
+    Queue,
+    Library,
+    Favorite,
+    History,
+    SavedPlaylist,
+}
+
+impl GlobalSearchKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Queue => "queue",
+            Self::Library => "library",
+            Self::Favorite => "favorite",
+            Self::History => "history",
+            Self::SavedPlaylist => "saved_playlist",
+        }
+    }
+}
+
+/// One merged global-search result.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GlobalSearchHit {
+    pub kind: GlobalSearchKind,
+    pub title: String,
+    pub uri: String,
+    pub subtitle: String,
+    pub source: Option<MediaSource>,
+    pub playlist_id: Option<i64>,
+    pub media_kind: Option<MediaKind>,
+    pub duration_secs: Option<f64>,
+}

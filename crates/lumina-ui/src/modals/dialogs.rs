@@ -1,0 +1,1217 @@
+use super::*;
+
+/// Format a byte count as a compact human-readable file size.
+pub(crate) fn format_file_size(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = KIB * 1024.0;
+    const GIB: f64 = MIB * 1024.0;
+    let value = bytes as f64;
+    if value >= GIB {
+        format!("{:.2} GiB", value / GIB)
+    } else if value >= MIB {
+        format!("{:.2} MiB", value / MIB)
+    } else if value >= KIB {
+        format!("{:.1} KiB", value / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn media_info_resolution(snapshot: &lumina_core::PlayerSnapshot) -> String {
+    let stats = &snapshot.stats;
+    if stats.video_width > 0 && stats.video_height > 0 {
+        format!("{}×{}", stats.video_width, stats.video_height)
+    } else if let Some(meta) = &snapshot.metadata
+        && let (Some(width), Some(height)) = (meta.width, meta.height)
+    {
+        format!("{width}×{height}")
+    } else {
+        "—".to_string()
+    }
+}
+
+fn media_info_color_hdr(snapshot: &lumina_core::PlayerSnapshot) -> String {
+    let stats = &snapshot.stats;
+    let primaries = stats.color_primaries.trim();
+    let transfer = stats.color_transfer.trim();
+    let is_hdr = transfer.eq_ignore_ascii_case("pq") || transfer.eq_ignore_ascii_case("hlg");
+    match (primaries.is_empty(), transfer.is_empty()) {
+        (true, true) => "—".to_string(),
+        (false, true) => primaries.to_string(),
+        (true, false) => {
+            if is_hdr {
+                format!("{transfer} (HDR)")
+            } else {
+                transfer.to_string()
+            }
+        }
+        (false, false) => {
+            if is_hdr {
+                format!("{primaries} / {transfer} (HDR)")
+            } else {
+                format!("{primaries} / {transfer}")
+            }
+        }
+    }
+}
+
+fn media_info_value(value: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        "—".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn media_info_sections(
+    snapshot: &lumina_core::PlayerSnapshot,
+    locale: Locale,
+) -> Vec<(String, Vec<(String, String)>)> {
+    let t = |key: Key| i18n::translate(locale, key).to_string();
+    let stats = &snapshot.stats;
+    let location = snapshot
+        .source
+        .as_ref()
+        .map(|source| match source {
+            MediaSource::LocalPath(path) => path.to_string_lossy().into_owned(),
+            MediaSource::Uri(uri) => uri.clone(),
+            MediaSource::FileDescriptor { fd, display_name } => {
+                format!("{display_name} (fd {fd})")
+            }
+        })
+        .unwrap_or_else(|| "—".to_string());
+    let file_size = stats.file_size.or_else(|| {
+        snapshot
+            .source
+            .as_ref()
+            .and_then(MediaSource::local_path)
+            .and_then(|path| std::fs::metadata(path).ok())
+            .map(|meta| meta.len())
+    });
+    let duration = if snapshot.duration > 0.0 {
+        format_duration(snapshot.duration)
+    } else if let Some(meta) = &snapshot.metadata
+        && meta.duration_secs > 0.0
+    {
+        format_duration(meta.duration_secs)
+    } else {
+        "0:00".to_string()
+    };
+    let fps = if stats.fps > 0.0 {
+        format!("{:.2} fps", stats.fps)
+    } else if let Some(container_fps) = stats.container_fps {
+        format!("{container_fps:.2} fps")
+    } else {
+        "—".to_string()
+    };
+    let video_bitrate = stats
+        .video_bitrate
+        .map(|rate| format!("{} kbps", rate / 1000))
+        .unwrap_or_else(|| "—".to_string());
+    let audio_bitrate = stats
+        .audio_bitrate
+        .map(|rate| format!("{} kbps", rate / 1000))
+        .unwrap_or_else(|| "—".to_string());
+    let hwdec = if !stats.hwdec_current.trim().is_empty() {
+        stats.hwdec_current.clone()
+    } else {
+        snapshot.hwdec_requested.as_str().to_string()
+    };
+    let renderer = media_info_value(&stats.renderer);
+    let shaders = if snapshot.active_shaders.is_empty() {
+        t(Key::InfoNone)
+    } else {
+        format!(
+            "{}\n{}",
+            locale.fmt(
+                Key::ShadersActiveCount,
+                &[&snapshot.active_shaders.len().to_string()]
+            ),
+            snapshot.active_shaders.join("\n")
+        )
+    };
+    let sample_rate = if stats.audio_sample_rate > 0 {
+        format!("{} Hz", stats.audio_sample_rate)
+    } else {
+        "—".to_string()
+    };
+    let channels = match stats.audio_channels {
+        0 => "—".to_string(),
+        1 => i18n::translate(locale, Key::StatsMono).to_string(),
+        2 => i18n::translate(locale, Key::StatsStereo).to_string(),
+        n => locale.fmt(Key::StatsChannels, &[&n.to_string()]),
+    };
+    let audio_device = if !stats.audio_device.trim().is_empty() {
+        stats.audio_device.clone()
+    } else if !snapshot.active_audio_device.trim().is_empty() {
+        snapshot.active_audio_device.clone()
+    } else {
+        "—".to_string()
+    };
+    let tags = {
+        let artist = snapshot
+            .metadata
+            .as_ref()
+            .and_then(|meta| meta.artist.clone())
+            .filter(|value| !value.trim().is_empty());
+        let album = snapshot
+            .metadata
+            .as_ref()
+            .and_then(|meta| meta.album.clone())
+            .filter(|value| !value.trim().is_empty());
+        match (artist, album) {
+            (Some(artist), Some(album)) => format!("{artist} · {album}"),
+            (Some(artist), None) => artist,
+            (None, Some(album)) => album,
+            (None, None) => t(Key::InfoNone),
+        }
+    };
+    let audio_tracks = if snapshot.audio_tracks.is_empty() {
+        format!("0 · {}", t(Key::InfoNone))
+    } else {
+        format!(
+            "{} · {}",
+            snapshot.audio_tracks.len(),
+            snapshot
+                .audio_tracks
+                .iter()
+                .map(|track| {
+                    if track.selected {
+                        format!("{} {}", track.label(), t(Key::MediaSelected))
+                    } else {
+                        track.label()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" · ")
+        )
+    };
+    let subtitle_tracks = if snapshot.subtitle_tracks.is_empty() {
+        format!("0 · {}", t(Key::InfoNone))
+    } else {
+        format!(
+            "{} · {}",
+            snapshot.subtitle_tracks.len(),
+            snapshot
+                .subtitle_tracks
+                .iter()
+                .map(|track| {
+                    if track.selected {
+                        format!("{} {}", track.label(), t(Key::MediaSelected))
+                    } else {
+                        track.label()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" · ")
+        )
+    };
+    let enabled = |value: bool| t(if value { Key::On } else { Key::Off });
+
+    vec![
+        (
+            t(Key::InfoGeneral),
+            vec![
+                (
+                    t(Key::InfoTitle),
+                    if snapshot.title.trim().is_empty() {
+                        "—".to_string()
+                    } else {
+                        snapshot.title.clone()
+                    },
+                ),
+                (t(Key::InfoLocation), location),
+                (
+                    t(Key::InfoContainerFormat),
+                    media_info_value(&stats.file_format),
+                ),
+                (
+                    t(Key::InfoFileSize),
+                    file_size
+                        .map(format_file_size)
+                        .unwrap_or_else(|| "—".to_string()),
+                ),
+                (t(Key::InfoDuration), duration),
+                (
+                    t(Key::InfoFavorite),
+                    t(if snapshot.is_favorite {
+                        Key::InfoYes
+                    } else {
+                        Key::InfoNo
+                    }),
+                ),
+            ],
+        ),
+        (
+            t(Key::InfoVideo),
+            vec![
+                (t(Key::InfoVideoCodec), media_info_value(&stats.video_codec)),
+                (t(Key::InfoResolution), media_info_resolution(snapshot)),
+                (
+                    t(Key::InfoPixelFormat),
+                    media_info_value(&stats.pixel_format),
+                ),
+                (t(Key::InfoFps), fps),
+                (t(Key::InfoVideoBitrate), video_bitrate),
+                (t(Key::InfoColorHdr), media_info_color_hdr(snapshot)),
+                (t(Key::InfoHwDec), media_info_value(&hwdec)),
+                (t(Key::InfoRenderer), renderer),
+                (t(Key::InfoDeband), enabled(snapshot.deband)),
+                (t(Key::InfoInterpolation), enabled(snapshot.interpolation)),
+                (t(Key::InfoShaders), shaders),
+            ],
+        ),
+        (
+            t(Key::InfoAudio),
+            vec![
+                (t(Key::InfoAudioCodec), media_info_value(&stats.audio_codec)),
+                (t(Key::InfoSampleRate), sample_rate),
+                (t(Key::InfoChannels), channels),
+                (t(Key::InfoAudioBitrate), audio_bitrate),
+                (t(Key::InfoAudioDevice), audio_device),
+                (
+                    t(Key::InfoNormalization),
+                    i18n::audio_norm_label(locale, snapshot.audio_normalization).to_string(),
+                ),
+                (t(Key::InfoTags), tags),
+            ],
+        ),
+        (
+            t(Key::InfoTracks),
+            vec![
+                (t(Key::InfoAudioTracks), audio_tracks),
+                (t(Key::InfoSubtitleTracks), subtitle_tracks),
+                (t(Key::InfoChapters), snapshot.chapters.len().to_string()),
+                (t(Key::InfoBookmarks), snapshot.bookmarks.len().to_string()),
+            ],
+        ),
+    ]
+}
+
+/// Format the full media info inspector report as plain text (Copy Info).
+pub(crate) fn format_media_info_plain(
+    snapshot: &lumina_core::PlayerSnapshot,
+    locale: Locale,
+) -> String {
+    let mut out = String::new();
+    for (index, (heading, rows)) in media_info_sections(snapshot, locale)
+        .into_iter()
+        .enumerate()
+    {
+        if index > 0 {
+            out.push('\n');
+        }
+        out.push_str(&format!("[{heading}]\n"));
+        for (label, value) in rows {
+            out.push_str(&format!("{label}: {value}\n"));
+        }
+    }
+    out
+}
+
+pub(crate) fn render_media_info(
+    view: &PlayerView,
+    locale: Locale,
+    palette: UiPalette,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    let snapshot = view.controller.snapshot().clone();
+    let report = format_media_info_plain(&snapshot, locale);
+    let report_clone = report.clone();
+    let sections = media_info_sections(&snapshot, locale)
+        .into_iter()
+        .map(|(heading, rows)| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(section_label(&heading))
+                .children(rows.into_iter().map(|(label, value)| {
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_start()
+                        .gap(px(12.))
+                        .py(px(1.))
+                        .child(
+                            div()
+                                .w(px(150.))
+                                .flex_shrink_0()
+                                .text_size(px(11.5))
+                                .text_color(TEXT_MUTED)
+                                .child(label),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .text_size(px(11.5))
+                                .text_color(TEXT)
+                                .child(value),
+                        )
+                        .into_any_element()
+                }))
+                .into_any_element()
+        })
+        .collect::<Vec<_>>();
+    let body = div()
+        .id("media-info-scroll")
+        .flex_1()
+        .min_h(px(0.))
+        .overflow_y_scroll()
+        .px(px(18.))
+        .pb(px(12.))
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .children(sections)
+        .into_any_element();
+    let footer = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.))
+        .child(
+            modal_button(
+                "media-info-copy",
+                i18n::translate(locale, Key::MediaInfoCopy),
+                false,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                cx.write_to_clipboard(ClipboardItem::new_string(report_clone.clone()));
+                this.osd.show(
+                    i18n::translate(this.locale, Key::MediaInfoCopied),
+                    Instant::now(),
+                );
+                this.controls_visible = true;
+                cx.notify();
+            })),
+        )
+        .child(div().ml_auto())
+        .child(
+            modal_button(
+                "media-info-close",
+                i18n::translate(locale, Key::Close),
+                true,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.close_modal(window, cx);
+            })),
+        )
+        .into_any_element();
+    modal_shell(
+        i18n::translate(locale, Key::MediaInfoTitle),
+        Some(i18n::translate(locale, Key::MediaInfoSubtitle)),
+        720.0,
+        Some(580.0),
+        body,
+        footer,
+        palette,
+    )
+}
+
+pub(crate) fn render_save_shader_preset(
+    view: &PlayerView,
+    modal: &SaveShaderPresetModal,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    let locale = view.locale;
+    let palette = palette(cx, &view.controller.config().appearance);
+    let active_count = view.controller.snapshot().active_shaders.len();
+    let body = div()
+        .px(px(18.))
+        .pb(px(10.))
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(
+            div()
+                .text_size(px(11.5))
+                .text_color(TEXT_MUTED)
+                .child(i18n::translate(locale, Key::SaveShaderPresetNameLabel)),
+        )
+        .child(
+            div()
+                .w_full()
+                .child(Input::new(&modal.input).w_full().cleanable(true)),
+        )
+        .child(
+            div()
+                .text_size(px(10.5))
+                .text_color(TEXT_MUTED)
+                .child(locale.fmt(Key::ShadersCountBadge, &[&active_count.to_string()])),
+        )
+        .into_any_element();
+    let footer = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.))
+        .child(div().ml_auto())
+        .child(
+            modal_button(
+                "shader-preset-cancel",
+                i18n::translate(locale, Key::Cancel),
+                false,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.close_modal(window, cx);
+            })),
+        )
+        .child(
+            modal_button(
+                "shader-preset-save",
+                i18n::translate(locale, Key::Save),
+                true,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.submit_save_shader_preset(window, cx);
+            })),
+        )
+        .into_any_element();
+    modal_shell(
+        i18n::translate(locale, Key::SaveShaderPresetTitle),
+        Some(i18n::translate(locale, Key::SaveShaderPresetSubtitle)),
+        460.0,
+        None,
+        body,
+        footer,
+        palette,
+    )
+}
+
+pub(crate) fn render_open_url(
+    view: &PlayerView,
+    modal: &OpenUrlModal,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    let locale = view.locale;
+    let palette = palette(cx, &view.controller.config().appearance);
+    let detected = detect_ytdl_binary(view.controller.config().network.ytdl_path.as_deref());
+    let can_resolve =
+        detected.is_some() && !modal.resolving && !modal.input.read(cx).value().trim().is_empty();
+
+    let quality_buttons = StreamQuality::ALL
+        .into_iter()
+        .enumerate()
+        .map(|(index, quality)| {
+            let selected = modal.quality == quality;
+            choice_button(
+                ("open-url-quality", index),
+                quality_label(locale, quality),
+                selected,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                if let Some(Modal::OpenUrl(modal)) = &mut this.modal {
+                    modal.quality = quality;
+                }
+                this.apply_open_url_quality(quality);
+                cx.notify();
+            }))
+        })
+        .collect::<Vec<_>>();
+
+    let detected_line = match &detected {
+        Some(path) => locale.fmt(Key::SettingsYtdlDetected, &[&path.display().to_string()]),
+        None => i18n::translate(locale, Key::SettingsYtdlNotFound).to_string(),
+    };
+
+    let resolving_label = if modal.resolving {
+        i18n::translate(locale, Key::ResolvingPlaylist)
+    } else {
+        i18n::translate(locale, Key::ResolvePlaylistButton)
+    };
+    let mut resolve_button =
+        modal_button("modal-open-url-resolve", resolving_label, false, palette);
+    let mut resolve_enqueue_button = modal_button(
+        "modal-open-url-resolve-enqueue",
+        i18n::translate(locale, Key::ResolvePlaylistEnqueueButton),
+        false,
+        palette,
+    );
+    if can_resolve {
+        resolve_button = resolve_button.on_click(cx.listener(|this, _, window, cx| {
+            cx.stop_propagation();
+            this.resolve_playlist_from_modal(false, window, cx);
+        }));
+        resolve_enqueue_button =
+            resolve_enqueue_button.on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.resolve_playlist_from_modal(true, window, cx);
+            }));
+    } else {
+        resolve_button = resolve_button.opacity(0.5);
+        resolve_enqueue_button = resolve_enqueue_button.opacity(0.5);
+    }
+
+    let body = div()
+        .px(px(18.))
+        .pb(px(12.))
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(
+            div()
+                .text_size(px(11.5))
+                .text_color(TEXT_MUTED)
+                .child(i18n::translate(locale, Key::OpenUrlHint)),
+        )
+        .child(
+            div()
+                .w_full()
+                .child(Input::new(&modal.input).w_full().cleanable(true)),
+        )
+        .child(section_label(i18n::translate(
+            locale,
+            Key::StreamQualityLabel,
+        )))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(quality_buttons),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(10.))
+                .pt(px(2.))
+                .child(resolve_button)
+                .child(resolve_enqueue_button)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_size(px(10.5))
+                        .text_color(TEXT_MUTED)
+                        .child(detected_line),
+                ),
+        )
+        .into_any_element();
+    let footer = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.))
+        .child(
+            modal_button(
+                "modal-open-url-cancel",
+                i18n::translate(locale, Key::Cancel),
+                false,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.close_modal(window, cx);
+            })),
+        )
+        .child(div().ml_auto())
+        .child(
+            modal_button(
+                "modal-open-url-enqueue",
+                i18n::translate(locale, Key::Enqueue),
+                false,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.submit_open_url(true, window, cx);
+            })),
+        )
+        .child(
+            modal_button(
+                "modal-open-url-play",
+                i18n::translate(locale, Key::PlayNow),
+                true,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.submit_open_url(false, window, cx);
+            })),
+        )
+        .into_any_element();
+    modal_shell(
+        i18n::translate(locale, Key::OpenUrlTitle),
+        Some(i18n::translate(locale, Key::OpenUrlSubtitle)),
+        560.0,
+        None,
+        body,
+        footer,
+        palette,
+    )
+}
+
+pub(crate) fn render_playlist_name(
+    modal: &PlaylistNameModal,
+    locale: Locale,
+    palette: UiPalette,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    let (title, hint, confirm_label) = match modal.purpose {
+        PlaylistNamePurpose::SaveQueue => (
+            i18n::translate(locale, Key::PlaylistSaveTitle),
+            i18n::translate(locale, Key::PlaylistSaveHint),
+            i18n::translate(locale, Key::Save),
+        ),
+        PlaylistNamePurpose::Create => (
+            i18n::translate(locale, Key::PlaylistCreateTitle),
+            i18n::translate(locale, Key::PlaylistCreateHint),
+            i18n::translate(locale, Key::Create),
+        ),
+        PlaylistNamePurpose::Rename(_) => (
+            i18n::translate(locale, Key::PlaylistRenameTitle),
+            i18n::translate(locale, Key::PlaylistRenameHint),
+            i18n::translate(locale, Key::Rename),
+        ),
+    };
+    let body = div()
+        .px(px(18.))
+        .pb(px(12.))
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(div().text_size(px(11.5)).text_color(TEXT_MUTED).child(hint))
+        .child(
+            div()
+                .w_full()
+                .child(Input::new(&modal.input).w_full().cleanable(true)),
+        )
+        .into_any_element();
+    let footer = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.))
+        .child(
+            modal_button(
+                "modal-playlist-cancel",
+                i18n::translate(locale, Key::Cancel),
+                false,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.close_modal(window, cx);
+            })),
+        )
+        .child(div().ml_auto())
+        .child(
+            modal_button("modal-playlist-confirm", confirm_label, true, palette).on_click(
+                cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.submit_playlist_name(window, cx);
+                }),
+            ),
+        )
+        .into_any_element();
+    modal_shell(title, Some(hint), 460.0, None, body, footer, palette)
+}
+
+pub(crate) fn render_bookmark_label(
+    modal: &BookmarkLabelModal,
+    locale: Locale,
+    palette: UiPalette,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    let body = div()
+        .px(px(18.))
+        .pb(px(12.))
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(
+            div()
+                .text_size(px(11.5))
+                .text_color(TEXT_MUTED)
+                .child(i18n::translate(locale, Key::BookmarkLabelHint)),
+        )
+        .child(
+            div()
+                .w_full()
+                .child(Input::new(&modal.input).w_full().cleanable(true)),
+        )
+        .into_any_element();
+    let footer = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.))
+        .child(
+            modal_button(
+                "modal-bookmark-cancel",
+                i18n::translate(locale, Key::Cancel),
+                false,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.close_modal(window, cx);
+            })),
+        )
+        .child(div().ml_auto())
+        .child(
+            modal_button(
+                "modal-bookmark-confirm",
+                i18n::translate(locale, Key::Rename),
+                true,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.submit_bookmark_label(window, cx);
+            })),
+        )
+        .into_any_element();
+    modal_shell(
+        i18n::translate(locale, Key::BookmarkRenameTitle),
+        Some(i18n::translate(locale, Key::BookmarkRenameSubtitle)),
+        460.0,
+        None,
+        body,
+        footer,
+        palette,
+    )
+}
+
+impl PlayerView {
+    fn apply_open_url_quality(&mut self, quality: StreamQuality) {
+        let mut network = self.controller.config().network.clone();
+        if network.ytdl_quality != quality {
+            network.ytdl_quality = quality;
+            let _ = self.controller.update_network_config(network);
+        }
+    }
+
+    pub(crate) fn open_url_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_menu = None;
+        self.context_menu = None;
+        let locale = self.locale;
+        let placeholder = i18n::translate(locale, Key::OpenUrlPlaceholder);
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    this.submit_open_url(false, window, cx);
+                }
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            },
+        );
+        let quality = self.controller.config().network.ytdl_quality;
+        self.modal = Some(Modal::OpenUrl(OpenUrlModal {
+            input: input.clone(),
+            quality,
+            resolving: false,
+            _subscription: subscription,
+        }));
+        input.update(cx, |state, cx| state.focus(window, cx));
+        cx.notify();
+    }
+
+    pub(crate) fn open_playlist_name_modal(
+        &mut self,
+        purpose: PlaylistNamePurpose,
+        initial_name: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_menu = None;
+        self.context_menu = None;
+        let locale = self.locale;
+        let placeholder = match purpose {
+            PlaylistNamePurpose::SaveQueue => i18n::translate(locale, Key::PlaylistNamePlaceholder),
+            PlaylistNamePurpose::Create => i18n::translate(locale, Key::NewPlaylistNamePlaceholder),
+            PlaylistNamePurpose::Rename(_) => i18n::translate(locale, Key::PlaylistNamePlaceholder),
+        };
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder(placeholder);
+            if let Some(name) = initial_name {
+                state = state.default_value(name);
+            }
+            state
+        });
+        let subscription =
+            cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.submit_playlist_name(window, cx);
+                }
+            });
+        self.modal = Some(Modal::PlaylistName(PlaylistNameModal {
+            purpose,
+            input: input.clone(),
+            _subscription: subscription,
+        }));
+        input.update(cx, |state, cx| state.focus(window, cx));
+        cx.notify();
+    }
+
+    pub(crate) fn open_bookmark_label_modal(
+        &mut self,
+        bookmark_id: i64,
+        initial_label: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_menu = None;
+        self.context_menu = None;
+        let locale = self.locale;
+        let placeholder = i18n::translate(locale, Key::BookmarkLabelPlaceholder);
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder(placeholder);
+            if !initial_label.is_empty() {
+                state = state.default_value(initial_label);
+            }
+            state
+        });
+        let subscription =
+            cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.submit_bookmark_label(window, cx);
+                }
+            });
+        self.modal = Some(Modal::BookmarkLabel(BookmarkLabelModal {
+            bookmark_id,
+            input: input.clone(),
+            _subscription: subscription,
+        }));
+        input.update(cx, |state, cx| state.focus(window, cx));
+        cx.notify();
+    }
+
+    pub(crate) fn submit_bookmark_label(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (bookmark_id, value) = match self.modal.as_ref() {
+            Some(Modal::BookmarkLabel(modal)) => (
+                modal.bookmark_id,
+                modal.input.read(cx).value().trim().to_string(),
+            ),
+            _ => return,
+        };
+        if value.is_empty() {
+            self.osd.show(
+                i18n::translate(self.locale, Key::BookmarkLabelEmpty),
+                Instant::now(),
+            );
+            cx.notify();
+            return;
+        }
+        self.close_modal(window, cx);
+        let events = self.controller.rename_bookmark(bookmark_id, value);
+        self.apply_and_show(events, cx);
+    }
+
+    pub(crate) fn submit_open_url(
+        &mut self,
+        enqueue: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let value = match self.modal.as_ref() {
+            Some(Modal::OpenUrl(modal)) => modal.input.read(cx).value().trim().to_string(),
+            _ => return,
+        };
+        if let Some(Modal::OpenUrl(modal)) = self.modal.as_ref() {
+            let quality = modal.quality;
+            self.apply_open_url_quality(quality);
+        }
+        self.close_modal(window, cx);
+        let events = self.controller.open_url(&value, enqueue);
+        self.apply_and_show(events, cx);
+    }
+
+    pub(crate) fn resolve_playlist_from_modal(
+        &mut self,
+        enqueue: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (url, quality) = match self.modal.as_ref() {
+            Some(Modal::OpenUrl(modal)) => (
+                modal.input.read(cx).value().trim().to_string(),
+                modal.quality,
+            ),
+            _ => return,
+        };
+        if url.is_empty() {
+            return;
+        }
+        self.apply_open_url_quality(quality);
+        let network = self.controller.config().network.clone();
+        let Some(binary) = detect_ytdl_binary(network.ytdl_path.as_deref()) else {
+            self.osd.show(
+                i18n::translate(self.locale, Key::SettingsYtdlNotFound),
+                Instant::now(),
+            );
+            cx.notify();
+            return;
+        };
+        if let Some(Modal::OpenUrl(modal)) = self.modal.as_mut() {
+            modal.resolving = true;
+        }
+        cx.notify();
+        let locale = self.locale;
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { resolve_ytdl_playlist(&binary, &url, &network) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Some(Modal::OpenUrl(modal)) = this.modal.as_mut() {
+                    modal.resolving = false;
+                }
+                match result {
+                    Ok(items) => {
+                        let count = items.len();
+                        this.close_modal(window, cx);
+                        let events = this.controller.open_resolved_items(items, enqueue);
+                        this.apply_and_show(events, cx);
+                        let key = if enqueue {
+                            Key::PlaylistResolvedEnqueued
+                        } else {
+                            Key::PlaylistResolved
+                        };
+                        this.osd
+                            .show(locale.fmt(key, &[&count.to_string()]), Instant::now());
+                    }
+                    Err(err) => {
+                        this.osd.show(
+                            locale.fmt(Key::PlaylistResolveFailed, &[&err.to_string()]),
+                            Instant::now(),
+                        );
+                    }
+                }
+                this.controls_visible = true;
+                this.last_mouse_activity = Instant::now();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn submit_playlist_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (value, purpose) = match self.modal.as_ref() {
+            Some(Modal::PlaylistName(modal)) => (
+                modal.input.read(cx).value().trim().to_string(),
+                modal.purpose,
+            ),
+            _ => return,
+        };
+        if value.is_empty() {
+            self.osd.show(
+                i18n::translate(self.locale, Key::PlaylistNameEmpty),
+                Instant::now(),
+            );
+            cx.notify();
+            return;
+        }
+        self.close_modal(window, cx);
+        let events = match purpose {
+            PlaylistNamePurpose::SaveQueue => self.controller.save_queue_as_playlist(&value),
+            PlaylistNamePurpose::Create => self.controller.create_saved_playlist(&value),
+            PlaylistNamePurpose::Rename(id) => self.controller.rename_saved_playlist(id, &value),
+        };
+        self.apply_and_show(events, cx);
+    }
+    pub(crate) fn open_media_info_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_menu = None;
+        self.context_menu = None;
+        self.modal = Some(Modal::MediaInfo);
+        window.focus(&self.modal_focus_handle, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn open_save_shader_preset_modal(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_menu = None;
+        self.context_menu = None;
+        let locale = self.locale;
+        let placeholder = i18n::translate(locale, Key::SaveShaderPresetPlaceholder);
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    this.submit_save_shader_preset(window, cx);
+                }
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            },
+        );
+        self.modal = Some(Modal::SaveShaderPreset(SaveShaderPresetModal {
+            input: input.clone(),
+            _subscription: subscription,
+        }));
+        input.update(cx, |state, cx| state.focus(window, cx));
+        cx.notify();
+    }
+
+    pub(crate) fn submit_save_shader_preset(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = match self.modal.as_ref() {
+            Some(Modal::SaveShaderPreset(modal)) => modal.input.read(cx).value().trim().to_string(),
+            _ => return,
+        };
+        if name.is_empty() {
+            self.osd.show(
+                i18n::translate(self.locale, Key::SaveShaderPresetNameEmpty),
+                Instant::now(),
+            );
+            cx.notify();
+            return;
+        }
+        self.close_modal(window, cx);
+        let events = self.controller.save_shader_preset(name);
+        self.apply_and_show(events, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lumina_core::{
+        AudioNormalization, ChapterInfo, DeinterlaceMode, MediaStats, PlayerSnapshot,
+        ToneMappingMode, TrackInfo, TrackType,
+    };
+
+    #[test]
+    fn media_info_plain_text_formatter_includes_all_sections() {
+        let snapshot = PlayerSnapshot {
+            title: "Example Movie".into(),
+            source: Some(MediaSource::Uri("https://example.com/movie.mkv".into())),
+            duration: 3723.0,
+            is_favorite: true,
+            deband: true,
+            interpolation: false,
+            active_shaders: vec!["/tmp/shaders/a.glsl".into()],
+            audio_normalization: AudioNormalization::EbuR128,
+            audio_tracks: vec![TrackInfo {
+                id: 1,
+                track_type: TrackType::Audio,
+                title: Some("Japanese".into()),
+                lang: Some("jpn".into()),
+                codec: Some("aac".into()),
+                selected: true,
+                external: false,
+                default: true,
+            }],
+            subtitle_tracks: vec![TrackInfo {
+                id: 2,
+                track_type: TrackType::Subtitle,
+                title: Some("English".into()),
+                lang: Some("eng".into()),
+                codec: Some("subrip".into()),
+                selected: false,
+                external: true,
+                default: false,
+            }],
+            chapters: vec![ChapterInfo {
+                index: 0,
+                title: "Intro".into(),
+                start_secs: 0.0,
+            }],
+            stats: MediaStats {
+                video_codec: "h264".into(),
+                video_width: 1920,
+                video_height: 1080,
+                pixel_format: "yuv420p".into(),
+                hwdec_current: "vaapi".into(),
+                fps: 23.976,
+                file_format: "matroska,webm".into(),
+                file_size: Some(1_572_864),
+                audio_codec: "aac".into(),
+                audio_sample_rate: 48_000,
+                audio_channels: 2,
+                audio_bitrate: Some(192_000),
+                video_bitrate: Some(5_000_000),
+                renderer: "EGL/OpenGL".into(),
+                audio_device: "pipewire".into(),
+                ..MediaStats::default()
+            },
+            deinterlace: DeinterlaceMode::Auto,
+            tone_mapping: ToneMappingMode::Bt2390,
+            ..PlayerSnapshot::default()
+        };
+        let report = format_media_info_plain(&snapshot, Locale::En);
+        for needle in [
+            "[General]",
+            "Example Movie",
+            "https://example.com/movie.mkv",
+            "matroska,webm",
+            "1.50 MiB",
+            "1:02:03",
+            "[Video]",
+            "1920×1080",
+            "yuv420p",
+            "23.98 fps",
+            "Debanding: On",
+            "Motion interpolation: Off",
+            "GLSL shaders:",
+            "/tmp/shaders/a.glsl",
+            "[Audio]",
+            "48000 Hz",
+            "stereo",
+            "EBU R128",
+            "[Tracks & Structure]",
+            "Japanese",
+            "English",
+            "Chapters: 1",
+            "Bookmarks: 0",
+        ] {
+            assert!(report.contains(needle), "missing {needle:?} in:\n{report}");
+        }
+        let zh = format_media_info_plain(&snapshot, Locale::ZhCn);
+        assert!(zh.contains("[常规]"));
+        assert!(zh.contains("[音频]"));
+        assert!(zh.contains("1920×1080"));
+    }
+
+    #[test]
+    fn media_info_uses_local_metadata_file_size_fallback() {
+        let path = std::env::temp_dir().join(format!(
+            "lumina-media-info-{}-{}.mp4",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::write(&path, vec![0u8; 2048]).unwrap();
+        let snapshot = PlayerSnapshot {
+            title: "Local".into(),
+            source: Some(MediaSource::LocalPath(path.clone())),
+            stats: MediaStats::default(),
+            ..PlayerSnapshot::default()
+        };
+        let report = format_media_info_plain(&snapshot, Locale::En);
+        assert!(report.contains("2.0 KiB"), "report:\n{report}");
+        let _ = std::fs::remove_file(path);
+        assert_eq!(format_file_size(512), "512 B");
+        assert_eq!(format_file_size(1536), "1.5 KiB");
+        assert_eq!(format_file_size(2 * 1024 * 1024), "2.00 MiB");
+    }
+}

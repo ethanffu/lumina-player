@@ -2,7 +2,8 @@
 //! 简体中文).
 
 use lumina_core::{
-    AudioNormalization, DeinterlaceMode, Language, RepeatMode, StreamQuality, ToneMappingMode,
+    AudioNormalization, ChapterSkipKind, DeinterlaceMode, Language, RepeatMode, SkipChapterMode,
+    StreamQuality, ToneMappingMode,
 };
 
 /// Resolved display locale.
@@ -266,7 +267,7 @@ catalog! {
     CtxSleepTimer => "Sleep Timer…", "睡眠定时…";
     CtxAlwaysOnTop => "Always on Top", "窗口置顶";
     CtxFullscreen => "Fullscreen", "全屏";
-    CtxMediaInfo => "Media Info", "媒体信息";
+    CtxMediaInfo => "Media Info…", "媒体信息…";
     CtxPlaylistSidebar => "Playlist Sidebar", "播放列表侧栏";
     CtxSettings => "Settings…", "设置…";
     CtxGlobalSearch => "Search…", "全局搜索…";
@@ -487,7 +488,7 @@ catalog! {
     InvalidShortcut => "Invalid shortcut for {0}: '{1}'", "{0} 的快捷键无效：'{1}'";
     FailedSaveSettings => "Failed to save settings: {0}", "保存设置失败：{0}";
 
-    // Shortcut action labels (44)
+    // Shortcut action labels (57)
     ActionPlayPause => "Play / Pause", "播放 / 暂停";
     ActionSeekBackward => "Seek Backward 5s", "后退 5 秒";
     ActionSeekForward => "Seek Forward 5s", "前进 5 秒";
@@ -555,6 +556,118 @@ catalog! {
     GlobalSearchPlayHint => "Enter to play · Shift+Enter to enqueue · Esc to close", "Enter 播放 · Shift+Enter 加入队列 · Esc 关闭";
     GlobalSearchPlaylistKind => "Playlist", "播放列表";
     GlobalSearchEnqueue => "Enqueue", "加入队列";
+
+    // Phase 6: media info inspector, GLSL shaders, chapter skip, queue/library tools
+    MediaInfoTitle => "Media Info", "媒体信息";
+    MediaInfoSubtitle => "Details about the currently loaded media", "当前已加载媒体的详细信息";
+    MediaInfoCopy => "Copy Info", "复制信息";
+    MediaInfoCopied => "Media info copied to clipboard", "媒体信息已复制到剪贴板";
+    InfoGeneral => "General", "常规";
+    InfoTitle => "Title", "标题";
+    InfoLocation => "Path / URI", "路径 / 链接";
+    InfoContainerFormat => "Container format", "容器格式";
+    InfoFileSize => "File size", "文件大小";
+    InfoDuration => "Duration", "时长";
+    InfoFavorite => "Favorite", "收藏";
+    InfoVideo => "Video", "视频";
+    InfoVideoCodec => "Video codec", "视频编解码器";
+    InfoResolution => "Resolution", "分辨率";
+    InfoPixelFormat => "Pixel format", "像素格式";
+    InfoFps => "Frame rate", "帧率";
+    InfoVideoBitrate => "Video bitrate", "视频码率";
+    InfoColorHdr => "Color / HDR", "色彩 / HDR";
+    InfoHwDec => "Hardware decoding", "硬件解码";
+    InfoRenderer => "Renderer", "渲染器";
+    InfoDeband => "Debanding", "去色带";
+    InfoInterpolation => "Motion interpolation", "运动插值";
+    InfoShaders => "GLSL shaders", "GLSL 着色器";
+    InfoAudio => "Audio", "音频";
+    InfoAudioCodec => "Audio codec", "音频编解码器";
+    InfoSampleRate => "Sample rate", "采样率";
+    InfoChannels => "Channels", "声道";
+    InfoAudioBitrate => "Audio bitrate", "音频码率";
+    InfoAudioDevice => "Output device", "输出设备";
+    InfoNormalization => "Normalization", "响度归一化";
+    InfoTags => "Tags", "标签";
+    InfoTracks => "Tracks & Structure", "轨道与结构";
+    InfoAudioTracks => "Audio tracks", "音轨";
+    InfoSubtitleTracks => "Subtitle tracks", "字幕轨";
+    InfoChapters => "Chapters", "章节";
+    InfoBookmarks => "Bookmarks", "书签";
+    InfoNone => "None", "无";
+    InfoYes => "Yes", "是";
+    InfoNo => "No", "否";
+    MediaSelected => "(selected)", "（已选中）";
+    SaveShaderPresetTitle => "Save Shader Preset", "保存着色器预设";
+    SaveShaderPresetSubtitle => "Save the active GLSL shader stack as a named preset", "将当前 GLSL 着色器栈保存为命名预设";
+    SaveShaderPresetNameLabel => "Preset name", "预设名称";
+    SaveShaderPresetPlaceholder => "My shader preset", "我的着色器预设";
+    SaveShaderPresetNameEmpty => "Preset name cannot be empty", "预设名称不能为空";
+    ShaderPresets => "Saved Shader Presets", "已保存的着色器预设";
+    ShaderPresetSaveCurrent => "Save Current…", "保存当前…";
+    ShaderPresetApply => "Apply", "应用";
+    ShaderPresetDelete => "Delete", "删除";
+    NoShaderPresets => "No saved shader presets", "还没有着色器预设";
+    Shaders => "GLSL Shaders", "GLSL 着色器";
+    ShadersDirectory => "Shaders directory", "着色器目录";
+    ShadersImport => "Import .glsl…", "导入 .glsl…";
+    ShadersRescan => "Rescan", "重新扫描";
+    ShadersActiveStack => "Active shader stack", "当前着色器栈";
+    ShadersActiveEmpty => "No active shaders", "未启用着色器";
+    ShadersMoveUp => "Move Up", "上移";
+    ShadersMoveDown => "Move Down", "下移";
+    ShadersRemove => "Remove", "移除";
+    ShadersClearAll => "Clear All", "全部清除";
+    ShadersDiscovered => "Discovered shaders", "已发现的着色器";
+    ShadersNoDiscovered => "No .glsl or .hook shaders found in the shaders directory", "着色器目录中没有 .glsl 或 .hook 文件";
+    ShadersImported => "Imported {0} shader file(s)", "已导入 {0} 个着色器文件";
+    ShadersSoftwareNote => "Software renderer active — GLSL shaders require GPU rendering", "当前使用软件渲染器 — GLSL 着色器需要 GPU 渲染";
+    ShadersCountBadge => "{0} shaders", "{0} 个着色器";
+    ShadersManage => "Manage Shaders…", "管理着色器…";
+    ShadersClear => "Clear Shaders", "清除着色器";
+    Debanding => "Debanding", "去色带";
+    DebandingHint => "Reduce color banding in gradients", "减少渐变中的色带";
+    MotionInterpolation => "Motion Interpolation", "运动插值";
+    MotionInterpolationHint => "Smooth motion with display-resample and oversample tscale", "使用 display-resample 与 oversample 实现平滑运动";
+    SettingsPreferredAudioLanguage => "Preferred audio language", "首选音频语言";
+    SettingsPreferredAudioLanguageHint => "Comma-separated codes passed to libmpv alang (e.g. ja,zh,en)", "传递给 libmpv alang 的逗号分隔语言代码（如 ja,zh,en）";
+    SettingsPreferredSubtitleLanguage => "Preferred subtitle language", "首选字幕语言";
+    SettingsPreferredSubtitleLanguageHint => "Comma-separated codes passed to libmpv slang (e.g. zh,chs,chi,sc,en)", "传递给 libmpv slang 的逗号分隔语言代码（如 zh,chs,chi,sc,en）";
+    SettingsChapterSkip => "Smart Chapter Skip", "智能章节跳过";
+    SkipModePrompt => "Prompt", "提示";
+    SkipModeAutoSkip => "Auto-Skip", "自动跳过";
+    SettingsChapterIntroPatterns => "Intro patterns", "片头匹配模式";
+    SettingsChapterOutroPatterns => "Outro patterns", "片尾匹配模式";
+    SettingsChapterPatternsHint => "Comma-separated, case-insensitive chapter title patterns", "逗号分隔的章节标题匹配模式（不区分大小写）";
+    SkipIntro => "Skip Intro", "跳过片头";
+    SkipOutro => "Skip Outro", "跳过片尾";
+    SkipChapterHint => "Press {0}", "按 {0}";
+    Dismiss => "Dismiss", "关闭";
+    ShowSubtitles => "Show Subtitles", "显示字幕";
+    HideSubtitles => "Hide Subtitles", "隐藏字幕";
+    PrevSubtitleCue => "Previous Subtitle", "上一条字幕";
+    NextSubtitleCue => "Next Subtitle", "下一条字幕";
+    CtxToggleSubtitles => "Toggle Subtitles", "切换字幕显示";
+    CtxSkipChapter => "Skip Chapter", "跳过章节";
+    QueueSortDuration => "Duration", "时长";
+    QueueReverse => "Reverse", "反转";
+    QueueDeduplicate => "Deduplicate", "去重";
+    LibrarySortName => "Name", "名称";
+    LibrarySortRecent => "Recent", "最近";
+    LibrarySortDuration => "Duration", "时长";
+    LibraryMatchedCount => "{0} matched", "{0} 项匹配";
+    StatsDeband => "Debanding", "去色带";
+    StatsInterpolation => "Interpolation", "运动插值";
+    StatsGlslShaders => "GLSL shaders", "GLSL 着色器";
+    On => "On", "开启";
+    ShadersActiveCount => "{0} active", "{0} 个已启用";
+    DuplicateShortcut => "Duplicate", "重复";
+    ActionToggleSubVisibility => "Toggle Subtitle Visibility", "切换字幕可见性";
+    ActionSubSeekPrev => "Previous Subtitle Cue", "上一条字幕";
+    ActionSubSeekNext => "Next Subtitle Cue", "下一条字幕";
+    ActionToggleDeband => "Toggle Debanding", "切换去色带";
+    ActionOpenMediaInfo => "Open Media Info", "打开媒体信息";
+    ActionSkipChapter => "Skip Intro / Outro Chapter", "跳过片头 / 片尾章节";
 }
 
 /// Convenience alias for [`translate`].
@@ -562,7 +675,7 @@ pub fn text(locale: Locale, key: Key) -> &'static str {
     translate(locale, key)
 }
 
-/// Localized shortcut action label for the 51 logical actions.
+/// Localized shortcut action label for the 57 logical actions.
 pub fn shortcut_label(locale: Locale, action: &str) -> Option<&'static str> {
     let key = match action {
         "play_pause" => Key::ActionPlayPause,
@@ -616,6 +729,12 @@ pub fn shortcut_label(locale: Locale, action: &str) -> Option<&'static str> {
         "subtitle_scale_up" => Key::ActionSubtitleScaleUp,
         "subtitle_scale_down" => Key::ActionSubtitleScaleDown,
         "toggle_sleep_timer" => Key::ActionToggleSleepTimer,
+        "toggle_sub_visibility" => Key::ActionToggleSubVisibility,
+        "sub_seek_prev" => Key::ActionSubSeekPrev,
+        "sub_seek_next" => Key::ActionSubSeekNext,
+        "toggle_deband" => Key::ActionToggleDeband,
+        "open_media_info" => Key::ActionOpenMediaInfo,
+        "skip_chapter" => Key::ActionSkipChapter,
         _ => return None,
     };
     Some(translate(locale, key))
@@ -672,6 +791,23 @@ pub fn audio_norm_label(locale: Locale, mode: AudioNormalization) -> &'static st
     }
 }
 
+/// Localized smart chapter skip mode label.
+pub fn skip_chapter_mode_label(locale: Locale, mode: SkipChapterMode) -> &'static str {
+    match mode {
+        SkipChapterMode::Off => translate(locale, Key::Off),
+        SkipChapterMode::Prompt => translate(locale, Key::SkipModePrompt),
+        SkipChapterMode::AutoSkip => translate(locale, Key::SkipModeAutoSkip),
+    }
+}
+
+/// Localized intro/outro skip kind label.
+pub fn skip_chapter_kind_label(locale: Locale, kind: ChapterSkipKind) -> &'static str {
+    match kind {
+        ChapterSkipKind::Intro => translate(locale, Key::SkipIntro),
+        ChapterSkipKind::Outro => translate(locale, Key::SkipOutro),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -715,12 +851,18 @@ mod tests {
             "subtitle_scale_up",
             "subtitle_scale_down",
             "toggle_sleep_timer",
+            "toggle_sub_visibility",
+            "sub_seek_prev",
+            "sub_seek_next",
+            "toggle_deband",
+            "open_media_info",
+            "skip_chapter",
         ] {
             assert!(shortcut_label(Locale::En, action).is_some());
             assert!(shortcut_label(Locale::ZhCn, action).is_some());
         }
         assert!(shortcut_label(Locale::En, "missing").is_none());
-        assert_eq!(crate::modals::ACTION_LABELS.len(), 51);
+        assert_eq!(crate::modals::ACTION_LABELS.len(), 57);
         for (action, _) in crate::modals::ACTION_LABELS {
             for locale in Locale::ALL {
                 let label = shortcut_label(locale, action)
