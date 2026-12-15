@@ -84,6 +84,42 @@ architecture is layered from day one for Windows, macOS and HarmonyOS NEXT.
 - **UI polish**: scrollable HUD popup menus for large audio/subtitle track lists, buffering
   indicator, modal focus isolation so typing in inputs never triggers playback shortcuts, and
   reliable drag-and-drop of media + external subtitles together.
+- **Mini Player (`Ctrl+M`)**: video mode shrinks to a `420px`-wide always-on-top-friendly window
+  (height derived from the video aspect ratio, clamped `180–320px`) with an auto-hiding translucent
+  top strip (drag, pin, expand, close) and compact bottom transport bar with a clickable seek bar;
+  audio mode shows an always-visible `400×124px` card with artwork/disc placeholder, title/artist,
+  favorite toggle, transport controls, seek bar and drag/pin/expand/close controls. Restores the
+  previous window size, sidebar and X11 pin state on exit; shutdown guard persists the pre-mini
+  normal window size. Window minimum size relaxed to `320×120` (normal restored sizes still clamp
+  to `720–3840 × 440–2160`).
+- **Streaming & network settings**: Settings → Network tab with yt-dlp detection badge, enable
+  switch, custom binary path, quality presets (`Best` / `Max 1080p` / `Max 720p` / `Max 480p` /
+  `AudioOnly`), proxy URL, User-Agent, Referer, custom HTTP headers (`Key: Value`, newline or `;`
+  separated), cache size (`32/64/128/256/512 MiB`) and readahead (`15/30/60/120s`) presets. Changes
+  are validated, saved to `config.toml` and applied live to libmpv. Open URL modal adds a quality
+  selector and an async **Resolve Playlist (yt-dlp)** button (background executor, bounded timeout,
+  flat-playlist resolution into titled/duration queue items with OSD feedback). Direct
+  HTTP/HTTPS/HLS/RTSP/RTMP URLs continue to work without yt-dlp installed. Sensitive headers and
+  proxy URLs are never logged.
+- **Internationalization & appearance**: English / 简体中文 (`Follow System` checks `LC_ALL`,
+  `LC_MESSAGES`, `LANG` for `zh*`), immediate language switching including refreshed input
+  placeholders, System/Dark/Light theme mode, six accent colours (`Sky`, `Violet`, `Emerald`,
+  `Amber`, `Rose`, `Coral`), HUD opacity presets (`60/75/85/95%`), HUD auto-hide presets
+  (`1.5/2.5/4.0/6.0s`) and Mini Player always-on-top switch. A compile-time-checked typed catalog
+  (`lumina-ui::i18n`) covers title bar, welcome, HUD, all seven popup menus, context menu,
+  diagnostics, buffering, Mini Player, all five sidebar tabs, all modals and all 44 shortcut
+  action labels.
+- **Local media library, favorites & global search**: SQLite schema v3 adds `library_folders`,
+  `library_items` and `favorites` with automatic v1/v2 → v3 migrations. Library tab (sidebar
+  widened to `344px`) adds folders via the portal picker, scans recursively asynchronously
+  (max depth 16, hidden directories skipped, canonical symlink-cycle protection, incremental
+  audio fingerprints skipping unchanged `lofty` parsing), rescans with a scanning indicator,
+  filters by `All` / `Video` / `Audio` and search, and offers Play / Enqueue / Favorite actions.
+  Favorites tab adds Play All, search and Play / Enqueue / Unfavorite rows. Quick favorite toggle
+  (`H`, title bar, audio view, audio Mini Player, context menu) syncs `PlayerSnapshot::is_favorite`.
+  Global Search (`Ctrl+F`, title bar or context menu) merges active queue, library, favorites,
+  history and saved playlists with category chips and `Up`/`Down`/`Enter`/`Shift+Enter`/`Esc`
+  keyboard navigation.
 
 ## Workspace layout
 
@@ -91,7 +127,7 @@ architecture is layered from day one for Windows, macOS and HarmonyOS NEXT.
 lumina-player/
 ├── crates/
 │   ├── lumina-core/          # Pure-Rust platform-agnostic core (no UI/OS deps)
-│   │   └── backend, state, playlist, storage, metadata, lyrics, config
+│   │   └── backend, state, playlist, storage, metadata, lyrics, config, stream, library
 │   ├── lumina-backend-mpv/   # libmpv engine, EGL/PBO renderer, SW fallback, thumbnail worker, FrameExchange
 │   ├── lumina-platform/      # MPRIS2, idle inhibit, IPC, portal dialogs, window EWMH, PlatformBridge
 │   ├── lumina-ui/            # GPUI 0.3 + gpui-component 1.0 player view, context menu and widgets
@@ -188,7 +224,7 @@ Environment variables:
 | `A` | Cycle audio track |
 | `Z` / `X` | Subtitle delay -0.1 s / +0.1 s |
 | `I` | Toggle media / hardware diagnostics overlay |
-| `L` | Toggle playlist / saved / history sidebar |
+| `L` | Toggle playlist / library / favorites / saved / history sidebar |
 | `Ctrl+O` | Open file dialog |
 | `Ctrl+U` | Open URL / network stream |
 | `Ctrl+,` | Open Settings panel |
@@ -203,6 +239,9 @@ Environment variables:
 | `Ctrl+D` | Add timestamp bookmark at current position |
 | `K` | Toggle bookmarks menu |
 | `Y` | Toggle synchronized lyrics in the audio view |
+| `Ctrl+M` | Toggle Mini Player (`Esc` exits when no menu/modal is open) |
+| `Ctrl+F` | Open Global Search (queue / library / favorites / history / saved playlists) |
+| `H` | Toggle favorite for the currently loaded media |
 | `Ctrl+Q` | Quit |
 
 Single left-click on the video/audio stage toggles playback and double-click toggles fullscreen;
@@ -238,6 +277,27 @@ auto_load = true
 format = "png"              # png | jpeg
 # directory = "/path/to/screenshots"  # optional; default ~/Pictures/Lumina Player
 
+[appearance]
+language = "system"         # system | en | zh_cn
+theme_mode = "system"       # system | dark | light
+accent_color = "sky"        # sky | violet | emerald | amber | rose | coral
+hud_opacity = 0.85          # clamped 0.45..=0.98
+hud_auto_hide_secs = 2.5    # clamped 1.0..=10.0
+mini_player_always_on_top = true
+
+[network]
+ytdl_enabled = true
+# ytdl_path = "/usr/bin/yt-dlp"
+ytdl_quality = "best"       # best | max1080p | max720p | max480p | audio_only
+# proxy = "http://127.0.0.1:8080"
+# user_agent = "Lumina Player"
+# referrer = "https://example.com"
+cache_max_mib = 64          # clamped 16..=1024
+readahead_secs = 30         # clamped 5..=600
+
+[network.headers]
+# Authorization = "Bearer ..."
+
 [keybindings]
 play_pause = "space"
 open_url = "ctrl-u"
@@ -246,15 +306,20 @@ open_settings = "ctrl-,"
 ```
 
 Existing configuration files without the new `seek_thumbnails`, `default_repeat_mode`,
-`window_width`, `window_height` or `[screenshots]` fields load with defaults. Screenshots default
+`window_width`, `window_height`, `[screenshots]`, `[appearance]` or `[network]` sections load with
+defaults, and out-of-range numeric values are clamped on load. Screenshots default
 to `~/Pictures/Lumina Player` via the platform Pictures directory, falling back to
 `$XDG_DATA_HOME/lumina-player/screenshots`; filenames are sanitized and collision-free
 (`<title>-<timestamp>.<ext>`). Embedded audio artwork is cached under
 `$XDG_DATA_HOME/lumina-player/artwork-cache/` (64 most recent files) for MPRIS2 `mpris:artUrl`.
 
-`library.db` stores `playback_history` (resume position, preferred tracks, play count),
-`playlists` / `playlist_items` (saved queue and user playlists), `bookmarks` (per-media timestamp
-bookmarks, schema v2 with automatic v1 → v2 migration) and app state.
+`library.db` (schema v3) stores `playback_history` (resume position, preferred tracks, play
+count), `playlists` / `playlist_items` (saved queue and user playlists), `bookmarks` (per-media
+timestamp bookmarks), `library_folders` (`id`, `path` unique, `added_at`, `last_scanned_at`),
+`library_items` (`folder_id` FK cascade, `uri` unique, title/artist/album, `media_kind`, duration,
+file size/modified fingerprints, `scanned_at`, indexed by folder and `(media_kind, title)`),
+`favorites` (`uri` primary key, title, `media_kind`, `added_at`, indexed newest-first) and app
+state. Existing v1 and v2 databases migrate automatically to v3 without data loss.
 
 ## Architecture notes
 
@@ -391,22 +456,26 @@ cargo test --workspace --locked
 cargo build --release --locked
 ```
 
-- `lumina-core`: 92 unit tests (state machine, auto-advance, resume boundaries, storage upserts,
-  queue persistence, v1 → v2 bookmark migration and CRUD, metadata/artwork/embedded-lyrics
-  extraction, LRC parsing/encoding/offset/bilingual merging and sidecar discovery,
-  playlist/discovery, config parsing including `seek_thumbnails` and 41 keybindings, chapters,
-  A-B loop, bookmarks, video transforms/color adjustments, audio delay/5-band EQ and screenshot
-  paths).
-- `lumina-backend-mpv`: 15 unit tests + 7 headless `ffmpeg`-generated integration tests covering
+- `lumina-core`: 112 unit tests (state machine, auto-advance, resume boundaries, storage upserts,
+  queue persistence, v1/v2 → v3 migrations, library folder sync/cascade, favorites CRUD,
+  cross-table search, global search merging, `is_favorite` sync, appearance/network config
+  persistence and clamping, yt-dlp JSON parsing/options/headers and scan classification/incremental
+  fingerprints, metadata/artwork/embedded-lyrics extraction, LRC parsing, playlist/discovery,
+  config parsing including 44 keybindings, chapters, A-B loop, bookmarks, video transforms/color
+  adjustments, audio delay/5-band EQ and screenshot paths).
+- `lumina-backend-mpv`: 15 unit tests + 8 headless `ffmpeg`-generated integration tests covering
   the EGL/PBO GPU path, software fallback, resize, pause quiescence, seek, speed, volume/mute,
   resume offset, EOF, audio-only playback, invalid media, multi-chapter MKV chapter seeking,
   A-B loop, paused frame stepping, both screenshot modes, video transforms/adjustments, audio
-  delay/EQ, thumbnail worker rendering/aspect/cache/shutdown and clean shutdown.
+  delay/EQ, live `UpdateNetworkConfig` followed by playback, thumbnail worker
+  rendering/aspect/cache/shutdown and clean shutdown.
 - `lumina-platform`: MPRIS mappings/metadata, IPC round-trip/conflict/stale-socket handling,
   inhibitor lifecycle, always-on-top outcomes.
-- `lumina-ui`: all 41 keybindings parse/match config and action labels, scoping, keymap overrides,
-  OSD expiry, aspect-ratio contain math, artwork decoding, context-menu clamping/size estimation
-  and shortcut hint formatting.
+- `lumina-ui`: all 44 keybindings parse/match config and action labels, scoping, keymap overrides,
+  i18n catalog completeness in English and 简体中文, `Language::resolve_from_env`, all six accent
+  palettes and HUD opacity clamping, Mini Player window sizing across aspect ratios, OSD expiry,
+  aspect-ratio contain math, artwork decoding, context-menu clamping/size estimation and shortcut
+  hint formatting.
 
 ### Manual verification checklist (Linux Wayland, e.g. niri/sway/GNOME)
 
@@ -449,6 +518,27 @@ cargo build --release --locked
     embedded `USLT`/`LYRICS` tag; confirm the split album-art + lyrics layout, active-line
     highlighting/auto-scroll, click-a-line seek, `Y` toggle, Show/Hide Lyrics button and manual
     Load Lyrics from the audio stage context menu.
+16. **Mini Player**: press `Ctrl+M` on a video (and on an audio track); verify the window resizes to
+    the compact video/audio mini dimensions, the overlay/card controls work (pin, expand, close,
+    play/pause, prev/next, mute/favorite, clickable seek bar), `Esc`/Expand restore the normal
+    window size, sidebar and pin state, edge resize still works, and relaunching after quitting in
+    mini mode restores the normal window size. On Wayland entering mini player must not auto-open
+    the compositor window menu.
+17. **Network & yt-dlp**: in Settings → Network confirm the yt-dlp badge shows `Detected: <path>`
+    or `Not found`, change proxy/headers/cache/readahead/quality and verify `config.toml` updates
+    and live playback still works (including direct HTTP/HLS URLs with yt-dlp absent); open Open
+    URL, pick a quality preset and use Resolve Playlist (yt-dlp) on a playlist URL, confirming
+    background resolution, queue titles/durations and OSD feedback.
+18. **Language & appearance**: switch Settings → Appearance language between English and 简体中文
+    and confirm all UI copy and input placeholders update immediately; test System/Dark/Light theme
+    mode, each accent swatch, HUD opacity and auto-hide presets; verify `[appearance]` persists and
+    legacy config files without `[appearance]`/`[network]` still load.
+19. **Library, favorites & Global Search**: add a folder in the Library sidebar tab and verify
+    async recursive scanning, hidden-dir skipping, folder chip counts/removal, Rescan, kind filters
+    and search; use `H`/heart buttons to favorite/unfavorite from title bar, audio view, audio mini
+    player and context menu; verify Favorites Play All and search; open Global Search (`Ctrl+F`)
+    and test category chips, Up/Down selection, Enter play, Shift+Enter enqueue and Esc close; test
+    opening an existing v1/v2 `library.db` migrates to v3 without history/bookmark loss.
 
 ## License
 

@@ -20,14 +20,19 @@ use lumina_core::{
     format_duration, format_speed,
 };
 
+use crate::i18n::{self, Key};
 use crate::player::{MenuKind, PlayerView};
-
-const ACCENT: gpui::Hsla = hsla(0.58, 0.95, 0.68, 1.0);
+use crate::theme::{UiPalette, palette};
 const TEXT: gpui::Hsla = hsla(0.0, 0.0, 1.0, 0.90);
 const TEXT_MUTED: gpui::Hsla = hsla(0.0, 0.0, 1.0, 0.55);
 const BOOKMARK_COLOR: gpui::Hsla = hsla(0.11, 0.95, 0.60, 0.95);
 
-fn icon_button(id: &'static str, icon: IconName, active: bool) -> gpui::Stateful<Div> {
+fn icon_button(
+    id: &'static str,
+    icon: IconName,
+    active: bool,
+    palette: UiPalette,
+) -> gpui::Stateful<Div> {
     div()
         .id(id)
         .flex()
@@ -36,8 +41,8 @@ fn icon_button(id: &'static str, icon: IconName, active: bool) -> gpui::Stateful
         .size(px(34.))
         .rounded_md()
         .text_size(px(18.))
-        .text_color(if active { ACCENT } else { TEXT })
-        .when(active, |el| el.bg(hsla(0.58, 0.9, 0.55, 0.22)))
+        .text_color(if active { palette.accent } else { TEXT })
+        .when(active, |el| el.bg(palette.accent_soft_bg))
         .hover(|style| {
             style
                 .bg(hsla(0.0, 0.0, 1.0, 0.14))
@@ -73,7 +78,12 @@ fn window_button(id: &'static str, icon: IconName, danger: bool) -> gpui::Statef
         .child(icon)
 }
 
-fn text_button(id: impl Into<gpui::ElementId>, label: String, active: bool) -> gpui::Stateful<Div> {
+fn text_button(
+    id: impl Into<gpui::ElementId>,
+    label: String,
+    active: bool,
+    palette: UiPalette,
+) -> gpui::Stateful<Div> {
     div()
         .id(id)
         .flex()
@@ -84,8 +94,8 @@ fn text_button(id: impl Into<gpui::ElementId>, label: String, active: bool) -> g
         .rounded_md()
         .text_size(px(12.))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(if active { ACCENT } else { TEXT })
-        .when(active, |el| el.bg(hsla(0.58, 0.9, 0.55, 0.22)))
+        .text_color(if active { palette.accent } else { TEXT })
+        .when(active, |el| el.bg(palette.accent_soft_bg))
         .hover(|style| {
             style
                 .bg(hsla(0.0, 0.0, 1.0, 0.14))
@@ -95,8 +105,12 @@ fn text_button(id: impl Into<gpui::ElementId>, label: String, active: bool) -> g
         .child(label)
 }
 
-fn compact_icon_button(id: &'static str, icon: IconName) -> gpui::Stateful<Div> {
-    icon_button(id, icon, false)
+fn compact_icon_button(
+    id: &'static str,
+    icon: IconName,
+    palette: UiPalette,
+) -> gpui::Stateful<Div> {
+    icon_button(id, icon, false, palette)
         .size(px(30.))
         .text_size(px(15.))
 }
@@ -105,6 +119,7 @@ fn chip_button(
     id: impl Into<gpui::ElementId>,
     label: impl Into<String>,
     active: bool,
+    palette: UiPalette,
 ) -> gpui::Stateful<Div> {
     div()
         .id(id)
@@ -117,8 +132,8 @@ fn chip_button(
         .text_size(px(10.5))
         .font_weight(FontWeight::MEDIUM)
         .bg(hsla(0.0, 0.0, 1.0, 0.07))
-        .text_color(if active { ACCENT } else { TEXT })
-        .when(active, |el| el.bg(hsla(0.58, 0.9, 0.55, 0.22)))
+        .text_color(if active { palette.accent } else { TEXT })
+        .when(active, |el| el.bg(palette.accent_soft_bg))
         .hover(|style| style.bg(hsla(0.0, 0.0, 1.0, 0.16)))
         .cursor_pointer()
         .child(label.into())
@@ -128,17 +143,19 @@ fn chip_button(
 /// and custom window buttons. The left area doubles as the window drag handle.
 pub fn render_title_bar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement {
     let snapshot = view.controller.snapshot();
+    let palette = palette(cx, &view.controller.config().appearance);
+    let locale = view.locale;
     let title = if snapshot.title.trim().is_empty() {
-        "Lumina Player".to_string()
+        i18n::translate(locale, Key::AppName).to_string()
     } else {
-        format!("{} — Lumina Player", snapshot.title)
+        locale.fmt(Key::NewWindowTitle, &[&snapshot.title])
     };
     let badge = snapshot.hwdec_badge();
     let software_decoding = badge == "SW";
     let badge_label = if software_decoding {
-        "SW".to_string()
+        i18n::translate(locale, Key::HwBadgeSoftware).to_string()
     } else {
-        format!("HW {badge}")
+        locale.fmt(Key::HwBadge, &[&badge])
     };
     let badge_color = if software_decoding {
         hsla(0.0, 0.0, 0.78, 0.88)
@@ -151,7 +168,7 @@ pub fn render_title_bar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyE
         .px(px(7.))
         .py(px(2.))
         .rounded_md()
-        .bg(hsla(0.65, 0.2, 0.1, 0.55))
+        .bg(palette.hud_panel_bg)
         .border_1()
         .border_color(hsla(0.0, 0.0, 1.0, 0.14))
         .text_size(px(10.))
@@ -206,7 +223,7 @@ pub fn render_title_bar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyE
                     cx.listener(|this, event: &MouseDownEvent, window, cx| {
                         this.show_controls(cx);
                         if event.click_count >= 2 {
-                            window.toggle_fullscreen();
+                            this.action_toggle_fullscreen(window, cx);
                         } else {
                             window.start_window_move();
                         }
@@ -266,12 +283,47 @@ pub fn render_title_bar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyE
                         false,
                     )
                     .when(view.always_on_top, |el| {
-                        el.text_color(ACCENT).bg(hsla(0.58, 0.9, 0.55, 0.22))
+                        el.text_color(palette.accent).bg(palette.accent_soft_bg)
                     })
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
                         this.toggle_always_on_top(window, cx);
                     })),
+                )
+                .child(
+                    window_button("title-search", IconName::Search, false).on_click(cx.listener(
+                        |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.open_global_search_modal(window, cx);
+                        },
+                    )),
+                )
+                .child(
+                    window_button(
+                        "title-favorite",
+                        if snapshot.is_favorite {
+                            IconName::Heart
+                        } else {
+                            IconName::HeartOff
+                        },
+                        false,
+                    )
+                    .when(snapshot.is_favorite, |el| {
+                        el.text_color(palette.accent).bg(palette.accent_soft_bg)
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        let events = this.controller.toggle_current_favorite();
+                        this.apply_and_show(events, cx);
+                    })),
+                )
+                .child(
+                    window_button("title-mini-player", IconName::PictureInPicture, false).on_click(
+                        cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.toggle_mini_player(window, cx);
+                        }),
+                    ),
                 )
                 .child(
                     window_button("title-sidebar", sidebar_icon, false)
@@ -288,8 +340,7 @@ pub fn render_title_bar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyE
                 .child(
                     window_button("title-fullscreen", IconName::Maximize2, false).on_click(
                         cx.listener(|this, _, window, cx| {
-                            window.toggle_fullscreen();
-                            this.show_controls(cx);
+                            this.action_toggle_fullscreen(window, cx);
                         }),
                     ),
                 )
@@ -317,6 +368,7 @@ fn rgb(hex: u32) -> gpui::Rgba {
 fn render_seek_preview(
     view: &PlayerView,
     snapshot: &lumina_core::PlayerSnapshot,
+    palette: UiPalette,
 ) -> Option<AnyElement> {
     let hover = view.seek_hover?;
     let duration = snapshot.duration;
@@ -374,7 +426,7 @@ fn render_seek_preview(
         .w(px(card_width))
         .p(px(8.))
         .rounded_lg()
-        .bg(hsla(0.65, 0.14, 0.08, 0.98))
+        .bg(palette.menu_bg)
         .border_1()
         .border_color(hsla(0.0, 0.0, 1.0, 0.16))
         .shadow_2xl()
@@ -446,6 +498,8 @@ fn render_seek_preview(
 /// volume / speed / track / subtitle / repeat / sidebar buttons.
 pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement {
     let snapshot = view.controller.snapshot();
+    let palette = palette(cx, &view.controller.config().appearance);
+    let locale = view.locale;
     let playing = matches!(
         snapshot.status,
         PlaybackStatus::Playing | PlaybackStatus::Loading
@@ -487,7 +541,7 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
                             .top(px(9.))
                             .h(px(6.))
                             .rounded_full()
-                            .bg(hsla(0.58, 0.9, 0.55, 0.42)),
+                            .bg(palette.accent_soft_bg),
                     );
                 }
             } else if let Some(a) = snapshot.ab_loop_a {
@@ -499,7 +553,7 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
                         .top(px(5.))
                         .h(px(14.))
                         .w(px(2.))
-                        .bg(ACCENT),
+                        .bg(palette.accent),
                 );
             }
         }
@@ -507,7 +561,7 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
             Slider::new(&view.seek_slider)
                 .w_full()
                 .tab_stop(false)
-                .accessibility_label("Seek"),
+                .accessibility_label(i18n::translate(locale, Key::Seek)),
         );
         if duration > 0.0 {
             for chapter in snapshot
@@ -542,7 +596,7 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
                 );
             }
         }
-        if let Some(preview) = render_seek_preview(view, snapshot) {
+        if let Some(preview) = render_seek_preview(view, snapshot, palette) {
             wrapper = wrapper.child(preview);
         }
         let bounds_cell = view.seek_bar_bounds.clone();
@@ -615,12 +669,12 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
     let mut transport = div().flex().flex_row().items_center().gap(px(4.));
     if paused_on_video {
         transport = transport.child(
-            compact_icon_button("hud-step-back", IconName::StepBack).on_click(cx.listener(
-                |this, _, _, cx| {
+            compact_icon_button("hud-step-back", IconName::StepBack, palette).on_click(
+                cx.listener(|this, _, _, cx| {
                     let events = this.controller.frame_step_backward();
                     this.apply_and_show(events, cx);
-                },
-            )),
+                }),
+            ),
         );
     }
     transport = transport.child(
@@ -632,6 +686,7 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
                 IconName::Play
             },
             false,
+            palette,
         )
         .on_click(cx.listener(|this, _, _, cx| {
             let events = this.controller.toggle_pause();
@@ -640,17 +695,17 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
     );
     if paused_on_video {
         transport = transport.child(
-            compact_icon_button("hud-step-forward", IconName::StepForward).on_click(cx.listener(
-                |this, _, _, cx| {
+            compact_icon_button("hud-step-forward", IconName::StepForward, palette).on_click(
+                cx.listener(|this, _, _, cx| {
                     let events = this.controller.frame_step_forward();
                     this.apply_and_show(events, cx);
-                },
-            )),
+                }),
+            ),
         );
     }
     transport = transport
         .child(
-            icon_button("hud-prev", IconName::SkipBack, false).on_click(cx.listener(
+            icon_button("hud-prev", IconName::SkipBack, false, palette).on_click(cx.listener(
                 |this, _, _, cx| {
                     let events = this.controller.previous_track();
                     this.apply_and_show(events, cx);
@@ -658,7 +713,7 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
             )),
         )
         .child(
-            icon_button("hud-next", IconName::SkipForward, false).on_click(cx.listener(
+            icon_button("hud-next", IconName::SkipForward, false, palette).on_click(cx.listener(
                 |this, _, _, cx| {
                     let events = this.controller.next_track();
                     this.apply_and_show(events, cx);
@@ -674,7 +729,7 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
         .items_center()
         .gap(px(3.))
         .child(
-            icon_button("hud-mute", mute_icon, snapshot.muted).on_click(cx.listener(
+            icon_button("hud-mute", mute_icon, snapshot.muted, palette).on_click(cx.listener(
                 |this, _, _, cx| {
                     let events = this.controller.toggle_mute();
                     this.apply_and_show(events, cx);
@@ -686,7 +741,7 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
                 Slider::new(&view.volume_slider)
                     .w_full()
                     .tab_stop(false)
-                    .accessibility_label("Volume"),
+                    .accessibility_label(i18n::translate(locale, Key::Volume)),
             ),
         )
         .child(div().w(px(4.)))
@@ -695,6 +750,7 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
                 "hud-speed",
                 speed_label,
                 view.open_menu == Some(MenuKind::Speed),
+                palette,
             )
             .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(MenuKind::Speed, cx))),
         )
@@ -703,6 +759,7 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
                 "hud-audio",
                 IconName::AudioLines,
                 view.open_menu == Some(MenuKind::Audio),
+                palette,
             )
             .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(MenuKind::Audio, cx))),
         )
@@ -711,6 +768,7 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
                 "hud-video",
                 IconName::SlidersHorizontal,
                 view.open_menu == Some(MenuKind::Video),
+                palette,
             )
             .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(MenuKind::Video, cx))),
         )
@@ -719,6 +777,7 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
                 "hud-subtitles",
                 IconName::Captions,
                 view.open_menu == Some(MenuKind::Subtitles) || has_subtitle,
+                palette,
             )
             .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(MenuKind::Subtitles, cx))),
         );
@@ -728,6 +787,7 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
                 "hud-chapters",
                 IconName::ListOrdered,
                 view.open_menu == Some(MenuKind::Chapters),
+                palette,
             )
             .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(MenuKind::Chapters, cx))),
         );
@@ -737,12 +797,13 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
             "hud-bookmarks",
             IconName::Bookmark,
             view.open_menu == Some(MenuKind::Bookmarks) || !snapshot.bookmarks.is_empty(),
+            palette,
         )
         .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(MenuKind::Bookmarks, cx))),
     );
     if video_loaded {
         extras = extras.child(
-            icon_button("hud-screenshot", IconName::Camera, false).on_click(cx.listener(
+            icon_button("hud-screenshot", IconName::Camera, false, palette).on_click(cx.listener(
                 |this, _, _, cx| {
                     let events = this.controller.take_screenshot(ScreenshotMode::Subtitles);
                     this.apply_and_show(events, cx);
@@ -752,7 +813,7 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
     }
     if ab_active {
         extras = extras.child(
-            text_button("hud-ab-loop", "A-B".to_string(), true).on_click(cx.listener(
+            text_button("hud-ab-loop", "A-B".to_string(), true, palette).on_click(cx.listener(
                 |this, _, _, cx| {
                     let events = this.controller.cycle_ab_loop();
                     this.apply_and_show(events, cx);
@@ -766,6 +827,7 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
                 "hud-repeat",
                 repeat_icon,
                 snapshot.repeat_mode != RepeatMode::Off,
+                palette,
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 let events = this.controller.cycle_repeat_mode();
@@ -781,6 +843,7 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
                     IconName::PanelRightOpen
                 },
                 view.sidebar_visible,
+                palette,
             )
             .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
         );
@@ -841,6 +904,7 @@ fn menu_row(
     selected: bool,
     cx: &mut Context<PlayerView>,
     handler: impl Fn(&mut PlayerView, &mut Context<PlayerView>) + 'static,
+    palette: UiPalette,
 ) -> AnyElement {
     div()
         .id(id)
@@ -854,8 +918,8 @@ fn menu_row(
         .rounded_md()
         .cursor_pointer()
         .text_size(px(12.5))
-        .text_color(if selected { ACCENT } else { TEXT })
-        .when(selected, |el| el.bg(hsla(0.58, 0.9, 0.55, 0.20)))
+        .text_color(if selected { palette.accent } else { TEXT })
+        .when(selected, |el| el.bg(palette.accent_soft_bg))
         .hover(|style| style.bg(hsla(0.0, 0.0, 1.0, 0.10)))
         .child(
             div()
@@ -895,17 +959,32 @@ fn small_pill(id: impl Into<gpui::ElementId>, label: &'static str) -> gpui::Stat
         .child(label)
 }
 
+fn eq_preset_label(locale: crate::i18n::Locale, preset: AudioEqPreset) -> &'static str {
+    let key = match preset {
+        AudioEqPreset::Flat => Key::EqFlat,
+        AudioEqPreset::BassBoost => Key::EqBassBoost,
+        AudioEqPreset::Vocal => Key::EqVocal,
+        AudioEqPreset::Treble => Key::EqTreble,
+        AudioEqPreset::Cinema => Key::EqCinema,
+        AudioEqPreset::Rock => Key::EqRock,
+        AudioEqPreset::Custom => Key::EqCustom,
+    };
+    i18n::translate(locale, key)
+}
+
 /// Render the currently open popup menu (speed / audio / subtitles), anchored
 /// above the HUD.
 pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<AnyElement> {
     let kind = view.open_menu?;
+    let palette = palette(cx, &view.controller.config().appearance);
+    let locale = view.locale;
     let snapshot = view.controller.snapshot().clone();
     let delay_step = view.controller.config().subtitles.delay_step;
 
     let mut rows: Vec<AnyElement> = Vec::new();
     match kind {
         MenuKind::Speed => {
-            rows.push(menu_header("Playback Speed"));
+            rows.push(menu_header(i18n::translate(locale, Key::PlaybackSpeed)));
             for (index, preset) in SPEED_PRESETS.iter().copied().enumerate() {
                 let selected = (snapshot.speed - preset).abs() < 0.005;
                 rows.push(menu_row(
@@ -918,15 +997,16 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                         let events = this.controller.set_speed(preset);
                         this.apply_and_show(events, cx);
                     },
+                    palette,
                 ));
             }
         }
         MenuKind::Audio => {
-            rows.push(menu_header("Audio Track"));
+            rows.push(menu_header(i18n::translate(locale, Key::AudioTrack)));
             let selected_off = snapshot.active_audio_track.is_none();
             rows.push(menu_row(
                 "audio-off",
-                "Off".to_string(),
+                i18n::translate(locale, Key::Off).to_string(),
                 selected_off,
                 cx,
                 |this, cx| {
@@ -934,10 +1014,14 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     let events = this.controller.set_audio_track(None);
                     this.apply_and_show(events, cx);
                 },
+                palette,
             ));
             for (index, track) in snapshot.audio_tracks.iter().enumerate() {
                 let id = track.id;
-                let label = format!("#{} {}", track.id, track.label());
+                let label = locale.fmt(
+                    Key::TrackNumberPrefix,
+                    &[&track.id.to_string(), &track.label()],
+                );
                 let selected = snapshot.active_audio_track == Some(id);
                 rows.push(menu_row(
                     ("audio-track", index),
@@ -949,10 +1033,11 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                         let events = this.controller.set_audio_track(Some(id));
                         this.apply_and_show(events, cx);
                     },
+                    palette,
                 ));
             }
 
-            rows.push(menu_header("Audio Delay"));
+            rows.push(menu_header(i18n::translate(locale, Key::AudioDelay)));
             rows.push(
                 div()
                     .mx(px(4.))
@@ -966,7 +1051,11 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     .bg(hsla(0.0, 0.0, 1.0, 0.06))
                     .text_size(px(12.))
                     .text_color(TEXT)
-                    .child(div().flex_1().child("Audio Delay"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(i18n::translate(locale, Key::AudioDelay)),
+                    )
                     .child(small_pill("audio-delay-minus", "−").on_click(cx.listener(
                         |this, _, _, cx| {
                             cx.stop_propagation();
@@ -980,7 +1069,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                             .flex()
                             .justify_center()
                             .text_size(px(11.5))
-                            .text_color(ACCENT)
+                            .text_color(palette.accent)
                             .child(format!("{:+.2}s", snapshot.audio_delay)),
                     )
                     .child(small_pill("audio-delay-plus", "+").on_click(cx.listener(
@@ -991,18 +1080,22 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                         },
                     )))
                     .child(
-                        text_button("audio-delay-reset", "Reset".into(), false).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                let events = this.controller.reset_audio_delay();
-                                this.apply_and_show(events, cx);
-                            }),
-                        ),
+                        text_button(
+                            "audio-delay-reset",
+                            i18n::translate(locale, Key::Reset).into(),
+                            false,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.reset_audio_delay();
+                            this.apply_and_show(events, cx);
+                        })),
                     )
                     .into_any_element(),
             );
 
-            rows.push(menu_header("Audio Equalizer"));
+            rows.push(menu_header(i18n::translate(locale, Key::AudioEqualizer)));
             rows.push(
                 div()
                     .mx(px(4.))
@@ -1014,7 +1107,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     .gap(px(8.))
                     .text_size(px(12.))
                     .text_color(TEXT)
-                    .child(div().flex_1().child("Enable"))
+                    .child(div().flex_1().child(i18n::translate(locale, Key::Enable)))
                     .child(
                         Switch::new("audio-eq-enable")
                             .checked(snapshot.audio_eq.enabled)
@@ -1037,13 +1130,17 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                 .enumerate()
                 .map(|(index, preset)| {
                     let selected = snapshot.audio_eq.preset == preset;
-                    chip_button(("audio-eq-preset", index), preset.label(), selected).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            let events = this.controller.set_audio_eq_preset(preset);
-                            this.apply_and_show(events, cx);
-                        }),
+                    chip_button(
+                        ("audio-eq-preset", index),
+                        eq_preset_label(locale, preset),
+                        selected,
+                        palette,
                     )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        let events = this.controller.set_audio_eq_preset(preset);
+                        this.apply_and_show(events, cx);
+                    }))
                 })
                 .collect::<Vec<_>>();
             rows.push(
@@ -1085,7 +1182,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                                 .w(px(52.))
                                 .flex()
                                 .justify_center()
-                                .text_color(ACCENT)
+                                .text_color(palette.accent)
                                 .child(format!("{gain:+.1} dB")),
                         )
                         .child(
@@ -1109,34 +1206,42 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     .flex_row()
                     .justify_end()
                     .child(
-                        text_button("audio-eq-reset", "Reset Equalizer".into(), false).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                let events = this.controller.reset_audio_equalizer();
-                                this.apply_and_show(events, cx);
-                            }),
-                        ),
+                        text_button(
+                            "audio-eq-reset",
+                            i18n::translate(locale, Key::ResetEqualizer).into(),
+                            false,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.reset_audio_equalizer();
+                            this.apply_and_show(events, cx);
+                        })),
                     )
                     .into_any_element(),
             );
         }
         MenuKind::Subtitles => {
-            rows.push(menu_header("Primary Subtitle"));
+            rows.push(menu_header(i18n::translate(locale, Key::PrimarySubtitle)));
             let primary = snapshot.active_subtitle_track;
             let secondary = snapshot.active_secondary_subtitle_track;
             rows.push(menu_row(
                 "sub-off",
-                "Off".to_string(),
+                i18n::translate(locale, Key::Off).to_string(),
                 primary.is_none(),
                 cx,
                 |this, cx| {
                     let events = this.controller.set_subtitle_track(None);
                     this.apply_and_show(events, cx);
                 },
+                palette,
             ));
             for (index, track) in snapshot.subtitle_tracks.iter().enumerate() {
                 let id = track.id;
-                let label = format!("#{} {}", track.id, track.label());
+                let label = locale.fmt(
+                    Key::TrackNumberPrefix,
+                    &[&track.id.to_string(), &track.label()],
+                );
                 rows.push(menu_row(
                     ("sub-track", index),
                     label,
@@ -1146,19 +1251,21 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                         let events = this.controller.set_subtitle_track(Some(id));
                         this.apply_and_show(events, cx);
                     },
+                    palette,
                 ));
             }
 
-            rows.push(menu_header("Secondary Subtitle (Bilingual)"));
+            rows.push(menu_header(i18n::translate(locale, Key::SecondarySubtitle)));
             rows.push(menu_row(
                 "sub2-off",
-                "Off".to_string(),
+                i18n::translate(locale, Key::Off).to_string(),
                 secondary.is_none(),
                 cx,
                 |this, cx| {
                     let events = this.controller.set_secondary_subtitle_track(None);
                     this.apply_and_show(events, cx);
                 },
+                palette,
             ));
             for (index, track) in snapshot
                 .subtitle_tracks
@@ -1167,7 +1274,10 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                 .filter(|(_, track)| Some(track.id) != primary)
             {
                 let id = track.id;
-                let label = format!("#{} {}", track.id, track.label());
+                let label = locale.fmt(
+                    Key::TrackNumberPrefix,
+                    &[&track.id.to_string(), &track.label()],
+                );
                 rows.push(menu_row(
                     ("sub2-track", index),
                     label,
@@ -1177,6 +1287,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                         let events = this.controller.set_secondary_subtitle_track(Some(id));
                         this.apply_and_show(events, cx);
                     },
+                    palette,
                 ));
             }
 
@@ -1195,7 +1306,11 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     .bg(hsla(0.0, 0.0, 1.0, 0.06))
                     .text_size(px(12.))
                     .text_color(TEXT)
-                    .child(div().flex_1().child("Subtitle Delay"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(i18n::translate(locale, Key::SubtitleDelay)),
+                    )
                     .child(small_pill("sub-delay-minus", "−").on_click(cx.listener(
                         move |this, _, _, cx| {
                             cx.stop_propagation();
@@ -1209,7 +1324,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                             .flex()
                             .justify_center()
                             .text_size(px(12.))
-                            .text_color(ACCENT)
+                            .text_color(palette.accent)
                             .child(format!("{:+.1}s", snapshot.subtitle_delay)),
                     )
                     .child(small_pill("sub-delay-plus", "+").on_click(cx.listener(
@@ -1225,17 +1340,18 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
             // Load external subtitle file.
             rows.push(menu_row(
                 "sub-load-external",
-                "Load External Subtitle…".to_string(),
+                i18n::translate(locale, Key::LoadExternalSubtitle).to_string(),
                 false,
                 cx,
                 |this, cx| {
                     this.open_menu = None;
                     this.load_subtitle_dialog(cx);
                 },
+                palette,
             ));
         }
         MenuKind::Chapters => {
-            rows.push(menu_header("Chapters"));
+            rows.push(menu_header(i18n::translate(locale, Key::Chapters)));
             let current = snapshot.active_chapter_index();
             rows.push(
                 div()
@@ -1246,13 +1362,19 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     .flex_row()
                     .items_center()
                     .gap(px(6.))
-                    .child(text_button("chapters-prev", "Prev".into(), false).on_click(
-                        cx.listener(|this, _, _, cx| {
+                    .child(
+                        text_button(
+                            "chapters-prev",
+                            i18n::translate(locale, Key::Prev).into(),
+                            false,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
                             let events = this.controller.previous_chapter();
                             this.apply_and_show(events, cx);
-                        }),
-                    ))
+                        })),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -1261,19 +1383,32 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                             .text_size(px(11.5))
                             .text_color(TEXT_MUTED)
                             .child(match current {
-                                Some(index) => {
-                                    format!("{} / {}", index + 1, snapshot.chapters.len())
-                                }
-                                None => format!("– / {}", snapshot.chapters.len()),
+                                Some(index) => locale.fmt(
+                                    Key::ChapterPosition,
+                                    &[
+                                        &(index + 1).to_string(),
+                                        &snapshot.chapters.len().to_string(),
+                                    ],
+                                ),
+                                None => locale.fmt(
+                                    Key::ChapterUnknownPosition,
+                                    &[&snapshot.chapters.len().to_string()],
+                                ),
                             }),
                     )
-                    .child(text_button("chapters-next", "Next".into(), false).on_click(
-                        cx.listener(|this, _, _, cx| {
+                    .child(
+                        text_button(
+                            "chapters-next",
+                            i18n::translate(locale, Key::Next).into(),
+                            false,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
                             let events = this.controller.next_chapter();
                             this.apply_and_show(events, cx);
-                        }),
-                    ))
+                        })),
+                    )
                     .into_any_element(),
             );
             if snapshot.chapters.is_empty() {
@@ -1283,7 +1418,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                         .py(px(8.))
                         .text_size(px(12.))
                         .text_color(TEXT_MUTED)
-                        .child("No chapters in this media")
+                        .child(i18n::translate(locale, Key::NoChapters))
                         .into_any_element(),
                 );
             }
@@ -1304,11 +1439,12 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                         let events = this.controller.jump_to_chapter(index);
                         this.apply_and_show(events, cx);
                     },
+                    palette,
                 ));
             }
         }
         MenuKind::Bookmarks => {
-            rows.push(menu_header("Bookmarks"));
+            rows.push(menu_header(i18n::translate(locale, Key::Bookmarks)));
             let add_shortcut = view
                 .controller
                 .config()
@@ -1325,12 +1461,17 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     .items_center()
                     .gap(px(6.))
                     .child(
-                        text_button("bookmarks-add", "+ Add at current time".into(), false)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                let events = this.controller.add_bookmark(None);
-                                this.apply_and_show(events, cx);
-                            })),
+                        text_button(
+                            "bookmarks-add",
+                            i18n::translate(locale, Key::AddBookmarkAtCurrent).into(),
+                            false,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.add_bookmark(None);
+                            this.apply_and_show(events, cx);
+                        })),
                     )
                     .child(
                         div()
@@ -1349,7 +1490,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                         .py(px(8.))
                         .text_size(px(12.))
                         .text_color(TEXT_MUTED)
-                        .child("No bookmarks in this media yet")
+                        .child(i18n::translate(locale, Key::NoBookmarks))
                         .into_any_element(),
                 );
             } else {
@@ -1357,7 +1498,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     let id = bookmark.id;
                     let position = bookmark.position_secs;
                     let label = if bookmark.label.trim().is_empty() {
-                        format!("Bookmark at {}", format_duration(position))
+                        locale.fmt(Key::BookmarkAt, &[&format_duration(position)])
                     } else {
                         bookmark.label.clone()
                     };
@@ -1461,7 +1602,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                 || transform.flip_v
                 || transform.aspect != AspectRatio::Auto;
 
-            rows.push(menu_header("Geometry"));
+            rows.push(menu_header(i18n::translate(locale, Key::Geometry)));
             rows.push(
                 div()
                     .mx(px(4.))
@@ -1473,12 +1614,13 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     .gap(px(6.))
                     .text_size(px(12.))
                     .text_color(TEXT)
-                    .child(div().flex_1().child("Rotate"))
+                    .child(div().flex_1().child(i18n::translate(locale, Key::Rotate)))
                     .child(
                         text_button(
                             "video-rotate",
                             transform.rotation.label().to_string(),
                             transform.rotation.degrees() != 0,
+                            palette,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
@@ -1502,36 +1644,44 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                             .flex_1()
                             .text_size(px(12.))
                             .text_color(TEXT)
-                            .child("Flip"),
+                            .child(i18n::translate(locale, Key::Flip)),
                     )
                     .child(
-                        text_button("video-flip-h", "Flip H".into(), transform.flip_h).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                let events = this.controller.toggle_flip_horizontal();
-                                this.apply_and_show(events, cx);
-                            }),
-                        ),
+                        text_button(
+                            "video-flip-h",
+                            i18n::translate(locale, Key::FlipH).into(),
+                            transform.flip_h,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.toggle_flip_horizontal();
+                            this.apply_and_show(events, cx);
+                        })),
                     )
                     .child(
-                        text_button("video-flip-v", "Flip V".into(), transform.flip_v).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                let events = this.controller.toggle_flip_vertical();
-                                this.apply_and_show(events, cx);
-                            }),
-                        ),
+                        text_button(
+                            "video-flip-v",
+                            i18n::translate(locale, Key::FlipV).into(),
+                            transform.flip_v,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.toggle_flip_vertical();
+                            this.apply_and_show(events, cx);
+                        })),
                     )
                     .into_any_element(),
             );
-            rows.push(menu_header("Aspect Ratio"));
+            rows.push(menu_header(i18n::translate(locale, Key::AspectRatio)));
             let aspect_chips = AspectRatio::ALL
                 .iter()
                 .copied()
                 .enumerate()
                 .map(|(index, aspect)| {
                     let active = transform.aspect == aspect;
-                    chip_button(("video-aspect", index), aspect.label(), active).on_click(
+                    chip_button(("video-aspect", index), aspect.label(), active, palette).on_click(
                         cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             let events = this.controller.set_aspect_ratio(aspect);
@@ -1563,8 +1713,9 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     .child(
                         text_button(
                             "video-transform-reset",
-                            "Reset Geometry".into(),
+                            i18n::translate(locale, Key::ResetGeometry).into(),
                             geometry_modified,
+                            palette,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
@@ -1575,13 +1726,19 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     .into_any_element(),
             );
 
-            rows.push(menu_header("Color"));
+            rows.push(menu_header(i18n::translate(locale, Key::Color)));
             let color_fields = [
-                ("Brightness", adjustments.brightness),
-                ("Contrast", adjustments.contrast),
-                ("Saturation", adjustments.saturation),
-                ("Gamma", adjustments.gamma),
-                ("Hue", adjustments.hue),
+                (
+                    i18n::translate(locale, Key::Brightness),
+                    adjustments.brightness,
+                ),
+                (i18n::translate(locale, Key::Contrast), adjustments.contrast),
+                (
+                    i18n::translate(locale, Key::Saturation),
+                    adjustments.saturation,
+                ),
+                (i18n::translate(locale, Key::Gamma), adjustments.gamma),
+                (i18n::translate(locale, Key::Hue), adjustments.hue),
             ];
             for (index, (label, value)) in color_fields.into_iter().enumerate() {
                 rows.push(
@@ -1617,7 +1774,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                                 .w(px(42.))
                                 .flex()
                                 .justify_center()
-                                .text_color(ACCENT)
+                                .text_color(palette.accent)
                                 .child(format!("{value:+.0}")),
                         )
                         .child(
@@ -1649,8 +1806,9 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     .child(
                         text_button(
                             "video-color-reset",
-                            "Reset Color".into(),
+                            i18n::translate(locale, Key::ResetColor).into(),
                             !adjustments.is_default(),
+                            palette,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
@@ -1661,13 +1819,13 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     .into_any_element(),
             );
 
-            rows.push(menu_header("Playback Tools"));
+            rows.push(menu_header(i18n::translate(locale, Key::PlaybackTools)));
             let ab_state = match (snapshot.ab_loop_a, snapshot.ab_loop_b) {
                 (Some(a), Some(b)) => {
                     format!("{} – {}", format_duration(a), format_duration(b))
                 }
                 (Some(a), None) => format!("A {}", format_duration(a)),
-                _ => "Off".to_string(),
+                _ => i18n::translate(locale, Key::Off).to_string(),
             };
             rows.push(
                 div()
@@ -1685,57 +1843,33 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                             .flex_1()
                             .min_w(px(0.))
                             .truncate()
-                            .child(format!("A-B Loop · {ab_state}")),
+                            .child(locale.fmt(Key::ABLoopState, &[&ab_state])),
                     )
                     .child(
-                        text_button("video-ab-cycle", "Cycle".into(), false).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                cx.stop_propagation();
-                                let events = this.controller.cycle_ab_loop();
-                                this.apply_and_show(events, cx);
-                            },
-                        )),
+                        text_button(
+                            "video-ab-cycle",
+                            i18n::translate(locale, Key::Cycle).into(),
+                            false,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.cycle_ab_loop();
+                            this.apply_and_show(events, cx);
+                        })),
                     )
                     .child(
-                        text_button("video-ab-clear", "Clear".into(), false).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                cx.stop_propagation();
-                                let events = this.controller.clear_ab_loop();
-                                this.apply_and_show(events, cx);
-                            },
-                        )),
-                    )
-                    .into_any_element(),
-            );
-            rows.push(
-                div()
-                    .mx(px(4.))
-                    .px(px(8.))
-                    .py(px(4.))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.))
-                    .text_size(px(11.5))
-                    .text_color(TEXT)
-                    .child(div().flex_1().child("Frame Step"))
-                    .child(
-                        text_button("video-frame-back", "-1 Frame".into(), false).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                let events = this.controller.frame_step_backward();
-                                this.apply_and_show(events, cx);
-                            }),
-                        ),
-                    )
-                    .child(
-                        text_button("video-frame-forward", "+1 Frame".into(), false).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                let events = this.controller.frame_step_forward();
-                                this.apply_and_show(events, cx);
-                            }),
-                        ),
+                        text_button(
+                            "video-ab-clear",
+                            i18n::translate(locale, Key::Clear).into(),
+                            false,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.clear_ab_loop();
+                            this.apply_and_show(events, cx);
+                        })),
                     )
                     .into_any_element(),
             );
@@ -1750,39 +1884,94 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     .gap(px(6.))
                     .text_size(px(11.5))
                     .text_color(TEXT)
-                    .child(div().flex_1().child("Screenshot"))
                     .child(
-                        text_button("video-shot-subtitles", "With Subs".into(), false).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                let events =
-                                    this.controller.take_screenshot(ScreenshotMode::Subtitles);
-                                this.apply_and_show(events, cx);
-                            }),
-                        ),
+                        div()
+                            .flex_1()
+                            .child(i18n::translate(locale, Key::FrameStep)),
                     )
                     .child(
-                        text_button("video-shot-video", "Video Only".into(), false).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                let events = this.controller.take_screenshot(ScreenshotMode::Video);
-                                this.apply_and_show(events, cx);
-                            }),
-                        ),
+                        text_button(
+                            "video-frame-back",
+                            i18n::translate(locale, Key::BackOneFrame).into(),
+                            false,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.frame_step_backward();
+                            this.apply_and_show(events, cx);
+                        })),
+                    )
+                    .child(
+                        text_button(
+                            "video-frame-forward",
+                            i18n::translate(locale, Key::ForwardOneFrame).into(),
+                            false,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.frame_step_forward();
+                            this.apply_and_show(events, cx);
+                        })),
+                    )
+                    .into_any_element(),
+            );
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(px(11.5))
+                    .text_color(TEXT)
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(i18n::translate(locale, Key::Screenshot)),
+                    )
+                    .child(
+                        text_button(
+                            "video-shot-subtitles",
+                            i18n::translate(locale, Key::WithSubs).into(),
+                            false,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.take_screenshot(ScreenshotMode::Subtitles);
+                            this.apply_and_show(events, cx);
+                        })),
+                    )
+                    .child(
+                        text_button(
+                            "video-shot-video",
+                            i18n::translate(locale, Key::VideoOnly).into(),
+                            false,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.take_screenshot(ScreenshotMode::Video);
+                            this.apply_and_show(events, cx);
+                        })),
                     )
                     .into_any_element(),
             );
         }
         MenuKind::HwDec => {
-            rows.push(menu_header("Hardware Decoding"));
+            rows.push(menu_header(i18n::translate(locale, Key::HardwareDecoding)));
             for (index, mode) in HwDecMode::ALL.into_iter().enumerate() {
                 let selected = snapshot.hwdec_requested == mode;
                 let label = match mode {
-                    HwDecMode::AutoSafe => "Auto (safe)",
-                    HwDecMode::VaApi => "VA-API",
-                    HwDecMode::NvDec => "NVDEC",
-                    HwDecMode::Vulkan => "Vulkan Video",
-                    HwDecMode::Off => "Software",
+                    HwDecMode::AutoSafe => i18n::translate(locale, Key::AutoSafe),
+                    HwDecMode::VaApi => i18n::translate(locale, Key::VaApi),
+                    HwDecMode::NvDec => i18n::translate(locale, Key::NvDec),
+                    HwDecMode::Vulkan => i18n::translate(locale, Key::VulkanVideo),
+                    HwDecMode::Off => i18n::translate(locale, Key::Software),
                 };
                 rows.push(menu_row(
                     ("hwdec-option", index),
@@ -1794,6 +1983,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                         let events = this.controller.set_hwdec(mode);
                         this.apply_and_show(events, cx);
                     },
+                    palette,
                 ));
             }
         }
@@ -1809,7 +1999,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
         .flex_col()
         .py(px(4.))
         .rounded_xl()
-        .bg(hsla(0.65, 0.14, 0.08, 0.97))
+        .bg(palette.menu_bg)
         .border_1()
         .border_color(hsla(0.0, 0.0, 1.0, 0.14))
         .shadow_2xl()

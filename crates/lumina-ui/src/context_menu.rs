@@ -12,7 +12,9 @@ use gpui::{
 };
 use lumina_core::{PlaybackStatus, ScreenshotMode};
 
+use crate::i18n::{self, Key};
 use crate::player::{MenuKind, PlayerView};
+use crate::theme;
 
 pub const CONTEXT_MENU_WIDTH: f32 = 240.0;
 const CONTEXT_MENU_MARGIN: f32 = 8.0;
@@ -50,7 +52,7 @@ pub fn clamp_menu_position(
 /// Conservative menu-size estimate used for viewport clamping. The rendered
 /// panel is additionally capped to the viewport height and scrolls if needed.
 pub fn estimated_menu_size(audio_mode: bool) -> Size<Pixels> {
-    let rows: f32 = if audio_mode { 21.0 } else { 20.0 };
+    let rows: f32 = if audio_mode { 24.0 } else { 23.0 };
     let headers: f32 = 5.0;
     let separators: f32 = 4.0;
     let height = CONTEXT_MENU_PADDING * 2.0
@@ -180,13 +182,16 @@ pub(crate) fn render_context_menu(
         snapshot.status,
         PlaybackStatus::Playing | PlaybackStatus::Loading
     );
+    let palette = theme::palette(cx, &view.controller.config().appearance);
+    let locale = view.locale;
+    let t = |key: Key| i18n::translate(locale, key);
 
     let mut rows: Vec<AnyElement> = Vec::new();
 
-    rows.push(context_header("Transport"));
+    rows.push(context_header(t(Key::CtxTransport)));
     rows.push(context_item(
         "ctx-play-pause",
-        if playing { "Pause" } else { "Play" },
+        if playing { t(Key::Pause) } else { t(Key::Play) },
         shortcut_hint(view, "play_pause"),
         cx,
         |this, _window, cx| {
@@ -196,7 +201,7 @@ pub(crate) fn render_context_menu(
     ));
     rows.push(context_item(
         "ctx-previous",
-        "Previous Item",
+        t(Key::CtxPreviousItem),
         shortcut_hint(view, "previous"),
         cx,
         |this, _window, cx| {
@@ -206,7 +211,7 @@ pub(crate) fn render_context_menu(
     ));
     rows.push(context_item(
         "ctx-next",
-        "Next Item",
+        t(Key::CtxNextItem),
         shortcut_hint(view, "next"),
         cx,
         |this, _window, cx| {
@@ -214,26 +219,47 @@ pub(crate) fn render_context_menu(
             this.apply_and_show(events, cx);
         },
     ));
+    rows.push(context_item(
+        "ctx-toggle-favorite",
+        if snapshot.is_favorite {
+            t(Key::RemoveFromFavorites)
+        } else {
+            t(Key::AddToFavorites)
+        },
+        shortcut_hint(view, "toggle_favorite"),
+        cx,
+        |this, _window, cx| {
+            let events = this.controller.toggle_current_favorite();
+            this.apply_and_show(events, cx);
+        },
+    ));
     rows.push(context_separator());
 
-    rows.push(context_header("Open"));
+    rows.push(context_header(t(Key::CtxOpen)));
+    rows.push(context_item(
+        "ctx-global-search",
+        t(Key::CtxGlobalSearch),
+        shortcut_hint(view, "global_search"),
+        cx,
+        |this, window, cx| this.open_global_search_modal(window, cx),
+    ));
     rows.push(context_item(
         "ctx-open-file",
-        "Open File…",
+        t(Key::CtxOpenFile),
         shortcut_hint(view, "open_file"),
         cx,
         |this, _window, cx| this.open_file_dialog(cx),
     ));
     rows.push(context_item(
         "ctx-open-folder",
-        "Open Folder…",
+        t(Key::CtxOpenFolder),
         String::new(),
         cx,
         |this, _window, cx| this.open_folder_dialog(cx),
     ));
     rows.push(context_item(
         "ctx-open-url",
-        "Open URL…",
+        t(Key::CtxOpenUrl),
         shortcut_hint(view, "open_url"),
         cx,
         |this, window, cx| this.open_url_modal(window, cx),
@@ -241,7 +267,7 @@ pub(crate) fn render_context_menu(
     if audio_mode {
         rows.push(context_item(
             "ctx-load-lyrics",
-            "Load Lyrics (.lrc)…",
+            t(Key::CtxLoadLyrics),
             String::new(),
             cx,
             |this, _window, cx| this.load_lyrics_dialog(cx),
@@ -249,10 +275,10 @@ pub(crate) fn render_context_menu(
     }
     rows.push(context_separator());
 
-    rows.push(context_header("Markers & Capture"));
+    rows.push(context_header(t(Key::CtxMarkersCapture)));
     rows.push(context_item(
         "ctx-add-bookmark",
-        "Add Bookmark Here",
+        t(Key::CtxAddBookmark),
         shortcut_hint(view, "add_bookmark"),
         cx,
         |this, _window, cx| {
@@ -262,14 +288,14 @@ pub(crate) fn render_context_menu(
     ));
     rows.push(context_item(
         "ctx-bookmarks",
-        "Bookmarks…",
+        t(Key::CtxBookmarks),
         shortcut_hint(view, "toggle_bookmarks"),
         cx,
         |this, _window, cx| this.toggle_menu(MenuKind::Bookmarks, cx),
     ));
     rows.push(context_item(
         "ctx-screenshot",
-        "Screenshot (with subtitles)",
+        t(Key::CtxScreenshotSubs),
         shortcut_hint(view, "screenshot"),
         cx,
         |this, _window, cx| {
@@ -279,7 +305,7 @@ pub(crate) fn render_context_menu(
     ));
     rows.push(context_item(
         "ctx-screenshot-video",
-        "Screenshot (video only)",
+        t(Key::CtxScreenshotVideo),
         shortcut_hint(view, "screenshot_video"),
         cx,
         |this, _window, cx| {
@@ -289,13 +315,17 @@ pub(crate) fn render_context_menu(
     ));
     rows.push(context_separator());
 
-    rows.push(context_header("Menus"));
+    rows.push(context_header(t(Key::CtxMenus)));
     for (id, label, kind) in [
-        ("ctx-menu-speed", "Speed…", MenuKind::Speed),
-        ("ctx-menu-audio", "Audio Track & EQ…", MenuKind::Audio),
-        ("ctx-menu-video", "Video & Color…", MenuKind::Video),
-        ("ctx-menu-subtitles", "Subtitles…", MenuKind::Subtitles),
-        ("ctx-menu-chapters", "Chapters…", MenuKind::Chapters),
+        ("ctx-menu-speed", t(Key::CtxSpeed), MenuKind::Speed),
+        ("ctx-menu-audio", t(Key::CtxAudio), MenuKind::Audio),
+        ("ctx-menu-video", t(Key::CtxVideo), MenuKind::Video),
+        (
+            "ctx-menu-subtitles",
+            t(Key::CtxSubtitles),
+            MenuKind::Subtitles,
+        ),
+        ("ctx-menu-chapters", t(Key::CtxChapters), MenuKind::Chapters),
     ] {
         rows.push(context_item(
             id,
@@ -307,41 +337,51 @@ pub(crate) fn render_context_menu(
     }
     rows.push(context_separator());
 
-    rows.push(context_header("Window & App"));
+    rows.push(context_header(t(Key::CtxWindowApp)));
+    rows.push(context_item(
+        "ctx-mini-player",
+        if view.mini_mode {
+            t(Key::CtxExitMiniPlayer)
+        } else {
+            t(Key::CtxMiniPlayer)
+        },
+        shortcut_hint(view, "toggle_mini_player"),
+        cx,
+        |this, window, cx| this.toggle_mini_player(window, cx),
+    ));
     rows.push(context_item(
         "ctx-always-on-top",
-        "Always on Top",
+        t(Key::CtxAlwaysOnTop),
         shortcut_hint(view, "toggle_always_on_top"),
         cx,
         |this, window, cx| this.toggle_always_on_top(window, cx),
     ));
     rows.push(context_item(
         "ctx-fullscreen",
-        "Fullscreen",
+        t(Key::CtxFullscreen),
         shortcut_hint(view, "fullscreen"),
         cx,
         |this, window, cx| {
-            window.toggle_fullscreen();
-            this.show_controls(cx);
+            this.action_toggle_fullscreen(window, cx);
         },
     ));
     rows.push(context_item(
         "ctx-media-info",
-        "Media Info",
+        t(Key::CtxMediaInfo),
         shortcut_hint(view, "stats"),
         cx,
         |this, _window, cx| this.action_toggle_stats(cx),
     ));
     rows.push(context_item(
         "ctx-sidebar",
-        "Playlist Sidebar",
+        t(Key::CtxPlaylistSidebar),
         shortcut_hint(view, "toggle_sidebar"),
         cx,
         |this, _window, cx| this.toggle_sidebar(cx),
     ));
     rows.push(context_item(
         "ctx-settings",
-        "Settings…",
+        t(Key::CtxSettings),
         shortcut_hint(view, "open_settings"),
         cx,
         |this, window, cx| this.open_settings_modal(window, cx),
@@ -359,9 +399,9 @@ pub(crate) fn render_context_menu(
         .flex_col()
         .py(px(5.))
         .rounded_xl()
-        .bg(hsla(0.65, 0.14, 0.08, 0.97))
+        .bg(palette.menu_bg)
         .border_1()
-        .border_color(hsla(0.0, 0.0, 1.0, 0.14))
+        .border_color(palette.accent_border)
         .shadow_2xl()
         .occlude()
         .on_mouse_down(
@@ -479,6 +519,16 @@ mod tests {
         assert_eq!(video.width, px(CONTEXT_MENU_WIDTH));
         assert!(audio.height > video.height);
         assert!(video.height > px(600.));
+        // Phase 4 added Search, Favorite and Mini Player entries (23/24 rows).
+        let expected_video_height = CONTEXT_MENU_PADDING * 2.0
+            + 23.0 * CONTEXT_MENU_ROW_HEIGHT
+            + 5.0 * CONTEXT_MENU_HEADER_HEIGHT
+            + 4.0 * CONTEXT_MENU_SEPARATOR_HEIGHT;
+        assert_eq!(video.height, px(expected_video_height));
+        assert_eq!(
+            audio.height,
+            px(expected_video_height + CONTEXT_MENU_ROW_HEIGHT)
+        );
     }
 
     #[test]

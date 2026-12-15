@@ -3,12 +3,14 @@
 //! Uses `rusqlite` with the `bundled` feature so no system SQLite version is
 //! required on any target platform (Linux, Windows, macOS, HarmonyOS NEXT).
 
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::backend::{CoreError, MediaSource};
+use crate::library::{ExistingMediaFingerprint, MediaKind, ScannedMediaItem};
 use crate::playlist::PlaylistItem;
 
 /// Reserved playlist name holding the queue persisted on exit.
@@ -16,7 +18,7 @@ pub(crate) const SAVED_QUEUE_NAME: &str = "__lumina_saved_queue__";
 /// `app_state` key for the saved queue cursor.
 const QUEUE_CURSOR_KEY: &str = "saved_queue.current_index";
 /// Current schema version stored in `PRAGMA user_version`.
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 /// Persisted resume data for a media source.
 #[derive(Debug, Clone, PartialEq)]
@@ -78,6 +80,73 @@ pub struct Bookmark {
     pub position_secs: f64,
     pub label: String,
     pub created_at: i64,
+}
+
+/// A monitored local library folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryFolder {
+    pub id: i64,
+    pub path: String,
+    pub added_at: i64,
+    pub last_scanned_at: Option<i64>,
+    pub item_count: u32,
+}
+
+/// An indexed local media file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LibraryItem {
+    pub id: i64,
+    pub folder_id: i64,
+    pub uri: String,
+    pub title: String,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub media_kind: MediaKind,
+    pub duration_secs: Option<f64>,
+    pub file_size: Option<u64>,
+    pub modified_at: Option<i64>,
+    pub scanned_at: i64,
+}
+
+impl LibraryItem {
+    /// Convert the stored URI back into a playable source.
+    pub fn source(&self) -> MediaSource {
+        MediaSource::from_storage_uri(&self.uri)
+    }
+
+    /// Convert to a queue item.
+    pub fn playlist_item(&self) -> PlaylistItem {
+        PlaylistItem {
+            source: self.source(),
+            title: self.title.clone(),
+            duration_secs: self.duration_secs,
+        }
+    }
+}
+
+/// A starred media entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FavoriteEntry {
+    pub uri: String,
+    pub title: String,
+    pub media_kind: MediaKind,
+    pub added_at: i64,
+}
+
+impl FavoriteEntry {
+    /// Convert the stored URI back into a playable source.
+    pub fn source(&self) -> MediaSource {
+        MediaSource::from_storage_uri(&self.uri)
+    }
+
+    /// Convert to a queue item.
+    pub fn playlist_item(&self) -> PlaylistItem {
+        PlaylistItem {
+            source: self.source(),
+            title: self.title.clone(),
+            duration_secs: None,
+        }
+    }
 }
 
 fn now_millis() -> i64 {
@@ -158,7 +227,7 @@ impl LibraryDb {
                 "#,
             )?;
         }
-        if version < SCHEMA_VERSION {
+        if version < 2 {
             self.conn.execute_batch(
                 r#"
                 BEGIN;
@@ -172,6 +241,46 @@ impl LibraryDb {
                 CREATE INDEX IF NOT EXISTS idx_bookmarks_uri_pos
                     ON bookmarks(uri, position_secs);
                 PRAGMA user_version = 2;
+                COMMIT;
+                "#,
+            )?;
+        }
+        if version < SCHEMA_VERSION {
+            self.conn.execute_batch(
+                r#"
+                BEGIN;
+                CREATE TABLE IF NOT EXISTS library_folders (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    path TEXT NOT NULL UNIQUE,
+                    added_at INTEGER NOT NULL,
+                    last_scanned_at INTEGER
+                );
+                CREATE TABLE IF NOT EXISTS library_items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    folder_id INTEGER NOT NULL REFERENCES library_folders(id) ON DELETE CASCADE,
+                    uri TEXT NOT NULL UNIQUE,
+                    title TEXT NOT NULL DEFAULT '',
+                    artist TEXT,
+                    album TEXT,
+                    media_kind TEXT NOT NULL DEFAULT 'video',
+                    duration_secs REAL,
+                    file_size INTEGER,
+                    modified_at INTEGER,
+                    scanned_at INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_library_items_folder
+                    ON library_items(folder_id);
+                CREATE INDEX IF NOT EXISTS idx_library_items_kind_title
+                    ON library_items(media_kind, title);
+                CREATE TABLE IF NOT EXISTS favorites (
+                    uri TEXT PRIMARY KEY,
+                    title TEXT NOT NULL DEFAULT '',
+                    media_kind TEXT NOT NULL DEFAULT 'video',
+                    added_at INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_favorites_added
+                    ON favorites(added_at DESC);
+                PRAGMA user_version = 3;
                 COMMIT;
                 "#,
             )?;
@@ -701,6 +810,365 @@ impl LibraryDb {
             .execute("DELETE FROM bookmarks WHERE uri = ?1", params![uri])?;
         Ok(())
     }
+
+    // ------------------------------------------------------------------
+    // Local media library
+    // ------------------------------------------------------------------
+
+    fn folder_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LibraryFolder> {
+        Ok(LibraryFolder {
+            id: row.get(0)?,
+            path: row.get(1)?,
+            added_at: row.get(2)?,
+            last_scanned_at: row.get(3)?,
+            item_count: row.get::<_, i64>(4)?.max(0) as u32,
+        })
+    }
+
+    const FOLDER_SELECT: &'static str = r#"
+        SELECT f.id, f.path, f.added_at, f.last_scanned_at,
+               (SELECT COUNT(*) FROM library_items i WHERE i.folder_id = f.id)
+        FROM library_folders f
+    "#;
+
+    /// Add a monitored folder (or return the existing row for `path`).
+    pub fn add_library_folder(&self, path: &str) -> Result<LibraryFolder, CoreError> {
+        let path = path.trim();
+        if path.is_empty() {
+            return Err(CoreError::InvalidInput(
+                "library folder path cannot be empty".to_string(),
+            ));
+        }
+        let now = now_millis();
+        self.conn.execute(
+            "INSERT INTO library_folders (path, added_at) VALUES (?1, ?2)
+             ON CONFLICT(path) DO NOTHING",
+            params![path, now],
+        )?;
+        let folder = self.conn.query_row(
+            &format!("{} WHERE f.path = ?1", Self::FOLDER_SELECT),
+            params![path],
+            Self::folder_from_row,
+        )?;
+        Ok(folder)
+    }
+
+    /// Remove a monitored folder (its indexed items cascade-delete).
+    pub fn remove_library_folder(&self, id: i64) -> Result<bool, CoreError> {
+        let changed = self
+            .conn
+            .execute("DELETE FROM library_folders WHERE id = ?1", params![id])?;
+        Ok(changed > 0)
+    }
+
+    /// List all monitored folders with their item counts.
+    pub fn list_library_folders(&self) -> Result<Vec<LibraryFolder>, CoreError> {
+        let mut stmt = self.conn.prepare(&format!(
+            "{} ORDER BY f.added_at ASC, f.id ASC",
+            Self::FOLDER_SELECT
+        ))?;
+        let rows = stmt.query_map([], Self::folder_from_row)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Fetch the stored size/modified fingerprints for a folder's items.
+    pub fn folder_fingerprints(
+        &self,
+        folder_id: i64,
+    ) -> Result<HashMap<String, ExistingMediaFingerprint>, CoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT uri, file_size, modified_at FROM library_items WHERE folder_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![folder_id], |row| {
+            let uri: String = row.get(0)?;
+            let file_size: Option<i64> = row.get(1)?;
+            let modified_at: Option<i64> = row.get(2)?;
+            Ok((
+                uri,
+                ExistingMediaFingerprint {
+                    file_size: file_size.and_then(|value| u64::try_from(value).ok()),
+                    modified_at,
+                },
+            ))
+        })?;
+        let mut map = HashMap::new();
+        for row in rows {
+            let (uri, fingerprint) = row?;
+            map.insert(uri, fingerprint);
+        }
+        Ok(map)
+    }
+
+    /// Transactionally upsert scanned items for a folder, remove entries that
+    /// disappeared from disk and update `last_scanned_at`.
+    pub fn sync_folder_items(
+        &self,
+        folder_id: i64,
+        items: &[ScannedMediaItem],
+    ) -> Result<(), CoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let exists: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM library_folders WHERE id = ?1",
+                params![folder_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Err(CoreError::InvalidInput(format!(
+                "library folder {folder_id} does not exist"
+            )));
+        }
+        let now = now_millis();
+        {
+            let mut upsert = tx.prepare(
+                r#"
+                INSERT INTO library_items (
+                    folder_id, uri, title, artist, album, media_kind,
+                    duration_secs, file_size, modified_at, scanned_at
+                )
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                ON CONFLICT(uri) DO UPDATE SET
+                    folder_id = excluded.folder_id,
+                    title = CASE WHEN excluded.title <> '' THEN excluded.title ELSE library_items.title END,
+                    artist = CASE WHEN excluded.title <> '' THEN excluded.artist ELSE library_items.artist END,
+                    album = CASE WHEN excluded.title <> '' THEN excluded.album ELSE library_items.album END,
+                    duration_secs = CASE WHEN excluded.title <> '' THEN excluded.duration_secs ELSE library_items.duration_secs END,
+                    file_size = excluded.file_size,
+                    modified_at = excluded.modified_at,
+                    scanned_at = excluded.scanned_at
+                "#,
+            )?;
+            for item in items {
+                upsert.execute(params![
+                    folder_id,
+                    item.uri,
+                    item.title,
+                    item.artist,
+                    item.album,
+                    item.media_kind.as_str(),
+                    item.duration_secs,
+                    item.file_size.map(|value| value as i64),
+                    item.modified_at,
+                    now
+                ])?;
+            }
+        }
+        let incoming: HashSet<&str> = items.iter().map(|item| item.uri.as_str()).collect();
+        let existing: Vec<(i64, String)> = {
+            let mut stmt = tx.prepare("SELECT id, uri FROM library_items WHERE folder_id = ?1")?;
+            let rows = stmt.query_map(params![folder_id], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        for (id, uri) in existing {
+            if !incoming.contains(uri.as_str()) {
+                tx.execute("DELETE FROM library_items WHERE id = ?1", params![id])?;
+            }
+        }
+        tx.execute(
+            "UPDATE library_folders SET last_scanned_at = ?1 WHERE id = ?2",
+            params![now, folder_id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// List indexed library items, optionally filtered by kind and search query.
+    pub fn list_library_items(
+        &self,
+        kind_filter: Option<MediaKind>,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<LibraryItem>, CoreError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut sql = String::from(
+            "SELECT id, folder_id, uri, title, artist, album, media_kind, \
+             duration_secs, file_size, modified_at, scanned_at \
+             FROM library_items WHERE 1 = 1",
+        );
+        let mut values: Vec<rusqlite::types::Value> = Vec::new();
+        if let Some(kind) = kind_filter {
+            sql.push_str(" AND media_kind = ?");
+            values.push(rusqlite::types::Value::Text(kind.as_str().to_string()));
+        }
+        let query = query.trim();
+        if !query.is_empty() {
+            let pattern = format!("%{}%", escape_like(&query.to_lowercase()));
+            sql.push_str(
+                " AND (lower(title) LIKE ? ESCAPE '\\' \
+                OR lower(COALESCE(artist, '')) LIKE ? ESCAPE '\\' \
+                OR lower(COALESCE(album, '')) LIKE ? ESCAPE '\\' \
+                OR lower(uri) LIKE ? ESCAPE '\\')",
+            );
+            for _ in 0..4 {
+                values.push(rusqlite::types::Value::Text(pattern.clone()));
+            }
+        }
+        sql.push_str(" ORDER BY lower(title) ASC, id ASC LIMIT ?");
+        values.push(rusqlite::types::Value::Integer(limit as i64));
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(values.iter()), |row| {
+            let media_kind: String = row.get(6)?;
+            let file_size: Option<i64> = row.get(8)?;
+            Ok(LibraryItem {
+                id: row.get(0)?,
+                folder_id: row.get(1)?,
+                uri: row.get(2)?,
+                title: row.get(3)?,
+                artist: row.get(4)?,
+                album: row.get(5)?,
+                media_kind: MediaKind::from_db_str(&media_kind),
+                duration_secs: row.get(7)?,
+                file_size: file_size.and_then(|value| u64::try_from(value).ok()),
+                modified_at: row.get(9)?,
+                scanned_at: row.get(10)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    // ------------------------------------------------------------------
+    // Favorites
+    // ------------------------------------------------------------------
+
+    /// True when `uri` is in the favorites table.
+    pub fn is_favorite(&self, uri: &str) -> Result<bool, CoreError> {
+        let found: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM favorites WHERE uri = ?1",
+                params![uri],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+
+    /// Toggle `uri` in favorites. Returns `true` when it was added.
+    pub fn toggle_favorite(
+        &self,
+        uri: &str,
+        title: &str,
+        media_kind: MediaKind,
+    ) -> Result<bool, CoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let exists: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM favorites WHERE uri = ?1",
+                params![uri],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let added = if exists.is_some() {
+            tx.execute("DELETE FROM favorites WHERE uri = ?1", params![uri])?;
+            false
+        } else {
+            tx.execute(
+                "INSERT INTO favorites (uri, title, media_kind, added_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![uri, title, media_kind.as_str(), now_millis()],
+            )?;
+            true
+        };
+        tx.commit()?;
+        Ok(added)
+    }
+
+    /// Remove a favorite by URI.
+    pub fn remove_favorite(&self, uri: &str) -> Result<bool, CoreError> {
+        let changed = self
+            .conn
+            .execute("DELETE FROM favorites WHERE uri = ?1", params![uri])?;
+        Ok(changed > 0)
+    }
+
+    /// List favorites, newest first, optionally filtered by search query.
+    pub fn list_favorites(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<FavoriteEntry>, CoreError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let query = query.trim();
+        let mut values: Vec<rusqlite::types::Value> = Vec::new();
+        let mut sql =
+            String::from("SELECT uri, title, media_kind, added_at FROM favorites WHERE 1 = 1");
+        if !query.is_empty() {
+            let pattern = format!("%{}%", escape_like(&query.to_lowercase()));
+            sql.push_str(" AND (lower(title) LIKE ? ESCAPE '\\' OR lower(uri) LIKE ? ESCAPE '\\')");
+            values.push(rusqlite::types::Value::Text(pattern.clone()));
+            values.push(rusqlite::types::Value::Text(pattern));
+        }
+        sql.push_str(" ORDER BY added_at DESC, rowid DESC LIMIT ?");
+        values.push(rusqlite::types::Value::Integer(limit as i64));
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(values.iter()), |row| {
+            let media_kind: String = row.get(2)?;
+            Ok(FavoriteEntry {
+                uri: row.get(0)?,
+                title: row.get(1)?,
+                media_kind: MediaKind::from_db_str(&media_kind),
+                added_at: row.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Cross-table search over library items and playback history.
+    pub fn search_library_and_history(
+        &self,
+        query: &str,
+        limit_per_group: usize,
+    ) -> Result<(Vec<LibraryItem>, Vec<HistoryEntry>), CoreError> {
+        let library = self.list_library_items(None, query, limit_per_group)?;
+        if limit_per_group == 0 {
+            return Ok((library, Vec::new()));
+        }
+        let mut sql = String::from(
+            "SELECT uri, title, duration_secs, last_position_secs, \
+             last_audio_track, last_sub_track, last_secondary_sub_track, \
+             play_count, updated_at FROM playback_history WHERE 1 = 1",
+        );
+        let mut values: Vec<rusqlite::types::Value> = Vec::new();
+        let query = query.trim();
+        if !query.is_empty() {
+            let pattern = format!("%{}%", escape_like(&query.to_lowercase()));
+            sql.push_str(" AND (lower(title) LIKE ? ESCAPE '\\' OR lower(uri) LIKE ? ESCAPE '\\')");
+            values.push(rusqlite::types::Value::Text(pattern.clone()));
+            values.push(rusqlite::types::Value::Text(pattern));
+        }
+        sql.push_str(" ORDER BY updated_at DESC, id DESC LIMIT ?");
+        values.push(rusqlite::types::Value::Integer(limit_per_group as i64));
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(values.iter()), |row| {
+            Ok(HistoryEntry {
+                uri: row.get(0)?,
+                title: row.get(1)?,
+                duration_secs: row.get(2)?,
+                position_secs: row.get(3)?,
+                audio_track: row.get(4)?,
+                subtitle_track: row.get(5)?,
+                secondary_subtitle_track: row.get(6)?,
+                play_count: row.get::<_, i64>(7)?.max(0) as u32,
+                updated_at: row.get(8)?,
+            })
+        })?;
+        let history = rows.collect::<Result<Vec<_>, _>>()?;
+        Ok((library, history))
+    }
+}
+
+fn escape_like(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
 }
 
 #[cfg(test)]
@@ -974,7 +1442,7 @@ mod tests {
     }
 
     #[test]
-    fn schema_v1_migrates_to_v2_preserving_data() {
+    fn schema_v1_migrates_to_v3_preserving_data() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("library.db");
         {
@@ -1026,16 +1494,16 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 2);
+        assert_eq!(version, 3);
         let table_count: i64 = db
             .conn
             .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'bookmarks'",
+                "SELECT COUNT(*) FROM sqlite_master WHERE type IN ('table') AND name IN ('bookmarks', 'library_folders', 'library_items', 'favorites')",
                 [],
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(table_count, 1);
+        assert_eq!(table_count, 4);
         assert_eq!(db.resume_position("/old.mp4").unwrap(), Some(42.0));
         let bookmark = db.add_bookmark("/old.mp4", 20.0, "Chapter").unwrap();
         assert_eq!(bookmark.position_secs, 20.0);
@@ -1064,5 +1532,208 @@ mod tests {
         let (items, cursor) = db.load_queue().unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(cursor, Some(0));
+    }
+    fn scanned_item(uri: &str, title: &str, kind: MediaKind) -> ScannedMediaItem {
+        ScannedMediaItem {
+            uri: uri.to_string(),
+            title: title.to_string(),
+            artist: Some("Artist".into()),
+            album: Some("Album".into()),
+            media_kind: kind,
+            duration_secs: Some(120.0),
+            file_size: Some(1234),
+            modified_at: Some(5678),
+        }
+    }
+
+    #[test]
+    fn schema_v2_migrates_to_v3_preserving_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                r#"
+                BEGIN;
+                CREATE TABLE playback_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    uri TEXT NOT NULL UNIQUE,
+                    title TEXT NOT NULL DEFAULT '',
+                    duration_secs REAL NOT NULL DEFAULT 0.0,
+                    last_position_secs REAL NOT NULL DEFAULT 0.0,
+                    last_audio_track INTEGER,
+                    last_sub_track INTEGER,
+                    last_secondary_sub_track INTEGER,
+                    play_count INTEGER NOT NULL DEFAULT 1,
+                    updated_at INTEGER NOT NULL
+                );
+                CREATE TABLE playlists (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL UNIQUE,
+                    updated_at INTEGER NOT NULL
+                );
+                CREATE TABLE playlist_items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+                    position INTEGER NOT NULL,
+                    uri TEXT NOT NULL,
+                    title TEXT NOT NULL DEFAULT '',
+                    duration_secs REAL
+                );
+                CREATE TABLE app_state (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+                CREATE TABLE bookmarks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    uri TEXT NOT NULL,
+                    position_secs REAL NOT NULL,
+                    label TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL
+                );
+                INSERT INTO playback_history
+                    (uri, title, duration_secs, last_position_secs, play_count, updated_at)
+                VALUES ('/v2.mp4', 'v2.mp4', 100.0, 25.0, 2, 1700000000000);
+                INSERT INTO bookmarks (uri, position_secs, label, created_at)
+                VALUES ('/v2.mp4', 12.0, 'Intro', 1700000000000);
+                PRAGMA user_version = 2;
+                COMMIT;
+                "#,
+            )
+            .unwrap();
+        }
+        let db = LibraryDb::open(&path).unwrap();
+        let version: i64 = db
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 3);
+        assert_eq!(db.resume_position("/v2.mp4").unwrap(), Some(25.0));
+        assert_eq!(db.list_bookmarks("/v2.mp4").unwrap().len(), 1);
+        assert!(db.list_library_folders().unwrap().is_empty());
+        assert!(db.list_favorites("", 10).unwrap().is_empty());
+        drop(db);
+        let db = LibraryDb::open(&path).unwrap();
+        assert_eq!(db.resume_position("/v2.mp4").unwrap(), Some(25.0));
+    }
+
+    #[test]
+    fn library_folders_sync_preserve_metadata_and_cascade() {
+        let db = LibraryDb::open_in_memory().unwrap();
+        let folder = db.add_library_folder("/media/music").unwrap();
+        assert_eq!(folder.path, "/media/music");
+        assert_eq!(folder.item_count, 0);
+        let same = db.add_library_folder("  /media/music  ").unwrap();
+        assert_eq!(same.id, folder.id);
+        assert_eq!(db.list_library_folders().unwrap().len(), 1);
+
+        let items = vec![
+            scanned_item("/media/music/a.flac", "Song A", MediaKind::Audio),
+            scanned_item("/media/music/b.mp4", "Video B", MediaKind::Video),
+        ];
+        db.sync_folder_items(folder.id, &items).unwrap();
+        let folders = db.list_library_folders().unwrap();
+        assert_eq!(folders[0].item_count, 2);
+        assert!(folders[0].last_scanned_at.is_some());
+        let stored = db.list_library_items(None, "", 10).unwrap();
+        assert_eq!(stored.len(), 2);
+        assert_eq!(stored[0].title, "Song A");
+        assert_eq!(stored[0].artist.as_deref(), Some("Artist"));
+
+        // Skipped audio parse (empty title) preserves stored metadata.
+        let skipped = ScannedMediaItem {
+            uri: "/media/music/a.flac".into(),
+            title: String::new(),
+            artist: None,
+            album: None,
+            media_kind: MediaKind::Audio,
+            duration_secs: None,
+            file_size: Some(4321),
+            modified_at: Some(9999),
+        };
+        db.sync_folder_items(folder.id, &[skipped]).unwrap();
+        let stored = db.list_library_items(None, "", 10).unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].title, "Song A");
+        assert_eq!(stored[0].artist.as_deref(), Some("Artist"));
+        assert_eq!(stored[0].album.as_deref(), Some("Album"));
+        assert_eq!(stored[0].duration_secs, Some(120.0));
+        assert_eq!(stored[0].file_size, Some(4321));
+
+        let fingerprints = db.folder_fingerprints(folder.id).unwrap();
+        assert_eq!(fingerprints.len(), 1);
+        assert_eq!(fingerprints["/media/music/a.flac"].file_size, Some(4321));
+        assert_eq!(fingerprints["/media/music/a.flac"].modified_at, Some(9999));
+
+        assert_eq!(
+            db.list_library_items(Some(MediaKind::Audio), "song", 10)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            db.list_library_items(Some(MediaKind::Video), "song", 10)
+                .unwrap()
+                .len(),
+            0
+        );
+
+        assert!(db.remove_library_folder(folder.id).unwrap());
+        assert!(db.list_library_folders().unwrap().is_empty());
+        assert!(db.list_library_items(None, "", 10).unwrap().is_empty());
+        assert!(!db.remove_library_folder(folder.id).unwrap());
+    }
+
+    #[test]
+    fn favorites_crud_and_cross_table_search() {
+        let db = LibraryDb::open_in_memory().unwrap();
+        assert!(!db.is_favorite("/a.mp3").unwrap());
+        assert!(
+            db.toggle_favorite("/a.mp3", "Night Drive", MediaKind::Audio)
+                .unwrap()
+        );
+        assert!(db.is_favorite("/a.mp3").unwrap());
+        assert!(
+            db.toggle_favorite("/v.mp4", "Night Video", MediaKind::Video)
+                .unwrap()
+        );
+        let favorites = db.list_favorites("night", 10).unwrap();
+        assert_eq!(favorites.len(), 2);
+        assert_eq!(favorites[0].title, "Night Video");
+        let audio = db.list_favorites("drive", 10).unwrap();
+        assert_eq!(audio.len(), 1);
+        assert_eq!(audio[0].media_kind, MediaKind::Audio);
+        assert!(
+            !db.toggle_favorite("/a.mp3", "Night Drive", MediaKind::Audio)
+                .unwrap()
+        );
+        assert!(!db.is_favorite("/a.mp3").unwrap());
+        assert!(db.remove_favorite("/v.mp4").unwrap());
+        assert!(!db.remove_favorite("/v.mp4").unwrap());
+        assert!(db.list_favorites("", 10).unwrap().is_empty());
+
+        let folder = db.add_library_folder("/media").unwrap();
+        db.sync_folder_items(
+            folder.id,
+            &[scanned_item(
+                "/media/music/night.flac",
+                "Night Song",
+                MediaKind::Audio,
+            )],
+        )
+        .unwrap();
+        db.record_play("/media/music/night.flac", "Night Song", 200.0)
+            .unwrap();
+        db.record_play("/other/day.mp4", "Day Video", 100.0)
+            .unwrap();
+        db.toggle_favorite("/media/music/night.flac", "Night Song", MediaKind::Audio)
+            .unwrap();
+        let (library, history) = db.search_library_and_history("night", 5).unwrap();
+        assert_eq!(library.len(), 1);
+        assert_eq!(library[0].title, "Night Song");
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].title, "Night Song");
+        let (_, none) = db.search_library_and_history("zzz", 5).unwrap();
+        assert!(none.is_empty());
     }
 }

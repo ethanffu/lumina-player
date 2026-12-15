@@ -12,6 +12,8 @@ use std::str::FromStr;
 use crossbeam_channel::Receiver;
 use serde::{Deserialize, Serialize};
 
+use crate::config::NetworkConfig;
+
 /// Minimum supported playback speed.
 pub const MIN_SPEED: f64 = 0.25;
 /// Maximum supported playback speed.
@@ -811,6 +813,8 @@ pub enum PlaybackCommand {
     SetVideoAdjustments(VideoAdjustments),
     SetAudioDelay(f64),
     SetAudioEqualizer(AudioEqualizer),
+    /// Live-apply streaming, proxy, header, yt-dlp and cache preferences.
+    UpdateNetworkConfig(NetworkConfig),
 }
 
 /// Events produced by a [`PlaybackBackend`].

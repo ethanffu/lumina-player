@@ -11,10 +11,15 @@ use gpui::{
 use gpui_component::input::Input;
 use gpui_component::{ActiveTheme, Sizable};
 use gpui_kit_assets::IconName;
-use lumina_core::{HistoryEntry, PlaylistItem, PlaylistRecord, RepeatMode, format_duration};
+use lumina_core::{
+    FavoriteEntry, HistoryEntry, LibraryItem, MediaKind, PlaylistItem, PlaylistRecord, RepeatMode,
+    format_duration,
+};
 
+use crate::i18n::{self, Key, Locale, repeat_label};
 use crate::modals::PlaylistNamePurpose;
 use crate::player::PlayerView;
+use crate::theme;
 
 #[derive(Clone)]
 struct DraggedQueueItem {
@@ -24,6 +29,7 @@ struct DraggedQueueItem {
 
 struct DragGhost {
     title: String,
+    bg: Hsla,
 }
 
 impl Render for DragGhost {
@@ -32,7 +38,7 @@ impl Render for DragGhost {
             .px(px(12.))
             .py(px(6.))
             .rounded_md()
-            .bg(gpui::hsla(0.65, 0.14, 0.08, 0.96))
+            .bg(self.bg)
             .border_1()
             .border_color(gpui::hsla(0.0, 0.0, 1.0, 0.18))
             .shadow_lg()
@@ -44,7 +50,7 @@ impl Render for DragGhost {
 
 /// Width of the slide-out drawer in logical pixels.
 pub fn sidebar_width() -> Pixels {
-    px(318.)
+    px(344.)
 }
 
 /// Active tab in the sidebar.
@@ -52,6 +58,8 @@ pub fn sidebar_width() -> Pixels {
 pub enum SidebarTab {
     #[default]
     Playlist,
+    Library,
+    Favorites,
     Saved,
     History,
 }
@@ -61,24 +69,29 @@ struct SidebarPalette {
     fg: Hsla,
     border: Hsla,
     accent: Hsla,
+    accent_soft: Hsla,
     accent_fg: Hsla,
     muted_fg: Hsla,
     hover: Hsla,
     subtle: Hsla,
+    menu_bg: Hsla,
 }
 
-fn palette(cx: &Context<PlayerView>) -> SidebarPalette {
+fn palette(view: &PlayerView, cx: &Context<PlayerView>) -> SidebarPalette {
     let theme = cx.theme();
     let colors = &theme.colors;
+    let ui = theme::palette(cx, &view.controller.config().appearance);
     SidebarPalette {
         bg: colors.sidebar,
         fg: colors.sidebar_foreground,
         border: colors.sidebar_border,
-        accent: colors.sidebar_accent,
+        accent: ui.accent,
+        accent_soft: ui.accent_soft_bg,
         accent_fg: colors.sidebar_accent_foreground,
         muted_fg: colors.muted_foreground,
         hover: colors.list_hover,
         subtle: colors.muted,
+        menu_bg: ui.menu_bg,
     }
 }
 
@@ -95,17 +108,17 @@ fn tab_button(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(6.))
-        .px(px(10.))
-        .py(px(5.))
+        .gap(px(3.))
+        .px(px(5.))
+        .py(px(4.))
         .rounded_md()
         .cursor_pointer()
-        .text_size(px(12.5))
+        .text_size(px(10.5))
         .font_weight(FontWeight::MEDIUM)
         .text_color(if active { colors.accent_fg } else { colors.fg })
         .when(active, |el| el.bg(colors.accent))
         .when(!active, |el| el.hover(move |s| s.bg(colors.hover)))
-        .child(div().text_size(px(14.)).child(icon))
+        .child(div().text_size(px(12.)).child(icon))
         .child(label)
         .on_click(on_click)
 }
@@ -132,7 +145,7 @@ fn small_action(
 
 fn pill_button(
     id: &'static str,
-    label: &'static str,
+    label: impl Into<String>,
     icon: Option<IconName>,
     colors: &SidebarPalette,
     on_click: impl Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
@@ -156,11 +169,11 @@ fn pill_button(
         .when_some(icon, |el, icon| {
             el.child(div().text_size(px(13.)).child(icon))
         })
-        .child(label)
+        .child(label.into())
         .on_click(on_click)
 }
 
-fn empty_state(title: &'static str, hint: &'static str, colors: &SidebarPalette) -> AnyElement {
+fn empty_state(title: &str, hint: &str, colors: &SidebarPalette) -> AnyElement {
     div()
         .flex()
         .flex_col()
@@ -175,13 +188,13 @@ fn empty_state(title: &'static str, hint: &'static str, colors: &SidebarPalette)
                 .text_size(px(13.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(colors.fg)
-                .child(title),
+                .child(title.to_string()),
         )
         .child(
             div()
                 .text_size(px(11.5))
                 .text_color(colors.muted_fg)
-                .child(hint),
+                .child(hint.to_string()),
         )
         .into_any_element()
 }
@@ -197,12 +210,8 @@ fn render_playlist_tab(
     let repeat = playlist.repeat_mode();
     let total = items.len();
 
-    let repeat_label = match repeat {
-        RepeatMode::Off => "Repeat Off",
-        RepeatMode::RepeatAll => "Repeat All",
-        RepeatMode::RepeatOne => "Repeat One",
-        RepeatMode::Shuffle => "Shuffle",
-    };
+    let locale = view.locale;
+    let repeat_label = repeat_label(locale, repeat);
     let repeat_icon = match repeat {
         RepeatMode::Off => IconName::RepeatOff,
         RepeatMode::RepeatAll => IconName::Repeat,
@@ -220,7 +229,7 @@ fn render_playlist_tab(
         .pb(px(8.))
         .child(pill_button(
             "playlist-open-file",
-            "Open File",
+            i18n::translate(locale, Key::PlaylistOpenFile),
             Some(IconName::FolderOpen),
             colors,
             cx.listener(|this, _, _, cx| {
@@ -230,7 +239,7 @@ fn render_playlist_tab(
         ))
         .child(pill_button(
             "playlist-open-folder",
-            "Open Folder",
+            i18n::translate(locale, Key::PlaylistOpenFolder),
             Some(IconName::Folder),
             colors,
             cx.listener(|this, _, _, cx| {
@@ -240,7 +249,7 @@ fn render_playlist_tab(
         ))
         .child(pill_button(
             "playlist-open-url",
-            "Open URL",
+            i18n::translate(locale, Key::PlaylistOpenUrl),
             Some(IconName::Link),
             colors,
             cx.listener(|this, _, window, cx| {
@@ -250,7 +259,7 @@ fn render_playlist_tab(
         ))
         .child(pill_button(
             "playlist-save",
-            "Save Playlist",
+            i18n::translate(locale, Key::PlaylistSave),
             Some(IconName::Save),
             colors,
             cx.listener(|this, _, window, cx| {
@@ -260,7 +269,7 @@ fn render_playlist_tab(
         ))
         .child(pill_button(
             "playlist-import",
-            "Import M3U",
+            i18n::translate(locale, Key::PlaylistImport),
             Some(IconName::Upload),
             colors,
             cx.listener(|this, _, _, cx| {
@@ -270,7 +279,7 @@ fn render_playlist_tab(
         ))
         .child(pill_button(
             "playlist-export",
-            "Export M3U",
+            i18n::translate(locale, Key::PlaylistExport),
             Some(IconName::Download),
             colors,
             cx.listener(|this, _, _, cx| {
@@ -291,7 +300,7 @@ fn render_playlist_tab(
         ))
         .child(pill_button(
             "playlist-clear",
-            "Clear",
+            i18n::translate(locale, Key::Clear),
             Some(IconName::Trash),
             colors,
             cx.listener(|this, _, _, cx| {
@@ -320,14 +329,14 @@ fn render_playlist_tab(
 
     let content: AnyElement = if total == 0 {
         empty_state(
-            "Playlist is empty",
-            "Open a file or folder, or drop media anywhere in the window.",
+            i18n::translate(locale, Key::PlaylistEmpty),
+            i18n::translate(locale, Key::PlaylistEmptyHint),
             colors,
         )
     } else if filtered.is_empty() {
         empty_state(
-            "No matching items",
-            "Clear the filter to see the full queue.",
+            i18n::translate(locale, Key::NoMatchingItems),
+            i18n::translate(locale, Key::NoMatchingQueueHint),
             colors,
         )
     } else {
@@ -367,6 +376,7 @@ fn render_playlist_tab(
                     title: title.clone(),
                 };
                 let accent = colors.accent;
+                let ghost_bg = colors.menu_bg;
                 row = row
                     .child(
                         div()
@@ -387,9 +397,10 @@ fn render_playlist_tab(
                             }))
                             .on_drag(
                                 drag_item,
-                                |drag: &DraggedQueueItem, _offset, _window, cx| {
-                                    cx.new(|_| DragGhost {
+                                move |drag: &DraggedQueueItem, _offset, _window, cx| {
+                                    cx.new(move |_| DragGhost {
                                         title: drag.title.clone(),
+                                        bg: ghost_bg,
                                     })
                                 },
                             ),
@@ -527,6 +538,7 @@ fn render_saved_tab(
     colors: &SidebarPalette,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
+    let locale = view.locale;
     let playlists: Vec<PlaylistRecord> = view.saved_playlists.clone();
     let header = div()
         .flex()
@@ -538,7 +550,7 @@ fn render_saved_tab(
         .pb(px(8.))
         .child(pill_button(
             "saved-new-playlist",
-            "New Playlist",
+            i18n::translate(locale, Key::SavedNewPlaylist),
             Some(IconName::Plus),
             colors,
             cx.listener(|this, _, window, cx| {
@@ -548,7 +560,7 @@ fn render_saved_tab(
         ))
         .child(pill_button(
             "saved-save-queue",
-            "Save Queue",
+            i18n::translate(locale, Key::SavedSaveQueue),
             Some(IconName::Save),
             colors,
             cx.listener(|this, _, window, cx| {
@@ -559,8 +571,8 @@ fn render_saved_tab(
 
     let content: AnyElement = if playlists.is_empty() {
         empty_state(
-            "No saved playlists",
-            "Save the current queue as a named playlist or create a new one.",
+            i18n::translate(locale, Key::SavedEmpty),
+            i18n::translate(locale, Key::SavedEmptyHint),
             colors,
         )
     } else {
@@ -569,11 +581,11 @@ fn render_saved_tab(
             let expanded = view.expanded_playlist == Some(id);
             let name = playlist.name.clone();
             let rename_name = name.clone();
-            let count = format!(
-                "{} item{}",
-                playlist.item_count,
-                if playlist.item_count == 1 { "" } else { "s" }
-            );
+            let count = if playlist.item_count == 1 {
+                locale.fmt(Key::ItemCountOne, &[&playlist.item_count.to_string()])
+            } else {
+                locale.fmt(Key::ItemCountMany, &[&playlist.item_count.to_string()])
+            };
             let row = div()
                 .id(("saved-playlist-row", id as usize))
                 .flex()
@@ -700,7 +712,7 @@ fn render_saved_tab(
                         .pb(px(6.))
                         .text_size(px(11.))
                         .text_color(colors.muted_fg)
-                        .child("Empty playlist")
+                        .child(i18n::translate(locale, Key::EmptyPlaylist))
                         .into_any_element()
                 } else {
                     let items = view.expanded_playlist_items.clone();
@@ -784,6 +796,7 @@ fn render_history_tab(
     colors: &SidebarPalette,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
+    let locale = view.locale;
     let entries: Vec<HistoryEntry> = view.history.clone();
     let total = entries.len();
     let query = view.history_filter.read(cx).value().trim().to_lowercase();
@@ -812,15 +825,18 @@ fn render_history_tab(
             .pb(px(8.))
             .child(div().text_size(px(11.5)).text_color(colors.muted_fg).child(
                 if query.is_empty() {
-                    format!("{total} recent items")
+                    locale.fmt(Key::RecentItems, &[&total.to_string()])
                 } else {
-                    format!("{} of {total} recent items", filtered.len())
+                    locale.fmt(
+                        Key::RecentItemsFiltered,
+                        &[&filtered.len().to_string(), &total.to_string()],
+                    )
                 },
             ));
     if total > 0 {
         header = header.child(pill_button(
             "history-clear",
-            "Clear",
+            i18n::translate(locale, Key::Clear),
             Some(IconName::Trash),
             colors,
             cx.listener(|this, _, _, cx| {
@@ -838,14 +854,14 @@ fn render_history_tab(
 
     let content: AnyElement = if total == 0 {
         empty_state(
-            "No playback history yet",
-            "Media you play shows up here with its resume position.",
+            i18n::translate(locale, Key::HistoryEmpty),
+            i18n::translate(locale, Key::HistoryEmptyHint),
             colors,
         )
     } else if filtered.is_empty() {
         empty_state(
-            "No matching history",
-            "Clear the search to see all recent items.",
+            i18n::translate(locale, Key::HistoryNoMatches),
+            i18n::translate(locale, Key::HistoryNoMatchesHint),
             colors,
         )
     } else {
@@ -857,20 +873,26 @@ fn render_history_tab(
             } else {
                 entry.title.clone()
             };
-            let plays = format!(
-                "{} play{}",
-                entry.play_count,
-                if entry.play_count == 1 { "" } else { "s" }
-            );
+            let plays = if entry.play_count == 1 {
+                locale.fmt(Key::PlayCountOne, &[&entry.play_count.to_string()])
+            } else {
+                locale.fmt(Key::PlayCountMany, &[&entry.play_count.to_string()])
+            };
             let detail = if entry.duration_secs > 0.0 {
-                format!(
-                    "{}% · {} / {} · {plays}",
-                    (progress * 100.0).round() as u32,
-                    format_duration(entry.position_secs),
-                    format_duration(entry.duration_secs),
+                locale.fmt(
+                    Key::HistoryDetailWithDuration,
+                    &[
+                        &((progress * 100.0).round() as u32).to_string(),
+                        &format_duration(entry.position_secs),
+                        &format_duration(entry.duration_secs),
+                        &plays,
+                    ],
                 )
             } else {
-                format!("{} · {plays}", format_duration(entry.position_secs))
+                locale.fmt(
+                    Key::HistoryDetailNoDuration,
+                    &[&format_duration(entry.position_secs), &plays],
+                )
             };
             let source = entry.source();
             div()
@@ -970,19 +992,542 @@ fn render_history_tab(
         .into_any_element()
 }
 
+fn media_kind_icon(kind: MediaKind) -> IconName {
+    match kind {
+        MediaKind::Video => IconName::Film,
+        MediaKind::Audio => IconName::Music,
+    }
+}
+
+fn media_kind_label(locale: Locale, kind: MediaKind) -> &'static str {
+    match kind {
+        MediaKind::Video => i18n::translate(locale, Key::Video),
+        MediaKind::Audio => i18n::translate(locale, Key::Audio),
+    }
+}
+
+fn render_library_item_row(
+    item: &LibraryItem,
+    index: usize,
+    colors: &SidebarPalette,
+    locale: Locale,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    let title = if item.title.trim().is_empty() {
+        item.source().display_name()
+    } else {
+        item.title.clone()
+    };
+    let subtitle = match (&item.artist, &item.album) {
+        (Some(artist), Some(album)) => format!("{artist} · {album}"),
+        (Some(artist), None) => artist.clone(),
+        (None, Some(album)) => album.clone(),
+        (None, None) => media_kind_label(locale, item.media_kind).to_string(),
+    };
+    let source = item.source();
+    let source_enqueue = source.clone();
+    let favorite_uri = item.uri.clone();
+    let favorite_title = title.clone();
+    let favorite_kind = item.media_kind;
+    div()
+        .id(("library-item-row", index))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.))
+        .px(px(8.))
+        .py(px(6.))
+        .rounded_md()
+        .hover(move |s| s.bg(colors.hover))
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(13.))
+                .text_color(colors.muted_fg)
+                .child(media_kind_icon(item.media_kind)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w(px(0.))
+                .gap(px(1.))
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(colors.fg)
+                        .child(title.clone()),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(10.5))
+                        .text_color(colors.muted_fg)
+                        .child(subtitle),
+                ),
+        )
+        .child(
+            small_action(
+                ("library-item-play", index),
+                IconName::Play,
+                colors.subtle,
+                colors.fg,
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                cx.stop_propagation();
+                let events = this.controller.open_source(source.clone());
+                this.apply_and_show(events, cx);
+            })),
+        )
+        .child(
+            small_action(
+                ("library-item-enqueue", index),
+                IconName::Plus,
+                colors.subtle,
+                colors.fg,
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                cx.stop_propagation();
+                let events = this
+                    .controller
+                    .enqueue_sources(vec![source_enqueue.clone()]);
+                this.apply_and_show(events, cx);
+            })),
+        )
+        .child(
+            small_action(
+                ("library-item-favorite", index),
+                IconName::Heart,
+                colors.subtle,
+                colors.accent,
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                cx.stop_propagation();
+                let events =
+                    this.controller
+                        .toggle_favorite(&favorite_uri, &favorite_title, favorite_kind);
+                this.apply_and_show(events, cx);
+            })),
+        )
+        .into_any_element()
+}
+
+fn render_library_tab(
+    view: &PlayerView,
+    colors: &SidebarPalette,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    let locale = view.locale;
+    let folders = view.library_folders.clone();
+    let items = view.library_items.clone();
+    let total_folders = folders.len();
+    let scanning = view.library_scanning;
+
+    let header = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .flex_wrap()
+        .gap(px(6.))
+        .px(px(12.))
+        .pb(px(8.))
+        .child(pill_button(
+            "library-add-folder",
+            i18n::translate(locale, Key::AddFolder),
+            Some(IconName::FolderPlus),
+            colors,
+            cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.add_library_folder_dialog(cx);
+            }),
+        ))
+        .child(pill_button(
+            "library-rescan",
+            if scanning {
+                i18n::translate(locale, Key::Scanning)
+            } else {
+                i18n::translate(locale, Key::Rescan)
+            },
+            Some(IconName::RefreshCw),
+            colors,
+            cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                if this.library_scanning {
+                    return;
+                }
+                let folders = this.controller.library_folders();
+                for folder in folders {
+                    this.rescan_library_folder(folder.id, cx);
+                }
+                cx.notify();
+            }),
+        ));
+
+    let folder_chips = folders.into_iter().map(|folder| {
+        let id = folder.id;
+        let name = std::path::Path::new(&folder.path)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| folder.path.clone());
+        let count = if folder.item_count == 1 {
+            locale.fmt(Key::ItemCountOne, &[&folder.item_count.to_string()])
+        } else {
+            locale.fmt(Key::ItemCountMany, &[&folder.item_count.to_string()])
+        };
+        div()
+            .id(("library-folder-chip", id as usize))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.))
+            .px(px(7.))
+            .py(px(3.))
+            .rounded_md()
+            .border_1()
+            .border_color(colors.border)
+            .bg(colors.subtle)
+            .text_size(px(10.5))
+            .text_color(colors.fg)
+            .child(
+                div()
+                    .max_w(px(150.))
+                    .truncate()
+                    .child(format!("{name} · {count}")),
+            )
+            .child(
+                small_action(
+                    ("library-folder-remove", id as usize),
+                    IconName::Close,
+                    colors.hover,
+                    colors.muted_fg,
+                )
+                .size(px(16.))
+                .text_size(px(10.))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                    cx.stop_propagation();
+                    let events = this.controller.remove_library_folder(id);
+                    this.reload_library(cx);
+                    this.apply_and_notify(events, cx);
+                })),
+            )
+            .into_any_element()
+    });
+
+    let kind_filters = [
+        (None, Key::All),
+        (Some(MediaKind::Video), Key::Video),
+        (Some(MediaKind::Audio), Key::Audio),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, (kind, key))| {
+        let active = view.library_kind_filter == kind;
+        let mut chip = div()
+            .id(("library-kind-filter", index))
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(24.))
+            .px(px(10.))
+            .rounded_md()
+            .border_1()
+            .border_color(if active { colors.accent } else { colors.border })
+            .when(active, |el| el.bg(colors.accent_soft))
+            .text_size(px(11.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(if active { colors.accent } else { colors.fg })
+            .cursor_pointer()
+            .hover(move |s| s.bg(colors.hover))
+            .child(i18n::translate(locale, key));
+        chip = chip.on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+            cx.stop_propagation();
+            this.library_kind_filter = kind;
+            this.reload_library(cx);
+            cx.notify();
+        }));
+        chip.into_any_element()
+    });
+
+    let controls = div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .px(px(12.))
+        .pb(px(8.))
+        .when(total_folders > 0, |el| {
+            el.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(4.))
+                    .children(folder_chips),
+            )
+        })
+        .child(div().flex().flex_row().gap(px(4.)).children(kind_filters))
+        .child(Input::new(&view.library_filter).small().cleanable(true));
+
+    let content: AnyElement = if total_folders == 0 {
+        empty_state(
+            i18n::translate(locale, Key::LibraryNoFolders),
+            i18n::translate(locale, Key::LibraryNoFoldersHint),
+            colors,
+        )
+    } else if items.is_empty() {
+        empty_state(
+            i18n::translate(locale, Key::LibraryNoItems),
+            i18n::translate(locale, Key::LibraryNoItemsHint),
+            colors,
+        )
+    } else {
+        let rows = items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| render_library_item_row(item, index, colors, locale, cx))
+            .collect::<Vec<_>>();
+        div()
+            .id("library-scroll")
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .px(px(8.))
+            .pb(px(10.))
+            .children(rows)
+            .into_any_element()
+    };
+
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h(px(0.))
+        .child(header)
+        .child(controls)
+        .child(content)
+        .into_any_element()
+}
+
+fn render_favorite_row(
+    favorite: &FavoriteEntry,
+    index: usize,
+    colors: &SidebarPalette,
+    locale: Locale,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    let uri = favorite.uri.clone();
+    let title = if favorite.title.trim().is_empty() {
+        favorite.source().display_name()
+    } else {
+        favorite.title.clone()
+    };
+    let source = favorite.source();
+    let source_enqueue = source.clone();
+    div()
+        .id(("favorite-row", index))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.))
+        .px(px(8.))
+        .py(px(6.))
+        .rounded_md()
+        .hover(move |s| s.bg(colors.hover))
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(13.))
+                .text_color(colors.accent)
+                .child(media_kind_icon(favorite.media_kind)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w(px(0.))
+                .gap(px(1.))
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(colors.fg)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(colors.muted_fg)
+                        .child(media_kind_label(locale, favorite.media_kind)),
+                ),
+        )
+        .child(
+            small_action(
+                ("favorite-play", index),
+                IconName::Play,
+                colors.subtle,
+                colors.fg,
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                cx.stop_propagation();
+                let events = this.controller.open_source(source.clone());
+                this.apply_and_show(events, cx);
+            })),
+        )
+        .child(
+            small_action(
+                ("favorite-enqueue", index),
+                IconName::Plus,
+                colors.subtle,
+                colors.fg,
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                cx.stop_propagation();
+                let events = this
+                    .controller
+                    .enqueue_sources(vec![source_enqueue.clone()]);
+                this.apply_and_show(events, cx);
+            })),
+        )
+        .child(
+            small_action(
+                ("favorite-remove", index),
+                IconName::HeartOff,
+                colors.subtle,
+                colors.accent,
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                cx.stop_propagation();
+                let events = this.controller.remove_favorite(&uri);
+                this.apply_and_show(events, cx);
+            })),
+        )
+        .into_any_element()
+}
+
+fn render_favorites_tab(
+    view: &PlayerView,
+    colors: &SidebarPalette,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    let locale = view.locale;
+    let favorites = view.favorites.clone();
+    let total = favorites.len();
+    let query = view.favorites_filter.read(cx).value().trim().to_lowercase();
+
+    let header = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.))
+        .px(px(12.))
+        .pb(px(8.))
+        .child(pill_button(
+            "favorites-play-all",
+            i18n::translate(locale, Key::PlayAll),
+            Some(IconName::Play),
+            colors,
+            cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                let sources = this
+                    .controller
+                    .favorites("")
+                    .into_iter()
+                    .map(|favorite| favorite.source())
+                    .collect::<Vec<_>>();
+                if sources.is_empty() {
+                    return;
+                }
+                let events = this.controller.load_playlist_and_play(sources, 0);
+                this.apply_and_show(events, cx);
+            }),
+        ));
+    let filter = div()
+        .px(px(12.))
+        .pb(px(8.))
+        .child(Input::new(&view.favorites_filter).small().cleanable(true));
+
+    let content: AnyElement = if total == 0 {
+        empty_state(
+            i18n::translate(locale, Key::FavoritesEmpty),
+            i18n::translate(locale, Key::FavoritesEmptyHint),
+            colors,
+        )
+    } else if query.is_empty() {
+        let rows = favorites
+            .iter()
+            .enumerate()
+            .map(|(index, favorite)| render_favorite_row(favorite, index, colors, locale, cx))
+            .collect::<Vec<_>>();
+        div()
+            .id("favorites-scroll")
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .px(px(8.))
+            .pb(px(10.))
+            .children(rows)
+            .into_any_element()
+    } else if favorites.is_empty() {
+        empty_state(
+            i18n::translate(locale, Key::FavoritesNoMatches),
+            i18n::translate(locale, Key::FavoritesNoMatchesHint),
+            colors,
+        )
+    } else {
+        let rows = favorites
+            .iter()
+            .enumerate()
+            .map(|(index, favorite)| render_favorite_row(favorite, index, colors, locale, cx))
+            .collect::<Vec<_>>();
+        div()
+            .id("favorites-scroll")
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .px(px(8.))
+            .pb(px(10.))
+            .children(rows)
+            .into_any_element()
+    };
+
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h(px(0.))
+        .child(header)
+        .child(filter)
+        .child(content)
+        .into_any_element()
+}
+
 /// Render the right-hand sidebar drawer.
 pub fn render_sidebar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement {
-    let colors = palette(cx);
+    let colors = palette(view, cx);
     let tab = view.sidebar_tab;
+    let locale = view.locale;
 
     let tabs = div()
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(4.))
+        .gap(px(2.))
         .child(tab_button(
             "sidebar-tab-playlist",
-            "Playlist",
+            i18n::translate(locale, Key::Playlist),
             IconName::ListVideo,
             tab == SidebarTab::Playlist,
             &colors,
@@ -992,8 +1537,30 @@ pub fn render_sidebar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyEle
             }),
         ))
         .child(tab_button(
+            "sidebar-tab-library",
+            i18n::translate(locale, Key::Library),
+            IconName::Library,
+            tab == SidebarTab::Library,
+            &colors,
+            cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.set_sidebar_tab(SidebarTab::Library, cx);
+            }),
+        ))
+        .child(tab_button(
+            "sidebar-tab-favorites",
+            i18n::translate(locale, Key::Favorites),
+            IconName::Heart,
+            tab == SidebarTab::Favorites,
+            &colors,
+            cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.set_sidebar_tab(SidebarTab::Favorites, cx);
+            }),
+        ))
+        .child(tab_button(
             "sidebar-tab-saved",
-            "Saved",
+            i18n::translate(locale, Key::Saved),
             IconName::Star,
             tab == SidebarTab::Saved,
             &colors,
@@ -1004,7 +1571,7 @@ pub fn render_sidebar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyEle
         ))
         .child(tab_button(
             "sidebar-tab-history",
-            "History",
+            i18n::translate(locale, Key::History),
             IconName::Clock,
             tab == SidebarTab::History,
             &colors,
@@ -1027,6 +1594,8 @@ pub fn render_sidebar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyEle
 
     let body = match tab {
         SidebarTab::Playlist => render_playlist_tab(view, &colors, cx),
+        SidebarTab::Library => render_library_tab(view, &colors, cx),
+        SidebarTab::Favorites => render_favorites_tab(view, &colors, cx),
         SidebarTab::Saved => render_saved_tab(view, &colors, cx),
         SidebarTab::History => render_history_tab(view, &colors, cx),
     };
@@ -1047,7 +1616,7 @@ pub fn render_sidebar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyEle
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .px(px(10.))
+                .px(px(8.))
                 .pt(px(10.))
                 .pb(px(8.))
                 .child(tabs)

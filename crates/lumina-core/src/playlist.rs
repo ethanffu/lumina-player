@@ -7,6 +7,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::backend::MediaSource;
 
+/// Video container extensions recognized when scanning folders.
+pub const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mkv", "webm", "mov", "avi", "flv", "ts", "m4v"];
+
+/// Audio container extensions recognized when scanning folders.
+pub const AUDIO_EXTENSIONS: &[&str] = &["mp3", "flac", "wav", "ogg", "opus", "m4a", "aac"];
+
 /// Media container extensions recognized when scanning folders.
 pub const MEDIA_EXTENSIONS: &[&str] = &[
     "mp4", "mkv", "webm", "mov", "avi", "flv", "ts", "m4v", "mp3", "flac", "wav", "ogg", "opus",

@@ -1,0 +1,378 @@
+//! Local media library classification and incremental directory scanning.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+use serde::{Deserialize, Serialize};
+
+use crate::backend::{CoreError, MediaSource};
+use crate::metadata::extract_audio_metadata;
+use crate::playlist::{AUDIO_EXTENSIONS, VIDEO_EXTENSIONS};
+
+/// Maximum recursion depth when scanning a library folder.
+pub const MAX_SCAN_DEPTH: usize = 16;
+
+/// Broad media type stored in the library database.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaKind {
+    #[default]
+    Video,
+    Audio,
+}
+
+impl MediaKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Video => "video",
+            Self::Audio => "audio",
+        }
+    }
+
+    pub fn from_db_str(value: &str) -> Self {
+        if value.eq_ignore_ascii_case("audio") {
+            Self::Audio
+        } else {
+            Self::Video
+        }
+    }
+}
+
+fn has_extension_in(path: &Path, extensions: &[&str]) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| {
+            let lower = ext.to_ascii_lowercase();
+            extensions.iter().any(|candidate| *candidate == lower)
+        })
+        .unwrap_or(false)
+}
+
+/// Classify a local path as video or audio based on its extension.
+pub fn classify_media_path(path: &Path) -> Option<MediaKind> {
+    if has_extension_in(path, VIDEO_EXTENSIONS) {
+        Some(MediaKind::Video)
+    } else if has_extension_in(path, AUDIO_EXTENSIONS) {
+        Some(MediaKind::Audio)
+    } else {
+        None
+    }
+}
+
+/// Fingerprint of an already-indexed file used to skip re-parsing unchanged audio.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ExistingMediaFingerprint {
+    pub file_size: Option<u64>,
+    pub modified_at: Option<i64>,
+}
+
+/// One media file discovered by [`scan_library_folder`].
+///
+/// For an unchanged audio file whose fingerprint matches `existing`, tag
+/// metadata parsing is skipped and `title` is left empty (with `artist`,
+/// `album` and `duration_secs` set to `None`) so database synchronization can
+/// preserve the previously stored metadata.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScannedMediaItem {
+    pub uri: String,
+    pub title: String,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub media_kind: MediaKind,
+    pub duration_secs: Option<f64>,
+    pub file_size: Option<u64>,
+    pub modified_at: Option<i64>,
+}
+
+fn modified_at_millis(path: &Path) -> Option<i64> {
+    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+    let duration = modified.duration_since(UNIX_EPOCH).ok()?;
+    Some(duration.as_millis() as i64)
+}
+
+fn clean_tag(value: Option<String>) -> Option<String> {
+    value
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
+}
+
+fn fallback_title(path: &Path) -> String {
+    path.file_stem()
+        .or_else(|| path.file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "Unknown".to_string())
+}
+
+fn scan_audio_item(
+    path: &Path,
+    uri: String,
+    file_size: Option<u64>,
+    modified_at: Option<i64>,
+    skip_parse: bool,
+) -> ScannedMediaItem {
+    if skip_parse {
+        return ScannedMediaItem {
+            uri,
+            title: String::new(),
+            artist: None,
+            album: None,
+            media_kind: MediaKind::Audio,
+            duration_secs: None,
+            file_size,
+            modified_at,
+        };
+    }
+    let metadata = extract_audio_metadata(path).ok();
+    let title = metadata
+        .as_ref()
+        .and_then(|meta| clean_tag(meta.title.clone()))
+        .unwrap_or_else(|| fallback_title(path));
+    let artist = metadata
+        .as_ref()
+        .and_then(|meta| clean_tag(meta.artist.clone()));
+    let album = metadata
+        .as_ref()
+        .and_then(|meta| clean_tag(meta.album.clone()));
+    let duration_secs = metadata
+        .as_ref()
+        .map(|meta| meta.duration_secs)
+        .filter(|secs| secs.is_finite() && *secs > 0.0);
+    ScannedMediaItem {
+        uri,
+        title,
+        artist,
+        album,
+        media_kind: MediaKind::Audio,
+        duration_secs,
+        file_size,
+        modified_at,
+    }
+}
+
+/// Recursively scan `root` for media files (max depth 16, hidden directories
+/// skipped, symlink cycles guarded via canonical visited directories).
+pub fn scan_library_folder(
+    root: &Path,
+    existing: &HashMap<String, ExistingMediaFingerprint>,
+) -> Result<Vec<ScannedMediaItem>, CoreError> {
+    if !root.is_dir() {
+        return Err(CoreError::InvalidInput(format!(
+            "library folder is not a directory: {}",
+            root.display()
+        )));
+    }
+    let mut visited: HashSet<PathBuf> = HashSet::new();
+    let mut stack: Vec<(PathBuf, usize)> = vec![(root.to_path_buf(), 0)];
+    let mut items: Vec<ScannedMediaItem> = Vec::new();
+
+    while let Some((dir, depth)) = stack.pop() {
+        let canonical_dir = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.to_path_buf());
+        if !visited.insert(canonical_dir) {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+        paths.sort();
+        let mut child_dirs: Vec<PathBuf> = Vec::new();
+        for path in paths {
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if path.is_dir() {
+                if name.starts_with('.') || depth + 1 > MAX_SCAN_DEPTH {
+                    continue;
+                }
+                child_dirs.push(path);
+                continue;
+            }
+            let Some(kind) = classify_media_path(&path) else {
+                continue;
+            };
+            if !path.is_file() {
+                continue;
+            }
+            let metadata = std::fs::metadata(&path).ok();
+            let file_size = metadata.as_ref().map(|meta| meta.len());
+            let modified_at = metadata.and_then(|_| modified_at_millis(&path));
+            let uri = MediaSource::LocalPath(path.clone()).storage_uri();
+            match kind {
+                MediaKind::Video => {
+                    items.push(ScannedMediaItem {
+                        uri,
+                        title: fallback_title(&path),
+                        artist: None,
+                        album: None,
+                        media_kind: MediaKind::Video,
+                        duration_secs: None,
+                        file_size,
+                        modified_at,
+                    });
+                }
+                MediaKind::Audio => {
+                    let skip_parse = existing.get(&uri).is_some_and(|fingerprint| {
+                        fingerprint.file_size == file_size && fingerprint.modified_at == modified_at
+                    });
+                    items.push(scan_audio_item(
+                        &path,
+                        uri,
+                        file_size,
+                        modified_at,
+                        skip_parse,
+                    ));
+                }
+            }
+        }
+        for child in child_dirs.into_iter().rev() {
+            stack.push((child, depth + 1));
+        }
+    }
+    items.sort_by(|a, b| a.uri.cmp(&b.uri));
+    Ok(items)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn silent_wav(path: &Path) {
+        let sample_rate = 8_000u32;
+        let seconds = 0.1f32;
+        let frames = (sample_rate as f32 * seconds) as u32;
+        let channels = 1u16;
+        let bits = 16u16;
+        let data_len = frames * channels as u32 * (bits as u32 / 8);
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&channels.to_le_bytes());
+        bytes.extend_from_slice(&sample_rate.to_le_bytes());
+        bytes.extend_from_slice(&(sample_rate * channels as u32 * 2).to_le_bytes());
+        bytes.extend_from_slice(&(channels * 2).to_le_bytes());
+        bytes.extend_from_slice(&bits.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data_len.to_le_bytes());
+        bytes.resize(44 + data_len as usize, 0);
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn classifies_video_and_audio_extensions() {
+        assert_eq!(
+            classify_media_path(Path::new("a.MP4")),
+            Some(MediaKind::Video)
+        );
+        assert_eq!(
+            classify_media_path(Path::new("a.mkv")),
+            Some(MediaKind::Video)
+        );
+        assert_eq!(
+            classify_media_path(Path::new("a.FLAC")),
+            Some(MediaKind::Audio)
+        );
+        assert_eq!(
+            classify_media_path(Path::new("a.m4a")),
+            Some(MediaKind::Audio)
+        );
+        assert_eq!(classify_media_path(Path::new("a.txt")), None);
+        assert_eq!(classify_media_path(Path::new("noext")), None);
+    }
+
+    #[test]
+    fn scans_recursively_skips_hidden_dirs_and_extracts_audio_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("movie.mp4"), b"video").unwrap();
+        std::fs::write(root.join("notes.txt"), b"text").unwrap();
+        std::fs::create_dir(root.join("sub")).unwrap();
+        silent_wav(&root.join("sub/song.wav"));
+        std::fs::create_dir(root.join(".hidden")).unwrap();
+        std::fs::write(root.join(".hidden/secret.mp4"), b"secret").unwrap();
+
+        let items = scan_library_folder(root, &HashMap::new()).unwrap();
+        assert_eq!(items.len(), 2);
+        let movie = items
+            .iter()
+            .find(|item| item.media_kind == MediaKind::Video)
+            .unwrap();
+        assert_eq!(movie.title, "movie");
+        assert_eq!(
+            movie.uri,
+            MediaSource::LocalPath(root.join("movie.mp4")).storage_uri()
+        );
+        assert!(movie.file_size.unwrap() > 0);
+        assert!(movie.modified_at.is_some());
+        let song = items
+            .iter()
+            .find(|item| item.media_kind == MediaKind::Audio)
+            .unwrap();
+        assert_eq!(song.title, "song");
+        assert!(song.duration_secs.unwrap() > 0.0);
+    }
+
+    #[test]
+    fn incremental_fingerprints_skip_audio_parse_and_preserve_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        silent_wav(&root.join("song.wav"));
+        let first = scan_library_folder(root, &HashMap::new()).unwrap();
+        assert_eq!(first.len(), 1);
+        let audio = &first[0];
+
+        let mut existing = HashMap::new();
+        existing.insert(
+            audio.uri.clone(),
+            ExistingMediaFingerprint {
+                file_size: audio.file_size,
+                modified_at: audio.modified_at,
+            },
+        );
+        let second = scan_library_folder(root, &existing).unwrap();
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].title, "");
+        assert_eq!(second[0].artist, None);
+        assert_eq!(second[0].album, None);
+        assert_eq!(second[0].duration_secs, None);
+
+        // A changed fingerprint parses again.
+        let mut changed = existing;
+        changed.get_mut(&audio.uri).unwrap().file_size = Some(999_999);
+        let third = scan_library_folder(root, &changed).unwrap();
+        assert_eq!(third[0].title, "song");
+        assert!(third[0].duration_secs.unwrap() > 0.0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_cycles_are_ignored_and_missing_root_errors() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join("a")).unwrap();
+        std::fs::write(root.join("a/clip.mkv"), b"x").unwrap();
+        symlink(root, root.join("a/loop")).unwrap();
+        let items = scan_library_folder(root, &HashMap::new()).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].title, "clip");
+        assert!(scan_library_folder(&root.join("missing"), &HashMap::new()).is_err());
+    }
+
+    #[test]
+    fn max_depth_is_enforced() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut path = dir.path().to_path_buf();
+        for index in 0..18 {
+            path = path.join(format!("d{index}"));
+        }
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("deep.mp4"), b"x").unwrap();
+        let items = scan_library_folder(dir.path(), &HashMap::new()).unwrap();
+        assert!(items.is_empty());
+    }
+}

@@ -12,21 +12,22 @@ use gpui::prelude::*;
 use gpui::{
     AnyElement, AppContext, Bounds, ClickEvent, Context, FocusHandle, FontWeight, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Render, RenderImage, ScrollDelta,
-    ScrollEvent, ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Window,
+    ScrollEvent, ScrollHandle, Size, StatefulInteractiveElement, Styled, Subscription, Window,
     WindowAppearance, div, hsla, linear_color_stop, linear_gradient, point, px, rgba,
 };
+use gpui_component::ActiveTheme as _;
 use gpui_component::input::InputState;
 use gpui_component::slider::{SliderEvent, SliderState, SliderValue};
-use gpui_component::{ActiveTheme as _, Theme};
 use gpui_kit_assets::IconName;
 use lumina_backend_mpv::{
     FrameExchange, ThumbnailFrame, ThumbnailService, VideoFrame, thumbnail_bucket_secs,
 };
 use lumina_core::{
-    AudioMetadata, ControllerEvent, HistoryEntry, Lyrics, LyricsSource, MediaSource,
-    PlaybackController, PlaybackEvent, PlaybackStatus, PlaylistItem, PlaylistRecord, RepeatMode,
-    ScreenshotMode, cache_audio_artwork, decode_lyrics_bytes, extract_audio_metadata,
-    find_media_in_dir, is_playlist_path, is_subtitle_path, load_lyrics_for_audio, parse_lrc,
+    AppThemeMode, AudioMetadata, ControllerEvent, FavoriteEntry, HistoryEntry, LibraryFolder,
+    LibraryItem, Lyrics, LyricsSource, MediaKind, MediaSource, PlaybackController, PlaybackEvent,
+    PlaybackStatus, PlaylistItem, PlaylistRecord, RepeatMode, ScreenshotMode, cache_audio_artwork,
+    decode_lyrics_bytes, extract_audio_metadata, find_media_in_dir, is_playlist_path,
+    is_subtitle_path, load_lyrics_for_audio, parse_lrc, scan_library_folder,
 };
 use lumina_platform::{
     LoopStatus as PlatformLoopStatus, PlatformBridge, PlatformCommand, source_from_arg,
@@ -36,11 +37,14 @@ use smallvec::SmallVec;
 use crate::audio_view::{self, AudioViewProps, decode_artwork};
 use crate::context_menu::{self, ContextMenuState};
 use crate::controls;
+use crate::i18n::{self, Key, Locale};
 use crate::keymap::*;
+use crate::mini_player;
 use crate::modals::{self, Modal};
 use crate::osd::{OsdState, render_osd};
 use crate::sidebar::{self, SidebarTab};
 use crate::stats_overlay;
+use crate::theme;
 use crate::video_canvas;
 
 /// Popup menu currently open above the HUD.
@@ -62,7 +66,6 @@ pub(crate) struct SeekHover {
     pub position_secs: f64,
 }
 
-const HUD_AUTO_HIDE: Duration = Duration::from_millis(2500);
 const VIEWPORT_DEBOUNCE: Duration = Duration::from_millis(120);
 const FRAME_POLL_ACTIVE: Duration = Duration::from_millis(8);
 const FRAME_POLL_IDLE: Duration = Duration::from_millis(30);
@@ -110,9 +113,26 @@ pub struct PlayerView {
     pub(crate) expanded_playlist_items: Vec<PlaylistItem>,
     pub(crate) queue_filter: gpui::Entity<InputState>,
     _queue_filter_subscription: Subscription,
+    pub(crate) library_folders: Vec<LibraryFolder>,
+    pub(crate) library_items: Vec<LibraryItem>,
+    pub(crate) library_kind_filter: Option<MediaKind>,
+    pub(crate) library_filter: gpui::Entity<InputState>,
+    _library_filter_subscription: Subscription,
+    library_dirty: bool,
+    pub(crate) library_scanning: bool,
+    pub(crate) favorites: Vec<FavoriteEntry>,
+    pub(crate) favorites_filter: gpui::Entity<InputState>,
+    _favorites_filter_subscription: Subscription,
+    favorites_dirty: bool,
     pub(crate) modal: Option<Modal>,
     pub(crate) show_stats: bool,
     pub(crate) always_on_top: bool,
+    pub(crate) mini_mode: bool,
+    pre_mini_size: Option<Size<gpui::Pixels>>,
+    pre_mini_sidebar: bool,
+    pre_mini_always_on_top: bool,
+    pub(crate) mini_seek_bounds: Rc<Cell<Bounds<gpui::Pixels>>>,
+    pub(crate) locale: Locale,
     platform: Option<PlatformBridge>,
     platform_rx: Option<Receiver<PlatformCommand>>,
 
@@ -145,7 +165,9 @@ impl PlayerView {
         event_rx: Receiver<PlaybackEvent>,
         platform: Option<PlatformBridge>,
     ) -> Self {
-        Theme::sync_system_appearance(Some(window), cx);
+        let initial_locale = Locale::from_language(controller.config().appearance.language);
+        let initial_theme_mode = controller.config().appearance.theme_mode;
+        theme::apply_theme_mode(initial_theme_mode, window, cx);
         let platform_rx = platform.as_ref().map(PlatformBridge::commands);
 
         let focus_handle = cx.focus_handle();
@@ -172,17 +194,48 @@ impl PlayerView {
         let volume_sub = cx.subscribe(&volume_slider, |this, _state, event: &SliderEvent, cx| {
             this.on_volume_slider_event(event, cx)
         });
-        let queue_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter queue…"));
+        let queue_filter = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(i18n::translate(initial_locale, Key::FilterQueuePlaceholder))
+        });
         let queue_filter_sub = cx.subscribe(
             &queue_filter,
             |_this, _, _: &gpui_component::input::InputEvent, cx| {
                 cx.notify();
             },
         );
-        let history_filter =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search history…"));
+        let history_filter = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(i18n::translate(
+                initial_locale,
+                Key::SearchHistoryPlaceholder,
+            ))
+        });
         let history_filter_sub = cx.subscribe(
             &history_filter,
+            |_this, _, _: &gpui_component::input::InputEvent, cx| {
+                cx.notify();
+            },
+        );
+        let library_filter = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(i18n::translate(
+                initial_locale,
+                Key::SearchLibraryPlaceholder,
+            ))
+        });
+        let library_filter_sub = cx.subscribe(
+            &library_filter,
+            |_this, _, _: &gpui_component::input::InputEvent, cx| {
+                cx.notify();
+            },
+        );
+        let favorites_filter = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(i18n::translate(
+                initial_locale,
+                Key::SearchFavoritesPlaceholder,
+            ))
+        });
+        let favorites_filter_sub = cx.subscribe(
+            &favorites_filter,
             |_this, _, _: &gpui_component::input::InputEvent, cx| {
                 cx.notify();
             },
@@ -235,9 +288,29 @@ impl PlayerView {
             expanded_playlist_items: Vec::new(),
             queue_filter,
             _queue_filter_subscription: queue_filter_sub,
+            library_folders: Vec::new(),
+            library_items: Vec::new(),
+            library_kind_filter: None,
+            library_filter,
+            _library_filter_subscription: library_filter_sub,
+            library_dirty: true,
+            library_scanning: false,
+            favorites: Vec::new(),
+            favorites_filter,
+            _favorites_filter_subscription: favorites_filter_sub,
+            favorites_dirty: true,
             modal: None,
             show_stats: false,
             always_on_top: false,
+            mini_mode: false,
+            pre_mini_size: None,
+            pre_mini_sidebar: false,
+            pre_mini_always_on_top: false,
+            mini_seek_bounds: Rc::new(Cell::new(Bounds {
+                origin: point(px(0.), px(0.)),
+                size: gpui::size(px(0.), px(0.)),
+            })),
+            locale: initial_locale,
             platform,
             platform_rx,
             audio_metadata: None,
@@ -285,9 +358,315 @@ impl PlayerView {
         self.controller.snapshot().clone()
     }
 
+    pub(crate) fn current_frame(&self) -> Option<Arc<RenderImage>> {
+        self.current_frame.clone()
+    }
+
     fn video_active(&self) -> bool {
         let snapshot = self.controller.snapshot();
         snapshot.status == PlaybackStatus::Playing && snapshot.has_video
+    }
+
+    /// Refresh every input placeholder after a language change.
+    pub(crate) fn refresh_placeholders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let locale = self.locale;
+        let filters = [
+            (&self.queue_filter, Key::FilterQueuePlaceholder),
+            (&self.history_filter, Key::SearchHistoryPlaceholder),
+            (&self.library_filter, Key::SearchLibraryPlaceholder),
+            (&self.favorites_filter, Key::SearchFavoritesPlaceholder),
+        ];
+        for (input, key) in filters {
+            let placeholder = i18n::translate(locale, key);
+            input.update(cx, |state, cx| {
+                state.set_placeholder(placeholder, window, cx);
+            });
+        }
+        if let Some(modal) = &self.modal {
+            match modal {
+                Modal::OpenUrl(modal) => {
+                    let placeholder = i18n::translate(locale, Key::OpenUrlPlaceholder);
+                    modal.input.update(cx, |state, cx| {
+                        state.set_placeholder(placeholder, window, cx);
+                    });
+                }
+                Modal::PlaylistName(modal) => {
+                    let key = match modal.purpose {
+                        modals::PlaylistNamePurpose::Create => Key::NewPlaylistNamePlaceholder,
+                        _ => Key::PlaylistNamePlaceholder,
+                    };
+                    let placeholder = i18n::translate(locale, key);
+                    modal.input.update(cx, |state, cx| {
+                        state.set_placeholder(placeholder, window, cx);
+                    });
+                }
+                Modal::BookmarkLabel(modal) => {
+                    let placeholder = i18n::translate(locale, Key::BookmarkLabelPlaceholder);
+                    modal.input.update(cx, |state, cx| {
+                        state.set_placeholder(placeholder, window, cx);
+                    });
+                }
+                Modal::Settings(modal) => {
+                    let updates = [
+                        (&modal.subtitle_font, "Noto Sans CJK SC"),
+                        (
+                            &modal.ytdl_path_input,
+                            i18n::translate(locale, Key::SettingsYtdlPathPlaceholder),
+                        ),
+                        (
+                            &modal.proxy_input,
+                            i18n::translate(locale, Key::SettingsProxyPlaceholder),
+                        ),
+                        (
+                            &modal.user_agent_input,
+                            i18n::translate(locale, Key::SettingsUserAgentPlaceholder),
+                        ),
+                        (
+                            &modal.referrer_input,
+                            i18n::translate(locale, Key::SettingsReferrerPlaceholder),
+                        ),
+                        (
+                            &modal.headers_input,
+                            i18n::translate(locale, Key::SettingsHeadersPlaceholder),
+                        ),
+                    ];
+                    for (input, placeholder) in updates {
+                        let placeholder = placeholder.to_string();
+                        input.update(cx, |state, cx| {
+                            state.set_placeholder(placeholder, window, cx);
+                        });
+                    }
+                }
+                Modal::GlobalSearch(modal) => {
+                    let placeholder = i18n::translate(locale, Key::GlobalSearchPlaceholder);
+                    modal.input.update(cx, |state, cx| {
+                        state.set_placeholder(placeholder, window, cx);
+                    });
+                }
+            }
+        }
+    }
+
+    pub(crate) fn reload_library(&mut self, cx: &mut Context<Self>) {
+        let _ = cx;
+        self.library_folders = self.controller.library_folders();
+        let query = self.library_filter.read(cx).value().trim().to_string();
+        self.library_items = self
+            .controller
+            .library_items(self.library_kind_filter, &query);
+        self.library_dirty = false;
+    }
+
+    pub(crate) fn reload_favorites(&mut self, cx: &mut Context<Self>) {
+        let query = self.favorites_filter.read(cx).value().trim().to_string();
+        self.favorites = self.controller.favorites(&query);
+        self.favorites_dirty = false;
+    }
+
+    /// Enter or leave the Mini Player window mode.
+    pub(crate) fn toggle_mini_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mini_mode {
+            self.exit_mini_player(window, cx);
+        } else {
+            self.enter_mini_player(window, cx);
+        }
+    }
+
+    fn enter_mini_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mini_mode {
+            return;
+        }
+        if window.is_fullscreen() {
+            window.toggle_fullscreen();
+        }
+        self.pre_mini_size = Some(window.bounds().size);
+        self.pre_mini_sidebar = self.sidebar_visible;
+        self.pre_mini_always_on_top = self.always_on_top;
+        self.sidebar_visible = false;
+        self.open_menu = None;
+        self.context_menu = None;
+        self.show_stats = false;
+        self.hud_hovered = false;
+        self.modal = None;
+        self.clear_seek_hover(window, cx);
+        let snapshot = self.controller.snapshot().clone();
+        let has_video = snapshot.has_video
+            && snapshot
+                .metadata
+                .as_ref()
+                .map(|meta| meta.has_video)
+                .unwrap_or(false);
+        let aspect = snapshot
+            .metadata
+            .as_ref()
+            .and_then(|meta| match (meta.width, meta.height) {
+                (Some(width), Some(height)) if width > 0 && height > 0 => {
+                    Some(width as f32 / height as f32)
+                }
+                _ => None,
+            })
+            .or_else(|| {
+                (snapshot.stats.video_width > 0 && snapshot.stats.video_height > 0).then_some(
+                    snapshot.stats.video_width as f32 / snapshot.stats.video_height as f32,
+                )
+            });
+        let target = mini_player::mini_window_size(has_video, aspect);
+        self.mini_mode = true;
+        window.resize(target);
+        if self
+            .controller
+            .config()
+            .appearance
+            .mini_player_always_on_top
+        {
+            use lumina_platform::window::{AlwaysOnTopOutcome, set_always_on_top};
+            match set_always_on_top(window, true) {
+                AlwaysOnTopOutcome::Applied(applied) => self.always_on_top = applied,
+                AlwaysOnTopOutcome::WaylandCompositorManaged => {
+                    // Never auto-open the compositor window menu on entry.
+                    self.always_on_top = false;
+                }
+                AlwaysOnTopOutcome::Unsupported(_) => {
+                    self.always_on_top = false;
+                }
+            }
+        }
+        self.controls_visible = true;
+        self.last_mouse_activity = Instant::now();
+        window.focus(&self.focus_handle, cx);
+        self.osd.show(
+            i18n::translate(self.locale, Key::MiniPlayerEntered),
+            Instant::now(),
+        );
+        cx.notify();
+    }
+
+    pub(crate) fn exit_mini_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.mini_mode {
+            return;
+        }
+        self.mini_mode = false;
+        if let Some(size) = self.pre_mini_size.take() {
+            window.resize(size);
+        }
+        self.sidebar_visible = self.pre_mini_sidebar;
+        let restore_pin = self.pre_mini_always_on_top;
+        if self.always_on_top != restore_pin {
+            use lumina_platform::window::{AlwaysOnTopOutcome, set_always_on_top};
+            match set_always_on_top(window, restore_pin) {
+                AlwaysOnTopOutcome::Applied(applied) => self.always_on_top = applied,
+                AlwaysOnTopOutcome::WaylandCompositorManaged => {
+                    self.always_on_top = restore_pin;
+                }
+                AlwaysOnTopOutcome::Unsupported(_) => self.always_on_top = restore_pin,
+            }
+        } else {
+            self.always_on_top = restore_pin;
+        }
+        if self.sidebar_visible {
+            match self.sidebar_tab {
+                SidebarTab::History => self.reload_history(cx),
+                SidebarTab::Saved => self.reload_saved_playlists(cx),
+                SidebarTab::Library => self.reload_library(cx),
+                SidebarTab::Favorites => self.reload_favorites(cx),
+                SidebarTab::Playlist => {}
+            }
+        }
+        self.controls_visible = true;
+        self.last_mouse_activity = Instant::now();
+        window.focus(&self.focus_handle, cx);
+        self.osd.show(
+            i18n::translate(self.locale, Key::MiniPlayerExited),
+            Instant::now(),
+        );
+        cx.notify();
+    }
+
+    /// Open the native folder picker and add + scan the selected library folder.
+    pub(crate) fn add_library_folder_dialog(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let Some(folder) = lumina_platform::dialog::pick_folder().await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                let events = this.controller.add_library_folder(&folder);
+                this.apply_and_show(events, cx);
+                this.library_folders = this.controller.library_folders();
+                let canonical = std::fs::canonicalize(&folder)
+                    .unwrap_or_else(|_| folder.clone())
+                    .to_string_lossy()
+                    .into_owned();
+                if let Some(found) =
+                    this.controller.library_folders().into_iter().find(|entry| {
+                        entry.path == canonical || entry.path == folder.to_string_lossy()
+                    })
+                {
+                    this.osd.show(
+                        i18n::translate(this.locale, Key::FolderAddedScanning),
+                        Instant::now(),
+                    );
+                    this.start_library_scan(found.id, found.path, cx);
+                }
+                this.library_dirty = true;
+                this.reload_library(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn rescan_library_folder(&mut self, folder_id: i64, cx: &mut Context<Self>) {
+        let Some(folder) = self
+            .controller
+            .library_folders()
+            .into_iter()
+            .find(|folder| folder.id == folder_id)
+        else {
+            return;
+        };
+        self.start_library_scan(folder_id, folder.path, cx);
+    }
+
+    pub(crate) fn start_library_scan(
+        &mut self,
+        folder_id: i64,
+        path: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.library_scanning = true;
+        cx.notify();
+        let fingerprints = self.controller.folder_fingerprints(folder_id);
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { scan_library_folder(Path::new(&path), &fingerprints) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.library_scanning = false;
+                let locale = this.locale;
+                match result {
+                    Ok(items) => {
+                        let count = items.len();
+                        let events = this.controller.apply_library_scan(folder_id, items);
+                        this.library_dirty = true;
+                        let _ = this.apply_controller_events(events, cx);
+                        this.reload_library(cx);
+                        this.osd.show(
+                            locale.fmt(Key::FolderScanFinished, &[&count.to_string()]),
+                            Instant::now(),
+                        );
+                    }
+                    Err(err) => {
+                        this.osd.show(
+                            locale.fmt(Key::FolderScanFailed, &[&err.to_string()]),
+                            Instant::now(),
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Position shown on the seek bar: drag preview while scrubbing, otherwise
@@ -311,7 +690,7 @@ impl PlayerView {
         cx.notify();
     }
 
-    fn on_mouse_activity(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn on_mouse_activity(&mut self, cx: &mut Context<Self>) {
         self.last_mouse_activity = Instant::now();
         if !self.controls_visible {
             self.controls_visible = true;
@@ -367,8 +746,7 @@ impl PlayerView {
             ClickEvent::Mouse(mouse) if mouse.down.click_count >= 2
         );
         if double_click {
-            window.toggle_fullscreen();
-            self.show_controls(cx);
+            self.action_toggle_fullscreen(window, cx);
             return;
         }
         if self.context_menu.is_some() {
@@ -416,6 +794,20 @@ impl PlayerView {
                     self.saved_playlists_dirty = true;
                     if self.sidebar_visible && self.sidebar_tab == SidebarTab::Saved {
                         self.reload_saved_playlists(cx);
+                        forced = true;
+                    }
+                }
+                ControllerEvent::LibraryChanged => {
+                    self.library_dirty = true;
+                    if self.sidebar_visible && self.sidebar_tab == SidebarTab::Library {
+                        self.reload_library(cx);
+                        forced = true;
+                    }
+                }
+                ControllerEvent::FavoritesChanged => {
+                    self.favorites_dirty = true;
+                    if self.sidebar_visible && self.sidebar_tab == SidebarTab::Favorites {
+                        self.reload_favorites(cx);
                         forced = true;
                     }
                 }
@@ -476,25 +868,26 @@ impl PlayerView {
         match set_always_on_top(window, target) {
             AlwaysOnTopOutcome::Applied(applied) => {
                 self.always_on_top = applied;
-                let message = if applied {
-                    "Always on top: on"
+                let key = if applied {
+                    Key::AlwaysOnTopOn
                 } else {
-                    "Always on top: off"
+                    Key::AlwaysOnTopOff
                 };
-                self.osd.show(message, Instant::now());
+                self.osd
+                    .show(i18n::translate(self.locale, key), Instant::now());
             }
             AlwaysOnTopOutcome::WaylandCompositorManaged => {
                 self.always_on_top = false;
                 window.show_window_menu(gpui::point(px(24.), px(24.)));
                 self.osd.show(
-                    "Wayland: use window menu or compositor rule to pin",
+                    i18n::translate(self.locale, Key::WaylandPinHint),
                     Instant::now(),
                 );
             }
             AlwaysOnTopOutcome::Unsupported(message) => {
                 self.always_on_top = false;
                 self.osd.show(
-                    format!("Always on top unavailable: {message}"),
+                    self.locale.fmt(Key::AlwaysOnTopUnavailable, &[&message]),
                     Instant::now(),
                 );
             }
@@ -548,6 +941,8 @@ impl PlayerView {
             match self.sidebar_tab {
                 SidebarTab::History => self.reload_history(cx),
                 SidebarTab::Saved => self.reload_saved_playlists(cx),
+                SidebarTab::Library => self.reload_library(cx),
+                SidebarTab::Favorites => self.reload_favorites(cx),
                 SidebarTab::Playlist => {}
             }
         }
@@ -560,6 +955,8 @@ impl PlayerView {
         match tab {
             SidebarTab::History => self.reload_history(cx),
             SidebarTab::Saved => self.reload_saved_playlists(cx),
+            SidebarTab::Library => self.reload_library(cx),
+            SidebarTab::Favorites => self.reload_favorites(cx),
             SidebarTab::Playlist => {}
         }
         cx.notify();
@@ -933,10 +1330,11 @@ impl PlayerView {
                         .map(|name| name.to_string_lossy().into_owned())
                         .unwrap_or_else(|| path.to_string_lossy().into_owned());
                     this.osd
-                        .show(format!("Lyrics loaded: {name}"), Instant::now());
+                        .show(this.locale.fmt(Key::LyricsLoaded, &[&name]), Instant::now());
                 } else {
                     this.osd.show(
-                        format!("No lyrics found in {}", path.display()),
+                        this.locale
+                            .fmt(Key::NoLyricsIn, &[&path.display().to_string()]),
                         Instant::now(),
                     );
                 }
@@ -950,7 +1348,10 @@ impl PlayerView {
 
     pub(crate) fn action_toggle_lyrics(&mut self, cx: &mut Context<Self>) {
         if self.audio_lyrics.is_none() {
-            self.osd.show("No lyrics available", Instant::now());
+            self.osd.show(
+                i18n::translate(self.locale, Key::NoLyricsAvailable),
+                Instant::now(),
+            );
             self.controls_visible = true;
             self.last_mouse_activity = Instant::now();
             cx.notify();
@@ -967,12 +1368,13 @@ impl PlayerView {
                 self.lyrics_scroll_handle.scroll_to_item(index);
             }
         }
-        let message = if self.show_lyrics {
-            "Lyrics shown"
+        let key = if self.show_lyrics {
+            Key::LyricsShown
         } else {
-            "Lyrics hidden"
+            Key::LyricsHidden
         };
-        self.osd.show(message, Instant::now());
+        self.osd
+            .show(i18n::translate(self.locale, key), Instant::now());
         self.controls_visible = true;
         self.last_mouse_activity = Instant::now();
         cx.notify();
@@ -986,12 +1388,14 @@ impl PlayerView {
         let mut dirty = false;
         let now = Instant::now();
 
-        // Follow system light/dark appearance (sidebar + component theme).
-        let appearance = window.appearance();
-        if appearance != self.last_appearance {
-            self.last_appearance = appearance;
-            Theme::sync_system_appearance(Some(window), cx);
-            dirty = true;
+        // Follow system light/dark appearance only in "System" theme mode.
+        if self.controller.config().appearance.theme_mode == AppThemeMode::System {
+            let appearance = window.appearance();
+            if appearance != self.last_appearance {
+                self.last_appearance = appearance;
+                theme::apply_theme_mode(AppThemeMode::System, window, cx);
+                dirty = true;
+            }
         }
 
         // 1. Backend events.
@@ -1064,13 +1468,15 @@ impl PlayerView {
             dirty = true;
         }
 
-        // 5. Auto-hide the HUD after 2.5 seconds of pointer inactivity.
+        // 5. Auto-hide the HUD after the configured pointer inactivity.
+        let hud_auto_hide =
+            Duration::from_secs_f32(self.controller.config().appearance.hud_auto_hide_secs);
         if self.controls_visible
             && !self.hud_hovered
             && self.open_menu.is_none()
             && !self.seek_dragging
             && !self.volume_dragging
-            && now.duration_since(self.last_mouse_activity) >= HUD_AUTO_HIDE
+            && now.duration_since(self.last_mouse_activity) >= hud_auto_hide
         {
             self.controls_visible = false;
             dirty = true;
@@ -1083,9 +1489,9 @@ impl PlayerView {
         let title = {
             let snapshot = self.controller.snapshot();
             if snapshot.title.trim().is_empty() {
-                "Lumina Player".to_string()
+                i18n::translate(self.locale, Key::AppName).to_string()
             } else {
-                format!("{} — Lumina Player", snapshot.title)
+                self.locale.fmt(Key::NewWindowTitle, &[&snapshot.title])
             }
         };
         if title != self.last_window_title {
@@ -1104,6 +1510,15 @@ impl PlayerView {
             && self.sidebar_tab == SidebarTab::Saved
         {
             self.reload_saved_playlists(cx);
+            dirty = true;
+        }
+        if self.library_dirty && self.sidebar_visible && self.sidebar_tab == SidebarTab::Library {
+            self.reload_library(cx);
+            dirty = true;
+        }
+        if self.favorites_dirty && self.sidebar_visible && self.sidebar_tab == SidebarTab::Favorites
+        {
+            self.reload_favorites(cx);
             dirty = true;
         }
 
@@ -1308,8 +1723,14 @@ impl PlayerView {
             {
                 let _ = this.update(cx, |this, cx| {
                     let (message, is_error) = match this.controller.export_queue_to_m3u(&path) {
-                        Ok(()) => ("Playlist exported".to_string(), false),
-                        Err(err) => (format!("Export failed: {err}"), true),
+                        Ok(()) => (
+                            i18n::translate(this.locale, Key::PlaylistExported).to_string(),
+                            false,
+                        ),
+                        Err(err) => (
+                            this.locale.fmt(Key::ExportFailed, &[&err.to_string()]),
+                            true,
+                        ),
                     };
                     if is_error {
                         tracing::warn!(%message, "playlist export failed");
@@ -1389,7 +1810,7 @@ impl PlayerView {
                 }
             } else {
                 events.push(ControllerEvent::Osd(
-                    "Open a media file before loading subtitles".to_string(),
+                    i18n::translate(self.locale, Key::OpenMediaBeforeSubtitles).to_string(),
                 ));
             }
         } else if let Some((first, rest)) = media_sources.split_first() {
@@ -1425,7 +1846,10 @@ impl PlayerView {
         self.apply_and_show(events, cx);
     }
 
-    fn action_toggle_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn action_toggle_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mini_mode {
+            self.exit_mini_player(window, cx);
+        }
         window.toggle_fullscreen();
         self.show_controls(cx);
     }
@@ -1438,6 +1862,10 @@ impl PlayerView {
             self.show_controls(cx);
         } else if self.open_menu.take().is_some() {
             cx.notify();
+        } else if self.modal.is_some() {
+            self.close_modal(window, cx);
+        } else if self.mini_mode {
+            self.exit_mini_player(window, cx);
         } else if self.sidebar_visible {
             self.sidebar_visible = false;
             cx.notify();
@@ -1512,6 +1940,15 @@ impl PlayerView {
                         this.action_toggle_lyrics(cx);
                     });
                 });
+                let weak_favorite = cx.weak_entity();
+                let on_toggle_favorite: audio_view::AudioCallback = Rc::new(move |_window, cx| {
+                    let _ = weak_favorite.update(cx, |this, cx| {
+                        let events = this.controller.toggle_current_favorite();
+                        this.apply_and_show(events, cx);
+                    });
+                });
+                let palette = theme::palette(cx, &self.controller.config().appearance);
+                let locale = self.locale;
                 let audio_el = audio_view::render_audio_view(AudioViewProps {
                     metadata: self.audio_metadata.as_ref(),
                     artwork: self.audio_artwork.as_ref(),
@@ -1523,6 +1960,9 @@ impl PlayerView {
                     lyrics_scroll: &self.lyrics_scroll_handle,
                     on_seek_lyric: Some(on_seek_lyric),
                     on_toggle_lyrics: Some(on_toggle_lyrics),
+                    on_toggle_favorite: Some(on_toggle_favorite),
+                    palette,
+                    locale,
                 });
                 div()
                     .id("stage-audio")
@@ -1543,7 +1983,7 @@ impl PlayerView {
             }
             None if snapshot.source.is_some() => {
                 let title = if snapshot.title.trim().is_empty() {
-                    "media".to_string()
+                    i18n::translate(self.locale, Key::Unknown).to_string()
                 } else {
                     snapshot.title.clone()
                 };
@@ -1560,13 +2000,13 @@ impl PlayerView {
                             .text_size(px(16.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(hsla(0.0, 0.0, 1.0, 0.88))
-                            .child(format!("Loading {title}…")),
+                            .child(self.locale.fmt(Key::LoadingMedia, &[&title])),
                     )
                     .child(
                         div()
                             .text_size(px(12.))
                             .text_color(hsla(0.0, 0.0, 1.0, 0.45))
-                            .child("Preparing playback"),
+                            .child(i18n::translate(self.locale, Key::PreparingPlayback)),
                     )
                     .into_any_element()
             }
@@ -1607,7 +2047,7 @@ impl PlayerView {
             .cursor_pointer()
             .hover(|s| s.opacity(0.9))
             .child(div().text_size(px(16.)).child(IconName::FolderOpen))
-            .child("Open File")
+            .child(i18n::translate(self.locale, Key::WelcomeOpenFile))
             .on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
                 this.open_file_dialog(cx);
@@ -1631,7 +2071,7 @@ impl PlayerView {
             .cursor_pointer()
             .hover(|s| s.bg(hsla(0.0, 0.0, 1.0, 0.14)))
             .child(div().text_size(px(16.)).child(IconName::Folder))
-            .child("Open Folder")
+            .child(i18n::translate(self.locale, Key::WelcomeOpenFolder))
             .on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
                 this.open_folder_dialog(cx);
@@ -1655,7 +2095,7 @@ impl PlayerView {
             .cursor_pointer()
             .hover(|s| s.bg(hsla(0.0, 0.0, 1.0, 0.14)))
             .child(div().text_size(px(16.)).child(IconName::Link))
-            .child("Open URL")
+            .child(i18n::translate(self.locale, Key::WelcomeOpenUrl))
             .on_click(cx.listener(|this, _, window, cx| {
                 cx.stop_propagation();
                 this.open_url_modal(window, cx);
@@ -1690,13 +2130,13 @@ impl PlayerView {
                     .text_size(px(34.))
                     .font_weight(FontWeight::BOLD)
                     .text_color(rgba(0xffffffff))
-                    .child("Lumina Player"),
+                    .child(i18n::translate(self.locale, Key::AppName)),
             )
             .child(
                 div()
                     .text_size(px(14.))
                     .text_color(hsla(0.0, 0.0, 1.0, 0.62))
-                    .child("A fast, native media player. Open a file or drop media anywhere in this window."),
+                    .child(i18n::translate(self.locale, Key::WelcomeTagline)),
             )
             .child(
                 div()
@@ -1720,7 +2160,7 @@ impl PlayerView {
                     .border_color(hsla(0.0, 0.0, 1.0, 0.10))
                     .text_size(px(12.))
                     .text_color(hsla(0.0, 0.0, 1.0, 0.7))
-                    .child(format!("Last session: {title} — press Space to continue")),
+                    .child(self.locale.fmt(Key::WelcomeLastSession, &[&title])),
             );
         }
 
@@ -1751,11 +2191,18 @@ impl PlayerView {
         if let Some(window) = window.as_deref()
             && !window.is_fullscreen()
         {
-            let bounds = window.bounds();
-            let width = bounds.size.width.as_f32().round().max(0.0) as u32;
-            let height = bounds.size.height.as_f32().round().max(0.0) as u32;
-            if width > 0 && height > 0 {
-                self.controller.set_window_size(width, height);
+            let size = if self.mini_mode {
+                self.pre_mini_size
+            } else {
+                // Preserve normal window dimensions when exiting from mini mode.
+                Some(window.bounds().size)
+            };
+            if let Some(size) = size {
+                let width = size.width.as_f32().round().max(0.0) as u32;
+                let height = size.height.as_f32().round().max(0.0) as u32;
+                if width > 0 && height > 0 {
+                    self.controller.set_window_size(width, height);
+                }
             }
         }
         if let Some(platform) = &mut self.platform {
@@ -1789,44 +2236,65 @@ impl Render for PlayerView {
         let snapshot = self.snapshot();
         let controls_visible = self.controls_visible;
         let sidebar_visible = self.sidebar_visible;
+        let palette = theme::palette(cx, &self.controller.config().appearance);
+        let mini_mode = self.mini_mode;
 
-        let stage = self.render_stage(cx);
-        let title_bar = if controls_visible {
+        let mini_el = mini_mode.then(|| mini_player::render_mini_player(self, cx));
+        let stage = if mini_mode {
+            div().into_any_element()
+        } else {
+            self.render_stage(cx)
+        };
+        let title_bar = if controls_visible && !mini_mode {
             Some(controls::render_title_bar(self, cx))
         } else {
             None
         };
-        let hud = if controls_visible {
+        let hud = if controls_visible && !mini_mode {
             Some(controls::render_hud(self, cx))
         } else {
             None
         };
-        let menu = controls::render_menu(self, cx);
+        let menu = if mini_mode {
+            None
+        } else {
+            controls::render_menu(self, cx)
+        };
         let mono_font = cx.theme().mono_font_family.to_string();
         let ui_font = cx.theme().font_family.to_string();
-        let stats = if self.show_stats {
-            Some(stats_overlay::render_stats_overlay(&snapshot, &mono_font))
+        let stats = if self.show_stats && !mini_mode {
+            Some(stats_overlay::render_stats_overlay(
+                &snapshot,
+                &mono_font,
+                &palette,
+                self.locale,
+            ))
         } else {
             None
         };
         let osd_el = self
             .osd
             .message()
-            .map(|message| render_osd(message).into_any_element());
-        let sidebar_el = if sidebar_visible {
+            .map(|message| render_osd(message, &palette).into_any_element());
+        let sidebar_el = if sidebar_visible && !mini_mode {
             Some(sidebar::render_sidebar(self, cx))
         } else {
             None
         };
         let modal_el = modals::render_modal(self, cx);
-        let context_menu_el = self
-            .context_menu
-            .as_ref()
-            .map(|menu| context_menu::render_context_menu(self, menu, window.viewport_size(), cx));
+        let context_menu_el = if mini_mode {
+            None
+        } else {
+            self.context_menu.as_ref().map(|menu| {
+                context_menu::render_context_menu(self, menu, window.viewport_size(), cx)
+            })
+        };
         let buffering = snapshot.buffering.then(|| {
             let label = match snapshot.buffering_percent {
-                Some(percent) => format!("Buffering… {percent}%"),
-                None => "Buffering…".to_string(),
+                Some(percent) => self
+                    .locale
+                    .fmt(Key::BufferingPercent, &[&percent.to_string()]),
+                None => i18n::translate(self.locale, Key::Buffering).to_string(),
             };
             div()
                 .absolute()
@@ -1842,9 +2310,9 @@ impl Render for PlayerView {
                         .px(px(16.))
                         .py(px(8.))
                         .rounded_full()
-                        .bg(hsla(0.0, 0.0, 0.05, 0.78))
+                        .bg(palette.osd_bg)
                         .border_1()
-                        .border_color(hsla(0.0, 0.0, 1.0, 0.14))
+                        .border_color(palette.accent_border)
                         .shadow_lg()
                         .text_size(px(13.))
                         .font_weight(FontWeight::MEDIUM)
@@ -2039,12 +2507,33 @@ impl Render for PlayerView {
             .on_action(cx.listener(|this, _: &ToggleLyrics, _, cx| {
                 this.action_toggle_lyrics(cx);
             }))
+            .on_action(cx.listener(|this, _: &ToggleMiniPlayer, window, cx| {
+                this.toggle_mini_player(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &GlobalSearch, window, cx| {
+                this.open_global_search_modal(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleFavorite, _, cx| {
+                let events = this.controller.toggle_current_favorite();
+                this.apply_and_show(events, cx);
+            }))
             .on_action(cx.listener(|this, _: &Quit, window, cx| {
                 this.shutdown(Some(window));
                 window.remove_window();
                 cx.quit();
             }))
-            .child(
+            .child(if mini_mode {
+                div()
+                    .key_context("LuminaPlayer")
+                    .track_focus(&self.focus_handle)
+                    .size_full()
+                    .relative()
+                    .overflow_hidden()
+                    .children(mini_el)
+                    .children(osd_el)
+                    .children(buffering)
+                    .into_any_element()
+            } else {
                 div()
                     .flex()
                     .flex_row()
@@ -2067,8 +2556,9 @@ impl Render for PlayerView {
                             .children(osd_el)
                             .children(buffering),
                     )
-                    .children(sidebar_el),
-            )
+                    .children(sidebar_el)
+                    .into_any_element()
+            })
             .children(context_menu_el)
             .children(modal_el)
             .children(if window.is_fullscreen() {

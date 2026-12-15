@@ -3,7 +3,9 @@
 
 use std::time::{Duration, Instant};
 
-use gpui::{IntoElement, ParentElement, Styled, div, hsla, px};
+use gpui::{IntoElement, ParentElement, Styled, div, px};
+
+use crate::theme::UiPalette;
 
 /// How long an OSD message stays visible.
 pub const OSD_DURATION: Duration = Duration::from_millis(1700);
@@ -63,7 +65,7 @@ impl OsdState {
 }
 
 /// Render the OSD as a top-center translucent pill above the stage.
-pub fn render_osd(message: &str) -> impl IntoElement {
+pub fn render_osd(message: &str, palette: &UiPalette) -> impl IntoElement {
     div()
         .absolute()
         .top(px(56.))
@@ -76,11 +78,11 @@ pub fn render_osd(message: &str) -> impl IntoElement {
                 .px(px(16.))
                 .py(px(8.))
                 .rounded_full()
-                .bg(hsla(0.0, 0.0, 0.06, 0.72))
+                .bg(palette.osd_bg)
                 .border_1()
-                .border_color(hsla(0.0, 0.0, 1.0, 0.10))
+                .border_color(palette.accent_border)
                 .text_size(px(13.))
-                .text_color(hsla(0.0, 0.0, 1.0, 0.95))
+                .text_color(gpui::hsla(0.0, 0.0, 1.0, 0.95))
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .child(message.to_string()),
         )

@@ -231,7 +231,8 @@ fn run(cli: Cli) -> Result<()> {
                 window_decorations: Some(WindowDecorations::Client),
                 window_background: WindowBackgroundAppearance::Opaque,
                 app_id: Some("io.github.lumina-player.LuminaPlayer".to_string()),
-                window_min_size: Some(size(px(720.), px(440.))),
+                // Allow shrinking down to Mini Player dimensions.
+                window_min_size: Some(size(px(320.), px(120.))),
                 ..Default::default()
             };
             cx.open_window(options, move |window, cx| {

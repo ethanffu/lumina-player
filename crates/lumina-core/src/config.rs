@@ -14,6 +14,7 @@ use crate::backend::{
 };
 use crate::metadata::AudioArtwork;
 use crate::playlist::RepeatMode;
+use crate::stream::StreamQuality;
 
 /// Application directory name under the user's config/data directories.
 pub const APP_DIR_NAME: &str = "lumina-player";
@@ -203,6 +204,226 @@ impl Default for SubtitleConfig {
     }
 }
 
+/// User interface language.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Language {
+    /// Follow the desktop locale environment variables.
+    #[default]
+    System,
+    En,
+    ZhCn,
+}
+
+impl Language {
+    pub const ALL: [Language; 3] = [Language::System, Language::En, Language::ZhCn];
+
+    /// Resolve `System` from the process environment, otherwise return `self`.
+    pub fn resolve_locale(self) -> Language {
+        match self {
+            Self::System => Self::resolve_from_env(
+                std::env::var("LC_ALL").ok().as_deref(),
+                std::env::var("LC_MESSAGES").ok().as_deref(),
+                std::env::var("LANG").ok().as_deref(),
+            ),
+            other => other,
+        }
+    }
+
+    /// Testable POSIX-style locale resolution (`LC_ALL` > `LC_MESSAGES` > `LANG`).
+    pub fn resolve_from_env(
+        lc_all: Option<&str>,
+        lc_messages: Option<&str>,
+        lang: Option<&str>,
+    ) -> Language {
+        let value = [lc_all, lc_messages, lang]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .find(|value| !value.is_empty());
+        match value {
+            Some(value) if value.to_ascii_lowercase().starts_with("zh") => Language::ZhCn,
+            _ => Language::En,
+        }
+    }
+}
+
+/// Application colour theme preference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppThemeMode {
+    #[default]
+    System,
+    Dark,
+    Light,
+}
+
+impl AppThemeMode {
+    pub const ALL: [AppThemeMode; 3] = [
+        AppThemeMode::System,
+        AppThemeMode::Dark,
+        AppThemeMode::Light,
+    ];
+}
+
+/// Accent colour used across the HUD, modals and mini player.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccentColor {
+    #[default]
+    Sky,
+    Violet,
+    Emerald,
+    Amber,
+    Rose,
+    Coral,
+}
+
+impl AccentColor {
+    pub const ALL: [AccentColor; 6] = [
+        AccentColor::Sky,
+        AccentColor::Violet,
+        AccentColor::Emerald,
+        AccentColor::Amber,
+        AccentColor::Rose,
+        AccentColor::Coral,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sky => "sky",
+            Self::Violet => "violet",
+            Self::Emerald => "emerald",
+            Self::Amber => "amber",
+            Self::Rose => "rose",
+            Self::Coral => "coral",
+        }
+    }
+}
+
+/// Appearance preferences stored under `[appearance]` in `config.toml`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppearanceConfig {
+    pub language: Language,
+    pub theme_mode: AppThemeMode,
+    pub accent_color: AccentColor,
+    /// HUD / panel opacity (clamped to `0.45..=0.98`).
+    pub hud_opacity: f32,
+    /// Seconds of pointer inactivity before the HUD hides (clamped `1.0..=10.0`).
+    pub hud_auto_hide_secs: f32,
+    /// Automatically pin the Mini Player on top when entering on X11.
+    pub mini_player_always_on_top: bool,
+}
+
+impl Default for AppearanceConfig {
+    fn default() -> Self {
+        Self {
+            language: Language::System,
+            theme_mode: AppThemeMode::System,
+            accent_color: AccentColor::Sky,
+            hud_opacity: 0.85,
+            hud_auto_hide_secs: 2.5,
+            mini_player_always_on_top: true,
+        }
+    }
+}
+
+impl AppearanceConfig {
+    /// Clamp all numeric fields into supported ranges.
+    pub fn validate(&mut self) {
+        if !self.hud_opacity.is_finite() {
+            self.hud_opacity = AppearanceConfig::default().hud_opacity;
+        }
+        self.hud_opacity = self.hud_opacity.clamp(0.45, 0.98);
+        if !self.hud_auto_hide_secs.is_finite() {
+            self.hud_auto_hide_secs = AppearanceConfig::default().hud_auto_hide_secs;
+        }
+        self.hud_auto_hide_secs = self.hud_auto_hide_secs.clamp(1.0, 10.0);
+    }
+}
+
+/// Network / streaming preferences stored under `[network]` in `config.toml`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NetworkConfig {
+    /// Enable yt-dlp resolution for supported streaming sites.
+    pub ytdl_enabled: bool,
+    /// Optional explicit path to the `yt-dlp` / `youtube-dl` binary.
+    pub ytdl_path: Option<PathBuf>,
+    /// Default stream quality preset.
+    pub ytdl_quality: StreamQuality,
+    /// HTTP(S) proxy URL.
+    pub proxy: Option<String>,
+    /// Custom HTTP User-Agent string.
+    pub user_agent: Option<String>,
+    /// Custom HTTP Referer header value.
+    pub referrer: Option<String>,
+    /// Additional HTTP headers.
+    pub headers: BTreeMap<String, String>,
+    /// Demuxer cache limit in MiB (clamped `16..=1024`).
+    pub cache_max_mib: u32,
+    /// Demuxer readahead in seconds (clamped `5..=600`).
+    pub readahead_secs: u32,
+}
+
+impl Default for NetworkConfig {
+    fn default() -> Self {
+        Self {
+            ytdl_enabled: true,
+            ytdl_path: None,
+            ytdl_quality: StreamQuality::Best,
+            proxy: None,
+            user_agent: None,
+            referrer: None,
+            headers: BTreeMap::new(),
+            cache_max_mib: 64,
+            readahead_secs: 30,
+        }
+    }
+}
+
+impl NetworkConfig {
+    /// Clamp numeric fields and normalize empty optional strings.
+    pub fn validate(&mut self) {
+        self.cache_max_mib = self.cache_max_mib.clamp(16, 1024);
+        self.readahead_secs = self.readahead_secs.clamp(5, 600);
+        let normalize = |value: &mut Option<String>| {
+            if let Some(text) = value {
+                let trimmed = text.trim();
+                if trimmed.is_empty() {
+                    *value = None;
+                } else if trimmed.len() != text.len() {
+                    *value = Some(trimmed.to_string());
+                }
+            }
+        };
+        normalize(&mut self.proxy);
+        normalize(&mut self.user_agent);
+        normalize(&mut self.referrer);
+        if self
+            .ytdl_path
+            .as_ref()
+            .is_some_and(|path| path.as_os_str().is_empty())
+        {
+            self.ytdl_path = None;
+        }
+        self.headers = self
+            .headers
+            .iter()
+            .filter_map(|(name, value)| {
+                let name = name.trim();
+                let value = value.trim();
+                if name.is_empty() || value.is_empty() {
+                    None
+                } else {
+                    Some((name.to_string(), value.to_string()))
+                }
+            })
+            .collect();
+    }
+}
+
 /// Screenshot preferences stored under `[screenshots]` in `config.toml`.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -360,6 +581,12 @@ pub struct Config {
     /// Screenshot destination and image format.
     #[serde(default)]
     pub screenshots: ScreenshotConfig,
+    /// Interface language, theme mode, accent colour and HUD behaviour.
+    #[serde(default)]
+    pub appearance: AppearanceConfig,
+    /// Streaming, yt-dlp, proxy, headers and cache preferences.
+    #[serde(default)]
+    pub network: NetworkConfig,
     /// Logical action name -> key chord (e.g. `play_pause = "space"`).
     pub keybindings: BTreeMap<String, String>,
 }
@@ -377,6 +604,8 @@ impl Default for Config {
             window_height: None,
             subtitles: SubtitleConfig::default(),
             screenshots: ScreenshotConfig::default(),
+            appearance: AppearanceConfig::default(),
+            network: NetworkConfig::default(),
             keybindings: default_keybindings(),
         }
     }
@@ -426,6 +655,9 @@ pub fn default_keybindings() -> BTreeMap<String, String> {
         ("add_bookmark", "ctrl-d"),
         ("toggle_bookmarks", "k"),
         ("toggle_lyrics", "y"),
+        ("toggle_mini_player", "ctrl-m"),
+        ("global_search", "ctrl-f"),
+        ("toggle_favorite", "h"),
     ]
     .into_iter()
     .map(|(action, chord)| (action.to_string(), chord.to_string()))
@@ -516,6 +748,8 @@ impl Config {
         {
             self.screenshots.directory = None;
         }
+        self.appearance.validate();
+        self.network.validate();
         debug_assert!((MIN_SPEED..=MAX_SPEED).contains(&self.speed));
         debug_assert!((MIN_VOLUME..=MAX_VOLUME).contains(&self.volume));
     }
@@ -716,7 +950,7 @@ mod tests {
         assert_eq!(defaults.keybinding("add_bookmark"), Some("ctrl-d"));
         assert_eq!(defaults.keybinding("toggle_bookmarks"), Some("k"));
         assert_eq!(defaults.keybinding("toggle_lyrics"), Some("y"));
-        assert_eq!(defaults.resolved_keybindings().len(), 41);
+        assert_eq!(defaults.resolved_keybindings().len(), 44);
 
         let mut config = Config::default();
         config.keybindings.clear();
@@ -733,7 +967,7 @@ mod tests {
             resolved.get("add_bookmark").map(String::as_str),
             Some("ctrl-d")
         );
-        assert_eq!(resolved.len(), 41);
+        assert_eq!(resolved.len(), 44);
     }
 
     #[test]
@@ -864,5 +1098,131 @@ mod tests {
         assert!(cache_audio_artwork_in(dir.path(), "/music/final.flac", &png).is_ok());
         let count = std::fs::read_dir(dir.path()).unwrap().flatten().count();
         assert_eq!(count, ARTWORK_CACHE_LIMIT);
+    }
+    #[test]
+    fn phase_4_defaults_and_keybindings() {
+        let config = Config::default();
+        assert_eq!(config.appearance.language, Language::System);
+        assert_eq!(config.appearance.theme_mode, AppThemeMode::System);
+        assert_eq!(config.appearance.accent_color, AccentColor::Sky);
+        assert_eq!(config.appearance.hud_opacity, 0.85);
+        assert_eq!(config.appearance.hud_auto_hide_secs, 2.5);
+        assert!(config.appearance.mini_player_always_on_top);
+
+        assert!(config.network.ytdl_enabled);
+        assert_eq!(config.network.ytdl_path, None);
+        assert_eq!(config.network.ytdl_quality, StreamQuality::Best);
+        assert_eq!(config.network.proxy, None);
+        assert_eq!(config.network.user_agent, None);
+        assert_eq!(config.network.referrer, None);
+        assert!(config.network.headers.is_empty());
+        assert_eq!(config.network.cache_max_mib, 64);
+        assert_eq!(config.network.readahead_secs, 30);
+
+        assert_eq!(config.keybinding("toggle_mini_player"), Some("ctrl-m"));
+        assert_eq!(config.keybinding("global_search"), Some("ctrl-f"));
+        assert_eq!(config.keybinding("toggle_favorite"), Some("h"));
+        assert_eq!(config.resolved_keybindings().len(), 44);
+    }
+
+    #[test]
+    fn phase_4_legacy_configs_default_and_clamp_new_sections() {
+        let legacy = Config::from_toml_str("volume = 70.0\n").unwrap();
+        assert_eq!(legacy.appearance, AppearanceConfig::default());
+        assert_eq!(legacy.network, NetworkConfig::default());
+
+        let text = r#"
+            [appearance]
+            language = "zh_cn"
+            theme_mode = "dark"
+            accent_color = "emerald"
+            hud_opacity = 9.0
+            hud_auto_hide_secs = 0.1
+            mini_player_always_on_top = false
+
+            [network]
+            ytdl_enabled = false
+            ytdl_path = "/opt/yt-dlp"
+            ytdl_quality = "max720p"
+            proxy = "http://127.0.0.1:8080"
+            user_agent = "Lumina"
+            referrer = "https://example.com"
+            cache_max_mib = 1
+            readahead_secs = 9999
+
+            [network.headers]
+            Authorization = "Bearer token"
+        "#;
+        let config = Config::from_toml_str(text).unwrap();
+        assert_eq!(config.appearance.language, Language::ZhCn);
+        assert_eq!(config.appearance.theme_mode, AppThemeMode::Dark);
+        assert_eq!(config.appearance.accent_color, AccentColor::Emerald);
+        assert_eq!(config.appearance.hud_opacity, 0.98);
+        assert_eq!(config.appearance.hud_auto_hide_secs, 1.0);
+        assert!(!config.appearance.mini_player_always_on_top);
+        assert!(!config.network.ytdl_enabled);
+        assert_eq!(config.network.ytdl_path, Some(PathBuf::from("/opt/yt-dlp")));
+        assert_eq!(config.network.ytdl_quality, StreamQuality::Max720p);
+        assert_eq!(
+            config.network.proxy.as_deref(),
+            Some("http://127.0.0.1:8080")
+        );
+        assert_eq!(config.network.user_agent.as_deref(), Some("Lumina"));
+        assert_eq!(
+            config.network.referrer.as_deref(),
+            Some("https://example.com")
+        );
+        assert_eq!(config.network.cache_max_mib, 16);
+        assert_eq!(config.network.readahead_secs, 600);
+        assert_eq!(
+            config
+                .network
+                .headers
+                .get("Authorization")
+                .map(String::as_str),
+            Some("Bearer token")
+        );
+
+        let mut low = Config::default();
+        low.appearance.hud_opacity = -1.0;
+        low.appearance.hud_auto_hide_secs = 99.0;
+        low.network.cache_max_mib = 99999;
+        low.network.readahead_secs = 1;
+        low.validate();
+        assert_eq!(low.appearance.hud_opacity, 0.45);
+        assert_eq!(low.appearance.hud_auto_hide_secs, 10.0);
+        assert_eq!(low.network.cache_max_mib, 1024);
+        assert_eq!(low.network.readahead_secs, 5);
+
+        let serialized = config.to_toml_string().unwrap();
+        let reparsed = Config::from_toml_str(&serialized).unwrap();
+        assert_eq!(config, reparsed);
+    }
+
+    #[test]
+    fn language_resolution_checks_environment_precedence() {
+        assert_eq!(
+            Language::resolve_from_env(Some("zh_CN.UTF-8"), None, Some("en_US.UTF-8")),
+            Language::ZhCn
+        );
+        assert_eq!(
+            Language::resolve_from_env(Some(""), Some("zh_TW.UTF-8"), Some("en_US")),
+            Language::ZhCn
+        );
+        assert_eq!(
+            Language::resolve_from_env(None, None, Some("zh-Hans")),
+            Language::ZhCn
+        );
+        assert_eq!(
+            Language::resolve_from_env(None, None, Some("en_US.UTF-8")),
+            Language::En
+        );
+        assert_eq!(
+            Language::resolve_from_env(Some("C"), Some("POSIX"), None),
+            Language::En
+        );
+        assert_eq!(Language::resolve_from_env(None, None, None), Language::En);
+        assert_eq!(Language::En.resolve_locale(), Language::En);
+        assert_eq!(Language::ZhCn.resolve_locale(), Language::ZhCn);
     }
 }

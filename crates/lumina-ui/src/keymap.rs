@@ -52,6 +52,9 @@ actions!(
         AddBookmark,
         ToggleBookmarks,
         ToggleLyrics,
+        ToggleMiniPlayer,
+        GlobalSearch,
+        ToggleFavorite,
         Quit,
     ]
 );
@@ -150,6 +153,13 @@ pub fn bindings(config: &Config) -> Vec<KeyBinding> {
         KeyBinding::new(key("add_bookmark", "ctrl-d"), AddBookmark, player),
         KeyBinding::new(key("toggle_bookmarks", "k"), ToggleBookmarks, player),
         KeyBinding::new(key("toggle_lyrics", "y"), ToggleLyrics, player),
+        KeyBinding::new(
+            key("toggle_mini_player", "ctrl-m"),
+            ToggleMiniPlayer,
+            player,
+        ),
+        KeyBinding::new(key("global_search", "ctrl-f"), GlobalSearch, player),
+        KeyBinding::new(key("toggle_favorite", "h"), ToggleFavorite, player),
         KeyBinding::new(key("quit", "ctrl-q"), Quit, None),
     ]
 }
@@ -204,8 +214,8 @@ mod tests {
     fn all_default_actions_have_bindings() {
         let config = Config::default();
         let bindings = bindings(&config);
-        assert_eq!(bindings.len(), 41);
-        assert_eq!(config.resolved_keybindings().len(), 41);
+        assert_eq!(bindings.len(), 44);
+        assert_eq!(config.resolved_keybindings().len(), 44);
         assert_eq!(chord_for(&config, "open_url", "ctrl-u"), "ctrl-u");
         assert_eq!(chord_for(&config, "open_settings", "ctrl-,"), "ctrl-,");
         assert_eq!(chord_for(&config, "add_bookmark", "ctrl-d"), "ctrl-d");
@@ -259,6 +269,9 @@ mod tests {
             "add_bookmark" => "AddBookmark",
             "toggle_bookmarks" => "ToggleBookmarks",
             "toggle_lyrics" => "ToggleLyrics",
+            "toggle_mini_player" => "ToggleMiniPlayer",
+            "global_search" => "GlobalSearch",
+            "toggle_favorite" => "ToggleFavorite",
             "quit" => "Quit",
             other => panic!("missing action short-name mapping for {other}"),
         }
@@ -269,8 +282,8 @@ mod tests {
         let config = Config::default();
         let resolved = config.resolved_keybindings();
         let bindings = bindings(&config);
-        assert_eq!(bindings.len(), 41);
-        assert_eq!(resolved.len(), 41);
+        assert_eq!(bindings.len(), 44);
+        assert_eq!(resolved.len(), 44);
 
         let labels = crate::modals::ACTION_LABELS
             .iter()
@@ -303,13 +316,13 @@ mod tests {
             );
             seen_bindings.insert(short_name);
         }
-        assert_eq!(seen_bindings.len(), 41);
+        assert_eq!(seen_bindings.len(), 44);
     }
 
     #[test]
     fn playback_actions_are_scoped_to_player_context() {
         let bindings = bindings(&Config::default());
-        assert_eq!(bindings.len(), 41);
+        assert_eq!(bindings.len(), 44);
         let mut names = Vec::new();
         for binding in &bindings {
             let name = binding.action().name();
@@ -328,11 +341,17 @@ mod tests {
         assert!(names.contains(&"OpenUrl"));
         assert!(names.contains(&"OpenSettings"));
         let default_actions = Config::default().resolved_keybindings();
-        assert_eq!(default_actions.len(), 41);
+        assert_eq!(default_actions.len(), 44);
         assert!(default_actions.contains_key("open_url"));
         assert!(default_actions.contains_key("open_settings"));
         assert!(default_actions.contains_key("add_bookmark"));
         assert!(default_actions.contains_key("toggle_bookmarks"));
         assert!(default_actions.contains_key("toggle_lyrics"));
+        assert!(default_actions.contains_key("toggle_mini_player"));
+        assert!(default_actions.contains_key("global_search"));
+        assert!(default_actions.contains_key("toggle_favorite"));
+        assert!(names.contains(&"ToggleMiniPlayer"));
+        assert!(names.contains(&"GlobalSearch"));
+        assert!(names.contains(&"ToggleFavorite"));
     }
 }
