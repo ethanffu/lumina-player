@@ -13,10 +13,12 @@ use std::sync::Arc;
 use crossbeam_channel::Receiver;
 
 use crate::backend::{
-    AspectRatio, AudioEqPreset, AudioEqualizer, ChapterInfo, CoreError, EofReason, HwDecMode,
-    MediaMetadata, MediaSource, MediaStats, PlaybackBackend, PlaybackCommand, PlaybackEvent,
-    PlaybackStatus, ScreenshotMode, TrackInfo, VideoAdjustments, VideoRotation, VideoTransform,
-    clamp_audio_delay, clamp_speed, clamp_video_adjustment, clamp_volume, format_duration,
+    AspectRatio, AudioDeviceInfo, AudioEqPreset, AudioEqualizer, AudioNormalization, ChapterInfo,
+    CoreError, DeinterlaceMode, EofReason, HwDecMode, MediaMetadata, MediaSource, MediaStats,
+    PlaybackBackend, PlaybackCommand, PlaybackEvent, PlaybackStatus, ScreenshotMode,
+    ToneMappingMode, TrackInfo, VideoAdjustments, VideoRotation, VideoTransform, clamp_audio_delay,
+    clamp_speed, clamp_video_adjustment, clamp_video_pan, clamp_video_zoom, clamp_volume,
+    format_duration,
 };
 use crate::config::{AppearanceConfig, Config, NetworkConfig, next_screenshot_path};
 use crate::library::{ExistingMediaFingerprint, MediaKind, ScannedMediaItem, classify_media_path};
@@ -25,8 +27,8 @@ use crate::playlist::{
     parse_m3u, title_from_source,
 };
 use crate::storage::{
-    Bookmark, FavoriteEntry, HistoryEntry, LibraryDb, LibraryFolder, LibraryItem, PlaylistRecord,
-    ResumeEntry, SAVED_QUEUE_NAME,
+    Bookmark, FavoriteEntry, HistoryEntry, LibraryDb, LibraryFolder, LibraryItem,
+    PlaybackStatsSummary, PlaylistRecord, ResumeEntry, SAVED_QUEUE_NAME,
 };
 
 /// Positions inside the first 5 seconds are never treated as resumable.
@@ -37,6 +39,44 @@ pub const RESUME_END_MARGIN_SECS: f64 = 10.0;
 pub const RESUME_SAVE_INTERVAL_SECS: f64 = 5.0;
 /// Maximum absolute subtitle delay in seconds.
 pub const MAX_SUBTITLE_DELAY_SECS: f64 = 60.0;
+/// Watch time is flushed to storage once at least this many seconds accumulate.
+pub const WATCH_TIME_FLUSH_INTERVAL_SECS: f64 = 5.0;
+/// Maximum single position-tick delta counted as continuous playback watch time
+/// (larger jumps are treated as seeks and ignored).
+pub const MAX_WATCH_TIME_DELTA_SECS: f64 = 15.0;
+
+/// Sleep timer trigger mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SleepTimerMode {
+    #[default]
+    Off,
+    Duration {
+        remaining_secs: u64,
+    },
+    EndOfFile,
+}
+
+/// Action taken when the sleep timer expires.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SleepTimerAction {
+    #[default]
+    Pause,
+    Quit,
+}
+
+/// Observable sleep timer state on [`PlayerSnapshot`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SleepTimerSnapshot {
+    pub mode: SleepTimerMode,
+    pub action: SleepTimerAction,
+}
+
+impl SleepTimerSnapshot {
+    /// True while a duration countdown or end-of-file timer is armed.
+    pub fn is_active(&self) -> bool {
+        !matches!(self.mode, SleepTimerMode::Off)
+    }
+}
 
 /// Decide whether a saved position should be resumed.
 ///
@@ -87,6 +127,8 @@ pub struct PlayerSnapshot {
     pub active_subtitle_track: Option<i64>,
     pub active_secondary_subtitle_track: Option<i64>,
     pub subtitle_delay: f64,
+    pub subtitle_scale: f32,
+    pub subtitle_pos: u8,
     pub chapters: Vec<ChapterInfo>,
     pub current_chapter: Option<usize>,
     pub bookmarks: Vec<Bookmark>,
@@ -94,8 +136,14 @@ pub struct PlayerSnapshot {
     pub ab_loop_b: Option<f64>,
     pub video_transform: VideoTransform,
     pub video_adjustments: VideoAdjustments,
+    pub deinterlace: DeinterlaceMode,
+    pub tone_mapping: ToneMappingMode,
     pub audio_delay: f64,
     pub audio_eq: AudioEqualizer,
+    pub audio_devices: Vec<AudioDeviceInfo>,
+    pub active_audio_device: String,
+    pub audio_normalization: AudioNormalization,
+    pub sleep_timer: SleepTimerSnapshot,
     pub hwdec_requested: HwDecMode,
     /// Hardware decode mode actually in use, as reported by the backend
     /// (`vaapi`, `nvdec`, `vulkan`, `no`, `auto-safe`, ...).
@@ -128,6 +176,8 @@ impl Default for PlayerSnapshot {
             active_subtitle_track: None,
             active_secondary_subtitle_track: None,
             subtitle_delay: 0.0,
+            subtitle_scale: 1.0,
+            subtitle_pos: 100,
             chapters: Vec::new(),
             current_chapter: None,
             bookmarks: Vec::new(),
@@ -135,8 +185,14 @@ impl Default for PlayerSnapshot {
             ab_loop_b: None,
             video_transform: VideoTransform::default(),
             video_adjustments: VideoAdjustments::default(),
+            deinterlace: DeinterlaceMode::default(),
+            tone_mapping: ToneMappingMode::default(),
             audio_delay: 0.0,
             audio_eq: AudioEqualizer::default(),
+            audio_devices: Vec::new(),
+            active_audio_device: "auto".to_string(),
+            audio_normalization: AudioNormalization::default(),
+            sleep_timer: SleepTimerSnapshot::default(),
             hwdec_requested: HwDecMode::AutoSafe,
             hwdec_current: String::new(),
             stats: MediaStats::default(),
@@ -229,6 +285,13 @@ pub enum StateEffect {
         title: String,
         duration: f64,
     },
+    /// Flush accumulated continuous playback watch time to storage.
+    RecordWatchTime {
+        uri: String,
+        title: String,
+        duration: f64,
+        delta_secs: f64,
+    },
     /// The backend reached EOF; the controller should pick the next item.
     AutoAdvance,
 }
@@ -240,6 +303,8 @@ pub struct PlayerState {
     playlist: Playlist,
     last_persisted_position: f64,
     pending_resume: Option<f64>,
+    last_watch_position: Option<f64>,
+    pending_watch_secs: f64,
 }
 
 impl PlayerState {
@@ -247,9 +312,20 @@ impl PlayerState {
     pub fn new(config: &Config) -> Self {
         let mut playlist = Playlist::new();
         playlist.set_repeat_mode(config.default_repeat_mode);
+        let active_audio_device = config
+            .audio
+            .output_device
+            .clone()
+            .unwrap_or_else(|| "auto".to_string());
         let snapshot = PlayerSnapshot {
             volume: clamp_volume(config.volume),
             speed: clamp_speed(config.speed),
+            subtitle_scale: config.subtitles.scale.clamp(0.5, 2.5),
+            subtitle_pos: config.subtitles.pos.min(100),
+            deinterlace: config.video.deinterlace,
+            tone_mapping: config.video.tone_mapping,
+            active_audio_device,
+            audio_normalization: config.audio.normalization,
             hwdec_requested: config.hwdec,
             repeat_mode: playlist.repeat_mode(),
             ..PlayerSnapshot::default()
@@ -259,6 +335,8 @@ impl PlayerState {
             playlist,
             last_persisted_position: 0.0,
             pending_resume: None,
+            last_watch_position: None,
+            pending_watch_secs: 0.0,
         }
     }
 
@@ -314,17 +392,36 @@ impl PlayerState {
         self.snapshot.is_favorite = false;
         self.pending_resume = start;
         self.last_persisted_position = start.unwrap_or(0.0);
+        self.last_watch_position = start;
+        self.pending_watch_secs = 0.0;
         PlaybackCommand::Load {
             source,
             start_position_secs: start,
         }
     }
 
-    /// Note a user-initiated seek so persistence throttling restarts from the
-    /// new position.
+    /// Note a user-initiated seek so persistence throttling and watch-time
+    /// tracking restart from the new position.
     pub fn note_seek(&mut self, position: f64) {
         self.snapshot.position = position;
         self.last_persisted_position = position;
+        self.last_watch_position = Some(position);
+    }
+
+    /// Drain any pending accumulated watch time into a `RecordWatchTime` effect.
+    pub fn flush_watch_time_effect(&mut self) -> Option<StateEffect> {
+        if !self.pending_watch_secs.is_finite() || self.pending_watch_secs <= 0.0 {
+            self.pending_watch_secs = 0.0;
+            return None;
+        }
+        let delta_secs = std::mem::take(&mut self.pending_watch_secs);
+        let source = self.snapshot.source.clone()?;
+        Some(StateEffect::RecordWatchTime {
+            uri: source.storage_uri(),
+            title: self.snapshot.title.clone(),
+            duration: self.snapshot.duration,
+            delta_secs,
+        })
     }
 
     fn persist_effect(&mut self, position: f64) -> Option<StateEffect> {
@@ -348,15 +445,24 @@ impl PlayerState {
             PlaybackEvent::StateChanged(status) => {
                 let previous = self.snapshot.status;
                 self.snapshot.status = status;
+                if status == PlaybackStatus::Playing {
+                    self.last_watch_position = Some(self.snapshot.position);
+                } else {
+                    self.last_watch_position = None;
+                }
                 if status != previous
                     && matches!(
                         status,
                         PlaybackStatus::Paused | PlaybackStatus::Stopped | PlaybackStatus::Idle
                     )
                     && self.snapshot.source.is_some()
-                    && let Some(effect) = self.persist_effect(self.snapshot.position)
                 {
-                    effects.push(effect);
+                    if let Some(effect) = self.flush_watch_time_effect() {
+                        effects.push(effect);
+                    }
+                    if let Some(effect) = self.persist_effect(self.snapshot.position) {
+                        effects.push(effect);
+                    }
                 }
                 effects.push(StateEffect::Changed);
             }
@@ -374,6 +480,23 @@ impl PlayerState {
                     {
                         item.duration_secs = Some(duration);
                     }
+                }
+                if self.snapshot.status == PlaybackStatus::Playing && self.snapshot.source.is_some()
+                {
+                    if let Some(prev) = self.last_watch_position {
+                        let delta = position - prev;
+                        if delta > 0.0 && delta <= MAX_WATCH_TIME_DELTA_SECS {
+                            self.pending_watch_secs += delta;
+                            if self.pending_watch_secs >= WATCH_TIME_FLUSH_INTERVAL_SECS
+                                && let Some(effect) = self.flush_watch_time_effect()
+                            {
+                                effects.push(effect);
+                            }
+                        }
+                    }
+                    self.last_watch_position = Some(position);
+                } else {
+                    self.last_watch_position = None;
                 }
                 if self.snapshot.source.is_some()
                     && (position - self.last_persisted_position).abs() >= RESUME_SAVE_INTERVAL_SECS
@@ -422,6 +545,8 @@ impl PlayerState {
                     self.snapshot.position = 0.0;
                     self.last_persisted_position = 0.0;
                 }
+                self.pending_watch_secs = 0.0;
+                self.last_watch_position = Some(self.snapshot.position);
 
                 if let Some(source) = source {
                     effects.push(StateEffect::RecordPlay {
@@ -482,6 +607,10 @@ impl PlayerState {
             PlaybackEvent::EndOfFile { reason } => {
                 self.snapshot.buffering = false;
                 self.snapshot.buffering_percent = None;
+                self.last_watch_position = None;
+                if let Some(effect) = self.flush_watch_time_effect() {
+                    effects.push(effect);
+                }
                 if reason == EofReason::Eof {
                     // A finished file must not resume on the next launch, and
                     // reaching EOF triggers auto-advance in the controller.
@@ -524,6 +653,11 @@ impl PlayerState {
             PlaybackEvent::ScreenshotFailed(message) => {
                 tracing::warn!(%message, "screenshot failed");
                 effects.push(StateEffect::Osd(format!("Screenshot failed: {message}")));
+            }
+            PlaybackEvent::AudioDevicesUpdated { devices, active } => {
+                self.snapshot.audio_devices = devices;
+                self.snapshot.active_audio_device = active;
+                effects.push(StateEffect::Changed);
             }
             PlaybackEvent::Warning(message) => {
                 tracing::warn!(%message, "playback backend warning");
@@ -592,6 +726,8 @@ pub enum ControllerEvent {
     FavoritesChanged,
     /// Show a transient OSD message.
     Osd(String),
+    /// Sleep timer expired with `SleepTimerAction::Quit`; the UI should close cleanly.
+    SleepTimerTriggeredQuit,
 }
 
 /// Coordinates [`PlayerState`], a [`PlaybackBackend`], [`LibraryDb`] and [`Config`].
@@ -723,6 +859,27 @@ impl PlaybackController {
         }
     }
 
+    fn flush_watch_time(&mut self) {
+        if let Some(StateEffect::RecordWatchTime {
+            uri,
+            title,
+            duration,
+            delta_secs,
+        }) = self.state.flush_watch_time_effect()
+            && let Err(err) = self.db.add_watch_time(&uri, &title, duration, delta_secs)
+        {
+            tracing::warn!(%err, "failed to persist playback watch time");
+        }
+    }
+
+    fn persist_config_best_effort(&self) {
+        if let Some(path) = &self.config_path
+            && let Err(err) = self.config.save_to(path)
+        {
+            tracing::warn!(%err, path = %path.display(), "failed to persist config");
+        }
+    }
+
     fn reset_snapshot_to_idle(&mut self) {
         let snapshot = &mut self.state.snapshot;
         snapshot.status = PlaybackStatus::Idle;
@@ -752,6 +909,8 @@ impl PlaybackController {
         snapshot.is_favorite = false;
         self.state.pending_resume = None;
         self.state.last_persisted_position = 0.0;
+        self.state.last_watch_position = None;
+        self.state.pending_watch_secs = 0.0;
         self.pending_track_restore = None;
     }
 
@@ -777,6 +936,7 @@ impl PlaybackController {
         let old_item_active =
             self.state.snapshot.source.is_some() && self.state.snapshot.status.is_active();
         if old_item_active && !same_as_current {
+            self.flush_watch_time();
             self.save_current_position();
         }
 
@@ -1001,6 +1161,8 @@ impl PlaybackController {
         if self.state.snapshot.status == PlaybackStatus::Playing {
             let _ = self.send_command(PlaybackCommand::Pause);
             self.state.snapshot.status = PlaybackStatus::Paused;
+            self.state.last_watch_position = None;
+            self.flush_watch_time();
             let saved = self.save_current_position();
             let mut events = vec![ControllerEvent::StateChanged];
             if saved {
@@ -1040,12 +1202,14 @@ impl PlaybackController {
         if self.state.snapshot.source.is_none() {
             return Vec::new();
         }
+        self.flush_watch_time();
         self.save_current_position();
         let _ = self.send_command(PlaybackCommand::Stop);
         self.state.snapshot.status = PlaybackStatus::Stopped;
         self.state.snapshot.position = 0.0;
         self.state.pending_resume = None;
         self.state.last_persisted_position = 0.0;
+        self.state.last_watch_position = None;
         vec![
             ControllerEvent::StateChanged,
             ControllerEvent::HistoryChanged,
@@ -1294,6 +1458,59 @@ impl PlaybackController {
     pub fn adjust_subtitle_delay(&mut self, delta_secs: f64) -> Vec<ControllerEvent> {
         let target = self.state.snapshot.subtitle_delay + delta_secs;
         self.set_subtitle_delay(target)
+    }
+
+    pub fn adjust_subtitle_scale(&mut self, delta: f32) -> Vec<ControllerEvent> {
+        if !delta.is_finite() {
+            return Vec::new();
+        }
+        let scale = ((self.config.subtitles.scale + delta).clamp(0.5, 2.5) * 100.0).round() / 100.0;
+        self.config.subtitles.scale = scale;
+        self.state.snapshot.subtitle_scale = scale;
+        let style = self.config.subtitles.clone();
+        let _ = self.send_command(PlaybackCommand::UpdateSubtitleStyle(style));
+        self.persist_config_best_effort();
+        vec![
+            ControllerEvent::StateChanged,
+            ControllerEvent::Osd(format!("Subtitle scale {:.0}%", scale * 100.0)),
+        ]
+    }
+
+    pub fn reset_subtitle_scale(&mut self) -> Vec<ControllerEvent> {
+        self.config.subtitles.scale = 1.0;
+        self.state.snapshot.subtitle_scale = 1.0;
+        let style = self.config.subtitles.clone();
+        let _ = self.send_command(PlaybackCommand::UpdateSubtitleStyle(style));
+        self.persist_config_best_effort();
+        vec![
+            ControllerEvent::StateChanged,
+            ControllerEvent::Osd("Subtitle scale 100%".into()),
+        ]
+    }
+
+    pub fn adjust_subtitle_pos(&mut self, delta: i32) -> Vec<ControllerEvent> {
+        let pos = (i32::from(self.config.subtitles.pos) + delta).clamp(0, 100) as u8;
+        self.config.subtitles.pos = pos;
+        self.state.snapshot.subtitle_pos = pos;
+        let style = self.config.subtitles.clone();
+        let _ = self.send_command(PlaybackCommand::UpdateSubtitleStyle(style));
+        self.persist_config_best_effort();
+        vec![
+            ControllerEvent::StateChanged,
+            ControllerEvent::Osd(format!("Subtitle position {pos}%")),
+        ]
+    }
+
+    pub fn reset_subtitle_pos(&mut self) -> Vec<ControllerEvent> {
+        self.config.subtitles.pos = 100;
+        self.state.snapshot.subtitle_pos = 100;
+        let style = self.config.subtitles.clone();
+        let _ = self.send_command(PlaybackCommand::UpdateSubtitleStyle(style));
+        self.persist_config_best_effort();
+        vec![
+            ControllerEvent::StateChanged,
+            ControllerEvent::Osd("Subtitle position 100%".into()),
+        ]
     }
 
     // ------------------------------------------------------------------
@@ -1603,6 +1820,7 @@ impl PlaybackController {
         transform: VideoTransform,
         message: String,
     ) -> Vec<ControllerEvent> {
+        let transform = transform.clamped();
         let _ = self.send_command(PlaybackCommand::SetVideoTransform(transform));
         self.state.snapshot.video_transform = transform;
         vec![ControllerEvent::StateChanged, ControllerEvent::Osd(message)]
@@ -1658,6 +1876,71 @@ impl PlaybackController {
             VideoTransform::default(),
             "Video transform reset".to_string(),
         )
+    }
+
+    pub fn adjust_video_zoom(&mut self, delta: f64) -> Vec<ControllerEvent> {
+        if !delta.is_finite() {
+            return Vec::new();
+        }
+        let mut transform = self.state.snapshot.video_transform;
+        transform.zoom = clamp_video_zoom(transform.zoom + delta);
+        let osd = format!("Zoom {}%", transform.zoom_percent());
+        self.apply_video_transform(transform, osd)
+    }
+
+    pub fn reset_video_zoom(&mut self) -> Vec<ControllerEvent> {
+        let mut transform = self.state.snapshot.video_transform;
+        transform.zoom = 0.0;
+        self.apply_video_transform(transform, "Zoom 100%".to_string())
+    }
+
+    pub fn adjust_video_pan(&mut self, dx: f64, dy: f64) -> Vec<ControllerEvent> {
+        if !dx.is_finite() || !dy.is_finite() {
+            return Vec::new();
+        }
+        let mut transform = self.state.snapshot.video_transform;
+        transform.pan_x = clamp_video_pan(transform.pan_x + dx);
+        transform.pan_y = clamp_video_pan(transform.pan_y + dy);
+        let osd = format!(
+            "Pan {:+.0}%, {:+.0}%",
+            transform.pan_x * 100.0,
+            transform.pan_y * 100.0
+        );
+        self.apply_video_transform(transform, osd)
+    }
+
+    pub fn reset_video_pan(&mut self) -> Vec<ControllerEvent> {
+        let mut transform = self.state.snapshot.video_transform;
+        transform.pan_x = 0.0;
+        transform.pan_y = 0.0;
+        self.apply_video_transform(transform, "Pan centered".to_string())
+    }
+
+    pub fn set_deinterlace(&mut self, mode: DeinterlaceMode) -> Vec<ControllerEvent> {
+        let _ = self.send_command(PlaybackCommand::SetDeinterlace(mode));
+        self.state.snapshot.deinterlace = mode;
+        self.config.video.deinterlace = mode;
+        self.persist_config_best_effort();
+        vec![
+            ControllerEvent::StateChanged,
+            ControllerEvent::Osd(format!("Deinterlace: {}", mode.label())),
+        ]
+    }
+
+    pub fn cycle_deinterlace(&mut self) -> Vec<ControllerEvent> {
+        let next = self.state.snapshot.deinterlace.next();
+        self.set_deinterlace(next)
+    }
+
+    pub fn set_tone_mapping(&mut self, mode: ToneMappingMode) -> Vec<ControllerEvent> {
+        let _ = self.send_command(PlaybackCommand::SetToneMapping(mode));
+        self.state.snapshot.tone_mapping = mode;
+        self.config.video.tone_mapping = mode;
+        self.persist_config_best_effort();
+        vec![
+            ControllerEvent::StateChanged,
+            ControllerEvent::Osd(format!("HDR tone mapping: {}", mode.label())),
+        ]
     }
 
     fn apply_video_adjustments(
@@ -1790,6 +2073,187 @@ impl PlaybackController {
         self.set_audio_equalizer(AudioEqualizer::default())
     }
 
+    pub fn set_audio_device(&mut self, name: impl Into<String>) -> Vec<ControllerEvent> {
+        let name = name.into().trim().to_string();
+        let target = if name.is_empty() {
+            "auto".to_string()
+        } else {
+            name
+        };
+        let _ = self.send_command(PlaybackCommand::SetAudioDevice(target.clone()));
+        self.state.snapshot.active_audio_device = target.clone();
+        self.config.audio.output_device = if target.eq_ignore_ascii_case("auto") {
+            None
+        } else {
+            Some(target.clone())
+        };
+        self.persist_config_best_effort();
+        let label = self
+            .state
+            .snapshot
+            .audio_devices
+            .iter()
+            .find(|dev| dev.name == target)
+            .map(|dev| {
+                if dev.description.trim().is_empty() {
+                    dev.name.clone()
+                } else {
+                    dev.description.clone()
+                }
+            })
+            .unwrap_or(target);
+        vec![
+            ControllerEvent::StateChanged,
+            ControllerEvent::Osd(format!("Audio device: {label}")),
+        ]
+    }
+
+    pub fn refresh_audio_devices(&mut self) -> Vec<ControllerEvent> {
+        let _ = self.send_command(PlaybackCommand::RefreshAudioDevices);
+        Vec::new()
+    }
+
+    pub fn set_audio_normalization(&mut self, mode: AudioNormalization) -> Vec<ControllerEvent> {
+        let _ = self.send_command(PlaybackCommand::SetAudioNormalization(mode));
+        self.state.snapshot.audio_normalization = mode;
+        self.config.audio.normalization = mode;
+        self.persist_config_best_effort();
+        vec![
+            ControllerEvent::StateChanged,
+            ControllerEvent::Osd(format!("Loudness normalization: {}", mode.label())),
+        ]
+    }
+
+    // ------------------------------------------------------------------
+    // Sleep timer
+    // ------------------------------------------------------------------
+
+    pub fn set_sleep_timer(
+        &mut self,
+        mode: SleepTimerMode,
+        action: SleepTimerAction,
+    ) -> Vec<ControllerEvent> {
+        let mode = match mode {
+            SleepTimerMode::Duration { remaining_secs: 0 } => SleepTimerMode::Off,
+            other => other,
+        };
+        self.state.snapshot.sleep_timer = SleepTimerSnapshot { mode, action };
+        let message = match mode {
+            SleepTimerMode::Off => "Sleep timer off".to_string(),
+            SleepTimerMode::EndOfFile => "Sleep timer: End of file".to_string(),
+            SleepTimerMode::Duration { remaining_secs } => {
+                format!("Sleep timer: {}", format_duration(remaining_secs as f64))
+            }
+        };
+        vec![ControllerEvent::StateChanged, ControllerEvent::Osd(message)]
+    }
+
+    pub fn extend_sleep_timer(&mut self, extra_secs: u64) -> Vec<ControllerEvent> {
+        if extra_secs == 0 {
+            return Vec::new();
+        }
+        let next_secs = match self.state.snapshot.sleep_timer.mode {
+            SleepTimerMode::Duration { remaining_secs } => {
+                remaining_secs.saturating_add(extra_secs)
+            }
+            SleepTimerMode::Off | SleepTimerMode::EndOfFile => extra_secs,
+        };
+        self.state.snapshot.sleep_timer.mode = SleepTimerMode::Duration {
+            remaining_secs: next_secs,
+        };
+        vec![
+            ControllerEvent::StateChanged,
+            ControllerEvent::Osd(format!(
+                "Sleep timer: {}",
+                format_duration(next_secs as f64)
+            )),
+        ]
+    }
+
+    pub fn cancel_sleep_timer(&mut self) -> Vec<ControllerEvent> {
+        if !self.state.snapshot.sleep_timer.is_active() {
+            return Vec::new();
+        }
+        self.state.snapshot.sleep_timer.mode = SleepTimerMode::Off;
+        vec![
+            ControllerEvent::StateChanged,
+            ControllerEvent::Osd("Sleep timer cancelled".into()),
+        ]
+    }
+
+    /// Advance the active duration sleep timer by `elapsed_secs`.
+    /// Returns `(events, should_quit)`.
+    pub fn tick_sleep_timer(&mut self, elapsed_secs: u64) -> (Vec<ControllerEvent>, bool) {
+        if elapsed_secs == 0 {
+            return (Vec::new(), false);
+        }
+        let SleepTimerMode::Duration { remaining_secs } = self.state.snapshot.sleep_timer.mode
+        else {
+            return (Vec::new(), false);
+        };
+        if elapsed_secs >= remaining_secs {
+            let action = self.state.snapshot.sleep_timer.action;
+            self.state.snapshot.sleep_timer.mode = SleepTimerMode::Off;
+            match action {
+                SleepTimerAction::Pause => {
+                    let mut events = self.pause();
+                    if !events.contains(&ControllerEvent::StateChanged) {
+                        events.push(ControllerEvent::StateChanged);
+                    }
+                    events.push(ControllerEvent::Osd(
+                        "Sleep timer finished: playback paused".into(),
+                    ));
+                    (events, false)
+                }
+                SleepTimerAction::Quit => (
+                    vec![
+                        ControllerEvent::StateChanged,
+                        ControllerEvent::Osd("Sleep timer finished: quitting".into()),
+                        ControllerEvent::SleepTimerTriggeredQuit,
+                    ],
+                    true,
+                ),
+            }
+        } else {
+            self.state.snapshot.sleep_timer.mode = SleepTimerMode::Duration {
+                remaining_secs: remaining_secs - elapsed_secs,
+            };
+            (vec![ControllerEvent::StateChanged], false)
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Playback insights & watch stats
+    // ------------------------------------------------------------------
+
+    /// Aggregate playback and library statistics plus the Top 5 most played items.
+    pub fn playback_stats(&self) -> PlaybackStatsSummary {
+        match self.db.playback_stats(5) {
+            Ok(summary) => summary,
+            Err(err) => {
+                tracing::warn!(%err, "failed to load playback statistics");
+                PlaybackStatsSummary::default()
+            }
+        }
+    }
+
+    /// Reset watch-time and play-count statistics while keeping resume entries.
+    pub fn reset_watch_stats(&mut self) -> Vec<ControllerEvent> {
+        self.state.pending_watch_secs = 0.0;
+        match self.db.reset_watch_stats() {
+            Ok(()) => vec![
+                ControllerEvent::HistoryChanged,
+                ControllerEvent::Osd("Watch statistics reset".into()),
+            ],
+            Err(err) => {
+                tracing::warn!(%err, "failed to reset watch statistics");
+                vec![ControllerEvent::Osd(format!(
+                    "Failed to reset statistics: {err}"
+                ))]
+            }
+        }
+    }
+
     pub fn set_hwdec(&mut self, mode: HwDecMode) -> Vec<ControllerEvent> {
         let _ = self.send_command(PlaybackCommand::SetHwDecMode(mode));
         self.state.snapshot.hwdec_requested = mode;
@@ -1808,18 +2272,22 @@ impl PlaybackController {
             next.save_to(path)?;
         }
         let _ = self.send_command(PlaybackCommand::SetHwDecMode(next.hwdec));
-        let _ = self.send_command(PlaybackCommand::UpdateSubtitleStyle {
-            font: next.subtitles.font.clone(),
-            font_size: next.subtitles.font_size,
-            secondary_font_size: next.subtitles.secondary_font_size,
-            codepage: next.subtitles.codepage.clone(),
-            auto_load: next.subtitles.auto_load,
-        });
+        let _ = self.send_command(PlaybackCommand::UpdateSubtitleStyle(next.subtitles.clone()));
         let _ = self.send_command(PlaybackCommand::SetVolume(next.volume));
         let _ = self.send_command(PlaybackCommand::SetSpeed(next.speed));
+        let _ = self.send_command(PlaybackCommand::SetDeinterlace(next.video.deinterlace));
+        let _ = self.send_command(PlaybackCommand::SetToneMapping(next.video.tone_mapping));
+        let _ = self.send_command(PlaybackCommand::SetAudioNormalization(
+            next.audio.normalization,
+        ));
         let _ = self.send_command(PlaybackCommand::UpdateNetworkConfig(next.network.clone()));
         self.state.snapshot.volume = next.volume;
         self.state.snapshot.speed = next.speed;
+        self.state.snapshot.subtitle_scale = next.subtitles.scale;
+        self.state.snapshot.subtitle_pos = next.subtitles.pos;
+        self.state.snapshot.deinterlace = next.video.deinterlace;
+        self.state.snapshot.tone_mapping = next.video.tone_mapping;
+        self.state.snapshot.audio_normalization = next.audio.normalization;
         self.state.snapshot.hwdec_requested = next.hwdec;
         self.state
             .playlist
@@ -2283,6 +2751,7 @@ impl PlaybackController {
                 Some(next_index) => events.extend(self.load_index(next_index, true)),
                 None => {
                     if self.state.snapshot.source.is_some() {
+                        self.flush_watch_time();
                         self.save_current_position();
                         let _ = self.send_command(PlaybackCommand::Stop);
                     }
@@ -2311,6 +2780,7 @@ impl PlaybackController {
             return Vec::new();
         }
         if self.state.snapshot.source.is_some() {
+            self.flush_watch_time();
             self.save_current_position();
             let _ = self.send_command(PlaybackCommand::Stop);
         }
@@ -2682,8 +3152,40 @@ impl PlaybackController {
                     }
                     events.push(ControllerEvent::HistoryChanged);
                 }
+                StateEffect::RecordWatchTime {
+                    uri,
+                    title,
+                    duration,
+                    delta_secs,
+                } => {
+                    if let Err(err) = self.db.add_watch_time(&uri, &title, duration, delta_secs) {
+                        tracing::warn!(%err, "failed to record playback watch time");
+                    }
+                    events.push(ControllerEvent::HistoryChanged);
+                }
                 StateEffect::AutoAdvance => {
-                    events.extend(self.advance_after_end());
+                    if self.state.snapshot.sleep_timer.mode == SleepTimerMode::EndOfFile {
+                        let action = self.state.snapshot.sleep_timer.action;
+                        self.state.snapshot.sleep_timer.mode = SleepTimerMode::Off;
+                        match action {
+                            SleepTimerAction::Pause => {
+                                let _ = self.send_command(PlaybackCommand::Pause);
+                                events.push(ControllerEvent::StateChanged);
+                                events.push(ControllerEvent::Osd(
+                                    "Sleep timer: paused at end of file".into(),
+                                ));
+                            }
+                            SleepTimerAction::Quit => {
+                                events.push(ControllerEvent::StateChanged);
+                                events.push(ControllerEvent::Osd(
+                                    "Sleep timer: quitting at end of file".into(),
+                                ));
+                                events.push(ControllerEvent::SleepTimerTriggeredQuit);
+                            }
+                        }
+                    } else {
+                        events.extend(self.advance_after_end());
+                    }
                 }
             }
         }
@@ -2721,6 +3223,7 @@ impl PlaybackController {
         }
         self.is_shutdown = true;
         if self.state.snapshot.source.is_some() && self.state.snapshot.status.is_active() {
+            self.flush_watch_time();
             self.save_current_position();
         }
         self.save_queue_best_effort();
@@ -3867,6 +4370,7 @@ mod tests {
                 codepage: "utf-8".into(),
                 delay_step: 0.25,
                 auto_load: false,
+                ..crate::config::SubtitleConfig::default()
             },
             ..Config::default()
         };
@@ -3881,15 +4385,12 @@ mod tests {
             h.drain_commands(),
             vec![
                 PlaybackCommand::SetHwDecMode(HwDecMode::NvDec),
-                PlaybackCommand::UpdateSubtitleStyle {
-                    font: "Maple Mono".into(),
-                    font_size: 48.0,
-                    secondary_font_size: 30.0,
-                    codepage: "utf-8".into(),
-                    auto_load: false,
-                },
+                PlaybackCommand::UpdateSubtitleStyle(next.subtitles.clone()),
                 PlaybackCommand::SetVolume(55.0),
                 PlaybackCommand::SetSpeed(1.5),
+                PlaybackCommand::SetDeinterlace(next.video.deinterlace),
+                PlaybackCommand::SetToneMapping(next.video.tone_mapping),
+                PlaybackCommand::SetAudioNormalization(next.audio.normalization),
                 PlaybackCommand::UpdateNetworkConfig(next.network.clone()),
             ]
         );
@@ -4451,6 +4952,7 @@ mod tests {
                 flip_h: true,
                 flip_v: false,
                 aspect: AspectRatio::Auto,
+                ..VideoTransform::default()
             }))
         );
         h.controller.toggle_flip_vertical();
@@ -4586,6 +5088,9 @@ mod tests {
             flip_h: true,
             flip_v: true,
             aspect: AspectRatio::Ratio16x9,
+            zoom: 0.5,
+            pan_x: 0.1,
+            pan_y: -0.2,
         });
         h.controller.set_video_adjustments(VideoAdjustments {
             brightness: 20.0,
@@ -4991,5 +5496,291 @@ mod tests {
         let removed = h.controller.remove_library_folder(folder.id);
         assert!(removed.contains(&ControllerEvent::LibraryChanged));
         assert!(h.controller.library_folders().is_empty());
+    }
+
+    #[test]
+    fn watch_time_accumulates_while_playing_and_ignores_seeks() {
+        let mut state = PlayerState::new(&config());
+        let source = MediaSource::Uri("https://example.com/clip.mp4".into());
+        let _ = state.begin_load(source, None);
+        let _ = state.on_event(PlaybackEvent::MediaLoaded(metadata("clip", 300.0, true)));
+
+        // Continuous playback: 3s + 3s = 6s (>= 5s threshold -> flushes RecordWatchTime).
+        let e1 = state.on_event(PlaybackEvent::PositionChanged {
+            position: 3.0,
+            duration: 300.0,
+        });
+        assert!(
+            !e1.iter()
+                .any(|e| matches!(e, StateEffect::RecordWatchTime { .. }))
+        );
+        let e2 = state.on_event(PlaybackEvent::PositionChanged {
+            position: 6.0,
+            duration: 300.0,
+        });
+        assert!(e2.iter().any(|e| matches!(
+            e,
+            StateEffect::RecordWatchTime { delta_secs, .. } if (*delta_secs - 6.0).abs() < 1e-6
+        )));
+
+        // Large jump (> 15s) is ignored as a seek and does not inflate watch time.
+        let e3 = state.on_event(PlaybackEvent::PositionChanged {
+            position: 100.0,
+            duration: 300.0,
+        });
+        assert!(
+            !e3.iter()
+                .any(|e| matches!(e, StateEffect::RecordWatchTime { .. }))
+        );
+
+        // Explicit note_seek + backward jump also ignored.
+        state.note_seek(20.0);
+        let e4 = state.on_event(PlaybackEvent::PositionChanged {
+            position: 22.0,
+            duration: 300.0,
+        });
+        assert!(
+            !e4.iter()
+                .any(|e| matches!(e, StateEffect::RecordWatchTime { .. }))
+        );
+
+        // Pausing flushes the 2.0s pending delta.
+        let e5 = state.on_event(PlaybackEvent::StateChanged(PlaybackStatus::Paused));
+        assert!(e5.iter().any(|e| matches!(
+            e,
+            StateEffect::RecordWatchTime { delta_secs, .. } if (*delta_secs - 2.0).abs() < 1e-6
+        )));
+
+        // Position changes while paused do not accumulate watch time.
+        let _ = state.on_event(PlaybackEvent::PositionChanged {
+            position: 26.0,
+            duration: 300.0,
+        });
+        assert!(state.flush_watch_time_effect().is_none());
+    }
+
+    #[test]
+    fn sleep_timer_countdown_extend_cancel_and_expiry_actions() {
+        let mut h = Harness::new(config());
+        h.controller.load_playlist_and_play(
+            vec![
+                MediaSource::Uri("https://example.com/a.mp4".into()),
+                MediaSource::Uri("https://example.com/b.mp4".into()),
+            ],
+            0,
+        );
+        h.controller
+            .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("a", 120.0, true)));
+        let _ = h.drain_commands();
+
+        // Set 60s Pause timer, tick 20s, extend by 30s -> 70s remaining.
+        let _ = h.controller.set_sleep_timer(
+            SleepTimerMode::Duration { remaining_secs: 60 },
+            SleepTimerAction::Pause,
+        );
+        assert!(h.controller.snapshot().sleep_timer.is_active());
+        let (events, should_quit) = h.controller.tick_sleep_timer(20);
+        assert!(!should_quit);
+        assert!(events.contains(&ControllerEvent::StateChanged));
+        assert_eq!(
+            h.controller.snapshot().sleep_timer.mode,
+            SleepTimerMode::Duration { remaining_secs: 40 }
+        );
+        let _ = h.controller.extend_sleep_timer(30);
+        assert_eq!(
+            h.controller.snapshot().sleep_timer.mode,
+            SleepTimerMode::Duration { remaining_secs: 70 }
+        );
+
+        // Cancel clears the timer cleanly.
+        let _ = h.controller.cancel_sleep_timer();
+        assert!(!h.controller.snapshot().sleep_timer.is_active());
+
+        // Expire with Pause action: pauses playback and clears timer.
+        let _ = h.controller.set_sleep_timer(
+            SleepTimerMode::Duration { remaining_secs: 5 },
+            SleepTimerAction::Pause,
+        );
+        let (events, should_quit) = h.controller.tick_sleep_timer(5);
+        assert!(!should_quit);
+        assert!(!h.controller.snapshot().sleep_timer.is_active());
+        assert_eq!(h.controller.snapshot().status, PlaybackStatus::Paused);
+        assert_eq!(h.take_command(), Some(PlaybackCommand::Pause));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, ControllerEvent::Osd(m) if m.contains("paused")))
+        );
+
+        // Expire with Quit action: returns should_quit = true and SleepTimerTriggeredQuit.
+        let _ = h.controller.set_sleep_timer(
+            SleepTimerMode::Duration { remaining_secs: 3 },
+            SleepTimerAction::Quit,
+        );
+        let (events, should_quit) = h.controller.tick_sleep_timer(4);
+        assert!(should_quit);
+        assert!(!h.controller.snapshot().sleep_timer.is_active());
+        assert!(events.contains(&ControllerEvent::SleepTimerTriggeredQuit));
+    }
+
+    #[test]
+    fn sleep_timer_end_of_file_intercepts_auto_advance() {
+        let mut h = Harness::new(config());
+        h.controller.load_playlist_and_play(
+            vec![
+                MediaSource::Uri("https://example.com/1.mp4".into()),
+                MediaSource::Uri("https://example.com/2.mp4".into()),
+            ],
+            0,
+        );
+        h.controller
+            .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("1", 60.0, true)));
+        let _ = h.drain_commands();
+
+        // EOF with Pause suppresses AutoAdvance to track 2 and sends Pause.
+        let _ = h
+            .controller
+            .set_sleep_timer(SleepTimerMode::EndOfFile, SleepTimerAction::Pause);
+        let events = h.controller.handle_backend_event(PlaybackEvent::EndOfFile {
+            reason: EofReason::Eof,
+        });
+        assert!(!h.controller.snapshot().sleep_timer.is_active());
+        assert_eq!(h.controller.playlist().current_index(), Some(0));
+        let cmds = h.drain_commands();
+        assert!(cmds.contains(&PlaybackCommand::Pause));
+        assert!(
+            !cmds
+                .iter()
+                .any(|cmd| matches!(cmd, PlaybackCommand::Load { .. })),
+            "EOF sleep timer must suppress auto-advance"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, ControllerEvent::Osd(m) if m.contains("end of file")))
+        );
+
+        // EOF with Quit emits SleepTimerTriggeredQuit and suppresses AutoAdvance.
+        h.controller
+            .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("1", 60.0, true)));
+        let _ = h.drain_commands();
+        let _ = h
+            .controller
+            .set_sleep_timer(SleepTimerMode::EndOfFile, SleepTimerAction::Quit);
+        let events = h.controller.handle_backend_event(PlaybackEvent::EndOfFile {
+            reason: EofReason::Eof,
+        });
+        assert!(!h.controller.snapshot().sleep_timer.is_active());
+        assert!(events.contains(&ControllerEvent::SleepTimerTriggeredQuit));
+        assert!(
+            !h.drain_commands()
+                .iter()
+                .any(|cmd| matches!(cmd, PlaybackCommand::Load { .. }))
+        );
+    }
+
+    #[test]
+    fn phase_5_av_subtitle_audio_device_and_stats_controller_commands() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.toml");
+        let mut h = Harness::with_config_path(config(), config_path.clone());
+
+        // Zoom & pan adjust + reset.
+        let _ = h.controller.adjust_video_zoom(0.5);
+        assert_eq!(h.controller.snapshot().video_transform.zoom, 0.5);
+        assert_eq!(h.controller.snapshot().video_transform.zoom_percent(), 141);
+        let _ = h.controller.adjust_video_pan(0.2, -0.1);
+        assert_eq!(h.controller.snapshot().video_transform.pan_x, 0.2);
+        assert_eq!(h.controller.snapshot().video_transform.pan_y, -0.1);
+        let _ = h.controller.reset_video_zoom();
+        assert_eq!(h.controller.snapshot().video_transform.zoom, 0.0);
+        let _ = h.controller.reset_video_pan();
+        assert!(h.controller.snapshot().video_transform.is_default());
+
+        // Deinterlace & tone mapping persist to config.
+        let _ = h.controller.cycle_deinterlace();
+        assert_eq!(h.controller.snapshot().deinterlace, DeinterlaceMode::Auto);
+        let _ = h.controller.set_tone_mapping(ToneMappingMode::Spline);
+        assert_eq!(
+            h.controller.snapshot().tone_mapping,
+            ToneMappingMode::Spline
+        );
+
+        // Live subtitle scale & pos update snapshot + config + send UpdateSubtitleStyle.
+        let _ = h.controller.adjust_subtitle_scale(0.25);
+        assert_eq!(h.controller.snapshot().subtitle_scale, 1.25);
+        let _ = h.controller.adjust_subtitle_pos(-10);
+        assert_eq!(h.controller.snapshot().subtitle_pos, 90);
+        let _ = h.controller.reset_subtitle_scale();
+        assert_eq!(h.controller.snapshot().subtitle_scale, 1.0);
+        let _ = h.controller.reset_subtitle_pos();
+        assert_eq!(h.controller.snapshot().subtitle_pos, 100);
+
+        // Audio device & loudness normalization.
+        let _ = h
+            .controller
+            .handle_backend_event(PlaybackEvent::AudioDevicesUpdated {
+                devices: vec![
+                    AudioDeviceInfo {
+                        name: "auto".into(),
+                        description: "Autoselect device".into(),
+                    },
+                    AudioDeviceInfo {
+                        name: "pipewire/hdmi".into(),
+                        description: "HDMI Audio".into(),
+                    },
+                ],
+                active: "auto".into(),
+            });
+        assert_eq!(h.controller.snapshot().audio_devices.len(), 2);
+        let _ = h.controller.set_audio_device("pipewire/hdmi");
+        assert_eq!(h.controller.snapshot().active_audio_device, "pipewire/hdmi");
+        let _ = h
+            .controller
+            .set_audio_normalization(AudioNormalization::EbuR128);
+        assert_eq!(
+            h.controller.snapshot().audio_normalization,
+            AudioNormalization::EbuR128
+        );
+        let _ = h.controller.refresh_audio_devices();
+
+        let cmds = h.drain_commands();
+        assert!(cmds.contains(&PlaybackCommand::SetDeinterlace(DeinterlaceMode::Auto)));
+        assert!(cmds.contains(&PlaybackCommand::SetToneMapping(ToneMappingMode::Spline)));
+        assert!(cmds.contains(&PlaybackCommand::SetAudioDevice("pipewire/hdmi".into())));
+        assert!(cmds.contains(&PlaybackCommand::SetAudioNormalization(
+            AudioNormalization::EbuR128
+        )));
+        assert!(cmds.contains(&PlaybackCommand::RefreshAudioDevices));
+
+        let persisted = Config::load_from(&config_path).unwrap();
+        assert_eq!(persisted.video.deinterlace, DeinterlaceMode::Auto);
+        assert_eq!(persisted.video.tone_mapping, ToneMappingMode::Spline);
+        assert_eq!(
+            persisted.audio.output_device.as_deref(),
+            Some("pipewire/hdmi")
+        );
+        assert_eq!(persisted.audio.normalization, AudioNormalization::EbuR128);
+
+        // Watch stats controller accessors & reset.
+        h.controller.load_playlist_and_play(
+            vec![MediaSource::Uri("https://example.com/stats.mp4".into())],
+            0,
+        );
+        h.controller
+            .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("stats", 120.0, true)));
+        h.controller
+            .handle_backend_event(PlaybackEvent::PositionChanged {
+                position: 6.0,
+                duration: 120.0,
+            });
+        let summary = h.controller.playback_stats();
+        assert!((summary.total_watch_secs - 6.0).abs() < 1e-6);
+        assert_eq!(summary.total_plays, 1);
+        let reset_events = h.controller.reset_watch_stats();
+        assert!(reset_events.contains(&ControllerEvent::HistoryChanged));
+        let cleared = h.controller.playback_stats();
+        assert_eq!(cleared.total_watch_secs, 0.0);
+        assert_eq!(cleared.total_plays, 0);
     }
 }

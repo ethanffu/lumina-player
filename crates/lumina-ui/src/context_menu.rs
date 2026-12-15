@@ -52,7 +52,7 @@ pub fn clamp_menu_position(
 /// Conservative menu-size estimate used for viewport clamping. The rendered
 /// panel is additionally capped to the viewport height and scrolls if needed.
 pub fn estimated_menu_size(audio_mode: bool) -> Size<Pixels> {
-    let rows: f32 = if audio_mode { 24.0 } else { 23.0 };
+    let rows: f32 = if audio_mode { 25.0 } else { 24.0 };
     let headers: f32 = 5.0;
     let separators: f32 = 4.0;
     let height = CONTEXT_MENU_PADDING * 2.0
@@ -335,6 +335,13 @@ pub(crate) fn render_context_menu(
             move |this, _window, cx| this.open_hud_menu(kind, cx),
         ));
     }
+    rows.push(context_item(
+        "ctx-menu-sleep-timer",
+        t(Key::CtxSleepTimer),
+        shortcut_hint(view, "toggle_sleep_timer"),
+        cx,
+        |this, _window, cx| this.open_hud_menu(MenuKind::SleepTimer, cx),
+    ));
     rows.push(context_separator());
 
     rows.push(context_header(t(Key::CtxWindowApp)));
@@ -519,9 +526,9 @@ mod tests {
         assert_eq!(video.width, px(CONTEXT_MENU_WIDTH));
         assert!(audio.height > video.height);
         assert!(video.height > px(600.));
-        // Phase 4 added Search, Favorite and Mini Player entries (23/24 rows).
+        // Phase 5 added Sleep Timer entry (24/25 rows).
         let expected_video_height = CONTEXT_MENU_PADDING * 2.0
-            + 23.0 * CONTEXT_MENU_ROW_HEIGHT
+            + 24.0 * CONTEXT_MENU_ROW_HEIGHT
             + 5.0 * CONTEXT_MENU_HEADER_HEIGHT
             + 4.0 * CONTEXT_MENU_SEPARATOR_HEIGHT;
         assert_eq!(video.height, px(expected_video_height));

@@ -20,9 +20,10 @@ use gpui_component::switch::Switch;
 use lumina_core::backend::SPEED_PRESETS;
 use lumina_core::config::{ScreenshotConfig, default_keybindings, screenshot_dir};
 use lumina_core::{
-    AccentColor, AppThemeMode, Config, GlobalSearchHit, GlobalSearchKind, HwDecMode, Language,
-    NetworkConfig, RepeatMode, ScreenshotFormat, StreamQuality, detect_ytdl_binary, format_speed,
-    parse_custom_headers, resolve_ytdl_playlist,
+    AccentColor, AppThemeMode, AudioNormalization, Config, DeinterlaceMode, GlobalSearchHit,
+    GlobalSearchKind, HwDecMode, Language, NetworkConfig, RepeatMode, ScreenshotFormat,
+    StreamQuality, ToneMappingMode, detect_ytdl_binary, format_speed, parse_custom_headers,
+    resolve_ytdl_playlist,
 };
 
 use crate::i18n::{self, Key, Locale, quality_label, shortcut_label};
@@ -81,6 +82,13 @@ pub(crate) const ACTION_LABELS: &[(&str, &str)] = &[
     ("toggle_mini_player", "Toggle Mini Player"),
     ("global_search", "Global Search"),
     ("toggle_favorite", "Toggle Favorite"),
+    ("zoom_in", "Zoom In"),
+    ("zoom_out", "Zoom Out"),
+    ("zoom_reset", "Reset Zoom"),
+    ("cycle_deinterlace", "Cycle Deinterlace"),
+    ("subtitle_scale_up", "Subtitle Scale Up"),
+    ("subtitle_scale_down", "Subtitle Scale Down"),
+    ("toggle_sleep_timer", "Toggle Sleep Timer"),
 ];
 
 const CODEPAGES: &[&str] = &["uchardet", "utf-8", "gb18030", "big5", "shift_jis"];
@@ -90,6 +98,16 @@ const CACHE_PRESETS: &[u32] = &[32, 64, 128, 256, 512];
 const READAHEAD_PRESETS: &[u32] = &[15, 30, 60, 120];
 const HUD_OPACITY_PRESETS: &[f32] = &[0.60, 0.75, 0.85, 0.95];
 const HUD_AUTO_HIDE_PRESETS: &[f32] = &[1.5, 2.5, 4.0, 6.0];
+const SUB_COLOR_PRESETS: &[(&str, Key, u32)] = &[
+    ("#FFFFFF", Key::SubColorWhite, 0xffffff),
+    ("#FFE066", Key::SubColorWarmYellow, 0xffe066),
+    ("#7DD3FC", Key::SubColorSky, 0x7dd3fc),
+    ("#86EFAC", Key::SubColorMint, 0x86efac),
+];
+const SUB_BORDER_SIZE_PRESETS: &[f32] = &[0.0, 1.5, 2.5, 4.0];
+const SUB_BG_OPACITY_PRESETS: &[f32] = &[0.0, 0.35, 0.60, 0.80];
+const SUB_SCALE_PRESETS: &[f32] = &[0.75, 1.0, 1.25, 1.5];
+const SUB_POS_PRESETS: &[u8] = &[85, 92, 100];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PlaylistNamePurpose {
@@ -105,6 +123,7 @@ pub(crate) enum SettingsTab {
     Network,
     Appearance,
     Shortcuts,
+    Stats,
 }
 
 pub(crate) struct OpenUrlModal {
@@ -129,6 +148,9 @@ pub(crate) struct BookmarkLabelModal {
 pub(crate) struct SettingsModal {
     pub tab: SettingsTab,
     pub hwdec: HwDecMode,
+    pub deinterlace: DeinterlaceMode,
+    pub tone_mapping: ToneMappingMode,
+    pub audio_normalization: AudioNormalization,
     pub resume_playback: bool,
     pub seek_thumbnails: bool,
     pub repeat_mode: RepeatMode,
@@ -140,6 +162,13 @@ pub(crate) struct SettingsModal {
     pub subtitle_secondary_font_size: f32,
     pub subtitle_codepage: String,
     pub subtitle_delay_step: f64,
+    pub subtitle_scale: f32,
+    pub subtitle_pos: u8,
+    pub subtitle_color: String,
+    pub subtitle_border_size: f32,
+    pub subtitle_bg_opacity: f32,
+    pub subtitle_bold: bool,
+    pub subtitle_override_ass: bool,
     pub screenshot_directory: Option<PathBuf>,
     pub screenshot_format: ScreenshotFormat,
     // Network tab
@@ -159,6 +188,8 @@ pub(crate) struct SettingsModal {
     pub hud_opacity: f32,
     pub hud_auto_hide_secs: f32,
     pub mini_player_always_on_top: bool,
+    // Stats tab
+    pub confirm_reset_stats: bool,
     pub shortcut_inputs: Vec<(String, String, Entity<InputState>)>,
     pub _subscriptions: Vec<Subscription>,
 }
@@ -662,6 +693,66 @@ fn render_playback_tab(
         })
         .collect::<Vec<_>>();
 
+    let deinterlace_modes = DeinterlaceMode::ALL
+        .into_iter()
+        .enumerate()
+        .map(|(index, mode)| {
+            let selected = settings.deinterlace == mode;
+            choice_button(
+                ("settings-deinterlace", index),
+                i18n::deinterlace_label(locale, mode),
+                selected,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(Modal::Settings(settings)) = &mut this.modal {
+                    settings.deinterlace = mode;
+                }
+                cx.notify();
+            }))
+        })
+        .collect::<Vec<_>>();
+
+    let tone_mapping_modes = ToneMappingMode::ALL
+        .into_iter()
+        .enumerate()
+        .map(|(index, mode)| {
+            let selected = settings.tone_mapping == mode;
+            choice_button(
+                ("settings-tone-mapping", index),
+                i18n::tone_mapping_label(locale, mode),
+                selected,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(Modal::Settings(settings)) = &mut this.modal {
+                    settings.tone_mapping = mode;
+                }
+                cx.notify();
+            }))
+        })
+        .collect::<Vec<_>>();
+
+    let audio_norm_modes = AudioNormalization::ALL
+        .into_iter()
+        .enumerate()
+        .map(|(index, mode)| {
+            let selected = settings.audio_normalization == mode;
+            choice_button(
+                ("settings-audio-norm", index),
+                i18n::audio_norm_label(locale, mode),
+                selected,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(Modal::Settings(settings)) = &mut this.modal {
+                    settings.audio_normalization = mode;
+                }
+                cx.notify();
+            }))
+        })
+        .collect::<Vec<_>>();
+
     let repeat_modes = RepeatMode::ALL
         .into_iter()
         .enumerate()
@@ -862,6 +953,36 @@ fn render_playback_tab(
                 .gap(px(6.))
                 .children(speed_presets),
         )
+        .child(section_label(i18n::translate(locale, Key::Deinterlace)))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(deinterlace_modes),
+        )
+        .child(section_label(i18n::translate(locale, Key::HdrToneMapping)))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(tone_mapping_modes),
+        )
+        .child(section_label(i18n::translate(
+            locale,
+            Key::AudioNormalization,
+        )))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(audio_norm_modes),
+        )
         .child(section_label(i18n::translate(
             locale,
             Key::SettingsScreenshots,
@@ -1048,6 +1169,133 @@ fn render_subtitles_tab(
         },
     );
 
+    let color_swatches = SUB_COLOR_PRESETS
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(index, (hex, label_key, color_u32))| {
+            let selected = settings.subtitle_color.eq_ignore_ascii_case(hex);
+            div()
+                .id(("settings-sub-color", index))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(3.))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(Modal::Settings(settings)) = &mut this.modal {
+                        settings.subtitle_color = hex.to_string();
+                    }
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .size(px(24.))
+                        .rounded_full()
+                        .bg(rgb(color_u32))
+                        .border_2()
+                        .border_color(if selected {
+                            palette.accent
+                        } else {
+                            hsla(0.0, 0.0, 1.0, 0.22)
+                        })
+                        .when(selected, |el| el.shadow_lg()),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.))
+                        .text_color(if selected { TEXT } else { TEXT_MUTED })
+                        .child(i18n::translate(locale, label_key)),
+                )
+                .into_any_element()
+        })
+        .collect::<Vec<_>>();
+
+    let border_chips = SUB_BORDER_SIZE_PRESETS
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(index, size)| {
+            let selected = (settings.subtitle_border_size - size).abs() < 0.05;
+            let label = if size == 0.0 {
+                "0".to_string()
+            } else {
+                format!("{size:.1}")
+            };
+            choice_button(("settings-sub-border", index), label, selected, palette).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    if let Some(Modal::Settings(settings)) = &mut this.modal {
+                        settings.subtitle_border_size = size;
+                    }
+                    cx.notify();
+                }),
+            )
+        })
+        .collect::<Vec<_>>();
+
+    let bg_opacity_chips = SUB_BG_OPACITY_PRESETS
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(index, opacity)| {
+            let selected = (settings.subtitle_bg_opacity - opacity).abs() < 0.02;
+            choice_button(
+                ("settings-sub-bg-opacity", index),
+                format!("{:.0}%", opacity * 100.0),
+                selected,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(Modal::Settings(settings)) = &mut this.modal {
+                    settings.subtitle_bg_opacity = opacity;
+                }
+                cx.notify();
+            }))
+        })
+        .collect::<Vec<_>>();
+
+    let scale_chips = SUB_SCALE_PRESETS
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(index, scale)| {
+            let selected = (settings.subtitle_scale - scale).abs() < 0.02;
+            choice_button(
+                ("settings-sub-scale", index),
+                format!("{:.0}%", scale * 100.0),
+                selected,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(Modal::Settings(settings)) = &mut this.modal {
+                    settings.subtitle_scale = scale;
+                }
+                cx.notify();
+            }))
+        })
+        .collect::<Vec<_>>();
+
+    let pos_chips = SUB_POS_PRESETS
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(index, pos)| {
+            let selected = settings.subtitle_pos == pos;
+            choice_button(
+                ("settings-sub-pos", index),
+                format!("{pos}%"),
+                selected,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(Modal::Settings(settings)) = &mut this.modal {
+                    settings.subtitle_pos = pos;
+                }
+                cx.notify();
+            }))
+        })
+        .collect::<Vec<_>>();
+
     div()
         .id("settings-panel-subtitles")
         .flex_1()
@@ -1148,6 +1396,116 @@ fn render_subtitles_tab(
                 .flex_wrap()
                 .gap(px(6.))
                 .children(delay_steps),
+        )
+        .child(section_label(i18n::translate(
+            locale,
+            Key::SettingsSubtitleColor,
+        )))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(14.))
+                .children(color_swatches),
+        )
+        .child(section_label(i18n::translate(
+            locale,
+            Key::SettingsSubtitleBorderSize,
+        )))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(border_chips),
+        )
+        .child(section_label(i18n::translate(
+            locale,
+            Key::SettingsSubtitleBgOpacity,
+        )))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(bg_opacity_chips),
+        )
+        .child(section_label(i18n::translate(
+            locale,
+            Key::SettingsSubtitleScale,
+        )))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(scale_chips),
+        )
+        .child(section_label(i18n::translate(
+            locale,
+            Key::SettingsSubtitlePosition,
+        )))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(pos_chips),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .py(px(2.))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(TEXT)
+                        .child(i18n::translate(locale, Key::SettingsSubtitleBold)),
+                )
+                .child(
+                    Switch::new("settings-sub-bold")
+                        .checked(settings.subtitle_bold)
+                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                            if let Some(Modal::Settings(settings)) = &mut this.modal {
+                                settings.subtitle_bold = *checked;
+                            }
+                            cx.notify();
+                        })),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .py(px(2.))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(TEXT)
+                        .child(i18n::translate(locale, Key::SettingsSubtitleOverrideAss)),
+                )
+                .child(
+                    Switch::new("settings-sub-override-ass")
+                        .checked(settings.subtitle_override_ass)
+                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                            if let Some(Modal::Settings(settings)) = &mut this.modal {
+                                settings.subtitle_override_ass = *checked;
+                            }
+                            cx.notify();
+                        })),
+                ),
         )
         .into_any_element()
 }
@@ -1690,6 +2048,281 @@ fn render_shortcuts_tab(
         .into_any_element()
 }
 
+fn format_watch_duration(locale: Locale, secs: f64) -> String {
+    let total = if secs.is_finite() && secs > 0.0 {
+        secs.round() as u64
+    } else {
+        0
+    };
+    let hours = total / 3600;
+    let minutes = (total % 3600) / 60;
+    let seconds = total % 60;
+    if hours > 0 {
+        locale.fmt(
+            Key::StatsDurationHoursMins,
+            &[&hours.to_string(), &minutes.to_string()],
+        )
+    } else if minutes > 0 {
+        locale.fmt(
+            Key::StatsDurationMinsSecs,
+            &[&minutes.to_string(), &seconds.to_string()],
+        )
+    } else {
+        locale.fmt(Key::StatsDurationSecs, &[&seconds.to_string()])
+    }
+}
+
+fn stat_card(label: &str, value: String, palette: UiPalette) -> AnyElement {
+    div()
+        .w(px(148.))
+        .px(px(12.))
+        .py(px(10.))
+        .rounded_lg()
+        .bg(hsla(0.0, 0.0, 1.0, 0.05))
+        .border_1()
+        .border_color(BORDER)
+        .flex()
+        .flex_col()
+        .gap(px(3.))
+        .child(
+            div()
+                .text_size(px(10.5))
+                .text_color(TEXT_MUTED)
+                .child(label.to_string()),
+        )
+        .child(
+            div()
+                .text_size(px(15.))
+                .font_weight(FontWeight::BOLD)
+                .text_color(palette.accent)
+                .child(value),
+        )
+        .into_any_element()
+}
+
+fn render_stats_tab(
+    view: &PlayerView,
+    settings: &SettingsModal,
+    locale: Locale,
+    palette: UiPalette,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    let stats = view.controller.playback_stats();
+    let cards = vec![
+        stat_card(
+            i18n::translate(locale, Key::StatsSummaryWatchTime),
+            format_watch_duration(locale, stats.total_watch_secs),
+            palette,
+        ),
+        stat_card(
+            i18n::translate(locale, Key::StatsSummaryTotalPlays),
+            stats.total_plays.to_string(),
+            palette,
+        ),
+        stat_card(
+            i18n::translate(locale, Key::StatsSummaryUniqueItems),
+            stats.unique_items.to_string(),
+            palette,
+        ),
+        stat_card(
+            i18n::translate(locale, Key::StatsSummaryLibraryVideos),
+            stats.library_videos.to_string(),
+            palette,
+        ),
+        stat_card(
+            i18n::translate(locale, Key::StatsSummaryLibraryAudios),
+            stats.library_audios.to_string(),
+            palette,
+        ),
+        stat_card(
+            i18n::translate(locale, Key::StatsSummaryFavorites),
+            stats.favorite_count.to_string(),
+            palette,
+        ),
+        stat_card(
+            i18n::translate(locale, Key::StatsSummaryBookmarks),
+            stats.bookmark_count.to_string(),
+            palette,
+        ),
+    ];
+
+    let top_list = if stats.top_played.is_empty() {
+        div()
+            .py(px(14.))
+            .text_size(px(12.))
+            .text_color(TEXT_MUTED)
+            .child(i18n::translate(locale, Key::StatsTopPlayedEmpty))
+            .into_any_element()
+    } else {
+        let rows = stats
+            .top_played
+            .into_iter()
+            .enumerate()
+            .map(|(index, item)| {
+                let source = item.source();
+                let title = if item.title.trim().is_empty() {
+                    source.display_name()
+                } else {
+                    item.title.clone()
+                };
+                let plays_text = if item.play_count == 1 {
+                    locale.fmt(Key::PlayCountOne, &[&item.play_count.to_string()])
+                } else {
+                    locale.fmt(Key::PlayCountMany, &[&item.play_count.to_string()])
+                };
+                let watch_text = format_watch_duration(locale, item.total_watch_secs);
+                div()
+                    .id(("settings-top-played", index))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(10.))
+                    .py(px(7.))
+                    .rounded_md()
+                    .bg(hsla(0.0, 0.0, 1.0, 0.04))
+                    .border_1()
+                    .border_color(BORDER)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(hsla(0.0, 0.0, 1.0, 0.11)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.close_modal(window, cx);
+                        let events = this.controller.open_source(source.clone());
+                        this.apply_and_show(events, cx);
+                    }))
+                    .child(
+                        div()
+                            .w(px(22.))
+                            .flex_shrink_0()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(palette.accent)
+                            .child(format!("#{}", index + 1)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_size(px(12.5))
+                            .text_color(TEXT)
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(11.))
+                            .text_color(TEXT_MUTED)
+                            .child(format!("{plays_text} · {watch_text}")),
+                    )
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(5.))
+            .children(rows)
+            .into_any_element()
+    };
+
+    let reset_section = if settings.confirm_reset_stats {
+        div()
+            .pt(px(8.))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(px(12.))
+                    .text_color(DANGER)
+                    .child(i18n::translate(locale, Key::StatsResetConfirmPrompt)),
+            )
+            .child(
+                modal_button(
+                    "settings-stats-reset-cancel",
+                    i18n::translate(locale, Key::Cancel),
+                    false,
+                    palette,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    if let Some(Modal::Settings(settings)) = &mut this.modal {
+                        settings.confirm_reset_stats = false;
+                    }
+                    cx.notify();
+                })),
+            )
+            .child(
+                modal_button(
+                    "settings-stats-reset-confirm",
+                    i18n::translate(locale, Key::StatsResetConfirm),
+                    false,
+                    palette,
+                )
+                .border_color(DANGER)
+                .text_color(DANGER)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    if let Some(Modal::Settings(settings)) = &mut this.modal {
+                        settings.confirm_reset_stats = false;
+                    }
+                    let events = this.controller.reset_watch_stats();
+                    this.apply_and_show(events, cx);
+                })),
+            )
+            .into_any_element()
+    } else {
+        div()
+            .pt(px(8.))
+            .flex()
+            .flex_row()
+            .justify_end()
+            .child(
+                modal_button(
+                    "settings-stats-reset",
+                    i18n::translate(locale, Key::StatsResetButton),
+                    false,
+                    palette,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    if let Some(Modal::Settings(settings)) = &mut this.modal {
+                        settings.confirm_reset_stats = true;
+                    }
+                    cx.notify();
+                })),
+            )
+            .into_any_element()
+    };
+
+    div()
+        .id("settings-panel-stats")
+        .flex_1()
+        .min_h(px(0.))
+        .overflow_y_scroll()
+        .px(px(18.))
+        .pb(px(12.))
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(8.))
+                .children(cards),
+        )
+        .child(section_label(i18n::translate(locale, Key::StatsTopPlayed)))
+        .child(top_list)
+        .child(reset_section)
+        .into_any_element()
+}
+
 fn render_settings(
     view: &PlayerView,
     modal: &SettingsModal,
@@ -1703,6 +2336,7 @@ fn render_settings(
         (SettingsTab::Network, Key::TabNetwork),
         (SettingsTab::Appearance, Key::TabAppearance),
         (SettingsTab::Shortcuts, Key::TabShortcuts),
+        (SettingsTab::Stats, Key::TabStats),
     ]
     .into_iter()
     .enumerate()
@@ -1717,6 +2351,9 @@ fn render_settings(
         .on_click(cx.listener(move |this, _, _, cx| {
             if let Some(Modal::Settings(settings)) = &mut this.modal {
                 settings.tab = tab;
+                if tab != SettingsTab::Stats {
+                    settings.confirm_reset_stats = false;
+                }
             }
             cx.notify();
         }))
@@ -1729,6 +2366,7 @@ fn render_settings(
         SettingsTab::Network => render_network_tab(modal, locale, palette, cx),
         SettingsTab::Appearance => render_appearance_tab(modal, locale, palette, cx),
         SettingsTab::Shortcuts => render_shortcuts_tab(modal, locale, palette, cx),
+        SettingsTab::Stats => render_stats_tab(view, modal, locale, palette, cx),
     };
 
     let body = div()
@@ -2310,6 +2948,9 @@ impl PlayerView {
         self.modal = Some(Modal::Settings(Box::new(SettingsModal {
             tab: SettingsTab::Playback,
             hwdec: config.hwdec,
+            deinterlace: config.video.deinterlace,
+            tone_mapping: config.video.tone_mapping,
+            audio_normalization: config.audio.normalization,
             resume_playback: config.resume_playback,
             seek_thumbnails: config.seek_thumbnails,
             repeat_mode: config.default_repeat_mode,
@@ -2321,6 +2962,13 @@ impl PlayerView {
             subtitle_secondary_font_size: config.subtitles.secondary_font_size,
             subtitle_codepage: config.subtitles.codepage.clone(),
             subtitle_delay_step: config.subtitles.delay_step,
+            subtitle_scale: config.subtitles.scale,
+            subtitle_pos: config.subtitles.pos,
+            subtitle_color: config.subtitles.color.clone(),
+            subtitle_border_size: config.subtitles.border_size,
+            subtitle_bg_opacity: config.subtitles.bg_opacity,
+            subtitle_bold: config.subtitles.bold,
+            subtitle_override_ass: config.subtitles.override_ass,
             screenshot_directory: config.screenshots.directory.clone(),
             screenshot_format: config.screenshots.format,
             ytdl_enabled: config.network.ytdl_enabled,
@@ -2338,6 +2986,7 @@ impl PlayerView {
             hud_opacity: config.appearance.hud_opacity,
             hud_auto_hide_secs: config.appearance.hud_auto_hide_secs,
             mini_player_always_on_top: config.appearance.mini_player_always_on_top,
+            confirm_reset_stats: false,
             shortcut_inputs,
             _subscriptions: subscriptions,
         })));
@@ -2495,6 +3144,9 @@ impl PlayerView {
             return;
         };
         settings.hwdec = defaults.hwdec;
+        settings.deinterlace = defaults.video.deinterlace;
+        settings.tone_mapping = defaults.video.tone_mapping;
+        settings.audio_normalization = defaults.audio.normalization;
         settings.resume_playback = defaults.resume_playback;
         settings.seek_thumbnails = defaults.seek_thumbnails;
         settings.repeat_mode = defaults.default_repeat_mode;
@@ -2505,6 +3157,13 @@ impl PlayerView {
         settings.subtitle_secondary_font_size = defaults.subtitles.secondary_font_size;
         settings.subtitle_codepage = defaults.subtitles.codepage.clone();
         settings.subtitle_delay_step = defaults.subtitles.delay_step;
+        settings.subtitle_scale = defaults.subtitles.scale;
+        settings.subtitle_pos = defaults.subtitles.pos;
+        settings.subtitle_color = defaults.subtitles.color.clone();
+        settings.subtitle_border_size = defaults.subtitles.border_size;
+        settings.subtitle_bg_opacity = defaults.subtitles.bg_opacity;
+        settings.subtitle_bold = defaults.subtitles.bold;
+        settings.subtitle_override_ass = defaults.subtitles.override_ass;
         settings.screenshot_directory = defaults.screenshots.directory.clone();
         settings.screenshot_format = defaults.screenshots.format;
         settings.ytdl_enabled = defaults.network.ytdl_enabled;
@@ -2594,6 +3253,9 @@ impl PlayerView {
             if error.is_none() {
                 let font = settings.subtitle_font.read(cx).value().trim().to_string();
                 next.hwdec = settings.hwdec;
+                next.video.deinterlace = settings.deinterlace;
+                next.video.tone_mapping = settings.tone_mapping;
+                next.audio.normalization = settings.audio_normalization;
                 next.resume_playback = settings.resume_playback;
                 next.seek_thumbnails = settings.seek_thumbnails;
                 next.default_repeat_mode = settings.repeat_mode;
@@ -2605,6 +3267,13 @@ impl PlayerView {
                 next.subtitles.secondary_font_size = settings.subtitle_secondary_font_size;
                 next.subtitles.codepage = settings.subtitle_codepage.clone();
                 next.subtitles.delay_step = settings.subtitle_delay_step;
+                next.subtitles.scale = settings.subtitle_scale;
+                next.subtitles.pos = settings.subtitle_pos;
+                next.subtitles.color = settings.subtitle_color.clone();
+                next.subtitles.border_size = settings.subtitle_border_size;
+                next.subtitles.bg_opacity = settings.subtitle_bg_opacity;
+                next.subtitles.bold = settings.subtitle_bold;
+                next.subtitles.override_ass = settings.subtitle_override_ass;
                 next.screenshots.directory = settings.screenshot_directory.clone();
                 next.screenshots.format = settings.screenshot_format;
                 next.keybindings = keybindings;

@@ -17,11 +17,12 @@ use libmpv2::events::{Event, PropertyData};
 use libmpv2::{Format, Mpv, MpvInitializer};
 use libmpv2_sys as sys;
 use lumina_core::{
-    AudioEqualizer, ChapterInfo, Config, CoreError, EQ_BAND_FREQS, EofReason, HwDecMode,
-    MediaMetadata, MediaSource, MediaStats, NetworkConfig, PlaybackBackend, PlaybackCommand,
-    PlaybackEvent, PlaybackStatus, ScreenshotMode, SubtitleConfig, TrackInfo, TrackType,
-    VideoAdjustments, VideoTransform, build_mpv_http_headers, build_ytdl_raw_options,
-    clamp_audio_delay, clamp_speed, clamp_volume, detect_ytdl_binary,
+    AudioConfig, AudioDeviceInfo, AudioEqualizer, AudioNormalization, ChapterInfo, Config,
+    CoreError, DeinterlaceMode, EQ_BAND_FREQS, EofReason, HwDecMode, MediaMetadata, MediaSource,
+    MediaStats, NetworkConfig, PlaybackBackend, PlaybackCommand, PlaybackEvent, PlaybackStatus,
+    ScreenshotMode, SubtitleConfig, ToneMappingMode, TrackInfo, TrackType, VideoAdjustments,
+    VideoConfig, VideoTransform, build_mpv_http_headers, build_ytdl_raw_options, clamp_audio_delay,
+    clamp_speed, clamp_volume, detect_ytdl_binary,
 };
 use parking_lot::Mutex;
 
@@ -45,6 +46,8 @@ const OBS_PAUSED_FOR_CACHE: u64 = 8;
 const OBS_CACHE_BUFFERING: u64 = 9;
 /// `chapter` reports the current zero-based chapter index (or -1).
 const OBS_CHAPTER: u64 = 10;
+/// `audio-device` reports the active audio output device identifier.
+const OBS_AUDIO_DEVICE: u64 = 11;
 
 /// How often diagnostics are polled while a file is loaded.
 const STATS_INTERVAL: Duration = Duration::from_millis(250);
@@ -84,6 +87,10 @@ pub struct EngineConfig {
     pub volume: f64,
     pub speed: f64,
     pub subtitles: SubtitleConfig,
+    /// Video processing preferences (deinterlace, HDR tone mapping).
+    pub video: VideoConfig,
+    /// Audio output device and loudness normalization preferences.
+    pub audio: AudioConfig,
     /// Streaming, yt-dlp, proxy, headers and cache settings.
     pub network: NetworkConfig,
     /// Initial offscreen render target size in physical pixels.
@@ -109,6 +116,8 @@ impl EngineConfig {
             volume: config.volume,
             speed: config.speed,
             subtitles: config.subtitles.clone(),
+            video: config.video,
+            audio: config.audio.clone(),
             network: config.network.clone(),
             initial_viewport: (1280, 720),
             force_software_renderer: force_sw,
@@ -370,8 +379,13 @@ struct EngineState {
     video_transform: VideoTransform,
     /// Session-scoped color adjustments retained across file loads.
     video_adjustments: VideoAdjustments,
+    video_deinterlace: DeinterlaceMode,
+    tone_mapping: ToneMappingMode,
     /// Session-scoped equalizer retained across file loads.
     audio_eq: AudioEqualizer,
+    /// Session-scoped loudness normalization retained across file loads.
+    audio_normalization: AudioNormalization,
+    last_audio_devices: Option<(Vec<AudioDeviceInfo>, String)>,
     audio_delay: f64,
 }
 
@@ -396,7 +410,11 @@ impl EngineState {
             chapters: Vec::new(),
             video_transform: VideoTransform::default(),
             video_adjustments: VideoAdjustments::default(),
+            video_deinterlace: config.video.deinterlace,
+            tone_mapping: config.video.tone_mapping,
             audio_eq: AudioEqualizer::default(),
+            audio_normalization: config.audio.normalization,
+            last_audio_devices: None,
             audio_delay: 0.0,
         }
     }
@@ -498,9 +516,11 @@ pub fn detect_subtitle_font(preferred: &str) -> String {
 }
 
 fn configure_mpv(init: &MpvInitializer, config: &EngineConfig) -> Result<(), libmpv2::Error> {
-    let subtitle_font = detect_subtitle_font(&config.subtitles.font);
-    let scale = if config.subtitles.font_size > 0.0 {
-        (config.subtitles.secondary_font_size / config.subtitles.font_size).clamp(0.1, 10.0)
+    let mut subtitles = config.subtitles.clone();
+    subtitles.validate();
+    let subtitle_font = detect_subtitle_font(&subtitles.font);
+    let scale = if subtitles.font_size > 0.0 {
+        (subtitles.secondary_font_size / subtitles.font_size).clamp(0.1, 10.0)
     } else {
         1.0
     };
@@ -508,25 +528,50 @@ fn configure_mpv(init: &MpvInitializer, config: &EngineConfig) -> Result<(), lib
         ("config", "no".to_string()),
         ("vo", "libmpv".to_string()),
         ("hwdec", config.hwdec.as_mpv_value().to_string()),
+        (
+            "deinterlace",
+            config.video.deinterlace.as_mpv_value().to_string(),
+        ),
+        (
+            "tone-mapping",
+            config.video.tone_mapping.as_mpv_value().to_string(),
+        ),
+        ("hdr-compute-peak", "auto".to_string()),
         // Pitch-preserving speed changes (scaletempo2 is mpv's default filter
         // when audio-pitch-correction is enabled).
         ("audio-pitch-correction", "yes".to_string()),
         // Automatic external subtitle discovery and CJK codepage detection.
         (
             "sub-auto",
-            if config.subtitles.auto_load {
+            if subtitles.auto_load {
                 "fuzzy".to_string()
             } else {
                 "no".to_string()
             },
         ),
-        ("sub-codepage", config.subtitles.codepage.clone()),
+        ("sub-codepage", subtitles.codepage.clone()),
         ("sub-font", subtitle_font),
-        (
-            "sub-font-size",
-            format!("{:.1}", config.subtitles.font_size),
-        ),
+        ("sub-font-size", format!("{:.1}", subtitles.font_size)),
         ("secondary-sub-scale", format!("{scale:.3}")),
+        ("sub-scale", format!("{:.2}", subtitles.scale)),
+        ("sub-pos", subtitles.pos.to_string()),
+        ("sub-color", subtitles.color.clone()),
+        ("sub-border-size", format!("{:.2}", subtitles.border_size)),
+        ("sub-border-color", subtitles.border_color.clone()),
+        ("sub-back-color", subtitles.mpv_back_color()),
+        (
+            "sub-bold",
+            if subtitles.bold { "yes" } else { "no" }.to_string(),
+        ),
+        (
+            "sub-ass-override",
+            if subtitles.override_ass {
+                "force"
+            } else {
+                "yes"
+            }
+            .to_string(),
+        ),
         // Keep the last frame for the UI; we draw our own HUD/OSD.
         ("keep-open", "yes".to_string()),
         ("osc", "no".to_string()),
@@ -546,6 +591,15 @@ fn configure_mpv(init: &MpvInitializer, config: &EngineConfig) -> Result<(), lib
         ("terminal", "no".to_string()),
         ("msg-level", "all=warn".to_string()),
     ];
+    if let Some(device) = config
+        .audio
+        .output_device
+        .as_deref()
+        .map(str::trim)
+        .filter(|device| !device.is_empty())
+    {
+        options.push(("audio-device", device.to_string()));
+    }
     options.extend(network_options(&config.network));
     for (name, value) in options {
         if init.set_option(name, value).is_err() {
@@ -728,6 +782,7 @@ fn engine_thread(
         ("paused-for-cache", Format::Flag, OBS_PAUSED_FOR_CACHE),
         ("cache-buffering-state", Format::Int64, OBS_CACHE_BUFFERING),
         ("chapter", Format::Int64, OBS_CHAPTER),
+        ("audio-device", Format::String, OBS_AUDIO_DEVICE),
     ] {
         if let Err(err) = mpv.observe_property(name, format, id) {
             tracing::warn!(%err, property = name, "failed to observe libmpv property");
@@ -765,6 +820,8 @@ fn engine_thread(
         .get_property::<f64>("speed")
         .map(clamp_speed)
         .unwrap_or(state.speed);
+    apply_audio_norm_filter(&mpv, state.audio_normalization, &event_hub);
+    refresh_audio_devices(&mpv, &mut state, &event_hub, true);
 
     let mut notify_frame = |generation: u64| {
         tracing::debug!(generation, "frame published");
@@ -985,6 +1042,34 @@ fn apply_audio_eq_filter(mpv: &Mpv, eq: &AudioEqualizer, event_hub: &EventHub<Pl
     set_labeled_filter(mpv, "af", "lumina_eq", build_audio_eq_filter(eq), event_hub);
 }
 
+/// Build the labeled libmpv audio filter for loudness normalization. Uses an
+/// independent `@lumina_norm` label so it composes cleanly alongside `@lumina_eq`.
+pub fn build_audio_norm_filter(mode: AudioNormalization) -> Option<String> {
+    match mode {
+        AudioNormalization::Off => None,
+        AudioNormalization::Dynamic => {
+            Some("@lumina_norm:lavfi=[dynaudnorm=f=150:g=15]".to_string())
+        }
+        AudioNormalization::EbuR128 => {
+            Some("@lumina_norm:lavfi=[loudnorm=I=-16:TP=-1.5:LRA=11]".to_string())
+        }
+    }
+}
+
+fn apply_audio_norm_filter(
+    mpv: &Mpv,
+    mode: AudioNormalization,
+    event_hub: &EventHub<PlaybackEvent>,
+) {
+    set_labeled_filter(
+        mpv,
+        "af",
+        "lumina_norm",
+        build_audio_norm_filter(mode),
+        event_hub,
+    );
+}
+
 fn apply_flip_filters(mpv: &Mpv, transform: VideoTransform, event_hub: &EventHub<PlaybackEvent>) {
     let hflip = transform.flip_h.then(|| "@lumina_hflip:hflip".to_string());
     set_labeled_filter(mpv, "vf", "lumina_hflip", hflip, event_hub);
@@ -1198,6 +1283,9 @@ fn handle_command(
             let _ = mpv.set_property("audio-delay", 0.0);
             let _ = mpv.set_property("video-rotate", 0i64);
             let _ = mpv.set_property("video-aspect-override", "-1");
+            let _ = mpv.set_property("video-zoom", 0.0f64);
+            let _ = mpv.set_property("video-pan-x", 0.0f64);
+            let _ = mpv.set_property("video-pan-y", 0.0f64);
             let _ = mpv.set_property("ab-loop-a", "no");
             let _ = mpv.set_property("ab-loop-b", "no");
             let _ = mpv.command("vf", &["remove", "@lumina_hflip"]);
@@ -1297,31 +1385,14 @@ fn handle_command(
                 report_command_result("sub-delay", mpv.set_property("sub-delay", delay), event_hub);
             }
         }
-        PlaybackCommand::UpdateSubtitleStyle {
-            font,
-            font_size,
-            secondary_font_size,
-            codepage,
-            auto_load,
-        } => {
-            let default_font_size = SubtitleConfig::default().font_size;
-            let default_secondary = SubtitleConfig::default().secondary_font_size;
-            let font_size = if font_size.is_finite() && font_size > 0.0 {
-                font_size
-            } else {
-                default_font_size
-            };
-            let secondary = if secondary_font_size.is_finite() && secondary_font_size > 0.0 {
-                secondary_font_size
-            } else {
-                default_secondary
-            };
-            let scale = (secondary / font_size).clamp(0.1, 10.0);
-            let font = detect_subtitle_font(&font);
+        PlaybackCommand::UpdateSubtitleStyle(mut style) => {
+            style.validate();
+            let scale = (style.secondary_font_size / style.font_size).clamp(0.1, 10.0);
+            let font = detect_subtitle_font(&style.font);
             report_command_result("sub-font", mpv.set_property("sub-font", font), event_hub);
             report_command_result(
                 "sub-font-size",
-                mpv.set_property("sub-font-size", font_size as f64),
+                mpv.set_property("sub-font-size", style.font_size as f64),
                 event_hub,
             );
             report_command_result(
@@ -1331,13 +1402,56 @@ fn handle_command(
             );
             report_command_result(
                 "sub-codepage",
-                mpv.set_property("sub-codepage", codepage),
+                mpv.set_property("sub-codepage", style.codepage.as_str()),
                 event_hub,
             );
-            let auto_value = if auto_load { "fuzzy" } else { "no" };
+            let auto_value = if style.auto_load { "fuzzy" } else { "no" };
             report_command_result(
                 "sub-auto",
                 mpv.set_property("sub-auto", auto_value),
+                event_hub,
+            );
+            report_command_result(
+                "sub-scale",
+                mpv.set_property("sub-scale", style.scale as f64),
+                event_hub,
+            );
+            report_command_result(
+                "sub-pos",
+                mpv.set_property("sub-pos", i64::from(style.pos)),
+                event_hub,
+            );
+            report_command_result(
+                "sub-color",
+                mpv.set_property("sub-color", style.color.as_str()),
+                event_hub,
+            );
+            report_command_result(
+                "sub-border-size",
+                mpv.set_property("sub-border-size", style.border_size as f64),
+                event_hub,
+            );
+            report_command_result(
+                "sub-border-color",
+                mpv.set_property("sub-border-color", style.border_color.as_str()),
+                event_hub,
+            );
+            let back_color = style.mpv_back_color();
+            report_command_result(
+                "sub-back-color",
+                mpv.set_property("sub-back-color", back_color.as_str()),
+                event_hub,
+            );
+            let bold_value = if style.bold { "yes" } else { "no" };
+            report_command_result(
+                "sub-bold",
+                mpv.set_property("sub-bold", bold_value),
+                event_hub,
+            );
+            let ass_override = if style.override_ass { "force" } else { "yes" };
+            report_command_result(
+                "sub-ass-override",
+                mpv.set_property("sub-ass-override", ass_override),
                 event_hub,
             );
             if state.media_loaded && state.has_video {
@@ -1436,6 +1550,7 @@ fn handle_command(
             }
         }
         PlaybackCommand::SetVideoTransform(transform) => {
+            let transform = transform.clamped();
             state.video_transform = transform;
             report_command_result(
                 "video-rotate",
@@ -1447,6 +1562,21 @@ fn handle_command(
                 mpv.set_property("video-aspect-override", transform.aspect.mpv_value()),
                 event_hub,
             );
+            report_command_result(
+                "video-zoom",
+                mpv.set_property("video-zoom", transform.zoom),
+                event_hub,
+            );
+            report_command_result(
+                "video-pan-x",
+                mpv.set_property("video-pan-x", transform.pan_x),
+                event_hub,
+            );
+            report_command_result(
+                "video-pan-y",
+                mpv.set_property("video-pan-y", transform.pan_y),
+                event_hub,
+            );
             apply_flip_filters(mpv, transform, event_hub);
             if state.media_loaded && state.has_video {
                 state.force_redraw = true;
@@ -1456,6 +1586,28 @@ fn handle_command(
             let adjustments = adjustments.clamped();
             state.video_adjustments = adjustments;
             apply_color_properties(mpv, adjustments, Some(event_hub));
+            if state.media_loaded && state.has_video {
+                state.force_redraw = true;
+            }
+        }
+        PlaybackCommand::SetDeinterlace(mode) => {
+            state.video_deinterlace = mode;
+            report_command_result(
+                "deinterlace",
+                mpv.set_property("deinterlace", mode.as_mpv_value()),
+                event_hub,
+            );
+            if state.media_loaded && state.has_video {
+                state.force_redraw = true;
+            }
+        }
+        PlaybackCommand::SetToneMapping(mode) => {
+            state.tone_mapping = mode;
+            report_command_result(
+                "tone-mapping",
+                mpv.set_property("tone-mapping", mode.as_mpv_value()),
+                event_hub,
+            );
             if state.media_loaded && state.has_video {
                 state.force_redraw = true;
             }
@@ -1473,6 +1625,25 @@ fn handle_command(
             let eq = eq.clamped();
             state.audio_eq = eq;
             apply_audio_eq_filter(mpv, &eq, event_hub);
+        }
+        PlaybackCommand::SetAudioDevice(name) => {
+            let value = {
+                let trimmed = name.trim();
+                if trimmed.is_empty() { "auto" } else { trimmed }
+            };
+            report_command_result(
+                "audio-device",
+                mpv.set_property("audio-device", value),
+                event_hub,
+            );
+            refresh_audio_devices(mpv, state, event_hub, true);
+        }
+        PlaybackCommand::RefreshAudioDevices => {
+            refresh_audio_devices(mpv, state, event_hub, true);
+        }
+        PlaybackCommand::SetAudioNormalization(mode) => {
+            state.audio_normalization = mode;
+            apply_audio_norm_filter(mpv, mode, event_hub);
         }
         PlaybackCommand::UpdateNetworkConfig(network) => {
             apply_network_options(mpv, &network, event_hub);
@@ -1575,6 +1746,9 @@ fn handle_mpv_event(
                     event_hub.publish(&PlaybackEvent::CurrentChapterChanged(index));
                 }
             }
+            (OBS_AUDIO_DEVICE, PropertyData::Str(_)) => {
+                refresh_audio_devices(mpv, state, event_hub, false);
+            }
             (OBS_EOF_REACHED, PropertyData::Flag(true)) => {
                 // With keep-open=yes mpv keeps the last frame on screen and
                 // defers MPV_EVENT_END_FILE; report EOF as soon as the
@@ -1636,9 +1810,10 @@ fn handle_mpv_event(
                 .ok()
                 .and_then(|chapter| usize::try_from(chapter).ok());
             event_hub.publish(&PlaybackEvent::CurrentChapterChanged(initial_chapter));
-            // Session-scoped adjustments and equalizer survive file loads.
+            // Session-scoped adjustments, equalizer and loudness normalization survive file loads.
             apply_color_properties(mpv, state.video_adjustments, None);
             apply_audio_eq_filter(mpv, &state.audio_eq, event_hub);
+            apply_audio_norm_filter(mpv, state.audio_normalization, event_hub);
 
             let video_track = tracks.video.first();
             let video_codec = video_track
@@ -1980,6 +2155,99 @@ fn query_raw_chapters(mpv: &Mpv) -> Result<Vec<ChapterInfo>, String> {
     parsed
 }
 
+unsafe fn parse_audio_device_list(node: &sys::mpv_node) -> Result<Vec<AudioDeviceInfo>, String> {
+    if node.format != sys::mpv_format_MPV_FORMAT_NODE_ARRAY {
+        return Err("audio-device-list is not an array".to_string());
+    }
+    // SAFETY: format guarantees `u.list` points to a valid node list.
+    let list_ptr = unsafe { node.u.list };
+    if list_ptr.is_null() {
+        return Ok(Vec::new());
+    }
+    let list = unsafe { &*list_ptr };
+    if list.num <= 0 || list.values.is_null() {
+        return Ok(Vec::new());
+    }
+    let values = unsafe { std::slice::from_raw_parts(list.values, list.num as usize) };
+    let mut devices = Vec::with_capacity(values.len());
+    for item in values {
+        if item.format != sys::mpv_format_MPV_FORMAT_NODE_MAP {
+            continue;
+        }
+        // SAFETY: NODE_MAP guarantees `u.list` is a valid map.
+        let map_ptr = unsafe { item.u.list };
+        if map_ptr.is_null() {
+            continue;
+        }
+        let map = unsafe { &*map_ptr };
+        let Some(name) = unsafe { node_map_get(map, "name") }
+            .and_then(|node| unsafe { node_as_string(node) })
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty())
+        else {
+            continue;
+        };
+        let description = unsafe { node_map_get(map, "description") }
+            .and_then(|node| unsafe { node_as_string(node) })
+            .map(|desc| desc.trim().to_string())
+            .unwrap_or_default();
+        devices.push(AudioDeviceInfo { name, description });
+    }
+    Ok(devices)
+}
+
+/// Query `audio-device-list` as a raw `mpv_node`.
+fn query_raw_audio_devices(mpv: &Mpv) -> Result<Vec<AudioDeviceInfo>, String> {
+    let mut node = std::mem::MaybeUninit::<sys::mpv_node>::zeroed();
+    // SAFETY: valid handle, static property name, node is owned by us until
+    // mpv_free_node_contents.
+    let err = unsafe {
+        sys::mpv_get_property(
+            mpv.ctx.as_ptr(),
+            c"audio-device-list".as_ptr(),
+            sys::mpv_format_MPV_FORMAT_NODE,
+            node.as_mut_ptr() as *mut c_void,
+        )
+    };
+    if err < 0 {
+        return Err(sys::mpv_error_str(err).to_string());
+    }
+    let mut node = unsafe { node.assume_init() };
+    let parsed = unsafe { parse_audio_device_list(&node) };
+    unsafe { sys::mpv_free_node_contents(&mut node) };
+    parsed
+}
+
+fn refresh_audio_devices(
+    mpv: &Mpv,
+    state: &mut EngineState,
+    event_hub: &EventHub<PlaybackEvent>,
+    force: bool,
+) {
+    let devices = match query_raw_audio_devices(mpv) {
+        Ok(devices) => devices,
+        Err(err) => {
+            tracing::debug!(%err, "failed to query audio-device-list");
+            Vec::new()
+        }
+    };
+    let active = mpv
+        .get_property::<String>("audio-device")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "auto".to_string());
+    let changed = state
+        .last_audio_devices
+        .as_ref()
+        .map(|(last_devices, last_active)| *last_devices != devices || *last_active != active)
+        .unwrap_or(true);
+    if force || changed {
+        state.last_audio_devices = Some((devices.clone(), active.clone()));
+        event_hub.publish(&PlaybackEvent::AudioDevicesUpdated { devices, active });
+    }
+}
+
 /// Query `track-list` as a raw `mpv_node` (the safe libmpv2 API panics on
 /// NODE property changes, and exposes no typed TrackList getter).
 fn query_raw_tracks(mpv: &Mpv) -> Result<Vec<RawTrack>, String> {
@@ -2175,6 +2443,32 @@ fn build_stats(mpv: &Mpv, renderer_name: &str) -> MediaStats {
         .get_property::<i64>("video-bitrate")
         .ok()
         .and_then(|rate| u64::try_from(rate).ok());
+    let color_primaries = mpv
+        .get_property::<String>("video-params/primaries")
+        .unwrap_or_default();
+    let color_transfer = mpv
+        .get_property::<String>("video-params/gamma")
+        .unwrap_or_default();
+    let active_device = mpv
+        .get_property::<String>("audio-device")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    let current_ao = mpv
+        .get_property::<String>("current-ao")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    let audio_device = match (active_device, current_ao) {
+        (Some(dev), Some(ao)) if dev == "auto" => format!("auto ({ao})"),
+        (Some(dev), _) => dev,
+        (None, Some(ao)) => ao,
+        (None, None) => String::new(),
+    };
+    let cache_duration_secs = mpv
+        .get_property::<f64>("demuxer-cache-duration")
+        .ok()
+        .filter(|secs| secs.is_finite() && *secs >= 0.0);
     MediaStats {
         video_codec,
         video_width,
@@ -2190,6 +2484,10 @@ fn build_stats(mpv: &Mpv, renderer_name: &str) -> MediaStats {
         audio_bitrate,
         video_bitrate,
         renderer: renderer_name.to_string(),
+        color_primaries,
+        color_transfer,
+        audio_device,
+        cache_duration_secs,
     }
 }
 
@@ -2273,6 +2571,19 @@ mod tests {
             bands: [0.0; 5],
         };
         assert_eq!(build_audio_eq_filter(&flat), None);
+    }
+
+    #[test]
+    fn audio_norm_filter_builds_independent_labeled_lavfi() {
+        assert_eq!(build_audio_norm_filter(AudioNormalization::Off), None);
+        assert_eq!(
+            build_audio_norm_filter(AudioNormalization::Dynamic),
+            Some("@lumina_norm:lavfi=[dynaudnorm=f=150:g=15]".to_string())
+        );
+        assert_eq!(
+            build_audio_norm_filter(AudioNormalization::EbuR128),
+            Some("@lumina_norm:lavfi=[loudnorm=I=-16:TP=-1.5:LRA=11]".to_string())
+        );
     }
 
     #[test]

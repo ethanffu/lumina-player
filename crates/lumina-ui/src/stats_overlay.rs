@@ -1,7 +1,9 @@
 //! Toggleable (`I`) media / hardware-decoding diagnostics overlay.
 
 use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, hsla, px, rgb};
-use lumina_core::{MediaSource, PlaybackStatus, PlayerSnapshot, format_duration};
+use lumina_core::{
+    MediaSource, PlaybackStatus, PlayerSnapshot, SleepTimerAction, SleepTimerMode, format_duration,
+};
 
 use crate::i18n::{self, Key, Locale};
 use crate::theme::UiPalette;
@@ -112,7 +114,54 @@ pub fn render_stats_overlay(
         })
         .unwrap_or_else(|| "—".to_string());
 
-    div()
+    let color_hdr = {
+        let primaries = stats.color_primaries.trim();
+        let transfer = stats.color_transfer.trim();
+        let is_hdr = transfer.eq_ignore_ascii_case("pq") || transfer.eq_ignore_ascii_case("hlg");
+        match (primaries.is_empty(), transfer.is_empty()) {
+            (true, true) => "—".to_string(),
+            (false, true) => primaries.to_string(),
+            (true, false) => {
+                if is_hdr {
+                    format!("{transfer} (HDR)")
+                } else {
+                    transfer.to_string()
+                }
+            }
+            (false, false) => {
+                if is_hdr {
+                    format!("{primaries} / {transfer} (HDR)")
+                } else {
+                    format!("{primaries} / {transfer}")
+                }
+            }
+        }
+    };
+
+    let audio_device = if !stats.audio_device.trim().is_empty() {
+        stats.audio_device.clone()
+    } else if !snapshot.active_audio_device.trim().is_empty() {
+        snapshot.active_audio_device.clone()
+    } else {
+        "—".to_string()
+    };
+
+    let sleep_timer_line = if snapshot.sleep_timer.is_active() {
+        let action = match snapshot.sleep_timer.action {
+            SleepTimerAction::Pause => t(Key::SleepTimerPause),
+            SleepTimerAction::Quit => t(Key::SleepTimerQuit),
+        };
+        let detail = match snapshot.sleep_timer.mode {
+            SleepTimerMode::Duration { remaining_secs } => format_duration(remaining_secs as f64),
+            SleepTimerMode::EndOfFile => t(Key::SleepTimerEof).to_string(),
+            SleepTimerMode::Off => unreachable!(),
+        };
+        Some(format!("{detail} · {action}"))
+    } else {
+        None
+    };
+
+    let mut card = div()
         .absolute()
         .top(px(52.))
         .left(px(14.))
@@ -158,6 +207,15 @@ pub fn render_stats_overlay(
             t(Key::StatsPixelFormat),
             video_value(&stats.pixel_format),
         ))
+        .child(line(t(Key::StatsColorHdr), color_hdr))
+        .child(line(
+            t(Key::StatsDeinterlace),
+            i18n::deinterlace_label(locale, snapshot.deinterlace),
+        ))
+        .child(line(
+            t(Key::StatsToneMapping),
+            i18n::tone_mapping_label(locale, snapshot.tone_mapping),
+        ))
         .child(line(t(Key::StatsHwRequested), requested))
         .child(line(t(Key::StatsHwActive), current))
         .child(line(t(Key::StatsRenderFps), format_fps(stats.fps, locale)))
@@ -178,6 +236,7 @@ pub fn render_stats_overlay(
         .child(line(t(Key::StatsCodec), video_value(&stats.audio_codec)))
         .child(line(t(Key::StatsSampleRateChannels), audio_spec))
         .child(line(t(Key::StatsBitrate), audio_bitrate))
+        .child(line(t(Key::StatsAudioDevice), audio_device))
         .child(section(t(Key::StatsPlayback), palette))
         .child(line(
             t(Key::StatsStatus),
@@ -209,7 +268,13 @@ pub fn render_stats_overlay(
         .child(line(
             t(Key::StatsSubtitleDelay),
             format!("{:+.1}s", snapshot.subtitle_delay),
-        ))
-        .child(line(t(Key::StatsSource), source_line))
+        ));
+    if let Some(cache_secs) = stats.cache_duration_secs {
+        card = card.child(line(t(Key::StatsStreamCache), format!("{cache_secs:.1}s")));
+    }
+    if let Some(timer_text) = sleep_timer_line {
+        card = card.child(line(t(Key::StatsSleepTimer), timer_text));
+    }
+    card.child(line(t(Key::StatsSource), source_line))
         .into_any_element()
 }

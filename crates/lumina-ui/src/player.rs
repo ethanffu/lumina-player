@@ -25,9 +25,9 @@ use lumina_backend_mpv::{
 use lumina_core::{
     AppThemeMode, AudioMetadata, ControllerEvent, FavoriteEntry, HistoryEntry, LibraryFolder,
     LibraryItem, Lyrics, LyricsSource, MediaKind, MediaSource, PlaybackController, PlaybackEvent,
-    PlaybackStatus, PlaylistItem, PlaylistRecord, RepeatMode, ScreenshotMode, cache_audio_artwork,
-    decode_lyrics_bytes, extract_audio_metadata, find_media_in_dir, is_playlist_path,
-    is_subtitle_path, load_lyrics_for_audio, parse_lrc, scan_library_folder,
+    PlaybackStatus, PlaylistItem, PlaylistRecord, RepeatMode, ScreenshotMode, VIDEO_ZOOM_STEP,
+    cache_audio_artwork, decode_lyrics_bytes, extract_audio_metadata, find_media_in_dir,
+    is_playlist_path, is_subtitle_path, load_lyrics_for_audio, parse_lrc, scan_library_folder,
 };
 use lumina_platform::{
     LoopStatus as PlatformLoopStatus, PlatformBridge, PlatformCommand, source_from_arg,
@@ -57,6 +57,7 @@ pub enum MenuKind {
     Chapters,
     HwDec,
     Bookmarks,
+    SleepTimer,
 }
 
 /// Hover state for the seek-bar preview card.
@@ -151,6 +152,7 @@ pub struct PlayerView {
     pending_viewport: Option<(u32, u32)>,
     last_viewport_sent: Option<(u32, u32)>,
     viewport_token: u64,
+    last_sleep_tick: Instant,
     shut_down: bool,
 }
 
@@ -327,6 +329,7 @@ impl PlayerView {
             pending_viewport: None,
             last_viewport_sent: None,
             viewport_token: 0,
+            last_sleep_tick: Instant::now(),
             shut_down: false,
         };
 
@@ -700,11 +703,11 @@ impl PlayerView {
 
     pub(crate) fn toggle_menu(&mut self, kind: MenuKind, cx: &mut Context<Self>) {
         self.context_menu = None;
-        self.open_menu = if self.open_menu == Some(kind) {
-            None
-        } else {
-            Some(kind)
-        };
+        let opening = self.open_menu != Some(kind);
+        self.open_menu = if opening { Some(kind) } else { None };
+        if opening && kind == MenuKind::Audio {
+            let _ = self.controller.refresh_audio_devices();
+        }
         self.controls_visible = true;
         self.last_mouse_activity = Instant::now();
         cx.notify();
@@ -713,6 +716,9 @@ impl PlayerView {
     pub(crate) fn open_hud_menu(&mut self, kind: MenuKind, cx: &mut Context<Self>) {
         self.context_menu = None;
         self.open_menu = Some(kind);
+        if kind == MenuKind::Audio {
+            let _ = self.controller.refresh_audio_devices();
+        }
         self.controls_visible = true;
         self.last_mouse_activity = Instant::now();
         cx.notify();
@@ -813,6 +819,9 @@ impl PlayerView {
                 }
                 ControllerEvent::Osd(message) => {
                     self.osd.show(message, Instant::now());
+                    forced = true;
+                }
+                ControllerEvent::SleepTimerTriggeredQuit => {
                     forced = true;
                 }
             }
@@ -1401,9 +1410,36 @@ impl PlayerView {
         // 1. Backend events.
         while let Ok(event) = self.event_rx.try_recv() {
             let events = self.controller.handle_backend_event(event);
+            let should_quit = events.contains(&ControllerEvent::SleepTimerTriggeredQuit);
             if self.apply_controller_events(events, cx) {
                 dirty = true;
             }
+            if should_quit {
+                self.shutdown(Some(window));
+                window.remove_window();
+                cx.quit();
+                return;
+            }
+        }
+
+        // 1a. Sleep timer tick (1-second resolution).
+        if self.controller.snapshot().sleep_timer.is_active() {
+            let elapsed_secs = now.duration_since(self.last_sleep_tick).as_secs();
+            if elapsed_secs >= 1 {
+                self.last_sleep_tick += Duration::from_secs(elapsed_secs);
+                let (events, should_quit) = self.controller.tick_sleep_timer(elapsed_secs);
+                if self.apply_controller_events(events, cx) {
+                    dirty = true;
+                }
+                if should_quit {
+                    self.shutdown(Some(window));
+                    window.remove_window();
+                    cx.quit();
+                    return;
+                }
+            }
+        } else {
+            self.last_sleep_tick = now;
         }
 
         // 1b. Platform commands (MPRIS2 media keys, single-instance IPC).
@@ -2516,6 +2552,33 @@ impl Render for PlayerView {
             .on_action(cx.listener(|this, _: &ToggleFavorite, _, cx| {
                 let events = this.controller.toggle_current_favorite();
                 this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| {
+                let events = this.controller.adjust_video_zoom(VIDEO_ZOOM_STEP);
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| {
+                let events = this.controller.adjust_video_zoom(-VIDEO_ZOOM_STEP);
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomReset, _, cx| {
+                let events = this.controller.reset_video_zoom();
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CycleDeinterlace, _, cx| {
+                let events = this.controller.cycle_deinterlace();
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SubtitleScaleUp, _, cx| {
+                let events = this.controller.adjust_subtitle_scale(0.1);
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SubtitleScaleDown, _, cx| {
+                let events = this.controller.adjust_subtitle_scale(-0.1);
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSleepTimer, _, cx| {
+                this.toggle_menu(MenuKind::SleepTimer, cx);
             }))
             .on_action(cx.listener(|this, _: &Quit, window, cx| {
                 this.shutdown(Some(window));

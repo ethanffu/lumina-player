@@ -18,7 +18,7 @@ pub(crate) const SAVED_QUEUE_NAME: &str = "__lumina_saved_queue__";
 /// `app_state` key for the saved queue cursor.
 const QUEUE_CURSOR_KEY: &str = "saved_queue.current_index";
 /// Current schema version stored in `PRAGMA user_version`.
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 /// Persisted resume data for a media source.
 #[derive(Debug, Clone, PartialEq)]
@@ -149,6 +149,36 @@ impl FavoriteEntry {
     }
 }
 
+/// One entry in the Top Played list.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TopPlayedItem {
+    pub uri: String,
+    pub title: String,
+    pub play_count: u32,
+    pub total_watch_secs: f64,
+    pub duration_secs: f64,
+}
+
+impl TopPlayedItem {
+    /// Convert the stored URI back into a playable source.
+    pub fn source(&self) -> MediaSource {
+        MediaSource::from_storage_uri(&self.uri)
+    }
+}
+
+/// Aggregate playback and library statistics shown in Settings → Stats.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PlaybackStatsSummary {
+    pub total_watch_secs: f64,
+    pub total_plays: u64,
+    pub unique_items: u64,
+    pub library_videos: u64,
+    pub library_audios: u64,
+    pub favorite_count: u64,
+    pub bookmark_count: u64,
+    pub top_played: Vec<TopPlayedItem>,
+}
+
 fn now_millis() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -245,7 +275,7 @@ impl LibraryDb {
                 "#,
             )?;
         }
-        if version < SCHEMA_VERSION {
+        if version < 3 {
             self.conn.execute_batch(
                 r#"
                 BEGIN;
@@ -285,7 +315,31 @@ impl LibraryDb {
                 "#,
             )?;
         }
+        if version < SCHEMA_VERSION {
+            let has_watch_col = self.has_column("playback_history", "total_watch_secs")?;
+            if has_watch_col {
+                self.conn.execute_batch("PRAGMA user_version = 4;")?;
+            } else {
+                self.conn.execute_batch(
+                    r#"
+                    BEGIN;
+                    ALTER TABLE playback_history
+                        ADD COLUMN total_watch_secs REAL NOT NULL DEFAULT 0.0;
+                    PRAGMA user_version = 4;
+                    COMMIT;
+                    "#,
+                )?;
+            }
+        }
         Ok(())
+    }
+
+    fn has_column(&self, table: &str, column: &str) -> Result<bool, CoreError> {
+        let mut stmt = self.conn.prepare(&format!("PRAGMA table_info({table})"))?;
+        let names = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(names.iter().any(|name| name == column))
     }
 
     // ------------------------------------------------------------------
@@ -438,6 +492,122 @@ impl LibraryDb {
     /// Remove all history entries.
     pub fn clear_history(&self) -> Result<(), CoreError> {
         self.conn.execute("DELETE FROM playback_history", [])?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------
+    // Playback statistics (schema v4)
+    // ------------------------------------------------------------------
+
+    /// Accumulate true playback watch time for `uri`.
+    pub fn add_watch_time(
+        &self,
+        uri: &str,
+        title: &str,
+        duration_secs: f64,
+        delta_secs: f64,
+    ) -> Result<(), CoreError> {
+        if !delta_secs.is_finite() || delta_secs <= 0.0 {
+            return Ok(());
+        }
+        let duration = if duration_secs.is_finite() {
+            duration_secs.max(0.0)
+        } else {
+            0.0
+        };
+        let now = now_millis();
+        self.conn.execute(
+            r#"
+            INSERT INTO playback_history (
+                uri, title, duration_secs, play_count, total_watch_secs, updated_at
+            )
+            VALUES (?1, ?2, ?3, 0, ?4, ?5)
+            ON CONFLICT(uri) DO UPDATE SET
+                title = CASE WHEN excluded.title <> '' THEN excluded.title ELSE playback_history.title END,
+                duration_secs = CASE WHEN excluded.duration_secs > 0.0 THEN excluded.duration_secs ELSE playback_history.duration_secs END,
+                total_watch_secs = playback_history.total_watch_secs + excluded.total_watch_secs,
+                updated_at = excluded.updated_at
+            "#,
+            params![uri, title, duration, delta_secs, now],
+        )?;
+        Ok(())
+    }
+
+    /// Aggregate playback and library statistics plus the top played items.
+    pub fn playback_stats(&self, top_limit: usize) -> Result<PlaybackStatsSummary, CoreError> {
+        let (total_watch_secs, total_plays, unique_items): (f64, i64, i64) = self.conn.query_row(
+            r#"
+            SELECT
+                COALESCE(SUM(total_watch_secs), 0.0),
+                COALESCE(SUM(play_count), 0),
+                COALESCE(SUM(CASE WHEN play_count > 0 OR total_watch_secs > 0.0 THEN 1 ELSE 0 END), 0)
+            FROM playback_history
+            "#,
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        let (library_videos, library_audios): (i64, i64) = self.conn.query_row(
+            r#"
+            SELECT
+                COALESCE(SUM(CASE WHEN media_kind = 'video' THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN media_kind = 'audio' THEN 1 ELSE 0 END), 0)
+            FROM library_items
+            "#,
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let favorite_count: i64 =
+            self.conn
+                .query_row("SELECT COUNT(*) FROM favorites", [], |row| row.get(0))?;
+        let bookmark_count: i64 =
+            self.conn
+                .query_row("SELECT COUNT(*) FROM bookmarks", [], |row| row.get(0))?;
+        let top_played = if top_limit == 0 {
+            Vec::new()
+        } else {
+            let mut stmt = self.conn.prepare(
+                r#"
+                SELECT uri, title, play_count, total_watch_secs, duration_secs
+                FROM playback_history
+                WHERE play_count > 0 OR total_watch_secs > 0.0
+                ORDER BY total_watch_secs DESC, play_count DESC, updated_at DESC, id DESC
+                LIMIT ?1
+                "#,
+            )?;
+            let rows = stmt.query_map(params![top_limit as i64], |row| {
+                Ok(TopPlayedItem {
+                    uri: row.get(0)?,
+                    title: row.get(1)?,
+                    play_count: row.get::<_, i64>(2)?.max(0) as u32,
+                    total_watch_secs: row.get::<_, f64>(3)?.max(0.0),
+                    duration_secs: row.get::<_, f64>(4)?.max(0.0),
+                })
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        Ok(PlaybackStatsSummary {
+            total_watch_secs: if total_watch_secs.is_finite() {
+                total_watch_secs.max(0.0)
+            } else {
+                0.0
+            },
+            total_plays: total_plays.max(0) as u64,
+            unique_items: unique_items.max(0) as u64,
+            library_videos: library_videos.max(0) as u64,
+            library_audios: library_audios.max(0) as u64,
+            favorite_count: favorite_count.max(0) as u64,
+            bookmark_count: bookmark_count.max(0) as u64,
+            top_played,
+        })
+    }
+
+    /// Reset watch-time and play-count counters while keeping resume positions
+    /// and history metadata intact.
+    pub fn reset_watch_stats(&self) -> Result<(), CoreError> {
+        self.conn.execute(
+            "UPDATE playback_history SET total_watch_secs = 0.0, play_count = 0",
+            [],
+        )?;
         Ok(())
     }
 
@@ -1494,7 +1664,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, SCHEMA_VERSION);
         let table_count: i64 = db
             .conn
             .query_row(
@@ -1607,7 +1777,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, SCHEMA_VERSION);
         assert_eq!(db.resume_position("/v2.mp4").unwrap(), Some(25.0));
         assert_eq!(db.list_bookmarks("/v2.mp4").unwrap().len(), 1);
         assert!(db.list_library_folders().unwrap().is_empty());
@@ -1735,5 +1905,164 @@ mod tests {
         assert_eq!(history[0].title, "Night Song");
         let (_, none) = db.search_library_and_history("zzz", 5).unwrap();
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn schema_v3_migrates_to_v4_preserving_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                r#"
+                BEGIN;
+                CREATE TABLE playback_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    uri TEXT NOT NULL UNIQUE,
+                    title TEXT NOT NULL DEFAULT '',
+                    duration_secs REAL NOT NULL DEFAULT 0.0,
+                    last_position_secs REAL NOT NULL DEFAULT 0.0,
+                    last_audio_track INTEGER,
+                    last_sub_track INTEGER,
+                    last_secondary_sub_track INTEGER,
+                    play_count INTEGER NOT NULL DEFAULT 1,
+                    updated_at INTEGER NOT NULL
+                );
+                CREATE TABLE playlists (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL UNIQUE,
+                    updated_at INTEGER NOT NULL
+                );
+                CREATE TABLE playlist_items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+                    position INTEGER NOT NULL,
+                    uri TEXT NOT NULL,
+                    title TEXT NOT NULL DEFAULT '',
+                    duration_secs REAL
+                );
+                CREATE TABLE app_state (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+                CREATE TABLE bookmarks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    uri TEXT NOT NULL,
+                    position_secs REAL NOT NULL,
+                    label TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL
+                );
+                CREATE TABLE library_folders (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    path TEXT NOT NULL UNIQUE,
+                    added_at INTEGER NOT NULL,
+                    last_scanned_at INTEGER
+                );
+                CREATE TABLE library_items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    folder_id INTEGER NOT NULL REFERENCES library_folders(id) ON DELETE CASCADE,
+                    uri TEXT NOT NULL UNIQUE,
+                    title TEXT NOT NULL DEFAULT '',
+                    artist TEXT,
+                    album TEXT,
+                    media_kind TEXT NOT NULL DEFAULT 'video',
+                    duration_secs REAL,
+                    file_size INTEGER,
+                    modified_at INTEGER,
+                    scanned_at INTEGER NOT NULL
+                );
+                CREATE TABLE favorites (
+                    uri TEXT PRIMARY KEY,
+                    title TEXT NOT NULL DEFAULT '',
+                    media_kind TEXT NOT NULL DEFAULT 'video',
+                    added_at INTEGER NOT NULL
+                );
+                INSERT INTO playback_history
+                    (uri, title, duration_secs, last_position_secs, play_count, updated_at)
+                VALUES ('/v3.mp4', 'v3.mp4', 200.0, 45.0, 4, 1700000000000);
+                PRAGMA user_version = 3;
+                COMMIT;
+                "#,
+            )
+            .unwrap();
+        }
+        let db = LibraryDb::open(&path).unwrap();
+        let version: i64 = db
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 4);
+        assert_eq!(db.resume_position("/v3.mp4").unwrap(), Some(45.0));
+        db.add_watch_time("/v3.mp4", "v3.mp4", 200.0, 120.5)
+            .unwrap();
+        let stats = db.playback_stats(5).unwrap();
+        assert!((stats.total_watch_secs - 120.5).abs() < 1e-6);
+        assert_eq!(stats.total_plays, 4);
+        assert_eq!(stats.unique_items, 1);
+
+        // Reopen is idempotent.
+        drop(db);
+        let db = LibraryDb::open(&path).unwrap();
+        assert!((db.playback_stats(5).unwrap().total_watch_secs - 120.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn watch_time_playback_stats_and_reset() {
+        let db = LibraryDb::open_in_memory().unwrap();
+        let folder = db.add_library_folder("/media").unwrap();
+        db.sync_folder_items(
+            folder.id,
+            &[
+                scanned_item("/media/v1.mp4", "Movie One", MediaKind::Video),
+                scanned_item("/media/v2.mp4", "Movie Two", MediaKind::Video),
+                scanned_item("/media/a1.flac", "Track One", MediaKind::Audio),
+            ],
+        )
+        .unwrap();
+        db.toggle_favorite("/media/v1.mp4", "Movie One", MediaKind::Video)
+            .unwrap();
+        db.add_bookmark("/media/v1.mp4", 30.0, "Scene").unwrap();
+        db.add_bookmark("/media/v1.mp4", 90.0, "Finale").unwrap();
+
+        db.record_play("/media/v1.mp4", "Movie One", 300.0).unwrap();
+        db.record_play("/media/v1.mp4", "Movie One", 300.0).unwrap();
+        db.save_position("/media/v1.mp4", "Movie One", 75.0, 300.0, None, None, None)
+            .unwrap();
+        db.add_watch_time("/media/v1.mp4", "Movie One", 300.0, 180.0)
+            .unwrap();
+        db.add_watch_time("/media/v1.mp4", "Movie One", 300.0, -5.0)
+            .unwrap();
+        db.add_watch_time("/media/v1.mp4", "Movie One", 300.0, f64::NAN)
+            .unwrap();
+
+        db.record_play("/media/v2.mp4", "Movie Two", 600.0).unwrap();
+        db.add_watch_time("/media/v2.mp4", "Movie Two", 600.0, 420.0)
+            .unwrap();
+
+        let stats = db.playback_stats(5).unwrap();
+        assert!((stats.total_watch_secs - 600.0).abs() < 1e-6);
+        assert_eq!(stats.total_plays, 3);
+        assert_eq!(stats.unique_items, 2);
+        assert_eq!(stats.library_videos, 2);
+        assert_eq!(stats.library_audios, 1);
+        assert_eq!(stats.favorite_count, 1);
+        assert_eq!(stats.bookmark_count, 2);
+        assert_eq!(stats.top_played.len(), 2);
+        assert_eq!(stats.top_played[0].uri, "/media/v2.mp4");
+        assert!((stats.top_played[0].total_watch_secs - 420.0).abs() < 1e-6);
+        assert_eq!(stats.top_played[1].uri, "/media/v1.mp4");
+        assert_eq!(stats.top_played[1].play_count, 2);
+
+        db.reset_watch_stats().unwrap();
+        let after = db.playback_stats(5).unwrap();
+        assert_eq!(after.total_watch_secs, 0.0);
+        assert_eq!(after.total_plays, 0);
+        assert_eq!(after.unique_items, 0);
+        assert!(after.top_played.is_empty());
+        // Library/favorites/bookmarks and resume position are preserved.
+        assert_eq!(after.library_videos, 2);
+        assert_eq!(after.favorite_count, 1);
+        assert_eq!(after.bookmark_count, 2);
+        assert_eq!(db.resume_position("/media/v1.mp4").unwrap(), Some(75.0));
     }
 }

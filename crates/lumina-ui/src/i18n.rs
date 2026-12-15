@@ -1,7 +1,9 @@
 //! Compile-time-checked, zero-dependency internationalization (English /
 //! 简体中文).
 
-use lumina_core::{Language, RepeatMode, StreamQuality};
+use lumina_core::{
+    AudioNormalization, DeinterlaceMode, Language, RepeatMode, StreamQuality, ToneMappingMode,
+};
 
 /// Resolved display locale.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -92,6 +94,8 @@ catalog! {
     AddToFavorites => "Add to Favorites", "添加到收藏";
     RemoveFromFavorites => "Remove Favorite", "取消收藏";
     Add => "Add", "添加";
+    Refresh => "Refresh", "刷新";
+    Center => "Center", "居中";
     Rescan => "Rescan", "重新扫描";
     Scanning => "Scanning…", "正在扫描…";
     ChooseFolder => "Choose Folder…", "选择文件夹…";
@@ -149,6 +153,11 @@ catalog! {
     Volume => "Volume", "音量";
     PlaybackSpeed => "Playback Speed", "播放速度";
     AudioTrack => "Audio Track", "音轨";
+    AudioOutputDevice => "Output Device", "输出设备";
+    AudioDeviceAuto => "System Default (Auto)", "系统默认（自动）";
+    AudioNormalization => "Loudness Normalization", "响度归一化";
+    AudioNormDynamic => "Dynamic", "动态";
+    AudioNormEbuR128 => "EBU R128", "EBU R128";
     AudioDelay => "Audio Delay", "音频延迟";
     AudioEqualizer => "Audio Equalizer", "音频均衡器";
     Enable => "Enable", "启用";
@@ -156,6 +165,8 @@ catalog! {
     PrimarySubtitle => "Primary Subtitle", "主字幕";
     SecondarySubtitle => "Secondary Subtitle (Bilingual)", "次字幕（双语）";
     SubtitleDelay => "Subtitle Delay", "字幕延迟";
+    SubtitleScale => "Subtitle Scale", "字幕缩放";
+    SubtitlePosition => "Subtitle Position", "字幕位置";
     LoadExternalSubtitle => "Load External Subtitle…", "加载外部字幕…";
     Chapters => "Chapters", "章节";
     NoChapters => "No chapters in this media", "此媒体没有章节";
@@ -169,7 +180,30 @@ catalog! {
     FlipH => "Flip H", "水平翻转";
     FlipV => "Flip V", "垂直翻转";
     AspectRatio => "Aspect Ratio", "宽高比";
+    Zoom => "Zoom", "缩放";
+    Pan => "Pan", "平移";
     ResetGeometry => "Reset Geometry", "重置几何";
+    Processing => "Processing", "画面处理";
+    Deinterlace => "Deinterlace", "反交错";
+    DeinterlaceAuto => "Auto", "自动";
+    DeinterlaceOn => "On", "开启";
+    HdrToneMapping => "HDR Tone Mapping", "HDR 色调映射";
+    ToneMappingAuto => "Auto", "自动";
+    ToneMappingClip => "Clip", "裁剪";
+    ToneMappingHable => "Hable", "Hable";
+    ToneMappingReinhard => "Reinhard", "Reinhard";
+    ToneMappingBt2390 => "BT.2390", "BT.2390";
+    ToneMappingSpline => "Spline", "Spline";
+    SleepTimer => "Sleep Timer", "睡眠定时";
+    SleepTimerEof => "End of File", "本集结束";
+    SleepTimerEofShort => "EOF", "本集";
+    SleepTimerAction => "When Timer Ends", "定时结束时";
+    SleepTimerPause => "Pause Playback", "暂停播放";
+    SleepTimerQuit => "Quit App", "退出应用";
+    SleepTimerExtend15 => "+15m", "+15 分钟";
+    SleepTimerRemaining => "Remaining: {0}", "剩余：{0}";
+    SleepTimerEndOfFileActive => "Stops at end of current file", "当前文件结束时触发";
+    SleepTimerPresetMin => "{0}m", "{0} 分钟";
     Color => "Color", "色彩";
     Brightness => "Brightness", "亮度";
     Contrast => "Contrast", "对比度";
@@ -229,6 +263,7 @@ catalog! {
     CtxVideo => "Video & Color…", "视频与色彩…";
     CtxSubtitles => "Subtitles…", "字幕…";
     CtxChapters => "Chapters…", "章节…";
+    CtxSleepTimer => "Sleep Timer…", "睡眠定时…";
     CtxAlwaysOnTop => "Always on Top", "窗口置顶";
     CtxFullscreen => "Fullscreen", "全屏";
     CtxMediaInfo => "Media Info", "媒体信息";
@@ -246,6 +281,9 @@ catalog! {
     StatsCodec => "Codec", "编解码器";
     StatsResolution => "Resolution", "分辨率";
     StatsPixelFormat => "Pixel format", "像素格式";
+    StatsColorHdr => "Color / HDR", "色彩 / HDR";
+    StatsDeinterlace => "Deinterlace", "反交错";
+    StatsToneMapping => "Tone mapping", "色调映射";
     StatsHwRequested => "HW decode (requested)", "硬件解码（请求）";
     StatsHwActive => "HW decode (active)", "硬件解码（当前）";
     StatsRenderFps => "Render FPS", "渲染帧率";
@@ -254,10 +292,13 @@ catalog! {
     StatsRenderer => "Renderer", "渲染器";
     StatsSampleRateChannels => "Sample rate / channels", "采样率 / 声道";
     StatsBitrate => "Bitrate", "码率";
+    StatsAudioDevice => "Output device", "输出设备";
     StatsStatus => "Status", "状态";
     StatsTime => "Time", "时间";
     StatsSpeed => "Speed", "速度";
     StatsSubtitleDelay => "Subtitle delay", "字幕延迟";
+    StatsStreamCache => "Stream cache", "流缓存";
+    StatsSleepTimer => "Sleep timer", "睡眠定时";
     StatsSource => "Source", "来源";
     StatsFpsValue => "{0} fps", "{0} fps";
     StatusIdle => "Idle", "空闲";
@@ -360,6 +401,7 @@ catalog! {
     TabNetwork => "Network", "网络";
     TabAppearance => "Appearance", "外观";
     TabShortcuts => "Shortcuts", "快捷键";
+    TabStats => "Stats", "统计";
     ResetDefaults => "Reset Defaults", "恢复默认";
     SaveApply => "Save & Apply", "保存并应用";
     SettingsHardwareDecoding => "Hardware decoding", "硬件解码";
@@ -377,6 +419,32 @@ catalog! {
     SettingsSecondary => "Secondary (bilingual)", "次字幕（双语）";
     SettingsCodepage => "Codepage", "代码页";
     SettingsDelayStep => "Subtitle delay step", "字幕延迟步进";
+    SettingsSubtitleColor => "Text color", "文字颜色";
+    SubColorWhite => "White", "纯白";
+    SubColorWarmYellow => "Warm Yellow", "暖黄";
+    SubColorSky => "Sky", "天蓝";
+    SubColorMint => "Mint", "薄荷绿";
+    SettingsSubtitleBorderSize => "Outline size", "描边粗细";
+    SettingsSubtitleBgOpacity => "Background box opacity", "背景框不透明度";
+    SettingsSubtitleScale => "Subtitle scale", "字幕缩放";
+    SettingsSubtitlePosition => "Vertical position", "垂直位置";
+    SettingsSubtitleBold => "Bold text", "粗体字幕";
+    SettingsSubtitleOverrideAss => "Override ASS styles", "覆盖 ASS 样式";
+    StatsSummaryWatchTime => "Total Watch Time", "总观看时长";
+    StatsSummaryTotalPlays => "Total Plays", "总播放次数";
+    StatsSummaryUniqueItems => "Unique Items", "不同媒体数";
+    StatsSummaryLibraryVideos => "Library Videos", "媒体库视频";
+    StatsSummaryLibraryAudios => "Library Audio", "媒体库音频";
+    StatsSummaryFavorites => "Favorites", "收藏数";
+    StatsSummaryBookmarks => "Bookmarks", "书签数";
+    StatsTopPlayed => "Top 5 Most Played", "最常播放前 5 项";
+    StatsTopPlayedEmpty => "No playback statistics recorded yet.", "尚未记录播放统计。";
+    StatsResetButton => "Reset Watch Stats", "重置观看统计";
+    StatsResetConfirmPrompt => "Clear all watch time and play counts?", "确定清除所有观看时长和播放次数？";
+    StatsResetConfirm => "Confirm Reset", "确认重置";
+    StatsDurationHoursMins => "{0}h {1}m", "{0} 小时 {1} 分钟";
+    StatsDurationMinsSecs => "{0}m {1}s", "{0} 分 {1} 秒";
+    StatsDurationSecs => "{0}s", "{0} 秒";
     SettingsYtdl => "yt-dlp", "yt-dlp";
     SettingsYtdlDetected => "Detected: {0}", "已检测：{0}";
     SettingsYtdlNotFound => "Not found", "未找到";
@@ -464,6 +532,13 @@ catalog! {
     ActionToggleMiniPlayer => "Toggle Mini Player", "切换迷你播放器";
     ActionGlobalSearch => "Global Search", "全局搜索";
     ActionToggleFavorite => "Toggle Favorite", "切换收藏";
+    ActionZoomIn => "Zoom In", "放大画面";
+    ActionZoomOut => "Zoom Out", "缩小画面";
+    ActionZoomReset => "Reset Zoom", "重置缩放";
+    ActionCycleDeinterlace => "Cycle Deinterlace", "切换反交错";
+    ActionSubtitleScaleUp => "Subtitle Scale Up", "放大字幕";
+    ActionSubtitleScaleDown => "Subtitle Scale Down", "缩小字幕";
+    ActionToggleSleepTimer => "Toggle Sleep Timer", "切换睡眠定时";
 
     // Global search modal
     GlobalSearchTitle => "Global Search", "全局搜索";
@@ -487,7 +562,7 @@ pub fn text(locale: Locale, key: Key) -> &'static str {
     translate(locale, key)
 }
 
-/// Localized shortcut action label for the 44 logical actions.
+/// Localized shortcut action label for the 51 logical actions.
 pub fn shortcut_label(locale: Locale, action: &str) -> Option<&'static str> {
     let key = match action {
         "play_pause" => Key::ActionPlayPause,
@@ -534,6 +609,13 @@ pub fn shortcut_label(locale: Locale, action: &str) -> Option<&'static str> {
         "toggle_mini_player" => Key::ActionToggleMiniPlayer,
         "global_search" => Key::ActionGlobalSearch,
         "toggle_favorite" => Key::ActionToggleFavorite,
+        "zoom_in" => Key::ActionZoomIn,
+        "zoom_out" => Key::ActionZoomOut,
+        "zoom_reset" => Key::ActionZoomReset,
+        "cycle_deinterlace" => Key::ActionCycleDeinterlace,
+        "subtitle_scale_up" => Key::ActionSubtitleScaleUp,
+        "subtitle_scale_down" => Key::ActionSubtitleScaleDown,
+        "toggle_sleep_timer" => Key::ActionToggleSleepTimer,
         _ => return None,
     };
     Some(translate(locale, key))
@@ -557,6 +639,36 @@ pub fn repeat_label(locale: Locale, mode: RepeatMode) -> &'static str {
         RepeatMode::RepeatAll => translate(locale, Key::RepeatAll),
         RepeatMode::RepeatOne => translate(locale, Key::RepeatOne),
         RepeatMode::Shuffle => translate(locale, Key::Shuffle),
+    }
+}
+
+/// Localized deinterlace mode label.
+pub fn deinterlace_label(locale: Locale, mode: DeinterlaceMode) -> &'static str {
+    match mode {
+        DeinterlaceMode::Off => translate(locale, Key::Off),
+        DeinterlaceMode::Auto => translate(locale, Key::DeinterlaceAuto),
+        DeinterlaceMode::On => translate(locale, Key::DeinterlaceOn),
+    }
+}
+
+/// Localized HDR tone mapping mode label.
+pub fn tone_mapping_label(locale: Locale, mode: ToneMappingMode) -> &'static str {
+    match mode {
+        ToneMappingMode::Auto => translate(locale, Key::ToneMappingAuto),
+        ToneMappingMode::Clip => translate(locale, Key::ToneMappingClip),
+        ToneMappingMode::Hable => translate(locale, Key::ToneMappingHable),
+        ToneMappingMode::Reinhard => translate(locale, Key::ToneMappingReinhard),
+        ToneMappingMode::Bt2390 => translate(locale, Key::ToneMappingBt2390),
+        ToneMappingMode::Spline => translate(locale, Key::ToneMappingSpline),
+    }
+}
+
+/// Localized audio loudness normalization label.
+pub fn audio_norm_label(locale: Locale, mode: AudioNormalization) -> &'static str {
+    match mode {
+        AudioNormalization::Off => translate(locale, Key::Off),
+        AudioNormalization::Dynamic => translate(locale, Key::AudioNormDynamic),
+        AudioNormalization::EbuR128 => translate(locale, Key::AudioNormEbuR128),
     }
 }
 
@@ -596,12 +708,19 @@ mod tests {
             "toggle_mini_player",
             "global_search",
             "toggle_favorite",
+            "zoom_in",
+            "zoom_out",
+            "zoom_reset",
+            "cycle_deinterlace",
+            "subtitle_scale_up",
+            "subtitle_scale_down",
+            "toggle_sleep_timer",
         ] {
             assert!(shortcut_label(Locale::En, action).is_some());
             assert!(shortcut_label(Locale::ZhCn, action).is_some());
         }
         assert!(shortcut_label(Locale::En, "missing").is_none());
-        assert_eq!(crate::modals::ACTION_LABELS.len(), 44);
+        assert_eq!(crate::modals::ACTION_LABELS.len(), 51);
         for (action, _) in crate::modals::ACTION_LABELS {
             for locale in Locale::ALL {
                 let label = shortcut_label(locale, action)
