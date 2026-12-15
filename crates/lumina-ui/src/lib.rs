@@ -20,12 +20,15 @@
 pub mod audio_view;
 pub mod context_menu;
 pub mod controls;
+pub mod i18n;
 pub mod keymap;
+pub mod mini_player;
 pub mod modals;
 pub mod osd;
 pub mod player;
 pub mod sidebar;
 pub mod stats_overlay;
+pub mod theme;
 pub mod video_canvas;
 
 pub use player::{MenuKind, PlayerView};

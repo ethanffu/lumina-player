@@ -17,6 +17,9 @@ use lumina_core::{
 };
 use smallvec::SmallVec;
 
+use crate::i18n::{Key, Locale, translate};
+use crate::theme::UiPalette;
+
 /// Callback for toggling the lyrics pane.
 pub type AudioCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 /// Callback for seeking to a lyric line timestamp.
@@ -51,6 +54,9 @@ pub struct AudioViewProps<'a> {
     pub lyrics_scroll: &'a ScrollHandle,
     pub on_seek_lyric: Option<LyricSeekCallback>,
     pub on_toggle_lyrics: Option<AudioCallback>,
+    pub on_toggle_favorite: Option<AudioCallback>,
+    pub palette: UiPalette,
+    pub locale: Locale,
 }
 
 fn badge(label: impl Into<SharedString>) -> AnyElement {
@@ -68,7 +74,7 @@ fn badge(label: impl Into<SharedString>) -> AnyElement {
         .into_any_element()
 }
 
-fn placeholder_art(size: f32) -> AnyElement {
+fn placeholder_art(size: f32, palette: UiPalette) -> AnyElement {
     div()
         .w(px(size))
         .h(px(size))
@@ -79,7 +85,7 @@ fn placeholder_art(size: f32) -> AnyElement {
         .bg(linear_gradient(
             160.0,
             linear_color_stop(hsla(0.72, 0.45, 0.34, 1.0), 0.0),
-            linear_color_stop(hsla(0.58, 0.55, 0.26, 1.0), 1.0),
+            linear_color_stop(hsla(palette.accent.h, 0.55, 0.26, 1.0), 1.0),
         ))
         .border_1()
         .border_color(hsla(0.0, 0.0, 1.0, 0.14))
@@ -94,6 +100,7 @@ fn artwork_element(
     artwork: Option<&Arc<RenderImage>>,
     metadata: Option<&AudioMetadata>,
     size: f32,
+    palette: UiPalette,
 ) -> AnyElement {
     match (artwork, metadata.and_then(|m| m.artwork.as_ref())) {
         (Some(image), _) => div()
@@ -106,12 +113,12 @@ fn artwork_element(
             .border_color(hsla(0.0, 0.0, 1.0, 0.14))
             .child(img(image.clone()).size(px(size)).rounded_2xl())
             .into_any_element(),
-        (None, Some(_)) => placeholder_art(size),
-        (None, None) => placeholder_art(size),
+        (None, Some(_)) => placeholder_art(size, palette),
+        (None, None) => placeholder_art(size, palette),
     }
 }
 
-fn status_row(snapshot: &PlayerSnapshot) -> AnyElement {
+fn status_row(snapshot: &PlayerSnapshot, locale: Locale) -> AnyElement {
     let is_paused = snapshot.status == lumina_core::PlaybackStatus::Paused;
     div()
         .mt(px(4.))
@@ -135,17 +142,24 @@ fn status_row(snapshot: &PlayerSnapshot) -> AnyElement {
                 .into_any_element()
         })
         .child(match snapshot.status {
-            lumina_core::PlaybackStatus::Playing => "Now Playing",
-            lumina_core::PlaybackStatus::Paused => "Paused",
-            lumina_core::PlaybackStatus::Loading => "Loading…",
-            lumina_core::PlaybackStatus::Stopped => "Stopped",
-            lumina_core::PlaybackStatus::Idle => "Ready",
+            lumina_core::PlaybackStatus::Playing => translate(locale, Key::NowPlaying),
+            lumina_core::PlaybackStatus::Paused => translate(locale, Key::StatusPaused),
+            lumina_core::PlaybackStatus::Loading => translate(locale, Key::LoadingEllipsis),
+            lumina_core::PlaybackStatus::Stopped => translate(locale, Key::StatusStopped),
+            lumina_core::PlaybackStatus::Idle => translate(locale, Key::Ready),
         })
-        .when(is_paused, |el| el.child("· Press Space to resume"))
+        .when(is_paused, |el| {
+            el.child(translate(locale, Key::PausedResumeHint))
+        })
         .into_any_element()
 }
 
-fn toggle_lyrics_button(show_lyrics: bool, callback: Option<AudioCallback>) -> Option<AnyElement> {
+fn toggle_lyrics_button(
+    show_lyrics: bool,
+    callback: Option<AudioCallback>,
+    palette: UiPalette,
+    locale: Locale,
+) -> Option<AnyElement> {
     let callback = callback?;
     Some(
         div()
@@ -160,12 +174,68 @@ fn toggle_lyrics_button(show_lyrics: bool, callback: Option<AudioCallback>) -> O
             .font_weight(gpui::FontWeight::MEDIUM)
             .text_color(hsla(0.0, 0.0, 1.0, 0.82))
             .cursor_pointer()
-            .hover(|style| style.bg(hsla(0.0, 0.0, 1.0, 0.16)))
+            .hover(move |style| style.bg(palette.accent_soft_bg))
             .child(if show_lyrics {
-                "Hide Lyrics"
+                translate(locale, Key::HideLyrics)
             } else {
-                "Show Lyrics"
+                translate(locale, Key::ShowLyrics)
             })
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                callback(window, cx);
+            })
+            .into_any_element(),
+    )
+}
+
+fn favorite_button(
+    is_favorite: bool,
+    callback: Option<AudioCallback>,
+    palette: UiPalette,
+    locale: Locale,
+) -> Option<AnyElement> {
+    let callback = callback?;
+    let label = if is_favorite {
+        translate(locale, Key::Unfavorite)
+    } else {
+        translate(locale, Key::Favorite)
+    };
+    Some(
+        div()
+            .id("audio-toggle-favorite")
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(5.))
+            .px(px(11.))
+            .py(px(5.))
+            .rounded_full()
+            .bg(if is_favorite {
+                palette.accent_soft_bg
+            } else {
+                hsla(0.0, 0.0, 1.0, 0.08)
+            })
+            .border_1()
+            .border_color(if is_favorite {
+                palette.accent_border
+            } else {
+                hsla(0.0, 0.0, 1.0, 0.14)
+            })
+            .text_size(px(11.5))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(if is_favorite {
+                palette.accent
+            } else {
+                hsla(0.0, 0.0, 1.0, 0.82)
+            })
+            .cursor_pointer()
+            .hover(move |style| style.bg(palette.accent_soft_bg))
+            .child(if is_favorite {
+                IconName::Heart
+            } else {
+                IconName::HeartOff
+            })
+            .child(label)
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 callback(window, cx);
@@ -207,7 +277,7 @@ fn render_lyrics_pane(props: &AudioViewProps<'_>) -> AnyElement {
             .flex()
             .flex_col()
             .gap(px(2.))
-            .when(is_active, |el| el.bg(hsla(0.58, 0.9, 0.55, 0.12)))
+            .when(is_active, |el| el.bg(props.palette.accent_soft_bg))
             .when(clickable, |el| el.cursor_pointer())
             .hover(|style| style.bg(hsla(0.0, 0.0, 1.0, 0.07)))
             .child(
@@ -226,7 +296,7 @@ fn render_lyrics_pane(props: &AudioViewProps<'_>) -> AnyElement {
                 div()
                     .text_size(px(13.))
                     .text_color(if is_active {
-                        hsla(0.58, 0.7, 0.78, 0.95)
+                        props.palette.accent
                     } else {
                         hsla(0.0, 0.0, 1.0, 0.34)
                     })
@@ -281,7 +351,7 @@ pub fn render_audio_view(props: AudioViewProps<'_>) -> AnyElement {
         (None, Some(album)) => album.clone(),
         (None, None) => match &album_artist {
             Some(album_artist) => album_artist.clone(),
-            None => "Unknown Artist".to_string(),
+            None => translate(props.locale, Key::UnknownArtist).to_string(),
         },
     };
 
@@ -290,7 +360,7 @@ pub fn render_audio_view(props: AudioViewProps<'_>) -> AnyElement {
         && meta.format.is_empty()
         && badges.is_empty()
     {
-        badges.push("Audio".to_string());
+        badges.push(translate(props.locale, Key::Audio).to_string());
     }
     if snapshot.duration > 0.0 {
         badges.push(format_duration(snapshot.duration));
@@ -298,8 +368,19 @@ pub fn render_audio_view(props: AudioViewProps<'_>) -> AnyElement {
 
     let lyrics_visible = props.lyrics.is_some() && props.show_lyrics;
     let art_size = if lyrics_visible { 220.0 } else { 280.0 };
-    let artwork_el = artwork_element(props.artwork, metadata, art_size);
-    let toggle = toggle_lyrics_button(props.show_lyrics, props.on_toggle_lyrics.clone());
+    let artwork_el = artwork_element(props.artwork, metadata, art_size, props.palette);
+    let toggle = toggle_lyrics_button(
+        props.show_lyrics,
+        props.on_toggle_lyrics.clone(),
+        props.palette,
+        props.locale,
+    );
+    let favorite = favorite_button(
+        snapshot.is_favorite,
+        props.on_toggle_favorite.clone(),
+        props.palette,
+        props.locale,
+    );
 
     let mut root = div()
         .size_full()
@@ -322,7 +403,7 @@ pub fn render_audio_view(props: AudioViewProps<'_>) -> AnyElement {
                 .w(px(420.))
                 .h(px(420.))
                 .rounded_full()
-                .bg(hsla(0.75, 0.65, 0.55, 0.16)),
+                .bg(hsla(props.palette.accent.h + 0.17, 0.65, 0.55, 0.16)),
         )
         .child(
             div()
@@ -332,7 +413,7 @@ pub fn render_audio_view(props: AudioViewProps<'_>) -> AnyElement {
                 .w(px(460.))
                 .h(px(460.))
                 .rounded_full()
-                .bg(hsla(0.58, 0.7, 0.5, 0.12)),
+                .bg(hsla(props.palette.accent.h, 0.7, 0.5, 0.12)),
         );
 
     if lyrics_visible {
@@ -369,8 +450,16 @@ pub fn render_audio_view(props: AudioViewProps<'_>) -> AnyElement {
                     .max_w(px(300.))
                     .children(badges.into_iter().map(badge)),
             )
-            .child(status_row(snapshot))
-            .children(toggle);
+            .child(status_row(snapshot, props.locale))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .children(toggle)
+                    .children(favorite),
+            );
 
         let right = div()
             .flex()
@@ -384,7 +473,7 @@ pub fn render_audio_view(props: AudioViewProps<'_>) -> AnyElement {
                     .text_size(px(10.5))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(hsla(0.0, 0.0, 1.0, 0.45))
-                    .child("LYRICS"),
+                    .child(translate(props.locale, Key::LyricsHeading)),
             )
             .child(render_lyrics_pane(&props));
 
@@ -442,9 +531,17 @@ pub fn render_audio_view(props: AudioViewProps<'_>) -> AnyElement {
                     .max_w(px(600.))
                     .children(badges.into_iter().map(badge)),
             )
-            .child(status_row(snapshot));
-        if let Some(toggle) = toggle {
-            column = column.child(toggle);
+            .child(status_row(snapshot, props.locale));
+        if toggle.is_some() || favorite.is_some() {
+            column = column.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .children(toggle)
+                    .children(favorite),
+            );
         }
         root = root.child(column);
     }

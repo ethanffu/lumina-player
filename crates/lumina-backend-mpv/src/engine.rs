@@ -18,9 +18,10 @@ use libmpv2::{Format, Mpv, MpvInitializer};
 use libmpv2_sys as sys;
 use lumina_core::{
     AudioEqualizer, ChapterInfo, Config, CoreError, EQ_BAND_FREQS, EofReason, HwDecMode,
-    MediaMetadata, MediaSource, MediaStats, PlaybackBackend, PlaybackCommand, PlaybackEvent,
-    PlaybackStatus, ScreenshotMode, SubtitleConfig, TrackInfo, TrackType, VideoAdjustments,
-    VideoTransform, clamp_audio_delay, clamp_speed, clamp_volume,
+    MediaMetadata, MediaSource, MediaStats, NetworkConfig, PlaybackBackend, PlaybackCommand,
+    PlaybackEvent, PlaybackStatus, ScreenshotMode, SubtitleConfig, TrackInfo, TrackType,
+    VideoAdjustments, VideoTransform, build_mpv_http_headers, build_ytdl_raw_options,
+    clamp_audio_delay, clamp_speed, clamp_volume, detect_ytdl_binary,
 };
 use parking_lot::Mutex;
 
@@ -83,6 +84,8 @@ pub struct EngineConfig {
     pub volume: f64,
     pub speed: f64,
     pub subtitles: SubtitleConfig,
+    /// Streaming, yt-dlp, proxy, headers and cache settings.
+    pub network: NetworkConfig,
     /// Initial offscreen render target size in physical pixels.
     pub initial_viewport: (u32, u32),
     /// Skip EGL and use the software renderer (tests / `LUMINA_RENDERER=sw`).
@@ -106,6 +109,7 @@ impl EngineConfig {
             volume: config.volume,
             speed: config.speed,
             subtitles: config.subtitles.clone(),
+            network: config.network.clone(),
             initial_viewport: (1280, 720),
             force_software_renderer: force_sw,
         }
@@ -500,14 +504,10 @@ fn configure_mpv(init: &MpvInitializer, config: &EngineConfig) -> Result<(), lib
     } else {
         1.0
     };
-    let options: Vec<(&str, String)> = vec![
+    let mut options: Vec<(&str, String)> = vec![
         ("config", "no".to_string()),
         ("vo", "libmpv".to_string()),
         ("hwdec", config.hwdec.as_mpv_value().to_string()),
-        // Network stream buffering: let mpv size the cache adaptively and cap
-        // demuxer memory at a reasonable default.
-        ("cache", "auto".to_string()),
-        ("demuxer-max-bytes", "64MiB".to_string()),
         // Pitch-preserving speed changes (scaletempo2 is mpv's default filter
         // when audio-pitch-correction is enabled).
         ("audio-pitch-correction", "yes".to_string()),
@@ -546,12 +546,78 @@ fn configure_mpv(init: &MpvInitializer, config: &EngineConfig) -> Result<(), lib
         ("terminal", "no".to_string()),
         ("msg-level", "all=warn".to_string()),
     ];
+    options.extend(network_options(&config.network));
     for (name, value) in options {
-        if let Err(err) = init.set_option(name, value) {
-            tracing::warn!(%err, option = name, "failed to set libmpv option");
+        if init.set_option(name, value).is_err() {
+            // Never log option values or libmpv error text here: proxy URLs
+            // and HTTP headers may carry credentials.
+            tracing::warn!(option = name, "failed to set libmpv option");
         }
     }
     Ok(())
+}
+
+fn escape_list_value(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\\' => escaped.push_str("\\\\"),
+            ',' => escaped.push_str("\\,"),
+            '\r' | '\n' => escaped.push(' '),
+            other => escaped.push(other),
+        }
+    }
+    escaped
+}
+
+/// Build the libmpv options derived from [`NetworkConfig`]. Values are never
+/// logged by callers because they may contain proxy credentials or headers.
+fn network_options(network: &NetworkConfig) -> Vec<(&'static str, String)> {
+    let binary = detect_ytdl_binary(network.ytdl_path.as_deref());
+    let ytdl_enabled = network.ytdl_enabled && binary.is_some();
+    let script_opts = if ytdl_enabled {
+        match &binary {
+            Some(path) => format!(
+                "ytdl_hook-ytdl_path={}",
+                escape_list_value(&path.to_string_lossy())
+            ),
+            None => String::new(),
+        }
+    } else {
+        String::new()
+    };
+    let header_fields = build_mpv_http_headers(network)
+        .iter()
+        .map(|field| escape_list_value(field))
+        .collect::<Vec<_>>()
+        .join(",");
+    vec![
+        ("ytdl", if ytdl_enabled { "yes" } else { "no" }.to_string()),
+        (
+            "ytdl-format",
+            network.ytdl_quality.ytdl_format().to_string(),
+        ),
+        ("script-opts", script_opts),
+        ("ytdl-raw-options", build_ytdl_raw_options(network)),
+        ("http-proxy", network.proxy.clone().unwrap_or_default()),
+        ("user-agent", network.user_agent.clone().unwrap_or_default()),
+        ("referrer", network.referrer.clone().unwrap_or_default()),
+        ("http-header-fields", header_fields),
+        ("cache", "auto".to_string()),
+        ("demuxer-max-bytes", format!("{}MiB", network.cache_max_mib)),
+        ("demuxer-readahead-secs", network.readahead_secs.to_string()),
+    ]
+}
+
+fn apply_network_options(mpv: &Mpv, network: &NetworkConfig, event_hub: &EventHub<PlaybackEvent>) {
+    for (name, value) in network_options(network) {
+        if mpv.set_property(name, value.as_str()).is_err() {
+            tracing::warn!(option = name, "failed to apply libmpv network option");
+            event_hub.publish(&PlaybackEvent::Warning(format!(
+                "failed to apply network option {name}"
+            )));
+        }
+    }
 }
 
 fn make_render_notifier(
@@ -1093,7 +1159,12 @@ fn handle_command(
     event_hub: &EventHub<PlaybackEvent>,
     frames: &FrameExchange,
 ) {
-    tracing::debug!(?command, "handling playback command");
+    match &command {
+        PlaybackCommand::UpdateNetworkConfig(_) => {
+            tracing::debug!("handling playback command UpdateNetworkConfig");
+        }
+        _ => tracing::debug!(?command, "handling playback command"),
+    }
     match command {
         PlaybackCommand::Load {
             source,
@@ -1402,6 +1473,9 @@ fn handle_command(
             let eq = eq.clamped();
             state.audio_eq = eq;
             apply_audio_eq_filter(mpv, &eq, event_hub);
+        }
+        PlaybackCommand::UpdateNetworkConfig(network) => {
+            apply_network_options(mpv, &network, event_hub);
         }
     }
 }
@@ -2164,6 +2238,7 @@ mod tests {
         assert_eq!(engine.volume, 80.0);
         assert_eq!(engine.speed, 1.5);
         assert_eq!(engine.subtitles.font, "Maple Mono NF CN");
+        assert_eq!(engine.network, config.network);
         assert_eq!(engine.initial_viewport, (1280, 720));
     }
 

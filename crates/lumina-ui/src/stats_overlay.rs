@@ -1,7 +1,10 @@
 //! Toggleable (`I`) media / hardware-decoding diagnostics overlay.
 
 use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, hsla, px, rgb};
-use lumina_core::{MediaSource, PlayerSnapshot, format_duration};
+use lumina_core::{MediaSource, PlaybackStatus, PlayerSnapshot, format_duration};
+
+use crate::i18n::{self, Key, Locale};
+use crate::theme::UiPalette;
 
 fn line(label: &str, value: impl Into<String>) -> AnyElement {
     let value = value.into();
@@ -19,27 +22,33 @@ fn line(label: &str, value: impl Into<String>) -> AnyElement {
         .into_any_element()
 }
 
-fn section(title: &str) -> AnyElement {
+fn section(title: &str, palette: &UiPalette) -> AnyElement {
     div()
         .pt(px(6.))
         .pb(px(2.))
         .text_size(px(10.))
         .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(hsla(0.58, 0.9, 0.7, 0.95))
+        .text_color(palette.accent)
         .child(title.to_uppercase())
         .into_any_element()
 }
 
-fn format_fps(fps: f64) -> String {
+fn format_fps(fps: f64, locale: Locale) -> String {
     if fps > 0.0 {
-        format!("{fps:.2} fps")
+        locale.fmt(Key::StatsFpsValue, &[&format!("{fps:.2}")])
     } else {
         "—".to_string()
     }
 }
 
 /// Render the diagnostics card (top-left, monospace, translucent dark).
-pub fn render_stats_overlay(snapshot: &PlayerSnapshot, mono_font: &str) -> AnyElement {
+pub fn render_stats_overlay(
+    snapshot: &PlayerSnapshot,
+    mono_font: &str,
+    palette: &UiPalette,
+    locale: Locale,
+) -> AnyElement {
+    let t = |key: Key| i18n::translate(locale, key);
     let stats = &snapshot.stats;
     let requested = snapshot.hwdec_requested.as_str();
     let current = if stats.hwdec_current.is_empty() {
@@ -73,9 +82,9 @@ pub fn render_stats_overlay(snapshot: &PlayerSnapshot, mono_font: &str) -> AnyEl
         }
         if stats.audio_channels > 0 {
             parts.push(match stats.audio_channels {
-                1 => "mono".to_string(),
-                2 => "stereo".to_string(),
-                n => format!("{n} ch"),
+                1 => t(Key::StatsMono).to_string(),
+                2 => t(Key::StatsStereo).to_string(),
+                n => locale.fmt(Key::StatsChannels, &[&n.to_string()]),
             });
         }
         if parts.is_empty() {
@@ -114,7 +123,7 @@ pub fn render_stats_overlay(snapshot: &PlayerSnapshot, mono_font: &str) -> AnyEl
         .px(px(12.))
         .py(px(10.))
         .rounded_lg()
-        .bg(hsla(0.65, 0.18, 0.07, 0.90))
+        .bg(palette.stats_bg)
         .border_1()
         .border_color(hsla(0.0, 0.0, 1.0, 0.12))
         .shadow_lg()
@@ -130,65 +139,77 @@ pub fn render_stats_overlay(snapshot: &PlayerSnapshot, mono_font: &str) -> AnyEl
                 .text_size(px(12.))
                 .font_weight(gpui::FontWeight::BOLD)
                 .text_color(rgb(0xffffff))
-                .child("Playback Diagnostics")
+                .child(t(Key::StatsTitle))
                 .child(
                     div()
                         .px(px(6.))
                         .py(px(1.))
                         .rounded_md()
-                        .bg(hsla(0.58, 0.9, 0.6, 0.25))
+                        .bg(palette.accent_soft_bg)
                         .text_size(px(10.))
-                        .text_color(hsla(0.58, 0.9, 0.75, 1.0))
+                        .text_color(palette.accent)
                         .child(snapshot.hwdec_badge()),
                 ),
         )
-        .child(section("Video"))
-        .child(line("Codec", video_value(&stats.video_codec)))
-        .child(line("Resolution", resolution))
-        .child(line("Pixel format", video_value(&stats.pixel_format)))
-        .child(line("HW decode (requested)", requested))
-        .child(line("HW decode (active)", current))
-        .child(line("Render FPS", format_fps(stats.fps)))
-        .child(line("Dropped frames", stats.dropped_frames.to_string()))
-        .child(line("Video bitrate", video_bitrate))
+        .child(section(t(Key::StatsVideo), palette))
+        .child(line(t(Key::StatsCodec), video_value(&stats.video_codec)))
+        .child(line(t(Key::StatsResolution), resolution))
         .child(line(
-            "Renderer",
+            t(Key::StatsPixelFormat),
+            video_value(&stats.pixel_format),
+        ))
+        .child(line(t(Key::StatsHwRequested), requested))
+        .child(line(t(Key::StatsHwActive), current))
+        .child(line(t(Key::StatsRenderFps), format_fps(stats.fps, locale)))
+        .child(line(
+            t(Key::StatsDroppedFrames),
+            stats.dropped_frames.to_string(),
+        ))
+        .child(line(t(Key::StatsVideoBitrate), video_bitrate))
+        .child(line(
+            t(Key::StatsRenderer),
             if stats.renderer.is_empty() {
                 "—".to_string()
             } else {
                 stats.renderer.clone()
             },
         ))
-        .child(section("Audio"))
-        .child(line("Codec", video_value(&stats.audio_codec)))
-        .child(line("Sample rate / channels", audio_spec))
-        .child(line("Bitrate", audio_bitrate))
-        .child(section("Playback"))
+        .child(section(t(Key::StatsAudio), palette))
+        .child(line(t(Key::StatsCodec), video_value(&stats.audio_codec)))
+        .child(line(t(Key::StatsSampleRateChannels), audio_spec))
+        .child(line(t(Key::StatsBitrate), audio_bitrate))
+        .child(section(t(Key::StatsPlayback), palette))
         .child(line(
-            "Status",
+            t(Key::StatsStatus),
             format!(
                 "{} · {}",
-                snapshot.status,
+                match snapshot.status {
+                    PlaybackStatus::Idle => t(Key::StatusIdle),
+                    PlaybackStatus::Loading => t(Key::StatusLoading),
+                    PlaybackStatus::Playing => t(Key::StatusPlaying),
+                    PlaybackStatus::Paused => t(Key::StatusPaused),
+                    PlaybackStatus::Stopped => t(Key::StatusStopped),
+                },
                 if snapshot.muted && snapshot.volume == 0.0 {
-                    "muted".to_string()
+                    t(Key::StatusMuted).to_string()
                 } else {
                     format!("{:.0}%", snapshot.volume)
                 }
             ),
         ))
         .child(line(
-            "Time",
+            t(Key::StatsTime),
             format!(
                 "{} / {}",
                 format_duration(snapshot.position),
                 format_duration(snapshot.duration)
             ),
         ))
-        .child(line("Speed", format!("{:.2}×", snapshot.speed)))
+        .child(line(t(Key::StatsSpeed), format!("{:.2}×", snapshot.speed)))
         .child(line(
-            "Subtitle delay",
+            t(Key::StatsSubtitleDelay),
             format!("{:+.1}s", snapshot.subtitle_delay),
         ))
-        .child(line("Source", source_line))
+        .child(line(t(Key::StatsSource), source_line))
         .into_any_element()
 }

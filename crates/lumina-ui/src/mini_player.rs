@@ -1,0 +1,601 @@
+//! Mini Player views (video overlay and compact audio card).
+
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, ClickEvent, Context, FontWeight, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, Pixels, Size, StatefulInteractiveElement, Styled, Window, div, hsla,
+    linear_color_stop, linear_gradient, px, relative, rgb, size,
+};
+use gpui_kit_assets::IconName;
+use lumina_core::{PlaybackStatus, PlayerSnapshot, format_duration};
+
+use crate::i18n::Key;
+use crate::player::PlayerView;
+use crate::theme::{UiPalette, palette};
+use crate::video_canvas;
+
+/// Width of the mini player video window.
+pub const MINI_VIDEO_WIDTH: f32 = 420.0;
+/// Width of the audio-only / idle mini player window.
+pub const MINI_AUDIO_WIDTH: f32 = 400.0;
+/// Height of the audio-only / idle mini player window.
+pub const MINI_AUDIO_HEIGHT: f32 = 124.0;
+
+/// Compute the compact Mini Player window size.
+///
+/// * video mode: 420px wide, height derived from the video aspect ratio
+///   (default 16:9), clamped to `180..=320px`;
+/// * audio-only / idle: `400×124px`.
+pub fn mini_window_size(has_video: bool, video_aspect: Option<f32>) -> Size<Pixels> {
+    if !has_video {
+        return size(px(MINI_AUDIO_WIDTH), px(MINI_AUDIO_HEIGHT));
+    }
+    let aspect = video_aspect
+        .filter(|value| value.is_finite() && *value > 0.05)
+        .unwrap_or(16.0 / 9.0);
+    let height = (MINI_VIDEO_WIDTH / aspect).round().clamp(180.0, 320.0);
+    size(px(MINI_VIDEO_WIDTH), px(height))
+}
+
+fn mini_icon_button(
+    id: &'static str,
+    icon: IconName,
+    active: bool,
+    palette: UiPalette,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(24.))
+        .rounded_md()
+        .text_size(px(14.))
+        .text_color(if active {
+            palette.accent
+        } else {
+            hsla(0.0, 0.0, 1.0, 0.86)
+        })
+        .when(active, |el| el.bg(palette.accent_soft_bg))
+        .hover(|style| {
+            style
+                .bg(hsla(0.0, 0.0, 1.0, 0.16))
+                .text_color(rgb(0xffffff))
+        })
+        .cursor_pointer()
+        .child(icon)
+}
+
+fn close_window(this: &mut PlayerView, window: &mut Window, cx: &mut Context<PlayerView>) {
+    this.shutdown(Some(window));
+    window.remove_window();
+    cx.quit();
+}
+
+fn render_controls_header(
+    view: &PlayerView,
+    palette: UiPalette,
+    drag_title: Option<String>,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    let mut drag = div()
+        .id("mini-drag-region")
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.))
+        .flex_1()
+        .min_w(px(0.))
+        .h_full()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|_, event: &MouseDownEvent, window, _| {
+                if event.click_count < 2 {
+                    window.start_window_move();
+                }
+            }),
+        );
+    if let Some(title) = drag_title {
+        drag = drag.child(
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .truncate()
+                .text_size(px(11.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(hsla(0.0, 0.0, 1.0, 0.92))
+                .child(title),
+        );
+    }
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(2.))
+        .child(drag)
+        .child(
+            mini_icon_button(
+                "mini-pin",
+                if view.always_on_top {
+                    IconName::PinOff
+                } else {
+                    IconName::Pin
+                },
+                view.always_on_top,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.toggle_always_on_top(window, cx);
+            })),
+        )
+        .child(
+            mini_icon_button("mini-expand", IconName::Maximize2, false, palette).on_click(
+                cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.exit_mini_player(window, cx);
+                }),
+            ),
+        )
+        .child(
+            mini_icon_button("mini-close", IconName::Close, false, palette).on_click(cx.listener(
+                |this, _, window, cx| {
+                    cx.stop_propagation();
+                    close_window(this, window, cx);
+                },
+            )),
+        )
+        .into_any_element()
+}
+
+fn mini_seek_bar(
+    view: &PlayerView,
+    progress: f32,
+    palette: UiPalette,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    let bounds_cell = view.mini_seek_bounds.clone();
+    let bounds_cell_draw = bounds_cell.clone();
+    div()
+        .id("mini-seek")
+        .relative()
+        .flex()
+        .items_center()
+        .w_full()
+        .h(px(14.))
+        .cursor_pointer()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+                cx.stop_propagation();
+                let bounds = bounds_cell.get();
+                let width = bounds.size.width.as_f32();
+                if width <= 0.0 {
+                    return;
+                }
+                let fraction = ((event.position.x.as_f32() - bounds.origin.x.as_f32()) / width)
+                    .clamp(0.0, 1.0);
+                let duration = this.controller.snapshot().duration;
+                if duration > 0.0 {
+                    let target = fraction as f64 * duration;
+                    let events = this.controller.seek_absolute(target);
+                    this.apply_and_show(events, cx);
+                }
+            }),
+        )
+        .child(
+            div()
+                .w_full()
+                .h(px(3.))
+                .rounded_full()
+                .bg(hsla(0.0, 0.0, 1.0, 0.22))
+                .relative()
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left_0()
+                        .w(relative(progress.clamp(0.0, 1.0)))
+                        .rounded_full()
+                        .bg(palette.accent),
+                ),
+        )
+        .child(
+            gpui::canvas(
+                move |bounds, _window, _cx| {
+                    bounds_cell_draw.set(bounds);
+                },
+                |_bounds, (), _window, _cx| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .bottom_0(),
+        )
+        .into_any_element()
+}
+
+fn transport_buttons(
+    _view: &PlayerView,
+    snapshot: &PlayerSnapshot,
+    palette: UiPalette,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    let playing = matches!(
+        snapshot.status,
+        PlaybackStatus::Playing | PlaybackStatus::Loading
+    );
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(2.))
+        .child(
+            mini_icon_button("mini-prev", IconName::SkipBack, false, palette).on_click(
+                cx.listener(|this, _, _, cx| {
+                    let events = this.controller.previous_track();
+                    this.apply_and_show(events, cx);
+                }),
+            ),
+        )
+        .child(
+            mini_icon_button(
+                "mini-play",
+                if playing {
+                    IconName::Pause
+                } else {
+                    IconName::Play
+                },
+                false,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                let events = this.controller.toggle_pause();
+                this.apply_and_show(events, cx);
+            })),
+        )
+        .child(
+            mini_icon_button("mini-next", IconName::SkipForward, false, palette).on_click(
+                cx.listener(|this, _, _, cx| {
+                    let events = this.controller.next_track();
+                    this.apply_and_show(events, cx);
+                }),
+            ),
+        )
+        .into_any_element()
+}
+
+fn render_video_mini(
+    view: &PlayerView,
+    snapshot: &PlayerSnapshot,
+    palette: UiPalette,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    let weak = cx.weak_entity();
+    let canvas = video_canvas::video_canvas(view.current_frame(), move |size, window, cx| {
+        let scale = window.scale_factor();
+        let width = (size.width.as_f32() * scale).round().max(0.0) as u32;
+        let height = (size.height.as_f32() * scale).round().max(0.0) as u32;
+        let _ = weak.update(cx, |this, cx| this.note_canvas_size(width, height, cx));
+    });
+    let title = if snapshot.title.trim().is_empty() {
+        view.locale.fmt(Key::AppName, &[])
+    } else {
+        snapshot.title.clone()
+    };
+    let controls = view.controls_visible;
+    let progress = snapshot.progress();
+    let elapsed = format_duration(view.displayed_position());
+    let total = format_duration(snapshot.duration);
+
+    let mut root = div()
+        .id("mini-player-video")
+        .size_full()
+        .relative()
+        .overflow_hidden()
+        .bg(rgb(0x020306))
+        .text_color(rgb(0xffffff))
+        .on_mouse_move(cx.listener(|this, _: &gpui::MouseMoveEvent, _, cx| {
+            this.on_mouse_activity(cx);
+        }))
+        .child(
+            div()
+                .id("mini-video-stage")
+                .size_full()
+                .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    let _ = event;
+                    let events = this.controller.toggle_pause();
+                    this.apply_and_show(events, cx);
+                }))
+                .child(canvas),
+        );
+
+    if controls {
+        let top_bar = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .h(px(36.))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.))
+            .px(px(8.))
+            .bg(linear_gradient(
+                180.0,
+                linear_color_stop(palette.hud_panel_bg, 0.0),
+                linear_color_stop(hsla(0.0, 0.0, 0.0, 0.0), 1.0),
+            ))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, _, cx| cx.stop_propagation()),
+            )
+            .child(render_controls_header(view, palette, Some(title), cx));
+        let bottom = div()
+            .absolute()
+            .bottom_0()
+            .left_0()
+            .right_0()
+            .h(px(54.))
+            .px(px(8.))
+            .pb(px(6.))
+            .pt(px(12.))
+            .flex()
+            .flex_col()
+            .justify_end()
+            .gap(px(3.))
+            .bg(linear_gradient(
+                180.0,
+                linear_color_stop(hsla(0.0, 0.0, 0.0, 0.0), 0.0),
+                linear_color_stop(hsla(0.0, 0.0, 0.0, palette.hud_panel_bg.a.max(0.78)), 1.0),
+            ))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, _, cx| cx.stop_propagation()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        mini_icon_button(
+                            "mini-mute",
+                            if snapshot.muted || snapshot.volume <= 0.0 {
+                                IconName::VolumeX
+                            } else if snapshot.volume < 50.0 {
+                                IconName::Volume1
+                            } else {
+                                IconName::Volume2
+                            },
+                            snapshot.muted,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let events = this.controller.toggle_mute();
+                            this.apply_and_show(events, cx);
+                        })),
+                    )
+                    .child(transport_buttons(view, snapshot, palette, cx))
+                    .child(
+                        div()
+                            .ml_auto()
+                            .text_size(px(10.5))
+                            .text_color(hsla(0.0, 0.0, 1.0, 0.72))
+                            .child(format!("{elapsed} / {total}")),
+                    ),
+            )
+            .child(mini_seek_bar(view, progress, palette, cx));
+        root = root.child(top_bar).child(bottom);
+    }
+    root.into_any_element()
+}
+
+fn render_audio_mini(
+    view: &PlayerView,
+    snapshot: &PlayerSnapshot,
+    palette: UiPalette,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    let metadata = view.audio_metadata.as_ref();
+    let title = metadata
+        .and_then(|meta| meta.title.clone())
+        .filter(|text| !text.trim().is_empty())
+        .or_else(|| snapshot.source.as_ref().map(|source| source.display_name()))
+        .unwrap_or_else(|| snapshot.title.clone());
+    let title = if title.trim().is_empty() {
+        view.locale.fmt(Key::Unknown, &[])
+    } else {
+        title
+    };
+    let artist = metadata
+        .and_then(|meta| meta.artist.clone())
+        .or_else(|| metadata.and_then(|meta| meta.album.clone()))
+        .unwrap_or_else(|| view.locale.fmt(Key::UnknownArtist, &[]));
+    let artwork = match view.audio_artwork.as_ref() {
+        Some(image) => div()
+            .size(px(62.))
+            .flex_shrink_0()
+            .rounded_lg()
+            .overflow_hidden()
+            .border_1()
+            .border_color(hsla(0.0, 0.0, 1.0, 0.14))
+            .child(gpui::img(image.clone()).size(px(62.)).rounded_lg())
+            .into_any_element(),
+        None => div()
+            .size(px(62.))
+            .flex_shrink_0()
+            .rounded_lg()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(linear_gradient(
+                160.0,
+                linear_color_stop(hsla(0.72, 0.45, 0.34, 1.0), 0.0),
+                linear_color_stop(hsla(palette.accent.h, 0.55, 0.26, 1.0), 1.0),
+            ))
+            .border_1()
+            .border_color(hsla(0.0, 0.0, 1.0, 0.14))
+            .text_size(px(24.))
+            .text_color(hsla(0.0, 0.0, 1.0, 0.85))
+            .child(IconName::Disc)
+            .into_any_element(),
+    };
+    let favorite = snapshot.is_favorite;
+    let progress = snapshot.progress();
+    let header = render_controls_header(view, palette, None, cx);
+    let root = div()
+        .id("mini-player-audio")
+        .size_full()
+        .relative()
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .px(px(10.))
+        .py(px(6.))
+        .bg(linear_gradient(
+            135.0,
+            linear_color_stop(palette.hud_panel_bg, 0.0),
+            linear_color_stop(
+                hsla(palette.accent.h, 0.45, 0.12, palette.hud_panel_bg.a),
+                1.0,
+            ),
+        ))
+        .border_1()
+        .border_color(palette.accent_border)
+        .text_color(rgb(0xffffff))
+        .child(header)
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(10.))
+                .flex_1()
+                .min_h(px(0.))
+                .child(artwork)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .gap(px(1.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(4.))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .truncate()
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(0xffffff))
+                                        .child(title),
+                                )
+                                .child(
+                                    mini_icon_button(
+                                        "mini-favorite",
+                                        if favorite {
+                                            IconName::Heart
+                                        } else {
+                                            IconName::HeartOff
+                                        },
+                                        favorite,
+                                        palette,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            let events = this.controller.toggle_current_favorite();
+                                            this.apply_and_show(events, cx);
+                                        },
+                                    )),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(11.))
+                                .text_color(hsla(0.0, 0.0, 1.0, 0.60))
+                                .child(artist),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(2.))
+                                .child(transport_buttons(view, snapshot, palette, cx))
+                                .child(
+                                    div()
+                                        .ml_auto()
+                                        .text_size(px(10.))
+                                        .text_color(hsla(0.0, 0.0, 1.0, 0.65))
+                                        .child(format!(
+                                            "{} / {}",
+                                            format_duration(view.displayed_position()),
+                                            format_duration(snapshot.duration)
+                                        )),
+                                ),
+                        ),
+                ),
+        )
+        .child(mini_seek_bar(view, progress, palette, cx));
+    root.into_any_element()
+}
+
+/// Render the active Mini Player view.
+pub fn render_mini_player(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement {
+    let snapshot = view.snapshot();
+    let palette = palette(cx, &view.controller.config().appearance);
+    let video_mode = snapshot.has_video
+        && snapshot
+            .metadata
+            .as_ref()
+            .map(|meta| meta.has_video)
+            .unwrap_or(false);
+    if video_mode {
+        render_video_mini(view, &snapshot, palette, cx)
+    } else {
+        render_audio_mini(view, &snapshot, palette, cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mini_window_size_video_aspects_and_audio() {
+        assert_eq!(mini_window_size(true, None), size(px(420.), px(236.)));
+        assert_eq!(
+            mini_window_size(true, Some(16.0 / 9.0)),
+            size(px(420.), px(236.))
+        );
+        assert_eq!(
+            mini_window_size(true, Some(21.0 / 9.0)),
+            size(px(420.), px(180.))
+        );
+        assert_eq!(
+            mini_window_size(true, Some(9.0 / 16.0)),
+            size(px(420.), px(320.))
+        );
+        assert_eq!(mini_window_size(true, Some(0.0)), size(px(420.), px(236.)));
+        assert_eq!(
+            mini_window_size(false, Some(16.0 / 9.0)),
+            size(px(400.), px(124.))
+        );
+        assert_eq!(mini_window_size(false, None), size(px(400.), px(124.)));
+    }
+}

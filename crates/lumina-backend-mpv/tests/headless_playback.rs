@@ -14,8 +14,8 @@ use crossbeam_channel::{Receiver, RecvTimeoutError};
 use lumina_backend_mpv::{EngineConfig, MpvBackend, RendererKind, ThumbnailService, VideoFrame};
 use lumina_core::{
     AspectRatio, AudioEqPreset, AudioEqualizer, Config, EofReason, HwDecMode, MediaSource,
-    PlaybackBackend, PlaybackCommand, PlaybackEvent, PlaybackStatus, ScreenshotMode, TrackType,
-    VideoAdjustments, VideoRotation, VideoTransform,
+    NetworkConfig, PlaybackBackend, PlaybackCommand, PlaybackEvent, PlaybackStatus, ScreenshotMode,
+    StreamQuality, TrackType, VideoAdjustments, VideoRotation, VideoTransform,
 };
 
 fn init_tracing() {
@@ -1007,5 +1007,55 @@ fn invalid_media_reports_error_and_engine_stays_alive() {
     backend
         .send_command(PlaybackCommand::SetVolume(42.0))
         .expect("engine alive after failed load");
+    backend.shutdown();
+}
+
+#[test]
+fn live_network_config_update_is_applied_and_playback_continues() {
+    init_tracing();
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("network.mp4");
+    generate_test_video(&video);
+
+    let mut engine_config = EngineConfig::from_config(&Config::default());
+    engine_config.initial_viewport = (160, 90);
+    engine_config.force_software_renderer = true;
+    let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
+    let events = backend.subscribe_events();
+
+    let mut network = NetworkConfig {
+        ytdl_enabled: true,
+        ytdl_quality: StreamQuality::Max720p,
+        proxy: Some("http://127.0.0.1:9".into()),
+        user_agent: Some("LuminaTest/1.0".into()),
+        referrer: Some("https://example.com/ref".into()),
+        cache_max_mib: 128,
+        readahead_secs: 60,
+        ..NetworkConfig::default()
+    };
+    network
+        .headers
+        .insert("Authorization".into(), "Bearer super-secret".into());
+    backend
+        .send_command(PlaybackCommand::UpdateNetworkConfig(network))
+        .unwrap();
+
+    load(&backend, &video, None);
+    let _ = wait_for_event(&events, Duration::from_secs(10), |event| {
+        matches!(event, PlaybackEvent::MediaLoaded(_))
+    })
+    .expect("MediaLoaded after UpdateNetworkConfig");
+    backend.send_command(PlaybackCommand::Pause).unwrap();
+    let paused = wait_for_event(&events, Duration::from_secs(5), |event| {
+        matches!(event, PlaybackEvent::StateChanged(PlaybackStatus::Paused))
+    });
+    assert!(
+        paused.is_some(),
+        "playback should pause normally after network update"
+    );
     backend.shutdown();
 }

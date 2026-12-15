@@ -1,4 +1,5 @@
-//! In-app modal overlays: Open URL, playlist naming and the Settings panel.
+//! In-app modal overlays: Open URL, playlist naming, Settings, Global Search
+//! and bookmark labels.
 //!
 //! Modals render as siblings of the `LuminaPlayer` key context so that text
 //! input fields never trigger playback shortcuts.
@@ -18,17 +19,21 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::switch::Switch;
 use lumina_core::backend::SPEED_PRESETS;
 use lumina_core::config::{ScreenshotConfig, default_keybindings, screenshot_dir};
-use lumina_core::{Config, HwDecMode, RepeatMode, ScreenshotFormat, format_speed};
+use lumina_core::{
+    AccentColor, AppThemeMode, Config, GlobalSearchHit, GlobalSearchKind, HwDecMode, Language,
+    NetworkConfig, RepeatMode, ScreenshotFormat, StreamQuality, detect_ytdl_binary, format_speed,
+    parse_custom_headers, resolve_ytdl_playlist,
+};
 
+use crate::i18n::{self, Key, Locale, quality_label, shortcut_label};
 use crate::keymap;
 use crate::player::PlayerView;
+use crate::theme::{UiPalette, accent_hsla, apply_theme_mode, palette};
 
 const TEXT: gpui::Hsla = hsla(0.0, 0.0, 1.0, 0.92);
 const TEXT_MUTED: gpui::Hsla = hsla(0.0, 0.0, 1.0, 0.55);
-const ACCENT: gpui::Hsla = hsla(0.58, 0.95, 0.68, 1.0);
 const DANGER: gpui::Hsla = hsla(0.0, 0.78, 0.64, 1.0);
 const BORDER: gpui::Hsla = hsla(0.0, 0.0, 1.0, 0.14);
-const PANEL_BG: gpui::Hsla = hsla(0.65, 0.16, 0.09, 0.98);
 
 /// All logical actions shown in the Shortcuts tab, in display order.
 pub(crate) const ACTION_LABELS: &[(&str, &str)] = &[
@@ -73,11 +78,18 @@ pub(crate) const ACTION_LABELS: &[(&str, &str)] = &[
     ("add_bookmark", "Add Bookmark"),
     ("toggle_bookmarks", "Toggle Bookmarks"),
     ("toggle_lyrics", "Toggle Lyrics"),
+    ("toggle_mini_player", "Toggle Mini Player"),
+    ("global_search", "Global Search"),
+    ("toggle_favorite", "Toggle Favorite"),
 ];
 
 const CODEPAGES: &[&str] = &["uchardet", "utf-8", "gb18030", "big5", "shift_jis"];
 const DELAY_STEPS: &[f64] = &[0.05, 0.1, 0.25, 0.5];
 const VOLUME_PRESETS: &[f64] = &[25.0, 50.0, 75.0, 100.0, 125.0, 150.0];
+const CACHE_PRESETS: &[u32] = &[32, 64, 128, 256, 512];
+const READAHEAD_PRESETS: &[u32] = &[15, 30, 60, 120];
+const HUD_OPACITY_PRESETS: &[f32] = &[0.60, 0.75, 0.85, 0.95];
+const HUD_AUTO_HIDE_PRESETS: &[f32] = &[1.5, 2.5, 4.0, 6.0];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PlaylistNamePurpose {
@@ -90,11 +102,15 @@ pub(crate) enum PlaylistNamePurpose {
 pub(crate) enum SettingsTab {
     Playback,
     Subtitles,
+    Network,
+    Appearance,
     Shortcuts,
 }
 
 pub(crate) struct OpenUrlModal {
     pub input: Entity<InputState>,
+    pub quality: StreamQuality,
+    pub resolving: bool,
     pub _subscription: Subscription,
 }
 
@@ -126,18 +142,49 @@ pub(crate) struct SettingsModal {
     pub subtitle_delay_step: f64,
     pub screenshot_directory: Option<PathBuf>,
     pub screenshot_format: ScreenshotFormat,
+    // Network tab
+    pub ytdl_enabled: bool,
+    pub ytdl_path_input: Entity<InputState>,
+    pub ytdl_quality: StreamQuality,
+    pub proxy_input: Entity<InputState>,
+    pub user_agent_input: Entity<InputState>,
+    pub referrer_input: Entity<InputState>,
+    pub headers_input: Entity<InputState>,
+    pub cache_max_mib: u32,
+    pub readahead_secs: u32,
+    // Appearance tab
+    pub language: Language,
+    pub theme_mode: AppThemeMode,
+    pub accent_color: AccentColor,
+    pub hud_opacity: f32,
+    pub hud_auto_hide_secs: f32,
+    pub mini_player_always_on_top: bool,
     pub shortcut_inputs: Vec<(String, String, Entity<InputState>)>,
     pub _subscriptions: Vec<Subscription>,
+}
+
+pub(crate) struct GlobalSearchModal {
+    pub input: Entity<InputState>,
+    pub filter: Option<GlobalSearchKind>,
+    pub selected: usize,
+    pub _subscription: Subscription,
+    pub _keystroke_subscription: Subscription,
 }
 
 pub(crate) enum Modal {
     OpenUrl(OpenUrlModal),
     PlaylistName(PlaylistNameModal),
     BookmarkLabel(BookmarkLabelModal),
-    Settings(SettingsModal),
+    Settings(Box<SettingsModal>),
+    GlobalSearch(GlobalSearchModal),
 }
 
-fn modal_button(id: impl Into<ElementId>, label: &str, primary: bool) -> gpui::Stateful<Div> {
+fn modal_button(
+    id: impl Into<ElementId>,
+    label: impl Into<String>,
+    primary: bool,
+    palette: UiPalette,
+) -> gpui::Stateful<Div> {
     div()
         .id(id)
         .flex()
@@ -148,12 +195,12 @@ fn modal_button(id: impl Into<ElementId>, label: &str, primary: bool) -> gpui::S
         .rounded_md()
         .border_1()
         .border_color(if primary {
-            hsla(0.58, 0.9, 0.6, 0.6)
+            palette.accent_border
         } else {
             BORDER
         })
         .bg(if primary {
-            hsla(0.58, 0.75, 0.46, 0.9)
+            palette.accent_solid
         } else {
             hsla(0.0, 0.0, 1.0, 0.07)
         })
@@ -167,18 +214,19 @@ fn modal_button(id: impl Into<ElementId>, label: &str, primary: bool) -> gpui::S
         .cursor_pointer()
         .hover(move |style| {
             if primary {
-                style.bg(hsla(0.58, 0.8, 0.55, 1.0))
+                style.bg(palette.accent_solid_hover)
             } else {
                 style.bg(hsla(0.0, 0.0, 1.0, 0.14))
             }
         })
-        .child(label.to_string())
+        .child(label.into())
 }
 
 fn choice_button(
     id: impl Into<ElementId>,
     label: impl Into<String>,
     selected: bool,
+    palette: UiPalette,
 ) -> gpui::Stateful<Div> {
     div()
         .id(id)
@@ -190,14 +238,14 @@ fn choice_button(
         .rounded_md()
         .border_1()
         .border_color(if selected {
-            hsla(0.58, 0.9, 0.6, 0.55)
+            palette.accent_border
         } else {
             BORDER
         })
-        .when(selected, |el| el.bg(hsla(0.58, 0.9, 0.55, 0.22)))
+        .when(selected, |el| el.bg(palette.accent_soft_bg))
         .text_size(px(11.5))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(if selected { ACCENT } else { TEXT })
+        .text_color(if selected { palette.accent } else { TEXT })
         .cursor_pointer()
         .hover(|style| style.bg(hsla(0.0, 0.0, 1.0, 0.12)))
         .child(label.into())
@@ -220,16 +268,17 @@ fn modal_shell(
     height: Option<f32>,
     body: AnyElement,
     footer: AnyElement,
+    palette: UiPalette,
 ) -> AnyElement {
     let mut panel = div()
         .flex()
         .flex_col()
         .w(px(width))
-        .max_h(px(600.))
+        .max_h(px(640.))
         .rounded_2xl()
-        .bg(PANEL_BG)
+        .bg(palette.modal_bg)
         .border_1()
-        .border_color(hsla(0.0, 0.0, 1.0, 0.18))
+        .border_color(palette.accent_border)
         .shadow_2xl()
         .overflow_hidden()
         .text_color(TEXT);
@@ -281,7 +330,67 @@ fn render_open_url(
     modal: &OpenUrlModal,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
-    let _ = view;
+    let locale = view.locale;
+    let palette = palette(cx, &view.controller.config().appearance);
+    let detected = detect_ytdl_binary(view.controller.config().network.ytdl_path.as_deref());
+    let can_resolve =
+        detected.is_some() && !modal.resolving && !modal.input.read(cx).value().trim().is_empty();
+
+    let quality_buttons = StreamQuality::ALL
+        .into_iter()
+        .enumerate()
+        .map(|(index, quality)| {
+            let selected = modal.quality == quality;
+            choice_button(
+                ("open-url-quality", index),
+                quality_label(locale, quality),
+                selected,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                if let Some(Modal::OpenUrl(modal)) = &mut this.modal {
+                    modal.quality = quality;
+                }
+                this.apply_open_url_quality(quality);
+                cx.notify();
+            }))
+        })
+        .collect::<Vec<_>>();
+
+    let detected_line = match &detected {
+        Some(path) => locale.fmt(Key::SettingsYtdlDetected, &[&path.display().to_string()]),
+        None => i18n::translate(locale, Key::SettingsYtdlNotFound).to_string(),
+    };
+
+    let resolving_label = if modal.resolving {
+        i18n::translate(locale, Key::ResolvingPlaylist)
+    } else {
+        i18n::translate(locale, Key::ResolvePlaylistButton)
+    };
+    let mut resolve_button =
+        modal_button("modal-open-url-resolve", resolving_label, false, palette);
+    let mut resolve_enqueue_button = modal_button(
+        "modal-open-url-resolve-enqueue",
+        i18n::translate(locale, Key::ResolvePlaylistEnqueueButton),
+        false,
+        palette,
+    );
+    if can_resolve {
+        resolve_button = resolve_button.on_click(cx.listener(|this, _, window, cx| {
+            cx.stop_propagation();
+            this.resolve_playlist_from_modal(false, window, cx);
+        }));
+        resolve_enqueue_button =
+            resolve_enqueue_button.on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.resolve_playlist_from_modal(true, window, cx);
+            }));
+    } else {
+        resolve_button = resolve_button.opacity(0.5);
+        resolve_enqueue_button = resolve_enqueue_button.opacity(0.5);
+    }
+
     let body = div()
         .px(px(18.))
         .pb(px(12.))
@@ -292,12 +401,43 @@ fn render_open_url(
             div()
                 .text_size(px(11.5))
                 .text_color(TEXT_MUTED)
-                .child("Enter a network stream URL (http, https, rtsp, rtmp, mms…)."),
+                .child(i18n::translate(locale, Key::OpenUrlHint)),
         )
         .child(
             div()
                 .w_full()
                 .child(Input::new(&modal.input).w_full().cleanable(true)),
+        )
+        .child(section_label(i18n::translate(
+            locale,
+            Key::StreamQualityLabel,
+        )))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(quality_buttons),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(10.))
+                .pt(px(2.))
+                .child(resolve_button)
+                .child(resolve_enqueue_button)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_size(px(10.5))
+                        .text_color(TEXT_MUTED)
+                        .child(detected_line),
+                ),
         )
         .into_any_element();
     let footer = div()
@@ -306,55 +446,75 @@ fn render_open_url(
         .items_center()
         .gap(px(8.))
         .child(
-            modal_button("modal-open-url-cancel", "Cancel", false).on_click(cx.listener(
-                |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.close_modal(window, cx);
-                },
-            )),
+            modal_button(
+                "modal-open-url-cancel",
+                i18n::translate(locale, Key::Cancel),
+                false,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.close_modal(window, cx);
+            })),
         )
         .child(div().ml_auto())
         .child(
-            modal_button("modal-open-url-enqueue", "Enqueue", false).on_click(cx.listener(
-                |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.submit_open_url(true, window, cx);
-                },
-            )),
+            modal_button(
+                "modal-open-url-enqueue",
+                i18n::translate(locale, Key::Enqueue),
+                false,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.submit_open_url(true, window, cx);
+            })),
         )
         .child(
-            modal_button("modal-open-url-play", "Play Now", true).on_click(cx.listener(
-                |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.submit_open_url(false, window, cx);
-                },
-            )),
+            modal_button(
+                "modal-open-url-play",
+                i18n::translate(locale, Key::PlayNow),
+                true,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.submit_open_url(false, window, cx);
+            })),
         )
         .into_any_element();
     modal_shell(
-        "Open URL",
-        Some("Play a network stream or URL"),
-        520.0,
+        i18n::translate(locale, Key::OpenUrlTitle),
+        Some(i18n::translate(locale, Key::OpenUrlSubtitle)),
+        560.0,
         None,
         body,
         footer,
+        palette,
     )
 }
 
-fn render_playlist_name(modal: &PlaylistNameModal, cx: &mut Context<PlayerView>) -> AnyElement {
+fn render_playlist_name(
+    modal: &PlaylistNameModal,
+    locale: Locale,
+    palette: UiPalette,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
     let (title, hint, confirm_label) = match modal.purpose {
         PlaylistNamePurpose::SaveQueue => (
-            "Save Queue as Playlist",
-            "Give the current queue a name so you can load it later.",
-            "Save",
+            i18n::translate(locale, Key::PlaylistSaveTitle),
+            i18n::translate(locale, Key::PlaylistSaveHint),
+            i18n::translate(locale, Key::Save),
         ),
-        PlaylistNamePurpose::Create => {
-            ("New Playlist", "Create an empty named playlist.", "Create")
-        }
+        PlaylistNamePurpose::Create => (
+            i18n::translate(locale, Key::PlaylistCreateTitle),
+            i18n::translate(locale, Key::PlaylistCreateHint),
+            i18n::translate(locale, Key::Create),
+        ),
         PlaylistNamePurpose::Rename(_) => (
-            "Rename Playlist",
-            "Enter a new name for this playlist.",
-            "Rename",
+            i18n::translate(locale, Key::PlaylistRenameTitle),
+            i18n::translate(locale, Key::PlaylistRenameHint),
+            i18n::translate(locale, Key::Rename),
         ),
     };
     let body = div()
@@ -363,12 +523,7 @@ fn render_playlist_name(modal: &PlaylistNameModal, cx: &mut Context<PlayerView>)
         .flex()
         .flex_col()
         .gap(px(8.))
-        .child(
-            div()
-                .text_size(px(11.5))
-                .text_color(TEXT_MUTED)
-                .child(hint.to_string()),
-        )
+        .child(div().text_size(px(11.5)).text_color(TEXT_MUTED).child(hint))
         .child(
             div()
                 .w_full()
@@ -381,27 +536,36 @@ fn render_playlist_name(modal: &PlaylistNameModal, cx: &mut Context<PlayerView>)
         .items_center()
         .gap(px(8.))
         .child(
-            modal_button("modal-playlist-cancel", "Cancel", false).on_click(cx.listener(
-                |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.close_modal(window, cx);
-                },
-            )),
+            modal_button(
+                "modal-playlist-cancel",
+                i18n::translate(locale, Key::Cancel),
+                false,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.close_modal(window, cx);
+            })),
         )
         .child(div().ml_auto())
         .child(
-            modal_button("modal-playlist-confirm", confirm_label, true).on_click(cx.listener(
-                |this, _, window, cx| {
+            modal_button("modal-playlist-confirm", confirm_label, true, palette).on_click(
+                cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
                     this.submit_playlist_name(window, cx);
-                },
-            )),
+                }),
+            ),
         )
         .into_any_element();
-    modal_shell(title, Some(hint), 460.0, None, body, footer)
+    modal_shell(title, Some(hint), 460.0, None, body, footer, palette)
 }
 
-fn render_bookmark_label(modal: &BookmarkLabelModal, cx: &mut Context<PlayerView>) -> AnyElement {
+fn render_bookmark_label(
+    modal: &BookmarkLabelModal,
+    locale: Locale,
+    palette: UiPalette,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
     let body = div()
         .px(px(18.))
         .pb(px(12.))
@@ -412,7 +576,7 @@ fn render_bookmark_label(modal: &BookmarkLabelModal, cx: &mut Context<PlayerView
             div()
                 .text_size(px(11.5))
                 .text_color(TEXT_MUTED)
-                .child("Enter a new label for this bookmark."),
+                .child(i18n::translate(locale, Key::BookmarkLabelHint)),
         )
         .child(
             div()
@@ -426,54 +590,75 @@ fn render_bookmark_label(modal: &BookmarkLabelModal, cx: &mut Context<PlayerView
         .items_center()
         .gap(px(8.))
         .child(
-            modal_button("modal-bookmark-cancel", "Cancel", false).on_click(cx.listener(
-                |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.close_modal(window, cx);
-                },
-            )),
+            modal_button(
+                "modal-bookmark-cancel",
+                i18n::translate(locale, Key::Cancel),
+                false,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.close_modal(window, cx);
+            })),
         )
         .child(div().ml_auto())
         .child(
-            modal_button("modal-bookmark-confirm", "Rename", true).on_click(cx.listener(
-                |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.submit_bookmark_label(window, cx);
-                },
-            )),
+            modal_button(
+                "modal-bookmark-confirm",
+                i18n::translate(locale, Key::Rename),
+                true,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.submit_bookmark_label(window, cx);
+            })),
         )
         .into_any_element();
     modal_shell(
-        "Rename Bookmark",
-        Some("Update the bookmark label"),
+        i18n::translate(locale, Key::BookmarkRenameTitle),
+        Some(i18n::translate(locale, Key::BookmarkRenameSubtitle)),
         460.0,
         None,
         body,
         footer,
+        palette,
     )
 }
 
-fn render_playback_tab(settings: &SettingsModal, cx: &mut Context<PlayerView>) -> AnyElement {
+fn hwdec_label(locale: Locale, mode: HwDecMode) -> &'static str {
+    match mode {
+        HwDecMode::AutoSafe => i18n::translate(locale, Key::AutoSafe),
+        HwDecMode::VaApi => i18n::translate(locale, Key::VaApi),
+        HwDecMode::NvDec => i18n::translate(locale, Key::NvDec),
+        HwDecMode::Vulkan => i18n::translate(locale, Key::VulkanVideo),
+        HwDecMode::Off => i18n::translate(locale, Key::Software),
+    }
+}
+
+fn render_playback_tab(
+    settings: &SettingsModal,
+    locale: Locale,
+    palette: UiPalette,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
     let hwdec_modes = HwDecMode::ALL
         .into_iter()
         .enumerate()
         .map(|(index, mode)| {
             let selected = settings.hwdec == mode;
-            let label = match mode {
-                HwDecMode::AutoSafe => "Auto (safe)",
-                HwDecMode::VaApi => "VA-API",
-                HwDecMode::NvDec => "NVDEC",
-                HwDecMode::Vulkan => "Vulkan Video",
-                HwDecMode::Off => "Software",
-            };
-            choice_button(("settings-hwdec", index), label, selected).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    if let Some(Modal::Settings(settings)) = &mut this.modal {
-                        settings.hwdec = mode;
-                    }
-                    cx.notify();
-                },
-            ))
+            choice_button(
+                ("settings-hwdec", index),
+                hwdec_label(locale, mode),
+                selected,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(Modal::Settings(settings)) = &mut this.modal {
+                    settings.hwdec = mode;
+                }
+                cx.notify();
+            }))
         })
         .collect::<Vec<_>>();
 
@@ -482,14 +667,18 @@ fn render_playback_tab(settings: &SettingsModal, cx: &mut Context<PlayerView>) -
         .enumerate()
         .map(|(index, mode)| {
             let selected = settings.repeat_mode == mode;
-            choice_button(("settings-repeat", index), mode.label(), selected).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    if let Some(Modal::Settings(settings)) = &mut this.modal {
-                        settings.repeat_mode = mode;
-                    }
-                    cx.notify();
-                },
-            ))
+            choice_button(
+                ("settings-repeat", index),
+                i18n::repeat_label(locale, mode),
+                selected,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(Modal::Settings(settings)) = &mut this.modal {
+                    settings.repeat_mode = mode;
+                }
+                cx.notify();
+            }))
         })
         .collect::<Vec<_>>();
 
@@ -502,6 +691,7 @@ fn render_playback_tab(settings: &SettingsModal, cx: &mut Context<PlayerView>) -
                 ("settings-volume", preset as usize),
                 format!("{preset:.0}%"),
                 selected,
+                palette,
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(Modal::Settings(settings)) = &mut this.modal {
@@ -518,14 +708,18 @@ fn render_playback_tab(settings: &SettingsModal, cx: &mut Context<PlayerView>) -
         .enumerate()
         .map(|(index, preset)| {
             let selected = (settings.speed - preset).abs() < 0.005;
-            choice_button(("settings-speed", index), format_speed(preset), selected).on_click(
-                cx.listener(move |this, _, _, cx| {
-                    if let Some(Modal::Settings(settings)) = &mut this.modal {
-                        settings.speed = preset;
-                    }
-                    cx.notify();
-                }),
+            choice_button(
+                ("settings-speed", index),
+                format_speed(preset),
+                selected,
+                palette,
             )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(Modal::Settings(settings)) = &mut this.modal {
+                    settings.speed = preset;
+                }
+                cx.notify();
+            }))
         })
         .collect::<Vec<_>>();
 
@@ -542,14 +736,18 @@ fn render_playback_tab(settings: &SettingsModal, cx: &mut Context<PlayerView>) -
                 ScreenshotFormat::Png => "PNG",
                 ScreenshotFormat::Jpeg => "JPEG",
             };
-            choice_button(("settings-screenshot-format", index), label, selected).on_click(
-                cx.listener(move |this, _, _, cx| {
-                    if let Some(Modal::Settings(settings)) = &mut this.modal {
-                        settings.screenshot_format = format;
-                    }
-                    cx.notify();
-                }),
+            choice_button(
+                ("settings-screenshot-format", index),
+                label,
+                selected,
+                palette,
             )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(Modal::Settings(settings)) = &mut this.modal {
+                    settings.screenshot_format = format;
+                }
+                cx.notify();
+            }))
         })
         .collect::<Vec<_>>();
 
@@ -563,7 +761,10 @@ fn render_playback_tab(settings: &SettingsModal, cx: &mut Context<PlayerView>) -
         .flex()
         .flex_col()
         .gap(px(10.))
-        .child(section_label("Hardware decoding"))
+        .child(section_label(i18n::translate(
+            locale,
+            Key::SettingsHardwareDecoding,
+        )))
         .child(
             div()
                 .flex()
@@ -584,7 +785,7 @@ fn render_playback_tab(settings: &SettingsModal, cx: &mut Context<PlayerView>) -
                     div()
                         .text_size(px(12.5))
                         .text_color(TEXT)
-                        .child("Resume playback"),
+                        .child(i18n::translate(locale, Key::SettingsResumePlayback)),
                 )
                 .child(
                     Switch::new("settings-resume")
@@ -614,11 +815,14 @@ fn render_playback_tab(settings: &SettingsModal, cx: &mut Context<PlayerView>) -
                             div()
                                 .text_size(px(12.5))
                                 .text_color(TEXT)
-                                .child("Seek-bar video thumbnails"),
+                                .child(i18n::translate(locale, Key::SettingsSeekThumbnails)),
                         )
-                        .child(div().text_size(px(10.5)).text_color(TEXT_MUTED).child(
-                            "Decode preview frames when hovering the seek bar (local video)",
-                        )),
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(TEXT_MUTED)
+                                .child(i18n::translate(locale, Key::SettingsSeekThumbnailsHint)),
+                        ),
                 )
                 .child(
                     Switch::new("settings-seek-thumbnails")
@@ -631,7 +835,7 @@ fn render_playback_tab(settings: &SettingsModal, cx: &mut Context<PlayerView>) -
                         })),
                 ),
         )
-        .child(section_label("Default repeat / shuffle mode"))
+        .child(section_label(i18n::translate(locale, Key::SettingsRepeat)))
         .child(
             div()
                 .flex()
@@ -640,7 +844,7 @@ fn render_playback_tab(settings: &SettingsModal, cx: &mut Context<PlayerView>) -
                 .gap(px(6.))
                 .children(repeat_modes),
         )
-        .child(section_label("Default volume"))
+        .child(section_label(i18n::translate(locale, Key::SettingsVolume)))
         .child(
             div()
                 .flex()
@@ -649,7 +853,7 @@ fn render_playback_tab(settings: &SettingsModal, cx: &mut Context<PlayerView>) -
                 .gap(px(6.))
                 .children(volume_presets),
         )
-        .child(section_label("Default playback speed"))
+        .child(section_label(i18n::translate(locale, Key::SettingsSpeed)))
         .child(
             div()
                 .flex()
@@ -658,7 +862,10 @@ fn render_playback_tab(settings: &SettingsModal, cx: &mut Context<PlayerView>) -
                 .gap(px(6.))
                 .children(speed_presets),
         )
-        .child(section_label("Screenshots"))
+        .child(section_label(i18n::translate(
+            locale,
+            Key::SettingsScreenshots,
+        )))
         .child(
             div()
                 .flex()
@@ -680,22 +887,31 @@ fn render_playback_tab(settings: &SettingsModal, cx: &mut Context<PlayerView>) -
                                 .child(screenshot_directory.display().to_string()),
                         )
                         .child(
-                            modal_button("settings-screenshot-browse", "Choose Folder…", false)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.pick_screenshot_folder(cx);
-                                })),
+                            modal_button(
+                                "settings-screenshot-browse",
+                                i18n::translate(locale, Key::ChooseFolder),
+                                false,
+                                palette,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.pick_screenshot_folder(cx);
+                            })),
                         )
                         .child(
-                            modal_button("settings-screenshot-default", "Default", false).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    if let Some(Modal::Settings(settings)) = &mut this.modal {
-                                        settings.screenshot_directory = None;
-                                    }
-                                    cx.notify();
-                                }),
-                            ),
+                            modal_button(
+                                "settings-screenshot-default",
+                                i18n::translate(locale, Key::Default),
+                                false,
+                                palette,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                if let Some(Modal::Settings(settings)) = &mut this.modal {
+                                    settings.screenshot_directory = None;
+                                }
+                                cx.notify();
+                            })),
                         ),
                 )
                 .child(
@@ -708,7 +924,7 @@ fn render_playback_tab(settings: &SettingsModal, cx: &mut Context<PlayerView>) -
                             div()
                                 .text_size(px(11.5))
                                 .text_color(TEXT_MUTED)
-                                .child("Format"),
+                                .child(i18n::translate(locale, Key::Format)),
                         )
                         .children(screenshot_formats),
                 ),
@@ -721,6 +937,7 @@ fn render_stepper(
     plus_id: &'static str,
     value: f32,
     limits: (f32, f32, f32),
+    palette: UiPalette,
     cx: &mut Context<PlayerView>,
     apply: impl Fn(&mut SettingsModal, f32) + Copy + 'static,
 ) -> AnyElement {
@@ -733,12 +950,14 @@ fn render_stepper(
         .items_center()
         .gap(px(6.))
         .child(
-            modal_button(minus_id, "−", false).on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(Modal::Settings(settings)) = &mut this.modal {
-                    down_apply(settings, (value - step).clamp(min, max));
-                }
-                cx.notify();
-            })),
+            modal_button(minus_id, "−", false, palette).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    if let Some(Modal::Settings(settings)) = &mut this.modal {
+                        down_apply(settings, (value - step).clamp(min, max));
+                    }
+                    cx.notify();
+                },
+            )),
         )
         .child(
             div()
@@ -746,35 +965,42 @@ fn render_stepper(
                 .flex()
                 .justify_center()
                 .text_size(px(12.5))
-                .text_color(ACCENT)
+                .text_color(palette.accent)
                 .child(format!("{value:.0}")),
         )
         .child(
-            modal_button(plus_id, "+", false).on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(Modal::Settings(settings)) = &mut this.modal {
-                    up_apply(settings, (value + step).clamp(min, max));
-                }
-                cx.notify();
-            })),
+            modal_button(plus_id, "+", false, palette).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    if let Some(Modal::Settings(settings)) = &mut this.modal {
+                        up_apply(settings, (value + step).clamp(min, max));
+                    }
+                    cx.notify();
+                },
+            )),
         )
         .into_any_element()
 }
 
-fn render_subtitles_tab(settings: &SettingsModal, cx: &mut Context<PlayerView>) -> AnyElement {
+fn render_subtitles_tab(
+    settings: &SettingsModal,
+    locale: Locale,
+    palette: UiPalette,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
     let codepages = CODEPAGES
         .iter()
         .copied()
         .enumerate()
         .map(|(index, codepage)| {
             let selected = settings.subtitle_codepage == codepage;
-            choice_button(("settings-codepage", index), codepage, selected).on_click(cx.listener(
-                move |this, _, _, cx| {
+            choice_button(("settings-codepage", index), codepage, selected, palette).on_click(
+                cx.listener(move |this, _, _, cx| {
                     if let Some(Modal::Settings(settings)) = &mut this.modal {
                         settings.subtitle_codepage = codepage.to_string();
                     }
                     cx.notify();
-                },
-            ))
+                }),
+            )
         })
         .collect::<Vec<_>>();
 
@@ -784,14 +1010,18 @@ fn render_subtitles_tab(settings: &SettingsModal, cx: &mut Context<PlayerView>) 
         .enumerate()
         .map(|(index, step)| {
             let selected = (settings.subtitle_delay_step - step).abs() < 1e-6;
-            choice_button(("settings-delay-step", index), format!("{step}s"), selected).on_click(
-                cx.listener(move |this, _, _, cx| {
-                    if let Some(Modal::Settings(settings)) = &mut this.modal {
-                        settings.subtitle_delay_step = step;
-                    }
-                    cx.notify();
-                }),
+            choice_button(
+                ("settings-delay-step", index),
+                format!("{step}s"),
+                selected,
+                palette,
             )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(Modal::Settings(settings)) = &mut this.modal {
+                    settings.subtitle_delay_step = step;
+                }
+                cx.notify();
+            }))
         })
         .collect::<Vec<_>>();
 
@@ -800,6 +1030,7 @@ fn render_subtitles_tab(settings: &SettingsModal, cx: &mut Context<PlayerView>) 
         "settings-font-size-plus",
         settings.subtitle_font_size,
         (2.0, 12.0, 160.0),
+        palette,
         cx,
         |settings, value| {
             settings.subtitle_font_size = value.clamp(12.0, 160.0);
@@ -810,6 +1041,7 @@ fn render_subtitles_tab(settings: &SettingsModal, cx: &mut Context<PlayerView>) 
         "settings-secondary-font-size-plus",
         settings.subtitle_secondary_font_size,
         (2.0, 10.0, 160.0),
+        palette,
         cx,
         |settings, value| {
             settings.subtitle_secondary_font_size = value.clamp(10.0, 160.0);
@@ -837,7 +1069,7 @@ fn render_subtitles_tab(settings: &SettingsModal, cx: &mut Context<PlayerView>) 
                     div()
                         .text_size(px(12.5))
                         .text_color(TEXT)
-                        .child("Auto-load sibling subtitles"),
+                        .child(i18n::translate(locale, Key::SettingsAutoLoadSubs)),
                 )
                 .child(
                     Switch::new("settings-sub-auto-load")
@@ -850,13 +1082,19 @@ fn render_subtitles_tab(settings: &SettingsModal, cx: &mut Context<PlayerView>) 
                         })),
                 ),
         )
-        .child(section_label("Subtitle font"))
+        .child(section_label(i18n::translate(
+            locale,
+            Key::SettingsSubtitleFont,
+        )))
         .child(
             div()
                 .w_full()
                 .child(Input::new(&settings.subtitle_font).w_full().cleanable(true)),
         )
-        .child(section_label("Font sizes"))
+        .child(section_label(i18n::translate(
+            locale,
+            Key::SettingsFontSizes,
+        )))
         .child(
             div()
                 .flex()
@@ -864,7 +1102,12 @@ fn render_subtitles_tab(settings: &SettingsModal, cx: &mut Context<PlayerView>) 
                 .items_center()
                 .justify_between()
                 .gap(px(10.))
-                .child(div().text_size(px(12.)).text_color(TEXT).child("Primary"))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(TEXT)
+                        .child(i18n::translate(locale, Key::SettingsPrimary)),
+                )
                 .child(primary_stepper),
         )
         .child(
@@ -878,11 +1121,14 @@ fn render_subtitles_tab(settings: &SettingsModal, cx: &mut Context<PlayerView>) 
                     div()
                         .text_size(px(12.))
                         .text_color(TEXT)
-                        .child("Secondary (bilingual)"),
+                        .child(i18n::translate(locale, Key::SettingsSecondary)),
                 )
                 .child(secondary_stepper),
         )
-        .child(section_label("Codepage"))
+        .child(section_label(i18n::translate(
+            locale,
+            Key::SettingsCodepage,
+        )))
         .child(
             div()
                 .flex()
@@ -891,7 +1137,10 @@ fn render_subtitles_tab(settings: &SettingsModal, cx: &mut Context<PlayerView>) 
                 .gap(px(6.))
                 .children(codepages),
         )
-        .child(section_label("Subtitle delay step"))
+        .child(section_label(i18n::translate(
+            locale,
+            Key::SettingsDelayStep,
+        )))
         .child(
             div()
                 .flex()
@@ -903,13 +1152,474 @@ fn render_subtitles_tab(settings: &SettingsModal, cx: &mut Context<PlayerView>) 
         .into_any_element()
 }
 
-fn render_shortcuts_tab(settings: &SettingsModal, cx: &mut Context<PlayerView>) -> AnyElement {
+fn render_network_tab(
+    settings: &SettingsModal,
+    locale: Locale,
+    palette: UiPalette,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    let custom_path = settings.ytdl_path_input.read(cx).value().trim().to_string();
+    let configured = if custom_path.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(custom_path))
+    };
+    let detected = detect_ytdl_binary(configured.as_deref());
+    let status_text = match &detected {
+        Some(path) => locale.fmt(Key::SettingsYtdlDetected, &[&path.display().to_string()]),
+        None => i18n::translate(locale, Key::SettingsYtdlNotFound).to_string(),
+    };
+    let status_color = if detected.is_some() {
+        hsla(0.42, 0.85, 0.62, 1.0)
+    } else {
+        DANGER
+    };
+
+    let quality_chips = StreamQuality::ALL
+        .into_iter()
+        .enumerate()
+        .map(|(index, quality)| {
+            let selected = settings.ytdl_quality == quality;
+            choice_button(
+                ("settings-ytdl-quality", index),
+                quality_label(locale, quality),
+                selected,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(Modal::Settings(settings)) = &mut this.modal {
+                    settings.ytdl_quality = quality;
+                }
+                cx.notify();
+            }))
+        })
+        .collect::<Vec<_>>();
+
+    let cache_chips = CACHE_PRESETS
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(index, size)| {
+            let selected = settings.cache_max_mib == size;
+            choice_button(
+                ("settings-cache", index),
+                locale.fmt(Key::SettingsCachePreset, &[&size.to_string()]),
+                selected,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(Modal::Settings(settings)) = &mut this.modal {
+                    settings.cache_max_mib = size;
+                }
+                cx.notify();
+            }))
+        })
+        .collect::<Vec<_>>();
+
+    let readahead_chips = READAHEAD_PRESETS
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(index, secs)| {
+            let selected = settings.readahead_secs == secs;
+            choice_button(
+                ("settings-readahead", index),
+                locale.fmt(Key::SettingsReadaheadPreset, &[&secs.to_string()]),
+                selected,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(Modal::Settings(settings)) = &mut this.modal {
+                    settings.readahead_secs = secs;
+                }
+                cx.notify();
+            }))
+        })
+        .collect::<Vec<_>>();
+
+    let input_row = |label: &str, input: &Entity<InputState>| -> AnyElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(TEXT)
+                    .child(label.to_string()),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .child(Input::new(input).small().w_full().cleanable(true)),
+            )
+            .into_any_element()
+    };
+
+    div()
+        .id("settings-panel-network")
+        .flex_1()
+        .min_h(px(0.))
+        .overflow_y_scroll()
+        .px(px(18.))
+        .pb(px(12.))
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(TEXT)
+                                .child(i18n::translate(locale, Key::SettingsYtdl)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(status_color)
+                                .child(status_text),
+                        ),
+                )
+                .child(
+                    Switch::new("settings-ytdl-enabled")
+                        .checked(settings.ytdl_enabled)
+                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                            if let Some(Modal::Settings(settings)) = &mut this.modal {
+                                settings.ytdl_enabled = *checked;
+                            }
+                            cx.notify();
+                        })),
+                ),
+        )
+        .child(input_row(
+            i18n::translate(locale, Key::SettingsYtdlPath),
+            &settings.ytdl_path_input,
+        ))
+        .child(section_label(i18n::translate(locale, Key::SettingsQuality)))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(quality_chips),
+        )
+        .child(input_row(
+            i18n::translate(locale, Key::SettingsProxy),
+            &settings.proxy_input,
+        ))
+        .child(input_row(
+            i18n::translate(locale, Key::SettingsUserAgent),
+            &settings.user_agent_input,
+        ))
+        .child(input_row(
+            i18n::translate(locale, Key::SettingsReferrer),
+            &settings.referrer_input,
+        ))
+        .child(input_row(
+            i18n::translate(locale, Key::SettingsHeaders),
+            &settings.headers_input,
+        ))
+        .child(section_label(i18n::translate(
+            locale,
+            Key::SettingsCacheSize,
+        )))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(cache_chips),
+        )
+        .child(section_label(i18n::translate(
+            locale,
+            Key::SettingsReadahead,
+        )))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(readahead_chips),
+        )
+        .into_any_element()
+}
+
+fn render_appearance_tab(
+    settings: &SettingsModal,
+    locale: Locale,
+    palette: UiPalette,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    let language_chips = [
+        (Language::System, Key::SettingsLanguageSystem),
+        (Language::En, Key::SettingsLanguageEn),
+        (Language::ZhCn, Key::SettingsLanguageZhCn),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, (language, key))| {
+        let selected = settings.language == language;
+        choice_button(
+            ("settings-language", index),
+            i18n::translate(locale, key),
+            selected,
+            palette,
+        )
+        .on_click(cx.listener(move |this, _, window, cx| {
+            if let Some(Modal::Settings(settings)) = &mut this.modal {
+                settings.language = language;
+            }
+            let next_locale = Locale::from_language(language);
+            if next_locale != this.locale {
+                this.locale = next_locale;
+                this.refresh_placeholders(window, cx);
+            }
+            cx.notify();
+        }))
+    })
+    .collect::<Vec<_>>();
+
+    let theme_chips = [
+        (AppThemeMode::System, Key::SettingsThemeSystem),
+        (AppThemeMode::Dark, Key::SettingsThemeDark),
+        (AppThemeMode::Light, Key::SettingsThemeLight),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, (mode, key))| {
+        let selected = settings.theme_mode == mode;
+        choice_button(
+            ("settings-theme-mode", index),
+            i18n::translate(locale, key),
+            selected,
+            palette,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if let Some(Modal::Settings(settings)) = &mut this.modal {
+                settings.theme_mode = mode;
+            }
+            cx.notify();
+        }))
+    })
+    .collect::<Vec<_>>();
+
+    let accent_swatches = AccentColor::ALL
+        .into_iter()
+        .enumerate()
+        .map(|(index, color)| {
+            let selected = settings.accent_color == color;
+            let label_key = match color {
+                AccentColor::Sky => Key::AccentSky,
+                AccentColor::Violet => Key::AccentViolet,
+                AccentColor::Emerald => Key::AccentEmerald,
+                AccentColor::Amber => Key::AccentAmber,
+                AccentColor::Rose => Key::AccentRose,
+                AccentColor::Coral => Key::AccentCoral,
+            };
+            div()
+                .id(("settings-accent", index))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(3.))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(Modal::Settings(settings)) = &mut this.modal {
+                        settings.accent_color = color;
+                    }
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .size(px(26.))
+                        .rounded_full()
+                        .bg(accent_hsla(color))
+                        .border_2()
+                        .border_color(if selected {
+                            hsla(0.0, 0.0, 1.0, 1.0)
+                        } else {
+                            hsla(0.0, 0.0, 1.0, 0.16)
+                        })
+                        .when(selected, |el| el.shadow_lg()),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.))
+                        .text_color(if selected { TEXT } else { TEXT_MUTED })
+                        .child(i18n::translate(locale, label_key)),
+                )
+                .into_any_element()
+        })
+        .collect::<Vec<_>>();
+
+    let opacity_chips = HUD_OPACITY_PRESETS
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(index, opacity)| {
+            let selected = (settings.hud_opacity - opacity).abs() < 0.01;
+            choice_button(
+                ("settings-hud-opacity", index),
+                format!("{:.0}%", opacity * 100.0),
+                selected,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(Modal::Settings(settings)) = &mut this.modal {
+                    settings.hud_opacity = opacity;
+                }
+                cx.notify();
+            }))
+        })
+        .collect::<Vec<_>>();
+
+    let auto_hide_chips = HUD_AUTO_HIDE_PRESETS
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(index, secs)| {
+            let selected = (settings.hud_auto_hide_secs - secs).abs() < 0.01;
+            choice_button(
+                ("settings-hud-auto-hide", index),
+                format!("{secs:.1}s"),
+                selected,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(Modal::Settings(settings)) = &mut this.modal {
+                    settings.hud_auto_hide_secs = secs;
+                }
+                cx.notify();
+            }))
+        })
+        .collect::<Vec<_>>();
+
+    div()
+        .id("settings-panel-appearance")
+        .flex_1()
+        .min_h(px(0.))
+        .overflow_y_scroll()
+        .px(px(18.))
+        .pb(px(12.))
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .child(section_label(i18n::translate(
+            locale,
+            Key::SettingsLanguage,
+        )))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(language_chips),
+        )
+        .child(section_label(i18n::translate(
+            locale,
+            Key::SettingsThemeMode,
+        )))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(theme_chips),
+        )
+        .child(section_label(i18n::translate(locale, Key::SettingsAccent)))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(14.))
+                .children(accent_swatches),
+        )
+        .child(section_label(i18n::translate(
+            locale,
+            Key::SettingsHudOpacity,
+        )))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(opacity_chips),
+        )
+        .child(section_label(i18n::translate(
+            locale,
+            Key::SettingsHudAutoHide,
+        )))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(auto_hide_chips),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .py(px(2.))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(TEXT)
+                        .child(i18n::translate(locale, Key::SettingsMiniAlwaysOnTop)),
+                )
+                .child(
+                    Switch::new("settings-mini-on-top")
+                        .checked(settings.mini_player_always_on_top)
+                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                            if let Some(Modal::Settings(settings)) = &mut this.modal {
+                                settings.mini_player_always_on_top = *checked;
+                            }
+                            cx.notify();
+                        })),
+                ),
+        )
+        .into_any_element()
+}
+
+fn render_shortcuts_tab(
+    settings: &SettingsModal,
+    locale: Locale,
+    palette: UiPalette,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
     let rows = settings
         .shortcut_inputs
         .iter()
-        .map(|(_action, label, input)| {
+        .map(|(action, label, input)| {
             let chord = input.read(cx).value().trim().to_string();
             let valid = keymap::validate_chord(&chord);
+            let display_label = shortcut_label(locale, action)
+                .map(str::to_string)
+                .unwrap_or_else(|| label.clone());
             div()
                 .flex()
                 .flex_row()
@@ -923,7 +1633,7 @@ fn render_shortcuts_tab(settings: &SettingsModal, cx: &mut Context<PlayerView>) 
                         .truncate()
                         .text_size(px(12.))
                         .text_color(TEXT)
-                        .child(label.clone()),
+                        .child(display_label),
                 )
                 .child(
                     div()
@@ -944,12 +1654,13 @@ fn render_shortcuts_tab(settings: &SettingsModal, cx: &mut Context<PlayerView>) 
                         .flex_shrink_0()
                         .text_size(px(10.5))
                         .text_color(DANGER)
-                        .when(!valid, |el| el.child("Invalid"))
+                        .when(!valid, |el| el.child(i18n::translate(locale, Key::Invalid)))
                         .when(valid, |el| el.child("")),
                 )
                 .into_any_element()
         })
         .collect::<Vec<_>>();
+    let _ = palette;
     div()
         .flex()
         .flex_col()
@@ -961,9 +1672,7 @@ fn render_shortcuts_tab(settings: &SettingsModal, cx: &mut Context<PlayerView>) 
                 .pb(px(8.))
                 .text_size(px(11.5))
                 .text_color(TEXT_MUTED)
-                .child(
-                    "Use chords like space, f, shift-v or ctrl-u. Invalid or empty chords block saving.",
-                ),
+                .child(i18n::translate(locale, Key::SettingsShortcutsHint)),
         )
         .child(
             div()
@@ -986,31 +1695,40 @@ fn render_settings(
     modal: &SettingsModal,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
-    let _ = view;
+    let locale = view.locale;
+    let palette = palette(cx, &view.controller.config().appearance);
     let tabs = [
-        (SettingsTab::Playback, "Playback"),
-        (SettingsTab::Subtitles, "Subtitles"),
-        (SettingsTab::Shortcuts, "Shortcuts"),
+        (SettingsTab::Playback, Key::TabPlayback),
+        (SettingsTab::Subtitles, Key::TabSubtitles),
+        (SettingsTab::Network, Key::TabNetwork),
+        (SettingsTab::Appearance, Key::TabAppearance),
+        (SettingsTab::Shortcuts, Key::TabShortcuts),
     ]
     .into_iter()
     .enumerate()
-    .map(|(index, (tab, label))| {
+    .map(|(index, (tab, key))| {
         let active = modal.tab == tab;
-        choice_button(("settings-tab", index), label, active).on_click(cx.listener(
-            move |this, _, _, cx| {
-                if let Some(Modal::Settings(settings)) = &mut this.modal {
-                    settings.tab = tab;
-                }
-                cx.notify();
-            },
-        ))
+        choice_button(
+            ("settings-tab", index),
+            i18n::translate(locale, key),
+            active,
+            palette,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if let Some(Modal::Settings(settings)) = &mut this.modal {
+                settings.tab = tab;
+            }
+            cx.notify();
+        }))
     })
     .collect::<Vec<_>>();
 
     let tab_content = match modal.tab {
-        SettingsTab::Playback => render_playback_tab(modal, cx),
-        SettingsTab::Subtitles => render_subtitles_tab(modal, cx),
-        SettingsTab::Shortcuts => render_shortcuts_tab(modal, cx),
+        SettingsTab::Playback => render_playback_tab(modal, locale, palette, cx),
+        SettingsTab::Subtitles => render_subtitles_tab(modal, locale, palette, cx),
+        SettingsTab::Network => render_network_tab(modal, locale, palette, cx),
+        SettingsTab::Appearance => render_appearance_tab(modal, locale, palette, cx),
+        SettingsTab::Shortcuts => render_shortcuts_tab(modal, locale, palette, cx),
     };
 
     let body = div()
@@ -1024,6 +1742,7 @@ fn render_settings(
                 .flex()
                 .flex_row()
                 .items_center()
+                .flex_wrap()
                 .gap(px(6.))
                 .px(px(18.))
                 .pb(px(2.))
@@ -1038,39 +1757,311 @@ fn render_settings(
         .items_center()
         .gap(px(8.))
         .child(
-            modal_button("settings-reset", "Reset Defaults", false).on_click(cx.listener(
-                |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.reset_settings_modal(window, cx);
-                },
-            )),
+            modal_button(
+                "settings-reset",
+                i18n::translate(locale, Key::ResetDefaults),
+                false,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.reset_settings_modal(window, cx);
+            })),
         )
         .child(div().ml_auto())
         .child(
-            modal_button("settings-cancel", "Cancel", false).on_click(cx.listener(
-                |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.close_modal(window, cx);
-                },
-            )),
+            modal_button(
+                "settings-cancel",
+                i18n::translate(locale, Key::Cancel),
+                false,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.close_modal(window, cx);
+            })),
         )
         .child(
-            modal_button("settings-save", "Save & Apply", true).on_click(cx.listener(
-                |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.save_settings_modal(window, cx);
-                },
-            )),
+            modal_button(
+                "settings-save",
+                i18n::translate(locale, Key::SaveApply),
+                true,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.save_settings_modal(window, cx);
+            })),
         )
         .into_any_element();
 
     modal_shell(
-        "Settings",
-        Some("Preferences are saved to config.toml"),
-        660.0,
-        Some(520.0),
+        i18n::translate(locale, Key::SettingsTitle),
+        Some(i18n::translate(locale, Key::SettingsSubtitle)),
+        680.0,
+        Some(560.0),
         body,
         footer,
+        palette,
+    )
+}
+
+fn filtered_global_hits(
+    hits: Vec<GlobalSearchHit>,
+    filter: Option<GlobalSearchKind>,
+) -> Vec<GlobalSearchHit> {
+    match filter {
+        None => hits,
+        Some(kind) => hits.into_iter().filter(|hit| hit.kind == kind).collect(),
+    }
+}
+
+fn kind_label(locale: Locale, kind: GlobalSearchKind) -> &'static str {
+    match kind {
+        GlobalSearchKind::Queue => i18n::translate(locale, Key::GlobalSearchQueue),
+        GlobalSearchKind::Library => i18n::translate(locale, Key::GlobalSearchLibrary),
+        GlobalSearchKind::Favorite => i18n::translate(locale, Key::GlobalSearchFavorites),
+        GlobalSearchKind::History => i18n::translate(locale, Key::GlobalSearchHistory),
+        GlobalSearchKind::SavedPlaylist => i18n::translate(locale, Key::GlobalSearchSaved),
+    }
+}
+
+fn render_global_search(
+    view: &PlayerView,
+    modal: &GlobalSearchModal,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    let locale = view.locale;
+    let palette = palette(cx, &view.controller.config().appearance);
+    let query = modal.input.read(cx).value().trim().to_string();
+    let hits = filtered_global_hits(view.controller.global_search(&query), modal.filter);
+    let selected = modal.selected.min(hits.len().saturating_sub(1));
+
+    let filters = [
+        (None, Key::All),
+        (Some(GlobalSearchKind::Queue), Key::GlobalSearchQueue),
+        (Some(GlobalSearchKind::Library), Key::GlobalSearchLibrary),
+        (Some(GlobalSearchKind::Favorite), Key::GlobalSearchFavorites),
+        (Some(GlobalSearchKind::History), Key::GlobalSearchHistory),
+        (
+            Some(GlobalSearchKind::SavedPlaylist),
+            Key::GlobalSearchSaved,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, (kind, key))| {
+        let active = modal.filter == kind;
+        choice_button(
+            ("global-search-filter", index),
+            i18n::translate(locale, key),
+            active,
+            palette,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if let Some(Modal::GlobalSearch(modal)) = &mut this.modal {
+                modal.filter = kind;
+                modal.selected = 0;
+            }
+            cx.notify();
+        }))
+    })
+    .collect::<Vec<_>>();
+
+    let rows = if hits.is_empty() {
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(4.))
+            .py(px(28.))
+            .text_center()
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(TEXT)
+                    .child(i18n::translate(locale, Key::GlobalSearchNoResults)),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(TEXT_MUTED)
+                    .child(i18n::translate(locale, Key::GlobalSearchNoResultsHint)),
+            )
+            .into_any_element()
+    } else {
+        let rows = hits.iter().cloned().enumerate().map(|(index, hit)| {
+            let is_selected = index == selected;
+            let hit_clone = hit.clone();
+            let hit_enqueue = hit.clone();
+            let mut row = div()
+                .id(("global-search-row", index))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.))
+                .px(px(8.))
+                .py(px(6.))
+                .rounded_md()
+                .cursor_pointer()
+                .when(is_selected, |el| el.bg(palette.accent_soft_bg))
+                .hover(move |style| style.bg(hsla(0.0, 0.0, 1.0, 0.08)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.play_global_search_hit(&hit_clone, false, window, cx);
+                }))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .px(px(6.))
+                        .py(px(1.))
+                        .rounded_md()
+                        .bg(palette.accent_soft_bg)
+                        .text_size(px(9.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(palette.accent)
+                        .child(kind_label(locale, hit.kind)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .gap(px(1.))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(12.5))
+                                .font_weight(if is_selected {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(TEXT)
+                                .child(if hit.title.trim().is_empty() {
+                                    hit.uri.clone()
+                                } else {
+                                    hit.title.clone()
+                                }),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(10.5))
+                                .text_color(TEXT_MUTED)
+                                .child(hit.subtitle.clone()),
+                        ),
+                );
+            let hit_play = hit.clone();
+            row = row
+                .child(
+                    modal_button(
+                        ("global-search-play", index),
+                        i18n::translate(locale, Key::Play),
+                        false,
+                        palette,
+                    )
+                    .h(px(24.))
+                    .px(px(8.))
+                    .text_size(px(10.5))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.play_global_search_hit(&hit_play, false, window, cx);
+                    })),
+                )
+                .child(
+                    modal_button(
+                        ("global-search-enqueue", index),
+                        i18n::translate(locale, Key::GlobalSearchEnqueue),
+                        false,
+                        palette,
+                    )
+                    .h(px(24.))
+                    .px(px(8.))
+                    .text_size(px(10.5))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.play_global_search_hit(&hit_enqueue, true, window, cx);
+                    })),
+                );
+            row.into_any_element()
+        });
+        div()
+            .id("global-search-scroll")
+            .flex_1()
+            .min_h(px(0.))
+            .max_h(px(320.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .children(rows)
+            .into_any_element()
+    };
+
+    let body = div()
+        .px(px(18.))
+        .pb(px(10.))
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(
+            div()
+                .w_full()
+                .child(Input::new(&modal.input).w_full().cleanable(true)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(filters),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .text_size(px(10.5))
+                .text_color(TEXT_MUTED)
+                .child(locale.fmt(Key::GlobalSearchResults, &[&hits.len().to_string()]))
+                .child(i18n::translate(locale, Key::GlobalSearchPlayHint)),
+        )
+        .child(rows)
+        .into_any_element();
+    let footer = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.))
+        .child(div().ml_auto())
+        .child(
+            modal_button(
+                "global-search-close",
+                i18n::translate(locale, Key::Close),
+                false,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.close_modal(window, cx);
+            })),
+        )
+        .into_any_element();
+
+    modal_shell(
+        i18n::translate(locale, Key::GlobalSearchTitle),
+        Some(i18n::translate(locale, Key::GlobalSearchSubtitle)),
+        620.0,
+        None,
+        body,
+        footer,
+        palette,
     )
 }
 
@@ -1078,11 +2069,14 @@ fn render_settings(
 /// `LuminaPlayer` key-context container.
 pub(crate) fn render_modal(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<AnyElement> {
     let modal = view.modal.as_ref()?;
+    let locale = view.locale;
+    let palette = palette(cx, &view.controller.config().appearance);
     let panel = match modal {
         Modal::OpenUrl(modal) => render_open_url(view, modal, cx),
-        Modal::PlaylistName(modal) => render_playlist_name(modal, cx),
-        Modal::BookmarkLabel(modal) => render_bookmark_label(modal, cx),
+        Modal::PlaylistName(modal) => render_playlist_name(modal, locale, palette, cx),
+        Modal::BookmarkLabel(modal) => render_bookmark_label(modal, locale, palette, cx),
         Modal::Settings(modal) => render_settings(view, modal, cx),
+        Modal::GlobalSearch(modal) => render_global_search(view, modal, cx),
     };
     let overlay = div()
         .id("lumina-modal-overlay")
@@ -1112,19 +2106,36 @@ pub(crate) fn render_modal(view: &PlayerView, cx: &mut Context<PlayerView>) -> O
 }
 
 impl PlayerView {
+    fn apply_open_url_quality(&mut self, quality: StreamQuality) {
+        let mut network = self.controller.config().network.clone();
+        if network.ytdl_quality != quality {
+            network.ytdl_quality = quality;
+            let _ = self.controller.update_network_config(network);
+        }
+    }
+
     pub(crate) fn open_url_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_menu = None;
         self.context_menu = None;
-        let input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("https://example.com/stream.m3u8"));
-        let subscription =
-            cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
+        let locale = self.locale;
+        let placeholder = i18n::translate(locale, Key::OpenUrlPlaceholder);
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => {
                     this.submit_open_url(false, window, cx);
                 }
-            });
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            },
+        );
+        let quality = self.controller.config().network.ytdl_quality;
         self.modal = Some(Modal::OpenUrl(OpenUrlModal {
             input: input.clone(),
+            quality,
+            resolving: false,
             _subscription: subscription,
         }));
         input.update(cx, |state, cx| state.focus(window, cx));
@@ -1140,10 +2151,11 @@ impl PlayerView {
     ) {
         self.open_menu = None;
         self.context_menu = None;
+        let locale = self.locale;
         let placeholder = match purpose {
-            PlaylistNamePurpose::SaveQueue => "Playlist name",
-            PlaylistNamePurpose::Create => "New playlist name",
-            PlaylistNamePurpose::Rename(_) => "Playlist name",
+            PlaylistNamePurpose::SaveQueue => i18n::translate(locale, Key::PlaylistNamePlaceholder),
+            PlaylistNamePurpose::Create => i18n::translate(locale, Key::NewPlaylistNamePlaceholder),
+            PlaylistNamePurpose::Rename(_) => i18n::translate(locale, Key::PlaylistNamePlaceholder),
         };
         let input = cx.new(|cx| {
             let mut state = InputState::new(window, cx).placeholder(placeholder);
@@ -1176,8 +2188,10 @@ impl PlayerView {
     ) {
         self.open_menu = None;
         self.context_menu = None;
+        let locale = self.locale;
+        let placeholder = i18n::translate(locale, Key::BookmarkLabelPlaceholder);
         let input = cx.new(|cx| {
-            let mut state = InputState::new(window, cx).placeholder("Bookmark label");
+            let mut state = InputState::new(window, cx).placeholder(placeholder);
             if !initial_label.is_empty() {
                 state = state.default_value(initial_label);
             }
@@ -1207,8 +2221,10 @@ impl PlayerView {
             _ => return,
         };
         if value.is_empty() {
-            self.osd
-                .show("Bookmark label cannot be empty", Instant::now());
+            self.osd.show(
+                i18n::translate(self.locale, Key::BookmarkLabelEmpty),
+                Instant::now(),
+            );
             cx.notify();
             return;
         }
@@ -1220,6 +2236,7 @@ impl PlayerView {
     pub(crate) fn open_settings_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_menu = None;
         self.context_menu = None;
+        let locale = self.locale;
         let config = self.controller.config().clone();
         let subtitle_font = cx.new(|cx| {
             InputState::new(window, cx)
@@ -1229,6 +2246,56 @@ impl PlayerView {
         let mut subscriptions = Vec::new();
         subscriptions
             .push(cx.subscribe(&subtitle_font, |_this, _, _: &InputEvent, cx| cx.notify()));
+
+        let ytdl_path_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(i18n::translate(locale, Key::SettingsYtdlPathPlaceholder))
+                .default_value(
+                    config
+                        .network
+                        .ytdl_path
+                        .as_ref()
+                        .map(|path| path.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                )
+        });
+        let proxy_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(i18n::translate(locale, Key::SettingsProxyPlaceholder))
+                .default_value(config.network.proxy.clone().unwrap_or_default())
+        });
+        let user_agent_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(i18n::translate(locale, Key::SettingsUserAgentPlaceholder))
+                .default_value(config.network.user_agent.clone().unwrap_or_default())
+        });
+        let referrer_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(i18n::translate(locale, Key::SettingsReferrerPlaceholder))
+                .default_value(config.network.referrer.clone().unwrap_or_default())
+        });
+        let headers_initial = config
+            .network
+            .headers
+            .iter()
+            .map(|(name, value)| format!("{name}: {value}"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        let headers_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(i18n::translate(locale, Key::SettingsHeadersPlaceholder))
+                .default_value(headers_initial)
+        });
+        for input in [
+            &ytdl_path_input,
+            &proxy_input,
+            &user_agent_input,
+            &referrer_input,
+            &headers_input,
+        ] {
+            subscriptions.push(cx.subscribe(input, |_this, _, _: &InputEvent, cx| cx.notify()));
+        }
+
         let resolved = config.resolved_keybindings();
         let shortcut_inputs = ACTION_LABELS
             .iter()
@@ -1240,7 +2307,7 @@ impl PlayerView {
                 (action.to_string(), label.to_string(), input)
             })
             .collect();
-        self.modal = Some(Modal::Settings(SettingsModal {
+        self.modal = Some(Modal::Settings(Box::new(SettingsModal {
             tab: SettingsTab::Playback,
             hwdec: config.hwdec,
             resume_playback: config.resume_playback,
@@ -1256,9 +2323,24 @@ impl PlayerView {
             subtitle_delay_step: config.subtitles.delay_step,
             screenshot_directory: config.screenshots.directory.clone(),
             screenshot_format: config.screenshots.format,
+            ytdl_enabled: config.network.ytdl_enabled,
+            ytdl_path_input,
+            ytdl_quality: config.network.ytdl_quality,
+            proxy_input,
+            user_agent_input,
+            referrer_input,
+            headers_input,
+            cache_max_mib: config.network.cache_max_mib,
+            readahead_secs: config.network.readahead_secs,
+            language: config.appearance.language,
+            theme_mode: config.appearance.theme_mode,
+            accent_color: config.appearance.accent_color,
+            hud_opacity: config.appearance.hud_opacity,
+            hud_auto_hide_secs: config.appearance.hud_auto_hide_secs,
+            mini_player_always_on_top: config.appearance.mini_player_always_on_top,
             shortcut_inputs,
             _subscriptions: subscriptions,
-        }));
+        })));
         window.focus(&self.modal_focus_handle, cx);
         cx.notify();
     }
@@ -1278,7 +2360,16 @@ impl PlayerView {
     }
 
     pub(crate) fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let was_settings = matches!(self.modal, Some(Modal::Settings(_)));
         if self.modal.take().is_some() {
+            if was_settings {
+                let saved_locale =
+                    Locale::from_language(self.controller.config().appearance.language);
+                if self.locale != saved_locale {
+                    self.locale = saved_locale;
+                    self.refresh_placeholders(window, cx);
+                }
+            }
             window.focus(&self.focus_handle, cx);
             cx.notify();
         }
@@ -1294,9 +2385,82 @@ impl PlayerView {
             Some(Modal::OpenUrl(modal)) => modal.input.read(cx).value().trim().to_string(),
             _ => return,
         };
+        if let Some(Modal::OpenUrl(modal)) = self.modal.as_ref() {
+            let quality = modal.quality;
+            self.apply_open_url_quality(quality);
+        }
         self.close_modal(window, cx);
         let events = self.controller.open_url(&value, enqueue);
         self.apply_and_show(events, cx);
+    }
+
+    pub(crate) fn resolve_playlist_from_modal(
+        &mut self,
+        enqueue: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (url, quality) = match self.modal.as_ref() {
+            Some(Modal::OpenUrl(modal)) => (
+                modal.input.read(cx).value().trim().to_string(),
+                modal.quality,
+            ),
+            _ => return,
+        };
+        if url.is_empty() {
+            return;
+        }
+        self.apply_open_url_quality(quality);
+        let network = self.controller.config().network.clone();
+        let Some(binary) = detect_ytdl_binary(network.ytdl_path.as_deref()) else {
+            self.osd.show(
+                i18n::translate(self.locale, Key::SettingsYtdlNotFound),
+                Instant::now(),
+            );
+            cx.notify();
+            return;
+        };
+        if let Some(Modal::OpenUrl(modal)) = self.modal.as_mut() {
+            modal.resolving = true;
+        }
+        cx.notify();
+        let locale = self.locale;
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { resolve_ytdl_playlist(&binary, &url, &network) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Some(Modal::OpenUrl(modal)) = this.modal.as_mut() {
+                    modal.resolving = false;
+                }
+                match result {
+                    Ok(items) => {
+                        let count = items.len();
+                        this.close_modal(window, cx);
+                        let events = this.controller.open_resolved_items(items, enqueue);
+                        this.apply_and_show(events, cx);
+                        let key = if enqueue {
+                            Key::PlaylistResolvedEnqueued
+                        } else {
+                            Key::PlaylistResolved
+                        };
+                        this.osd
+                            .show(locale.fmt(key, &[&count.to_string()]), Instant::now());
+                    }
+                    Err(err) => {
+                        this.osd.show(
+                            locale.fmt(Key::PlaylistResolveFailed, &[&err.to_string()]),
+                            Instant::now(),
+                        );
+                    }
+                }
+                this.controls_visible = true;
+                this.last_mouse_activity = Instant::now();
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn submit_playlist_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1308,8 +2472,10 @@ impl PlayerView {
             _ => return,
         };
         if value.is_empty() {
-            self.osd
-                .show("Playlist name cannot be empty", Instant::now());
+            self.osd.show(
+                i18n::translate(self.locale, Key::PlaylistNameEmpty),
+                Instant::now(),
+            );
             cx.notify();
             return;
         }
@@ -1324,6 +2490,7 @@ impl PlayerView {
 
     pub(crate) fn reset_settings_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let defaults = Config::default();
+        let locale = self.locale;
         let Some(Modal::Settings(settings)) = self.modal.as_mut() else {
             return;
         };
@@ -1340,13 +2507,64 @@ impl PlayerView {
         settings.subtitle_delay_step = defaults.subtitles.delay_step;
         settings.screenshot_directory = defaults.screenshots.directory.clone();
         settings.screenshot_format = defaults.screenshots.format;
+        settings.ytdl_enabled = defaults.network.ytdl_enabled;
+        settings.ytdl_quality = defaults.network.ytdl_quality;
+        settings.cache_max_mib = defaults.network.cache_max_mib;
+        settings.readahead_secs = defaults.network.readahead_secs;
+        settings.language = defaults.appearance.language;
+        settings.theme_mode = defaults.appearance.theme_mode;
+        settings.accent_color = defaults.appearance.accent_color;
+        settings.hud_opacity = defaults.appearance.hud_opacity;
+        settings.hud_auto_hide_secs = defaults.appearance.hud_auto_hide_secs;
+        settings.mini_player_always_on_top = defaults.appearance.mini_player_always_on_top;
         settings.subtitle_font.update(cx, |state, cx| {
             state.set_value(defaults.subtitles.font.clone(), window, cx);
+        });
+        settings.ytdl_path_input.update(cx, |state, cx| {
+            state.set_value(
+                defaults
+                    .network
+                    .ytdl_path
+                    .as_ref()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                window,
+                cx,
+            );
+        });
+        settings.proxy_input.update(cx, |state, cx| {
+            state.set_value(
+                defaults.network.proxy.clone().unwrap_or_default(),
+                window,
+                cx,
+            );
+        });
+        settings.user_agent_input.update(cx, |state, cx| {
+            state.set_value(
+                defaults.network.user_agent.clone().unwrap_or_default(),
+                window,
+                cx,
+            );
+        });
+        settings.referrer_input.update(cx, |state, cx| {
+            state.set_value(
+                defaults.network.referrer.clone().unwrap_or_default(),
+                window,
+                cx,
+            );
+        });
+        settings.headers_input.update(cx, |state, cx| {
+            state.set_value(String::new(), window, cx);
         });
         let resolved = defaults.resolved_keybindings();
         for (action, _label, input) in &settings.shortcut_inputs {
             let chord = resolved.get(action).cloned().unwrap_or_default();
             input.update(cx, |state, cx| state.set_value(chord, window, cx));
+        }
+        let next_locale = Locale::from_language(settings.language);
+        if next_locale != locale {
+            self.locale = next_locale;
+            self.refresh_placeholders(window, cx);
         }
         cx.notify();
     }
@@ -1363,7 +2581,10 @@ impl PlayerView {
             for (action, label, input) in &settings.shortcut_inputs {
                 let chord = input.read(cx).value().trim().to_string();
                 if !keymap::validate_chord(&chord) {
-                    error = Some(format!("Invalid shortcut for {label}: '{chord}'"));
+                    error = Some(
+                        self.locale
+                            .fmt(Key::InvalidShortcut, &[label, &format!("'{chord}'")]),
+                    );
                     break;
                 }
                 if defaults.get(action).map(String::as_str) != Some(chord.as_str()) {
@@ -1387,6 +2608,38 @@ impl PlayerView {
                 next.screenshots.directory = settings.screenshot_directory.clone();
                 next.screenshots.format = settings.screenshot_format;
                 next.keybindings = keybindings;
+
+                let ytdl_path = settings.ytdl_path_input.read(cx).value().trim().to_string();
+                let proxy = settings.proxy_input.read(cx).value().trim().to_string();
+                let user_agent = settings
+                    .user_agent_input
+                    .read(cx)
+                    .value()
+                    .trim()
+                    .to_string();
+                let referrer = settings.referrer_input.read(cx).value().trim().to_string();
+                let headers_raw = settings.headers_input.read(cx).value().to_string();
+                next.network = NetworkConfig {
+                    ytdl_enabled: settings.ytdl_enabled,
+                    ytdl_path: if ytdl_path.is_empty() {
+                        None
+                    } else {
+                        Some(PathBuf::from(ytdl_path))
+                    },
+                    ytdl_quality: settings.ytdl_quality,
+                    proxy: (!proxy.is_empty()).then_some(proxy),
+                    user_agent: (!user_agent.is_empty()).then_some(user_agent),
+                    referrer: (!referrer.is_empty()).then_some(referrer),
+                    headers: parse_custom_headers(&headers_raw),
+                    cache_max_mib: settings.cache_max_mib,
+                    readahead_secs: settings.readahead_secs,
+                };
+                next.appearance.language = settings.language;
+                next.appearance.theme_mode = settings.theme_mode;
+                next.appearance.accent_color = settings.accent_color;
+                next.appearance.hud_opacity = settings.hud_opacity;
+                next.appearance.hud_auto_hide_secs = settings.hud_auto_hide_secs;
+                next.appearance.mini_player_always_on_top = settings.mini_player_always_on_top;
             }
             error
         };
@@ -1399,16 +2652,172 @@ impl PlayerView {
         match self.controller.update_config(next) {
             Ok(events) => {
                 let config = self.controller.config().clone();
+                apply_theme_mode(config.appearance.theme_mode, window, cx);
+                self.locale = Locale::from_language(config.appearance.language);
+                self.refresh_placeholders(window, cx);
                 keymap::register(cx, &config);
                 self.close_modal(window, cx);
                 self.apply_and_show(events, cx);
             }
             Err(err) => {
-                self.osd
-                    .show(format!("Failed to save settings: {err}"), Instant::now());
+                self.osd.show(
+                    self.locale
+                        .fmt(Key::FailedSaveSettings, &[&err.to_string()]),
+                    Instant::now(),
+                );
                 self.controls_visible = true;
                 cx.notify();
             }
         }
+    }
+
+    fn global_search_hits_for_modal(
+        &self,
+        cx: &Context<Self>,
+        modal: &GlobalSearchModal,
+    ) -> Vec<GlobalSearchHit> {
+        let query = modal.input.read(cx).value().trim().to_string();
+        filtered_global_hits(self.controller.global_search(&query), modal.filter)
+    }
+
+    fn activate_global_search_selection(
+        &mut self,
+        enqueue: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Modal::GlobalSearch(modal)) = self.modal.as_ref() else {
+            return;
+        };
+        let hits = self.global_search_hits_for_modal(cx, modal);
+        let selected = modal.selected.min(hits.len().saturating_sub(1));
+        let Some(hit) = hits.get(selected).cloned() else {
+            return;
+        };
+        self.play_global_search_hit(&hit, enqueue, window, cx);
+    }
+
+    pub(crate) fn play_global_search_hit(
+        &mut self,
+        hit: &GlobalSearchHit,
+        enqueue: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_modal(window, cx);
+        let events = if hit.kind == GlobalSearchKind::SavedPlaylist {
+            match hit.playlist_id {
+                Some(id) => {
+                    if enqueue {
+                        let items = self.controller.saved_playlist_items(id);
+                        self.controller.open_resolved_items(items, true)
+                    } else {
+                        self.controller.load_saved_playlist(id)
+                    }
+                }
+                None => Vec::new(),
+            }
+        } else if let Some(source) = hit.source.clone() {
+            if enqueue {
+                self.controller.enqueue_sources(vec![source])
+            } else if hit.kind == GlobalSearchKind::Queue
+                && let Some(index) = self.controller.playlist().index_of(&source)
+            {
+                self.controller.play_index(index)
+            } else {
+                self.controller.open_source(source)
+            }
+        } else {
+            Vec::new()
+        };
+        self.apply_and_show(events, cx);
+    }
+
+    pub(crate) fn open_global_search_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_menu = None;
+        self.context_menu = None;
+        let locale = self.locale;
+        let placeholder = i18n::translate(locale, Key::GlobalSearchPlaceholder);
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    this.activate_global_search_selection(false, window, cx);
+                }
+                InputEvent::Change => {
+                    if let Some(Modal::GlobalSearch(modal)) = &mut this.modal {
+                        modal.selected = 0;
+                    }
+                    cx.notify();
+                }
+                _ => {}
+            },
+        );
+        let weak = cx.weak_entity();
+        let keystroke_subscription = cx.intercept_keystrokes(move |event, window, cx| {
+            let key = event.keystroke.key.as_str();
+            if !matches!(key, "up" | "down" | "enter" | "escape" | "esc") {
+                return;
+            }
+            let shift = event.keystroke.modifiers.shift;
+            let handled = weak
+                .update(cx, |this, cx| {
+                    if !matches!(this.modal, Some(Modal::GlobalSearch(_))) {
+                        return false;
+                    }
+                    match key {
+                        "escape" | "esc" => {
+                            this.close_modal(window, cx);
+                            true
+                        }
+                        "up" => {
+                            if let Some(Modal::GlobalSearch(modal)) = &mut this.modal {
+                                modal.selected = modal.selected.saturating_sub(1);
+                            }
+                            cx.notify();
+                            true
+                        }
+                        "down" => {
+                            let hits = match this.modal.as_ref() {
+                                Some(Modal::GlobalSearch(modal)) => {
+                                    let query = modal.input.read(cx).value().trim().to_string();
+                                    filtered_global_hits(
+                                        this.controller.global_search(&query),
+                                        modal.filter,
+                                    )
+                                }
+                                _ => Vec::new(),
+                            };
+                            if let Some(Modal::GlobalSearch(modal)) = &mut this.modal {
+                                if !hits.is_empty() {
+                                    modal.selected = (modal.selected + 1).min(hits.len() - 1);
+                                }
+                            }
+                            cx.notify();
+                            true
+                        }
+                        "enter" => {
+                            this.activate_global_search_selection(shift, window, cx);
+                            true
+                        }
+                        _ => false,
+                    }
+                })
+                .unwrap_or(false);
+            if handled {
+                cx.stop_propagation();
+            }
+        });
+        self.modal = Some(Modal::GlobalSearch(GlobalSearchModal {
+            input: input.clone(),
+            filter: None,
+            selected: 0,
+            _subscription: subscription,
+            _keystroke_subscription: keystroke_subscription,
+        }));
+        input.update(cx, |state, cx| state.focus(window, cx));
+        cx.notify();
     }
 }

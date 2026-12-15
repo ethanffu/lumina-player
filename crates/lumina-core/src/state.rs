@@ -6,6 +6,7 @@
 //! implementing auto-advance, sibling scanning and resume playback rules.
 //! Nothing in this module knows about GPUI, libmpv or D-Bus.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -17,13 +18,15 @@ use crate::backend::{
     PlaybackStatus, ScreenshotMode, TrackInfo, VideoAdjustments, VideoRotation, VideoTransform,
     clamp_audio_delay, clamp_speed, clamp_video_adjustment, clamp_volume, format_duration,
 };
-use crate::config::{Config, next_screenshot_path};
+use crate::config::{AppearanceConfig, Config, NetworkConfig, next_screenshot_path};
+use crate::library::{ExistingMediaFingerprint, MediaKind, ScannedMediaItem, classify_media_path};
 use crate::playlist::{
     Playlist, PlaylistItem, RepeatMode, discover_siblings, find_media_in_dir, format_m3u,
     parse_m3u, title_from_source,
 };
 use crate::storage::{
-    Bookmark, HistoryEntry, LibraryDb, PlaylistRecord, ResumeEntry, SAVED_QUEUE_NAME,
+    Bookmark, FavoriteEntry, HistoryEntry, LibraryDb, LibraryFolder, LibraryItem, PlaylistRecord,
+    ResumeEntry, SAVED_QUEUE_NAME,
 };
 
 /// Positions inside the first 5 seconds are never treated as resumable.
@@ -102,6 +105,8 @@ pub struct PlayerSnapshot {
     pub has_video: bool,
     pub metadata: Option<MediaMetadata>,
     pub last_error: Option<String>,
+    /// Whether the current media source is marked as a favorite.
+    pub is_favorite: bool,
 }
 
 impl Default for PlayerSnapshot {
@@ -139,6 +144,7 @@ impl Default for PlayerSnapshot {
             has_video: false,
             metadata: None,
             last_error: None,
+            is_favorite: false,
         }
     }
 }
@@ -305,6 +311,7 @@ impl PlayerState {
         self.snapshot.last_error = None;
         self.snapshot.stats = MediaStats::default();
         self.snapshot.hwdec_current = String::new();
+        self.snapshot.is_favorite = false;
         self.pending_resume = start;
         self.last_persisted_position = start.unwrap_or(0.0);
         PlaybackCommand::Load {
@@ -533,6 +540,41 @@ impl PlayerState {
     }
 }
 
+/// Source category for one global search result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GlobalSearchKind {
+    Queue,
+    Library,
+    Favorite,
+    History,
+    SavedPlaylist,
+}
+
+impl GlobalSearchKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Queue => "queue",
+            Self::Library => "library",
+            Self::Favorite => "favorite",
+            Self::History => "history",
+            Self::SavedPlaylist => "saved_playlist",
+        }
+    }
+}
+
+/// One merged global-search result.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GlobalSearchHit {
+    pub kind: GlobalSearchKind,
+    pub title: String,
+    pub uri: String,
+    pub subtitle: String,
+    pub source: Option<MediaSource>,
+    pub playlist_id: Option<i64>,
+    pub media_kind: Option<MediaKind>,
+    pub duration_secs: Option<f64>,
+}
+
 /// Notifications delivered to the UI loop after controller operations.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ControllerEvent {
@@ -544,6 +586,10 @@ pub enum ControllerEvent {
     HistoryChanged,
     /// Saved user playlists changed.
     SavedPlaylistsChanged,
+    /// Indexed library folders/items changed.
+    LibraryChanged,
+    /// Favorites changed.
+    FavoritesChanged,
     /// Show a transient OSD message.
     Osd(String),
 }
@@ -703,9 +749,22 @@ impl PlaybackController {
         snapshot.metadata = None;
         snapshot.stats = MediaStats::default();
         snapshot.hwdec_current = String::new();
+        snapshot.is_favorite = false;
         self.state.pending_resume = None;
         self.state.last_persisted_position = 0.0;
         self.pending_track_restore = None;
+    }
+
+    fn refresh_current_favorite(&mut self) {
+        let favorite = self
+            .state
+            .snapshot
+            .source
+            .as_ref()
+            .map(MediaSource::storage_uri)
+            .map(|uri| self.db.is_favorite(&uri).unwrap_or(false))
+            .unwrap_or(false);
+        self.state.snapshot.is_favorite = favorite;
     }
 
     /// Load playlist entry `index`, optionally resuming from the database.
@@ -742,6 +801,7 @@ impl PlaybackController {
         self.state.playlist.select(index);
         let command = self.state.begin_load(item.source.clone(), start);
         self.reload_bookmarks_for_source(&item.source);
+        self.refresh_current_favorite();
         self.pending_track_restore = resume_entry
             .as_ref()
             .filter(|entry| {
@@ -896,6 +956,7 @@ impl PlaybackController {
             if let Some(item) = self.state.playlist.get(selected) {
                 self.state.snapshot.title = item.title.clone();
                 self.state.snapshot.source = None;
+                self.state.snapshot.is_favorite = false;
             }
             // Selecting during restore should not create shuffle history.
             let _ = selected;
@@ -1756,6 +1817,7 @@ impl PlaybackController {
         });
         let _ = self.send_command(PlaybackCommand::SetVolume(next.volume));
         let _ = self.send_command(PlaybackCommand::SetSpeed(next.speed));
+        let _ = self.send_command(PlaybackCommand::UpdateNetworkConfig(next.network.clone()));
         self.state.snapshot.volume = next.volume;
         self.state.snapshot.speed = next.speed;
         self.state.snapshot.hwdec_requested = next.hwdec;
@@ -1769,6 +1831,376 @@ impl PlaybackController {
             ControllerEvent::PlaylistChanged,
             ControllerEvent::Osd("Settings saved".into()),
         ])
+    }
+
+    /// Validate, persist and live-apply network/streaming preferences.
+    pub fn update_network_config(
+        &mut self,
+        mut network: NetworkConfig,
+    ) -> Result<Vec<ControllerEvent>, CoreError> {
+        network.validate();
+        let mut next = self.config.clone();
+        next.network = network.clone();
+        if let Some(path) = &self.config_path {
+            next.save_to(path)?;
+        }
+        let _ = self.send_command(PlaybackCommand::UpdateNetworkConfig(network));
+        self.config = next;
+        Ok(vec![ControllerEvent::Osd("Network settings saved".into())])
+    }
+
+    /// Validate and persist interface appearance preferences.
+    pub fn update_appearance_config(
+        &mut self,
+        mut appearance: AppearanceConfig,
+    ) -> Result<Vec<ControllerEvent>, CoreError> {
+        appearance.validate();
+        let mut next = self.config.clone();
+        next.appearance = appearance;
+        if let Some(path) = &self.config_path {
+            next.save_to(path)?;
+        }
+        self.config = next;
+        Ok(vec![ControllerEvent::Osd(
+            "Appearance settings saved".into(),
+        )])
+    }
+
+    // ------------------------------------------------------------------
+    // Favorites, local library and global search
+    // ------------------------------------------------------------------
+
+    fn snapshot_media_kind(&self) -> MediaKind {
+        let snapshot = &self.state.snapshot;
+        if let Some(metadata) = &snapshot.metadata {
+            return if metadata.has_video {
+                MediaKind::Video
+            } else {
+                MediaKind::Audio
+            };
+        }
+        snapshot
+            .source
+            .as_ref()
+            .and_then(|source| source.local_path())
+            .and_then(classify_media_path)
+            .unwrap_or(MediaKind::Video)
+    }
+
+    /// Toggle the favorite flag for the currently loaded media.
+    pub fn toggle_current_favorite(&mut self) -> Vec<ControllerEvent> {
+        let Some(source) = self.state.snapshot.source.clone() else {
+            return vec![ControllerEvent::Osd("No media loaded".into())];
+        };
+        let uri = source.storage_uri();
+        let title = if self.state.snapshot.title.trim().is_empty() {
+            title_from_source(&source)
+        } else {
+            self.state.snapshot.title.clone()
+        };
+        let kind = self.snapshot_media_kind();
+        self.toggle_favorite(&uri, &title, kind)
+    }
+
+    /// Toggle a favorite by URI, title and media kind.
+    pub fn toggle_favorite(
+        &mut self,
+        uri: &str,
+        title: &str,
+        media_kind: MediaKind,
+    ) -> Vec<ControllerEvent> {
+        let title = if title.trim().is_empty() {
+            MediaSource::from_storage_uri(uri).display_name()
+        } else {
+            title.trim().to_string()
+        };
+        match self.db.toggle_favorite(uri, &title, media_kind) {
+            Ok(added) => {
+                let current_uri = self
+                    .state
+                    .snapshot
+                    .source
+                    .as_ref()
+                    .map(MediaSource::storage_uri);
+                let mut events = vec![ControllerEvent::FavoritesChanged];
+                if current_uri.as_deref() == Some(uri) {
+                    self.state.snapshot.is_favorite = added;
+                    events.push(ControllerEvent::StateChanged);
+                }
+                events.push(ControllerEvent::Osd(if added {
+                    "Added to favorites".into()
+                } else {
+                    "Removed from favorites".into()
+                }));
+                events
+            }
+            Err(err) => {
+                tracing::warn!(%err, "failed to toggle favorite");
+                vec![ControllerEvent::Osd(format!(
+                    "Failed to update favorites: {err}"
+                ))]
+            }
+        }
+    }
+
+    /// Remove a favorite by URI.
+    pub fn remove_favorite(&mut self, uri: &str) -> Vec<ControllerEvent> {
+        match self.db.remove_favorite(uri) {
+            Ok(removed) => {
+                let current_uri = self
+                    .state
+                    .snapshot
+                    .source
+                    .as_ref()
+                    .map(MediaSource::storage_uri);
+                let mut events = vec![ControllerEvent::FavoritesChanged];
+                if current_uri.as_deref() == Some(uri) {
+                    self.state.snapshot.is_favorite = false;
+                    events.push(ControllerEvent::StateChanged);
+                }
+                if removed {
+                    events.push(ControllerEvent::Osd("Removed from favorites".into()));
+                }
+                events
+            }
+            Err(err) => {
+                tracing::warn!(%err, "failed to remove favorite");
+                vec![ControllerEvent::Osd(format!(
+                    "Failed to update favorites: {err}"
+                ))]
+            }
+        }
+    }
+
+    /// List favorites filtered by an optional search query.
+    pub fn favorites(&self, query: &str) -> Vec<FavoriteEntry> {
+        match self.db.list_favorites(query, 500) {
+            Ok(entries) => entries,
+            Err(err) => {
+                tracing::warn!(%err, "failed to list favorites");
+                Vec::new()
+            }
+        }
+    }
+
+    /// List monitored library folders with item counts.
+    pub fn library_folders(&self) -> Vec<LibraryFolder> {
+        match self.db.list_library_folders() {
+            Ok(folders) => folders,
+            Err(err) => {
+                tracing::warn!(%err, "failed to list library folders");
+                Vec::new()
+            }
+        }
+    }
+
+    /// Add a local folder to the library. The caller scans it asynchronously.
+    pub fn add_library_folder(&mut self, path: impl AsRef<Path>) -> Vec<ControllerEvent> {
+        let path =
+            std::fs::canonicalize(path.as_ref()).unwrap_or_else(|_| path.as_ref().to_path_buf());
+        if !path.is_dir() {
+            return vec![ControllerEvent::Osd(format!(
+                "Not a folder: {}",
+                path.display()
+            ))];
+        }
+        let path_string = path.to_string_lossy().into_owned();
+        match self.db.add_library_folder(&path_string) {
+            Ok(_) => vec![
+                ControllerEvent::LibraryChanged,
+                ControllerEvent::Osd("Library folder added".into()),
+            ],
+            Err(err) => {
+                tracing::warn!(%err, "failed to add library folder");
+                vec![ControllerEvent::Osd(format!(
+                    "Failed to add library folder: {err}"
+                ))]
+            }
+        }
+    }
+
+    /// Remove a monitored library folder and its indexed items.
+    pub fn remove_library_folder(&mut self, id: i64) -> Vec<ControllerEvent> {
+        match self.db.remove_library_folder(id) {
+            Ok(removed) => {
+                let mut events = vec![ControllerEvent::LibraryChanged];
+                if removed {
+                    events.push(ControllerEvent::Osd("Library folder removed".into()));
+                }
+                events
+            }
+            Err(err) => {
+                tracing::warn!(%err, "failed to remove library folder");
+                vec![ControllerEvent::Osd(format!(
+                    "Failed to remove library folder: {err}"
+                ))]
+            }
+        }
+    }
+
+    /// Fingerprints for incremental re-scans of a folder.
+    pub fn folder_fingerprints(&self, id: i64) -> HashMap<String, ExistingMediaFingerprint> {
+        match self.db.folder_fingerprints(id) {
+            Ok(map) => map,
+            Err(err) => {
+                tracing::warn!(%err, "failed to load folder fingerprints");
+                HashMap::new()
+            }
+        }
+    }
+
+    /// Apply a completed scan result to the library database.
+    pub fn apply_library_scan(
+        &mut self,
+        folder_id: i64,
+        items: Vec<ScannedMediaItem>,
+    ) -> Vec<ControllerEvent> {
+        let count = items.len();
+        match self.db.sync_folder_items(folder_id, &items) {
+            Ok(()) => vec![
+                ControllerEvent::LibraryChanged,
+                ControllerEvent::Osd(format!("Library scan complete: {count} items")),
+            ],
+            Err(err) => {
+                tracing::warn!(%err, "failed to sync library scan");
+                vec![ControllerEvent::Osd(format!(
+                    "Failed to update library: {err}"
+                ))]
+            }
+        }
+    }
+
+    /// List indexed library items filtered by kind and query.
+    pub fn library_items(&self, kind: Option<MediaKind>, query: &str) -> Vec<LibraryItem> {
+        match self.db.list_library_items(kind, query, 500) {
+            Ok(items) => items,
+            Err(err) => {
+                tracing::warn!(%err, "failed to list library items");
+                Vec::new()
+            }
+        }
+    }
+
+    /// Search the active queue, library, favorites, history and saved playlists.
+    pub fn global_search(&self, query: &str) -> Vec<GlobalSearchHit> {
+        let query = query.trim();
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let needle = query.to_lowercase();
+        let matches = |value: &str| value.to_lowercase().contains(&needle);
+        const LIMIT: usize = 10;
+        let mut hits: Vec<GlobalSearchHit> = Vec::new();
+
+        for item in self.state.playlist.items() {
+            let display = item.source.display_name();
+            if matches(&item.title) || matches(&display) {
+                hits.push(GlobalSearchHit {
+                    kind: GlobalSearchKind::Queue,
+                    title: item.title.clone(),
+                    uri: item.source.storage_uri(),
+                    subtitle: display,
+                    source: Some(item.source.clone()),
+                    playlist_id: None,
+                    media_kind: item.source.local_path().and_then(classify_media_path),
+                    duration_secs: item.duration_secs,
+                });
+            }
+            if hits
+                .iter()
+                .filter(|h| h.kind == GlobalSearchKind::Queue)
+                .count()
+                >= LIMIT
+            {
+                break;
+            }
+        }
+
+        if let Ok(items) = self.db.list_library_items(None, query, LIMIT) {
+            for item in items {
+                let subtitle = item
+                    .artist
+                    .clone()
+                    .or_else(|| item.album.clone())
+                    .unwrap_or_else(|| match item.media_kind {
+                        MediaKind::Video => "Video".to_string(),
+                        MediaKind::Audio => "Audio".to_string(),
+                    });
+                hits.push(GlobalSearchHit {
+                    kind: GlobalSearchKind::Library,
+                    title: item.title.clone(),
+                    uri: item.uri.clone(),
+                    subtitle,
+                    source: Some(item.source()),
+                    playlist_id: None,
+                    media_kind: Some(item.media_kind),
+                    duration_secs: item.duration_secs,
+                });
+            }
+        }
+
+        if let Ok(favorites) = self.db.list_favorites(query, LIMIT) {
+            for favorite in favorites {
+                hits.push(GlobalSearchHit {
+                    kind: GlobalSearchKind::Favorite,
+                    title: favorite.title.clone(),
+                    uri: favorite.uri.clone(),
+                    subtitle: match favorite.media_kind {
+                        MediaKind::Video => "Video".to_string(),
+                        MediaKind::Audio => "Audio".to_string(),
+                    },
+                    source: Some(favorite.source()),
+                    playlist_id: None,
+                    media_kind: Some(favorite.media_kind),
+                    duration_secs: None,
+                });
+            }
+        }
+
+        if let Ok((_, history)) = self.db.search_library_and_history(query, LIMIT) {
+            for entry in history {
+                let title = if entry.title.trim().is_empty() {
+                    entry.source().display_name()
+                } else {
+                    entry.title.clone()
+                };
+                hits.push(GlobalSearchHit {
+                    kind: GlobalSearchKind::History,
+                    title,
+                    uri: entry.uri.clone(),
+                    subtitle: format!(
+                        "{} / {}",
+                        format_duration(entry.position_secs),
+                        format_duration(entry.duration_secs)
+                    ),
+                    source: Some(entry.source()),
+                    playlist_id: None,
+                    media_kind: MediaSource::from_storage_uri(&entry.uri)
+                        .local_path()
+                        .and_then(classify_media_path),
+                    duration_secs: (entry.duration_secs > 0.0).then_some(entry.duration_secs),
+                });
+            }
+        }
+
+        if let Ok(playlists) = self.db.list_playlists() {
+            for playlist in playlists {
+                if matches(&playlist.name) {
+                    hits.push(GlobalSearchHit {
+                        kind: GlobalSearchKind::SavedPlaylist,
+                        title: playlist.name.clone(),
+                        uri: String::new(),
+                        subtitle: format!("{} items", playlist.item_count),
+                        source: None,
+                        playlist_id: Some(playlist.id),
+                        media_kind: None,
+                        duration_secs: None,
+                    });
+                }
+            }
+        }
+
+        hits
     }
 
     pub fn resize_viewport(&mut self, width: u32, height: u32) {
@@ -2093,6 +2525,35 @@ impl PlaybackController {
             self.enqueue_sources(vec![source])
         } else {
             self.open_source(source)
+        }
+    }
+
+    /// Load (or enqueue) already-resolved playlist items, preserving their
+    /// titles and durations (used by the yt-dlp playlist resolver).
+    pub fn open_resolved_items(
+        &mut self,
+        items: Vec<PlaylistItem>,
+        enqueue: bool,
+    ) -> Vec<ControllerEvent> {
+        if items.is_empty() {
+            return Vec::new();
+        }
+        if enqueue {
+            let was_idle = self.state.playlist.is_empty()
+                || (!self.state.snapshot.status.is_active()
+                    && self.state.snapshot.source.is_none());
+            let first_new = self.state.playlist.len();
+            self.state.playlist.extend(items);
+            let mut events = vec![ControllerEvent::PlaylistChanged];
+            if was_idle {
+                events.extend(self.load_index(first_new, true));
+            } else {
+                self.save_queue_best_effort();
+            }
+            events
+        } else {
+            self.state.playlist.set_items(items);
+            self.load_index(0, true)
         }
     }
 
@@ -3429,6 +3890,7 @@ mod tests {
                 },
                 PlaybackCommand::SetVolume(55.0),
                 PlaybackCommand::SetSpeed(1.5),
+                PlaybackCommand::UpdateNetworkConfig(next.network.clone()),
             ]
         );
         assert_eq!(h.controller.config(), &next);
@@ -4390,5 +4852,144 @@ mod tests {
         assert!(h.controller.history(10).is_empty());
         let events = h.controller.clear_history();
         assert_eq!(events, vec![ControllerEvent::HistoryChanged]);
+    }
+    #[test]
+    fn favorite_toggle_syncs_snapshot_and_remove_clears_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = media_file(dir.path(), "clip.mp4");
+        let mut h = Harness::new(config());
+        h.controller
+            .load_playlist_and_play(vec![MediaSource::LocalPath(file.clone())], 0);
+        assert!(!h.controller.snapshot().is_favorite);
+        let events = h.controller.toggle_current_favorite();
+        assert!(events.contains(&ControllerEvent::FavoritesChanged));
+        assert!(h.controller.snapshot().is_favorite);
+        h.controller
+            .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("clip.mp4", 30.0, true)));
+        assert!(h.controller.snapshot().is_favorite);
+        let uri = MediaSource::LocalPath(file).storage_uri();
+        assert!(h.controller.db().is_favorite(&uri).unwrap());
+        let events = h.controller.remove_favorite(&uri);
+        assert!(events.contains(&ControllerEvent::FavoritesChanged));
+        assert!(!h.controller.snapshot().is_favorite);
+        assert!(!h.controller.db().is_favorite(&uri).unwrap());
+        assert_eq!(h.controller.favorites("").len(), 0);
+
+        // Loading another item refreshes favorite state from the database.
+        h.controller
+            .toggle_favorite(&uri, "clip.mp4", MediaKind::Video);
+        assert!(
+            h.controller
+                .toggle_current_favorite()
+                .contains(&ControllerEvent::Osd("Removed from favorites".into()))
+        );
+    }
+
+    #[test]
+    fn appearance_and_network_config_persist_and_send_commands() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.toml");
+        let mut h = Harness::with_config_path(config(), config_path.clone());
+        let mut headers = std::collections::BTreeMap::new();
+        headers.insert("X-Token".into(), "secret".into());
+        let network = NetworkConfig {
+            proxy: Some("http://127.0.0.1:8080".into()),
+            cache_max_mib: 99999,
+            readahead_secs: 1,
+            headers,
+            ..NetworkConfig::default()
+        };
+        let events = h.controller.update_network_config(network.clone()).unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, ControllerEvent::Osd(_)))
+        );
+        let commands = h.drain_commands();
+        assert!(matches!(
+            commands.last(),
+            Some(PlaybackCommand::UpdateNetworkConfig(config)) if config.cache_max_mib == 1024 && config.readahead_secs == 5
+        ));
+        let persisted = Config::load_from(&config_path).unwrap();
+        assert_eq!(persisted.network.cache_max_mib, 1024);
+        assert_eq!(persisted.network.readahead_secs, 5);
+
+        let appearance = AppearanceConfig {
+            hud_opacity: 2.0,
+            hud_auto_hide_secs: 0.1,
+            accent_color: crate::config::AccentColor::Rose,
+            language: crate::config::Language::ZhCn,
+            ..AppearanceConfig::default()
+        };
+        h.controller
+            .update_appearance_config(appearance.clone())
+            .unwrap();
+        let persisted = Config::load_from(&config_path).unwrap();
+        assert_eq!(persisted.appearance.hud_opacity, 0.98);
+        assert_eq!(persisted.appearance.hud_auto_hide_secs, 1.0);
+        assert_eq!(
+            persisted.appearance.accent_color,
+            crate::config::AccentColor::Rose
+        );
+        assert_eq!(persisted.appearance.language, crate::config::Language::ZhCn);
+    }
+
+    #[test]
+    fn library_controller_scan_and_global_search_merge_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = media_file(dir.path(), "Night Film.mp4");
+        let mut h = Harness::new(config());
+        h.controller
+            .load_playlist_and_play(vec![MediaSource::LocalPath(file.clone())], 0);
+        h.controller.create_saved_playlist("Night Mix");
+        h.controller
+            .open_url("https://example.com/night-stream.m3u8", true);
+
+        let events = h.controller.add_library_folder(dir.path());
+        assert!(events.contains(&ControllerEvent::LibraryChanged));
+        let folder = h.controller.library_folders().into_iter().next().unwrap();
+        let uri = MediaSource::LocalPath(file.clone()).storage_uri();
+        let items = vec![ScannedMediaItem {
+            uri: uri.clone(),
+            title: "Night Film".into(),
+            artist: None,
+            album: None,
+            media_kind: MediaKind::Video,
+            duration_secs: Some(90.0),
+            file_size: Some(5),
+            modified_at: Some(1),
+        }];
+        let events = h.controller.apply_library_scan(folder.id, items);
+        assert!(events.contains(&ControllerEvent::LibraryChanged));
+        assert_eq!(
+            h.controller
+                .library_items(Some(MediaKind::Video), "night")
+                .len(),
+            1
+        );
+        h.controller
+            .toggle_favorite(&uri, "Night Film", MediaKind::Video);
+        h.controller
+            .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+                "Night Film.mp4",
+                90.0,
+                true,
+            )));
+        let hits = h.controller.global_search("night");
+        assert!(hits.iter().any(|hit| hit.kind == GlobalSearchKind::Queue));
+        assert!(hits.iter().any(|hit| hit.kind == GlobalSearchKind::Library));
+        assert!(
+            hits.iter()
+                .any(|hit| hit.kind == GlobalSearchKind::Favorite)
+        );
+        assert!(hits.iter().any(|hit| hit.kind == GlobalSearchKind::History));
+        assert!(
+            hits.iter()
+                .any(|hit| hit.kind == GlobalSearchKind::SavedPlaylist)
+        );
+        assert!(h.controller.global_search("   ").is_empty());
+        let removed = h.controller.remove_library_folder(folder.id);
+        assert!(removed.contains(&ControllerEvent::LibraryChanged));
+        assert!(h.controller.library_folders().is_empty());
     }
 }
