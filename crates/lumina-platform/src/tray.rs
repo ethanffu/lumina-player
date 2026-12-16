@@ -27,6 +27,11 @@ pub const MENU_PATH: &str = "/MenuBar";
 pub const WATCHER_SERVICE: &str = "org.kde.StatusNotifierWatcher";
 /// Object path of the StatusNotifierWatcher.
 pub const WATCHER_PATH: &str = "/StatusNotifierWatcher";
+/// Revision reported consistently by `GetLayout` and `LayoutUpdated`.
+pub const MENU_REVISION: u32 = 1;
+/// Stable StatusNotifierItem title; the current track is carried in the
+/// tooltip instead so title changes never require a `NewTitle` signal.
+pub const APP_TITLE: &str = "Lumina Player";
 
 /// Menu action identifiers.
 pub const MENU_ID_SHOW_HIDE: i32 = 1;
@@ -149,6 +154,28 @@ pub fn tray_tooltip_text(title: &str, artist: &str) -> String {
         artist.to_string()
     } else {
         format!("{title} — {artist}")
+    }
+}
+
+/// Payload emitted with `com.canonical.dbusmenu.LayoutUpdated`.
+pub fn layout_updated_args() -> (u32, i32) {
+    (MENU_REVISION, 0)
+}
+
+/// Signals to emit after a tray state transition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct TraySignals {
+    layout_updated: bool,
+    new_tooltip: bool,
+}
+
+fn tray_signals_for_change(previous: &TrayState, next: &TrayState) -> TraySignals {
+    TraySignals {
+        layout_updated: previous.visible != next.visible
+            || previous.playing != next.playing
+            || previous.labels != next.labels,
+        new_tooltip: previous.tooltip_title != next.tooltip_title
+            || previous.tooltip_description != next.tooltip_description,
     }
 }
 
@@ -295,7 +322,10 @@ impl TrayMenu {
         _property_names: Vec<String>,
     ) -> (u32, MenuLayout) {
         let state = self.state.lock();
-        (1, layout_for(parent_id, recursion_depth, &state))
+        (
+            MENU_REVISION,
+            layout_for(parent_id, recursion_depth, &state),
+        )
     }
 
     /// `com.canonical.dbusmenu` requires `a(ia{sv})` (an array of id/property
@@ -377,8 +407,8 @@ impl StatusNotifierItem {
     }
 
     #[zbus(property)]
-    fn title(&self) -> String {
-        self.state.lock().tooltip_title.clone()
+    fn title(&self) -> &str {
+        APP_TITLE
     }
 
     #[zbus(property)]
@@ -469,6 +499,47 @@ trait StatusNotifierWatcher {
     fn register_status_notifier_host(&self, service: &str) -> zbus::Result<()>;
 }
 
+/// Tracks whether the tray item has been successfully registered with a live
+/// StatusNotifierWatcher. The atomic flag is only true after registration
+/// succeeds, so close-to-tray hiding is gated on a tray that can restore the
+/// window. Dropping the lifecycle (shutdown or any error path) resets it.
+struct WatcherLifecycle {
+    active_flag: Arc<AtomicBool>,
+}
+
+impl WatcherLifecycle {
+    fn new(active_flag: Arc<AtomicBool>) -> Self {
+        active_flag.store(false, Ordering::Release);
+        Self { active_flag }
+    }
+
+    fn set_registration(&mut self, succeeded: bool) {
+        self.active_flag.store(succeeded, Ordering::Release);
+    }
+
+    /// Reset on a watcher owner transition; returns true when a new watcher
+    /// appeared or replaced the previous one and must be re-registered.
+    fn owner_changed(&mut self, new_owner_present: bool) -> bool {
+        self.set_registration(false);
+        new_owner_present
+    }
+
+    fn reset(&mut self) {
+        self.set_registration(false);
+    }
+
+    #[cfg(test)]
+    fn is_active(&self) -> bool {
+        self.active_flag.load(Ordering::Acquire)
+    }
+}
+
+impl Drop for WatcherLifecycle {
+    fn drop(&mut self) {
+        self.reset();
+    }
+}
+
 /// Handle to the background tray service. Never fails: missing D-Bus or
 /// missing StatusNotifierWatcher simply disables tray registration.
 pub struct TrayService {
@@ -524,10 +595,11 @@ impl TrayService {
         }
     }
 
-    /// True when a `org.kde.StatusNotifierWatcher` owner is currently present.
-    /// Reads an atomic flag updated by the tray worker; never blocks on D-Bus.
+    /// True when the tray item is successfully registered with a live
+    /// `org.kde.StatusNotifierWatcher`. Reads an atomic flag updated by the
+    /// tray worker; never blocks on D-Bus.
     pub fn is_watcher_active(&self) -> bool {
-        self.watcher_active.load(Ordering::Relaxed)
+        self.watcher_active.load(Ordering::Acquire)
     }
 
     /// Stop the tray worker and release its bus name.
@@ -539,6 +611,7 @@ impl TrayService {
         if let Some(thread) = self.thread.lock().take() {
             let _ = thread.join();
         }
+        self.watcher_active.store(false, Ordering::Release);
     }
 }
 
@@ -555,6 +628,7 @@ async fn run_service(
     mut shutdown_rx: oneshot::Receiver<()>,
     watcher_active: Arc<AtomicBool>,
 ) -> zbus::Result<()> {
+    let mut watcher_lifecycle = WatcherLifecycle::new(watcher_active);
     let menu_path = OwnedObjectPath::try_from(MENU_PATH).expect("valid menu path");
     let state = Arc::new(Mutex::new(initial_state));
     let item = StatusNotifierItem {
@@ -574,50 +648,61 @@ async fn run_service(
         .build()
         .await?;
     let dbus = zbus::fdo::DBusProxy::new(&connection).await?;
-    let watcher_name =
-        zbus::names::BusName::try_from(WATCHER_SERVICE).expect("static watcher bus name");
-    let has_watcher = dbus.name_has_owner(watcher_name).await.unwrap_or(false);
-    watcher_active.store(has_watcher, Ordering::Relaxed);
-    register_with_watcher(&connection, &service_name).await;
-
-    // Re-register whenever the StatusNotifierWatcher appears or restarts.
+    // Subscribe before querying so a watcher replacement between the query
+    // and the signal stream cannot be missed.
     let mut owner_changes = Box::pin(
         dbus.receive_name_owner_changed_with_args(&[(0, WATCHER_SERVICE)])
             .await?,
     );
+    let watcher_name =
+        zbus::names::BusName::try_from(WATCHER_SERVICE).expect("static watcher bus name");
+    let has_watcher = dbus.name_has_owner(watcher_name).await.unwrap_or(false);
+    if has_watcher {
+        let registered = register_with_watcher(&connection, &service_name).await;
+        watcher_lifecycle.set_registration(registered);
+    } else {
+        watcher_lifecycle.reset();
+    }
+
+    // Re-register whenever the StatusNotifierWatcher appears, restarts or is
+    // replaced by a new owner.
     loop {
         tokio::select! {
             _ = &mut shutdown_rx => break,
             next_state = state_rx.recv() => match next_state {
                 Some(next_state) => {
-                    let changed = {
+                    let signals = {
                         let mut guard = state.lock();
                         if *guard == next_state {
-                            false
+                            None
                         } else {
-                            *guard = next_state;
-                            true
+                            let previous = std::mem::replace(&mut *guard, next_state);
+                            Some(tray_signals_for_change(&previous, &guard))
                         }
                     };
-                    if changed {
-                        let _ = connection
-                            .emit_signal(
-                                None::<()>,
-                                MENU_PATH,
-                                "com.canonical.dbusmenu",
-                                "LayoutUpdated",
-                                &(1i32, 0i32),
-                            )
-                            .await;
-                        let _ = connection
-                            .emit_signal(
-                                None::<()>,
-                                ITEM_PATH,
-                                "org.kde.StatusNotifierItem",
-                                "NewToolTip",
-                                &(),
-                            )
-                            .await;
+                    if let Some(signals) = signals {
+                        if signals.layout_updated {
+                            let _ = connection
+                                .emit_signal(
+                                    None::<()>,
+                                    MENU_PATH,
+                                    "com.canonical.dbusmenu",
+                                    "LayoutUpdated",
+                                    &layout_updated_args(),
+                                )
+                                .await;
+                        }
+                        if signals.new_tooltip {
+                            let _ = connection
+                                .emit_signal(
+                                    None::<()>,
+                                    ITEM_PATH,
+                                    "org.kde.StatusNotifierItem",
+                                    "NewToolTip",
+                                    &(),
+                                )
+                                .await;
+                        }
                     }
                 }
                 None => break,
@@ -630,13 +715,14 @@ async fn run_service(
                         .filter(|args| args.name() == WATCHER_SERVICE);
                     if let Some(args) = watcher_event {
                         let present = args.new_owner().is_some();
-                        watcher_active.store(present, Ordering::Relaxed);
-                        if present {
+                        if watcher_lifecycle.owner_changed(present) {
                             tracing::debug!(
                                 %service_name,
                                 "StatusNotifierWatcher owner changed; re-registering tray item"
                             );
-                            register_with_watcher(&connection, &service_name).await;
+                            let registered =
+                                register_with_watcher(&connection, &service_name).await;
+                            watcher_lifecycle.set_registration(registered);
                         }
                     }
                 }
@@ -647,19 +733,28 @@ async fn run_service(
     Ok(())
 }
 
-async fn register_with_watcher(connection: &zbus::Connection, service_name: &str) {
+async fn register_with_watcher(connection: &zbus::Connection, service_name: &str) -> bool {
     match StatusNotifierWatcherProxy::builder(connection)
         .build()
         .await
     {
         Ok(watcher) => match watcher.register_status_notifier_item(service_name).await {
-            Ok(()) => tracing::debug!(%service_name, "registered system tray item"),
-            Err(err) => tracing::debug!(
-                %err,
-                "StatusNotifierWatcher unavailable; tray item remains inactive"
-            ),
+            Ok(()) => {
+                tracing::debug!(%service_name, "registered system tray item");
+                true
+            }
+            Err(err) => {
+                tracing::debug!(
+                    %err,
+                    "StatusNotifierWatcher unavailable; tray item remains inactive"
+                );
+                false
+            }
         },
-        Err(err) => tracing::debug!(%err, "StatusNotifierWatcher proxy unavailable"),
+        Err(err) => {
+            tracing::debug!(%err, "StatusNotifierWatcher proxy unavailable");
+            false
+        }
     }
 }
 
@@ -791,9 +886,88 @@ mod tests {
         let mut service = TrayService::start(tx);
         service.update(TrayState::default());
         std::thread::sleep(std::time::Duration::from_millis(50));
-        let _ = service.is_watcher_active();
         service.shutdown();
+        assert!(!service.is_watcher_active());
         service.shutdown();
+    }
+
+    #[test]
+    fn watcher_lifecycle_gates_on_registration_and_resets_on_exit() {
+        let flag = Arc::new(AtomicBool::new(true));
+        {
+            let mut lifecycle = WatcherLifecycle::new(flag.clone());
+            assert!(!lifecycle.is_active());
+            assert!(!flag.load(Ordering::Acquire));
+
+            lifecycle.set_registration(false);
+            assert!(!lifecycle.is_active());
+            lifecycle.set_registration(true);
+            assert!(lifecycle.is_active());
+            assert!(flag.load(Ordering::Acquire));
+
+            // A replacement owner arrives: hide stays gated until the new
+            // registration succeeds.
+            assert!(lifecycle.owner_changed(true));
+            assert!(!lifecycle.is_active());
+            assert!(!flag.load(Ordering::Acquire));
+            lifecycle.set_registration(true);
+            assert!(flag.load(Ordering::Acquire));
+
+            // Watcher disappearance clears registration and must not retry.
+            assert!(!lifecycle.owner_changed(false));
+            assert!(!lifecycle.is_active());
+            assert!(!flag.load(Ordering::Acquire));
+
+            lifecycle.set_registration(true);
+            assert!(flag.load(Ordering::Acquire));
+            // Dropping the lifecycle models shutdown or any error exit path.
+        }
+        assert!(!flag.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn layout_updated_payload_and_stable_title_are_consistent() {
+        assert_eq!(<(u32, i32) as zbus::zvariant::Type>::SIGNATURE, "ui");
+        let args = layout_updated_args();
+        assert_eq!(args.0, MENU_REVISION);
+        assert_eq!(args.1, 0);
+
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let state = Arc::new(Mutex::new(TrayState::default()));
+        let menu = TrayMenu {
+            commands: tx.clone(),
+            state: state.clone(),
+        };
+        let (revision, _) = menu.get_layout(0, -1, Vec::new());
+        assert_eq!(revision, args.0);
+
+        let item = StatusNotifierItem {
+            commands: tx,
+            menu_path: OwnedObjectPath::try_from(MENU_PATH).unwrap(),
+            state,
+        };
+        assert_eq!(item.title(), APP_TITLE);
+        assert_eq!(item.title(), "Lumina Player");
+
+        let previous = TrayState::default();
+        let mut tooltip_only = previous.clone();
+        tooltip_only.tooltip_title = "Song — Artist".into();
+        let tooltip_signals = tray_signals_for_change(&previous, &tooltip_only);
+        assert!(!tooltip_signals.layout_updated);
+        assert!(tooltip_signals.new_tooltip);
+
+        let mut menu_only = previous.clone();
+        menu_only.playing = true;
+        let menu_signals = tray_signals_for_change(&previous, &menu_only);
+        assert!(menu_signals.layout_updated);
+        assert!(!menu_signals.new_tooltip);
+
+        let mut unchanged = previous.clone();
+        unchanged.tooltip_title = previous.tooltip_title.clone();
+        assert_eq!(
+            tray_signals_for_change(&previous, &unchanged),
+            TraySignals::default()
+        );
     }
 
     #[test]

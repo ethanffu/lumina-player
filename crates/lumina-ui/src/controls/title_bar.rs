@@ -17,6 +17,7 @@ use crate::theme::palette;
 pub fn render_title_bar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement {
     let snapshot = view.controller.snapshot();
     let config = view.controller.config().clone();
+    let resolved_bindings = config.resolved_keybindings();
     let palette = palette(cx, &config.appearance);
     let locale = view.locale;
     let title = if snapshot.title.trim().is_empty() {
@@ -60,7 +61,7 @@ pub fn render_title_bar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyE
                 this.toggle_menu(MenuKind::HwDec, cx);
             }))
             .child(badge_label),
-        tooltip_text(locale, &config, Key::HardwareDecoding, None),
+        tooltip_text(locale, &resolved_bindings, Key::HardwareDecoding, None),
     );
     let sleep_pill = snapshot.sleep_timer.is_active().then(|| {
         let label = match snapshot.sleep_timer.mode {
@@ -99,7 +100,12 @@ pub fn render_title_bar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyE
                 }))
                 .child(div().text_size(px(11.)).child(IconName::Timer))
                 .child(label),
-            tooltip_text(locale, &config, Key::SleepTimer, Some("toggle_sleep_timer")),
+            tooltip_text(
+                locale,
+                &resolved_bindings,
+                Key::SleepTimer,
+                Some("toggle_sleep_timer"),
+            ),
         )
     });
     // --- Profiles & Workflow ---
@@ -251,7 +257,7 @@ pub fn render_title_bar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyE
                     })),
                     tooltip_text(
                         locale,
-                        &config,
+                        &resolved_bindings,
                         Key::CtxAlwaysOnTop,
                         Some("toggle_always_on_top"),
                     ),
@@ -266,7 +272,7 @@ pub fn render_title_bar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyE
                     ),
                     tooltip_text(
                         locale,
-                        &config,
+                        &resolved_bindings,
                         Key::ActionOpenCommandPalette,
                         Some("open_command_palette"),
                     ),
@@ -280,7 +286,7 @@ pub fn render_title_bar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyE
                     )),
                     tooltip_text(
                         locale,
-                        &config,
+                        &resolved_bindings,
                         Key::GlobalSearchTitle,
                         Some("global_search"),
                     ),
@@ -305,7 +311,7 @@ pub fn render_title_bar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyE
                     })),
                     tooltip_text(
                         locale,
-                        &config,
+                        &resolved_bindings,
                         if snapshot.is_favorite {
                             Key::Unfavorite
                         } else {
@@ -323,7 +329,7 @@ pub fn render_title_bar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyE
                     ),
                     tooltip_text(
                         locale,
-                        &config,
+                        &resolved_bindings,
                         Key::CtxMiniPlayer,
                         Some("toggle_mini_player"),
                     ),
@@ -336,7 +342,7 @@ pub fn render_title_bar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyE
                     )),
                     tooltip_text(
                         locale,
-                        &config,
+                        &resolved_bindings,
                         Key::CtxPlaylistSidebar,
                         Some("toggle_sidebar"),
                     ),
@@ -348,7 +354,12 @@ pub fn render_title_bar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyE
                             this.open_settings_modal(window, cx);
                         }),
                     ),
-                    tooltip_text(locale, &config, Key::SettingsTitle, Some("open_settings")),
+                    tooltip_text(
+                        locale,
+                        &resolved_bindings,
+                        Key::SettingsTitle,
+                        Some("open_settings"),
+                    ),
                 ))
                 .child(with_tooltip(
                     window_button("title-fullscreen", IconName::Maximize2, false).on_click(
@@ -356,12 +367,17 @@ pub fn render_title_bar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyE
                             this.action_toggle_fullscreen(window, cx);
                         }),
                     ),
-                    tooltip_text(locale, &config, Key::CtxFullscreen, Some("fullscreen")),
+                    tooltip_text(
+                        locale,
+                        &resolved_bindings,
+                        Key::CtxFullscreen,
+                        Some("fullscreen"),
+                    ),
                 ))
                 .child(with_tooltip(
                     window_button("title-minimize", IconName::Minus, false)
                         .on_click(cx.listener(|_, _, window, _| window.minimize_window())),
-                    tooltip_text(locale, &config, Key::TooltipMinimize, None),
+                    tooltip_text(locale, &resolved_bindings, Key::TooltipMinimize, None),
                 ))
                 .child(with_tooltip(
                     window_button("title-close", IconName::Close, true).on_click(cx.listener(
@@ -370,7 +386,7 @@ pub fn render_title_bar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyE
                             this.request_close_window(window, cx);
                         },
                     )),
-                    tooltip_text(locale, &config, Key::Close, None),
+                    tooltip_text(locale, &resolved_bindings, Key::Close, None),
                 )),
         )
         .into_any_element()

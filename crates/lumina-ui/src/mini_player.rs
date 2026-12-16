@@ -433,15 +433,7 @@ fn render_video_mini(
                 .size_full()
                 .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                     cx.stop_propagation();
-                    match mini_stage_click_action(event.click_count(), true) {
-                        MiniStageClick::ReturnToFullPlayer => {
-                            this.exit_mini_player(window, cx);
-                        }
-                        MiniStageClick::TogglePlayback | MiniStageClick::Ignore => {
-                            let events = this.controller.toggle_pause();
-                            this.apply_and_show(events, cx);
-                        }
-                    }
+                    this.on_mini_stage_click(event, true, window, cx);
                 }))
                 .child(canvas),
         );
@@ -634,13 +626,8 @@ fn render_audio_mini(
             div()
                 .id("mini-audio-stage")
                 .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
-                    if matches!(
-                        mini_stage_click_action(event.click_count(), false),
-                        MiniStageClick::ReturnToFullPlayer
-                    ) {
-                        cx.stop_propagation();
-                        this.exit_mini_player(window, cx);
-                    }
+                    cx.stop_propagation();
+                    this.on_mini_stage_click(event, false, window, cx);
                 }))
                 .flex()
                 .flex_row()

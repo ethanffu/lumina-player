@@ -135,14 +135,16 @@ pub(crate) fn tabular_figures() -> gpui::FontFeatures {
 }
 
 /// Localized tooltip label plus the active keybinding chord, when bound.
+/// `bindings` is resolved once per render to avoid rebuilding the full map
+/// for every tooltip.
 pub(crate) fn tooltip_text(
     locale: crate::i18n::Locale,
-    config: &lumina_core::Config,
+    bindings: &std::collections::BTreeMap<String, String>,
     key: crate::i18n::Key,
     action: Option<&str>,
 ) -> String {
     let label = crate::i18n::translate(locale, key);
-    crate::keymap::tooltip_with_shortcut(label, config, action)
+    crate::keymap::tooltip_with_shortcut_from_bindings(label, bindings, action)
 }
 
 /// Attach a hover tooltip using the shared gpui-component tooltip view.

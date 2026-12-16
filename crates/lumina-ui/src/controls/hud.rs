@@ -239,6 +239,7 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
     let palette = palette(cx, &view.controller.config().appearance);
     let locale = view.locale;
     let config = view.controller.config().clone();
+    let resolved_bindings = config.resolved_keybindings();
     let playing = matches!(
         snapshot.status,
         PlaybackStatus::Playing | PlaybackStatus::Loading
@@ -379,7 +380,7 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
 
     let total_tooltip = tooltip_text(
         locale,
-        &config,
+        &resolved_bindings,
         if show_remaining {
             Key::TooltipShowTotal
         } else {
@@ -443,7 +444,7 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
             ),
             tooltip_text(
                 locale,
-                &config,
+                &resolved_bindings,
                 Key::ActionFrameStepBackward,
                 Some("frame_step_backward"),
             ),
@@ -466,7 +467,7 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
         })),
         tooltip_text(
             locale,
-            &config,
+            &resolved_bindings,
             if playing { Key::Pause } else { Key::Play },
             Some("play_pause"),
         ),
@@ -481,7 +482,7 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
             ),
             tooltip_text(
                 locale,
-                &config,
+                &resolved_bindings,
                 Key::ActionFrameStepForward,
                 Some("frame_step_forward"),
             ),
@@ -495,7 +496,7 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
                     this.apply_and_show(events, cx);
                 },
             )),
-            tooltip_text(locale, &config, Key::Previous, Some("previous")),
+            tooltip_text(locale, &resolved_bindings, Key::Previous, Some("previous")),
         ))
         .child(with_tooltip(
             icon_button("hud-next", IconName::SkipForward, false, palette).on_click(cx.listener(
@@ -504,7 +505,7 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
                     this.apply_and_show(events, cx);
                 },
             )),
-            tooltip_text(locale, &config, Key::Next, Some("next")),
+            tooltip_text(locale, &resolved_bindings, Key::Next, Some("next")),
         ));
 
     let ab_active = snapshot.ab_loop_a.is_some() || snapshot.ab_loop_b.is_some();
@@ -521,7 +522,7 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
                     this.apply_and_show(events, cx);
                 },
             )),
-            tooltip_text(locale, &config, Key::ActionMute, Some("mute")),
+            tooltip_text(locale, &resolved_bindings, Key::ActionMute, Some("mute")),
         ))
         .child(
             div().w(px(84.)).child(
@@ -540,7 +541,7 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
                 palette,
             )
             .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(MenuKind::Speed, cx))),
-            tooltip_text(locale, &config, Key::PlaybackSpeed, None),
+            tooltip_text(locale, &resolved_bindings, Key::PlaybackSpeed, None),
         ))
         .child(with_tooltip(
             icon_button(
@@ -550,7 +551,12 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
                 palette,
             )
             .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(MenuKind::Audio, cx))),
-            tooltip_text(locale, &config, Key::AudioTrack, Some("cycle_audio")),
+            tooltip_text(
+                locale,
+                &resolved_bindings,
+                Key::AudioTrack,
+                Some("cycle_audio"),
+            ),
         ))
         .child(with_tooltip(
             icon_button(
@@ -560,7 +566,7 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
                 palette,
             )
             .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(MenuKind::Video, cx))),
-            tooltip_text(locale, &config, Key::Video, None),
+            tooltip_text(locale, &resolved_bindings, Key::Video, None),
         ))
         .child(with_tooltip(
             icon_button(
@@ -570,7 +576,12 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
                 palette,
             )
             .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(MenuKind::Subtitles, cx))),
-            tooltip_text(locale, &config, Key::TabSubtitles, Some("cycle_subtitle")),
+            tooltip_text(
+                locale,
+                &resolved_bindings,
+                Key::TabSubtitles,
+                Some("cycle_subtitle"),
+            ),
         ));
     if !snapshot.chapters.is_empty() {
         extras = extras.child(with_tooltip(
@@ -581,7 +592,12 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
                 palette,
             )
             .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(MenuKind::Chapters, cx))),
-            tooltip_text(locale, &config, Key::Chapters, Some("chapter_next")),
+            tooltip_text(
+                locale,
+                &resolved_bindings,
+                Key::Chapters,
+                Some("chapter_next"),
+            ),
         ));
     }
     extras = extras.child(with_tooltip(
@@ -592,7 +608,12 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
             palette,
         )
         .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(MenuKind::Bookmarks, cx))),
-        tooltip_text(locale, &config, Key::Bookmarks, Some("toggle_bookmarks")),
+        tooltip_text(
+            locale,
+            &resolved_bindings,
+            Key::Bookmarks,
+            Some("toggle_bookmarks"),
+        ),
     ));
     if video_loaded {
         extras = extras.child(with_tooltip(
@@ -602,7 +623,12 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
                     this.apply_and_show(events, cx);
                 },
             )),
-            tooltip_text(locale, &config, Key::Screenshot, Some("screenshot")),
+            tooltip_text(
+                locale,
+                &resolved_bindings,
+                Key::Screenshot,
+                Some("screenshot"),
+            ),
         ));
     }
     if ab_active {
@@ -613,7 +639,12 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
                     this.apply_and_show(events, cx);
                 },
             )),
-            tooltip_text(locale, &config, Key::ActionAbLoop, Some("ab_loop")),
+            tooltip_text(
+                locale,
+                &resolved_bindings,
+                Key::ActionAbLoop,
+                Some("ab_loop"),
+            ),
         ));
     }
     extras = extras
@@ -625,7 +656,12 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
                 palette,
             )
             .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(MenuKind::SleepTimer, cx))),
-            tooltip_text(locale, &config, Key::SleepTimer, Some("toggle_sleep_timer")),
+            tooltip_text(
+                locale,
+                &resolved_bindings,
+                Key::SleepTimer,
+                Some("toggle_sleep_timer"),
+            ),
         ))
         .child(with_tooltip(
             icon_button(
@@ -638,7 +674,7 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
                 let events = this.controller.cycle_repeat_mode();
                 this.apply_and_show(events, cx);
             })),
-            tooltip_text(locale, &config, Key::TooltipRepeatMode, None),
+            tooltip_text(locale, &resolved_bindings, Key::TooltipRepeatMode, None),
         ))
         .child(with_tooltip(
             icon_button(
@@ -656,7 +692,7 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
             })),
             tooltip_text(
                 locale,
-                &config,
+                &resolved_bindings,
                 Key::CtxPlaylistSidebar,
                 Some("toggle_sidebar"),
             ),
@@ -810,11 +846,11 @@ mod tests {
 
     #[test]
     fn hud_tooltip_and_remaining_time_copy_are_localized() {
-        let config = lumina_core::Config::default();
+        let bindings = lumina_core::Config::default().resolved_keybindings();
         assert_eq!(
             tooltip_text(
                 crate::i18n::Locale::En,
-                &config,
+                &bindings,
                 Key::CtxFullscreen,
                 Some("fullscreen")
             ),
@@ -823,7 +859,7 @@ mod tests {
         assert_eq!(
             tooltip_text(
                 crate::i18n::Locale::ZhCn,
-                &config,
+                &bindings,
                 Key::CtxFullscreen,
                 Some("fullscreen")
             ),
@@ -832,7 +868,7 @@ mod tests {
         assert_eq!(
             tooltip_text(
                 crate::i18n::Locale::ZhCn,
-                &config,
+                &bindings,
                 Key::ActionMute,
                 Some("mute")
             ),

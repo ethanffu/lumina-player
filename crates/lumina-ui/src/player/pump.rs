@@ -457,6 +457,7 @@ impl PlayerView {
         self.title_bar_hovered = false;
         self.mini_player_hovered = false;
         self.mini_seek_dragging = false;
+        self.cancel_pending_stage_click();
         self.close_modal(window, cx);
         self.clear_seek_hover(window, cx);
         let snapshot = self.controller.snapshot().clone();
@@ -517,6 +518,7 @@ impl PlayerView {
         }
         self.mini_mode = false;
         self.mini_seek_dragging = false;
+        self.cancel_pending_stage_click();
         if let Some(size) = self.pre_mini_size.take() {
             window.resize(size);
         }

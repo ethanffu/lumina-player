@@ -92,6 +92,17 @@ fn preferred_online_lyrics_title(
 
 const STAGE_SINGLE_CLICK_DELAY: Duration = Duration::from_millis(400);
 
+/// Whether a deferred single-click playback toggle should still run after the
+/// double-click window elapsed. A second click or leaving Mini Player bumps
+/// the token / clears `still_mini`, cancelling the pending toggle.
+pub(crate) fn deferred_mini_click_applies(
+    current_token: u64,
+    scheduled_token: u64,
+    still_mini: bool,
+) -> bool {
+    still_mini && current_token == scheduled_token
+}
+
 /// Overlay/layer dismissed by Escape (highest priority first). Popup menus
 /// always close before leaving fullscreen, matching the command palette's
 /// `exit_fullscreen` shortcut behavior.
@@ -486,6 +497,46 @@ impl PlayerView {
             });
         })
         .detach();
+    }
+
+    /// Mini Player stage click handling. Video single-clicks are deferred so a
+    /// double-click exits to the full player without ever toggling pause.
+    pub(crate) fn on_mini_stage_click(
+        &mut self,
+        event: &ClickEvent,
+        video_mode: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle, cx);
+        match crate::mini_player::mini_stage_click_action(event.click_count(), video_mode) {
+            crate::mini_player::MiniStageClick::ReturnToFullPlayer => {
+                self.cancel_pending_stage_click();
+                self.exit_mini_player(window, cx);
+            }
+            crate::mini_player::MiniStageClick::TogglePlayback => {
+                self.stage_click_token = self.stage_click_token.wrapping_add(1);
+                let token = self.stage_click_token;
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(STAGE_SINGLE_CLICK_DELAY)
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        if !deferred_mini_click_applies(
+                            this.stage_click_token,
+                            token,
+                            this.mini_mode,
+                        ) {
+                            return;
+                        }
+                        let events = this.controller.toggle_pause();
+                        this.apply_and_show(events, cx);
+                    });
+                })
+                .detach();
+            }
+            crate::mini_player::MiniStageClick::Ignore => {}
+        }
     }
 
     // ------------------------------------------------------------------
@@ -1399,6 +1450,21 @@ impl PlayerView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mini_click_sequence_cancels_deferred_single_click_on_double_click() {
+        let mut token = 0u64;
+        // First click schedules a deferred pause toggle.
+        token = token.wrapping_add(1);
+        let scheduled = token;
+        assert!(deferred_mini_click_applies(token, scheduled, true));
+        // Second click of a double-click bumps the token and exits immediately,
+        // so the scheduled single-click toggle no longer applies.
+        token = token.wrapping_add(1);
+        assert!(!deferred_mini_click_applies(token, scheduled, true));
+        // Leaving Mini Player also cancels even without a token bump.
+        assert!(!deferred_mini_click_applies(token, token, false));
+    }
 
     #[test]
     fn close_request_policy_respects_close_to_tray() {

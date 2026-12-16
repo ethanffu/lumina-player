@@ -176,16 +176,24 @@ pub fn chord_for(config: &Config, action: &str, default: &'static str) -> &'stat
     default
 }
 
-/// Resolve the validated chord currently bound to `action` for display in
-/// tooltips (includes built-in defaults and user overrides).
-pub fn resolved_chord_for(config: &Config, action: &str) -> Option<String> {
-    let resolved = config.resolved_keybindings();
-    let chord = resolved.get(action)?.trim();
+/// Resolve a validated chord from an already-built keybinding map.
+pub fn resolved_chord_from_bindings(
+    bindings: &BTreeMap<String, String>,
+    action: &str,
+) -> Option<String> {
+    let chord = bindings.get(action)?.trim();
     if chord.is_empty() || !validate_chord(chord) {
         None
     } else {
         Some(chord.to_string())
     }
+}
+
+/// Resolve the validated chord currently bound to `action` for display in
+/// tooltips (includes built-in defaults and user overrides).
+pub fn resolved_chord_for(config: &Config, action: &str) -> Option<String> {
+    let resolved = config.resolved_keybindings();
+    resolved_chord_from_bindings(&resolved, action)
 }
 
 /// Human-readable chord formatting for tooltips, e.g. `f` -> `F`,
@@ -248,13 +256,24 @@ pub fn display_chord(chord: &str) -> String {
     parts.join("+")
 }
 
-/// Format a localized label plus its active keybinding for a hover tooltip:
-/// `"Fullscreen (F)"` / `"全屏 (F)"`.
-pub fn tooltip_with_shortcut(label: &str, config: &Config, action: Option<&str>) -> String {
-    match action.and_then(|action| resolved_chord_for(config, action)) {
+/// Format a localized label plus its active keybinding from a pre-resolved
+/// keybinding map: `"Fullscreen (F)"` / `"全屏 (F)"`.
+pub fn tooltip_with_shortcut_from_bindings(
+    label: &str,
+    bindings: &BTreeMap<String, String>,
+    action: Option<&str>,
+) -> String {
+    match action.and_then(|action| resolved_chord_from_bindings(bindings, action)) {
         Some(chord) => format!("{label} ({})", display_chord(&chord)),
         None => label.to_string(),
     }
+}
+
+/// Format a localized label plus its active keybinding for a hover tooltip:
+/// `"Fullscreen (F)"` / `"全屏 (F)"`.
+pub fn tooltip_with_shortcut(label: &str, config: &Config, action: Option<&str>) -> String {
+    let resolved = config.resolved_keybindings();
+    tooltip_with_shortcut_from_bindings(label, &resolved, action)
 }
 
 /// Build the full keymap from the user configuration.
@@ -698,6 +717,28 @@ mod tests {
             "Fullscreen"
         );
         assert_eq!(tooltip_with_shortcut("Minimize", &config, None), "Minimize");
+    }
+
+    #[test]
+    fn tooltip_bindings_lookup_uses_prebuilt_map() {
+        let config = Config::default();
+        let bindings = config.resolved_keybindings();
+        assert_eq!(
+            resolved_chord_from_bindings(&bindings, "fullscreen").as_deref(),
+            Some("f")
+        );
+        assert_eq!(
+            tooltip_with_shortcut_from_bindings("Fullscreen", &bindings, Some("fullscreen")),
+            "Fullscreen (F)"
+        );
+        assert_eq!(
+            tooltip_with_shortcut_from_bindings("全屏", &bindings, Some("fullscreen")),
+            "全屏 (F)"
+        );
+        assert_eq!(
+            tooltip_with_shortcut_from_bindings("Minimize", &bindings, None),
+            "Minimize"
+        );
     }
 
     #[test]
