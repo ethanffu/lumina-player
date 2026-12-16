@@ -628,6 +628,9 @@ pub struct DanmakuLayout {
     region: DanmakuRegion,
     scroll_duration_secs: f64,
     max_lanes: usize,
+    /// Longest lifetime of any scheduled item, used to bound the binary-search
+    /// window in [`Self::visible_at`].
+    max_duration_secs: f64,
     items: Vec<ScheduledDanmaku>,
 }
 
@@ -688,6 +691,7 @@ impl DanmakuLayout {
                 region,
                 scroll_duration_secs: scroll_duration,
                 max_lanes: 0,
+                max_duration_secs: 0.0,
                 items: Vec::new(),
             };
         }
@@ -719,6 +723,7 @@ impl DanmakuLayout {
                 region,
                 scroll_duration_secs: scroll_duration,
                 max_lanes: 0,
+                max_duration_secs: 0.0,
                 items: Vec::new(),
             };
         }
@@ -738,11 +743,17 @@ impl DanmakuLayout {
         let mut top_history: Vec<Option<f64>> = vec![None; max_lanes];
         let mut bottom_history: Vec<Option<f64>> = vec![None; max_lanes];
         let mut items = Vec::with_capacity(filtered.len());
+        let mut max_duration_secs: f64 = 0.0;
 
         for (original_index, comment) in filtered {
             let font_size = effective_font_size(&comment, font_scale);
             let text_width = estimate_danmaku_width(&comment.text, font_size);
             let start = comment.time_secs;
+            let duration_secs = match comment.mode {
+                DanmakuMode::Scroll => scroll_duration,
+                DanmakuMode::Top | DanmakuMode::Bottom => DANMAKU_FIXED_DURATION_SECS,
+            };
+            max_duration_secs = max_duration_secs.max(duration_secs);
             let (lane, y) = match comment.mode {
                 DanmakuMode::Scroll => {
                     let preferred = scroll_history.iter().position(|history| {
@@ -832,6 +843,7 @@ impl DanmakuLayout {
             region,
             scroll_duration_secs: scroll_duration,
             max_lanes,
+            max_duration_secs,
             items,
         }
     }
@@ -881,8 +893,18 @@ impl DanmakuLayout {
         if !position_secs.is_finite() || self.items.is_empty() {
             return Vec::new();
         }
+        // `items` is sorted by comment start time. Skip the prefix that can no
+        // longer be active even with the longest lifetime, and stop once the
+        // start time passes the current position. This preserves the exact
+        // per-item visible checks below while avoiding a full linear scan.
+        let first_candidate = self.items.partition_point(|item| {
+            item.comment.time_secs + self.max_duration_secs < position_secs
+        });
         let mut visible = Vec::new();
-        for item in &self.items {
+        for item in &self.items[first_candidate..] {
+            if item.comment.time_secs > position_secs {
+                break;
+            }
             let mode = item.comment.mode;
             if mode == DanmakuMode::Scroll {
                 let start = item.comment.time_secs;
@@ -1148,6 +1170,134 @@ mod tests {
                 .iter()
                 .all(|item| item.mode != DanmakuMode::Scroll)
         );
+    }
+
+    #[test]
+    fn visible_at_binary_search_matches_linear_scan_across_boundaries() {
+        let make = |time: f64, mode: DanmakuMode, text: &str| DanmakuComment {
+            time_secs: time,
+            mode,
+            font_size: 25.0,
+            color: 0xFFFFFF,
+            text: text.to_string(),
+        };
+        let config = DanmakuConfig {
+            scroll_duration_secs: 2.0,
+            region: DanmakuRegion::Full,
+            ..DanmakuConfig::default()
+        };
+        let comments = vec![
+            make(0.0, DanmakuMode::Scroll, "s0"),
+            make(0.0, DanmakuMode::Top, "t0"),
+            make(1.0, DanmakuMode::Bottom, "b1"),
+            make(2.0, DanmakuMode::Scroll, "s2"),
+            make(2.0, DanmakuMode::Top, "t2"),
+            make(5.0, DanmakuMode::Scroll, "s5"),
+            make(100.0, DanmakuMode::Top, "t100"),
+            make(100.0, DanmakuMode::Scroll, "s100a"),
+            make(100.0, DanmakuMode::Scroll, "s100b"),
+        ];
+        let layout = DanmakuLayout::build(&comments, &config, 800.0, 600.0);
+        assert_eq!(layout.max_duration_secs, DANMAKU_FIXED_DURATION_SECS);
+
+        let linear_visible = |position_secs: f64| -> Vec<DanmakuVisual> {
+            if !position_secs.is_finite() || layout.items.is_empty() {
+                return Vec::new();
+            }
+            let mut visible = Vec::new();
+            for item in &layout.items {
+                let mode = item.comment.mode;
+                let duration = match mode {
+                    DanmakuMode::Scroll => layout.scroll_duration_secs,
+                    DanmakuMode::Top | DanmakuMode::Bottom => DANMAKU_FIXED_DURATION_SECS,
+                };
+                let start = item.comment.time_secs;
+                let end = start + duration;
+                if position_secs < start || position_secs > end {
+                    continue;
+                }
+                let x = if mode == DanmakuMode::Scroll {
+                    let progress = ((position_secs - start) / layout.scroll_duration_secs) as f32;
+                    layout.width - progress * (layout.width + item.width)
+                } else {
+                    ((layout.width - item.width) / 2.0).max(0.0)
+                };
+                visible.push(DanmakuVisual {
+                    text: item.comment.text.clone(),
+                    mode,
+                    color: item.comment.color,
+                    lane: item.lane,
+                    x,
+                    y: item.y,
+                    font_size: item.font_size,
+                    opacity: layout.opacity,
+                });
+            }
+            visible
+        };
+
+        let mut positions = vec![
+            -1.0,
+            0.0,
+            0.5,
+            1.0,
+            1.5,
+            2.0,
+            3.0,
+            4.0,
+            4.001,
+            5.0,
+            6.5,
+            8.001,
+            9.0,
+            9.001,
+            99.999,
+            100.0,
+            101.0,
+            103.999,
+            104.0,
+            104.001,
+            f64::NAN,
+            f64::INFINITY,
+        ];
+        for item in layout.items() {
+            let duration = match item.comment.mode {
+                DanmakuMode::Scroll => layout.scroll_duration_secs,
+                DanmakuMode::Top | DanmakuMode::Bottom => DANMAKU_FIXED_DURATION_SECS,
+            };
+            let start = item.comment.time_secs;
+            let end = start + duration;
+            positions.extend([
+                start,
+                start.next_down(),
+                start.next_up(),
+                end,
+                end.next_down(),
+                end.next_up(),
+            ]);
+        }
+        for position in positions {
+            assert_eq!(
+                layout.visible_at(position),
+                linear_visible(position),
+                "position {position}"
+            );
+        }
+
+        let fixed_only = DanmakuLayout::build(
+            &[make(1.4, DanmakuMode::Top, "fixed")],
+            &config,
+            800.0,
+            600.0,
+        );
+        assert_eq!(fixed_only.max_duration_secs, DANMAKU_FIXED_DURATION_SECS);
+        let scroll_only = DanmakuLayout::build(
+            &[make(1.4, DanmakuMode::Scroll, "scroll")],
+            &config,
+            800.0,
+            600.0,
+        );
+        assert_eq!(scroll_only.max_duration_secs, 2.0);
     }
 
     #[test]

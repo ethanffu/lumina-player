@@ -121,17 +121,35 @@ impl FrameExchange {
         vec![0u8; len]
     }
 
-    /// Return a pixel buffer to the pool for the next [`Self::acquire_buffer`]
-    /// call. Oversized buffers are dropped instead of retained.
-    pub fn recycle_buffer(&self, mut buffer: Vec<u8>) {
-        if buffer.capacity() > self.inner.max_buffer_bytes {
+    /// Copy `source` into a pixel buffer of exactly `source.len()` bytes,
+    /// reusing pooled capacity when available. Fresh allocations copy directly
+    /// into uninitialized capacity instead of zero-filling first.
+    pub fn acquire_buffer_from_slice(&self, source: &[u8]) -> Vec<u8> {
+        let pooled = self.inner.state.lock().pool.pop();
+        let mut buffer = pooled.unwrap_or_else(|| Vec::with_capacity(source.len()));
+        buffer.clear();
+        if buffer.capacity() < source.len() {
+            buffer.reserve_exact(source.len());
+        }
+        buffer.extend_from_slice(source);
+        buffer
+    }
+
+    fn recycle_locked(&self, state: &mut ExchangeState, mut buffer: Vec<u8>) {
+        if buffer.capacity() > self.inner.max_buffer_bytes
+            || state.pool.len() >= self.inner.max_pool_buffers
+        {
             return;
         }
+        buffer.clear();
+        state.pool.push(buffer);
+    }
+
+    /// Return a pixel buffer to the pool for the next [`Self::acquire_buffer`]
+    /// call. Oversized buffers are dropped instead of retained.
+    pub fn recycle_buffer(&self, buffer: Vec<u8>) {
         let mut state = self.inner.state.lock();
-        if state.pool.len() < self.inner.max_pool_buffers {
-            buffer.clear();
-            state.pool.push(buffer);
-        }
+        self.recycle_locked(&mut state, buffer);
     }
 
     /// Publish a new frame as the latest frame and return its generation.
@@ -141,13 +159,8 @@ impl FrameExchange {
         frame.pts_generation = generation;
         {
             let mut state = self.inner.state.lock();
-            if let Some(previous) = state.latest.replace(frame)
-                && previous.pixels.capacity() <= self.inner.max_buffer_bytes
-                && state.pool.len() < self.inner.max_pool_buffers
-            {
-                let mut pixels = previous.pixels;
-                pixels.clear();
-                state.pool.push(pixels);
+            if let Some(previous) = state.latest.replace(frame) {
+                self.recycle_locked(&mut state, previous.pixels);
             }
         }
         self.inner.published.fetch_add(1, Ordering::SeqCst);
@@ -184,12 +197,8 @@ impl FrameExchange {
     /// track.
     pub fn clear(&self) {
         let mut state = self.inner.state.lock();
-        if let Some(mut previous) = state.latest.take()
-            && previous.pixels.capacity() <= self.inner.max_buffer_bytes
-            && state.pool.len() < self.inner.max_pool_buffers
-        {
-            previous.pixels.clear();
-            state.pool.push(previous.pixels);
+        if let Some(previous) = state.latest.take() {
+            self.recycle_locked(&mut state, previous.pixels);
         }
     }
 
@@ -304,6 +313,33 @@ mod tests {
         let oversized = vec![0u8; 64];
         exchange.recycle_buffer(oversized);
         assert!(exchange.pooled_buffers() <= 2);
+    }
+
+    #[test]
+    fn acquire_buffer_from_slice_reuses_pool_without_zeroing_or_stale_bytes() {
+        let exchange = FrameExchange::with_pool_limits(2, 1024 * 1024);
+        let fresh = exchange.acquire_buffer_from_slice(&[1, 2, 3]);
+        assert_eq!(fresh, vec![1, 2, 3]);
+        assert_eq!(fresh.len(), 3);
+
+        let mut recycled = exchange.acquire_buffer(32);
+        recycled.fill(0xAA);
+        let recycled_capacity = recycled.capacity();
+        exchange.recycle_buffer(recycled);
+        assert_eq!(exchange.pooled_buffers(), 1);
+
+        let reused = exchange.acquire_buffer_from_slice(&[9, 8, 7, 6]);
+        assert_eq!(reused, vec![9, 8, 7, 6]);
+        assert_eq!(reused.len(), 4);
+        assert_eq!(reused.capacity(), recycled_capacity);
+        assert_eq!(exchange.pooled_buffers(), 0);
+        assert!(reused.iter().all(|&byte| byte != 0xAA));
+
+        // Growing a pooled buffer fills the full requested range cleanly.
+        let expanded_source: Vec<u8> = (0..=255).collect();
+        let expanded = exchange.acquire_buffer_from_slice(&expanded_source);
+        assert_eq!(expanded, expanded_source);
+        assert!(expanded.capacity() >= expanded_source.len());
     }
 
     #[test]

@@ -392,7 +392,15 @@ impl LibraryDb {
     }
 
     fn init(&self) -> Result<(), CoreError> {
-        self.conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+        // Enable WAL for concurrent reads while the UI/render threads access
+        // the same database file. In-memory databases report `memory` instead
+        // of failing here, so the same init path stays valid for tests.
+        self.conn.execute_batch(
+            "PRAGMA busy_timeout = 5000;
+             PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA foreign_keys = ON;",
+        )?;
         self.conn.create_scalar_function(
             "unicode_lower",
             1,
@@ -1958,38 +1966,49 @@ impl LibraryDb {
         if limit == 0 {
             return Ok(Vec::new());
         }
+        // Keep the SQL predicate in lockstep with `resume_decision`:
+        // finite position >= RESUME_MIN_SECS; unknown duration (<= 0) resumes
+        // from any valid position, otherwise the position must be at least
+        // RESUME_END_MARGIN_SECS before the end.
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let mut stmt = self.conn.prepare(
             r#"
             SELECT uri, title, duration_secs, last_position_secs,
                    last_audio_track, last_sub_track, last_secondary_sub_track,
                    play_count, updated_at
             FROM playback_history
+            WHERE last_position_secs >= ?1
+              AND last_position_secs <= ?2
+              AND (
+                  duration_secs <= 0.0
+                  OR last_position_secs <= duration_secs - ?3
+              )
             ORDER BY updated_at DESC, id DESC
+            LIMIT ?4
             "#,
         )?;
-        let rows = stmt.query_map([], |row| {
-            Ok(HistoryEntry {
-                uri: row.get(0)?,
-                title: row.get(1)?,
-                duration_secs: row.get(2)?,
-                position_secs: row.get(3)?,
-                audio_track: row.get(4)?,
-                subtitle_track: row.get(5)?,
-                secondary_subtitle_track: row.get(6)?,
-                play_count: row.get::<_, i64>(7)?.max(0) as u32,
-                updated_at: row.get(8)?,
-            })
-        })?;
-        let mut entries = Vec::new();
-        for row in rows {
-            let entry = row?;
-            if crate::state::resume_decision(entry.position_secs, entry.duration_secs).is_some() {
-                entries.push(entry);
-                if entries.len() >= limit {
-                    break;
-                }
-            }
-        }
+        let rows = stmt.query_map(
+            params![
+                crate::state::RESUME_MIN_SECS,
+                f64::MAX,
+                crate::state::RESUME_END_MARGIN_SECS,
+                limit
+            ],
+            |row| {
+                Ok(HistoryEntry {
+                    uri: row.get(0)?,
+                    title: row.get(1)?,
+                    duration_secs: row.get(2)?,
+                    position_secs: row.get(3)?,
+                    audio_track: row.get(4)?,
+                    subtitle_track: row.get(5)?,
+                    secondary_subtitle_track: row.get(6)?,
+                    play_count: row.get::<_, i64>(7)?.max(0) as u32,
+                    updated_at: row.get(8)?,
+                })
+            },
+        )?;
+        let entries = rows.collect::<Result<Vec<_>, _>>()?;
         Ok(entries)
     }
 }
@@ -3220,6 +3239,59 @@ mod tests {
         assert_eq!(db.list_bookmarks("/v4.mp4").unwrap().len(), 2);
     }
 
+    #[test]
+    fn sqlite_open_configures_wal_timeout_and_keeps_in_memory_databases_compatible() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wal.db");
+        let db = LibraryDb::open(&path).unwrap();
+        let journal: String = db
+            .conn
+            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(journal.to_ascii_lowercase(), "wal");
+        let sync: i64 = db
+            .conn
+            .query_row("PRAGMA synchronous", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(sync, 1, "synchronous should be NORMAL");
+        let timeout: i64 = db
+            .conn
+            .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(timeout, 5000);
+        db.record_play("/movie.mp4", "Movie", 60.0).unwrap();
+        drop(db);
+
+        // Reopening an existing database keeps WAL enabled and data intact.
+        let db = LibraryDb::open(&path).unwrap();
+        let journal: String = db
+            .conn
+            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(journal.to_ascii_lowercase(), "wal");
+        assert_eq!(db.history(10).unwrap().len(), 1);
+
+        // In-memory databases accept the shared init path and report `memory`.
+        let memory = LibraryDb::open_in_memory().unwrap();
+        let journal: String = memory
+            .conn
+            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(journal.to_ascii_lowercase(), "memory");
+        let sync: i64 = memory
+            .conn
+            .query_row("PRAGMA synchronous", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(sync, 1);
+        let timeout: i64 = memory
+            .conn
+            .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(timeout, 5000);
+        memory.record_play("/memory.mp4", "Memory", 30.0).unwrap();
+        assert_eq!(memory.history(10).unwrap().len(), 1);
+    }
+
     // --- Profiles & Workflow ---
     #[test]
     fn recent_in_progress_filters_resume_rules_and_orders_newest_first() {
@@ -3252,6 +3324,82 @@ mod tests {
         let limited = db.recent_in_progress(1).unwrap();
         assert_eq!(limited.len(), 1);
         assert_eq!(limited[0].uri, "/d.mp4");
+    }
+
+    #[test]
+    fn recent_in_progress_sql_predicate_matches_resume_decision_at_boundaries() {
+        use crate::state::resume_decision;
+
+        let db = LibraryDb::open_in_memory().unwrap();
+        let cases: &[(&str, f64, f64, i64)] = &[
+            ("/below-min", 4.99, 100.0, 1_000),
+            ("/at-min", 5.0, 100.0, 2_000),
+            ("/inside-end", 119.0, 120.0, 3_000),
+            ("/just-past-end-margin", 110.01, 120.0, 4_000),
+            ("/at-end-margin", 110.0, 120.0, 5_000),
+            ("/short-clip-too-late", 5.01, 15.0, 6_000),
+            ("/short-clip-at-min", 5.0, 15.0, 7_000),
+            ("/duration-10-at-min", 5.0, 10.0, 8_000),
+            ("/unknown-duration-below-min", 4.99, 0.0, 9_000),
+            ("/unknown-duration", 30.0, 0.0, 10_000),
+            ("/negative-duration", 30.0, 5.0, 11_000),
+            ("/at-duration", 15.0, 15.0, 12_000),
+            // Same timestamp as `/at-end-margin`; ordered by id DESC next.
+            ("/at-end-margin-tied", 110.0, 120.0, 5_000),
+        ];
+        for (uri, position, duration, updated_at) in cases {
+            db.save_position(uri, uri, *position, *duration, None, None, None)
+                .unwrap();
+            db.conn
+                .execute(
+                    "UPDATE playback_history SET duration_secs = ?2, updated_at = ?3 WHERE uri = ?1",
+                    params![uri, duration, updated_at],
+                )
+                .unwrap();
+        }
+        db.conn
+            .execute(
+                "UPDATE playback_history SET duration_secs = -5.0 WHERE uri = '/negative-duration'",
+                [],
+            )
+            .unwrap();
+        db.save_position("/inf-position", "Inf", 30.0, 0.0, None, None, None)
+            .unwrap();
+        db.conn
+            .execute(
+                "UPDATE playback_history SET last_position_secs = ?1, updated_at = 20_000 WHERE uri = '/inf-position'",
+                params![f64::INFINITY],
+            )
+            .unwrap();
+
+        let all = db.history(100).unwrap();
+        let expected: Vec<HistoryEntry> = all
+            .iter()
+            .filter(|entry| resume_decision(entry.position_secs, entry.duration_secs).is_some())
+            .cloned()
+            .collect();
+        let expected_uris: Vec<&str> = expected.iter().map(|entry| entry.uri.as_str()).collect();
+        assert_eq!(
+            expected_uris,
+            vec![
+                "/negative-duration",
+                "/unknown-duration",
+                "/short-clip-at-min",
+                "/at-end-margin-tied",
+                "/at-end-margin",
+                "/at-min",
+            ]
+        );
+        assert!(!expected_uris.contains(&"/inf-position"));
+        assert!(!expected_uris.contains(&"/short-clip-too-late"));
+
+        assert_eq!(db.recent_in_progress(100).unwrap(), expected);
+        for limit in [0, 1, 2, 3, 5, 100] {
+            let limited = db.recent_in_progress(limit).unwrap();
+            let expected_limited: Vec<HistoryEntry> =
+                expected.iter().take(limit).cloned().collect();
+            assert_eq!(limited, expected_limited, "limit {limit}");
+        }
     }
 
     #[test]
