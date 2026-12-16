@@ -24,6 +24,26 @@ pub(crate) fn lyrics_fetch_is_current(
     current_token == expected_token && current_key == expected_key
 }
 
+/// Validate the fetch token/active track *before* touching the filesystem so
+/// late network results can never write lyrics after a track switch.
+pub(crate) fn save_fetched_lyrics_if_current(
+    audio_path: Option<&std::path::Path>,
+    title: &str,
+    artist: &str,
+    raw_lrc: &str,
+    current_token: u64,
+    expected_token: u64,
+    current_key: &Option<String>,
+    expected_key: &Option<String>,
+) -> Option<Result<std::path::PathBuf, lumina_core::CoreError>> {
+    if !lyrics_fetch_is_current(current_token, expected_token, current_key, expected_key) {
+        return None;
+    }
+    Some(lumina_core::save_fetched_lyrics(
+        audio_path, title, artist, raw_lrc,
+    ))
+}
+
 impl PlayerView {
     pub(crate) fn toggle_mini_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.mini_mode {
@@ -608,6 +628,7 @@ impl PlayerView {
             let _ = this.update(cx, |this, cx| {
                 if let Some(lyrics) = lyrics {
                     this.audio_lyrics = Some(lyrics);
+                    this.audio_lyrics_revision = this.audio_lyrics_revision.wrapping_add(1);
                     this.show_lyrics = true;
                     this.last_lyric_index = None;
                     this.lyrics_scroll_handle.set_offset(point(px(0.), px(0.)));
@@ -779,42 +800,68 @@ impl PlayerView {
                         duration,
                     )
                     .map_err(|err| err.to_string())?;
-                    let mut lyrics = parse_lrc(&fetched.raw_lrc, LyricsSource::SidecarFile)
+                    let lyrics = parse_lrc(&fetched.raw_lrc, LyricsSource::SidecarFile)
                         .filter(|lyrics| lyrics.synced)
                         .ok_or_else(|| {
                             "fetched lyrics did not contain synchronized timestamps".to_string()
                         })?;
-                    let saved = lumina_core::save_fetched_lyrics(
-                        audio_path.as_deref(),
-                        &title_for_save,
-                        &artist_for_save,
-                        &fetched.raw_lrc,
-                    )
-                    .map_err(|err| err.to_string())?;
-                    lyrics.source_path = Some(saved.clone());
-                    Ok::<_, String>((lyrics, saved))
+                    Ok::<_, String>((lyrics, fetched.raw_lrc))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                // Validate the active track/token *before* writing anything to
+                // disk so a fetch that outlives a track switch cannot save
+                // stale lyrics beside the new or old file. Check both the
+                // displayed audio key and the controller's live source so a
+                // just-issued switch is rejected before the pump catches up.
+                let current_key = this
+                    .controller
+                    .snapshot()
+                    .source
+                    .as_ref()
+                    .map(MediaSource::storage_uri)
+                    .or_else(|| Some(this.controller.snapshot().title.clone()));
                 if !lyrics_fetch_is_current(
                     this.lyrics_fetch_token,
                     fetch_token,
-                    &this.audio_loaded_key,
+                    &current_key,
                     &expected_key,
                 ) {
                     return;
                 }
                 this.lyrics_fetching = false;
                 match result {
-                    Ok((lyrics, saved)) => {
-                        this.audio_lyrics = Some(lyrics);
-                        this.show_lyrics = true;
-                        this.last_lyric_index = None;
-                        this.lyrics_scroll_handle.set_offset(point(px(0.), px(0.)));
-                        let message = this
-                            .locale
-                            .fmt(Key::LyricsFetchedSaved, &[&saved.display().to_string()]);
-                        this.osd.show(message, Instant::now());
+                    Ok((mut lyrics, raw_lrc)) => {
+                        match save_fetched_lyrics_if_current(
+                            audio_path.as_deref(),
+                            &title_for_save,
+                            &artist_for_save,
+                            &raw_lrc,
+                            this.lyrics_fetch_token,
+                            fetch_token,
+                            &current_key,
+                            &expected_key,
+                        ) {
+                            Some(Ok(saved)) => {
+                                lyrics.source_path = Some(saved.clone());
+                                this.audio_lyrics = Some(lyrics);
+                                this.audio_lyrics_revision =
+                                    this.audio_lyrics_revision.wrapping_add(1);
+                                this.show_lyrics = true;
+                                this.last_lyric_index = None;
+                                this.lyrics_scroll_handle.set_offset(point(px(0.), px(0.)));
+                                let message = this
+                                    .locale
+                                    .fmt(Key::LyricsFetchedSaved, &[&saved.display().to_string()]);
+                                this.osd.show(message, Instant::now());
+                            }
+                            Some(Err(err)) => {
+                                let message =
+                                    this.locale.fmt(Key::LyricsFetchFailed, &[&err.to_string()]);
+                                this.osd.show(message, Instant::now());
+                            }
+                            None => return,
+                        }
                     }
                     Err(err) => {
                         let message = this.locale.fmt(Key::LyricsFetchFailed, &[&err.to_string()]);
@@ -1038,5 +1085,57 @@ mod tests {
         assert!(!lyrics_fetch_is_current(3, 2, &key_a, &key_a));
         assert!(!lyrics_fetch_is_current(2, 2, &key_b, &key_a));
         assert!(!lyrics_fetch_is_current(2, 2, &None, &key_a));
+
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("lumina-lyrics-test-{}-{nonce}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let audio = dir.join("song.flac");
+        std::fs::write(&audio, b"audio").unwrap();
+        let lrc = "[00:01.00]online line";
+        assert!(
+            save_fetched_lyrics_if_current(
+                Some(&audio),
+                "Song",
+                "Artist",
+                lrc,
+                3,
+                2,
+                &key_a,
+                &key_a,
+            )
+            .is_none()
+        );
+        assert!(
+            save_fetched_lyrics_if_current(
+                Some(&audio),
+                "Song",
+                "Artist",
+                lrc,
+                2,
+                2,
+                &key_b,
+                &key_a,
+            )
+            .is_none()
+        );
+        assert!(!dir.join("song.lrc").exists());
+        let saved = save_fetched_lyrics_if_current(
+            Some(&audio),
+            "Song",
+            "Artist",
+            lrc,
+            2,
+            2,
+            &key_a,
+            &key_a,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&saved).unwrap(), lrc);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -8,9 +8,10 @@ use crate::backend::{
     AspectRatio, AudioChannelMix, AudioEqPreset, AudioEqualizer, AudioNormalization, CoreError,
     CustomEqPreset, DeinterlaceMode, EofReason, GaplessAudioMode, HwDecMode, MediaSource,
     MediaStats, PlaybackBackend, PlaybackCommand, PlaybackEvent, PlaybackStatus, ReplayGainMode,
-    ScreenshotMode, ToneMappingMode, TrackInfo, VideoAdjustments, VideoRotation, VideoTransform,
-    clamp_audio_delay, clamp_crossfade_secs, clamp_replaygain_preamp_db, clamp_speed,
-    clamp_video_adjustment, clamp_video_pan, clamp_video_zoom, clamp_volume, format_duration,
+    ScreenshotMode, ToneMappingMode, TrackInfo, TrackType, VideoAdjustments, VideoRotation,
+    VideoTransform, clamp_audio_delay, clamp_crossfade_secs, clamp_replaygain_preamp_db,
+    clamp_speed, clamp_video_adjustment, clamp_video_pan, clamp_video_zoom, clamp_volume,
+    format_duration,
 };
 use crate::chapters::{
     ActiveSkipPrompt, ChapterSkipConfig, ChapterSkipKind, SkipChapterMode, classify_chapter,
@@ -34,7 +35,8 @@ use crate::storage::{
 };
 // --- Subtitle Study Tools ---
 use crate::subtitles::{
-    SubtitleCue, SubtitleDocument, SubtitleFormat, normalize_codepage, save_shifted_srt,
+    SubtitleCue, SubtitleDocument, SubtitleFormat, normalize_codepage,
+    save_shifted_srt_with_encoding,
 };
 use crate::visualizer::VisualizerMode;
 
@@ -378,14 +380,6 @@ impl PlaybackController {
         // --- Subtitle Study Tools ---
         self.loaded_subtitle = None;
         self.state.snapshot.sentence_repeat = false;
-        if self.config.subtitles.auto_load
-            && let MediaSource::LocalPath(path) = &item.source
-            && let Some(subtitle) = crate::playlist::discover_external_subtitles(path)
-                .into_iter()
-                .next()
-        {
-            self.load_external_subtitle_document(&subtitle);
-        }
         self.reload_bookmarks_for_source(&item.source);
         self.refresh_current_favorite();
         self.pending_track_restore = resume_entry
@@ -847,6 +841,7 @@ impl PlaybackController {
         }
         let _ = self.send_command(PlaybackCommand::SetSubtitleTrack(id));
         self.state.snapshot.active_subtitle_track = id;
+        self.sync_loaded_subtitle_with_track();
         let label = Self::track_label(&self.state.snapshot.subtitle_tracks, id);
         vec![
             ControllerEvent::StateChanged,
@@ -879,6 +874,7 @@ impl PlaybackController {
         }
         let _ = self.send_command(PlaybackCommand::SetSecondarySubtitleTrack(id));
         self.state.snapshot.active_secondary_subtitle_track = id;
+        self.sync_loaded_subtitle_with_track();
         let label = Self::track_label(&self.state.snapshot.subtitle_tracks, id);
         vec![
             ControllerEvent::StateChanged,
@@ -908,7 +904,8 @@ impl PlaybackController {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.to_string_lossy().into_owned());
         // --- Subtitle Study Tools ---
-        self.load_external_subtitle_document(&path);
+        // Selection is bound once libmpv reports the chosen external track in
+        // `TracksUpdated` (`external-filename`), never by guessing here.
         let _ = self.send_command(PlaybackCommand::AddExternalSubtitle(path));
         vec![
             ControllerEvent::StateChanged,
@@ -2613,8 +2610,14 @@ impl PlaybackController {
         if let Some(path) = &self.config_path {
             next.save_to(path)?;
         }
+        let previous_codepage = normalize_codepage(&self.config.subtitles.codepage);
+        let next_codepage = normalize_codepage(&next.subtitles.codepage);
+        let codepage_changed = previous_codepage != next_codepage;
         let _ = self.send_command(PlaybackCommand::SetHwDecMode(next.hwdec));
         let _ = self.send_command(PlaybackCommand::UpdateSubtitleStyle(next.subtitles.clone()));
+        if codepage_changed {
+            let _ = self.send_command(PlaybackCommand::SetSubtitleCodepage(next_codepage.clone()));
+        }
         let _ = self.send_command(PlaybackCommand::SetVolume(next.volume));
         let _ = self.send_command(PlaybackCommand::SetSpeed(next.speed));
         let _ = self.send_command(PlaybackCommand::SetDeinterlace(next.video.deinterlace));
@@ -2697,6 +2700,9 @@ impl PlaybackController {
             self.state.snapshot.audio_eq = eq;
         }
         self.config = next;
+        if codepage_changed {
+            self.reload_selected_subtitle_document();
+        }
         // --- Audiophile Engine ---
         self.sync_crossfade_gain();
         Ok(vec![
@@ -3577,6 +3583,7 @@ impl PlaybackController {
                 | PlaybackEvent::CurrentChapterChanged(_)
                 | PlaybackEvent::PositionChanged { .. }
         );
+        let tracks_updated = matches!(&event, PlaybackEvent::TracksUpdated { .. });
         let effects = self.state.on_event(event);
         // --- Audiophile Engine ---
         self.sync_crossfade_gain();
@@ -3694,9 +3701,11 @@ impl PlaybackController {
             let subtitles = std::mem::take(&mut self.pending_external_subtitles);
             for subtitle in subtitles {
                 // --- Subtitle Study Tools ---
-                self.load_external_subtitle_document(&subtitle);
                 let _ = self.send_command(PlaybackCommand::AddExternalSubtitle(subtitle));
             }
+        }
+        if tracks_updated {
+            self.sync_loaded_subtitle_with_track();
         }
         // --- Profiles & Workflow ---
         if is_media_loaded {
@@ -4225,6 +4234,44 @@ impl PlaybackController {
         });
     }
 
+    /// Path of the external subtitle currently selected by libmpv, taken from
+    /// the backend track list (`external` + `external-filename`). Embedded,
+    /// disabled, or unknown selections return `None`.
+    fn selected_external_subtitle_path(&self) -> Option<&Path> {
+        let snapshot = &self.state.snapshot;
+        let id = snapshot.active_subtitle_track?;
+        snapshot
+            .subtitle_tracks
+            .iter()
+            .find(|track| {
+                track.id == id && track.track_type == TrackType::Subtitle && track.external
+            })
+            .and_then(|track| track.external_filename.as_deref())
+            .filter(|path| !path.as_os_str().is_empty())
+    }
+
+    fn sync_loaded_subtitle_with_track(&mut self) {
+        let selected = self
+            .selected_external_subtitle_path()
+            .map(Path::to_path_buf);
+        match (selected, self.loaded_subtitle.as_ref()) {
+            (Some(path), Some(loaded)) if loaded.path == path => {}
+            (Some(path), _) => self.load_external_subtitle_document(&path),
+            (None, _) => self.loaded_subtitle = None,
+        }
+    }
+
+    fn reload_selected_subtitle_document(&mut self) {
+        if let Some(path) = self
+            .selected_external_subtitle_path()
+            .map(Path::to_path_buf)
+        {
+            self.load_external_subtitle_document(&path);
+        } else {
+            self.loaded_subtitle = None;
+        }
+    }
+
     /// Parsed document of the currently loaded external subtitle, if any.
     pub fn subtitle_document(&self) -> Option<&SubtitleDocument> {
         self.loaded_subtitle
@@ -4271,14 +4318,8 @@ impl PlaybackController {
     pub fn set_subtitle_codepage(&mut self, codepage: impl Into<String>) -> Vec<ControllerEvent> {
         let normalized = normalize_codepage(&codepage.into());
         self.config.subtitles.codepage = normalized.clone();
-        let path = self
-            .loaded_subtitle
-            .as_ref()
-            .map(|subtitle| subtitle.path.clone());
         let _ = self.send_command(PlaybackCommand::SetSubtitleCodepage(normalized.clone()));
-        if let Some(path) = path {
-            self.load_external_subtitle_document(&path);
-        }
+        self.reload_selected_subtitle_document();
         self.persist_config_best_effort();
         vec![
             ControllerEvent::StateChanged,
@@ -4438,33 +4479,30 @@ impl PlaybackController {
         self.set_ab_loop(Some(bookmark.position_secs), Some(end_secs))
     }
 
-    /// True when an external `.srt` subtitle is loaded and a non-zero delay
+    /// True when an external `.srt` subtitle is selected and a non-zero delay
     /// can be written back into the file.
     pub fn can_save_subtitle_delay(&self) -> bool {
         self.state.snapshot.subtitle_delay.abs() > 1e-9
-            && self.loaded_subtitle.as_ref().is_some_and(|subtitle| {
-                subtitle
-                    .path
-                    .extension()
+            && self.selected_external_subtitle_path().is_some_and(|path| {
+                path.extension()
                     .and_then(|ext| ext.to_str())
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("srt"))
             })
     }
 
-    /// Atomically apply the current subtitle delay to the external `.srt`
-    /// file, reload it and reset `sub-delay` to `0.0`.
+    /// Atomically apply the current subtitle delay to the selected external
+    /// `.srt` file, reload it and reset `sub-delay` to `0.0`.
     pub fn save_subtitle_delay_to_srt(&mut self) -> Vec<ControllerEvent> {
         let delay = self.state.snapshot.subtitle_delay;
         if delay.abs() <= 1e-9 {
             return vec![ControllerEvent::Osd("Subtitle delay is zero".into())];
         }
         let Some(path) = self
-            .loaded_subtitle
-            .as_ref()
-            .map(|subtitle| subtitle.path.clone())
+            .selected_external_subtitle_path()
+            .map(Path::to_path_buf)
         else {
             return vec![ControllerEvent::Osd(
-                "No external .srt subtitle loaded".into(),
+                "No external .srt subtitle selected".into(),
             )];
         };
         let is_srt = path
@@ -4476,13 +4514,13 @@ impl PlaybackController {
                 "Save delay is only available for .srt subtitles".into(),
             )];
         }
-        match save_shifted_srt(&path, delay) {
+        let codepage = self.config.subtitles.codepage.clone();
+        match save_shifted_srt_with_encoding(&path, delay, Some(&codepage)) {
             Ok(()) => {
                 self.state.snapshot.subtitle_delay = 0.0;
                 let _ = self.send_command(PlaybackCommand::SetSubtitleDelay(0.0));
-                let codepage = self.config.subtitles.codepage.clone();
                 let _ = self.send_command(PlaybackCommand::SetSubtitleCodepage(codepage));
-                self.load_external_subtitle_document(&path);
+                self.reload_selected_subtitle_document();
                 vec![
                     ControllerEvent::StateChanged,
                     ControllerEvent::Osd(format!("Subtitle delay {delay:+.1}s saved to .srt")),

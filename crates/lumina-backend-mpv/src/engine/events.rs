@@ -1,5 +1,6 @@
 use std::ffi::{CStr, CString, c_void};
 use std::os::raw::{c_char, c_int};
+use std::path::PathBuf;
 
 use libmpv2::Mpv;
 use libmpv2_sys as sys;
@@ -490,6 +491,7 @@ struct RawTrack {
     codec: Option<String>,
     selected: bool,
     external: bool,
+    external_filename: Option<PathBuf>,
     default: bool,
     /// Embedded album art attached to audio files (`albumart` in track-list).
     albumart: bool,
@@ -605,6 +607,11 @@ unsafe fn parse_track_list(node: &sys::mpv_node) -> Result<Vec<RawTrack>, String
         let external = unsafe { node_map_get(map, "external") }
             .and_then(|n| unsafe { node_as_bool(n) })
             .unwrap_or(false);
+        let external_filename = unsafe { node_map_get(map, "external-filename") }
+            .and_then(|n| unsafe { node_as_string(n) })
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty())
+            .map(PathBuf::from);
         let default = unsafe { node_map_get(map, "default") }
             .and_then(|n| unsafe { node_as_bool(n) })
             .unwrap_or(false);
@@ -627,6 +634,7 @@ unsafe fn parse_track_list(node: &sys::mpv_node) -> Result<Vec<RawTrack>, String
             codec,
             selected,
             external,
+            external_filename,
             default,
             albumart,
             demux_w,
@@ -872,6 +880,7 @@ fn query_track_snapshot(mpv: &Mpv) -> Result<TrackSnapshot, String> {
             codec: raw.codec.clone(),
             selected: raw.selected,
             external: raw.external,
+            external_filename: raw.external_filename,
             default: raw.default,
         };
         match info.track_type {

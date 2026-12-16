@@ -344,6 +344,10 @@ pub struct TrackInfo {
     pub selected: bool,
     /// Loaded from an external file rather than the container.
     pub external: bool,
+    /// Full path of the external file when the backend exposes it (libmpv
+    /// `external-filename` in `track-list`); `None` for embedded tracks.
+    #[serde(default)]
+    pub external_filename: Option<PathBuf>,
     /// Container default flag.
     pub default: bool,
 }
@@ -1641,6 +1645,7 @@ mod tests {
             codec: Some("subrip".into()),
             selected: false,
             external: true,
+            external_filename: None,
             default: false,
         };
         assert_eq!(track.label(), "English · eng (external)");
@@ -1652,6 +1657,7 @@ mod tests {
             codec: None,
             selected: false,
             external: false,
+            external_filename: None,
             default: false,
         };
         assert_eq!(plain.label(), "Track 2");

@@ -243,9 +243,10 @@ pub fn write_tags_for_test(
 
 /// User-editable audio tag fields persisted by [`write_audio_metadata`].
 ///
-/// `None` removes the corresponding tag field. When `artwork` is `Some`, all
-/// existing embedded pictures are replaced by the new cover image; `None`
-/// preserves existing artwork.
+/// `None` removes the corresponding tag field. When `artwork` is `Some`, the
+/// existing front cover picture(s) are replaced by the new cover image while
+/// other embedded pictures (for example back covers or artist photos) are
+/// preserved; `None` preserves existing artwork.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AudioTagEdit {
     pub title: Option<String>,
@@ -339,8 +340,12 @@ pub fn write_audio_metadata(path: &Path, edit: &AudioTagEdit) -> Result<(), Core
     if let Some(artwork) = &edit.artwork
         && !artwork.data.is_empty()
     {
-        while !tag.pictures().is_empty() {
-            tag.remove_picture(0);
+        while let Some(index) = tag
+            .pictures()
+            .iter()
+            .position(|picture| picture.pic_type() == PictureType::CoverFront)
+        {
+            tag.remove_picture(index);
         }
         let mime_type = lofty::picture::MimeType::from_str(artwork_mime(artwork));
         tag.push_picture(lofty::picture::Picture::new_unchecked(
@@ -509,6 +514,78 @@ mod tests {
         // Missing files surface metadata errors.
         let err = write_audio_metadata(&dir.path().join("missing.wav"), &clear).unwrap_err();
         assert!(matches!(err, CoreError::Metadata(_)));
+    }
+
+    #[test]
+    fn write_audio_metadata_replaces_only_front_cover_and_preserves_other_pictures() {
+        use lofty::picture::Picture;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("covers.wav");
+        silent_wav(&path, 44_100, 2, 0.25);
+        let old_cover = b"\x89PNG\r\n\x1a\n-old-front".to_vec();
+        write_tags_for_test(
+            &path,
+            Some("Song"),
+            None,
+            None,
+            Some((&old_cover, "image/png")),
+        )
+        .unwrap();
+
+        let mut tagged = Probe::open(&path).unwrap().read().unwrap();
+        let back_cover = b"\x89PNG\r\n\x1a\n-back-cover".to_vec();
+        let artist_photo = b"\x89PNG\r\n\x1a\n-artist-photo".to_vec();
+        {
+            let tag = tagged.primary_tag_mut().unwrap();
+            tag.push_picture(Picture::new_unchecked(
+                PictureType::CoverBack,
+                None,
+                None,
+                back_cover.clone(),
+            ));
+            tag.push_picture(Picture::new_unchecked(
+                PictureType::Artist,
+                None,
+                None,
+                artist_photo.clone(),
+            ));
+        }
+        tagged.save_to_path(&path, WriteOptions::default()).unwrap();
+
+        let new_cover = b"\x89PNG\r\n\x1a\n-new-front".to_vec();
+        write_audio_metadata(
+            &path,
+            &AudioTagEdit {
+                artwork: Some(AudioArtwork {
+                    data: new_cover.clone(),
+                    mime: Some("image/png".into()),
+                }),
+                ..AudioTagEdit::default()
+            },
+        )
+        .unwrap();
+
+        let tagged = Probe::open(&path).unwrap().read().unwrap();
+        let pictures = tagged.primary_tag().unwrap().pictures();
+        let front: Vec<_> = pictures
+            .iter()
+            .filter(|picture| picture.pic_type() == PictureType::CoverFront)
+            .collect();
+        assert_eq!(front.len(), 1);
+        assert_eq!(front[0].data(), new_cover.as_slice());
+        assert!(
+            pictures
+                .iter()
+                .any(|picture| picture.pic_type() == PictureType::CoverBack
+                    && picture.data() == back_cover.as_slice())
+        );
+        assert!(
+            pictures
+                .iter()
+                .any(|picture| picture.pic_type() == PictureType::Artist
+                    && picture.data() == artist_photo.as_slice())
+        );
     }
 
     #[test]

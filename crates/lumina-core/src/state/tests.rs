@@ -123,6 +123,7 @@ fn sample_tracks() -> Vec<(TrackInfo, TrackInfo)> {
                 codec: Some("aac".into()),
                 selected: true,
                 external: false,
+                external_filename: None,
                 default: true,
             },
             TrackInfo {
@@ -133,6 +134,7 @@ fn sample_tracks() -> Vec<(TrackInfo, TrackInfo)> {
                 codec: Some("subrip".into()),
                 selected: false,
                 external: false,
+                external_filename: None,
                 default: false,
             },
         ),
@@ -145,6 +147,7 @@ fn sample_tracks() -> Vec<(TrackInfo, TrackInfo)> {
                 codec: Some("aac".into()),
                 selected: false,
                 external: false,
+                external_filename: None,
                 default: false,
             },
             TrackInfo {
@@ -155,6 +158,7 @@ fn sample_tracks() -> Vec<(TrackInfo, TrackInfo)> {
                 codec: Some("ass".into()),
                 selected: false,
                 external: true,
+                external_filename: None,
                 default: false,
             },
         ),
@@ -164,6 +168,20 @@ fn sample_tracks() -> Vec<(TrackInfo, TrackInfo)> {
 fn tracks_event() -> PlaybackEvent {
     let (audio, subtitle): (Vec<_>, Vec<_>) = sample_tracks().into_iter().unzip();
     PlaybackEvent::TracksUpdated { audio, subtitle }
+}
+
+fn subtitle_track_info(id: i64, external_filename: Option<&Path>, selected: bool) -> TrackInfo {
+    TrackInfo {
+        id,
+        track_type: TrackType::Subtitle,
+        title: None,
+        lang: None,
+        codec: None,
+        selected,
+        external: external_filename.is_some(),
+        external_filename: external_filename.map(Path::to_path_buf),
+        default: false,
+    }
 }
 
 // ------------------------------------------------------------------
@@ -1153,6 +1171,7 @@ fn update_config_persists_and_emits_live_commands() {
         vec![
             PlaybackCommand::SetHwDecMode(HwDecMode::NvDec),
             PlaybackCommand::UpdateSubtitleStyle(next.subtitles.clone()),
+            PlaybackCommand::SetSubtitleCodepage("utf-8".into()),
             PlaybackCommand::SetVolume(55.0),
             PlaybackCommand::SetSpeed(1.5),
             PlaybackCommand::SetDeinterlace(next.video.deinterlace),
@@ -3403,6 +3422,15 @@ fn subtitle_study_transcript_sentence_repeat_encoding_and_delay_writeback() {
         h.drain_commands()
             .contains(&PlaybackCommand::AddExternalSubtitle(srt.clone()))
     );
+    assert!(
+        h.controller.subtitle_document().is_none(),
+        "manual add must wait for libmpv track info"
+    );
+    h.controller
+        .handle_backend_event(PlaybackEvent::TracksUpdated {
+            audio: Vec::new(),
+            subtitle: vec![subtitle_track_info(20, Some(&srt), true)],
+        });
     assert_eq!(h.controller.subtitle_document().unwrap().cues.len(), 2);
     h.controller
         .handle_backend_event(PlaybackEvent::PositionChanged {
@@ -3460,8 +3488,13 @@ fn subtitle_study_transcript_sentence_repeat_encoding_and_delay_writeback() {
     let gbk_srt = dir.path().join("gbk.srt");
     let (gbk_bytes, _, _) = encoding_rs::GB18030.encode("1\n00:00:00,000 --> 00:00:01,000\n你好\n");
     std::fs::write(&gbk_srt, gbk_bytes.as_ref()).unwrap();
-    h.controller.add_external_subtitle(gbk_srt);
+    h.controller.add_external_subtitle(gbk_srt.clone());
     let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::TracksUpdated {
+            audio: Vec::new(),
+            subtitle: vec![subtitle_track_info(21, Some(&gbk_srt), true)],
+        });
     let events = h.controller.set_subtitle_codepage("GBK");
     assert_eq!(h.controller.subtitle_codepage(), "gb18030");
     assert_eq!(
@@ -3475,6 +3508,170 @@ fn subtitle_study_transcript_sentence_repeat_encoding_and_delay_writeback() {
     assert!(events.iter().any(
         |event| matches!(event, ControllerEvent::Osd(message) if message.contains("encoding"))
     ));
+}
+
+#[test]
+fn subtitle_transcript_and_delay_writeback_bind_to_selected_mpv_external_track() {
+    let dir = tempfile::tempdir().unwrap();
+    let media = media_file(dir.path(), "movie.mp4");
+    let srt_a = dir.path().join("movie.a.srt");
+    let srt_b = dir.path().join("movie.b.srt");
+    let content_a = "1\n00:00:01,000 --> 00:00:02,000\nFrom A\n";
+    let content_b = "1\n00:00:02,000 --> 00:00:03,000\nFrom B\n";
+    std::fs::write(&srt_a, content_a).unwrap();
+    std::fs::write(&srt_b, content_b).unwrap();
+
+    let mut h = Harness::new(config());
+    h.controller
+        .load_playlist_and_play(vec![MediaSource::LocalPath(media)], 0);
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "movie.mp4",
+            120.0,
+            true,
+        )));
+    let _ = h.drain_commands();
+    // Auto-discovery must not guess the transcript before mpv selects a track.
+    assert!(h.controller.subtitle_document().is_none());
+    assert!(!h.controller.can_save_subtitle_delay());
+
+    let external_b = subtitle_track_info(12, Some(&srt_b), true);
+    h.controller
+        .handle_backend_event(PlaybackEvent::TracksUpdated {
+            audio: Vec::new(),
+            subtitle: vec![external_b.clone()],
+        });
+    assert_eq!(h.controller.loaded_subtitle_path(), Some(srt_b.as_path()));
+    assert_eq!(
+        h.controller.subtitle_document().unwrap().cues[0].text,
+        "From B"
+    );
+    h.controller.set_subtitle_delay(0.5);
+    let _ = h.drain_commands();
+    assert!(h.controller.can_save_subtitle_delay());
+
+    // Switching to an embedded/internal subtitle clears transcript + writeback.
+    let internal = subtitle_track_info(10, None, true);
+    h.controller
+        .handle_backend_event(PlaybackEvent::TracksUpdated {
+            audio: Vec::new(),
+            subtitle: vec![internal],
+        });
+    assert_eq!(h.controller.snapshot().active_subtitle_track, Some(10));
+    assert!(h.controller.subtitle_document().is_none());
+    assert!(h.controller.loaded_subtitle_path().is_none());
+    assert!(!h.controller.can_save_subtitle_delay());
+    let before = std::fs::read(&srt_b).unwrap();
+    let events = h.controller.save_subtitle_delay_to_srt();
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, ControllerEvent::Osd(message) if message.contains("Failed") || message.contains("No external")))
+    );
+    assert_eq!(std::fs::read(&srt_b).unwrap(), before);
+
+    // Re-select B, then mpv disables subtitles: transcript + writeback clear.
+    h.controller
+        .handle_backend_event(PlaybackEvent::TracksUpdated {
+            audio: Vec::new(),
+            subtitle: vec![external_b],
+        });
+    assert_eq!(h.controller.loaded_subtitle_path(), Some(srt_b.as_path()));
+    h.controller
+        .handle_backend_event(PlaybackEvent::TracksUpdated {
+            audio: Vec::new(),
+            subtitle: vec![subtitle_track_info(12, Some(&srt_b), false)],
+        });
+    assert!(h.controller.subtitle_document().is_none());
+    assert!(!h.controller.can_save_subtitle_delay());
+
+    // Manual add also waits for mpv track info; the actually selected external
+    // track wins over the added file.
+    h.controller.add_external_subtitle(srt_a.clone());
+    assert!(
+        h.drain_commands()
+            .contains(&PlaybackCommand::AddExternalSubtitle(srt_a.clone()))
+    );
+    assert!(h.controller.subtitle_document().is_none());
+    h.controller
+        .handle_backend_event(PlaybackEvent::TracksUpdated {
+            audio: Vec::new(),
+            subtitle: vec![
+                subtitle_track_info(13, Some(&srt_a), false),
+                subtitle_track_info(14, Some(&srt_b), true),
+            ],
+        });
+    assert_eq!(h.controller.loaded_subtitle_path(), Some(srt_b.as_path()));
+    assert_eq!(
+        h.controller.subtitle_document().unwrap().cues[0].text,
+        "From B"
+    );
+
+    // Delay writeback hits the selected external B, never the unselected A.
+    h.controller.set_subtitle_delay(1.0);
+    let _ = h.drain_commands();
+    let events = h.controller.save_subtitle_delay_to_srt();
+    assert!(events.iter().any(
+        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("saved to .srt"))
+    ));
+    assert!(
+        std::fs::read_to_string(&srt_b)
+            .unwrap()
+            .contains("00:00:03,000 --> 00:00:04,000")
+    );
+    assert_eq!(std::fs::read_to_string(&srt_a).unwrap(), content_a);
+
+    // Disabling explicitly via the controller also clears the transcript.
+    h.controller.set_subtitle_track(None);
+    let _ = h.drain_commands();
+    assert!(h.controller.subtitle_document().is_none());
+    assert!(!h.controller.can_save_subtitle_delay());
+}
+
+#[test]
+fn update_config_codepage_change_reparses_selected_transcript() {
+    let dir = tempfile::tempdir().unwrap();
+    let media = media_file(dir.path(), "gbk.mp4");
+    let srt = dir.path().join("gbk.srt");
+    let (gbk_bytes, _, _) = encoding_rs::GB18030.encode("1\n00:00:01,000 --> 00:00:02,000\n你好\n");
+    std::fs::write(&srt, gbk_bytes.as_ref()).unwrap();
+
+    let mut cfg = config();
+    cfg.subtitles.codepage = "utf-8".into();
+    let mut h = Harness::new(cfg);
+    h.controller
+        .load_playlist_and_play(vec![MediaSource::LocalPath(media)], 0);
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("gbk.mp4", 120.0, true)));
+    h.controller
+        .handle_backend_event(PlaybackEvent::TracksUpdated {
+            audio: Vec::new(),
+            subtitle: vec![subtitle_track_info(20, Some(&srt), true)],
+        });
+    let _ = h.drain_commands();
+    assert_ne!(
+        h.controller.subtitle_document().unwrap().cues[0].text,
+        "你好"
+    );
+
+    h.controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 1.0,
+            duration: 120.0,
+        });
+    assert_eq!(h.controller.active_subtitle_cue_index(), Some(0));
+    let mut next = h.controller.config().clone();
+    next.subtitles.codepage = "GBK".into();
+    let _ = h.controller.update_config(next).unwrap();
+    assert!(
+        h.drain_commands()
+            .contains(&PlaybackCommand::SetSubtitleCodepage("gb18030".into()))
+    );
+    assert_eq!(
+        h.controller.subtitle_document().unwrap().cues[0].text,
+        "你好"
+    );
+    assert_eq!(h.controller.active_subtitle_cue_index(), Some(0));
 }
 
 #[test]
@@ -3497,8 +3694,13 @@ fn segment_bookmarks_from_ab_loop_and_cue_load_as_ab_loop() {
             true,
         )));
     let _ = h.drain_commands();
-    h.controller.add_external_subtitle(srt);
+    h.controller.add_external_subtitle(srt.clone());
     let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::TracksUpdated {
+            audio: Vec::new(),
+            subtitle: vec![subtitle_track_info(22, Some(&srt), true)],
+        });
     h.controller
         .handle_backend_event(PlaybackEvent::PositionChanged {
             position: 12.0,
@@ -4284,6 +4486,7 @@ fn tracks_updated_prefers_selected_audio_and_follows_external_subtitle() {
             codec: None,
             selected: false,
             external: false,
+            external_filename: None,
             default: true,
         },
         TrackInfo {
@@ -4294,6 +4497,7 @@ fn tracks_updated_prefers_selected_audio_and_follows_external_subtitle() {
             codec: None,
             selected: true,
             external: false,
+            external_filename: None,
             default: false,
         },
     ];
@@ -4305,6 +4509,7 @@ fn tracks_updated_prefers_selected_audio_and_follows_external_subtitle() {
         codec: None,
         selected: false,
         external: false,
+        external_filename: None,
         default: false,
     };
     state.on_event(PlaybackEvent::TracksUpdated {
@@ -4323,6 +4528,7 @@ fn tracks_updated_prefers_selected_audio_and_follows_external_subtitle() {
         codec: None,
         selected: true,
         external: true,
+        external_filename: None,
         default: false,
     };
     state.on_event(PlaybackEvent::TracksUpdated {

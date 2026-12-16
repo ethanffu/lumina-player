@@ -438,19 +438,32 @@ impl PlayerState {
                     .or_else(|| audio.iter().find(|t| t.default).map(|t| t.id))
                     .or_else(|| audio.first().map(|t| t.id));
 
-                let active_subtitle = match self.snapshot.active_subtitle_track {
-                    Some(id) if subtitle.iter().any(|t| t.id == id) => {
-                        if selected_subtitle.is_some()
-                            && selected_subtitle != Some(id)
-                            && (selected_subtitle_external || subtitle_selection_changed)
-                        {
-                            selected_subtitle
-                        } else {
-                            Some(id)
+                let active_subtitle = if selected_subtitle.is_none()
+                    && subtitle_selection_changed
+                    && self
+                        .snapshot
+                        .active_subtitle_track
+                        .is_some_and(|id| subtitle.iter().any(|t| t.id == id))
+                {
+                    // mpv previously reported a selected subtitle and now has
+                    // none (disabled or deselected); clear instead of keeping
+                    // the stale selection.
+                    None
+                } else {
+                    match self.snapshot.active_subtitle_track {
+                        Some(id) if subtitle.iter().any(|t| t.id == id) => {
+                            if selected_subtitle.is_some()
+                                && selected_subtitle != Some(id)
+                                && (selected_subtitle_external || subtitle_selection_changed)
+                            {
+                                selected_subtitle
+                            } else {
+                                Some(id)
+                            }
                         }
+                        Some(_) => selected_subtitle,
+                        None => selected_subtitle,
                     }
-                    Some(_) => selected_subtitle,
-                    None => selected_subtitle,
                 };
                 let active_secondary = self.snapshot.active_secondary_subtitle_track.filter(|id| {
                     subtitle.iter().any(|t| t.id == *id) && Some(*id) != active_subtitle
