@@ -748,9 +748,14 @@ impl PlayerView {
                 ControllerEvent::PlaylistChanged => forced = true,
                 ControllerEvent::HistoryChanged => {
                     self.history_dirty = true;
+                    self.saved_playlists_dirty = true;
                     self.reload_continue_watching();
                     if self.sidebar_visible && self.sidebar_tab == SidebarTab::History {
                         self.reload_history(cx);
+                        forced = true;
+                    }
+                    if self.sidebar_visible && self.sidebar_tab == SidebarTab::Saved {
+                        self.reload_saved_playlists(cx);
                         forced = true;
                     }
                 }
@@ -763,6 +768,7 @@ impl PlayerView {
                 }
                 ControllerEvent::LibraryChanged => {
                     self.library_dirty = true;
+                    self.saved_playlists_dirty = true;
                     self.sync_library_watcher();
                     // Newly scanned/backfilled rows may need metadata probes;
                     // restart bounded traversal and retry previously failed
@@ -770,6 +776,10 @@ impl PlayerView {
                     self.video_probe_queue.reset_for_library_change();
                     if self.sidebar_visible && self.sidebar_tab == SidebarTab::Library {
                         self.reload_library(cx);
+                        forced = true;
+                    }
+                    if self.sidebar_visible && self.sidebar_tab == SidebarTab::Saved {
+                        self.reload_saved_playlists(cx);
                         forced = true;
                     }
                 }
@@ -938,6 +948,41 @@ impl PlayerView {
                 self.expanded_playlist_items.clear();
             }
         }
+        let expanded: std::collections::HashSet<SmartPlaylistKind> = self
+            .smart_playlists
+            .iter()
+            .filter(|state| state.expanded)
+            .map(|state| state.kind)
+            .collect();
+        self.smart_playlists = SmartPlaylistKind::ALL
+            .iter()
+            .copied()
+            .map(|kind| sidebar::SmartPlaylistState {
+                kind,
+                items: self.controller.smart_playlist_items(kind),
+                expanded: expanded.contains(&kind),
+            })
+            .collect();
+    }
+
+    pub(crate) fn toggle_smart_playlists_expanded(&mut self, cx: &mut Context<Self>) {
+        self.smart_playlists_expanded = !self.smart_playlists_expanded;
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_smart_playlist_expanded(
+        &mut self,
+        kind: SmartPlaylistKind,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(state) = self
+            .smart_playlists
+            .iter_mut()
+            .find(|state| state.kind == kind)
+        {
+            state.expanded = !state.expanded;
+        }
+        cx.notify();
     }
 
     pub(crate) fn toggle_saved_playlist_expanded(

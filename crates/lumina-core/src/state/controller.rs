@@ -31,8 +31,8 @@ use crate::profiles::{
 };
 use crate::storage::{
     Bookmark, FavoriteEntry, HistoryEntry, LibraryDb, LibraryFolder, LibraryItem, LibrarySortBy,
-    PlaybackStatsSummary, PlaylistRecord, ResumeEntry, SAVED_QUEUE_NAME, VideoMetadataProbeCursor,
-    VideoMetadataUpdateOutcome,
+    PlaybackStatsSummary, PlaylistRecord, ResumeEntry, SAVED_QUEUE_NAME, SmartPlaylistKind,
+    VideoMetadataProbeCursor, VideoMetadataUpdateOutcome,
 };
 use crate::stream::StreamQuality;
 // --- Subtitle Study Tools ---
@@ -4152,6 +4152,48 @@ impl PlaybackController {
             ControllerEvent::PlaylistChanged,
             ControllerEvent::StateChanged,
         ]
+    }
+
+    // ------------------------------------------------------------------
+    // Dynamic smart playlists
+    // ------------------------------------------------------------------
+
+    /// Return the indexed library items currently matching a built-in smart
+    /// playlist definition.
+    pub fn smart_playlist_items(&self, kind: SmartPlaylistKind) -> Vec<LibraryItem> {
+        match self.db.smart_playlist_items(kind) {
+            Ok(items) => items,
+            Err(err) => {
+                tracing::warn!(%err, ?kind, "failed to load smart playlist items");
+                Vec::new()
+            }
+        }
+    }
+
+    /// Replace the queue with the items of a smart playlist and start playing.
+    pub fn play_smart_playlist(&mut self, kind: SmartPlaylistKind) -> Vec<ControllerEvent> {
+        let sources: Vec<MediaSource> = self
+            .smart_playlist_items(kind)
+            .iter()
+            .map(LibraryItem::source)
+            .collect();
+        if sources.is_empty() {
+            return vec![ControllerEvent::Osd("Smart playlist is empty".into())];
+        }
+        self.load_playlist_and_play(sources, 0)
+    }
+
+    /// Append the items of a smart playlist to the current queue.
+    pub fn enqueue_smart_playlist(&mut self, kind: SmartPlaylistKind) -> Vec<ControllerEvent> {
+        let sources: Vec<MediaSource> = self
+            .smart_playlist_items(kind)
+            .iter()
+            .map(LibraryItem::source)
+            .collect();
+        if sources.is_empty() {
+            return vec![ControllerEvent::Osd("Smart playlist is empty".into())];
+        }
+        self.enqueue_sources(sources)
     }
 
     // ------------------------------------------------------------------

@@ -348,6 +348,12 @@ catalog! {
     SavedSaveQueue => "Save Queue", "保存队列";
     SavedEmpty => "No saved playlists", "没有已保存的播放列表";
     SavedEmptyHint => "Save the current queue as a named playlist or create a new one.", "将当前队列保存为命名播放列表，或新建一个。";
+    SmartPlaylists => "Smart Playlists", "智能播放列表";
+    SmartPlaylistRecentlyAdded => "Recently Added", "最近添加";
+    SmartPlaylistMostPlayed => "Most Played", "播放最多";
+    SmartPlaylistUnwatchedVideos => "Unwatched Videos", "未观看视频";
+    SmartPlaylistInProgress => "In Progress", "进行中";
+    SmartPlaylistEmpty => "No matching items", "没有匹配的项目";
     EmptyPlaylist => "Empty playlist", "空播放列表";
     ItemCountOne => "{0} item", "{0} 个项目";
     ItemCountMany => "{0} items", "{0} 个项目";

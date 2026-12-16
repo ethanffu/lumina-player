@@ -25,6 +25,10 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
 - **Saved playlists & M3U/M3U8**: a **Saved** sidebar tab for creating/renaming/deleting named
   playlists, saving the queue, adding the current item, loading/removing entries, plus `.m3u` /
   `.m3u8` import (dialog and drag-and-drop) and export with `#EXTM3U` / `#EXTINF` metadata.
+- **Dynamic smart playlists**: a collapsible **Smart Playlists** section at the top of the Saved
+  sidebar tab with SQLite-backed **Recently Added** (newest 50), **Most Played** (top 50 by play
+  count), **Unwatched Videos** (newest 100), and **In Progress** (resumable items) playlists,
+  live item counts, expandable item lists, and one-click **Play All** / **Enqueue** actions.
 - **Network streams**: **Open URL** modal (`Ctrl+U`, Welcome screen and Playlist sidebar) with
   Play Now and Enqueue, mpv stream cache defaults, and a centered buffering pill driven by libmpv
   `paused-for-cache` / `cache-buffering-state`.

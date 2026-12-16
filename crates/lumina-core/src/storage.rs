@@ -172,6 +172,31 @@ impl LibrarySortBy {
     }
 }
 
+/// Built-in dynamic smart playlists computed directly from SQLite library and
+/// playback-history tables. They need no extra tables or schema migrations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SmartPlaylistKind {
+    /// Most recently added library items, newest first (up to 50).
+    RecentlyAdded,
+    /// Library items with the highest play count (up to 50).
+    MostPlayed,
+    /// Unwatched video library items, newest first (up to 100).
+    UnwatchedVideos,
+    /// Resumable library items with playback progress, newest first.
+    InProgress,
+}
+
+impl SmartPlaylistKind {
+    /// Stable display order used by the Saved sidebar section and tests.
+    pub const ALL: [Self; 4] = [
+        Self::RecentlyAdded,
+        Self::MostPlayed,
+        Self::UnwatchedVideos,
+        Self::InProgress,
+    ];
+}
+
 /// A starred media entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FavoriteEntry {
@@ -1998,6 +2023,72 @@ impl LibraryDb {
         Ok((library, history))
     }
 
+    // --- Dynamic smart playlists ---
+    /// Return the indexed library items belonging to the dynamic smart
+    /// playlist `kind`. All queries read the existing `library_items` and
+    /// `playback_history` tables without any schema change.
+    pub fn smart_playlist_items(
+        &self,
+        kind: SmartPlaylistKind,
+    ) -> Result<Vec<LibraryItem>, CoreError> {
+        const COLUMNS: &str = "SELECT i.id, i.folder_id, i.uri, i.title, i.artist, i.album, \
+             i.media_kind, i.duration_secs, i.file_size, i.modified_at, i.scanned_at, \
+             i.video_width, i.video_height FROM library_items i";
+        match kind {
+            SmartPlaylistKind::RecentlyAdded => {
+                let sql = format!(
+                    "{COLUMNS} ORDER BY COALESCE(i.added_at, i.scanned_at) DESC, i.id DESC LIMIT 50"
+                );
+                let mut stmt = self.conn.prepare(&sql)?;
+                let rows = stmt.query_map([], library_item_from_row)?;
+                Ok(rows.collect::<Result<Vec<_>, _>>()?)
+            }
+            SmartPlaylistKind::MostPlayed => {
+                let sql = format!(
+                    "{COLUMNS} INNER JOIN playback_history h ON h.uri = i.uri \
+                     WHERE h.play_count > 0 \
+                     ORDER BY h.play_count DESC, h.updated_at DESC, i.id DESC LIMIT 50"
+                );
+                let mut stmt = self.conn.prepare(&sql)?;
+                let rows = stmt.query_map([], library_item_from_row)?;
+                Ok(rows.collect::<Result<Vec<_>, _>>()?)
+            }
+            SmartPlaylistKind::UnwatchedVideos => {
+                let sql = format!(
+                    "{COLUMNS} WHERE i.media_kind = 'video' AND NOT EXISTS (\
+                     SELECT 1 FROM playback_history h WHERE h.uri = i.uri AND \
+                     (h.watched <> 0 OR (h.duration_secs > 0.0 AND h.last_position_secs > 0.0 \
+                     AND (h.last_position_secs / h.duration_secs) >= 0.9))) \
+                     ORDER BY COALESCE(i.added_at, i.scanned_at) DESC, i.id DESC LIMIT 100"
+                );
+                let mut stmt = self.conn.prepare(&sql)?;
+                let rows = stmt.query_map([], library_item_from_row)?;
+                Ok(rows.collect::<Result<Vec<_>, _>>()?)
+            }
+            SmartPlaylistKind::InProgress => {
+                // Keep the SQL predicate in lockstep with `recent_in_progress`
+                // and `resume_decision`; only indexed library items are returned.
+                let sql = format!(
+                    "{COLUMNS} INNER JOIN playback_history h ON h.uri = i.uri \
+                     WHERE h.last_position_secs >= ?1 AND h.last_position_secs <= ?2 \
+                     AND (h.duration_secs <= 0.0 \
+                     OR h.last_position_secs <= h.duration_secs - ?3) \
+                     ORDER BY h.updated_at DESC, h.id DESC LIMIT 100"
+                );
+                let mut stmt = self.conn.prepare(&sql)?;
+                let rows = stmt.query_map(
+                    params![
+                        crate::state::RESUME_MIN_SECS,
+                        f64::MAX,
+                        crate::state::RESUME_END_MARGIN_SECS
+                    ],
+                    library_item_from_row,
+                )?;
+                Ok(rows.collect::<Result<Vec<_>, _>>()?)
+            }
+        }
+    }
+
     // --- Profiles & Workflow ---
     /// Recent history entries that have a resumable position according to
     /// [`crate::state::resume_decision`], newest first, capped at `limit`.
@@ -2050,6 +2141,28 @@ impl LibraryDb {
         let entries = rows.collect::<Result<Vec<_>, _>>()?;
         Ok(entries)
     }
+}
+
+fn library_item_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LibraryItem> {
+    let media_kind: String = row.get(6)?;
+    let file_size: Option<i64> = row.get(8)?;
+    let video_width: Option<i64> = row.get(11)?;
+    let video_height: Option<i64> = row.get(12)?;
+    Ok(LibraryItem {
+        id: row.get(0)?,
+        folder_id: row.get(1)?,
+        uri: row.get(2)?,
+        title: row.get(3)?,
+        artist: row.get(4)?,
+        album: row.get(5)?,
+        media_kind: MediaKind::from_db_str(&media_kind),
+        duration_secs: row.get(7)?,
+        video_width: video_width.and_then(|value| u32::try_from(value).ok()),
+        video_height: video_height.and_then(|value| u32::try_from(value).ok()),
+        file_size: file_size.and_then(|value| u64::try_from(value).ok()),
+        modified_at: row.get(9)?,
+        scanned_at: row.get(10)?,
+    })
 }
 
 fn push_library_item_filters(
@@ -4613,6 +4726,156 @@ mod tests {
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
         assert_eq!(added, vec![Some(100), Some(300)]);
+    }
+
+    #[test]
+    fn smart_playlists_query_all_kinds_from_library_and_history() {
+        let db = LibraryDb::open_in_memory().unwrap();
+        let folder = db.add_library_folder("/media/smart").unwrap();
+        let items = vec![
+            scanned_item("/media/smart/old-video.mp4", "Old Video", MediaKind::Video),
+            scanned_item("/media/smart/new-video.mp4", "New Video", MediaKind::Video),
+            scanned_item("/media/smart/song.flac", "Song", MediaKind::Audio),
+            scanned_item(
+                "/media/smart/watched-video.mp4",
+                "Watched Video",
+                MediaKind::Video,
+            ),
+            scanned_item(
+                "/media/smart/progress-video.mp4",
+                "Progress Video",
+                MediaKind::Video,
+            ),
+        ];
+        db.sync_folder_items(folder.id, &items).unwrap();
+        for (uri, added_at) in [
+            ("/media/smart/old-video.mp4", 100_i64),
+            ("/media/smart/song.flac", 200),
+            ("/media/smart/progress-video.mp4", 300),
+            ("/media/smart/watched-video.mp4", 400),
+            ("/media/smart/new-video.mp4", 500),
+        ] {
+            db.conn
+                .execute(
+                    "UPDATE library_items SET added_at = ?2 WHERE uri = ?1",
+                    params![uri, added_at],
+                )
+                .unwrap();
+        }
+
+        db.record_play("/media/smart/old-video.mp4", "Old Video", 120.0)
+            .unwrap();
+        db.record_play("/media/smart/old-video.mp4", "Old Video", 120.0)
+            .unwrap();
+        db.record_play("/media/smart/old-video.mp4", "Old Video", 120.0)
+            .unwrap();
+        db.record_play("/media/smart/song.flac", "Song", 180.0)
+            .unwrap();
+        db.record_play("/media/smart/song.flac", "Song", 180.0)
+            .unwrap();
+        db.record_play("/media/smart/new-video.mp4", "New Video", 120.0)
+            .unwrap();
+        db.save_position_with_watched(
+            "/media/smart/watched-video.mp4",
+            "Watched Video",
+            100.0,
+            100.0,
+            None,
+            None,
+            None,
+            true,
+        )
+        .unwrap();
+        db.save_position(
+            "/media/smart/progress-video.mp4",
+            "Progress Video",
+            40.0,
+            100.0,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        db.save_position(
+            "/media/smart/new-video.mp4",
+            "New Video",
+            25.0,
+            120.0,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        // History-only media is not part of the indexed library playlists.
+        db.record_play("/media/smart/not-indexed.mp4", "Not Indexed", 60.0)
+            .unwrap();
+        for _ in 0..9 {
+            db.record_play("/media/smart/not-indexed.mp4", "Not Indexed", 60.0)
+                .unwrap();
+        }
+        db.save_position(
+            "/media/smart/not-indexed.mp4",
+            "Not Indexed",
+            30.0,
+            60.0,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        for (uri, updated_at) in [
+            ("/media/smart/watched-video.mp4", 1_000_i64),
+            ("/media/smart/progress-video.mp4", 2_000),
+            ("/media/smart/new-video.mp4", 3_000),
+            ("/media/smart/old-video.mp4", 4_000),
+            ("/media/smart/song.flac", 5_000),
+        ] {
+            db.conn
+                .execute(
+                    "UPDATE playback_history SET updated_at = ?2 WHERE uri = ?1",
+                    params![uri, updated_at],
+                )
+                .unwrap();
+        }
+
+        let titles = |kind: SmartPlaylistKind| {
+            let listed: Vec<String> = db
+                .smart_playlist_items(kind)
+                .unwrap()
+                .into_iter()
+                .map(|item| item.title)
+                .collect();
+            listed
+        };
+        assert_eq!(
+            titles(SmartPlaylistKind::RecentlyAdded),
+            vec![
+                "New Video",
+                "Watched Video",
+                "Progress Video",
+                "Song",
+                "Old Video"
+            ]
+        );
+        assert_eq!(
+            titles(SmartPlaylistKind::MostPlayed),
+            vec![
+                "Old Video",
+                "Song",
+                "New Video",
+                "Progress Video",
+                "Watched Video"
+            ]
+        );
+        assert_eq!(
+            titles(SmartPlaylistKind::UnwatchedVideos),
+            vec!["New Video", "Progress Video", "Old Video"]
+        );
+        assert_eq!(
+            titles(SmartPlaylistKind::InProgress),
+            vec!["New Video", "Progress Video"]
+        );
+        assert_eq!(SmartPlaylistKind::ALL.len(), 4);
     }
 
     #[test]

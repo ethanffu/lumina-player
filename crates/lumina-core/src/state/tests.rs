@@ -1480,6 +1480,89 @@ fn saved_playlist_workflow() {
 }
 
 #[test]
+fn smart_playlist_controller_plays_and_enqueues_library_items() {
+    let db = LibraryDb::open_in_memory().unwrap();
+    let folder = db.add_library_folder("/smart").unwrap();
+    let items = vec![
+        ScannedMediaItem {
+            uri: "https://example.com/smart/old.mp4".into(),
+            title: "Old".into(),
+            artist: None,
+            album: None,
+            media_kind: MediaKind::Video,
+            duration_secs: Some(60.0),
+            file_size: None,
+            modified_at: None,
+        },
+        ScannedMediaItem {
+            uri: "https://example.com/smart/new.mp4".into(),
+            title: "New".into(),
+            artist: None,
+            album: None,
+            media_kind: MediaKind::Video,
+            duration_secs: Some(90.0),
+            file_size: None,
+            modified_at: None,
+        },
+    ];
+    db.sync_folder_items(folder.id, &items).unwrap();
+    db.record_play("https://example.com/smart/old.mp4", "Old", 60.0)
+        .unwrap();
+    let mut h = Harness::with_db(db, config());
+
+    let smart = h
+        .controller
+        .smart_playlist_items(SmartPlaylistKind::RecentlyAdded);
+    assert_eq!(
+        smart
+            .iter()
+            .map(|item| item.title.as_str())
+            .collect::<Vec<_>>(),
+        vec!["New", "Old"]
+    );
+
+    let events = h
+        .controller
+        .play_smart_playlist(SmartPlaylistKind::RecentlyAdded);
+    assert!(events.contains(&ControllerEvent::PlaylistChanged));
+    assert_eq!(h.controller.playlist().len(), 2);
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::Load {
+            source: MediaSource::Uri("https://example.com/smart/new.mp4".into()),
+            start_position_secs: None,
+        })
+    );
+
+    let events = h
+        .controller
+        .enqueue_smart_playlist(SmartPlaylistKind::RecentlyAdded);
+    assert!(events.contains(&ControllerEvent::PlaylistChanged));
+    assert_eq!(h.controller.playlist().len(), 4);
+
+    let events = h
+        .controller
+        .play_smart_playlist(SmartPlaylistKind::MostPlayed);
+    assert!(events.contains(&ControllerEvent::PlaylistChanged));
+    assert_eq!(h.controller.playlist().len(), 1);
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::Load {
+            source: MediaSource::Uri("https://example.com/smart/old.mp4".into()),
+            start_position_secs: None,
+        })
+    );
+
+    let empty = h
+        .controller
+        .play_smart_playlist(SmartPlaylistKind::InProgress);
+    assert!(empty.iter().any(|event| matches!(
+        event,
+        ControllerEvent::Osd(message) if message == "Smart playlist is empty"
+    )));
+}
+
+#[test]
 fn saved_playlist_track_starts_at_selected_index() {
     let mut h = Harness::new(config());
     let sources = vec![
