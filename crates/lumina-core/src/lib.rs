@@ -65,9 +65,9 @@ pub use config::{
     screenshot_timestamp, shaders_dir, thumb_cache_dir,
 };
 pub use cue::{
-    CueSheet, CueTrack, cue_sheet_to_playlist_items, cue_to_playlist_items, decode_cue_bytes,
-    is_cue_path, load_cue_sheet, parse_cue, parse_cue_bytes, parse_cue_file, parse_cue_index_time,
-    resolve_cue_audio_file,
+    CueSheet, CueTrack, cue_sheet_to_playlist_items, cue_sheet_total_duration,
+    cue_to_playlist_items, decode_cue_bytes, is_cue_path, load_cue_sheet, parse_cue,
+    parse_cue_bytes, parse_cue_file, parse_cue_index_time, resolve_cue_audio_file,
 };
 pub use danmaku::{
     DANMAKU_BASE_FONT_SIZE, DANMAKU_FIXED_DURATION_SECS, DANMAKU_LANE_GAP, DANMAKU_PADDING,
@@ -152,5 +152,6 @@ pub use subtitles::{
     SUBTITLE_CODEPAGE_AUTO, SUBTITLE_CODEPAGE_OPTIONS, SubtitleCue, SubtitleDocument,
     SubtitleFormat, active_cue_index, decode_subtitle_bytes, format_srt_timestamp,
     load_subtitle_file, normalize_codepage, parse_ass, parse_srt, parse_subtitle_timestamp,
-    parse_vtt, save_shifted_srt, search_cues, shift_srt_timestamps, strip_ass_tags,
+    parse_vtt, save_shifted_srt, save_shifted_srt_with_encoding, search_cues, shift_srt_timestamps,
+    strip_ass_tags,
 };

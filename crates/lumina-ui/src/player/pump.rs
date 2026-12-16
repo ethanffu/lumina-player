@@ -1,5 +1,34 @@
 use super::*;
 
+struct AudioViewLoadResult {
+    token: u64,
+    key: String,
+    metadata_revision: u64,
+    lyrics_revision: u64,
+    metadata: Option<AudioMetadata>,
+    artwork_pixels: Option<crate::audio_view::DecodedArtwork>,
+    backdrop: Option<lumina_core::ArtworkColors>,
+    art_url: Option<String>,
+    lyrics: Option<Lyrics>,
+}
+
+fn audio_load_is_current(
+    current_key: Option<&str>,
+    current_token: u64,
+    expected_key: &str,
+    expected_token: u64,
+) -> bool {
+    current_key == Some(expected_key) && current_token == expected_token
+}
+
+fn audio_metadata_load_is_current(current_revision: u64, load_revision: u64) -> bool {
+    current_revision == load_revision
+}
+
+fn audio_lyrics_load_is_current(current_revision: u64, load_revision: u64) -> bool {
+    current_revision == load_revision
+}
+
 impl PlayerView {
     pub(super) fn video_active(&self) -> bool {
         let snapshot = self.controller.snapshot();
@@ -180,6 +209,18 @@ impl PlayerView {
     pub(crate) fn reload_library(&mut self, cx: &mut Context<Self>) {
         let folders = self.controller.library_folders();
         let query = self.library_filter.read(cx).value().trim().to_string();
+        let signature = format!(
+            "{:?}|{:?}|{:?}|{}|{:?}",
+            self.library_kind_filter,
+            self.library_sort,
+            self.library_grid.watched_filter,
+            query,
+            self.library_grid.selected_tag
+        );
+        if self.library_query_signature.as_deref() != Some(signature.as_str()) {
+            self.library_query_signature = Some(signature);
+            self.library_page_limit = LIBRARY_PAGE_SIZE;
+        }
         let (tags, watched_uris, progress, item_tags) = {
             let db = self.controller.db();
             (
@@ -189,15 +230,31 @@ impl PlayerView {
                 db.all_media_tags().unwrap_or_default(),
             )
         };
-        let items = self.controller.library_items_sorted(
+        let watched_filter = match self.library_grid.watched_filter {
+            crate::library_grid::LibraryWatchedFilter::All => None,
+            crate::library_grid::LibraryWatchedFilter::Unwatched => Some(false),
+            crate::library_grid::LibraryWatchedFilter::Watched => Some(true),
+        };
+        let selected_tag = self.library_grid.selected_tag.clone();
+        let page_limit = self.library_page_limit.max(LIBRARY_PAGE_SIZE);
+        let items = self.controller.library_items_filtered_sorted(
             self.library_kind_filter,
             &query,
             self.library_sort,
+            watched_filter,
+            selected_tag.as_deref(),
+            0..page_limit,
+        );
+        let total_count = self.controller.library_items_filtered_count(
+            self.library_kind_filter,
+            &query,
+            watched_filter,
+            selected_tag.as_deref(),
         );
         let filtered = crate::library_grid::filter_library_items(
             &items,
             self.library_grid.watched_filter,
-            self.library_grid.selected_tag.as_deref(),
+            selected_tag.as_deref(),
             &item_tags,
             &watched_uris,
         );
@@ -206,8 +263,19 @@ impl PlayerView {
         self.library_watched_uris = watched_uris;
         self.library_progress = progress;
         self.library_item_tags = item_tags;
+        self.library_total_count = total_count.max(filtered.len());
+        self.library_has_more = self.library_total_count > filtered.len();
         self.library_items = filtered;
         self.library_dirty = false;
+    }
+
+    /// Increase the Library tab page size and reload the next rows.
+    pub(crate) fn load_more_library(&mut self, cx: &mut Context<Self>) {
+        if !self.library_has_more {
+            return;
+        }
+        self.library_page_limit = self.library_page_limit.saturating_add(LIBRARY_PAGE_SIZE);
+        self.reload_library(cx);
     }
 
     pub(crate) fn reload_favorites(&mut self, cx: &mut Context<Self>) {
@@ -396,13 +464,15 @@ impl PlayerView {
                     Ok(items) => {
                         let count = items.len();
                         let events = this.controller.apply_library_scan(folder_id, items);
-                        this.library_dirty = true;
+                        let synced = library_scan_events_succeeded(&events);
                         let _ = this.apply_controller_events(events, cx);
-                        this.reload_library(cx);
-                        this.osd.show(
-                            locale.fmt(Key::FolderScanFinished, &[&count.to_string()]),
-                            Instant::now(),
-                        );
+                        if synced {
+                            this.reload_library(cx);
+                            this.osd.show(
+                                locale.fmt(Key::FolderScanFinished, &[&count.to_string()]),
+                                Instant::now(),
+                            );
+                        }
                     }
                     Err(err) => {
                         this.osd.show(
@@ -556,9 +626,11 @@ impl PlayerView {
     }
 
     /// Keep the audio view metadata / artwork in sync with the loaded media.
-    /// Returns true when something changed.
-    pub(super) fn sync_audio_view(&mut self, window: &mut Window) -> bool {
-        let snapshot = self.controller.snapshot();
+    /// File parsing, artwork decoding/caching and lyric loading run off the UI
+    /// thread; stale completions are discarded by key + token.
+    /// Returns true when the displayed audio source changed.
+    pub(super) fn sync_audio_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let snapshot = self.controller.snapshot().clone();
         let audio_mode = snapshot
             .metadata
             .as_ref()
@@ -572,8 +644,15 @@ impl PlayerView {
             if self.audio_loaded_key == key && key.is_some() {
                 return false;
             }
+            let key_string = key.clone().unwrap_or_default();
             self.audio_loaded_key = key;
             self.lyrics_fetch_token = self.lyrics_fetch_token.wrapping_add(1);
+            self.audio_load_token = self.audio_load_token.wrapping_add(1);
+            self.audio_metadata_revision = self.audio_metadata_revision.wrapping_add(1);
+            self.audio_lyrics_revision = self.audio_lyrics_revision.wrapping_add(1);
+            let load_token = self.audio_load_token;
+            let metadata_revision = self.audio_metadata_revision;
+            let lyrics_revision = self.audio_lyrics_revision;
             if let Some(previous) = self.current_frame.take() {
                 let _ = window.drop_image(previous);
             }
@@ -596,42 +675,67 @@ impl PlayerView {
                 .as_ref()
                 .and_then(|source| source.local_path().map(Path::to_path_buf));
             if let Some(path) = self.audio_path.clone() {
-                match extract_audio_metadata(&path) {
-                    Ok(metadata) => {
-                        if let Some(artwork) = metadata.artwork.as_ref() {
-                            self.audio_artwork = decode_artwork(artwork);
-                            self.audio_backdrop = crate::visualizer_view::artwork_colors(artwork);
-                            let uri = snapshot
-                                .source
-                                .as_ref()
-                                .map(MediaSource::storage_uri)
-                                .unwrap_or_else(|| path.to_string_lossy().into_owned());
-                            match cache_audio_artwork(&uri, artwork) {
-                                Ok(cached) => {
-                                    let absolute = std::fs::canonicalize(&cached)
-                                        .unwrap_or_else(|_| cached.clone());
-                                    self.art_url =
-                                        Some(format!("file://{}", absolute.to_string_lossy()));
-                                }
+                let uri = snapshot
+                    .source
+                    .as_ref()
+                    .map(MediaSource::storage_uri)
+                    .unwrap_or_else(|| path.to_string_lossy().into_owned());
+                let load_path = path.clone();
+                cx.spawn_in(window, async move |this, cx| {
+                    let loaded = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let metadata = match extract_audio_metadata(&load_path) {
+                                Ok(metadata) => Some(metadata),
                                 Err(err) => {
-                                    tracing::debug!(%err, "failed to cache audio artwork");
+                                    tracing::debug!(
+                                        %err,
+                                        path = %load_path.display(),
+                                        "audio metadata unavailable"
+                                    );
+                                    None
+                                }
+                            };
+                            let mut artwork_pixels = None;
+                            let mut backdrop = None;
+                            let mut art_url = None;
+                            if let Some(metadata) = metadata.as_ref()
+                                && let Some(artwork) = metadata.artwork.as_ref()
+                            {
+                                artwork_pixels = crate::audio_view::decode_artwork_pixels(artwork);
+                                backdrop = crate::visualizer_view::artwork_colors(artwork);
+                                match cache_audio_artwork(&uri, artwork) {
+                                    Ok(cached) => {
+                                        art_url =
+                                            crate::audio_view::cached_artwork_file_uri(&cached);
+                                    }
+                                    Err(err) => {
+                                        tracing::debug!(%err, "failed to cache audio artwork");
+                                    }
                                 }
                             }
-                        }
-                        self.audio_metadata = Some(metadata);
-                    }
-                    Err(err) => {
-                        tracing::debug!(%err, path = %path.display(), "audio metadata unavailable");
-                    }
-                }
-                let embedded_lyrics = self
-                    .audio_metadata
-                    .as_ref()
-                    .and_then(|metadata| metadata.lyrics.clone());
-                self.audio_lyrics = load_lyrics_for_audio(&path, embedded_lyrics.as_deref());
-                self.show_lyrics = true;
-                self.last_lyric_index = None;
-                self.lyrics_scroll_handle.set_offset(point(px(0.), px(0.)));
+                            let embedded_lyrics = metadata
+                                .as_ref()
+                                .and_then(|metadata| metadata.lyrics.as_deref());
+                            let lyrics = load_lyrics_for_audio(&load_path, embedded_lyrics);
+                            AudioViewLoadResult {
+                                token: load_token,
+                                key: key_string,
+                                metadata_revision,
+                                lyrics_revision,
+                                metadata,
+                                artwork_pixels,
+                                backdrop,
+                                art_url,
+                                lyrics,
+                            }
+                        })
+                        .await;
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.apply_audio_view_load(loaded, window, cx);
+                    });
+                })
+                .detach();
             }
             true
         } else {
@@ -639,6 +743,9 @@ impl PlayerView {
             if self.audio_loaded_key.take().is_some() {
                 changed = true;
                 self.lyrics_fetch_token = self.lyrics_fetch_token.wrapping_add(1);
+                self.audio_load_token = self.audio_load_token.wrapping_add(1);
+                self.audio_metadata_revision = self.audio_metadata_revision.wrapping_add(1);
+                self.audio_lyrics_revision = self.audio_lyrics_revision.wrapping_add(1);
                 self.audio_lyrics = None;
                 self.lyrics_fetching = false;
                 self.last_lyric_index = None;
@@ -665,6 +772,40 @@ impl PlayerView {
             self.audio_path = None;
             changed
         }
+    }
+
+    fn apply_audio_view_load(
+        &mut self,
+        result: AudioViewLoadResult,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !audio_load_is_current(
+            self.audio_loaded_key.as_deref(),
+            self.audio_load_token,
+            &result.key,
+            result.token,
+        ) {
+            return;
+        }
+        if audio_metadata_load_is_current(self.audio_metadata_revision, result.metadata_revision) {
+            if let Some(previous) = self.audio_artwork.take() {
+                let _ = window.drop_image(previous);
+            }
+            self.audio_metadata = result.metadata;
+            self.audio_artwork = result
+                .artwork_pixels
+                .and_then(crate::audio_view::render_decoded_artwork);
+            self.audio_backdrop = result.backdrop;
+            self.art_url = result.art_url;
+        }
+        if audio_lyrics_load_is_current(self.audio_lyrics_revision, result.lyrics_revision) {
+            self.audio_lyrics = result.lyrics;
+            self.show_lyrics = true;
+            self.last_lyric_index = None;
+            self.lyrics_scroll_handle.set_offset(point(px(0.), px(0.)));
+        }
+        cx.notify();
     }
 
     // ------------------------------------------------------------------
@@ -897,7 +1038,7 @@ impl PlayerView {
         }
 
         // 3. Audio metadata / artwork sync and frame release in audio mode.
-        if self.sync_audio_view(window) {
+        if self.sync_audio_view(window, cx) {
             dirty = true;
         }
 
@@ -1125,22 +1266,15 @@ impl PlayerView {
                     return;
                 }
                 let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-                let target = self
-                    .controller
-                    .library_folders()
-                    .into_iter()
-                    .find(|folder| {
-                        let folder_path = PathBuf::from(&folder.path);
-                        folder_path == path
-                            || folder_path == canonical
-                            || canonical.starts_with(&folder_path)
-                            || path.starts_with(&folder_path)
-                    });
-                if let Some(folder) = target {
-                    if self.library_scan_count > 0 {
-                        self.library_pending_rescans.insert(folder.id);
-                    } else {
-                        self.rescan_library_folder(folder.id, cx);
+                let folders = self.controller.library_folders();
+                let matching = matching_library_folder_ids(&folders, &path, &canonical);
+                if !matching.is_empty() {
+                    for folder_id in matching {
+                        if self.library_scan_count > 0 {
+                            self.library_pending_rescans.insert(folder_id);
+                        } else {
+                            self.rescan_library_folder(folder_id, cx);
+                        }
                     }
                     self.library_dirty = true;
                     cx.notify();
@@ -1199,14 +1333,8 @@ impl PlayerView {
                     paths.iter().map(|raw| source_from_arg(raw)).collect();
                 if enqueue {
                     self.controller.enqueue_sources(sources)
-                } else if let Some((first, rest)) = sources.split_first() {
-                    let mut events = self.controller.open_source(first.clone());
-                    if !rest.is_empty() {
-                        events.extend(self.controller.enqueue_sources(rest.to_vec()));
-                    }
-                    events
                 } else {
-                    Vec::new()
+                    self.controller.open_sources(sources)
                 }
             }
             PlatformCommand::Raise => {
@@ -1294,9 +1422,7 @@ impl PlayerView {
         let had_source = self.controller.snapshot().source.is_some();
         let mut media_sources: Vec<MediaSource> = Vec::new();
         for dir in directories {
-            for path in find_media_in_dir(&dir) {
-                media_sources.push(MediaSource::LocalPath(path));
-            }
+            media_sources.push(MediaSource::LocalPath(dir));
         }
         for path in media_files {
             media_sources.push(MediaSource::LocalPath(path));
@@ -1348,21 +1474,17 @@ impl PlayerView {
                 }
             }
             return;
-        } else if let Some((first, rest)) = media_sources.split_first() {
-            if subtitles.is_empty() {
-                events.extend(self.controller.open_source(first.clone()));
-            } else {
-                events.extend(
-                    self.controller
-                        .open_source_with_subtitles(first.clone(), subtitles),
-                );
-            }
-            if !rest.is_empty() {
-                events.extend(self.controller.enqueue_sources(rest.to_vec()));
-            }
-            for playlist in playlists {
-                events.extend(self.controller.import_m3u_file(&playlist, true));
-            }
+        }
+        if subtitles.is_empty() {
+            events.extend(self.controller.open_sources(media_sources));
+        } else {
+            events.extend(
+                self.controller
+                    .open_sources_with_subtitles(media_sources, subtitles),
+            );
+        }
+        for playlist in playlists {
+            events.extend(self.controller.import_m3u_file(&playlist, true));
         }
         self.apply_and_show(events, cx);
         // --- Video Crop, Export & Danmaku ---
@@ -1419,5 +1541,106 @@ impl PlayerView {
         }
         self.thumbnail_service.shutdown();
         self.controller.shutdown();
+    }
+}
+
+/// True when controller events report that a library scan actually synced to
+/// the database (rather than only surfacing an error OSD).
+pub(crate) fn library_scan_events_succeeded(events: &[ControllerEvent]) -> bool {
+    events.contains(&ControllerEvent::LibraryChanged)
+}
+
+fn paths_overlap(a: &Path, b: &Path) -> bool {
+    a == b || a.starts_with(b) || b.starts_with(a)
+}
+
+/// Return every monitored folder whose root equals or overlaps the changed
+/// path, so nested/overlapping roots rescan together after watcher events.
+pub(crate) fn matching_library_folder_ids(
+    folders: &[LibraryFolder],
+    changed: &Path,
+    canonical: &Path,
+) -> Vec<i64> {
+    folders
+        .iter()
+        .filter(|folder| {
+            let folder_path = Path::new(&folder.path);
+            paths_overlap(folder_path, changed) || paths_overlap(folder_path, canonical)
+        })
+        .map(|folder| folder.id)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_audio_view_loads_are_discarded_and_edit_tags_preserved() {
+        // Track switch or reload token change rejects the whole result.
+        assert!(audio_load_is_current(Some("track-a"), 2, "track-a", 2));
+        assert!(!audio_load_is_current(Some("track-b"), 2, "track-a", 2));
+        assert!(!audio_load_is_current(Some("track-a"), 3, "track-a", 2));
+        assert!(!audio_load_is_current(None, 2, "track-a", 2));
+
+        // Edit-tags bumps the metadata revision (stale load must not clobber
+        // edited tags/artwork) without invalidating in-flight lyric loading.
+        let load_metadata_revision = 1;
+        let load_lyrics_revision = 1;
+        let current_metadata_revision = 2;
+        let current_lyrics_revision = 1;
+        assert!(!audio_metadata_load_is_current(
+            current_metadata_revision,
+            load_metadata_revision
+        ));
+        assert!(audio_lyrics_load_is_current(
+            current_lyrics_revision,
+            load_lyrics_revision
+        ));
+    }
+
+    fn folder(id: i64, path: &str) -> LibraryFolder {
+        LibraryFolder {
+            id,
+            path: path.to_string(),
+            added_at: 0,
+            last_scanned_at: None,
+            item_count: 0,
+        }
+    }
+
+    #[test]
+    fn matching_library_folder_ids_include_nested_and_parent_roots() {
+        let folders = vec![
+            folder(1, "/media"),
+            folder(2, "/media/movies"),
+            folder(3, "/music"),
+        ];
+        let ids = matching_library_folder_ids(
+            &folders,
+            Path::new("/media/movies"),
+            Path::new("/media/movies"),
+        );
+        assert_eq!(ids, vec![1, 2]);
+        let outer_event =
+            matching_library_folder_ids(&folders, Path::new("/media"), Path::new("/media"));
+        assert_eq!(outer_event, vec![1, 2]);
+        let inner_child = matching_library_folder_ids(
+            &folders,
+            Path::new("/media/movies/album"),
+            Path::new("/media/movies/album"),
+        );
+        assert_eq!(inner_child, vec![1, 2]);
+    }
+
+    #[test]
+    fn scan_result_success_is_only_reported_when_library_changed() {
+        assert!(library_scan_events_succeeded(&[
+            ControllerEvent::LibraryChanged,
+            ControllerEvent::Osd("Library scan complete: 1 items".into()),
+        ]));
+        assert!(!library_scan_events_succeeded(&[ControllerEvent::Osd(
+            "Failed to update library: boom".into()
+        ),]));
     }
 }

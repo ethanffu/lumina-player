@@ -27,15 +27,14 @@ use lumina_core::{
     LibraryItem, LibrarySortBy, Lyrics, LyricsSource, MediaKind, MediaSource, PlaybackController,
     PlaybackEvent, PlaybackStatus, PlaylistItem, PlaylistRecord, RepeatMode, ScreenshotMode,
     VIDEO_ZOOM_STEP, cache_audio_artwork, decode_lyrics_bytes, extract_audio_metadata,
-    find_media_in_dir, is_playlist_path, is_subtitle_path, load_lyrics_for_audio, parse_lrc,
-    scan_library_folder,
+    is_playlist_path, is_subtitle_path, load_lyrics_for_audio, parse_lrc, scan_library_folder,
 };
 use lumina_platform::{
     LoopStatus as PlatformLoopStatus, PlatformBridge, PlatformCommand, source_from_arg,
 };
 use smallvec::SmallVec;
 
-use crate::audio_view::{self, AudioViewProps, decode_artwork};
+use crate::audio_view::{self, AudioViewProps};
 use crate::context_menu::{self, ContextMenuState};
 use crate::controls;
 use crate::i18n::{self, Key, Locale};
@@ -69,6 +68,9 @@ pub(crate) struct SeekHover {
 }
 
 const VIEWPORT_DEBOUNCE: Duration = Duration::from_millis(120);
+/// Initial/step row page size for the filtered Library tab; the `Load more`
+/// action pages beyond this limit instead of hiding items past 500.
+pub(crate) const LIBRARY_PAGE_SIZE: usize = 500;
 const FRAME_POLL_ACTIVE: Duration = Duration::from_millis(8);
 const FRAME_POLL_IDLE: Duration = Duration::from_millis(30);
 
@@ -124,6 +126,10 @@ pub struct PlayerView {
     pub(crate) library_dirty: bool,
     pub(crate) library_scan_count: usize,
     pub(crate) library_pending_rescans: std::collections::HashSet<i64>,
+    pub(crate) library_total_count: usize,
+    pub(crate) library_has_more: bool,
+    library_page_limit: usize,
+    library_query_signature: Option<String>,
     // --- Library Watch, Grid, Gestures & Tray ---
     pub(crate) library_grid: crate::library_grid::LibraryGridState,
     pub(crate) library_tags: Vec<String>,
@@ -142,6 +148,8 @@ pub struct PlayerView {
     _favorites_filter_subscription: Subscription,
     favorites_dirty: bool,
     pub(crate) modal: Option<Modal>,
+    pub(crate) open_url_modal_token: u64,
+    pub(crate) stage_click_token: u64,
     pub(crate) show_stats: bool,
     pub(crate) always_on_top: bool,
     pub(crate) mini_mode: bool,
@@ -159,6 +167,9 @@ pub struct PlayerView {
     audio_loaded_key: Option<String>,
     audio_path: Option<PathBuf>,
     pub(crate) audio_lyrics: Option<Lyrics>,
+    pub(crate) audio_load_token: u64,
+    pub(crate) audio_metadata_revision: u64,
+    pub(crate) audio_lyrics_revision: u64,
     pub(crate) show_lyrics: bool,
     // --- Audiophile Engine ---
     pub(crate) lyrics_fetching: bool,
@@ -405,6 +416,10 @@ impl PlayerView {
             library_dirty: true,
             library_scan_count: 0,
             library_pending_rescans: std::collections::HashSet::new(),
+            library_total_count: 0,
+            library_has_more: false,
+            library_page_limit: LIBRARY_PAGE_SIZE,
+            library_query_signature: None,
             // --- Library Watch, Grid, Gestures & Tray ---
             library_grid: crate::library_grid::LibraryGridState::new(),
             library_tags: Vec::new(),
@@ -423,6 +438,8 @@ impl PlayerView {
             _favorites_filter_subscription: favorites_filter_sub,
             favorites_dirty: true,
             modal: None,
+            open_url_modal_token: 0,
+            stage_click_token: 0,
             show_stats: false,
             always_on_top: false,
             mini_mode: false,
@@ -442,6 +459,9 @@ impl PlayerView {
             audio_loaded_key: None,
             audio_path: None,
             audio_lyrics: None,
+            audio_load_token: 0,
+            audio_metadata_revision: 0,
+            audio_lyrics_revision: 0,
             show_lyrics: true,
             // --- Audiophile Engine ---
             lyrics_fetching: false,
@@ -657,6 +677,14 @@ impl PlayerView {
                     .size_full()
                     .relative()
                     .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, _window, _cx| {
+                            if event.click_count >= 2 {
+                                this.cancel_pending_stage_click();
+                            }
+                        }),
+                    )
                     .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                         this.on_stage_click(event, window, cx);
                     }))
@@ -764,6 +792,14 @@ impl PlayerView {
                     .id("stage-audio")
                     .size_full()
                     .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, _window, _cx| {
+                            if event.click_count >= 2 {
+                                this.cancel_pending_stage_click();
+                            }
+                        }),
+                    )
                     .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                         this.on_stage_click(event, window, cx);
                     }))
@@ -1008,7 +1044,7 @@ impl Drop for PlayerView {
 impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Keep the audio view state fresh even before the pump's first tick.
-        self.sync_audio_view(window);
+        self.sync_audio_view(window, cx);
         // --- Video Crop, Export & Danmaku ---
         self.sync_danmaku_overlay(window);
 

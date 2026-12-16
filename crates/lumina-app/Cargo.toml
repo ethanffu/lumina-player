@@ -51,10 +51,10 @@ subtitles with CJK codepage detection and dual subtitles, pitch-preserving
 playback speed, an audio-only album-art view, resume playback, MPRIS2 controls,
 idle inhibition and single-instance file handling.
 """
-# The binary dynamically links the system libmpv (LGPL-2.1) and desktop
-# libraries. When built on LTS distributions (see .github/workflows) these
-# dependencies resolve against the distribution packages.
-depends = "libc6, libgcc-s1, libmpv2 | libmpv1, libvulkan1, libwayland-client0, libwayland-cursor0, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libfontconfig1, libfreetype6, libexpat1, libstdc++6"
+# Resolve runtime dependencies from the built binary with dpkg-shlibdeps so
+# libmpv2 (libmpv.so.2, required on Ubuntu 24.04 and newer) and core shared
+# libraries match the linked binary instead of hardcoding distro versions.
+depends = "$auto, libvulkan1, libwayland-client0, libwayland-cursor0, libfontconfig1, libfreetype6, libexpat1"
 maintainer-scripts = "debian"
 assets = [
     ["target/release/lumina-player", "usr/bin/lumina-player", "755"],
@@ -64,6 +64,12 @@ assets = [
     ["../../assets/linux/io.github.lumina-player.LuminaPlayer.metainfo.xml", "usr/share/metainfo/io.github.lumina-player.LuminaPlayer.metainfo.xml", "644"],
     ["../../LICENSE", "usr/share/doc/lumina-player/copyright", "644"],
 ]
+
+# Arch has no Debian package ownership database for dpkg-shlibdeps.
+# The all-formats script checks the executable's SONAME before using this variant.
+[package.metadata.deb.variants.arch]
+name = "lumina-player"
+depends = "libc6, libgcc-s1, libmpv2, libvulkan1, libwayland-client0, libwayland-cursor0, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libfontconfig1, libfreetype6, libexpat1, libstdc++6"
 
 [package.metadata.generate-rpm]
 name = "lumina-player"
@@ -86,6 +92,7 @@ assets = [
 mpv-libs = "*"
 vulkan-loader = "*"
 libwayland-client = "*"
+libxcb = "*"
 libxkbcommon = "*"
 libxkbcommon-x11 = "*"
 fontconfig = "*"

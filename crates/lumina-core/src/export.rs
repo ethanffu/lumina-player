@@ -441,6 +441,27 @@ fn stderr_summary(stderr: &[u8], status: ExitStatus) -> String {
     }
 }
 
+// Keep the extension for ffmpeg format detection and stage on the same
+// filesystem so publication never overwrites a concurrent export.
+fn temporary_output(output: &Path) -> std::io::Result<tempfile::NamedTempFile> {
+    let parent = output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let mut suffix = OsString::new();
+    if let Some(extension) = output.extension() {
+        suffix.push(".");
+        suffix.push(extension);
+    }
+    tempfile::Builder::new().suffix(&suffix).tempfile_in(parent)
+}
+
+fn publish_output(file: tempfile::NamedTempFile, output: &Path) -> Result<(), ExportError> {
+    file.persist_noclobber(output).map_err(|err| err.error)?;
+    Ok(())
+}
+
 /// Execute a clip export with a hard timeout and cooperative cancellation.
 /// Partial output is removed on error, timeout or cancellation.
 pub fn run_ffmpeg_export(
@@ -449,41 +470,28 @@ pub fn run_ffmpeg_export(
     timeout: Duration,
     cancel: &AtomicBool,
 ) -> Result<(), ExportError> {
-    let args = build_ffmpeg_args(request)?;
-    if let Some(parent) = request
-        .output
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
-        std::fs::create_dir_all(parent)?;
+    request.timing()?;
+    if cancel.load(Ordering::SeqCst) {
+        return Err(ExportError::Cancelled);
     }
-    let result = run_command_with_control(ffmpeg, &args, timeout, Some(cancel), false);
-    match result {
-        Ok(output) if output.status.success() => {
-            let valid = std::fs::metadata(&request.output)
-                .map(|meta| meta.is_file() && meta.len() > 0)
-                .unwrap_or(false);
-            if valid {
-                Ok(())
-            } else {
-                let _ = std::fs::remove_file(&request.output);
-                Err(ExportError::FfmpegFailed(
-                    "ffmpeg did not produce an output file".to_string(),
-                ))
-            }
-        }
-        Ok(output) => {
-            let _ = std::fs::remove_file(&request.output);
-            Err(ExportError::FfmpegFailed(stderr_summary(
-                &output.stderr,
-                output.status,
-            )))
-        }
-        Err(err) => {
-            let _ = std::fs::remove_file(&request.output);
-            Err(err)
-        }
+    let file = temporary_output(&request.output)?;
+    let args = build_ffmpeg_args(&ExportRequest {
+        output: file.path().to_owned(),
+        ..request.clone()
+    })?;
+    let output = run_command_with_control(ffmpeg, &args, timeout, Some(cancel), false)?;
+    if !output.status.success() {
+        return Err(ExportError::FfmpegFailed(stderr_summary(
+            &output.stderr,
+            output.status,
+        )));
     }
+    if file.as_file().metadata()?.len() == 0 {
+        return Err(ExportError::FfmpegFailed(
+            "ffmpeg did not produce an output file".to_string(),
+        ));
+    }
+    publish_output(file, &request.output)
 }
 
 /// Configurable grid layout for contact sheets.
@@ -860,15 +868,11 @@ pub fn compose_contact_sheet_png(
             Rgba([220, 228, 245, 255]),
         );
     }
-    if let Some(parent) = output
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
-        std::fs::create_dir_all(parent)?;
-    }
+    let mut file = temporary_output(output)?;
     canvas
-        .save_with_format(output, ImageFormat::Png)
-        .map_err(|err| ExportError::Image(err.to_string()))
+        .write_to(file.as_file_mut(), ImageFormat::Png)
+        .map_err(|err| ExportError::Image(err.to_string()))?;
+    publish_output(file, output)
 }
 
 /// Run the complete contact-sheet workflow: sample evenly spaced frames with
@@ -941,6 +945,51 @@ mod tests {
             end_secs: 22.0,
             format,
         }
+    }
+
+    #[test]
+    fn failed_export_preserves_existing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut req = request(ExportFormat::CopyVideo);
+        req.output = dir.path().join("existing.mkv");
+        std::fs::write(&req.output, b"original").unwrap();
+        assert!(
+            run_ffmpeg_export(
+                &dir.path().join("missing"),
+                &req,
+                Duration::from_secs(1),
+                &AtomicBool::new(false)
+            )
+            .is_err()
+        );
+        assert_eq!(std::fs::read(&req.output).unwrap(), b"original");
+    }
+
+    #[test]
+    fn cancelled_export_skips_process_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut req = request(ExportFormat::CopyVideo);
+        req.output = dir.path().join("clip.mkv");
+        let result = run_ffmpeg_export(
+            &dir.path().join("missing"),
+            &req,
+            Duration::from_secs(1),
+            &AtomicBool::new(true),
+        );
+        assert!(matches!(result, Err(ExportError::Cancelled)));
+        assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+    }
+
+    #[test]
+    fn contact_sheet_export_preserves_existing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("sheet.png");
+        std::fs::write(&output, b"original").unwrap();
+        assert!(
+            compose_contact_sheet_png(&[], "Sheet", &[], ContactSheetGrid::ThreeByThree, &output)
+                .is_err()
+        );
+        assert_eq!(std::fs::read(output).unwrap(), b"original");
     }
 
     fn arg_strings(args: &[OsString]) -> Vec<String> {

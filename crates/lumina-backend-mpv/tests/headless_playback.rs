@@ -7,7 +7,7 @@
 //! clean shutdown.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError};
@@ -31,8 +31,27 @@ fn init_tracing() {
         .try_init();
 }
 
+fn ffmpeg_command() -> Command {
+    let mut cmd = Command::new("ffmpeg");
+    cmd.stdin(Stdio::null());
+    cmd
+}
+
+fn headless_engine_config(config: &Config) -> EngineConfig {
+    let mut engine_config = EngineConfig::from_config(config);
+    // Headless CI and container environments may lack ALSA/PipeWire/PulseAudio
+    // devices; force the null audio output so audio pipelines initialize cleanly
+    // and never fall through to thread-unsafe ao/sdl probing.
+    engine_config
+        .advanced
+        .extra_mpv_options
+        .entry("ao".to_string())
+        .or_insert_with(|| "null".to_string());
+    engine_config
+}
+
 fn ffmpeg_available() -> bool {
-    Command::new("ffmpeg")
+    ffmpeg_command()
         .arg("-version")
         .output()
         .map(|out| out.status.success())
@@ -40,8 +59,9 @@ fn ffmpeg_available() -> bool {
 }
 
 fn generate_test_video(path: &Path) {
-    let status = Command::new("ffmpeg")
+    let status = ffmpeg_command()
         .args([
+            "-nostdin",
             "-y",
             "-loglevel",
             "error",
@@ -85,8 +105,9 @@ fn generate_chaptered_video(path: &Path) {
          [CHAPTER]\nTIMEBASE=1/1000\nSTART=4000\nEND=6000\ntitle=Outro\n",
     )
     .unwrap();
-    let status = Command::new("ffmpeg")
+    let status = ffmpeg_command()
         .args([
+            "-nostdin",
             "-y",
             "-loglevel",
             "error",
@@ -133,16 +154,17 @@ fn generate_chaptered_video(path: &Path) {
     let _ = std::fs::remove_file(metadata_path);
 }
 
-fn generate_test_audio(path: &Path) {
-    let status = Command::new("ffmpeg")
+fn generate_test_audio_with_duration(path: &Path, duration_secs: &str) {
+    let status = ffmpeg_command()
         .args([
+            "-nostdin",
             "-y",
             "-loglevel",
             "error",
             "-f",
             "lavfi",
             "-i",
-            "sine=frequency=330:duration=1.5",
+            &format!("sine=frequency=330:duration={duration_secs}"),
             "-c:a",
             "aac",
             "-b:a",
@@ -156,6 +178,10 @@ fn generate_test_audio(path: &Path) {
         "ffmpeg failed to generate {}",
         path.display()
     );
+}
+
+fn generate_test_audio(path: &Path) {
+    generate_test_audio_with_duration(path, "1.5");
 }
 
 fn wait_for_event<F>(
@@ -242,7 +268,7 @@ fn auto_renderer_loads_plays_seeks_and_shuts_down() {
     generate_test_video(&video);
 
     let config = Config::default();
-    let mut engine_config = EngineConfig::from_config(&config);
+    let mut engine_config = headless_engine_config(&config);
     engine_config.initial_viewport = (320, 180);
     engine_config.volume = 80.0;
     engine_config.speed = 1.0;
@@ -493,7 +519,7 @@ fn software_fallback_renders_bgra_frames_and_resizes() {
     let video = dir.path().join("smoke.mp4");
     generate_test_video(&video);
 
-    let mut engine_config = EngineConfig::from_config(&Config::default());
+    let mut engine_config = headless_engine_config(&Config::default());
     engine_config.initial_viewport = (160, 90);
     engine_config.force_software_renderer = true;
     engine_config.hwdec = lumina_core::HwDecMode::Off;
@@ -516,7 +542,12 @@ fn software_fallback_renders_bgra_frames_and_resizes() {
     assert_frame_has_content(&first, 160, 90);
     // Software output must be opaque BGRA (alpha forced to 255).
     assert!(
-        first.pixels.chunks_exact(4).all(|pixel| pixel[3] == 255),
+        first
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| pixel[3] == 255),
         "software frames must have opaque alpha"
     );
     println!(
@@ -557,7 +588,14 @@ fn software_fallback_renders_bgra_frames_and_resizes() {
     })
     .expect("frame after resize");
     assert_frame_has_content(&resized, 240, 136);
-    assert!(resized.pixels.chunks_exact(4).all(|pixel| pixel[3] == 255));
+    assert!(
+        resized
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| pixel[3] == 255)
+    );
 
     // Stats report the software renderer name.
     let stats = wait_for_event(&events, Duration::from_secs(5), |event| {
@@ -583,7 +621,7 @@ fn audio_only_file_reports_no_video_and_produces_no_frames() {
     let audio = dir.path().join("tone.m4a");
     generate_test_audio(&audio);
 
-    let mut engine_config = EngineConfig::from_config(&Config::default());
+    let mut engine_config = headless_engine_config(&Config::default());
     engine_config.initial_viewport = (160, 90);
     engine_config.force_software_renderer = true;
     let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
@@ -685,28 +723,11 @@ fn visualizer_analysis_tracks_enabled_flag_while_playing_audio() {
     }
     let dir = tempfile::tempdir().unwrap();
     let audio = dir.path().join("visualizer.m4a");
-    let status = Command::new("ffmpeg")
-        .args([
-            "-y",
-            "-loglevel",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=frequency=330:duration=4",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "96k",
-        ])
-        .arg(&audio)
-        .status()
-        .expect("failed to run ffmpeg");
-    assert!(status.success());
+    generate_test_audio_with_duration(&audio, "4");
 
     let mut config = Config::default();
     config.appearance.visualizer_mode = lumina_core::VisualizerMode::Off;
-    let mut engine_config = EngineConfig::from_config(&config);
+    let mut engine_config = headless_engine_config(&config);
     engine_config.initial_viewport = (160, 90);
     engine_config.force_software_renderer = true;
     let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
@@ -780,7 +801,7 @@ fn crossfade_gain_scales_volume_without_spurious_volume_events() {
     let audio = dir.path().join("crossfade.m4a");
     generate_test_audio(&audio);
 
-    let mut engine_config = EngineConfig::from_config(&Config::default());
+    let mut engine_config = headless_engine_config(&Config::default());
     engine_config.initial_viewport = (160, 90);
     engine_config.force_software_renderer = true;
     let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
@@ -840,7 +861,7 @@ fn subtitle_style_and_hwdec_switching_execute_cleanly() {
     let video = dir.path().join("style.mp4");
     generate_test_video(&video);
 
-    let mut engine_config = EngineConfig::from_config(&Config::default());
+    let mut engine_config = headless_engine_config(&Config::default());
     engine_config.initial_viewport = (160, 90);
     engine_config.force_software_renderer = true;
     let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
@@ -915,7 +936,7 @@ fn chapters_ab_loop_frame_step_screenshots_and_video_audio_controls() {
     let video = dir.path().join("chapters.mkv");
     generate_chaptered_video(&video);
 
-    let mut engine_config = EngineConfig::from_config(&Config::default());
+    let mut engine_config = headless_engine_config(&Config::default());
     engine_config.initial_viewport = (160, 90);
     engine_config.force_software_renderer = true;
     let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
@@ -1144,7 +1165,14 @@ fn thumbnail_service_renders_caches_and_shuts_down() {
     assert_eq!(frame.height, 112);
     assert_eq!(frame.pixels.len(), (200 * 112 * 4) as usize);
     // Opaque BGRA and non-uniform test pattern content.
-    assert!(frame.pixels.chunks_exact(4).all(|px| px[3] == 255));
+    assert!(
+        frame
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|px| px[3] == 255)
+    );
     let first = frame.pixels[0];
     assert!(
         frame.pixels.iter().step_by(257).any(|&byte| byte != first),
@@ -1198,6 +1226,68 @@ fn thumbnail_service_renders_caches_and_shuts_down() {
     assert!(service.request(&source, 0.0, 3.0).is_none());
 }
 
+#[cfg(unix)]
+#[test]
+fn non_utf8_local_path_plays_and_renders_thumbnail() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    init_tracing();
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let name = OsString::from_vec(b"non-utf8-\xff-clip.mp4".to_vec());
+    let video = dir.path().join(name);
+    generate_test_video(&video);
+    let source = MediaSource::LocalPath(video);
+
+    let mut engine_config = headless_engine_config(&Config::default());
+    engine_config.initial_viewport = (160, 90);
+    engine_config.force_software_renderer = true;
+    let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
+    let events = backend.subscribe_events();
+    let frame_rx = backend.subscribe_frames();
+    backend
+        .send_command(PlaybackCommand::Load {
+            source: source.clone(),
+            start_position_secs: None,
+        })
+        .unwrap();
+    let loaded = wait_for_event(&events, Duration::from_secs(10), |event| {
+        matches!(event, PlaybackEvent::MediaLoaded(_))
+    })
+    .expect("non-UTF-8 media should load in libmpv");
+    let PlaybackEvent::MediaLoaded(metadata) = loaded else {
+        unreachable!()
+    };
+    assert!(metadata.has_video && metadata.has_audio);
+    let frame = wait_for_frame(&backend, &frame_rx, 0, Duration::from_secs(10))
+        .expect("first frame from non-UTF-8 path");
+    assert_frame_has_content(&frame, 160, 90);
+    backend.shutdown();
+
+    let service = ThumbnailService::new();
+    assert!(service.request(&source, 1.0, 3.0).is_none());
+    let thumbnail = service
+        .recv_timeout(Duration::from_secs(10))
+        .expect("thumbnail from non-UTF-8 path");
+    assert_eq!(thumbnail.width, 200);
+    assert_eq!(thumbnail.height, 112);
+    assert!(
+        thumbnail
+            .pixels
+            .iter()
+            .step_by(101)
+            .copied()
+            .max()
+            .unwrap_or(0)
+            > 32
+    );
+    service.shutdown();
+}
+
 #[test]
 fn invalid_media_reports_error_and_engine_stays_alive() {
     init_tracing();
@@ -1205,7 +1295,7 @@ fn invalid_media_reports_error_and_engine_stays_alive() {
     let bogus = dir.path().join("not-a-video.mp4");
     std::fs::write(&bogus, b"definitely not an mp4 file").unwrap();
 
-    let mut engine_config = EngineConfig::from_config(&Config::default());
+    let mut engine_config = headless_engine_config(&Config::default());
     engine_config.force_software_renderer = true;
     let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
     let events = backend.subscribe_events();
@@ -1241,7 +1331,7 @@ fn live_network_config_update_is_applied_and_playback_continues() {
     let video = dir.path().join("network.mp4");
     generate_test_video(&video);
 
-    let mut engine_config = EngineConfig::from_config(&Config::default());
+    let mut engine_config = headless_engine_config(&Config::default());
     engine_config.initial_viewport = (160, 90);
     engine_config.force_software_renderer = true;
     let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
@@ -1291,7 +1381,7 @@ fn phase5_av_controls_subtitle_styling_normalization_and_audio_devices() {
     let video = dir.path().join("phase5.mp4");
     generate_test_video(&video);
 
-    let mut engine_config = EngineConfig::from_config(&Config::default());
+    let mut engine_config = headless_engine_config(&Config::default());
     engine_config.initial_viewport = (160, 90);
     engine_config.force_software_renderer = true;
     let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
@@ -1454,7 +1544,7 @@ fn extra_mpv_options_apply_and_blocklist_protects_core_options() {
             .insert(name.into(), value.into());
     }
 
-    let mut engine_config = EngineConfig::from_config(&config);
+    let mut engine_config = headless_engine_config(&config);
     engine_config.initial_viewport = (160, 90);
     engine_config.force_software_renderer = true;
     let backend = MpvBackend::spawn(engine_config).expect("spawn with extra mpv options");
@@ -1518,7 +1608,7 @@ fn phase6_shaders_enhancements_visibility_sub_seek_languages_and_stats() {
     config.video.deband = true;
     config.audio.preferred_languages = "ja,en".into();
     config.subtitles.preferred_languages = "zh,en".into();
-    let mut engine_config = EngineConfig::from_config(&config);
+    let mut engine_config = headless_engine_config(&config);
     engine_config.initial_viewport = (160, 90);
     engine_config.force_software_renderer = true;
 
@@ -1652,7 +1742,7 @@ fn audiophile_replaygain_gapless_eq_and_channel_mix_apply_cleanly() {
     config.audio.replaygain_preamp_db = 3.0;
     config.audio.gapless_audio_mode = GaplessAudioMode::On;
     config.audio.channel_mix = AudioChannelMix::StereoDownmix;
-    let mut engine_config = EngineConfig::from_config(&config);
+    let mut engine_config = headless_engine_config(&config);
     engine_config.initial_viewport = (160, 90);
     engine_config.force_software_renderer = true;
     let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
@@ -1769,7 +1859,7 @@ fn video_crop_filters_render_and_compose_with_flips() {
     let video = dir.path().join("crop.mp4");
     generate_test_video(&video);
 
-    let mut engine_config = EngineConfig::from_config(&Config::default());
+    let mut engine_config = headless_engine_config(&Config::default());
     engine_config.initial_viewport = (160, 90);
     engine_config.force_software_renderer = true;
     engine_config.hwdec = lumina_core::HwDecMode::Off;
@@ -1952,4 +2042,67 @@ fn clip_export_runs_on_generated_media_and_honors_cancellation() {
         decoded.dimensions(),
         contact_sheet_dimensions(ContactSheetGrid::ThreeByThree)
     );
+}
+
+#[test]
+fn rapid_media_switch_suppresses_stale_backend_events() {
+    init_tracing();
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("rapid-a.m4a");
+    let second = dir.path().join("rapid-b.m4a");
+    generate_test_audio_with_duration(&first, "2.5");
+    generate_test_audio_with_duration(&second, "4.5");
+
+    let mut engine_config = headless_engine_config(&Config::default());
+    engine_config.initial_viewport = (160, 90);
+    engine_config.force_software_renderer = true;
+    let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
+    let events = backend.subscribe_events();
+
+    load(&backend, &first, None);
+    // Let the first load start producing events, then switch rapidly.
+    std::thread::sleep(Duration::from_millis(80));
+    load(&backend, &second, None);
+
+    let marker = wait_for_event(&events, Duration::from_secs(10), |event| {
+        matches!(
+            event,
+            PlaybackEvent::LoadStarted { source }
+                if *source == MediaSource::LocalPath(second.clone())
+        )
+    })
+    .expect("LoadStarted marker for second file");
+    println!("second load marker: {marker:?}");
+
+    let loaded = wait_for_event(&events, Duration::from_secs(10), |event| {
+        matches!(event, PlaybackEvent::MediaLoaded(_))
+    })
+    .expect("MediaLoaded for second file");
+    let PlaybackEvent::MediaLoaded(metadata) = loaded else {
+        unreachable!()
+    };
+    assert!(
+        (metadata.duration_secs - 4.5).abs() < 0.5,
+        "stale MediaLoaded from first file leaked after switch: {metadata:?}"
+    );
+
+    // No delayed events from the replaced first file may surface afterwards.
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+        match events.recv_timeout(remaining) {
+            Ok(PlaybackEvent::MediaLoaded(stale)) => {
+                panic!("stale MediaLoaded after rapid switch: {stale:?}")
+            }
+            Ok(PlaybackEvent::LoadStarted { .. }) => {
+                panic!("unexpected extra LoadStarted after second marker")
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    backend.shutdown();
 }

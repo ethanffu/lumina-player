@@ -123,6 +123,7 @@ fn sample_tracks() -> Vec<(TrackInfo, TrackInfo)> {
                 codec: Some("aac".into()),
                 selected: true,
                 external: false,
+                external_filename: None,
                 default: true,
             },
             TrackInfo {
@@ -133,6 +134,7 @@ fn sample_tracks() -> Vec<(TrackInfo, TrackInfo)> {
                 codec: Some("subrip".into()),
                 selected: false,
                 external: false,
+                external_filename: None,
                 default: false,
             },
         ),
@@ -145,6 +147,7 @@ fn sample_tracks() -> Vec<(TrackInfo, TrackInfo)> {
                 codec: Some("aac".into()),
                 selected: false,
                 external: false,
+                external_filename: None,
                 default: false,
             },
             TrackInfo {
@@ -155,6 +158,7 @@ fn sample_tracks() -> Vec<(TrackInfo, TrackInfo)> {
                 codec: Some("ass".into()),
                 selected: false,
                 external: true,
+                external_filename: None,
                 default: false,
             },
         ),
@@ -164,6 +168,20 @@ fn sample_tracks() -> Vec<(TrackInfo, TrackInfo)> {
 fn tracks_event() -> PlaybackEvent {
     let (audio, subtitle): (Vec<_>, Vec<_>) = sample_tracks().into_iter().unzip();
     PlaybackEvent::TracksUpdated { audio, subtitle }
+}
+
+fn subtitle_track_info(id: i64, external_filename: Option<&Path>, selected: bool) -> TrackInfo {
+    TrackInfo {
+        id,
+        track_type: TrackType::Subtitle,
+        title: None,
+        lang: None,
+        codec: None,
+        selected,
+        external: external_filename.is_some(),
+        external_filename: external_filename.map(Path::to_path_buf),
+        default: false,
+    }
 }
 
 // ------------------------------------------------------------------
@@ -1153,6 +1171,7 @@ fn update_config_persists_and_emits_live_commands() {
         vec![
             PlaybackCommand::SetHwDecMode(HwDecMode::NvDec),
             PlaybackCommand::UpdateSubtitleStyle(next.subtitles.clone()),
+            PlaybackCommand::SetSubtitleCodepage("utf-8".into()),
             PlaybackCommand::SetVolume(55.0),
             PlaybackCommand::SetSpeed(1.5),
             PlaybackCommand::SetDeinterlace(next.video.deinterlace),
@@ -2083,7 +2102,7 @@ fn screenshot_controller_and_events() {
     let _ = h.drain_commands();
     h.controller.take_screenshot(ScreenshotMode::Video);
     let command = h.take_command().unwrap();
-    match command {
+    let first_path = match command {
         PlaybackCommand::TakeScreenshot { path, mode } => {
             assert_eq!(mode, ScreenshotMode::Video);
             assert_eq!(path.parent(), Some(dir.path()));
@@ -2094,9 +2113,20 @@ fn screenshot_controller_and_events() {
                     .to_string_lossy()
                     .starts_with("movie")
             );
+            path
         }
         other => panic!("expected TakeScreenshot, got {other:?}"),
-    }
+    };
+    // A second request in the same second must reserve a distinct path even
+    // before the backend writes the first screenshot.
+    h.controller.take_screenshot(ScreenshotMode::Video);
+    let second_path = match h.take_command().unwrap() {
+        PlaybackCommand::TakeScreenshot { path, .. } => path,
+        other => panic!("expected TakeScreenshot, got {other:?}"),
+    };
+    assert_ne!(first_path, second_path);
+    assert!(first_path.is_file());
+    assert!(second_path.is_file());
 
     let events = h
         .controller
@@ -3403,6 +3433,15 @@ fn subtitle_study_transcript_sentence_repeat_encoding_and_delay_writeback() {
         h.drain_commands()
             .contains(&PlaybackCommand::AddExternalSubtitle(srt.clone()))
     );
+    assert!(
+        h.controller.subtitle_document().is_none(),
+        "manual add must wait for libmpv track info"
+    );
+    h.controller
+        .handle_backend_event(PlaybackEvent::TracksUpdated {
+            audio: Vec::new(),
+            subtitle: vec![subtitle_track_info(20, Some(&srt), true)],
+        });
     assert_eq!(h.controller.subtitle_document().unwrap().cues.len(), 2);
     h.controller
         .handle_backend_event(PlaybackEvent::PositionChanged {
@@ -3460,8 +3499,13 @@ fn subtitle_study_transcript_sentence_repeat_encoding_and_delay_writeback() {
     let gbk_srt = dir.path().join("gbk.srt");
     let (gbk_bytes, _, _) = encoding_rs::GB18030.encode("1\n00:00:00,000 --> 00:00:01,000\n你好\n");
     std::fs::write(&gbk_srt, gbk_bytes.as_ref()).unwrap();
-    h.controller.add_external_subtitle(gbk_srt);
+    h.controller.add_external_subtitle(gbk_srt.clone());
     let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::TracksUpdated {
+            audio: Vec::new(),
+            subtitle: vec![subtitle_track_info(21, Some(&gbk_srt), true)],
+        });
     let events = h.controller.set_subtitle_codepage("GBK");
     assert_eq!(h.controller.subtitle_codepage(), "gb18030");
     assert_eq!(
@@ -3475,6 +3519,170 @@ fn subtitle_study_transcript_sentence_repeat_encoding_and_delay_writeback() {
     assert!(events.iter().any(
         |event| matches!(event, ControllerEvent::Osd(message) if message.contains("encoding"))
     ));
+}
+
+#[test]
+fn subtitle_transcript_and_delay_writeback_bind_to_selected_mpv_external_track() {
+    let dir = tempfile::tempdir().unwrap();
+    let media = media_file(dir.path(), "movie.mp4");
+    let srt_a = dir.path().join("movie.a.srt");
+    let srt_b = dir.path().join("movie.b.srt");
+    let content_a = "1\n00:00:01,000 --> 00:00:02,000\nFrom A\n";
+    let content_b = "1\n00:00:02,000 --> 00:00:03,000\nFrom B\n";
+    std::fs::write(&srt_a, content_a).unwrap();
+    std::fs::write(&srt_b, content_b).unwrap();
+
+    let mut h = Harness::new(config());
+    h.controller
+        .load_playlist_and_play(vec![MediaSource::LocalPath(media)], 0);
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "movie.mp4",
+            120.0,
+            true,
+        )));
+    let _ = h.drain_commands();
+    // Auto-discovery must not guess the transcript before mpv selects a track.
+    assert!(h.controller.subtitle_document().is_none());
+    assert!(!h.controller.can_save_subtitle_delay());
+
+    let external_b = subtitle_track_info(12, Some(&srt_b), true);
+    h.controller
+        .handle_backend_event(PlaybackEvent::TracksUpdated {
+            audio: Vec::new(),
+            subtitle: vec![external_b.clone()],
+        });
+    assert_eq!(h.controller.loaded_subtitle_path(), Some(srt_b.as_path()));
+    assert_eq!(
+        h.controller.subtitle_document().unwrap().cues[0].text,
+        "From B"
+    );
+    h.controller.set_subtitle_delay(0.5);
+    let _ = h.drain_commands();
+    assert!(h.controller.can_save_subtitle_delay());
+
+    // Switching to an embedded/internal subtitle clears transcript + writeback.
+    let internal = subtitle_track_info(10, None, true);
+    h.controller
+        .handle_backend_event(PlaybackEvent::TracksUpdated {
+            audio: Vec::new(),
+            subtitle: vec![internal],
+        });
+    assert_eq!(h.controller.snapshot().active_subtitle_track, Some(10));
+    assert!(h.controller.subtitle_document().is_none());
+    assert!(h.controller.loaded_subtitle_path().is_none());
+    assert!(!h.controller.can_save_subtitle_delay());
+    let before = std::fs::read(&srt_b).unwrap();
+    let events = h.controller.save_subtitle_delay_to_srt();
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, ControllerEvent::Osd(message) if message.contains("Failed") || message.contains("No external")))
+    );
+    assert_eq!(std::fs::read(&srt_b).unwrap(), before);
+
+    // Re-select B, then mpv disables subtitles: transcript + writeback clear.
+    h.controller
+        .handle_backend_event(PlaybackEvent::TracksUpdated {
+            audio: Vec::new(),
+            subtitle: vec![external_b],
+        });
+    assert_eq!(h.controller.loaded_subtitle_path(), Some(srt_b.as_path()));
+    h.controller
+        .handle_backend_event(PlaybackEvent::TracksUpdated {
+            audio: Vec::new(),
+            subtitle: vec![subtitle_track_info(12, Some(&srt_b), false)],
+        });
+    assert!(h.controller.subtitle_document().is_none());
+    assert!(!h.controller.can_save_subtitle_delay());
+
+    // Manual add also waits for mpv track info; the actually selected external
+    // track wins over the added file.
+    h.controller.add_external_subtitle(srt_a.clone());
+    assert!(
+        h.drain_commands()
+            .contains(&PlaybackCommand::AddExternalSubtitle(srt_a.clone()))
+    );
+    assert!(h.controller.subtitle_document().is_none());
+    h.controller
+        .handle_backend_event(PlaybackEvent::TracksUpdated {
+            audio: Vec::new(),
+            subtitle: vec![
+                subtitle_track_info(13, Some(&srt_a), false),
+                subtitle_track_info(14, Some(&srt_b), true),
+            ],
+        });
+    assert_eq!(h.controller.loaded_subtitle_path(), Some(srt_b.as_path()));
+    assert_eq!(
+        h.controller.subtitle_document().unwrap().cues[0].text,
+        "From B"
+    );
+
+    // Delay writeback hits the selected external B, never the unselected A.
+    h.controller.set_subtitle_delay(1.0);
+    let _ = h.drain_commands();
+    let events = h.controller.save_subtitle_delay_to_srt();
+    assert!(events.iter().any(
+        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("saved to .srt"))
+    ));
+    assert!(
+        std::fs::read_to_string(&srt_b)
+            .unwrap()
+            .contains("00:00:03,000 --> 00:00:04,000")
+    );
+    assert_eq!(std::fs::read_to_string(&srt_a).unwrap(), content_a);
+
+    // Disabling explicitly via the controller also clears the transcript.
+    h.controller.set_subtitle_track(None);
+    let _ = h.drain_commands();
+    assert!(h.controller.subtitle_document().is_none());
+    assert!(!h.controller.can_save_subtitle_delay());
+}
+
+#[test]
+fn update_config_codepage_change_reparses_selected_transcript() {
+    let dir = tempfile::tempdir().unwrap();
+    let media = media_file(dir.path(), "gbk.mp4");
+    let srt = dir.path().join("gbk.srt");
+    let (gbk_bytes, _, _) = encoding_rs::GB18030.encode("1\n00:00:01,000 --> 00:00:02,000\n你好\n");
+    std::fs::write(&srt, gbk_bytes.as_ref()).unwrap();
+
+    let mut cfg = config();
+    cfg.subtitles.codepage = "utf-8".into();
+    let mut h = Harness::new(cfg);
+    h.controller
+        .load_playlist_and_play(vec![MediaSource::LocalPath(media)], 0);
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("gbk.mp4", 120.0, true)));
+    h.controller
+        .handle_backend_event(PlaybackEvent::TracksUpdated {
+            audio: Vec::new(),
+            subtitle: vec![subtitle_track_info(20, Some(&srt), true)],
+        });
+    let _ = h.drain_commands();
+    assert_ne!(
+        h.controller.subtitle_document().unwrap().cues[0].text,
+        "你好"
+    );
+
+    h.controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 1.0,
+            duration: 120.0,
+        });
+    assert_eq!(h.controller.active_subtitle_cue_index(), Some(0));
+    let mut next = h.controller.config().clone();
+    next.subtitles.codepage = "GBK".into();
+    let _ = h.controller.update_config(next).unwrap();
+    assert!(
+        h.drain_commands()
+            .contains(&PlaybackCommand::SetSubtitleCodepage("gb18030".into()))
+    );
+    assert_eq!(
+        h.controller.subtitle_document().unwrap().cues[0].text,
+        "你好"
+    );
+    assert_eq!(h.controller.active_subtitle_cue_index(), Some(0));
 }
 
 #[test]
@@ -3497,8 +3705,13 @@ fn segment_bookmarks_from_ab_loop_and_cue_load_as_ab_loop() {
             true,
         )));
     let _ = h.drain_commands();
-    h.controller.add_external_subtitle(srt);
+    h.controller.add_external_subtitle(srt.clone());
     let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::TracksUpdated {
+            audio: Vec::new(),
+            subtitle: vec![subtitle_track_info(22, Some(&srt), true)],
+        });
     h.controller
         .handle_backend_event(PlaybackEvent::PositionChanged {
             position: 12.0,
@@ -4284,6 +4497,7 @@ fn tracks_updated_prefers_selected_audio_and_follows_external_subtitle() {
             codec: None,
             selected: false,
             external: false,
+            external_filename: None,
             default: true,
         },
         TrackInfo {
@@ -4294,6 +4508,7 @@ fn tracks_updated_prefers_selected_audio_and_follows_external_subtitle() {
             codec: None,
             selected: true,
             external: false,
+            external_filename: None,
             default: false,
         },
     ];
@@ -4305,6 +4520,7 @@ fn tracks_updated_prefers_selected_audio_and_follows_external_subtitle() {
         codec: None,
         selected: false,
         external: false,
+        external_filename: None,
         default: false,
     };
     state.on_event(PlaybackEvent::TracksUpdated {
@@ -4323,6 +4539,7 @@ fn tracks_updated_prefers_selected_audio_and_follows_external_subtitle() {
         codec: None,
         selected: true,
         external: true,
+        external_filename: None,
         default: false,
     };
     state.on_event(PlaybackEvent::TracksUpdated {
@@ -4692,4 +4909,499 @@ fn add_current_to_playlist_preserves_cue_range() {
     assert_eq!(items[0].start_secs, Some(60.0));
     assert_eq!(items[0].end_secs, Some(105.0));
     assert_eq!(items[0].duration_secs, Some(45.0));
+}
+
+// ------------------------------------------------------------------
+// Playback queue, opening and CUE regression coverage
+// ------------------------------------------------------------------
+
+#[test]
+fn explicit_missing_or_unrecognized_file_never_opens_siblings() {
+    let dir = tempfile::tempdir().unwrap();
+    media_file(dir.path(), "sibling.mp4");
+    let notes = dir.path().join("notes.txt");
+    std::fs::write(&notes, b"x").unwrap();
+    let missing = dir.path().join("missing.mp4");
+
+    let mut h = Harness::new(config());
+    let events = h.controller.open_source(MediaSource::LocalPath(missing));
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, ControllerEvent::Osd(message) if message.contains("File not found"))),
+        "expected missing-file OSD, got {events:?}"
+    );
+    assert!(h.controller.playlist().is_empty());
+    assert!(h.controller.snapshot().source.is_none());
+    assert!(h.drain_commands().is_empty());
+
+    let events = h.controller.open_source(MediaSource::LocalPath(notes));
+    assert!(
+        events.iter().any(
+            |event| matches!(event, ControllerEvent::Osd(message) if message.contains("Unsupported"))
+        ),
+        "expected unsupported-file OSD, got {events:?}"
+    );
+    assert!(h.controller.playlist().is_empty());
+    assert!(h.controller.snapshot().source.is_none());
+    assert!(h.drain_commands().is_empty());
+}
+
+#[test]
+fn explicit_batches_and_directories_do_not_duplicate_siblings() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = std::fs::canonicalize(dir.path()).unwrap();
+    let a = media_file(&dir, "a.mp4");
+    let b = media_file(&dir, "b.mkv");
+    let c = media_file(&dir, "c.mp3");
+
+    // Explicit multi-file invocation keeps only the named entries.
+    let mut h = Harness::new(config());
+    let events = h.controller.open_sources(vec![
+        MediaSource::LocalPath(a.clone()),
+        MediaSource::LocalPath(b.clone()),
+    ]);
+    assert!(events.contains(&ControllerEvent::PlaylistChanged));
+    let titles: Vec<_> = h
+        .controller
+        .playlist()
+        .items()
+        .iter()
+        .map(|item| item.title.clone())
+        .collect();
+    assert_eq!(titles, vec!["a.mp4", "b.mkv"]);
+    assert_eq!(h.controller.playlist().current_index(), Some(0));
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::Load {
+            source: MediaSource::LocalPath(a.clone()),
+            start_position_secs: None,
+        })
+    );
+
+    // Directory + explicit file from that directory deduplicates the overlap.
+    let mut h = Harness::new(config());
+    h.controller.open_sources(vec![
+        MediaSource::LocalPath(dir.clone()),
+        MediaSource::LocalPath(b.clone()),
+    ]);
+    assert_eq!(h.controller.playlist().len(), 3);
+    assert_eq!(
+        h.controller
+            .playlist()
+            .items()
+            .iter()
+            .map(|item| item.title.clone())
+            .collect::<Vec<_>>(),
+        vec!["a.mp4", "b.mkv", "c.mp3"]
+    );
+
+    // Enqueuing a directory plus an explicit duplicate sibling also dedups.
+    let mut h = Harness::new(config());
+    h.controller.enqueue_sources(vec![
+        MediaSource::LocalPath(dir.clone()),
+        MediaSource::LocalPath(c),
+    ]);
+    assert_eq!(h.controller.playlist().len(), 3);
+    assert_eq!(h.controller.playlist().current_index(), Some(0));
+
+    // Single-file discovery still keeps the sibling queue behavior.
+    let mut h = Harness::new(config());
+    h.controller.open_source(MediaSource::LocalPath(b.clone()));
+    assert_eq!(h.controller.playlist().len(), 3);
+    assert_eq!(h.controller.playlist().current_index(), Some(1));
+}
+
+#[test]
+fn repeated_stop_and_stop_then_remove_or_clear_preserve_resume() {
+    fn loaded_with_position(source: &str, position: f64) -> Harness {
+        let mut h = Harness::new(config());
+        h.controller
+            .load_playlist_and_play(vec![MediaSource::Uri(source.into())], 0);
+        let _ = h.drain_commands();
+        h.controller
+            .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("movie", 100.0, true)));
+        h.controller
+            .handle_backend_event(PlaybackEvent::PositionChanged {
+                position,
+                duration: 100.0,
+            });
+        let _ = h.drain_commands();
+        h
+    }
+
+    // Repeated stop must not overwrite the saved resume position with 0.
+    let source = "https://x/repeat-stop.mkv";
+    let uri = MediaSource::Uri(source.into()).storage_uri();
+    let mut h = loaded_with_position(source, 25.0);
+    h.controller.stop();
+    let _ = h.drain_commands();
+    assert_eq!(h.controller.db().resume_position(&uri).unwrap(), Some(25.0));
+    assert!(h.controller.stop().is_empty());
+    assert_eq!(h.controller.db().resume_position(&uri).unwrap(), Some(25.0));
+
+    // Clearing the queue after stop must keep the resume position.
+    let events = h.controller.clear_playlist();
+    assert!(events.contains(&ControllerEvent::PlaylistChanged));
+    assert_eq!(h.controller.db().resume_position(&uri).unwrap(), Some(25.0));
+
+    // Removing the stopped queue entry must keep the resume position too.
+    let source = "https://x/remove-stop.mkv";
+    let uri = MediaSource::Uri(source.into()).storage_uri();
+    let mut h = loaded_with_position(source, 33.0);
+    h.controller.stop();
+    let _ = h.drain_commands();
+    h.controller.remove_playlist_item(0);
+    assert_eq!(h.controller.db().resume_position(&uri).unwrap(), Some(33.0));
+}
+
+#[test]
+fn cue_seek_and_restart_are_constrained_to_active_range() {
+    let source = MediaSource::Uri("https://x/album.flac".into());
+    let item = PlaylistItem {
+        source,
+        title: "Track Two".into(),
+        duration_secs: Some(60.0),
+        start_secs: Some(60.0),
+        end_secs: Some(120.0),
+    };
+    let mut h = Harness::new(config());
+    h.controller.open_resolved_items(vec![item], false);
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "full album",
+            240.0,
+            false,
+        )));
+    let _ = h.drain_commands();
+
+    h.controller.seek_absolute(10.0);
+    assert_eq!(h.take_command(), Some(PlaybackCommand::SeekAbsolute(60.0)));
+    assert_eq!(h.controller.snapshot().position, 60.0);
+
+    h.controller.seek_absolute(999.0);
+    assert_eq!(h.take_command(), Some(PlaybackCommand::SeekAbsolute(120.0)));
+    assert_eq!(h.controller.snapshot().position, 120.0);
+
+    h.controller.seek_relative(-200.0);
+    assert_eq!(h.take_command(), Some(PlaybackCommand::SeekAbsolute(60.0)));
+
+    h.controller.seek_absolute(90.0);
+    let _ = h.take_command();
+    h.controller.previous_track();
+    assert_eq!(h.take_command(), Some(PlaybackCommand::SeekAbsolute(60.0)));
+    assert_eq!(h.controller.snapshot().position, 60.0);
+}
+
+#[test]
+fn cue_progress_does_not_overwrite_full_file_resume() {
+    let source = MediaSource::Uri("https://x/cue-album.flac".into());
+    let uri = source.storage_uri();
+    let db = LibraryDb::open_in_memory().unwrap();
+    db.save_position(&uri, "full album", 42.0, 240.0, Some(1), Some(2), None)
+        .unwrap();
+    let mut h = Harness::with_db(db, config());
+    let items = vec![
+        PlaylistItem {
+            source: source.clone(),
+            title: "Track One".into(),
+            duration_secs: Some(60.0),
+            start_secs: Some(0.0),
+            end_secs: Some(60.0),
+        },
+        PlaylistItem {
+            source: source.clone(),
+            title: "Track Two".into(),
+            duration_secs: Some(60.0),
+            start_secs: Some(60.0),
+            end_secs: Some(120.0),
+        },
+    ];
+    h.controller.open_resolved_items(items, false);
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "full album",
+            240.0,
+            false,
+        )));
+    // Periodic position writes (>=5s) while playing a CUE track.
+    for position in [6.0, 12.0, 18.0, 24.0] {
+        h.controller
+            .handle_backend_event(PlaybackEvent::PositionChanged {
+                position,
+                duration: 240.0,
+            });
+    }
+    h.controller.pause();
+    h.controller.stop();
+    let entry = h.controller.db().get_resume(&uri).unwrap().unwrap();
+    assert_eq!(entry.position_secs, 42.0);
+    assert_eq!(entry.audio_track, Some(1));
+    assert_eq!(entry.subtitle_track, Some(2));
+    assert!(!h.controller.db().is_watched(&uri).unwrap());
+
+    // Natural EOF of a CUE range must not mark the backing file watched or
+    // reset its saved full-file position either.
+    let source = MediaSource::Uri("https://x/cue-eof.flac".into());
+    let uri = source.storage_uri();
+    let db = LibraryDb::open_in_memory().unwrap();
+    db.save_position(&uri, "full album", 42.0, 240.0, None, None, None)
+        .unwrap();
+    let mut h = Harness::with_db(db, config());
+    h.controller.open_resolved_items(
+        vec![PlaylistItem {
+            source,
+            title: "Short Track".into(),
+            duration_secs: Some(30.0),
+            start_secs: Some(0.0),
+            end_secs: Some(30.0),
+        }],
+        false,
+    );
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "full album",
+            240.0,
+            false,
+        )));
+    h.controller.handle_backend_event(PlaybackEvent::EndOfFile {
+        reason: EofReason::Eof,
+    });
+    assert_eq!(h.controller.db().resume_position(&uri).unwrap(), Some(42.0));
+    assert!(!h.controller.db().is_watched(&uri).unwrap());
+}
+
+#[test]
+fn queue_reset_clears_profile_overrides_in_backend() {
+    use crate::profiles::{PlaybackProfile, ProfileConditions, ProfileOverrides};
+
+    let mut cfg = config();
+    cfg.auto_profiles_enabled = false;
+    cfg.video.deband = false;
+    cfg.speed = 1.0;
+    cfg.profiles.push(PlaybackProfile::new(
+        "Cinema",
+        ProfileConditions::default(),
+        ProfileOverrides {
+            deband: Some(true),
+            speed: Some(1.5),
+            shaders: Some(vec!["/tmp/cinema.glsl".into()]),
+            ..ProfileOverrides::default()
+        },
+    ));
+    let mut h = Harness::new(cfg);
+    h.controller
+        .load_playlist_and_play(vec![MediaSource::Uri("https://x/movie.mkv".into())], 0);
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("movie", 100.0, true)));
+    let _ = h.drain_commands();
+    h.controller.apply_profile("Cinema");
+    let _ = h.drain_commands();
+    assert!(h.controller.snapshot().deband);
+    assert_eq!(h.controller.snapshot().speed, 1.5);
+
+    h.controller.clear_playlist();
+    let commands = h.drain_commands();
+    assert!(commands.contains(&PlaybackCommand::Stop));
+    assert!(commands.contains(&PlaybackCommand::SetDeband(false)));
+    assert!(commands.contains(&PlaybackCommand::SetSpeed(1.0)));
+    assert!(commands.contains(&PlaybackCommand::SetGlslShaders(Vec::new())));
+    let snapshot = h.controller.snapshot();
+    assert!(!snapshot.deband);
+    assert_eq!(snapshot.speed, 1.0);
+    assert_eq!(snapshot.active_profile, None);
+}
+
+#[test]
+fn profile_exit_restores_prior_session_equalizer() {
+    use crate::profiles::{PlaybackProfile, ProfileConditions, ProfileOverrides};
+
+    let mut cfg = config();
+    cfg.auto_profiles_enabled = false;
+    cfg.profiles.push(PlaybackProfile::new(
+        "Vocal Profile",
+        ProfileConditions::default(),
+        ProfileOverrides {
+            eq_preset: Some(AudioEqPreset::Vocal),
+            ..ProfileOverrides::default()
+        },
+    ));
+    let mut h = Harness::new(cfg);
+    let session_eq = AudioEqualizer {
+        enabled: true,
+        ..AudioEqualizer::default()
+    }
+    .with_preset(AudioEqPreset::Rock);
+    h.controller.set_audio_equalizer(session_eq);
+    let _ = h.drain_commands();
+
+    h.controller.apply_profile("Vocal Profile");
+    assert_eq!(
+        h.controller.snapshot().audio_eq.preset,
+        AudioEqPreset::Vocal
+    );
+    let _ = h.drain_commands();
+
+    h.controller.clear_active_profile();
+    assert_eq!(h.controller.snapshot().audio_eq, session_eq);
+    assert!(
+        h.drain_commands()
+            .contains(&PlaybackCommand::SetAudioEqualizer(session_eq))
+    );
+
+    // Settings updates that clear the active profile also restore it.
+    h.controller.apply_profile("Vocal Profile");
+    let _ = h.drain_commands();
+    let mut next = config();
+    next.auto_profiles_enabled = false;
+    h.controller.update_config(next).unwrap();
+    assert_eq!(h.controller.snapshot().audio_eq, session_eq);
+    assert!(
+        h.drain_commands()
+            .contains(&PlaybackCommand::SetAudioEqualizer(session_eq))
+    );
+}
+
+#[test]
+fn sequenced_backend_ignores_stale_events_until_load_marker() {
+    struct SequencedBackend {
+        commands: crossbeam_channel::Sender<PlaybackCommand>,
+        events: Receiver<PlaybackEvent>,
+    }
+    impl PlaybackBackend for SequencedBackend {
+        fn send_command(&self, cmd: PlaybackCommand) -> Result<(), CoreError> {
+            self.commands
+                .send(cmd)
+                .map_err(|err| CoreError::Backend(err.to_string()))
+        }
+        fn subscribe_events(&self) -> Receiver<PlaybackEvent> {
+            self.events.clone()
+        }
+        fn shutdown(&self) {}
+        fn sequences_events(&self) -> bool {
+            true
+        }
+    }
+
+    let (cmd_tx, commands) = crossbeam_channel::unbounded();
+    let (_event_tx, events) = crossbeam_channel::unbounded();
+    let backend = Arc::new(SequencedBackend {
+        commands: cmd_tx,
+        events,
+    });
+    let db = LibraryDb::open_in_memory().unwrap();
+    let mut controller = PlaybackController::new(backend, db, config());
+    let source = MediaSource::Uri("https://x/next.mkv".into());
+    controller.load_playlist_and_play(vec![source.clone()], 0);
+    let _ = commands.try_recv();
+
+    // Events queued before the backend's LoadStarted marker are stale.
+    let events = controller.handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+        "previous file",
+        50.0,
+        true,
+    )));
+    assert!(events.is_empty());
+    assert_eq!(controller.snapshot().status, PlaybackStatus::Loading);
+
+    controller.handle_backend_event(PlaybackEvent::LoadStarted {
+        source: source.clone(),
+    });
+    let events = controller.handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+        "next.mkv", 100.0, true,
+    )));
+    assert!(!events.is_empty());
+    assert_eq!(controller.snapshot().status, PlaybackStatus::Playing);
+    assert_eq!(controller.snapshot().title, "next.mkv");
+
+    // After Stop, delayed old EOF/error events are ignored until StopApplied.
+    controller.stop();
+    let _ = commands.try_recv();
+    let events = controller.handle_backend_event(PlaybackEvent::EndOfFile {
+        reason: EofReason::Eof,
+    });
+    assert!(events.is_empty());
+    assert_eq!(controller.snapshot().status, PlaybackStatus::Stopped);
+    controller.handle_backend_event(PlaybackEvent::StopApplied);
+    // After the StopApplied marker the stream is synchronized again and new
+    // loads are processed normally.
+    let after = MediaSource::Uri("https://x/after-stop.mkv".into());
+    controller.load_playlist_and_play(vec![after.clone()], 0);
+    let _ = commands.try_recv();
+    controller.handle_backend_event(PlaybackEvent::LoadStarted { source: after });
+    controller.handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+        "after-stop.mkv",
+        60.0,
+        true,
+    )));
+    assert_eq!(controller.snapshot().status, PlaybackStatus::Playing);
+    assert_eq!(controller.snapshot().title, "after-stop.mkv");
+}
+
+#[test]
+fn save_queue_overwrite_requires_confirmation_and_duplicate_create_reports_exists() {
+    let mut h = Harness::new(config());
+    h.controller
+        .load_playlist_and_play(vec![MediaSource::Uri("https://x/old.mp4".into())], 0);
+    h.controller.save_queue_as_playlist("Mix");
+    assert_eq!(h.controller.saved_playlists().len(), 1);
+    let id = h.controller.saved_playlists()[0].id;
+    let original = h.controller.saved_playlist_items(id);
+    let first_title = original.first().map(|item| item.title.clone());
+
+    h.controller
+        .load_playlist_and_play(vec![MediaSource::Uri("https://x/new.mp4".into())], 0);
+    let events = h.controller.save_queue_as_playlist("Mix");
+    assert!(!events.contains(&ControllerEvent::SavedPlaylistsChanged));
+    assert!(events.iter().any(
+        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("already exists"))
+    ));
+    let items = h.controller.saved_playlist_items(id);
+    assert_eq!(items.first().map(|item| item.title.clone()), first_title);
+    assert_eq!(h.controller.saved_playlists().len(), 1);
+
+    let events = h
+        .controller
+        .save_queue_as_playlist_with_overwrite("Mix", true);
+    assert!(events.contains(&ControllerEvent::SavedPlaylistsChanged));
+    let items = h.controller.saved_playlist_items(id);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].title, "new.mp4");
+    assert_eq!(h.controller.saved_playlists().len(), 1);
+
+    let events = h.controller.create_saved_playlist("Mix");
+    assert!(!events.contains(&ControllerEvent::SavedPlaylistsChanged));
+    assert!(events.iter().any(
+        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("already exists"))
+    ));
+    assert_eq!(h.controller.saved_playlists().len(), 1);
+}
+
+#[test]
+fn favorites_controller_lists_entries_beyond_500() {
+    let mut h = Harness::new(config());
+    for index in 0..510 {
+        h.controller.toggle_favorite(
+            &format!("/favorites/{index:03}.mp4"),
+            &format!("Favorite {index:03}"),
+            MediaKind::Video,
+        );
+    }
+    assert_eq!(h.controller.favorites("").len(), 510);
+    assert_eq!(
+        h.controller.db().list_favorites("", 500).unwrap().len(),
+        500
+    );
+    assert_eq!(
+        h.controller
+            .db()
+            .list_favorites("", usize::MAX)
+            .unwrap()
+            .len(),
+        510
+    );
 }

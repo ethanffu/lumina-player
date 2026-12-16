@@ -154,12 +154,10 @@ impl PlayerView {
             return false;
         }
         if self.hold_space.is_boosted() {
-            if !playing {
-                if let Some(prior) = self.hold_space.cancel() {
-                    self.apply_speed_silently(prior, cx);
-                    cx.notify();
-                    return true;
-                }
+            if !playing && let Some(prior) = self.hold_space.cancel() {
+                self.apply_speed_silently(prior, cx);
+                cx.notify();
+                return true;
             }
             return false;
         }

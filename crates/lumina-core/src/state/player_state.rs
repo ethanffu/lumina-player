@@ -151,6 +151,34 @@ impl PlayerState {
         self.range_end_reached = false;
     }
 
+    /// True when the current queue entry is a CUE track range rather than a
+    /// full file.
+    pub(super) fn has_active_playback_range(&self) -> bool {
+        self.active_start_secs.is_some() || self.active_end_secs.is_some()
+    }
+
+    /// Clamp a target position to the full media duration and, for CUE
+    /// ranges, to the active track's start/end boundaries.
+    pub(super) fn clamp_position_to_active_range(&self, position: f64, duration: f64) -> f64 {
+        if !position.is_finite() {
+            return self.active_start_secs.unwrap_or(0.0).max(0.0);
+        }
+        let mut target = position.max(0.0);
+        if duration.is_finite() && duration > 0.0 {
+            target = target.min(duration);
+        }
+        if let Some(start) = self.active_start_secs {
+            target = target.max(start.max(0.0));
+        }
+        if let Some(end) = self.active_end_secs {
+            target = target.min(end);
+            if let Some(start) = self.active_start_secs {
+                target = target.max(start.max(0.0));
+            }
+        }
+        target
+    }
+
     /// Prepare a [`PlaybackCommand::Load`] and reset per-media snapshot fields.
     pub fn begin_load(
         &mut self,
@@ -236,6 +264,11 @@ impl PlayerState {
     }
 
     fn persist_effect(&mut self, position: f64, mark_watched: bool) -> Option<StateEffect> {
+        // CUE track offsets share the backing file's URI. Never let them
+        // overwrite the full-file resume record (including periodic writes).
+        if self.has_active_playback_range() {
+            return None;
+        }
         let source = self.snapshot.source.clone()?;
         self.last_persisted_position = position;
         Some(StateEffect::PersistPosition {
@@ -254,11 +287,13 @@ impl PlayerState {
     pub fn on_event(&mut self, event: PlaybackEvent) -> Vec<StateEffect> {
         let mut effects = Vec::new();
         let ignore_while_loading = self.snapshot.status == PlaybackStatus::Loading
-            && match &event {
-                PlaybackEvent::PositionChanged { .. } => true,
-                PlaybackEvent::EndOfFile { reason } => *reason == EofReason::Eof,
-                _ => false,
-            };
+            && matches!(
+                &event,
+                PlaybackEvent::PositionChanged { .. }
+                    | PlaybackEvent::EndOfFile { .. }
+                    | PlaybackEvent::LoadStarted { .. }
+                    | PlaybackEvent::StopApplied
+            );
         if ignore_while_loading {
             return effects;
         }
@@ -438,19 +473,32 @@ impl PlayerState {
                     .or_else(|| audio.iter().find(|t| t.default).map(|t| t.id))
                     .or_else(|| audio.first().map(|t| t.id));
 
-                let active_subtitle = match self.snapshot.active_subtitle_track {
-                    Some(id) if subtitle.iter().any(|t| t.id == id) => {
-                        if selected_subtitle.is_some()
-                            && selected_subtitle != Some(id)
-                            && (selected_subtitle_external || subtitle_selection_changed)
-                        {
-                            selected_subtitle
-                        } else {
-                            Some(id)
+                let active_subtitle = if selected_subtitle.is_none()
+                    && subtitle_selection_changed
+                    && self
+                        .snapshot
+                        .active_subtitle_track
+                        .is_some_and(|id| subtitle.iter().any(|t| t.id == id))
+                {
+                    // mpv previously reported a selected subtitle and now has
+                    // none (disabled or deselected); clear instead of keeping
+                    // the stale selection.
+                    None
+                } else {
+                    match self.snapshot.active_subtitle_track {
+                        Some(id) if subtitle.iter().any(|t| t.id == id) => {
+                            if selected_subtitle.is_some()
+                                && selected_subtitle != Some(id)
+                                && (selected_subtitle_external || subtitle_selection_changed)
+                            {
+                                selected_subtitle
+                            } else {
+                                Some(id)
+                            }
                         }
+                        Some(_) => selected_subtitle,
+                        None => selected_subtitle,
                     }
-                    Some(_) => selected_subtitle,
-                    None => selected_subtitle,
                 };
                 let active_secondary = self.snapshot.active_secondary_subtitle_track.filter(|id| {
                     subtitle.iter().any(|t| t.id == *id) && Some(*id) != active_subtitle
@@ -482,7 +530,13 @@ impl PlayerState {
                 self.snapshot.buffering_percent = if buffering { percent } else { None };
                 effects.push(StateEffect::Changed);
             }
+            PlaybackEvent::LoadStarted { .. } | PlaybackEvent::StopApplied => {}
             PlaybackEvent::EndOfFile { reason } => {
+                // A delayed natural EOF from a previous file must not restart
+                // playback or clobber resume after the user already stopped.
+                if reason == EofReason::Eof && self.snapshot.status == PlaybackStatus::Stopped {
+                    return effects;
+                }
                 self.snapshot.buffering = false;
                 self.snapshot.buffering_percent = None;
                 self.last_watch_position = None;

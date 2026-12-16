@@ -43,6 +43,23 @@ pub struct MprisState {
     pub can_go_previous: bool,
 }
 
+fn playlist_navigation_flags(playlist: &Playlist) -> (bool, bool) {
+    let len = playlist.len();
+    if len <= 1 {
+        return (false, false);
+    }
+    let current = playlist.current_index().filter(|&index| index < len);
+    let can_next = match playlist.repeat_mode() {
+        RepeatMode::RepeatAll | RepeatMode::RepeatOne | RepeatMode::Shuffle => true,
+        RepeatMode::Off => current.is_none_or(|index| index + 1 < len),
+    };
+    let can_previous = match playlist.repeat_mode() {
+        RepeatMode::RepeatAll | RepeatMode::Shuffle => true,
+        RepeatMode::Off | RepeatMode::RepeatOne => current.is_some_and(|index| index > 0),
+    };
+    (can_next, can_previous)
+}
+
 impl MprisState {
     /// Build the MPRIS projection from a core snapshot and queue.
     pub fn from_snapshot(snapshot: &PlayerSnapshot, playlist: &Playlist) -> Self {
@@ -55,6 +72,7 @@ impl MprisState {
             .metadata
             .as_ref()
             .and_then(|meta| meta.album.clone());
+        let (can_go_next, can_go_previous) = playlist_navigation_flags(playlist);
         Self {
             title,
             artist,
@@ -68,8 +86,8 @@ impl MprisState {
             muted: snapshot.muted,
             speed: snapshot.speed,
             repeat_mode: snapshot.repeat_mode,
-            can_go_next: playlist.len() > 1,
-            can_go_previous: playlist.len() > 1,
+            can_go_next,
+            can_go_previous,
         }
     }
 
@@ -311,8 +329,8 @@ impl MprisService {
                         .can_play(true)
                         .can_pause(true)
                         .can_seek(true)
-                        .can_go_next(true)
-                        .can_go_previous(true)
+                        .can_go_next(false)
+                        .can_go_previous(false)
                         .can_control(true)
                         .minimum_rate(lumina_core::backend::MIN_SPEED)
                         .maximum_rate(lumina_core::backend::MAX_SPEED);
@@ -545,11 +563,52 @@ mod tests {
     #[test]
     fn playlist_controls_can_go_next_and_previous() {
         let mut playlist = Playlist::new();
+        assert!(!MprisState::from_snapshot(&snapshot(), &playlist).can_go_next);
+        assert!(!MprisState::from_snapshot(&snapshot(), &playlist).can_go_previous);
+
         playlist.push(PlaylistItem::new(MediaSource::Uri("https://x/1".into())));
+        let single = MprisState::from_snapshot(&snapshot(), &playlist);
+        assert!(!single.can_go_next);
+        assert!(!single.can_go_previous);
+
         playlist.push(PlaylistItem::new(MediaSource::Uri("https://x/2".into())));
-        let state = MprisState::from_snapshot(&snapshot(), &playlist);
-        assert!(state.can_go_next);
-        assert!(state.can_go_previous);
+        playlist.push(PlaylistItem::new(MediaSource::Uri("https://x/3".into())));
+        playlist.select(1);
+        let middle = MprisState::from_snapshot(&snapshot(), &playlist);
+        assert!(middle.can_go_next);
+        assert!(middle.can_go_previous);
+
+        playlist.select(2);
+        let last = MprisState::from_snapshot(&snapshot(), &playlist);
+        assert!(!last.can_go_next, "repeat off at the tail has no next item");
+        assert!(last.can_go_previous);
+
+        playlist.select(0);
+        let first = MprisState::from_snapshot(&snapshot(), &playlist);
+        assert!(first.can_go_next);
+        assert!(!first.can_go_previous);
+
+        playlist.set_repeat_mode(RepeatMode::RepeatAll);
+        playlist.select(2);
+        let repeat_all = MprisState::from_snapshot(&snapshot(), &playlist);
+        assert!(repeat_all.can_go_next);
+        assert!(repeat_all.can_go_previous);
+
+        playlist.set_repeat_mode(RepeatMode::RepeatOne);
+        playlist.select(2);
+        let repeat_one_tail = MprisState::from_snapshot(&snapshot(), &playlist);
+        assert!(repeat_one_tail.can_go_next);
+        assert!(repeat_one_tail.can_go_previous);
+        playlist.select(0);
+        let repeat_one_head = MprisState::from_snapshot(&snapshot(), &playlist);
+        assert!(repeat_one_head.can_go_next);
+        assert!(!repeat_one_head.can_go_previous);
+
+        playlist.set_repeat_mode(RepeatMode::Shuffle);
+        playlist.select(0);
+        let shuffle = MprisState::from_snapshot(&snapshot(), &playlist);
+        assert!(shuffle.can_go_next);
+        assert!(shuffle.can_go_previous);
     }
 
     #[test]

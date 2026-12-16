@@ -139,8 +139,8 @@ impl MediaSource {
     pub fn file_uri(&self) -> Option<String> {
         match self {
             Self::LocalPath(path) => {
-                let absolute = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
-                Some(format!("file://{}", absolute.to_string_lossy()))
+                let absolute = crate::playlist::absolute_path(path);
+                Some(crate::playlist::encode_file_uri(&absolute))
             }
             Self::Uri(uri) => Some(uri.clone()),
             Self::FileDescriptor { .. } => None,
@@ -344,6 +344,10 @@ pub struct TrackInfo {
     pub selected: bool,
     /// Loaded from an external file rather than the container.
     pub external: bool,
+    /// Full path of the external file when the backend exposes it (libmpv
+    /// `external-filename` in `track-list`); `None` for embedded tracks.
+    #[serde(default)]
+    pub external_filename: Option<PathBuf>,
     /// Container default flag.
     pub default: bool,
 }
@@ -1475,6 +1479,14 @@ pub enum PlaybackEvent {
     },
     Warning(String),
     Error(String),
+    /// A backend that sequences its event stream emits this after accepting a
+    /// `Load` command; events published afterwards belong to the new load.
+    LoadStarted {
+        source: MediaSource,
+    },
+    /// Emitted after a `Stop` command has reset the backend; earlier queued
+    /// events may still belong to the stopped media.
+    StopApplied,
 }
 
 /// Abstract playback backend implemented by libmpv (desktop), AVPlayer
@@ -1483,6 +1495,11 @@ pub trait PlaybackBackend: Send + 'static {
     fn send_command(&self, cmd: PlaybackCommand) -> Result<(), CoreError>;
     fn subscribe_events(&self) -> Receiver<PlaybackEvent>;
     fn shutdown(&self);
+    /// True when the backend frames `Load`/`Stop` transitions with
+    /// [`PlaybackEvent::LoadStarted`] and [`PlaybackEvent::StopApplied`].
+    fn sequences_events(&self) -> bool {
+        false
+    }
 }
 
 /// Errors surfaced by `lumina-core`.
@@ -1538,6 +1555,17 @@ pub fn format_duration(secs: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn local_file_uri_escapes_reserved_and_non_utf8_bytes() {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::ffi::OsStr::from_bytes(b"/tmp/A #1%20?\xff.mkv");
+        assert_eq!(
+            MediaSource::LocalPath(path.into()).file_uri().as_deref(),
+            Some("file:///tmp/A%20%231%2520%3F%FF.mkv")
+        );
+    }
 
     #[test]
     fn media_source_storage_round_trip() {
@@ -1630,6 +1658,7 @@ mod tests {
             codec: Some("subrip".into()),
             selected: false,
             external: true,
+            external_filename: None,
             default: false,
         };
         assert_eq!(track.label(), "English · eng (external)");
@@ -1641,6 +1670,7 @@ mod tests {
             codec: None,
             selected: false,
             external: false,
+            external_filename: None,
             default: false,
         };
         assert_eq!(plain.label(), "Track 2");

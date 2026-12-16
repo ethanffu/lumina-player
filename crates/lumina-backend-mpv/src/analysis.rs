@@ -400,11 +400,8 @@ mod imp {
                     let start_arg = (start_secs > 0.05).then(|| format!("start=+{start_secs:.3}"));
                     let mut load_failed = false;
                     self.run_aux_command(|mpv| {
-                        let result = if let Some(start_arg) = start_arg.as_deref() {
-                            mpv.command("loadfile", &[path.as_str(), "replace", "-1", start_arg])
-                        } else {
-                            mpv.command("loadfile", &[path.as_str(), "replace"])
-                        };
+                        let result =
+                            crate::loadfile_replace(mpv, path.as_str(), start_arg.as_deref());
                         if let Err(err) = result {
                             tracing::debug!(%err, "audio visualizer load failed");
                             load_failed = true;

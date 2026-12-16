@@ -1,5 +1,5 @@
 use super::commands::source_to_mpv_path;
-use super::events::{get_flag_property, handle_end_file};
+use super::events::{accept_mpv_event, get_flag_property, handle_end_file};
 use super::filters::{
     effective_crossfade_volume, interpolation_tscale, interpolation_video_sync, network_options,
     normalize_crossfade_gain, set_http_header_fields, shader_append_path, startup_language_options,
@@ -10,6 +10,15 @@ use libmpv2::Mpv;
 use lumina_core::{EofReason, MediaSource, NetworkConfig, SubtitleConfig, VideoCropMode};
 
 #[test]
+fn stats_use_track_size_until_both_display_dimensions_are_ready() {
+    let track = Some((640, 360));
+    assert_eq!(events::stats_video_size((0, 0), track), (640, 360));
+    assert_eq!(events::stats_video_size((360, 0), track), (640, 360));
+    assert_eq!(events::stats_video_size((360, 640), track), (360, 640));
+    assert_eq!(events::stats_video_size((0, 0), None), (0, 0));
+}
+
+#[test]
 fn subtitle_font_detection_returns_installed_font() {
     let font = detect_subtitle_font("Noto Sans CJK SC");
     assert!(!font.is_empty());
@@ -17,6 +26,69 @@ fn subtitle_font_detection_returns_installed_font() {
     let fallback = detect_subtitle_font("Definitely Not A Real Font 12345");
     assert!(!fallback.is_empty());
     assert_ne!(fallback, "Definitely Not A Real Font 12345");
+}
+
+#[test]
+fn subtitle_font_resolution_falls_back_through_cjk_and_system_fonts() {
+    // Installed preferred font is preserved verbatim (trimmed).
+    assert_eq!(
+        resolve_subtitle_font(
+            "  Maple Mono NF CN  ",
+            |name| name == "Maple Mono NF CN",
+            || Some("Noto Sans CJK SC".to_string()),
+            || Some("DejaVu Sans".to_string()),
+        ),
+        "Maple Mono NF CN"
+    );
+
+    // Missing preferred font uses an installed CJK font when available.
+    assert_eq!(
+        resolve_subtitle_font(
+            "Definitely Not A Real Font 12345",
+            |_| false,
+            || Some("Source Han Sans CN".to_string()),
+            || Some("DejaVu Sans".to_string()),
+        ),
+        "Source Han Sans CN"
+    );
+
+    // Missing preferred font with empty :lang=zh falls back to known CJK names.
+    assert_eq!(
+        resolve_subtitle_font(
+            "Definitely Not A Real Font 12345",
+            |name| name == "WenQuanYi Micro Hei",
+            || None,
+            || Some("DejaVu Sans".to_string()),
+        ),
+        "WenQuanYi Micro Hei"
+    );
+
+    // Minimal Linux environment without CJK fonts falls back to a real system font.
+    assert_eq!(
+        resolve_subtitle_font(
+            "Definitely Not A Real Font 12345",
+            |_| false,
+            || None,
+            || Some("DejaVu Sans".to_string()),
+        ),
+        "DejaVu Sans"
+    );
+
+    // Last resort when fontconfig has zero fonts installed.
+    assert_eq!(
+        resolve_subtitle_font("Custom Missing Font", |_| false, || None, || None),
+        "Custom Missing Font"
+    );
+    assert_eq!(
+        resolve_subtitle_font("   ", |_| false, || None, || None),
+        "Noto Sans CJK SC"
+    );
+
+    assert_eq!(
+        first_font_family(b"\n, DejaVu Sans , DejaVu Sans Condensed\nLiberation Sans\n"),
+        Some("DejaVu Sans".to_string())
+    );
+    assert_eq!(first_font_family(b"  ,  \n"), None);
 }
 
 #[test]
@@ -247,12 +319,21 @@ fn bgra_frame_encodes_to_png_and_jpeg() {
 fn mpv_source_paths() {
     assert_eq!(
         source_to_mpv_path(&MediaSource::LocalPath("/tmp/a b.mp4".into())).unwrap(),
-        "/tmp/a b.mp4"
+        "file:///tmp/a%20b.mp4"
     );
     assert_eq!(
         source_to_mpv_path(&MediaSource::Uri("https://example.com/a.m3u8".into())).unwrap(),
         "https://example.com/a.m3u8"
     );
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::ffi::OsStr::from_bytes(b"/tmp/clip-\xff-? #.mkv");
+        assert_eq!(
+            source_to_mpv_path(&MediaSource::LocalPath(path.into())).unwrap(),
+            "file:///tmp/clip-%FF-%3F%20%23.mkv"
+        );
+    }
     assert!(
         source_to_mpv_path(&MediaSource::FileDescriptor {
             fd: 999_999,
@@ -346,12 +427,38 @@ fn video_crop_filter_generation_and_composition_labels() {
     .unwrap();
     assert!(zero.contains("w=1:h=1"));
 
-    // Crop is a labeled vf filter alongside independent flip labels.
+    // Crop is a labeled vf filter alongside independent flip and rotate labels.
     for filter in [auto, ratio235, ratio169, ratio43, custom] {
         assert!(filter.starts_with("@lumina_crop:"));
         assert_ne!(filter, "@lumina_hflip:hflip");
         assert_ne!(filter, "@lumina_vflip:vflip");
     }
+}
+
+#[test]
+fn software_rotate_filter_uses_independent_lavfi_label() {
+    use lumina_core::VideoRotation;
+
+    assert_eq!(build_software_rotate_filter(VideoRotation::Deg0), None);
+    assert_eq!(
+        build_software_rotate_filter(VideoRotation::Deg90),
+        Some("@lumina_rotate:lavfi=[transpose=1]")
+    );
+    assert_eq!(
+        build_software_rotate_filter(VideoRotation::Deg180),
+        Some("@lumina_rotate:lavfi=[hflip,vflip]")
+    );
+    assert_eq!(
+        build_software_rotate_filter(VideoRotation::Deg270),
+        Some("@lumina_rotate:lavfi=[transpose=2]")
+    );
+}
+
+#[test]
+fn loadfile_index_arg_matches_mpv_api_version() {
+    assert!(!crate::loadfile_uses_index_arg((2 << 16) | 2));
+    assert!(crate::loadfile_uses_index_arg((2 << 16) | 3));
+    assert!(crate::loadfile_uses_index_arg((2 << 16) | 6));
 }
 
 #[test]
@@ -502,4 +609,62 @@ fn end_file_stop_cleans_state_without_error_event() {
             .iter()
             .any(|event| matches!(event, PlaybackEvent::Error(_)))
     );
+}
+
+#[test]
+fn stale_mpv_events_are_dropped_until_expected_start_file() {
+    use std::os::raw::c_void;
+
+    let mut state = EngineState::new(&EngineConfig::default());
+    state.awaiting_start_entry_id = Some(2);
+    let mut start_old = sys::mpv_event_start_file {
+        playlist_entry_id: 1,
+    };
+    let mut event = sys::mpv_event {
+        event_id: sys::mpv_event_id_MPV_EVENT_START_FILE,
+        error: 0,
+        reply_userdata: 0,
+        data: (&mut start_old as *mut sys::mpv_event_start_file).cast::<c_void>(),
+    };
+    assert!(!accept_mpv_event(&mut state, &event));
+    assert_eq!(state.awaiting_start_entry_id, Some(2));
+
+    let mut end_old = sys::mpv_event_end_file {
+        reason: sys::mpv_end_file_reason_MPV_END_FILE_REASON_STOP,
+        error: 0,
+        playlist_entry_id: 1,
+        playlist_insert_id: 0,
+        playlist_insert_num_entries: 0,
+    };
+    event.event_id = sys::mpv_event_id_MPV_EVENT_END_FILE;
+    event.data = (&mut end_old as *mut sys::mpv_event_end_file).cast::<c_void>();
+    assert!(!accept_mpv_event(&mut state, &event));
+    assert_eq!(state.awaiting_start_entry_id, Some(2));
+
+    // A redirect from the expected entry follows the inserted entry id.
+    let mut redirect = sys::mpv_event_end_file {
+        reason: sys::mpv_end_file_reason_MPV_END_FILE_REASON_REDIRECT,
+        error: 0,
+        playlist_entry_id: 2,
+        playlist_insert_id: 5,
+        playlist_insert_num_entries: 1,
+    };
+    event.data = (&mut redirect as *mut sys::mpv_event_end_file).cast::<c_void>();
+    assert!(!accept_mpv_event(&mut state, &event));
+    assert_eq!(state.awaiting_start_entry_id, Some(5));
+
+    let mut start_new = sys::mpv_event_start_file {
+        playlist_entry_id: 5,
+    };
+    event.event_id = sys::mpv_event_id_MPV_EVENT_START_FILE;
+    event.data = (&mut start_new as *mut sys::mpv_event_start_file).cast::<c_void>();
+    assert!(!accept_mpv_event(&mut state, &event));
+    assert_eq!(state.awaiting_start_entry_id, None);
+
+    event.event_id = sys::mpv_event_id_MPV_EVENT_FILE_LOADED;
+    event.data = std::ptr::null_mut();
+    assert!(accept_mpv_event(&mut state, &event));
+
+    state.discard_events_until_load = true;
+    assert!(!accept_mpv_event(&mut state, &event));
 }

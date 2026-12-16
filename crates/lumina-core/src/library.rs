@@ -85,8 +85,8 @@ pub struct ScannedMediaItem {
     pub modified_at: Option<i64>,
 }
 
-fn modified_at_millis(path: &Path) -> Option<i64> {
-    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+fn modified_at_millis(metadata: &std::fs::Metadata) -> Option<i64> {
+    let modified = metadata.modified().ok()?;
     let duration = modified.duration_since(UNIX_EPOCH).ok()?;
     Some(duration.as_millis() as i64)
 }
@@ -124,36 +124,26 @@ fn scan_audio_item(
         };
     }
     // --- Audiophile Engine: CUE sheets index as audio albums ---
-    if crate::cue::is_cue_path(path) {
-        if let Ok(sheet) = crate::cue::load_cue_sheet(path) {
-            let title = sheet
-                .title
-                .clone()
-                .filter(|value| !value.trim().is_empty())
-                .unwrap_or_else(|| fallback_title(path));
-            let artist = clean_tag(sheet.performer.clone());
-            let duration_secs = sheet
-                .tracks
-                .last()
-                .and_then(|track| {
-                    track.end_secs.or_else(|| {
-                        extract_audio_metadata(&track.file)
-                            .ok()
-                            .map(|metadata| metadata.duration_secs)
-                    })
-                })
-                .filter(|secs| secs.is_finite() && *secs > 0.0);
-            return ScannedMediaItem {
-                uri,
-                title,
-                artist,
-                album: None,
-                media_kind: MediaKind::Audio,
-                duration_secs,
-                file_size,
-                modified_at,
-            };
-        }
+    if crate::cue::is_cue_path(path)
+        && let Ok(sheet) = crate::cue::load_cue_sheet(path)
+    {
+        let title = sheet
+            .title
+            .clone()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| fallback_title(path));
+        let artist = clean_tag(sheet.performer.clone());
+        let duration_secs = sheet.total_duration_secs();
+        return ScannedMediaItem {
+            uri,
+            title,
+            artist,
+            album: None,
+            media_kind: MediaKind::Audio,
+            duration_secs,
+            file_size,
+            modified_at,
+        };
     }
     let metadata = extract_audio_metadata(path).ok();
     let title = metadata
@@ -182,8 +172,14 @@ fn scan_audio_item(
     }
 }
 
-/// Recursively scan `root` for media files (max depth 16, hidden directories
-/// skipped, symlink cycles guarded via canonical visited directories).
+/// Recursively scan `root` for media files (max depth 16, hidden files and
+/// directories skipped, symlink cycles guarded via canonical visited
+/// directories).
+///
+/// Any directory read, traversal or metadata error is returned to the caller
+/// instead of yielding a partial result, so callers must not synchronize a
+/// partial scan into the library database (which would prune still-present
+/// items).
 pub fn scan_library_folder(
     root: &Path,
     existing: &HashMap<String, ExistingMediaFingerprint>,
@@ -199,23 +195,39 @@ pub fn scan_library_folder(
     let mut items: Vec<ScannedMediaItem> = Vec::new();
 
     while let Some((dir, depth)) = stack.pop() {
-        let canonical_dir = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.to_path_buf());
+        let canonical_dir = std::fs::canonicalize(&dir)?;
         if !visited.insert(canonical_dir) {
             continue;
         }
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
-        paths.sort();
-        let mut child_dirs: Vec<PathBuf> = Vec::new();
-        for path in paths {
+        let entries = std::fs::read_dir(&dir)?;
+        let mut paths: Vec<(PathBuf, bool, bool)> = Vec::new();
+        for entry in entries {
+            let entry = entry?;
+            let path = entry.path();
             let name = path
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            if path.is_dir() {
-                if name.starts_with('.') || depth + 1 > MAX_SCAN_DEPTH {
+            if name.starts_with('.') {
+                continue;
+            }
+            let file_type = entry.file_type()?;
+            paths.push((path, file_type.is_symlink(), file_type.is_dir()));
+        }
+        paths.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut child_dirs: Vec<PathBuf> = Vec::new();
+        for (path, is_symlink, entry_is_dir) in paths {
+            let metadata = if is_symlink {
+                Some(std::fs::metadata(&path)?)
+            } else {
+                None
+            };
+            let is_dir = metadata
+                .as_ref()
+                .map(std::fs::Metadata::is_dir)
+                .unwrap_or(entry_is_dir);
+            if is_dir {
+                if depth + 1 > MAX_SCAN_DEPTH {
                     continue;
                 }
                 child_dirs.push(path);
@@ -224,12 +236,21 @@ pub fn scan_library_folder(
             let Some(kind) = classify_media_path(&path) else {
                 continue;
             };
-            if !path.is_file() {
+            let metadata = match metadata {
+                Some(metadata) => metadata,
+                None => {
+                    let metadata = std::fs::metadata(&path)?;
+                    if !metadata.is_file() {
+                        continue;
+                    }
+                    metadata
+                }
+            };
+            if !metadata.is_file() {
                 continue;
             }
-            let metadata = std::fs::metadata(&path).ok();
-            let file_size = metadata.as_ref().map(|meta| meta.len());
-            let modified_at = metadata.and_then(|_| modified_at_millis(&path));
+            let file_size = Some(metadata.len());
+            let modified_at = modified_at_millis(&metadata);
             let uri = MediaSource::LocalPath(path.clone()).storage_uri();
             match kind {
                 MediaKind::Video => {
@@ -271,8 +292,11 @@ mod tests {
     use super::*;
 
     fn silent_wav(path: &Path) {
+        silent_wav_seconds(path, 0.1);
+    }
+
+    fn silent_wav_seconds(path: &Path, seconds: f32) {
         let sample_rate = 8_000u32;
-        let seconds = 0.1f32;
         let frames = (sample_rate as f32 * seconds) as u32;
         let channels = 1u16;
         let bits = 16u16;
@@ -353,6 +377,8 @@ mod tests {
         silent_wav(&root.join("sub/song.wav"));
         std::fs::create_dir(root.join(".hidden")).unwrap();
         std::fs::write(root.join(".hidden/secret.mp4"), b"secret").unwrap();
+        std::fs::write(root.join(".hidden.mp4"), b"hidden").unwrap();
+        std::fs::write(root.join("sub/.hidden-song.wav"), b"hidden").unwrap();
 
         let items = scan_library_folder(root, &HashMap::new()).unwrap();
         assert_eq!(items.len(), 2);
@@ -433,5 +459,67 @@ mod tests {
         std::fs::write(path.join("deep.mp4"), b"x").unwrap();
         let items = scan_library_folder(dir.path(), &HashMap::new()).unwrap();
         assert!(items.is_empty());
+    }
+
+    #[test]
+    fn multi_file_cue_reports_summed_album_duration() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        silent_wav_seconds(&root.join("01.wav"), 0.25);
+        silent_wav_seconds(&root.join("02.wav"), 0.35);
+        std::fs::write(
+            root.join("album.cue"),
+            "PERFORMER \"Album Artist\"\nTITLE \"Multi File Album\"\n\
+             FILE \"01.wav\" WAVE\nTRACK 01 AUDIO\nTITLE \"One\"\nINDEX 01 00:00:00\n\
+             FILE \"02.wav\" WAVE\nTRACK 02 AUDIO\nTITLE \"Two\"\nINDEX 01 00:00:00\n",
+        )
+        .unwrap();
+        let items = scan_library_folder(root, &HashMap::new()).unwrap();
+        let cue = items
+            .iter()
+            .find(|item| item.uri.ends_with("album.cue"))
+            .expect("cue indexed");
+        let first = crate::metadata::extract_audio_metadata(&root.join("01.wav"))
+            .unwrap()
+            .duration_secs;
+        let second = crate::metadata::extract_audio_metadata(&root.join("02.wav"))
+            .unwrap()
+            .duration_secs;
+        let duration = cue.duration_secs.expect("album duration");
+        assert!(
+            (duration - (first + second)).abs() < 0.05,
+            "expected {duration} ~= {}",
+            first + second
+        );
+        assert!(duration > 0.5);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn directory_iteration_and_metadata_errors_fail_scan_instead_of_pruning() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("keep.mp4"), b"keep").unwrap();
+        std::fs::create_dir(root.join("locked")).unwrap();
+        std::fs::write(root.join("locked/inside.mp4"), b"inside").unwrap();
+        std::fs::set_permissions(root.join("locked"), std::fs::Permissions::from_mode(0o000))
+            .unwrap();
+        let readable = std::fs::read_dir(root.join("locked")).is_ok();
+        let scan = scan_library_folder(root, &HashMap::new());
+        std::fs::set_permissions(root.join("locked"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        if !readable {
+            assert!(scan.is_err(), "unreadable directory must fail scan");
+        }
+
+        // A metadata failure on a media symlink is also surfaced as an error.
+        let broken_dir = tempfile::tempdir().unwrap();
+        symlink(
+            broken_dir.path().join("missing-target"),
+            broken_dir.path().join("broken.mp4"),
+        )
+        .unwrap();
+        assert!(scan_library_folder(broken_dir.path(), &HashMap::new()).is_err());
     }
 }

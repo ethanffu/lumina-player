@@ -392,10 +392,7 @@ impl PlayerView {
                         .artwork
                         .as_ref()
                         .and_then(|artwork| cache_audio_artwork(&uri, artwork).ok())
-                        .map(|cached| {
-                            let absolute = std::fs::canonicalize(&cached).unwrap_or(cached);
-                            format!("file://{}", absolute.to_string_lossy())
-                        });
+                        .and_then(|cached| crate::audio_view::cached_artwork_file_uri(&cached));
                     Ok::<_, CoreError>((path, metadata, art_url, modified_at))
                 })
                 .await;
@@ -417,6 +414,7 @@ impl PlayerView {
                             std::fs::canonicalize(current).unwrap_or_else(|_| current.to_path_buf())
                         });
                     if current_path.as_deref() == Some(edited_path.as_path()) {
+                        this.audio_metadata_revision = this.audio_metadata_revision.wrapping_add(1);
                         if let Some(previous) = this.audio_artwork.take() {
                             let _ = window.drop_image(previous);
                         }

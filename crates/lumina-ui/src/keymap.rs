@@ -165,10 +165,12 @@ pub fn find_duplicate_chords(bindings: &BTreeMap<String, String>) -> HashMap<Str
 pub fn chord_for(config: &Config, action: &str, default: &'static str) -> &'static str {
     if let Some(chord) = config.keybinding(action) {
         let chord = chord.trim();
-        if !chord.is_empty() && chord != default && validate_chord(chord) {
-            if let Some(interned) = intern_chord(chord) {
-                return interned;
-            }
+        if !chord.is_empty()
+            && chord != default
+            && validate_chord(chord)
+            && let Some(interned) = intern_chord(chord)
+        {
+            return interned;
         }
     }
     default

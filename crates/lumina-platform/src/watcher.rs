@@ -270,9 +270,14 @@ fn record_event_changes(event: &Event, roots: &[PathBuf], debounce: &mut Debounc
     }
 }
 
-/// True when `path` is a media file whose changes should trigger a rescan.
+/// True when `path` is a visible media file whose changes should trigger a
+/// rescan. Hidden media files (leading `.`) match the library scanner policy
+/// and are ignored.
 pub fn is_watched_media_change(path: &Path) -> bool {
     lumina_core::is_media_path(path)
+        && !path
+            .file_name()
+            .is_some_and(|name| name.as_encoded_bytes().starts_with(b"."))
 }
 
 /// Hidden files/folders relative to the watched root (`.git`, `.stfolder`,
@@ -556,5 +561,23 @@ mod tests {
         let _ = std::fs::read(root.join("clip.mp4")).unwrap();
         assert_eq!(rx.recv_timeout(Duration::from_millis(350)).ok(), None);
         watcher.shutdown();
+    }
+
+    #[test]
+    fn hidden_media_files_are_ignored_by_watch_policy() {
+        assert!(is_watched_media_change(Path::new("/library/visible.mp4")));
+        assert!(!is_watched_media_change(Path::new("/library/.hidden.mp4")));
+        let root = PathBuf::from("/library");
+        let roots = vec![root.clone()];
+        let now = Instant::now();
+        let mut debounce = Debounce::new(Duration::from_millis(100));
+        let hidden_write = Event::new(EventKind::Access(AccessKind::Close(AccessMode::Write)))
+            .add_path(root.join(".hidden.mp4"));
+        record_event_changes(&hidden_write, &roots, &mut debounce, now);
+        assert!(debounce.is_empty());
+        let hidden_create =
+            Event::new(EventKind::Create(CreateKind::File)).add_path(root.join(".hidden.mp4"));
+        record_event_changes(&hidden_create, &roots, &mut debounce, now);
+        assert!(debounce.is_empty());
     }
 }

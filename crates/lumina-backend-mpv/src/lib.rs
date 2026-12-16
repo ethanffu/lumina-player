@@ -35,3 +35,46 @@ pub use thumbnail::{
     THUMBNAIL_MIN_HEIGHT, ThumbnailFrame, ThumbnailService, thumbnail_bucket_secs,
     thumbnail_bucket_width, thumbnail_dimensions,
 };
+
+/// Convert a local filesystem path into a reversible `file://` URL for libmpv.
+///
+/// Libmpv accepts UTF-8 strings only; percent-encoding the raw OS bytes keeps
+/// non-UTF-8 path components intact instead of replacing them with U+FFFD.
+pub(crate) fn local_path_mpv_url(path: &std::path::Path) -> String {
+    lumina_core::MediaSource::LocalPath(path.to_path_buf())
+        .file_uri()
+        .unwrap_or_else(|| path.to_string_lossy().into_owned())
+}
+
+/// Minimum `mpv_client_api_version` where `loadfile` takes the 4-argument
+/// `<url> <flags> <index> <options>` form (mpv 0.38 / libmpv API 2.3).
+/// Older libmpv releases (e.g. 0.37 / API 2.2 on Ubuntu 24.04) use the
+/// 3-argument `<url> <flags> <options>` form and reject 4 arguments with
+/// `MPV_ERROR_INVALID_PARAMETER`.
+const MPV_API_LOADFILE_INDEX: u64 = (2 << 16) | 3;
+
+pub(crate) fn loadfile_uses_index_arg(api_version: u64) -> bool {
+    api_version >= MPV_API_LOADFILE_INDEX
+}
+
+/// Execute `loadfile <path> replace` with optional per-file options, adapting
+/// to the runtime libmpv API version's `loadfile` argument signature.
+pub(crate) fn loadfile_replace(
+    mpv: &libmpv2::Mpv,
+    path: &str,
+    options: Option<&str>,
+) -> Result<(), libmpv2::Error> {
+    let Some(options) = options else {
+        return mpv.command("loadfile", &[path, "replace"]);
+    };
+    // SAFETY: `mpv_client_api_version` is a thread-safe pure query returning
+    // the runtime libmpv API version packed as `(major << 16) | minor`.
+    // `c_ulong` is `u64` on 64-bit Unix and `u32` on Windows/32-bit targets.
+    #[allow(clippy::useless_conversion)]
+    let api_version = u64::from(unsafe { libmpv2_sys::mpv_client_api_version() });
+    if loadfile_uses_index_arg(api_version) {
+        mpv.command("loadfile", &[path, "replace", "-1", options])
+    } else {
+        mpv.command("loadfile", &[path, "replace", options])
+    }
+}

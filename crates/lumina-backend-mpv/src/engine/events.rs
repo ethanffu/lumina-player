@@ -1,5 +1,6 @@
 use std::ffi::{CStr, CString, c_void};
 use std::os::raw::{c_char, c_int};
+use std::path::PathBuf;
 
 use libmpv2::Mpv;
 use libmpv2_sys as sys;
@@ -56,12 +57,64 @@ pub(super) fn drain_mpv_events(
     }
 }
 
+/// Decide whether a raw libmpv event belongs to the current load generation.
+///
+/// `handle_command` stores the playlist entry id of each new `loadfile` in
+/// `awaiting_start_entry_id`; queued events from older entries (including
+/// already-observed FileLoaded/EndFile events) are dropped until that entry's
+/// `START_FILE` arrives. After Stop, all events are discarded until the next
+/// Load installs a fresh entry id.
+pub(super) fn accept_mpv_event(state: &mut EngineState, event: &sys::mpv_event) -> bool {
+    if state.discard_events_until_load {
+        return false;
+    }
+    let Some(expected) = state.awaiting_start_entry_id else {
+        return true;
+    };
+    match event.event_id {
+        sys::mpv_event_id_MPV_EVENT_START_FILE => {
+            if !event.data.is_null() {
+                // SAFETY: START_FILE event data is mpv_event_start_file.
+                let start = unsafe { &*(event.data as *const sys::mpv_event_start_file) };
+                if start.playlist_entry_id == expected {
+                    state.awaiting_start_entry_id = None;
+                }
+            }
+            false
+        }
+        sys::mpv_event_id_MPV_EVENT_END_FILE => {
+            if !event.data.is_null() {
+                // SAFETY: END_FILE event data is mpv_event_end_file.
+                let end = unsafe { &*(event.data as *const sys::mpv_event_end_file) };
+                if end.playlist_entry_id == expected {
+                    if end.reason == sys::mpv_end_file_reason_MPV_END_FILE_REASON_REDIRECT
+                        && end.playlist_insert_id > 0
+                    {
+                        // Playlist replacement inserted a new entry id; follow it.
+                        state.awaiting_start_entry_id = Some(end.playlist_insert_id);
+                    } else {
+                        // The new entry failed before START_FILE; let the normal
+                        // END_FILE error path report it.
+                        state.awaiting_start_entry_id = None;
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
 fn handle_raw_mpv_event(
     mpv: &Mpv,
     state: &mut EngineState,
     event: &sys::mpv_event,
     event_hub: &EventHub<PlaybackEvent>,
 ) {
+    if !accept_mpv_event(state, event) {
+        return;
+    }
     if event.event_id != sys::mpv_event_id_MPV_EVENT_END_FILE && event.error < 0 {
         tracing::warn!(
             event_id = event.event_id,
@@ -360,6 +413,7 @@ fn handle_file_loaded(mpv: &Mpv, state: &mut EngineState, event_hub: &EventHub<P
     });
     let has_video = !tracks.video.is_empty() || width.is_some();
     state.has_video = has_video;
+    state.loaded_video_size = width.zip(height);
     if has_video {
         // Draw the first frame even if the update callback raced
         // ahead of FileLoaded.
@@ -490,6 +544,7 @@ struct RawTrack {
     codec: Option<String>,
     selected: bool,
     external: bool,
+    external_filename: Option<PathBuf>,
     default: bool,
     /// Embedded album art attached to audio files (`albumart` in track-list).
     albumart: bool,
@@ -605,6 +660,11 @@ unsafe fn parse_track_list(node: &sys::mpv_node) -> Result<Vec<RawTrack>, String
         let external = unsafe { node_map_get(map, "external") }
             .and_then(|n| unsafe { node_as_bool(n) })
             .unwrap_or(false);
+        let external_filename = unsafe { node_map_get(map, "external-filename") }
+            .and_then(|n| unsafe { node_as_string(n) })
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty())
+            .map(PathBuf::from);
         let default = unsafe { node_map_get(map, "default") }
             .and_then(|n| unsafe { node_as_bool(n) })
             .unwrap_or(false);
@@ -627,6 +687,7 @@ unsafe fn parse_track_list(node: &sys::mpv_node) -> Result<Vec<RawTrack>, String
             codec,
             selected,
             external,
+            external_filename,
             default,
             albumart,
             demux_w,
@@ -872,6 +933,7 @@ fn query_track_snapshot(mpv: &Mpv) -> Result<TrackSnapshot, String> {
             codec: raw.codec.clone(),
             selected: raw.selected,
             external: raw.external,
+            external_filename: raw.external_filename,
             default: raw.default,
         };
         match info.track_type {
@@ -932,7 +994,16 @@ pub(super) fn refresh_tracks(
 // Diagnostics
 // ---------------------------------------------------------------------------
 
-pub(super) fn build_stats(mpv: &Mpv, renderer_name: &str) -> MediaStats {
+// During decoder startup the display dimensions can lag behind FILE_LOADED.
+// Keep the pair together so a partial update cannot distort the aspect ratio.
+pub(super) fn stats_video_size(display: (u32, u32), loaded: Option<(u32, u32)>) -> (u32, u32) {
+    match display {
+        (0, _) | (_, 0) => loaded.unwrap_or_default(),
+        size => size,
+    }
+}
+
+fn build_stats(mpv: &Mpv, renderer_name: &str, loaded: Option<(u32, u32)>) -> MediaStats {
     let video_codec = mpv
         .get_property::<String>("video-codec")
         .unwrap_or_default();
@@ -948,6 +1019,7 @@ pub(super) fn build_stats(mpv: &Mpv, renderer_name: &str) -> MediaStats {
         .filter(|h| *h > 0)
         .map(|h| h as u32)
         .unwrap_or(0);
+    let (video_width, video_height) = stats_video_size((video_width, video_height), loaded);
     let pixel_format = mpv
         .get_property::<String>("video-params/pixelformat")
         .unwrap_or_default();
@@ -1056,7 +1128,7 @@ pub(super) fn publish_stats(
     event_hub: &EventHub<PlaybackEvent>,
     renderer_name: &str,
 ) {
-    let stats = build_stats(mpv, renderer_name);
+    let stats = build_stats(mpv, renderer_name, state.loaded_video_size);
     if state.last_stats.as_ref() != Some(&stats) {
         state.last_stats = Some(stats.clone());
         event_hub.publish(&PlaybackEvent::StatsUpdated(stats));

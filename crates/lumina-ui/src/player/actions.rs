@@ -24,6 +24,47 @@ pub(crate) fn lyrics_fetch_is_current(
     current_token == expected_token && current_key == expected_key
 }
 
+/// Validate the fetch token/active track *before* touching the filesystem so
+/// late network results can never write lyrics after a track switch.
+pub(crate) fn save_fetched_lyrics_if_current(
+    audio_path: Option<&std::path::Path>,
+    title: &str,
+    artist: &str,
+    raw_lrc: &str,
+    current: (u64, &Option<String>),
+    expected: (u64, &Option<String>),
+) -> Option<Result<std::path::PathBuf, lumina_core::CoreError>> {
+    if !lyrics_fetch_is_current(current.0, expected.0, current.1, expected.1) {
+        return None;
+    }
+    Some(lumina_core::save_fetched_lyrics(
+        audio_path, title, artist, raw_lrc,
+    ))
+}
+
+const STAGE_SINGLE_CLICK_DELAY: Duration = Duration::from_millis(400);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StageClickAction {
+    ToggleFullscreen,
+    ConsumeMenu,
+    TogglePlayback,
+}
+
+pub(crate) fn stage_click_action(
+    click_count: usize,
+    context_menu_open: bool,
+    open_menu_open: bool,
+) -> StageClickAction {
+    if click_count >= 2 {
+        StageClickAction::ToggleFullscreen
+    } else if context_menu_open || open_menu_open {
+        StageClickAction::ConsumeMenu
+    } else {
+        StageClickAction::TogglePlayback
+    }
+}
+
 impl PlayerView {
     pub(crate) fn toggle_mini_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.mini_mode {
@@ -295,6 +336,10 @@ impl PlayerView {
         }
     }
 
+    pub(super) fn cancel_pending_stage_click(&mut self) {
+        self.stage_click_token = self.stage_click_token.wrapping_add(1);
+    }
+
     pub(super) fn on_stage_click(
         &mut self,
         event: &ClickEvent,
@@ -302,28 +347,44 @@ impl PlayerView {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle, cx);
-        let double_click = matches!(
-            event,
-            ClickEvent::Mouse(mouse) if mouse.down.click_count >= 2
+        let action = stage_click_action(
+            event.click_count(),
+            self.context_menu.is_some(),
+            self.open_menu.is_some(),
         );
-        if double_click {
-            self.action_toggle_fullscreen(window, cx);
-            return;
+        match action {
+            StageClickAction::ToggleFullscreen => {
+                self.cancel_pending_stage_click();
+                self.action_toggle_fullscreen(window, cx);
+                return;
+            }
+            StageClickAction::ConsumeMenu => {
+                self.cancel_pending_stage_click();
+                if self.context_menu.take().is_some() || self.open_menu.take().is_some() {
+                    self.last_mouse_activity = Instant::now();
+                    cx.notify();
+                }
+                return;
+            }
+            StageClickAction::TogglePlayback => {}
         }
-        if self.context_menu.is_some() {
-            self.context_menu = None;
-            self.last_mouse_activity = Instant::now();
-            cx.notify();
-            return;
-        }
-        if self.open_menu.is_some() {
-            self.open_menu = None;
-            self.last_mouse_activity = Instant::now();
-            cx.notify();
-            return;
-        }
-        let events = self.controller.toggle_pause();
-        self.apply_and_show(events, cx);
+        // Defer single-click play/pause until the platform double-click
+        // interval has elapsed so a double click only toggles fullscreen.
+        self.stage_click_token = self.stage_click_token.wrapping_add(1);
+        let token = self.stage_click_token;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(STAGE_SINGLE_CLICK_DELAY)
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.stage_click_token != token {
+                    return;
+                }
+                let events = this.controller.toggle_pause();
+                this.apply_and_show(events, cx);
+            });
+        })
+        .detach();
     }
 
     // ------------------------------------------------------------------
@@ -608,6 +669,7 @@ impl PlayerView {
             let _ = this.update(cx, |this, cx| {
                 if let Some(lyrics) = lyrics {
                     this.audio_lyrics = Some(lyrics);
+                    this.audio_lyrics_revision = this.audio_lyrics_revision.wrapping_add(1);
                     this.show_lyrics = true;
                     this.last_lyric_index = None;
                     this.lyrics_scroll_handle.set_offset(point(px(0.), px(0.)));
@@ -779,42 +841,66 @@ impl PlayerView {
                         duration,
                     )
                     .map_err(|err| err.to_string())?;
-                    let mut lyrics = parse_lrc(&fetched.raw_lrc, LyricsSource::SidecarFile)
+                    let lyrics = parse_lrc(&fetched.raw_lrc, LyricsSource::SidecarFile)
                         .filter(|lyrics| lyrics.synced)
                         .ok_or_else(|| {
                             "fetched lyrics did not contain synchronized timestamps".to_string()
                         })?;
-                    let saved = lumina_core::save_fetched_lyrics(
-                        audio_path.as_deref(),
-                        &title_for_save,
-                        &artist_for_save,
-                        &fetched.raw_lrc,
-                    )
-                    .map_err(|err| err.to_string())?;
-                    lyrics.source_path = Some(saved.clone());
-                    Ok::<_, String>((lyrics, saved))
+                    Ok::<_, String>((lyrics, fetched.raw_lrc))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                // Validate the active track/token *before* writing anything to
+                // disk so a fetch that outlives a track switch cannot save
+                // stale lyrics beside the new or old file. Check both the
+                // displayed audio key and the controller's live source so a
+                // just-issued switch is rejected before the pump catches up.
+                let current_key = this
+                    .controller
+                    .snapshot()
+                    .source
+                    .as_ref()
+                    .map(MediaSource::storage_uri)
+                    .or_else(|| Some(this.controller.snapshot().title.clone()));
                 if !lyrics_fetch_is_current(
                     this.lyrics_fetch_token,
                     fetch_token,
-                    &this.audio_loaded_key,
+                    &current_key,
                     &expected_key,
                 ) {
                     return;
                 }
                 this.lyrics_fetching = false;
                 match result {
-                    Ok((lyrics, saved)) => {
-                        this.audio_lyrics = Some(lyrics);
-                        this.show_lyrics = true;
-                        this.last_lyric_index = None;
-                        this.lyrics_scroll_handle.set_offset(point(px(0.), px(0.)));
-                        let message = this
-                            .locale
-                            .fmt(Key::LyricsFetchedSaved, &[&saved.display().to_string()]);
-                        this.osd.show(message, Instant::now());
+                    Ok((mut lyrics, raw_lrc)) => {
+                        match save_fetched_lyrics_if_current(
+                            audio_path.as_deref(),
+                            &title_for_save,
+                            &artist_for_save,
+                            &raw_lrc,
+                            (this.lyrics_fetch_token, &current_key),
+                            (fetch_token, &expected_key),
+                        ) {
+                            Some(Ok(saved)) => {
+                                lyrics.source_path = Some(saved.clone());
+                                this.audio_lyrics = Some(lyrics);
+                                this.audio_lyrics_revision =
+                                    this.audio_lyrics_revision.wrapping_add(1);
+                                this.show_lyrics = true;
+                                this.last_lyric_index = None;
+                                this.lyrics_scroll_handle.set_offset(point(px(0.), px(0.)));
+                                let message = this
+                                    .locale
+                                    .fmt(Key::LyricsFetchedSaved, &[&saved.display().to_string()]);
+                                this.osd.show(message, Instant::now());
+                            }
+                            Some(Err(err)) => {
+                                let message =
+                                    this.locale.fmt(Key::LyricsFetchFailed, &[&err.to_string()]);
+                                this.osd.show(message, Instant::now());
+                            }
+                            None => return,
+                        }
                     }
                     Err(err) => {
                         let message = this.locale.fmt(Key::LyricsFetchFailed, &[&err.to_string()]);
@@ -871,19 +957,12 @@ impl PlayerView {
         cx.spawn(async move |this, cx| {
             if let Some(paths) = lumina_platform::dialog::pick_media_files().await {
                 let _ = this.update(cx, |this, cx| {
-                    if let Some((first, rest)) = paths.split_first() {
-                        let mut events = this
-                            .controller
-                            .open_source(MediaSource::LocalPath(first.clone()));
-                        if !rest.is_empty() {
-                            events.extend(
-                                this.controller.enqueue_sources(
-                                    rest.iter()
-                                        .map(|path| MediaSource::LocalPath(path.clone()))
-                                        .collect(),
-                                ),
-                            );
-                        }
+                    if !paths.is_empty() {
+                        let sources = paths
+                            .into_iter()
+                            .map(MediaSource::LocalPath)
+                            .collect::<Vec<_>>();
+                        let events = this.controller.open_sources(sources);
                         this.apply_and_show(events, cx);
                     }
                 });
@@ -1031,6 +1110,30 @@ mod tests {
     }
 
     #[test]
+    fn double_click_toggles_fullscreen_without_toggling_playback() {
+        assert_eq!(
+            stage_click_action(1, false, false),
+            StageClickAction::TogglePlayback
+        );
+        assert_eq!(
+            stage_click_action(2, false, false),
+            StageClickAction::ToggleFullscreen
+        );
+        assert_eq!(
+            stage_click_action(2, true, false),
+            StageClickAction::ToggleFullscreen
+        );
+        assert_eq!(
+            stage_click_action(1, true, false),
+            StageClickAction::ConsumeMenu
+        );
+        assert_eq!(
+            stage_click_action(1, false, true),
+            StageClickAction::ConsumeMenu
+        );
+    }
+
+    #[test]
     fn stale_lyrics_fetch_is_rejected_after_track_or_token_change() {
         let key_a = Some("file:///music/a.flac".to_string());
         let key_b = Some("file:///music/b.flac".to_string());
@@ -1038,5 +1141,51 @@ mod tests {
         assert!(!lyrics_fetch_is_current(3, 2, &key_a, &key_a));
         assert!(!lyrics_fetch_is_current(2, 2, &key_b, &key_a));
         assert!(!lyrics_fetch_is_current(2, 2, &None, &key_a));
+
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("lumina-lyrics-test-{}-{nonce}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let audio = dir.join("song.flac");
+        std::fs::write(&audio, b"audio").unwrap();
+        let lrc = "[00:01.00]online line";
+        assert!(
+            save_fetched_lyrics_if_current(
+                Some(&audio),
+                "Song",
+                "Artist",
+                lrc,
+                (3, &key_a),
+                (2, &key_a),
+            )
+            .is_none()
+        );
+        assert!(
+            save_fetched_lyrics_if_current(
+                Some(&audio),
+                "Song",
+                "Artist",
+                lrc,
+                (2, &key_b),
+                (2, &key_a),
+            )
+            .is_none()
+        );
+        assert!(!dir.join("song.lrc").exists());
+        let saved = save_fetched_lyrics_if_current(
+            Some(&audio),
+            "Song",
+            "Artist",
+            lrc,
+            (2, &key_a),
+            (2, &key_a),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&saved).unwrap(), lrc);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

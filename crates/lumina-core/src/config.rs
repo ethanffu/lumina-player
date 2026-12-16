@@ -1,7 +1,10 @@
 //! TOML configuration stored at `$XDG_CONFIG_HOME/lumina-player/config.toml`.
 
 use std::collections::BTreeMap;
+use std::fs::OpenOptions;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::time::SystemTime;
 
 use directories::{BaseDirs, UserDirs};
@@ -897,6 +900,22 @@ fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
     (year, month, day)
 }
 
+fn screenshot_stem(title: &str, time: SystemTime) -> String {
+    format!(
+        "{}-{}",
+        sanitize_screenshot_title(title),
+        screenshot_timestamp(time)
+    )
+}
+
+fn screenshot_candidate(directory: &Path, stem: &str, suffix: u32, extension: &str) -> PathBuf {
+    if suffix == 0 {
+        directory.join(format!("{stem}.{extension}"))
+    } else {
+        directory.join(format!("{stem}-{suffix}.{extension}"))
+    }
+}
+
 /// Build a sanitized, collision-free screenshot path
 /// (`<title>-<timestamp>.<ext>`).
 pub fn screenshot_file_path(
@@ -905,24 +924,71 @@ pub fn screenshot_file_path(
     format: ScreenshotFormat,
     time: SystemTime,
 ) -> PathBuf {
-    let stem = format!(
-        "{}-{}",
-        sanitize_screenshot_title(title),
-        screenshot_timestamp(time)
-    );
+    let stem = screenshot_stem(title, time);
     let extension = format.extension();
-    let mut candidate = directory.join(format!("{stem}.{extension}"));
-    let mut suffix = 1u32;
-    while candidate.exists() {
-        candidate = directory.join(format!("{stem}-{suffix}.{extension}"));
-        suffix += 1;
+    let mut suffix = 0u32;
+    loop {
+        let candidate = screenshot_candidate(directory, &stem, suffix, extension);
+        if !candidate.exists() {
+            return candidate;
+        }
+        suffix = suffix.saturating_add(1);
     }
-    candidate
+}
+
+/// Atomically claim a collision-free screenshot path for `title` and `time`.
+///
+/// The returned file is created empty with `O_CREAT | O_EXCL`, so concurrent
+/// same-second requests (including from separate processes) cannot pick the
+/// same path or overwrite one another. The screenshot writer replaces the
+/// empty placeholder with the encoded image and removes it if capture fails.
+pub fn reserve_screenshot_path(
+    directory: &Path,
+    title: &str,
+    format: ScreenshotFormat,
+    time: SystemTime,
+) -> Result<PathBuf, CoreError> {
+    std::fs::create_dir_all(directory)?;
+    let stem = screenshot_stem(title, time);
+    let extension = format.extension();
+    let mut suffix = 0u32;
+    loop {
+        let candidate = screenshot_candidate(directory, &stem, suffix, extension);
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(_) => return Ok(candidate),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                suffix = suffix.checked_add(1).ok_or_else(|| {
+                    CoreError::Config(format!(
+                        "exhausted screenshot filename suffixes for {}",
+                        candidate.display()
+                    ))
+                })?;
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
 }
 
 /// Resolve the next screenshot path using the current configuration and time.
 pub fn next_screenshot_path(config: &ScreenshotConfig, title: &str) -> PathBuf {
     screenshot_file_path(
+        &screenshot_dir(config),
+        title,
+        config.format,
+        SystemTime::now(),
+    )
+}
+
+/// Atomically reserve the next screenshot path using the current configuration.
+pub fn reserve_next_screenshot_path(
+    config: &ScreenshotConfig,
+    title: &str,
+) -> Result<PathBuf, CoreError> {
+    reserve_screenshot_path(
         &screenshot_dir(config),
         title,
         config.format,
@@ -1329,6 +1395,87 @@ pub fn default_keybindings() -> BTreeMap<String, String> {
     .collect()
 }
 
+static CONFIG_TEMP_NONCE: AtomicU64 = AtomicU64::new(0);
+
+fn resolve_config_write_target(path: &Path) -> Result<PathBuf, CoreError> {
+    let mut target = path.to_path_buf();
+    for _ in 0..40 {
+        match std::fs::symlink_metadata(&target) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                let link = std::fs::read_link(&target)?;
+                target = if link.is_absolute() {
+                    link
+                } else {
+                    target
+                        .parent()
+                        .filter(|parent| !parent.as_os_str().is_empty())
+                        .map(|parent| parent.join(&link))
+                        .unwrap_or(link)
+                };
+            }
+            Ok(_) => return Ok(target),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(target),
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Err(CoreError::Config(format!(
+        "refusing to save config through symlink loop at {}",
+        path.display()
+    )))
+}
+
+fn write_config_atomic(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
+    let target = resolve_config_write_target(path)?;
+    let parent = target
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let existing_permissions = match std::fs::metadata(&target) {
+        Ok(metadata) => Some(metadata.permissions()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => return Err(err.into()),
+    };
+    let file_name = target
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| CONFIG_FILE_NAME.to_string());
+    let (temp_path, mut file) = loop {
+        let nonce = CONFIG_TEMP_NONCE.fetch_add(1, AtomicOrdering::Relaxed);
+        let candidate = parent.join(format!(".{file_name}.{}.{}.tmp", std::process::id(), nonce));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => break (candidate, file),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err.into()),
+        }
+    };
+    let write_result = (|| -> Result<(), CoreError> {
+        file.write_all(bytes)?;
+        if let Some(permissions) = existing_permissions {
+            file.set_permissions(permissions)?;
+        }
+        file.sync_all()?;
+        Ok(())
+    })();
+    drop(file);
+    if let Err(err) = write_result {
+        let _ = std::fs::remove_file(&temp_path);
+        return Err(err);
+    }
+    if let Err(err) = std::fs::rename(&temp_path, &target) {
+        let _ = std::fs::remove_file(&temp_path);
+        return Err(err.into());
+    }
+    if let Ok(directory) = std::fs::File::open(parent) {
+        let _ = directory.sync_all();
+    }
+    Ok(())
+}
+
 impl Config {
     /// Load the configuration from the default location, returning defaults
     /// when the file does not exist yet.
@@ -1373,17 +1520,13 @@ impl Config {
     }
 
     /// Persist to an explicit path, creating parent directories.
+    ///
+    /// Writes go through a same-directory temporary file followed by an
+    /// atomic rename. Existing file permissions are preserved, and a symlink
+    /// at `path` stays a symlink while its target is replaced atomically.
     pub fn save_to(&self, path: impl AsRef<Path>) -> Result<(), CoreError> {
-        let path = path.as_ref();
-        if let Some(parent) = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-        {
-            std::fs::create_dir_all(parent)?;
-        }
         let text = self.to_toml_string()?;
-        std::fs::write(path, text)?;
-        Ok(())
+        write_config_atomic(path.as_ref(), text.as_bytes())
     }
 
     /// Clamp all numeric fields into supported ranges.
@@ -2504,5 +2647,136 @@ mod tests {
         let loaded = Config::load_from(&path).unwrap();
         assert_eq!(loaded.volume, 77.0);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn config_saves_preserve_permissions_and_symlink_targets() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real.toml");
+        let link = dir.path().join("config.toml");
+        std::fs::write(&real, "volume = 10.0\n").unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600)).unwrap();
+        symlink("real.toml", &link).unwrap();
+
+        let config = Config {
+            volume: 63.0,
+            ..Config::default()
+        };
+        config.save_to(&link).unwrap();
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            std::fs::read_link(&link).unwrap(),
+            PathBuf::from("real.toml")
+        );
+        assert_eq!(Config::load_from(&real).unwrap().volume, 63.0);
+        assert_eq!(
+            std::fs::metadata(&real).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        // A dangling symlink still gets its target created while the link stays.
+        let dangling = dir.path().join("dangling.toml");
+        symlink("created.toml", &dangling).unwrap();
+        config.save_to(&dangling).unwrap();
+        assert!(
+            std::fs::symlink_metadata(&dangling)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            Config::load_from(dir.path().join("created.toml"))
+                .unwrap()
+                .volume,
+            63.0
+        );
+
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .ends_with(".tmp")
+            })
+            .collect();
+        assert!(leftovers.is_empty(), "unexpected temp files: {leftovers:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_atomic_config_saves_leave_only_complete_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+        let handles: Vec<_> = (0..4)
+            .map(|index| {
+                let path = path.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    let config = Config {
+                        volume: 20.0 + index as f64 * 10.0,
+                        ..Config::default()
+                    };
+                    barrier.wait();
+                    for _ in 0..8 {
+                        config.save_to(&path).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let loaded = Config::load_from(&path).unwrap();
+        assert!((20.0..=50.0).contains(&loaded.volume));
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .ends_with(".tmp")
+            })
+            .collect();
+        assert!(leftovers.is_empty(), "unexpected temp files: {leftovers:?}");
+    }
+
+    #[test]
+    fn concurrent_screenshot_reservations_are_unique() {
+        let dir = tempfile::tempdir().unwrap();
+        let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let dir = dir.path().to_path_buf();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    reserve_screenshot_path(&dir, "Movie: Title", ScreenshotFormat::Png, time)
+                        .unwrap()
+                })
+            })
+            .collect();
+        let paths: Vec<_> = handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect();
+        let unique: std::collections::HashSet<_> = paths.iter().cloned().collect();
+        assert_eq!(unique.len(), paths.len());
+        for path in &paths {
+            assert!(path.is_file());
+            assert_eq!(std::fs::metadata(path).unwrap().len(), 0);
+        }
     }
 }

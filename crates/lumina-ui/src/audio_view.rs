@@ -29,8 +29,17 @@ pub type AudioCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 /// Callback for seeking to a lyric line timestamp.
 pub type LyricSeekCallback = Rc<dyn Fn(f64, &mut Window, &mut App)>;
 
-/// Decode embedded artwork bytes into a BGRA GPUI `RenderImage`.
-pub fn decode_artwork(artwork: &AudioArtwork) -> Option<Arc<RenderImage>> {
+/// Decoded artwork pixels in BGRA byte order, ready to build a GPUI
+/// `RenderImage` on the UI thread after off-thread decoding.
+#[derive(Debug, Clone)]
+pub(crate) struct DecodedArtwork {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
+
+/// Decode embedded artwork bytes into BGRA pixels (safe to run off-thread).
+pub(crate) fn decode_artwork_pixels(artwork: &AudioArtwork) -> Option<DecodedArtwork> {
     let decoded = image::load_from_memory(&artwork.data).ok()?.to_rgba8();
     let (width, height) = decoded.dimensions();
     if width == 0 || height == 0 {
@@ -38,12 +47,33 @@ pub fn decode_artwork(artwork: &AudioArtwork) -> Option<Arc<RenderImage>> {
     }
     let mut pixels = decoded.into_raw();
     // GPUI `RenderImage` expects BGRA byte order.
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
-    let buffer = image::RgbaImage::from_raw(width, height, pixels)?;
+    Some(DecodedArtwork {
+        width,
+        height,
+        pixels,
+    })
+}
+
+/// Wrap pre-decoded BGRA pixels into a GPUI `RenderImage`.
+pub(crate) fn render_decoded_artwork(decoded: DecodedArtwork) -> Option<Arc<RenderImage>> {
+    let buffer = image::RgbaImage::from_raw(decoded.width, decoded.height, decoded.pixels)?;
     let frame = image::Frame::new(buffer);
     Some(Arc::new(RenderImage::new(SmallVec::from_elem(frame, 1))))
+}
+
+/// Decode embedded artwork bytes into a BGRA GPUI `RenderImage`.
+pub fn decode_artwork(artwork: &AudioArtwork) -> Option<Arc<RenderImage>> {
+    render_decoded_artwork(decode_artwork_pixels(artwork)?)
+}
+
+/// Encode a cached artwork file path as an RFC-compliant `file://` URL for
+/// MPRIS `mpris:artUrl` (escapes spaces, `#`, `%`, non-ASCII and raw bytes).
+pub(crate) fn cached_artwork_file_uri(cached: &std::path::Path) -> Option<String> {
+    let absolute = std::fs::canonicalize(cached).unwrap_or_else(|_| cached.to_path_buf());
+    MediaSource::LocalPath(absolute).file_uri()
 }
 
 /// Information needed to draw the audio view.
@@ -691,5 +721,22 @@ mod tests {
             mime: None,
         };
         assert!(decode_artwork(&artwork).is_none());
+    }
+
+    #[test]
+    fn cached_artwork_uri_escapes_path_characters() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("lumina-artwork-uri-{}-{nonce}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cover = dir.join("cover #1 50%.png");
+        std::fs::write(&cover, tiny_png()).unwrap();
+        let uri = cached_artwork_file_uri(&cover).unwrap();
+        assert!(uri.starts_with("file:///"), "{uri}");
+        assert!(uri.ends_with("/cover%20%231%2050%25.png"), "{uri}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

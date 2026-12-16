@@ -48,7 +48,8 @@ use filters::{
 pub use filters::{
     build_audio_channel_mix_filter, build_audio_eq_filter, build_audio_mix_filter,
     build_audio_norm_filter, build_crossfade_filter, build_gapless_option,
-    build_replaygain_options, build_video_crop_filter, encode_bgra_frame,
+    build_replaygain_options, build_software_rotate_filter, build_video_crop_filter,
+    encode_bgra_frame,
 };
 
 const OBS_PAUSE: u64 = 1;
@@ -333,6 +334,10 @@ impl PlaybackBackend for MpvBackend {
     fn shutdown(&self) {
         self.shutdown_engine();
     }
+
+    fn sequences_events(&self) -> bool {
+        true
+    }
 }
 
 impl Drop for MpvBackend {
@@ -401,6 +406,7 @@ struct EngineState {
     /// True once the loaded file is known to have a video track. Audio-only
     /// files never publish frames (the UI shows the album-art view instead).
     has_video: bool,
+    loaded_video_size: Option<(u32, u32)>,
     /// Whether the EOF of the current file was already reported through the
     /// `eof-reached` property (so a deferred END_FILE is not reported twice).
     eof_emitted: bool,
@@ -441,6 +447,12 @@ struct EngineState {
     // --- Video Crop, Export & Danmaku ---
     video_crop: VideoCropMode,
     auto_crop_pending: bool,
+    /// Playlist entry id expected for the most recent `Load` command while
+    /// stale mpv events from the previous file are being discarded.
+    awaiting_start_entry_id: Option<i64>,
+    /// After a `Stop` (or a failed `Load` command), ignore mpv events until the
+    /// next load command installs a new expected entry id.
+    discard_events_until_load: bool,
 }
 
 impl EngineState {
@@ -448,6 +460,7 @@ impl EngineState {
         Self {
             media_loaded: false,
             has_video: false,
+            loaded_video_size: None,
             eof_emitted: false,
             last_position: 0.0,
             last_duration: 0.0,
@@ -483,6 +496,8 @@ impl EngineState {
             // --- Video Crop, Export & Danmaku ---
             video_crop: VideoCropMode::Off,
             auto_crop_pending: false,
+            awaiting_start_entry_id: None,
+            discard_events_until_load: false,
         }
     }
 }
@@ -506,7 +521,7 @@ fn should_run_audio_analysis(
 /// video files never spawn a second decoder.
 fn sync_audio_analysis(mpv: &Mpv, state: &mut EngineState) {
     let local_path = match &state.loaded_source {
-        Some(MediaSource::LocalPath(path)) => Some(path.to_string_lossy().into_owned()),
+        Some(MediaSource::LocalPath(path)) => Some(crate::local_path_mpv_url(path)),
         _ => None,
     };
     let should_run = should_run_audio_analysis(
@@ -546,14 +561,61 @@ fn set_buffering(
     }
 }
 
+const CJK_FALLBACK_FONTS: [&str; 6] = [
+    "Noto Sans CJK SC",
+    "Noto Sans CJK TC",
+    "Noto Sans CJK JP",
+    "Source Han Sans SC",
+    "WenQuanYi Micro Hei",
+    "Droid Sans Fallback",
+];
+
+fn first_font_family(output: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(output);
+    text.lines().find_map(|line| {
+        line.split(',')
+            .map(str::trim)
+            .find(|family| !family.is_empty())
+            .map(str::to_string)
+    })
+}
+
+fn resolve_subtitle_font(
+    preferred: &str,
+    mut font_available: impl FnMut(&str) -> bool,
+    cjk_font: impl FnOnce() -> Option<String>,
+    system_font: impl FnOnce() -> Option<String>,
+) -> String {
+    let preferred = preferred.trim();
+    if !preferred.is_empty() && font_available(preferred) {
+        return preferred.to_string();
+    }
+    if let Some(family) = cjk_font().filter(|family| !family.trim().is_empty()) {
+        return family.trim().to_string();
+    }
+    for fallback in CJK_FALLBACK_FONTS {
+        if font_available(fallback) {
+            return fallback.to_string();
+        }
+    }
+    if let Some(family) = system_font().filter(|family| !family.trim().is_empty()) {
+        return family.trim().to_string();
+    }
+    if preferred.is_empty() {
+        "Noto Sans CJK SC".to_string()
+    } else {
+        preferred.to_string()
+    }
+}
+
 /// Choose a subtitle font that exists on the system, preferring the user's
-/// configured font and falling back to an installed CJK font so Chinese,
-/// Japanese and Korean subtitles never render as tofu boxes.
+/// configured font and falling back to an installed CJK font (or, on minimal
+/// environments without CJK fonts, any installed system font via fontconfig)
+/// so subtitles render reliably.
 pub fn detect_subtitle_font(preferred: &str) -> String {
     if !cfg!(target_os = "linux") {
         return preferred.trim().to_string();
     }
-    let preferred = preferred.trim();
     let font_available = |font: &str| -> bool {
         if font.is_empty() {
             return false;
@@ -562,6 +624,7 @@ pub fn detect_subtitle_font(preferred: &str) -> String {
             .args(["-f", "%{family}", font])
             .output()
             .ok()
+            .filter(|out| out.status.success())
             .map(|out| {
                 let families = String::from_utf8_lossy(&out.stdout).to_lowercase();
                 let wanted = font.to_lowercase();
@@ -573,42 +636,34 @@ pub fn detect_subtitle_font(preferred: &str) -> String {
             })
             .unwrap_or(false)
     };
-    if font_available(preferred) {
-        return preferred.to_string();
-    }
-    // Ask fontconfig for any font supporting Chinese first.
-    if let Ok(output) = std::process::Command::new("fc-list")
-        .args([":lang=zh", "family"])
-        .output()
-        && output.status.success()
-    {
-        let text = String::from_utf8_lossy(&output.stdout);
-        if let Some(family) = text.lines().find_map(|line| {
-            line.split(',')
-                .next()
-                .map(str::trim)
-                .filter(|f| !f.is_empty())
-        }) {
-            return family.to_string();
-        }
-    }
-    for fallback in [
-        "Noto Sans CJK SC",
-        "Noto Sans CJK TC",
-        "Noto Sans CJK JP",
-        "Source Han Sans SC",
-        "WenQuanYi Micro Hei",
-        "Droid Sans Fallback",
-    ] {
-        if font_available(fallback) {
-            return fallback.to_string();
-        }
-    }
-    if preferred.is_empty() {
-        "Noto Sans CJK SC".to_string()
-    } else {
-        preferred.to_string()
-    }
+    let cjk_font = || {
+        // Ask fontconfig for any font supporting Chinese first.
+        std::process::Command::new("fc-list")
+            .args([":lang=zh", "family"])
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .and_then(|out| first_font_family(&out.stdout))
+    };
+    let system_font = || {
+        // On minimal Linux environments without CJK fonts, fall back to the
+        // system default sans-serif font or any installed fontconfig family.
+        std::process::Command::new("fc-match")
+            .args(["-f", "%{family}", "sans"])
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .and_then(|out| first_font_family(&out.stdout))
+            .or_else(|| {
+                std::process::Command::new("fc-list")
+                    .args([":", "family"])
+                    .output()
+                    .ok()
+                    .filter(|out| out.status.success())
+                    .and_then(|out| first_font_family(&out.stdout))
+            })
+    };
+    resolve_subtitle_font(preferred, font_available, cjk_font, system_font)
 }
 
 fn configure_mpv(init: &MpvInitializer, config: &EngineConfig) -> Result<(), libmpv2::Error> {
@@ -741,7 +796,11 @@ fn configure_mpv(init: &MpvInitializer, config: &EngineConfig) -> Result<(), lib
     options.push(build_gapless_option(config.audio.gapless_audio_mode));
     options.extend(network_options(&config.network));
     for (name, value) in options {
-        if init.set_option(name, value).is_err() {
+        if init.set_option(name, value.as_str()).is_err() {
+            if name == "deinterlace" && value == "auto" && init.set_option(name, "no").is_ok() {
+                tracing::debug!("libmpv does not support deinterlace=auto; falling back to no");
+                continue;
+            }
             // Never log option values or libmpv error text here: proxy URLs
             // and HTTP headers may carry credentials.
             tracing::warn!(option = name, "failed to set libmpv option");

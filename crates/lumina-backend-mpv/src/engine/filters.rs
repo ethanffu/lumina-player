@@ -8,8 +8,8 @@ use libmpv2_sys as sys;
 use lumina_core::{
     AudioChannelMix, AudioEqualizer, AudioNormalization, EQ_BAND_FREQS, GaplessAudioMode,
     NetworkConfig, PlaybackEvent, ReplayGainMode, ScreenshotMode, VideoAdjustments, VideoCropMode,
-    VideoTransform, build_mpv_http_headers, build_ytdl_raw_options, clamp_replaygain_preamp_db,
-    detect_ytdl_binary,
+    VideoRotation, VideoTransform, build_mpv_http_headers, build_ytdl_raw_options,
+    clamp_replaygain_preamp_db, detect_ytdl_binary,
 };
 
 use super::commands::report_command_result;
@@ -404,6 +404,36 @@ pub(super) fn apply_glsl_shaders<P: AsRef<Path>>(
     }
 }
 
+/// Build the labeled `@lumina_rotate` video filter for the software renderer.
+///
+/// `libmpv`'s `MPV_RENDER_API_TYPE_SW` backend does not rotate frames via the
+/// `video-rotate` property (and in libmpv 0.37.0 setting `video-rotate=90|270`
+/// triggers an assertion abort in `mp_image_crop`). Rotating through FFmpeg's
+/// `lavfi` filter chain keeps `video-rotate=0` and rotates the pixels before
+/// software presentation.
+pub fn build_software_rotate_filter(rotation: VideoRotation) -> Option<&'static str> {
+    match rotation {
+        VideoRotation::Deg0 => None,
+        VideoRotation::Deg90 => Some("@lumina_rotate:lavfi=[transpose=1]"),
+        VideoRotation::Deg180 => Some("@lumina_rotate:lavfi=[hflip,vflip]"),
+        VideoRotation::Deg270 => Some("@lumina_rotate:lavfi=[transpose=2]"),
+    }
+}
+
+pub(super) fn apply_software_rotate_filter(
+    mpv: &Mpv,
+    rotation: VideoRotation,
+    event_hub: &EventHub<PlaybackEvent>,
+) {
+    set_labeled_filter(
+        mpv,
+        "vf",
+        "lumina_rotate",
+        build_software_rotate_filter(rotation).map(str::to_string),
+        event_hub,
+    );
+}
+
 pub(super) fn apply_flip_filters(
     mpv: &Mpv,
     transform: VideoTransform,
@@ -585,7 +615,12 @@ pub fn encode_bgra_frame(frame: &VideoFrame, path: &Path) -> Result<(), String> 
         let dst_start = row * row_bytes;
         let src = &frame.pixels[src_start..src_start + row_bytes];
         let dst = &mut rgba[dst_start..dst_start + row_bytes];
-        for (src_px, dst_px) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+        for (src_px, dst_px) in src
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(dst.as_chunks_mut::<4>().0)
+        {
             dst_px[0] = src_px[2];
             dst_px[1] = src_px[1];
             dst_px[2] = src_px[0];
@@ -609,7 +644,7 @@ pub fn encode_bgra_frame(frame: &VideoFrame, path: &Path) -> Result<(), String> 
         .is_some_and(|ext| ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg"));
     if is_jpeg {
         let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
-        for pixel in rgba.chunks_exact(4) {
+        for pixel in rgba.as_chunks::<4>().0 {
             rgb.extend_from_slice(&pixel[..3]);
         }
         let image = image::RgbImage::from_raw(width, height, rgb)
@@ -623,6 +658,12 @@ pub fn encode_bgra_frame(frame: &VideoFrame, path: &Path) -> Result<(), String> 
         image
             .save(path)
             .map_err(|err| format!("failed to encode PNG: {err}"))
+    }
+}
+
+fn remove_empty_screenshot_placeholder(path: &Path) {
+    if std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() == 0) {
+        let _ = std::fs::remove_file(path);
     }
 }
 
@@ -656,6 +697,7 @@ pub(super) fn take_screenshot(
         .filter(|parent| !parent.as_os_str().is_empty())
         && let Err(err) = std::fs::create_dir_all(parent)
     {
+        remove_empty_screenshot_placeholder(path);
         event_hub.publish(&PlaybackEvent::ScreenshotFailed(format!(
             "failed to create screenshot directory {}: {err}",
             parent.display()
@@ -696,10 +738,12 @@ pub(super) fn take_screenshot(
                 event_hub.publish(&PlaybackEvent::ScreenshotSaved(path.to_path_buf()));
             }
             Err(message) => {
+                remove_empty_screenshot_placeholder(path);
                 event_hub.publish(&PlaybackEvent::ScreenshotFailed(message));
             }
         },
         _ => {
+            remove_empty_screenshot_placeholder(path);
             event_hub.publish(&PlaybackEvent::ScreenshotFailed(
                 "libmpv screenshot failed and no rendered frame is available".to_string(),
             ));

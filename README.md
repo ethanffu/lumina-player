@@ -68,7 +68,9 @@ architecture is layered from day one for Windows, macOS and HarmonyOS NEXT.
 - **Synchronized lyrics (LRC)**: sidecar `.lrc` discovery and `lofty` embedded lyrics with UTF-8,
   UTF-16 LE/BE and GB18030/GBK decoding, multi-timestamp lines, `[offset:]` adjustment and
   bilingual translation merging; the audio view shows a split album-art + scrolling lyrics pane
-  with active-line highlighting, click-to-seek, `Y` toggle and manual `.lrc` loading.
+  with active-line highlighting, click-to-seek, `Y` toggle and manual `.lrc` loading. Online
+  LRCLIB fetches never overwrite an existing local sidecar `.lrc` (they fall back to the lyrics
+  cache), and stale fetch results are rejected before saving after a track switch.
 - **Chapters & A-B loop**: container chapter parsing from libmpv `chapter-list`, subtle chapter
   tick marks on the seek bar, a scrollable chapter menu with timestamps and Prev/Next navigation,
   and a three-state A-B loop (`A → A–B → Clear`) with a translucent range highlight on the seek bar.
@@ -130,9 +132,11 @@ architecture is layered from day one for Windows, macOS and HarmonyOS NEXT.
   Artist/Album buckets), inline expansion and per-group Play All / Enqueue All actions.
 - **Audio metadata editor**: Edit Tags modal reachable from the audio view, the stage context menu
   for local audio and Library audio rows; edits title/artist/album/year/track number and replaces
-  embedded cover art via an `rfd` image picker, saves asynchronously with `lofty`, and refreshes
-  the audio view artwork/backdrop, MPRIS2 artwork cache and matching SQLite `library_items` row
-  with OSD feedback.
+  embedded front-cover art (preserving other embedded pictures such as back covers or artist
+  photos) via an `rfd` image picker, saves asynchronously with `lofty`, and refreshes the audio
+  view artwork/backdrop, URL-encoded MPRIS2 artwork cache URL and matching SQLite `library_items`
+  row with OSD feedback. Audio view metadata/artwork/lyrics loading runs off the UI thread and
+  discards stale results while preserving in-flight tag edits.
 - **Shortcut hardening**: Settings → Shortcuts shows all 64 actions with live chord validation,
   bounded chord interning (max 512 entries, `<= 64` printable ASCII chars) and duplicate-chord
   conflict badges; `find_duplicate_chords` reports conflicts.
@@ -176,10 +180,17 @@ architecture is layered from day one for Windows, macOS and HarmonyOS NEXT.
 - **Local media library, favorites & global search**: SQLite schema v3 adds `library_folders`,
   `library_items` and `favorites` with automatic v1/v2 → v3 migrations. Library tab (sidebar
   widened to `344px`) adds folders via the portal picker, scans recursively asynchronously
-  (max depth 16, hidden directories skipped, canonical symlink-cycle protection, incremental
-  audio fingerprints skipping unchanged `lofty` parsing), rescans with a scanning indicator,
-  filters by `All` / `Video` / `Audio` and search, and offers Play / Enqueue / Favorite actions.
-  Favorites tab adds Play All, search and Play / Enqueue / Unfavorite rows. Quick favorite toggle
+  (max depth 16, hidden files and directories skipped, canonical symlink-cycle protection,
+  incremental audio fingerprints skipping unchanged `lofty` parsing, and atomic failure reporting
+  so partial directory/traversal/metadata errors never prune indexed items), rescans with a
+  scanning indicator, filters by `All` / `Video` / `Audio` and search, and offers Play / Enqueue /
+  Favorite actions. Watched/tag filters are applied in SQL before pagination and `Load more`
+  exposes matches past the first 500 rows. Nested or overlapping library roots share item
+  memberships and folder counts on scans/removals and watcher rescans. Recently-added ordering is
+  tied to first-seen `added_at` rather than rescan timestamps. Favorites tab adds Play All (all
+  favorites, not capped at 500), search and Play / Enqueue / Unfavorite rows. Saved playlists
+  report duplicate creates instead of claiming success, and Save Queue requires explicit
+  overwrite confirmation before replacing an existing named playlist. Quick favorite toggle
   (`H`, title bar, audio view, audio Mini Player, context menu) syncs `PlayerSnapshot::is_favorite`.
   Global Search (`Ctrl+F`, title bar or context menu) merges active queue, library, favorites,
   history and saved playlists with category chips and `Up`/`Down`/`Enter`/`Shift+Enter`/`Esc`
@@ -195,7 +206,8 @@ architecture is layered from day one for Windows, macOS and HarmonyOS NEXT.
   and animated WebP (`libwebp`). The optional `ffmpeg` CLI is auto-detected (with an optional
   `[export].ffmpeg_path`), exports run on GPUI's background executor with bounded timeout,
   cooperative cancel and OSD completion/error feedback, writing sanitized collision-free paths
-  under `[export].directory`. Contact sheets (`3x3`, `4x4`, `5x5`) sample evenly spaced frames
+  under `[export].directory`. Clips and contact sheets are written to temporary files and never
+  replace an existing destination. Contact sheets (`3x3`, `4x4`, `5x5`) sample evenly spaced frames
   with ffmpeg and composite a PNG with header info and per-tile timestamps via the `image` crate.
 - **Local danmaku overlay**: parses Bilibili XML (`<d p="time,mode,size,color,...">text</d>`)
   and simple JSON arrays/objects with UTF-8/GB18030 decoding and XML entity unescaping; auto-loads
@@ -250,7 +262,7 @@ reuse the state machine, playlist, SQLite storage, metadata and configuration un
 ## Building and running (Linux)
 
 System requirements (Arch package names): `mpv` (for `libmpv.so.2`), `vulkan-icd-loader`, `wayland`,
-`libxcb`, `libxkbcommon`, `fontconfig`, `freetype2`, `expat`; build tools `rust` (1.85+, tested with
+`libxcb`, `libxkbcommon`, `fontconfig`, `freetype2`, `expat`; build tools `rust` (1.95+, tested with
 1.100), `cargo`, `pkg-config`/`clang` as required by GPUI's dependencies.
 
 ```bash
@@ -263,7 +275,7 @@ Linux prerequisites on Arch / Debian / Fedora:
 ```bash
 # Arch
 sudo pacman -S --needed mpv vulkan-icd-loader wayland libxcb libxkbcommon fontconfig freetype2 expat
-# Debian/Ubuntu (build)
+# Debian/Ubuntu 24.04+ (build; requires libmpv2 / libmpv.so.2)
 sudo apt-get install libmpv-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev \
   libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xkb-dev \
   libfontconfig1-dev libfreetype-dev libexpat1-dev libvulkan-dev libegl1-mesa-dev libgl1-mesa-dev
@@ -348,8 +360,8 @@ Environment variables:
 | `Shift+N` | Toggle local danmaku overlay |
 | `Ctrl+Q` | Quit |
 
-Single left-click on the video/audio stage toggles playback and double-click toggles fullscreen;
-right-click opens the stage context menu. Hovering the seek bar previews the timestamp, chapter,
+Single left-click on the video/audio stage toggles playback and double-click toggles fullscreen
+without toggling playback; right-click opens the stage context menu. Hovering the seek bar previews the timestamp, chapter,
 nearest bookmark and a decoded thumbnail for local videos; lyrics lines are clickable to seek.
 Playlist rows reorder by dragging the grip handle. All shortcuts can be overridden under
 `[keybindings]` in the configuration file.
@@ -357,6 +369,9 @@ Playlist rows reorder by dragging the grip handle. All shortcuts can be overridd
 ## Configuration & data
 
 - Config: `$XDG_CONFIG_HOME/lumina-player/config.toml` (or `$LUMINA_CONFIG_DIR/config.toml`)
+  - Saves are atomic (same-directory temp file + rename), preserve existing file permissions and
+    follow symlinks without replacing them. If the existing config is invalid or unreadable, the
+    app runs with in-memory defaults and never overwrites that file on autosave or exit.
 - Data: `$XDG_DATA_HOME/lumina-player/library.db` (or `$LUMINA_DATA_DIR/library.db`)
 
 ```toml
@@ -466,14 +481,16 @@ to `~/Pictures/Lumina Player` via the platform Pictures directory, falling back 
 (`<title>-<timestamp>.<ext>`). Embedded audio artwork is cached under
 `$XDG_DATA_HOME/lumina-player/artwork-cache/` (64 most recent files) for MPRIS2 `mpris:artUrl`.
 
-`library.db` (schema v4) stores `playback_history` (resume position, preferred tracks, play
-count and accumulated `total_watch_secs`), `playlists` / `playlist_items` (saved queue and user
-playlists), `bookmarks` (per-media timestamp bookmarks), `library_folders` (`id`, `path` unique,
-`added_at`, `last_scanned_at`), `library_items` (`folder_id` FK cascade, `uri` unique,
-title/artist/album, `media_kind`, duration, file size/modified fingerprints, `scanned_at`, indexed
-by folder and `(media_kind, title)`), `favorites` (`uri` primary key, title, `media_kind`,
-`added_at`, indexed newest-first) and app state. Existing v1, v2 and v3 databases migrate
-automatically to v4 without data loss.
+`library.db` (schema v8) stores `playback_history` (resume position, preferred tracks, play
+count, watched state and accumulated `total_watch_secs`), `playlists` / `playlist_items` (saved
+queue and user playlists with CUE range boundaries), `bookmarks` (per-media timestamp bookmarks
+with optional segment ranges/notes), `library_folders` (`id`, `path` unique, `added_at`,
+`last_scanned_at`), `library_items` (`folder_id`, `uri` unique, title/artist/album, `media_kind`,
+duration, file size/modified fingerprints, `scanned_at`, first-seen `added_at`, indexed by folder
+and `(media_kind, title)`), `library_folder_items` (many-to-many memberships for nested/overlapping
+roots, idempotently backfilled from older databases), `media_tags`, `favorites` (`uri` primary
+key, title, `media_kind`, `added_at`, indexed newest-first) and app state. Existing v1–v7
+databases migrate automatically to v8 without data loss.
 
 ## Architecture notes
 
@@ -498,8 +515,9 @@ automatically to v4 without data loss.
 ### Linux desktop integration
 
 - **MPRIS2** (`org.mpris.MediaPlayer2.lumina_player`): PlaybackStatus, Metadata (title, artist,
-  album and cached artwork URL from `lofty` tags for audio, length, file URL), Volume, Rate,
-  LoopStatus, Shuffle, Seek, SetPosition, OpenUri and Quit.
+  album and cached artwork URL encoded as a valid `file://` URI from `lofty` tags for audio and
+  tag edits, length, file URL), Volume, Rate, LoopStatus, Shuffle, Seek, SetPosition, OpenUri and
+  Quit.
 - **Idle inhibit**: cookie-based `org.freedesktop.ScreenSaver` / `org.gnome.SessionManager` with
   `org.freedesktop.portal.Inhibit` fallback; acquired while playing with a loaded source and
   released on pause/stop/EOF.
@@ -540,11 +558,16 @@ cargo install cargo-deb cargo-generate-rpm
 
 Artifacts land in `dist/` together with `SHA256SUMS`:
 
+On Arch Linux, install `dpkg` for package verification. The script selects
+`cargo deb --variant arch` with explicit dependencies for `libmpv.so.2` because
+Arch lacks Debian package ownership records. It verifies the packaged dependency
+against the executable's SONAME. For Ubuntu builds use the default variant.
+
 | Format | Tool / metadata | Artifact | Dependency strategy |
 | :--- | :--- | :--- | :--- |
 | `.pacman` | `packaging/arch/PKGBUILD` + `makepkg` | `lumina-player-<ver>-1-x86_64.pkg.tar.zst` | `mpv`, `vulkan-icd-loader`, `wayland`, `libxcb`, `libxkbcommon`, `fontconfig`, `freetype2`, `expat` |
-| `.deb` | `[package.metadata.deb]` + `cargo deb` + `debian/postinst` / `postrm` | `lumina-player_<ver>-1_amd64.deb` | `libmpv2 \| libmpv1`, `libvulkan1`, `libwayland-client0`, `libxcb1`, `libxkbcommon0`, `libfontconfig1`, ... |
-| `.rpm` | `[package.metadata.generate-rpm]` + `cargo generate-rpm` | `lumina-player-<ver>-1.x86_64.rpm` | `mpv-libs`, `vulkan-loader`, `libwayland-client`, `libxkbcommon`, `libxkbcommon-x11`, `fontconfig`, `freetype`, `expat` |
+| `.deb` | `[package.metadata.deb]` + `cargo deb` + `debian/postinst` / `postrm` | `lumina-player_<ver>-1_amd64.deb` | `$auto` via `dpkg-shlibdeps` from the built binary: requires `libmpv2` (`libmpv.so.2`, Ubuntu 24.04+), plus `libvulkan1`, `libwayland-client0`, `libxcb1`, `libxkbcommon0`, `libfontconfig1`, ... |
+| `.rpm` | `[package.metadata.generate-rpm]` + `cargo generate-rpm` | `lumina-player-<ver>-1.x86_64.rpm` | `mpv-libs`, `vulkan-loader`, `libwayland-client`, `libxcb`, `libxkbcommon`, `libxkbcommon-x11`, `fontconfig`, `freetype`, `expat` |
 | `.AppImage` | `packaging/appimage/build-appimage.sh` (`patchelf` + `appimagetool`) | `Lumina_Player-<ver>-x86_64.AppImage` | Bundles `libmpv.so.2` + non-core codec libs; **never** bundles glibc, `libGL`, `libEGL`, `libvulkan`, `libva`, `libdrm`, display-server, audio-server or font-stack host libraries |
 
 ### Verifying the artifacts
@@ -575,7 +598,7 @@ A binary built on Arch Linux's rolling glibc is intended for local verification 
 systems. For distribution to other distributions, the GitHub Actions workflow
 `.github/workflows/release-linux.yml` builds:
 
-- `.deb` and a high-compatibility `.AppImage` on **Ubuntu 22.04 and 24.04** runners,
+- `.deb` and a high-compatibility `.AppImage` on **Ubuntu 24.04** (`libmpv2` / `libmpv.so.2`),
 - `.rpm` inside a **Fedora** container (matching Fedora package names),
 - `.pacman` inside an **Arch Linux** container via `makepkg`,
 
@@ -586,9 +609,11 @@ Release for `v*` tags). `packaging/docker/` provides matching Ubuntu/Fedora buil
 ### License compliance
 
 Lumina Player is Apache-2.0. The `.deb`, `.rpm` and `.pacman` packages dynamically link the
-distribution's `libmpv.so.2` (LGPL-2.1-or-later). The AppImage bundles `libmpv.so.2` and its
-non-core codec dependencies as separate shared libraries under `usr/lib/lumina-player` together
-with license notices (`usr/share/doc/lumina-player/THIRD-PARTY.md`).
+distribution's `libmpv.so.2` shared library (`libmpv2` on Ubuntu 24.04+, resolved by
+`dpkg-shlibdeps` for `.deb` packages) under LGPL-2.1-or-later. The AppImage bundles
+`libmpv.so.2` and its non-core codec dependencies as separate shared libraries under
+`usr/lib/lumina-player` together with license notices
+(`usr/share/doc/lumina-player/THIRD-PARTY.md`).
 
 ## Multi-platform roadmap (Phase 2+)
 
@@ -613,7 +638,7 @@ cargo build --release --locked
 The Ubuntu 24.04 CI job installs `rustfmt` + `clippy` and runs the same formatting and clippy
 gates before building release artifacts.
 
-- `lumina-core` (158 unit tests): unit tests covering state machine, auto-advance, resume
+- `lumina-core` (307 unit tests): unit tests covering state machine, auto-advance, resume
   boundaries, storage upserts, queue persistence, v1/v2/v3 → v4 migrations, watch-time
   accumulation/seek filtering, `playback_stats` / `reset_watch_stats`, library folder
   sync/cascade, favorites CRUD, cross-table search, global search merging, `is_favorite` sync,
@@ -627,9 +652,10 @@ gates before building release artifacts.
   loop, bookmarks, video transforms (zoom/pan/rotate/flip/aspect), deinterlace/HDR tone mapping,
   color adjustments, audio delay/10-band EQ/devices/normalization and screenshot paths, video crop
   mode cycle/sanitization, export argv/filename sanitization, contact-sheet grid/timestamp math
-  and PNG composition, danmaku XML/JSON parsing, XML entity unescaping, GB18030 decoding,
+  and PNG composition, export collision handling, concurrent subtitle downloads, local file URI
+  encoding, danmaku XML/JSON parsing, XML entity unescaping, GB18030 decoding,
   blocklist filtering and deterministic lane collision scheduling.
-- `lumina-backend-mpv` (19 unit tests + 12 headless `ffmpeg`-generated integration tests):
+- `lumina-backend-mpv` (39 unit tests + 18 headless `ffmpeg`-generated integration tests):
   filter builders, crop filter generation, shader/option helpers, EGL/PBO GPU path, software
   fallback, resize, pause quiescence, seek, speed, volume/mute, resume offset, EOF, audio-only
   playback, invalid media, multi-chapter MKV chapter seeking, A-B loop, paused frame stepping,
@@ -642,7 +668,7 @@ gates before building release artifacts.
   languages, `MediaStats::{file_format, file_size}`, and clean shutdown.
 - `lumina-platform`: MPRIS mappings/metadata, IPC round-trip/conflict/stale-socket handling,
   inhibitor lifecycle, always-on-top outcomes.
-- `lumina-ui` (57 unit tests): all 64 keybindings parse/match config and action labels, scoping,
+- `lumina-ui` (63 unit tests): all 64 keybindings parse/match config and action labels, scoping,
   keymap overrides, bounded chord validation, duplicate-chord conflict detection, i18n catalog
   completeness in English and 简体中文, `Language::resolve_from_env`, all six accent palettes and
   HUD opacity clamping, Mini Player window sizing across aspect ratios, OSD expiry, aspect-ratio
@@ -761,8 +787,11 @@ gates before building release artifacts.
 - **CUE sheet multi-track playback**: `.cue` parser (`crates/lumina-core/src/cue.rs`) decodes UTF-8,
   UTF-16 and GB18030, reads `PERFORMER`/`TITLE`/`FILE`/`TRACK AUDIO`/`INDEX 01 MM:SS:FF` (75 fps),
   resolves sibling audio files safely, expands tracks into the queue with `start_secs`/`end_secs`
-  (`PlaylistItem` backward-compatible serde defaults), starts each range at its offset and advances
-  automatically at its end boundary; CUE sheets are also indexed by the library scanner.
+  (`PlaylistItem` backward-compatible serde defaults), constrains seeks/restarts to the active
+  track range, keeps track progress isolated from full-file resume history, and advances
+  automatically at its end boundary; M3U export/import preserves CUE ranges through VLC-compatible
+  `#EXTVLCOPT:start-time` / `stop-time` comments, and CUE sheets are also indexed by the library
+  scanner. Multi-file CUE albums report the summed duration of all referenced backing files.
 - **Live LRC offset & online lyrics**: `Lyrics` tracks `source_path` with `adjust_offset`,
   `reset_offset`, `update_lrc_offset_tag` and atomic `save_lrc_offset`; the audio view toolbar
   (`crates/lumina-ui/src/lyrics_bar.rs`) renders `-0.5s`, click-to-reset offset pill, `+0.5s`,
@@ -773,9 +802,9 @@ gates before building release artifacts.
 
 ## Subtitle Study Tools
 
-- **Searchable Transcript sidebar**: a `Transcript` sidebar tab parses external `.srt`, `.vtt` and `.ass`/`.ssa` files (ASS override tags stripped) with automatic or manual UTF-8/UTF-16/GB18030/Big5/Shift-JIS/EUC-KR/Windows-1252 decoding. Cues update with live search, auto-scroll to the active line, click-to-seek and per-line clipboard copy. **Copy all** (`复制全部` in 简体中文) copies every matching cue in subtitle order separated by newlines while preserving internal cue line breaks, shows an OSD count of copied cues, copies all cues for an empty query and leaves the clipboard untouched when there are no results. Press `Alt+R` (`toggle_sentence_repeat`) to loop the active cue's `[start, end]` as an A-B loop.
+- **Searchable Transcript sidebar**: a `Transcript` sidebar tab parses the external `.srt`, `.vtt` and `.ass`/`.ssa` file actually selected in libmpv's `track-list` (`external-filename`; never guessed from sibling discovery) with automatic or manual UTF-8/UTF-16/GB18030/Big5/Shift-JIS/EUC-KR/Windows-1252 decoding; embedded, disabled or secondary-only selections clear the transcript. Cues update with live search, auto-scroll to the active line, click-to-seek and per-line clipboard copy. **Copy all** (`复制全部` in 简体中文) copies every matching cue in subtitle order separated by newlines while preserving internal cue line breaks, shows an OSD count of copied cues, copies all cues for an empty query and leaves the clipboard untouched when there are no results. Press `Alt+R` (`toggle_sentence_repeat`) to loop the active cue's `[start, end]` as an A-B loop.
 - **Named segment bookmarks**: save the active A-B loop or current subtitle cue as a named segment bookmark (schema v5 adds `end_secs` and `note` through the idempotent `ensure_bookmark_segment_columns` migration). The Bookmarks menu shows `[start - end]` ranges with one-click Jump and **Load as A-B Loop**.
-- **Manual subtitle encoding override & `.srt` delay write-back**: quick encoding options (`Auto`, `UTF-8`, `GB18030`, `Big5`, `Shift-JIS`, `EUC-KR`, `Windows-1252`) in the Subtitles menu reload external subtitles live via `PlaybackCommand::SetSubtitleCodepage`. When an external `.srt` is loaded with a non-zero delay, **Save Delay to .srt** atomically shifts timestamps, reloads the file and resets `sub-delay` to `0.0`.
+- **Manual subtitle encoding override & `.srt` delay write-back**: quick encoding options and Settings → Subtitles (`Auto`, `UTF-8`, `GB18030`, `Big5`, `Shift-JIS`, `EUC-KR`, `Windows-1252`) reload the selected external subtitle live via `PlaybackCommand::SetSubtitleCodepage` and reparse the transcript. When the selected external track is an `.srt` with a non-zero delay, **Save Delay to .srt** atomically shifts only SRT timing lines (preserving time-like cue body text) using the configured encoding without lossy fallback, reloads the file and resets `sub-delay` to `0.0`.
 - **Independent secondary subtitle styling**: `secondary_color`, `secondary_pos` (default `10`, clamped `0..=100`), `secondary_scale` (`0.5..=2.5`) and `secondary_bold` configure bilingual secondary subtitles in `Settings → Subtitles`; unsupported older libmpv properties warn gracefully.
 - **Online subtitle search & download**: `Modal::SubtitleSearch` searches OpenSubtitles REST API v1 with the 64-bit movie hash or filename fallback, displays filename/language/rating/downloads, and downloads the selected subtitle to the video folder (or `$XDG_DATA_HOME/lumina-player/subtitles/`) before loading it immediately. The optional `opensubtitles_api_key` lives under `[subtitles]` and is never logged; HTTP uses pure-Rust `ureq` with rustls and bounded timeouts.
 
@@ -787,7 +816,8 @@ gates before building release artifacts.
   config order breaks ties; empty conditions are manual-only). Starter templates (Anime,
   HDR Cinema, Music) are opt-in from Settings → Playback and are never added to existing configs.
   Overrides layer over the base config without changing saved defaults and restore cleanly when
-  cleared. Auto-matching runs on media load and on the first stats update carrying height/HDR
+  cleared (including the pre-profile session equalizer, and backend overrides are cleared when the
+  queue resets). Auto-matching runs on media load and on the first stats update carrying height/HDR
   transfer unless manually pinned for the current file. Use the clickable title-bar badge, Video
   menu quick-switch chips, `Ctrl+P` (`cycle_profile`), or **Save Current…** (`Modal::SaveProfile`).
 - **Command palette** (`Ctrl+Shift+P`, action `open_command_palette`; also in the title bar and
@@ -810,9 +840,9 @@ gates before building release artifacts.
 
 - **Automatic library folder watching**: `lumina-platform::watcher` uses pure-Rust `notify` with a
   recursive, debounced (~1.5 s) `LibraryWatcher` that emits `PlatformCommand::LibraryFolderChanged`
-  for watched library folders; `PlayerView` triggers the existing incremental
-  `scan_library_folder` scan automatically. Toggle `library_auto_watch` (default `true`) in
-  Settings → Playback.
+  for watched library folders (ignoring hidden media files consistently with the scanner);
+  `PlayerView` triggers the existing incremental `scan_library_folder` scan for every overlapping
+  folder root automatically. Toggle `library_auto_watch` (default `true`) in Settings → Playback.
 - **Poster grid, tags & watched state**: SQLite schema v6 adds an idempotent `media_tags` table
   (`ensure_media_tags_table`, parallel-migration safe) with `add_tag` / `remove_tag` / `list_tags` /
   `tags_for_uri` / `library_items_by_tag`, plus 90%-progress watched-state lookups. The Library tab

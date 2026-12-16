@@ -122,7 +122,7 @@ struct ThumbnailPixels {
 }
 
 fn rgba_bytes_to_bgra(mut rgba: Vec<u8>) -> Vec<u8> {
-    for pixel in rgba.chunks_exact_mut(4) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     rgba

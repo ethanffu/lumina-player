@@ -88,6 +88,7 @@ pub fn thumbnail_dimensions(source_width: u32, source_height: u32) -> (u32, u32)
 #[derive(Debug, Clone)]
 struct ThumbnailRequest {
     uri: String,
+    cache_key: String,
     path: PathBuf,
     bucket_secs: u64,
     duration_secs: f64,
@@ -210,11 +211,12 @@ impl ThumbnailService {
             return None;
         }
         let uri = source.storage_uri();
+        let cache_key = source.file_uri().unwrap_or_else(|| uri.clone());
         let bucket_secs = thumbnail_bucket_secs(timestamp_secs, duration_secs);
         {
             let mut cache = self.inner.cache.lock();
-            cache.switch_uri(&uri);
-            if let Some(frame) = cache.get(&uri, bucket_secs) {
+            cache.switch_uri(&cache_key);
+            if let Some(frame) = cache.get(&cache_key, bucket_secs) {
                 self.inner.state.lock().latest = None;
                 return Some(frame);
             }
@@ -226,6 +228,7 @@ impl ThumbnailService {
         }
         let request = ThumbnailRequest {
             uri,
+            cache_key,
             path: path.to_path_buf(),
             bucket_secs,
             duration_secs,
@@ -413,10 +416,10 @@ fn store_thumbnail(
         return false;
     }
     let mut cache = inner.cache.lock();
-    if cache.uri.as_deref() != Some(request.uri.as_str()) {
+    if cache.uri.as_deref() != Some(request.cache_key.as_str()) {
         return false;
     }
-    cache.insert(&request.uri, request.bucket_secs, thumbnail.clone());
+    cache.insert(&request.cache_key, request.bucket_secs, thumbnail.clone());
     let mut result = inner.result.lock();
     *result = Some(thumbnail);
     inner.result_cv.notify_all();
@@ -450,15 +453,15 @@ fn worker_main(inner: Arc<ServiceInner>) {
         }
     };
     let frames = FrameExchange::new();
-    let mut active_uri: Option<String> = None;
+    let mut active_key: Option<String> = None;
     let mut active_has_video = false;
 
     while let Some(request) = wait_next_request(&inner) {
         if inner.shutdown.load(Ordering::SeqCst) {
             break;
         }
-        if active_uri.as_deref() != Some(request.uri.as_str()) {
-            active_uri = Some(request.uri.clone());
+        if active_key.as_deref() != Some(request.cache_key.as_str()) {
+            active_key = Some(request.cache_key.clone());
             active_has_video = match load_file_paused(&mpv, &request.path, &inner.shutdown) {
                 Ok(Some((source_width, source_height))) => {
                     let (width, height) = thumbnail_dimensions(source_width, source_height);
@@ -480,7 +483,7 @@ fn worker_main(inner: Arc<ServiceInner>) {
                         path = %request.path.display(),
                         "thumbnail failed to load source"
                     );
-                    active_uri = None;
+                    active_key = None;
                     false
                 }
             };
@@ -527,7 +530,7 @@ fn worker_main(inner: Arc<ServiceInner>) {
                     bucket = request.bucket_secs,
                     "thumbnail render failed"
                 );
-                active_uri = None;
+                active_key = None;
                 active_has_video = false;
             }
         }
@@ -553,7 +556,7 @@ fn load_file_paused(
     // issuing loadfile so they cannot be mistaken for the new file.
     drain_mpv_events(mpv);
     let _ = mpv.set_property("pause", true);
-    let path_string = path.to_string_lossy().into_owned();
+    let path_string = crate::local_path_mpv_url(path);
     mpv.command("loadfile", &[path_string.as_str(), "replace"])
         .map_err(|err| format!("loadfile failed: {err}"))?;
     let deadline = Instant::now() + LOAD_TIMEOUT;
@@ -760,6 +763,7 @@ mod tests {
         let service = ThumbnailService::new();
         let request = ThumbnailRequest {
             uri: "/a.mp4".into(),
+            cache_key: "/a.mp4".into(),
             path: PathBuf::from("/a.mp4"),
             bucket_secs: 1,
             duration_secs: 10.0,

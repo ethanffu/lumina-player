@@ -103,12 +103,15 @@ pub(crate) struct OpenUrlModal {
     pub input: Entity<InputState>,
     pub quality: StreamQuality,
     pub resolving: bool,
+    pub token: u64,
     pub _subscription: Subscription,
 }
 
 pub(crate) struct PlaylistNameModal {
     pub purpose: PlaylistNamePurpose,
     pub input: Entity<InputState>,
+    /// Name awaiting explicit overwrite confirmation for Save Queue.
+    pub pending_overwrite: Option<String>,
     pub _subscription: Subscription,
 }
 
@@ -513,12 +516,12 @@ impl PlayerView {
     pub(crate) fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let was_settings = matches!(self.modal, Some(Modal::Settings(_)));
         // --- Video Crop, Export & Danmaku ---
-        if let Some(Modal::ExportClip(modal)) = self.modal.as_ref() {
-            if modal.exporting {
-                modal
-                    .cancel
-                    .store(true, std::sync::atomic::Ordering::SeqCst);
-            }
+        if let Some(Modal::ExportClip(modal)) = self.modal.as_ref()
+            && modal.exporting
+        {
+            modal
+                .cancel
+                .store(true, std::sync::atomic::Ordering::SeqCst);
         }
         if self.modal.take().is_some() {
             if was_settings {

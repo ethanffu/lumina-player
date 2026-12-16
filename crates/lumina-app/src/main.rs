@@ -97,14 +97,22 @@ fn resolve_cli_paths(paths: &mut [String]) {
     }
 }
 
-fn build_controller(cli: &Cli) -> Result<(PlaybackController, Arc<MpvBackend>, Config)> {
-    let mut config = match Config::load() {
-        Ok(config) => config,
+fn load_config_for_path(path: &std::path::Path) -> (Config, Option<std::path::PathBuf>) {
+    match Config::load_from(path) {
+        Ok(config) => (config, Some(path.to_path_buf())),
         Err(err) => {
-            tracing::warn!(%err, "failed to load config; falling back to defaults");
-            Config::default()
+            tracing::warn!(
+                %err,
+                path = %path.display(),
+                "failed to load config; using defaults without overwriting the existing file"
+            );
+            (Config::default(), None)
         }
-    };
+    }
+}
+
+fn build_controller(cli: &Cli) -> Result<(PlaybackController, Arc<MpvBackend>, Config)> {
+    let (mut config, config_path) = load_config_for_path(&config_file_path());
     if let Some(raw) = &cli.hwdec {
         config.hwdec = raw
             .parse::<HwDecMode>()
@@ -131,12 +139,14 @@ fn build_controller(cli: &Cli) -> Result<(PlaybackController, Arc<MpvBackend>, C
         "Lumina Player starting"
     );
 
-    let controller = PlaybackController::new(
+    let mut controller = PlaybackController::new(
         backend.clone() as Arc<dyn PlaybackBackend>,
         db,
         config.clone(),
-    )
-    .with_config_path(config_file_path());
+    );
+    if let Some(path) = config_path {
+        controller = controller.with_config_path(path);
+    }
     Ok((controller, backend, config))
 }
 
@@ -158,21 +168,8 @@ fn apply_cli_media(controller: &mut PlaybackController, cli: &Cli) {
         .collect();
     if cli.enqueue {
         controller.enqueue_sources(sources);
-        return;
-    }
-    let Some((first, rest)) = sources.split_first() else {
-        return;
-    };
-    match first {
-        MediaSource::LocalPath(path) if path.is_file() || path.is_dir() => {
-            controller.open_source(first.clone());
-            if !rest.is_empty() {
-                controller.enqueue_sources(rest.to_vec());
-            }
-        }
-        _ => {
-            controller.load_playlist_and_play(sources, 0);
-        }
+    } else {
+        controller.open_sources(sources);
     }
 }
 
@@ -180,6 +177,22 @@ fn ipc_disabled() -> bool {
     std::env::var_os("LUMINA_NO_IPC")
         .map(|value| !value.is_empty() && value != "0")
         .unwrap_or(false)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ForwardOutcome {
+    Forwarded,
+    NoPrimary,
+}
+
+fn classify_forward_result(result: Result<(), ipc::IpcError>) -> Result<ForwardOutcome> {
+    match result {
+        Ok(()) => Ok(ForwardOutcome::Forwarded),
+        Err(ipc::IpcError::NotRunning) => Ok(ForwardOutcome::NoPrimary),
+        Err(err) => Err(anyhow::anyhow!(
+            "failed to forward request to the running Lumina Player instance: {err}"
+        )),
+    }
 }
 
 fn run(mut cli: Cli) -> Result<()> {
@@ -191,16 +204,13 @@ fn run(mut cli: Cli) -> Result<()> {
     // instance before touching the database or spawning an engine.
     if !ipc_disabled() {
         let request = IpcRequest::new(cli.paths.clone(), cli.enqueue);
-        match ipc::send_request(&request) {
-            Ok(()) => {
+        match classify_forward_result(ipc::send_request(&request))? {
+            ForwardOutcome::Forwarded => {
                 tracing::info!("forwarded media to the running Lumina Player instance");
                 return Ok(());
             }
-            Err(ipc::IpcError::NotRunning) => {
+            ForwardOutcome::NoPrimary => {
                 // No primary instance yet: become the primary below.
-            }
-            Err(err) => {
-                tracing::warn!(%err, "could not contact a running instance; starting normally");
             }
         }
     }
@@ -230,15 +240,15 @@ fn run(mut cli: Cli) -> Result<()> {
             Ok(server) => Some(server),
             Err(ipc::IpcError::AlreadyRunning) => {
                 tracing::info!("another Lumina Player instance already owns the IPC socket");
-                match ipc::send_request(&request) {
-                    Ok(()) => {
+                return match classify_forward_result(ipc::send_request(&request))? {
+                    ForwardOutcome::Forwarded => {
                         tracing::info!("forwarded media to the running Lumina Player instance");
+                        Ok(())
                     }
-                    Err(err) => {
-                        tracing::warn!(%err, "could not forward request to the running instance");
-                    }
-                }
-                return Ok(());
+                    ForwardOutcome::NoPrimary => Err(anyhow::anyhow!(
+                        "another Lumina Player instance owns the IPC socket but is no longer reachable"
+                    )),
+                };
             }
             Err(err) => {
                 tracing::warn!(%err, "single-instance IPC unavailable; continuing without it");
@@ -248,13 +258,14 @@ fn run(mut cli: Cli) -> Result<()> {
     };
 
     let (mut controller, backend, config) = build_controller(&cli)?;
+    // Subscribe before any CLI playback command can trigger backend events.
+    let event_rx = controller.subscribe_backend_events();
     let _ = controller.restore_saved_queue();
     apply_cli_media(&mut controller, &cli);
 
     let frames = backend.frames();
     // --- Audio Visuals, Tags & Groups ---
     let analysis = backend.analysis();
-    let event_rx = controller.subscribe_backend_events();
     let (initial_width, initial_height) = initial_window_size(&config);
     let ui_config = config;
     // The controller keeps its own Arc to the backend; release our extra handle.
@@ -364,5 +375,75 @@ mod tests {
                 .into_owned()
         );
         assert_eq!(paths[1], "/abs/a.mp4");
+    }
+
+    #[test]
+    fn invalid_or_unreadable_config_disables_persistence_path() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "lumina-config-load-test-{}-{nonce}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let valid = dir.join("valid.toml");
+        Config {
+            volume: 42.0,
+            ..Config::default()
+        }
+        .save_to(&valid)
+        .unwrap();
+        let (loaded, path) = load_config_for_path(&valid);
+        assert_eq!(loaded.volume, 42.0);
+        assert_eq!(path.as_deref(), Some(valid.as_path()));
+
+        let missing = dir.join("missing.toml");
+        let (defaults, path) = load_config_for_path(&missing);
+        assert_eq!(defaults, Config::default());
+        assert_eq!(path.as_deref(), Some(missing.as_path()));
+
+        let invalid = dir.join("invalid.toml");
+        std::fs::write(&invalid, "not valid = [toml").unwrap();
+        let (fallback, path) = load_config_for_path(&invalid);
+        assert_eq!(fallback, Config::default());
+        assert_eq!(path, None);
+        assert_eq!(
+            std::fs::read_to_string(&invalid).unwrap(),
+            "not valid = [toml"
+        );
+
+        // Reading a directory fails like an unreadable config file and also
+        // leaves autosave disabled.
+        let (fallback, path) = load_config_for_path(&dir);
+        assert_eq!(fallback, Config::default());
+        assert_eq!(path, None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn ipc_forward_failures_are_reported() {
+        assert_eq!(
+            classify_forward_result(Ok(())).unwrap(),
+            ForwardOutcome::Forwarded
+        );
+        assert_eq!(
+            classify_forward_result(Err(ipc::IpcError::NotRunning)).unwrap(),
+            ForwardOutcome::NoPrimary
+        );
+        for error in [
+            ipc::IpcError::AlreadyRunning,
+            ipc::IpcError::Protocol("bad reply".into()),
+            ipc::IpcError::Rejected("rejected".into()),
+            ipc::IpcError::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "denied",
+            )),
+        ] {
+            assert!(classify_forward_result(Err(error)).is_err());
+        }
     }
 }

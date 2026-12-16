@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -8,21 +8,22 @@ use crate::backend::{
     AspectRatio, AudioChannelMix, AudioEqPreset, AudioEqualizer, AudioNormalization, CoreError,
     CustomEqPreset, DeinterlaceMode, EofReason, GaplessAudioMode, HwDecMode, MediaSource,
     MediaStats, PlaybackBackend, PlaybackCommand, PlaybackEvent, PlaybackStatus, ReplayGainMode,
-    ScreenshotMode, ToneMappingMode, TrackInfo, VideoAdjustments, VideoRotation, VideoTransform,
-    clamp_audio_delay, clamp_crossfade_secs, clamp_replaygain_preamp_db, clamp_speed,
-    clamp_video_adjustment, clamp_video_pan, clamp_video_zoom, clamp_volume, format_duration,
+    ScreenshotMode, ToneMappingMode, TrackInfo, TrackType, VideoAdjustments, VideoRotation,
+    VideoTransform, clamp_audio_delay, clamp_crossfade_secs, clamp_replaygain_preamp_db,
+    clamp_speed, clamp_video_adjustment, clamp_video_pan, clamp_video_zoom, clamp_volume,
+    format_duration,
 };
 use crate::chapters::{
     ActiveSkipPrompt, ChapterSkipConfig, ChapterSkipKind, SkipChapterMode, classify_chapter,
 };
 use crate::config::{
-    AppearanceConfig, Config, NetworkConfig, next_screenshot_path, normalize_language_codes,
+    AppearanceConfig, Config, NetworkConfig, normalize_language_codes, reserve_next_screenshot_path,
 };
 use crate::library::{ExistingMediaFingerprint, MediaKind, ScannedMediaItem, classify_media_path};
 // --- Profiles & Workflow ---
 use crate::playlist::{
     Playlist, PlaylistItem, QueueSortBy, RepeatMode, discover_siblings, find_media_in_dir,
-    format_m3u, parse_m3u, title_from_source,
+    format_m3u, is_media_path, parse_m3u, title_from_source,
 };
 use crate::profiles::{
     PlaybackProfile, ProfileMatchContext, ProfileOverrides, best_matching_profile_index,
@@ -34,7 +35,8 @@ use crate::storage::{
 };
 // --- Subtitle Study Tools ---
 use crate::subtitles::{
-    SubtitleCue, SubtitleDocument, SubtitleFormat, normalize_codepage, save_shifted_srt,
+    SubtitleCue, SubtitleDocument, SubtitleFormat, normalize_codepage,
+    save_shifted_srt_with_encoding,
 };
 use crate::visualizer::VisualizerMode;
 
@@ -94,6 +96,11 @@ pub struct PlaybackController {
     profile_overrides: Option<ProfileOverrides>,
     profile_manual_pin_uri: Option<String>,
     profile_stats_evaluated: Option<(u32, bool)>,
+    pre_profile_audio_eq: Option<AudioEqualizer>,
+    /// Number of backend transition markers (`LoadStarted`/`StopApplied`)
+    /// still expected before events are known to belong to the current state.
+    pending_backend_markers: usize,
+    backend_sequences_events: bool,
 }
 
 // --- Subtitle Study Tools ---
@@ -105,6 +112,7 @@ struct LoadedSubtitle {
 impl PlaybackController {
     pub fn new(backend: Arc<dyn PlaybackBackend>, db: LibraryDb, config: Config) -> Self {
         let state = PlayerState::new(&config);
+        let backend_sequences_events = backend.sequences_events();
         Self {
             backend,
             db,
@@ -122,6 +130,9 @@ impl PlaybackController {
             profile_overrides: None,
             profile_manual_pin_uri: None,
             profile_stats_evaluated: None,
+            pre_profile_audio_eq: None,
+            pending_backend_markers: 0,
+            backend_sequences_events,
         }
     }
 
@@ -185,10 +196,19 @@ impl PlaybackController {
     // ------------------------------------------------------------------
 
     fn send_command(&mut self, command: PlaybackCommand) -> Result<(), CoreError> {
+        let expects_marker = self.backend_sequences_events
+            && matches!(
+                &command,
+                PlaybackCommand::Load { .. } | PlaybackCommand::Stop
+            );
         let result = self.backend.send_command(command);
-        if let Err(err) = &result {
-            tracing::warn!(%err, "failed to send playback command");
-            self.state.snapshot.last_error = Some(err.to_string());
+        match &result {
+            Ok(()) if expects_marker => self.pending_backend_markers += 1,
+            Ok(()) => {}
+            Err(err) => {
+                tracing::warn!(%err, "failed to send playback command");
+                self.state.snapshot.last_error = Some(err.to_string());
+            }
         }
         result
     }
@@ -213,6 +233,16 @@ impl PlaybackController {
     }
 
     fn save_current_position(&mut self) -> bool {
+        if self.state.snapshot.status == PlaybackStatus::Stopped
+            || self.state.has_active_playback_range()
+            || self
+                .state
+                .playlist
+                .current()
+                .is_some_and(PlaylistItem::has_playback_range)
+        {
+            return false;
+        }
         let Some(source) = self.state.snapshot.source.clone() else {
             return false;
         };
@@ -257,6 +287,11 @@ impl PlaybackController {
     }
 
     fn reset_snapshot_to_idle(&mut self) {
+        // Profiles alter backend state directly; restore the base setup before
+        // discarding the queue state that tracks those overrides.
+        if self.profile_overrides.is_some() || self.state.snapshot.active_profile.is_some() {
+            let _ = self.apply_profile_state(None, None);
+        }
         let snapshot = &mut self.state.snapshot;
         snapshot.status = PlaybackStatus::Idle;
         snapshot.source = None;
@@ -296,6 +331,9 @@ impl PlaybackController {
         self.state.auto_skipped_chapters.clear();
         self.state.dismissed_skip_chapters.clear();
         self.state.last_evaluated_chapter = None;
+        self.state.active_start_secs = None;
+        self.state.active_end_secs = None;
+        self.state.range_end_reached = false;
         self.pending_track_restore = None;
         self.pending_external_subtitles.clear();
         // --- Profiles & Workflow ---
@@ -303,6 +341,7 @@ impl PlaybackController {
         self.profile_overrides = None;
         self.profile_manual_pin_uri = None;
         self.profile_stats_evaluated = None;
+        self.pre_profile_audio_eq = None;
         self.sync_crossfade_gain();
     }
 
@@ -378,14 +417,6 @@ impl PlaybackController {
         // --- Subtitle Study Tools ---
         self.loaded_subtitle = None;
         self.state.snapshot.sentence_repeat = false;
-        if self.config.subtitles.auto_load
-            && let MediaSource::LocalPath(path) = &item.source
-            && let Some(subtitle) = crate::playlist::discover_external_subtitles(path)
-                .into_iter()
-                .next()
-        {
-            self.load_external_subtitle_document(&subtitle);
-        }
         self.reload_bookmarks_for_source(&item.source);
         self.refresh_current_favorite();
         self.pending_track_restore = resume_entry
@@ -464,6 +495,24 @@ impl PlaybackController {
                 .map(MediaSource::LocalPath)
                 .collect(),
             MediaSource::LocalPath(path) => {
+                if !path.exists() {
+                    return vec![ControllerEvent::Osd(format!(
+                        "File not found: {}",
+                        path.display()
+                    ))];
+                }
+                if !path.is_file() {
+                    return vec![ControllerEvent::Osd(format!(
+                        "Not a media file: {}",
+                        path.display()
+                    ))];
+                }
+                if !is_media_path(path) {
+                    return vec![ControllerEvent::Osd(format!(
+                        "Unsupported media file: {}",
+                        path.display()
+                    ))];
+                }
                 let siblings: Vec<MediaSource> = discover_siblings(path)
                     .into_iter()
                     .map(MediaSource::LocalPath)
@@ -486,6 +535,41 @@ impl PlaybackController {
         self.load_playlist_and_play(sources, target_index)
     }
 
+    /// Open one or more explicit sources. A single local file keeps sibling
+    /// discovery; multi-path invocations (CLI, IPC, drag-and-drop) expand each
+    /// path explicitly and deduplicate the result instead of adding siblings.
+    pub fn open_sources(&mut self, mut sources: Vec<MediaSource>) -> Vec<ControllerEvent> {
+        if sources.is_empty() {
+            return Vec::new();
+        }
+        if sources.len() == 1 {
+            return self.open_source(sources.remove(0));
+        }
+        let items = self.expand_explicit_sources(sources);
+        if items.is_empty() {
+            return vec![ControllerEvent::Osd("No playable media found".into())];
+        }
+        self.state.playlist.set_items(items);
+        self.load_index(0, true)
+    }
+
+    /// Batch version of [`Self::open_sources`] carrying external subtitles to
+    /// attach after the first media load.
+    pub fn open_sources_with_subtitles(
+        &mut self,
+        sources: Vec<MediaSource>,
+        subtitles: Vec<PathBuf>,
+    ) -> Vec<ControllerEvent> {
+        self.pending_external_subtitles.clear();
+        let events = self.open_sources(sources);
+        if self.state.playlist.is_empty() || self.state.snapshot.source.is_none() {
+            self.pending_external_subtitles.clear();
+        } else {
+            self.pending_external_subtitles = subtitles;
+        }
+        events
+    }
+
     /// Open a source and attach external subtitle files once the media has
     /// finished loading (avoids racing `MediaLoaded` during drag-and-drop).
     pub fn open_source_with_subtitles(
@@ -493,14 +577,44 @@ impl PlaybackController {
         source: MediaSource,
         subtitles: Vec<PathBuf>,
     ) -> Vec<ControllerEvent> {
-        self.pending_external_subtitles.clear();
-        let events = self.open_source(source);
-        if self.state.playlist.is_empty() || self.state.snapshot.source.is_none() {
-            self.pending_external_subtitles.clear();
-        } else {
-            self.pending_external_subtitles = subtitles;
+        self.open_sources_with_subtitles(vec![source], subtitles)
+    }
+
+    /// Expand an explicit batch of sources without sibling discovery.
+    /// Directories expand to their contained media files; missing or
+    /// unrecognized local paths are ignored rather than redirected to a
+    /// sibling. Identical entries are deduplicated preserving order.
+    fn expand_explicit_sources(&self, sources: Vec<MediaSource>) -> Vec<PlaylistItem> {
+        let mut items = Vec::new();
+        for source in sources {
+            match source {
+                MediaSource::LocalPath(path) => {
+                    if path.is_dir() {
+                        for file in find_media_in_dir(&path) {
+                            let normalized = std::fs::canonicalize(&file)
+                                .map(MediaSource::LocalPath)
+                                .unwrap_or(MediaSource::LocalPath(file));
+                            items.extend(self.expand_sources_to_items(std::iter::once(normalized)));
+                        }
+                    } else if path.is_file() && is_media_path(&path) {
+                        let normalized = std::fs::canonicalize(&path)
+                            .map(MediaSource::LocalPath)
+                            .unwrap_or(MediaSource::LocalPath(path));
+                        items.extend(self.expand_sources_to_items(std::iter::once(normalized)));
+                    }
+                }
+                other => items.extend(self.expand_sources_to_items(std::iter::once(other))),
+            }
         }
-        events
+        let mut seen = HashSet::new();
+        items.retain(|item| {
+            seen.insert((
+                item.source.clone(),
+                item.start_secs.map(f64::to_bits),
+                item.end_secs.map(f64::to_bits),
+            ))
+        });
+        items
     }
 
     /// Replace the queue with `sources` and start playing `start_index`.
@@ -539,7 +653,10 @@ impl PlaybackController {
         let was_idle = self.state.playlist.is_empty()
             || (!self.state.snapshot.status.is_active() && self.state.snapshot.source.is_none());
         let first_new = self.state.playlist.len();
-        let items = self.expand_sources_to_items(sources);
+        let items = self.expand_explicit_sources(sources);
+        if items.is_empty() {
+            return vec![ControllerEvent::Osd("No playable media found".into())];
+        }
         self.state.playlist.extend(items);
         let mut events = vec![ControllerEvent::PlaylistChanged];
         if was_idle {
@@ -672,7 +789,9 @@ impl PlaybackController {
     }
 
     pub fn stop(&mut self) -> Vec<ControllerEvent> {
-        if self.state.snapshot.source.is_none() {
+        if self.state.snapshot.source.is_none()
+            || self.state.snapshot.status == PlaybackStatus::Stopped
+        {
             return Vec::new();
         }
         self.flush_watch_time();
@@ -695,11 +814,7 @@ impl PlaybackController {
             return Vec::new();
         }
         let duration = self.state.snapshot.duration;
-        let target = if duration > 0.0 {
-            seconds.clamp(0.0, duration)
-        } else {
-            seconds.max(0.0)
-        };
+        let target = self.state.clamp_position_to_active_range(seconds, duration);
         let _ = self.send_command(PlaybackCommand::SeekAbsolute(target));
         self.state.note_seek(target);
         vec![
@@ -713,13 +828,9 @@ impl PlaybackController {
             return Vec::new();
         }
         let duration = self.state.snapshot.duration;
-        let mut target = self.state.snapshot.position + delta_secs;
-        if target < 0.0 {
-            target = 0.0;
-        }
-        if duration > 0.0 && target > duration {
-            target = duration;
-        }
+        let target = self
+            .state
+            .clamp_position_to_active_range(self.state.snapshot.position + delta_secs, duration);
         let _ = self.send_command(PlaybackCommand::SeekAbsolute(target));
         self.state.note_seek(target);
         let sign = if delta_secs >= 0.0 { "+" } else { "" };
@@ -847,6 +958,7 @@ impl PlaybackController {
         }
         let _ = self.send_command(PlaybackCommand::SetSubtitleTrack(id));
         self.state.snapshot.active_subtitle_track = id;
+        self.sync_loaded_subtitle_with_track();
         let label = Self::track_label(&self.state.snapshot.subtitle_tracks, id);
         vec![
             ControllerEvent::StateChanged,
@@ -879,6 +991,7 @@ impl PlaybackController {
         }
         let _ = self.send_command(PlaybackCommand::SetSecondarySubtitleTrack(id));
         self.state.snapshot.active_secondary_subtitle_track = id;
+        self.sync_loaded_subtitle_with_track();
         let label = Self::track_label(&self.state.snapshot.subtitle_tracks, id);
         vec![
             ControllerEvent::StateChanged,
@@ -908,7 +1021,8 @@ impl PlaybackController {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.to_string_lossy().into_owned());
         // --- Subtitle Study Tools ---
-        self.load_external_subtitle_document(&path);
+        // Selection is bound once libmpv reports the chosen external track in
+        // `TracksUpdated` (`external-filename`), never by guessing here.
         let _ = self.send_command(PlaybackCommand::AddExternalSubtitle(path));
         vec![
             ControllerEvent::StateChanged,
@@ -1004,8 +1118,15 @@ impl PlaybackController {
                 },
             )];
         };
-        let _ = self.send_command(PlaybackCommand::SeekChapter(index));
-        self.state.note_seek(chapter.start_secs);
+        let target = self
+            .state
+            .clamp_position_to_active_range(chapter.start_secs, self.state.snapshot.duration);
+        if self.state.has_active_playback_range() {
+            let _ = self.send_command(PlaybackCommand::SeekAbsolute(target));
+        } else {
+            let _ = self.send_command(PlaybackCommand::SeekChapter(index));
+        }
+        self.state.note_seek(target);
         self.state.snapshot.current_chapter = Some(index);
         vec![
             ControllerEvent::StateChanged,
@@ -1013,7 +1134,7 @@ impl PlaybackController {
                 "Chapter {}: {} ({})",
                 index + 1,
                 chapter.label(),
-                format_duration(chapter.start_secs)
+                format_duration(target)
             )),
         ]
     }
@@ -1083,6 +1204,10 @@ impl PlaybackController {
         if let Some(target) = prompt
             .target_secs
             .filter(|target| target.is_finite() && *target >= 0.0)
+            .map(|target| {
+                self.state
+                    .clamp_position_to_active_range(target, self.state.snapshot.duration)
+            })
         {
             let _ = self.send_command(PlaybackCommand::SeekAbsolute(target));
             self.state.note_seek(target);
@@ -1109,7 +1234,10 @@ impl PlaybackController {
             let duration = self.state.snapshot.duration;
             let position = self.state.snapshot.position;
             if duration.is_finite() && duration > 0.0 {
-                let target = (duration - 0.25).max(position).min(duration);
+                let target = self.state.clamp_position_to_active_range(
+                    (duration - 0.25).max(position).min(duration),
+                    duration,
+                );
                 let _ = self.send_command(PlaybackCommand::SeekAbsolute(target));
                 self.state.note_seek(target);
                 self.state.snapshot.active_skip_prompt = None;
@@ -1667,11 +1795,59 @@ impl PlaybackController {
         query: &str,
         sort_by: LibrarySortBy,
     ) -> Vec<LibraryItem> {
-        match self.db.list_library_items_sorted(kind, query, sort_by, 500) {
+        match self
+            .db
+            .list_library_items_sorted(kind, query, sort_by, usize::MAX)
+        {
             Ok(items) => items,
             Err(err) => {
                 tracing::warn!(%err, "failed to list sorted library items");
                 Vec::new()
+            }
+        }
+    }
+
+    /// List indexed library items with searched/watched/tag filters applied in
+    /// SQL before the page range, so filtered results and rows past
+    /// the first 500 remain reachable.
+    pub fn library_items_filtered_sorted(
+        &self,
+        kind: Option<MediaKind>,
+        query: &str,
+        sort_by: LibrarySortBy,
+        watched_filter: Option<bool>,
+        tag: Option<&str>,
+        page: std::ops::Range<usize>,
+    ) -> Vec<LibraryItem> {
+        match self
+            .db
+            .list_library_items_filtered(kind, query, sort_by, watched_filter, tag, page)
+        {
+            Ok(items) => items,
+            Err(err) => {
+                tracing::warn!(%err, "failed to list filtered library items");
+                Vec::new()
+            }
+        }
+    }
+
+    /// Count indexed library items matching the same filters used by
+    /// [`PlaybackController::library_items_filtered_sorted`].
+    pub fn library_items_filtered_count(
+        &self,
+        kind: Option<MediaKind>,
+        query: &str,
+        watched_filter: Option<bool>,
+        tag: Option<&str>,
+    ) -> usize {
+        match self
+            .db
+            .count_library_items_filtered(kind, query, watched_filter, tag)
+        {
+            Ok(count) => count,
+            Err(err) => {
+                tracing::warn!(%err, "failed to count filtered library items");
+                0
             }
         }
     }
@@ -1816,10 +1992,9 @@ impl PlaybackController {
             return vec![ControllerEvent::Osd("No media loaded".into())];
         }
         let duration = self.state.snapshot.duration;
-        let mut target = bookmark.position_secs.max(0.0);
-        if duration > 0.0 {
-            target = target.min(duration);
-        }
+        let target = self
+            .state
+            .clamp_position_to_active_range(bookmark.position_secs.max(0.0), duration);
         let _ = self.send_command(PlaybackCommand::SeekAbsolute(target));
         self.state.note_seek(target);
         vec![
@@ -1888,7 +2063,12 @@ impl PlaybackController {
         } else {
             self.state.snapshot.title.clone()
         };
-        let path = next_screenshot_path(&self.config.screenshots, &title);
+        let path = match reserve_next_screenshot_path(&self.config.screenshots, &title) {
+            Ok(path) => path,
+            Err(err) => {
+                return vec![ControllerEvent::Osd(format!("Screenshot failed: {err}"))];
+            }
+        };
         let _ = self.send_command(PlaybackCommand::TakeScreenshot { path, mode });
         vec![ControllerEvent::StateChanged]
     }
@@ -2613,8 +2793,14 @@ impl PlaybackController {
         if let Some(path) = &self.config_path {
             next.save_to(path)?;
         }
+        let previous_codepage = normalize_codepage(&self.config.subtitles.codepage);
+        let next_codepage = normalize_codepage(&next.subtitles.codepage);
+        let codepage_changed = previous_codepage != next_codepage;
         let _ = self.send_command(PlaybackCommand::SetHwDecMode(next.hwdec));
         let _ = self.send_command(PlaybackCommand::UpdateSubtitleStyle(next.subtitles.clone()));
+        if codepage_changed {
+            let _ = self.send_command(PlaybackCommand::SetSubtitleCodepage(next_codepage.clone()));
+        }
         let _ = self.send_command(PlaybackCommand::SetVolume(next.volume));
         let _ = self.send_command(PlaybackCommand::SetSpeed(next.speed));
         let _ = self.send_command(PlaybackCommand::SetDeinterlace(next.video.deinterlace));
@@ -2687,16 +2873,20 @@ impl PlaybackController {
             .profile_overrides
             .as_ref()
             .is_some_and(|overrides| overrides.eq_preset.is_some());
+        let previous_audio_eq = self.pre_profile_audio_eq.take();
         self.profile_overrides = None;
         self.profile_manual_pin_uri = None;
         self.profile_stats_evaluated = None;
         self.state.snapshot.active_profile = None;
         if clearing_eq_profile {
-            let eq = AudioEqualizer::default();
+            let eq = previous_audio_eq.unwrap_or_default();
             let _ = self.send_command(PlaybackCommand::SetAudioEqualizer(eq));
             self.state.snapshot.audio_eq = eq;
         }
         self.config = next;
+        if codepage_changed {
+            self.reload_selected_subtitle_document();
+        }
         // --- Audiophile Engine ---
         self.sync_crossfade_gain();
         Ok(vec![
@@ -2868,9 +3058,10 @@ impl PlaybackController {
         }
     }
 
-    /// List favorites filtered by an optional search query.
+    /// List all favorites filtered by an optional search query (not capped at
+    /// 500 so Favorites Play All includes every entry).
     pub fn favorites(&self, query: &str) -> Vec<FavoriteEntry> {
-        match self.db.list_favorites(query, 500) {
+        match self.db.list_favorites(query, usize::MAX) {
             Ok(entries) => entries,
             Err(err) => {
                 tracing::warn!(%err, "failed to list favorites");
@@ -2968,7 +3159,7 @@ impl PlaybackController {
 
     /// List indexed library items filtered by kind and query.
     pub fn library_items(&self, kind: Option<MediaKind>, query: &str) -> Vec<LibraryItem> {
-        match self.db.list_library_items(kind, query, 500) {
+        match self.db.list_library_items(kind, query, usize::MAX) {
             Ok(items) => items,
             Err(err) => {
                 tracing::warn!(%err, "failed to list library items");
@@ -3180,7 +3371,9 @@ impl PlaybackController {
             match self.state.playlist.current_index() {
                 Some(next_index) => events.extend(self.load_index(next_index, true)),
                 None => {
-                    if self.state.snapshot.source.is_some() {
+                    if self.state.snapshot.source.is_some()
+                        && self.state.snapshot.status != PlaybackStatus::Stopped
+                    {
                         self.flush_watch_time();
                         self.save_current_position();
                         let _ = self.send_command(PlaybackCommand::Stop);
@@ -3209,7 +3402,9 @@ impl PlaybackController {
         if self.state.playlist.is_empty() && self.state.snapshot.source.is_none() {
             return Vec::new();
         }
-        if self.state.snapshot.source.is_some() {
+        if self.state.snapshot.source.is_some()
+            && self.state.snapshot.status != PlaybackStatus::Stopped
+        {
             self.flush_watch_time();
             self.save_current_position();
             let _ = self.send_command(PlaybackCommand::Stop);
@@ -3259,6 +3454,19 @@ impl PlaybackController {
         let Some(name) = Self::normalized_playlist_name(name) else {
             return vec![ControllerEvent::Osd("Invalid playlist name".into())];
         };
+        match self.db.playlist_by_name(&name) {
+            Ok(Some(_)) => {
+                return vec![ControllerEvent::Osd(format!(
+                    "Playlist already exists: {name}"
+                ))];
+            }
+            Ok(None) => {}
+            Err(err) => {
+                return vec![ControllerEvent::Osd(format!(
+                    "Failed to create playlist: {err}"
+                ))];
+            }
+        }
         match self.db.create_playlist(&name) {
             Ok(_) => vec![
                 ControllerEvent::SavedPlaylistsChanged,
@@ -3270,17 +3478,47 @@ impl PlaybackController {
         }
     }
 
+    /// Save the current queue as a named playlist. Existing playlists are
+    /// protected from silent replacement; use
+    /// [`PlaybackController::save_queue_as_playlist_with_overwrite`] after
+    /// explicit user confirmation to intentionally replace one.
     pub fn save_queue_as_playlist(&mut self, name: &str) -> Vec<ControllerEvent> {
+        self.save_queue_as_playlist_with_overwrite(name, false)
+    }
+
+    /// Save the current queue as a named playlist, optionally replacing an
+    /// existing playlist's items when `overwrite` is true.
+    pub fn save_queue_as_playlist_with_overwrite(
+        &mut self,
+        name: &str,
+        overwrite: bool,
+    ) -> Vec<ControllerEvent> {
         let Some(name) = Self::normalized_playlist_name(name) else {
             return vec![ControllerEvent::Osd("Invalid playlist name".into())];
         };
-        let playlist_id = match self.db.create_playlist(&name) {
-            Ok(id) => id,
+        let existing = match self.db.playlist_by_name(&name) {
+            Ok(existing) => existing,
             Err(err) => {
                 return vec![ControllerEvent::Osd(format!(
-                    "Failed to create playlist: {err}"
+                    "Failed to save playlist: {err}"
                 ))];
             }
+        };
+        if existing.is_some() && !overwrite {
+            return vec![ControllerEvent::Osd(format!(
+                "Playlist already exists: {name}"
+            ))];
+        }
+        let playlist_id = match existing {
+            Some(existing) => existing.id,
+            None => match self.db.create_playlist(&name) {
+                Ok(id) => id,
+                Err(err) => {
+                    return vec![ControllerEvent::Osd(format!(
+                        "Failed to create playlist: {err}"
+                    ))];
+                }
+            },
         };
         let items = self.state.playlist.items().to_vec();
         if let Err(err) = self.db.replace_playlist_items(playlist_id, &items) {
@@ -3550,6 +3788,19 @@ impl PlaybackController {
     /// Feed one backend event through the state machine, applying storage
     /// effects and auto-advance, and return UI notifications.
     pub fn handle_backend_event(&mut self, event: PlaybackEvent) -> Vec<ControllerEvent> {
+        if matches!(
+            &event,
+            PlaybackEvent::LoadStarted { .. } | PlaybackEvent::StopApplied
+        ) {
+            self.pending_backend_markers = self.pending_backend_markers.saturating_sub(1);
+            return Vec::new();
+        }
+        if self.pending_backend_markers > 0 {
+            // Events queued before the backend accepted our latest Load/Stop
+            // command belong to a previous generation and must not mutate the
+            // newly selected state.
+            return Vec::new();
+        }
         let is_media_loaded = matches!(&event, PlaybackEvent::MediaLoaded(_));
         let load_failed = matches!(
             &event,
@@ -3577,6 +3828,7 @@ impl PlaybackController {
                 | PlaybackEvent::CurrentChapterChanged(_)
                 | PlaybackEvent::PositionChanged { .. }
         );
+        let tracks_updated = matches!(&event, PlaybackEvent::TracksUpdated { .. });
         let effects = self.state.on_event(event);
         // --- Audiophile Engine ---
         self.sync_crossfade_gain();
@@ -3694,9 +3946,11 @@ impl PlaybackController {
             let subtitles = std::mem::take(&mut self.pending_external_subtitles);
             for subtitle in subtitles {
                 // --- Subtitle Study Tools ---
-                self.load_external_subtitle_document(&subtitle);
                 let _ = self.send_command(PlaybackCommand::AddExternalSubtitle(subtitle));
             }
+        }
+        if tracks_updated {
+            self.sync_loaded_subtitle_with_track();
         }
         // --- Profiles & Workflow ---
         if is_media_loaded {
@@ -3962,16 +4216,25 @@ impl PlaybackController {
             .profile_overrides
             .as_ref()
             .is_some_and(|overrides| overrides.eq_preset.is_some());
+        let next_eq_preset = overrides.as_ref().and_then(|overrides| overrides.eq_preset);
         let effective = self.build_profile_effective_config(overrides.as_ref());
-        let new_eq = overrides
-            .as_ref()
-            .and_then(|overrides| overrides.eq_preset)
-            .map(|preset| {
-                let mut eq = AudioEqualizer::default().with_preset(preset);
-                eq.enabled = true;
-                eq
-            })
-            .or_else(|| previous_eq_overridden.then(AudioEqualizer::default));
+        let new_eq = if let Some(preset) = next_eq_preset {
+            if !previous_eq_overridden {
+                // Remember the session equalizer once, before the first
+                // profile EQ override, so profile exit restores it.
+                self.pre_profile_audio_eq = Some(self.state.snapshot.audio_eq);
+            }
+            let mut eq = AudioEqualizer::default().with_preset(preset);
+            eq.enabled = true;
+            Some(eq)
+        } else if previous_eq_overridden {
+            Some(self.pre_profile_audio_eq.take().unwrap_or_default())
+        } else {
+            None
+        };
+        if overrides.is_none() {
+            self.pre_profile_audio_eq = None;
+        }
 
         let shader_paths: Vec<PathBuf> = effective
             .video
@@ -4225,6 +4488,44 @@ impl PlaybackController {
         });
     }
 
+    /// Path of the external subtitle currently selected by libmpv, taken from
+    /// the backend track list (`external` + `external-filename`). Embedded,
+    /// disabled, or unknown selections return `None`.
+    fn selected_external_subtitle_path(&self) -> Option<&Path> {
+        let snapshot = &self.state.snapshot;
+        let id = snapshot.active_subtitle_track?;
+        snapshot
+            .subtitle_tracks
+            .iter()
+            .find(|track| {
+                track.id == id && track.track_type == TrackType::Subtitle && track.external
+            })
+            .and_then(|track| track.external_filename.as_deref())
+            .filter(|path| !path.as_os_str().is_empty())
+    }
+
+    fn sync_loaded_subtitle_with_track(&mut self) {
+        let selected = self
+            .selected_external_subtitle_path()
+            .map(Path::to_path_buf);
+        match (selected, self.loaded_subtitle.as_ref()) {
+            (Some(path), Some(loaded)) if loaded.path == path => {}
+            (Some(path), _) => self.load_external_subtitle_document(&path),
+            (None, _) => self.loaded_subtitle = None,
+        }
+    }
+
+    fn reload_selected_subtitle_document(&mut self) {
+        if let Some(path) = self
+            .selected_external_subtitle_path()
+            .map(Path::to_path_buf)
+        {
+            self.load_external_subtitle_document(&path);
+        } else {
+            self.loaded_subtitle = None;
+        }
+    }
+
     /// Parsed document of the currently loaded external subtitle, if any.
     pub fn subtitle_document(&self) -> Option<&SubtitleDocument> {
         self.loaded_subtitle
@@ -4271,14 +4572,8 @@ impl PlaybackController {
     pub fn set_subtitle_codepage(&mut self, codepage: impl Into<String>) -> Vec<ControllerEvent> {
         let normalized = normalize_codepage(&codepage.into());
         self.config.subtitles.codepage = normalized.clone();
-        let path = self
-            .loaded_subtitle
-            .as_ref()
-            .map(|subtitle| subtitle.path.clone());
         let _ = self.send_command(PlaybackCommand::SetSubtitleCodepage(normalized.clone()));
-        if let Some(path) = path {
-            self.load_external_subtitle_document(&path);
-        }
+        self.reload_selected_subtitle_document();
         self.persist_config_best_effort();
         vec![
             ControllerEvent::StateChanged,
@@ -4438,33 +4733,30 @@ impl PlaybackController {
         self.set_ab_loop(Some(bookmark.position_secs), Some(end_secs))
     }
 
-    /// True when an external `.srt` subtitle is loaded and a non-zero delay
+    /// True when an external `.srt` subtitle is selected and a non-zero delay
     /// can be written back into the file.
     pub fn can_save_subtitle_delay(&self) -> bool {
         self.state.snapshot.subtitle_delay.abs() > 1e-9
-            && self.loaded_subtitle.as_ref().is_some_and(|subtitle| {
-                subtitle
-                    .path
-                    .extension()
+            && self.selected_external_subtitle_path().is_some_and(|path| {
+                path.extension()
                     .and_then(|ext| ext.to_str())
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("srt"))
             })
     }
 
-    /// Atomically apply the current subtitle delay to the external `.srt`
-    /// file, reload it and reset `sub-delay` to `0.0`.
+    /// Atomically apply the current subtitle delay to the selected external
+    /// `.srt` file, reload it and reset `sub-delay` to `0.0`.
     pub fn save_subtitle_delay_to_srt(&mut self) -> Vec<ControllerEvent> {
         let delay = self.state.snapshot.subtitle_delay;
         if delay.abs() <= 1e-9 {
             return vec![ControllerEvent::Osd("Subtitle delay is zero".into())];
         }
         let Some(path) = self
-            .loaded_subtitle
-            .as_ref()
-            .map(|subtitle| subtitle.path.clone())
+            .selected_external_subtitle_path()
+            .map(Path::to_path_buf)
         else {
             return vec![ControllerEvent::Osd(
-                "No external .srt subtitle loaded".into(),
+                "No external .srt subtitle selected".into(),
             )];
         };
         let is_srt = path
@@ -4476,13 +4768,13 @@ impl PlaybackController {
                 "Save delay is only available for .srt subtitles".into(),
             )];
         }
-        match save_shifted_srt(&path, delay) {
+        let codepage = self.config.subtitles.codepage.clone();
+        match save_shifted_srt_with_encoding(&path, delay, Some(&codepage)) {
             Ok(()) => {
                 self.state.snapshot.subtitle_delay = 0.0;
                 let _ = self.send_command(PlaybackCommand::SetSubtitleDelay(0.0));
-                let codepage = self.config.subtitles.codepage.clone();
                 let _ = self.send_command(PlaybackCommand::SetSubtitleCodepage(codepage));
-                self.load_external_subtitle_document(&path);
+                self.reload_selected_subtitle_document();
                 vec![
                     ControllerEvent::StateChanged,
                     ControllerEvent::Osd(format!("Subtitle delay {delay:+.1}s saved to .srt")),

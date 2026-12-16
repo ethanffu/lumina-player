@@ -213,10 +213,10 @@ fn decode_subtitle_bytes_with_encoding(
     let label = encoding_override
         .map(normalize_codepage)
         .unwrap_or_else(|| SUBTITLE_CODEPAGE_AUTO.to_string());
-    if label != SUBTITLE_CODEPAGE_AUTO {
-        if let Some(encoding) = encoding_for_label(&label) {
-            return (encoding, decode_with(bytes, encoding));
-        }
+    if label != SUBTITLE_CODEPAGE_AUTO
+        && let Some(encoding) = encoding_for_label(&label)
+    {
+        return (encoding, decode_with(bytes, encoding));
     }
 
     if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
@@ -250,6 +250,85 @@ fn decode_subtitle_bytes_with_encoding(
     }
     best.map(|(_, encoding, text)| (encoding, text))
         .unwrap_or((UTF_8, String::new()))
+}
+
+fn decode_subtitle_bytes_checked(
+    bytes: &[u8],
+    encoding_override: Option<&str>,
+) -> Result<(&'static Encoding, String), CoreError> {
+    let label = encoding_override
+        .map(normalize_codepage)
+        .unwrap_or_else(|| SUBTITLE_CODEPAGE_AUTO.to_string());
+    if label != SUBTITLE_CODEPAGE_AUTO
+        && let Some(encoding) = encoding_for_label(&label)
+    {
+        let (decoded, had_errors) = encoding.decode_without_bom_handling(bytes);
+        if had_errors {
+            return Err(CoreError::InvalidInput(format!(
+                "subtitle is not valid {label} text"
+            )));
+        }
+        return Ok((encoding, strip_bom_char(&decoded).to_string()));
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        let (decoded, had_errors) = UTF_8.decode_without_bom_handling(rest);
+        if had_errors {
+            return Err(CoreError::InvalidInput(
+                "subtitle is not valid UTF-8 text".to_string(),
+            ));
+        }
+        return Ok((UTF_8, strip_bom_char(&decoded).to_string()));
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        let (decoded, had_errors) = UTF_16LE.decode_without_bom_handling(rest);
+        if had_errors {
+            return Err(CoreError::InvalidInput(
+                "subtitle is not valid UTF-16LE text".to_string(),
+            ));
+        }
+        return Ok((UTF_16LE, strip_bom_char(&decoded).to_string()));
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        let (decoded, had_errors) = UTF_16BE.decode_without_bom_handling(rest);
+        if had_errors {
+            return Err(CoreError::InvalidInput(
+                "subtitle is not valid UTF-16BE text".to_string(),
+            ));
+        }
+        return Ok((UTF_16BE, strip_bom_char(&decoded).to_string()));
+    }
+    if let Some(encoding) = detect_utf16_without_bom(bytes) {
+        let (decoded, had_errors) = encoding.decode_without_bom_handling(bytes);
+        if had_errors {
+            return Err(CoreError::InvalidInput(format!(
+                "subtitle is not valid {} text",
+                encoding.name()
+            )));
+        }
+        return Ok((encoding, strip_bom_char(&decoded).to_string()));
+    }
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return Ok((UTF_8, strip_bom_char(text).to_string()));
+    }
+    let candidates: [&'static Encoding; 5] = [GB18030, BIG5, SHIFT_JIS, EUC_KR, WINDOWS_1252];
+    let mut best: Option<(i64, &'static Encoding, String, bool)> = None;
+    for encoding in candidates {
+        let (decoded, had_errors) = encoding.decode_without_bom_handling(bytes);
+        let text = strip_bom_char(&decoded).to_string();
+        let score = decode_quality_score(&text, had_errors);
+        if best
+            .as_ref()
+            .is_none_or(|(best_score, _, _, _)| score > *best_score)
+        {
+            best = Some((score, encoding, text, had_errors));
+        }
+    }
+    match best {
+        Some((_, encoding, text, false)) => Ok((encoding, text)),
+        _ => Err(CoreError::InvalidInput(
+            "subtitle encoding could not be decoded without loss".to_string(),
+        )),
+    }
 }
 
 fn detect_utf16_without_bom(bytes: &[u8]) -> Option<&'static Encoding> {
@@ -660,8 +739,40 @@ fn shift_srt_timing_line(line: &str, delta_secs: f64) -> Option<String> {
     ))
 }
 
+fn is_srt_cue_index_line(line: &str) -> bool {
+    let trimmed = line.trim().trim_start_matches('\u{feff}');
+    !trimmed.is_empty() && trimmed.chars().all(|ch| ch.is_ascii_digit())
+}
+
+fn shift_srt_line_if_timing(
+    body: &str,
+    delta_secs: f64,
+    block_line: &mut usize,
+    cue_index_line: &mut bool,
+) -> String {
+    if body.trim().is_empty() {
+        *block_line = 0;
+        *cue_index_line = false;
+        return body.to_string();
+    }
+    let is_timing = parse_timing_line(body, false).is_some();
+    let should_shift = if *block_line == 0 {
+        *cue_index_line = !is_timing && is_srt_cue_index_line(body);
+        is_timing
+    } else {
+        *block_line == 1 && *cue_index_line && is_timing
+    };
+    *block_line += 1;
+    if should_shift {
+        shift_srt_timing_line(body, delta_secs).unwrap_or_else(|| body.to_string())
+    } else {
+        body.to_string()
+    }
+}
+
 /// Shift every `.srt` timing line in `content` by `delta_secs`, clamping
 /// negative resulting timestamps to zero while preserving line endings.
+/// Time-like cue body text is never rewritten.
 pub fn shift_srt_timestamps(content: &str, delta_secs: f64) -> String {
     let delta = if delta_secs.is_finite() {
         delta_secs
@@ -672,6 +783,8 @@ pub fn shift_srt_timestamps(content: &str, delta_secs: f64) -> String {
     let bytes = content.as_bytes();
     let mut line_start = 0usize;
     let mut index = 0usize;
+    let mut block_line = 0usize;
+    let mut cue_index_line = false;
     while index < bytes.len() {
         if bytes[index] == b'\r' || bytes[index] == b'\n' {
             let body = &content[line_start..index];
@@ -685,7 +798,8 @@ pub fn shift_srt_timestamps(content: &str, delta_secs: f64) -> String {
                 index += 1;
                 "\n"
             };
-            let shifted = shift_srt_timing_line(body, delta).unwrap_or_else(|| body.to_string());
+            let shifted =
+                shift_srt_line_if_timing(body, delta, &mut block_line, &mut cue_index_line);
             out.push_str(&shifted);
             out.push_str(ending);
             line_start = index;
@@ -695,7 +809,7 @@ pub fn shift_srt_timestamps(content: &str, delta_secs: f64) -> String {
     }
     if line_start < bytes.len() {
         let body = &content[line_start..];
-        let shifted = shift_srt_timing_line(body, delta).unwrap_or_else(|| body.to_string());
+        let shifted = shift_srt_line_if_timing(body, delta, &mut block_line, &mut cue_index_line);
         out.push_str(&shifted);
     }
     out
@@ -727,11 +841,22 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
 }
 
 /// Read an `.srt` file, shift its cue timestamps by `delta_secs` and atomically
-/// replace the file via a same-directory temp file + rename. The original
-/// text encoding is preserved where `encoding_rs` supports re-encoding.
+/// replace the file via a same-directory temp file + rename, auto-detecting
+/// the original text encoding.
 pub fn save_shifted_srt(path: &Path, delta_secs: f64) -> Result<(), CoreError> {
+    save_shifted_srt_with_encoding(path, delta_secs, None)
+}
+
+/// Like [`save_shifted_srt`], but respects an optional configured encoding
+/// override (for example `gb18030` or `utf-8`). Decoding/encoding failures
+/// abort before touching the file so lossy corruption is impossible.
+pub fn save_shifted_srt_with_encoding(
+    path: &Path,
+    delta_secs: f64,
+    encoding_override: Option<&str>,
+) -> Result<(), CoreError> {
     let bytes = std::fs::read(path)?;
-    let (encoding, content) = decode_subtitle_bytes_with_encoding(&bytes, None);
+    let (encoding, content) = decode_subtitle_bytes_checked(&bytes, encoding_override)?;
     let shifted = shift_srt_timestamps(&content, delta_secs);
     let output: Vec<u8> = if encoding == UTF_16LE {
         let mut out = vec![0xFF, 0xFE];
@@ -755,10 +880,12 @@ pub fn save_shifted_srt(path: &Path, delta_secs: f64) -> Result<(), CoreError> {
     } else {
         let (encoded, _, had_errors) = encoding.encode(&shifted);
         if had_errors {
-            shifted.into_bytes()
-        } else {
-            encoded.into_owned()
+            return Err(CoreError::InvalidInput(format!(
+                "subtitle contains characters that {} cannot encode",
+                encoding.name()
+            )));
         }
+        encoded.into_owned()
     };
     atomic_write(path, &output)
 }
@@ -866,6 +993,46 @@ mod tests {
         let clamped = shift_srt_timestamps(SAMPLE_SRT, -10.0);
         assert!(clamped.contains("00:00:00,000 --> 00:00:00,000"));
         assert!(!clamped.contains("\r\n00:00:01"));
+    }
+
+    #[test]
+    fn shift_srt_rewrites_only_timing_lines_and_preserves_time_like_body_text() {
+        let content = "1\n00:00:01,000 --> 00:00:02,000\n00:00:05,000 --> 00:00:06,000\nAt 00:00:07,000 --> 00:00:08,000 stay\n\n2\n00:00:03,000 --> 00:00:04,000 align:start\nBody line\n";
+        let shifted = shift_srt_timestamps(content, 1.0);
+        assert_eq!(
+            shifted,
+            "1\n00:00:02,000 --> 00:00:03,000\n00:00:05,000 --> 00:00:06,000\nAt 00:00:07,000 --> 00:00:08,000 stay\n\n2\n00:00:04,000 --> 00:00:05,000 align:start\nBody line\n"
+        );
+        // Timing lines without a numeric cue index are still shifted.
+        let unindexed = "00:00:01,000 --> 00:00:02,000\n00:00:09,000 --> 00:00:10,000\n";
+        assert_eq!(
+            shift_srt_timestamps(unindexed, 0.5),
+            "00:00:01,500 --> 00:00:02,500\n00:00:09,000 --> 00:00:10,000\n"
+        );
+    }
+
+    #[test]
+    fn save_shifted_srt_respects_configured_encoding_and_never_writes_lossy_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gbk.srt");
+        let original = "1\n00:00:01,000 --> 00:00:02,000\n你好\n";
+        let (gbk_bytes, _, had_errors) = GB18030.encode(original);
+        assert!(!had_errors);
+        std::fs::write(&path, gbk_bytes.as_ref()).unwrap();
+
+        save_shifted_srt_with_encoding(&path, 1.0, Some("GBK")).unwrap();
+        let saved = std::fs::read(&path).unwrap();
+        assert_eq!(
+            decode_subtitle_bytes(&saved, Some("gb18030")),
+            "1\n00:00:02,000 --> 00:00:03,000\n你好\n"
+        );
+        assert!(std::str::from_utf8(&saved).is_err(), "saved file stays GBK");
+
+        // A mismatched configured encoding aborts without corrupting the file.
+        let before = saved.clone();
+        let err = save_shifted_srt_with_encoding(&path, 1.0, Some("utf-8")).unwrap_err();
+        assert!(matches!(err, CoreError::InvalidInput(_)));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 
     #[test]
