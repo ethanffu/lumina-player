@@ -1801,6 +1801,55 @@ mod tests {
     }
 
     #[test]
+    fn grid_requests_last_odd_row_and_skips_failed_thumbnails_beyond_24() {
+        let state = LibraryGridState::new();
+        let items: Vec<_> = (0..53)
+            .map(|index| {
+                item(
+                    index as i64,
+                    &format!("/library/{index}.mp4"),
+                    MediaKind::Video,
+                )
+            })
+            .collect();
+
+        // Last row (row 26, item 52) is an odd single-card row far beyond the
+        // first 24 items. Prefetch reaches above it without overrunning.
+        state.set_visible_rows(25..27);
+        let requests = state.prepare_missing_requests(&items);
+        let uris: Vec<&str> = requests.iter().map(|r| r.uri.as_str()).collect();
+        assert_eq!(
+            uris,
+            vec![
+                "/library/50.mp4",
+                "/library/51.mp4",
+                "/library/52.mp4",
+                "/library/48.mp4",
+                "/library/49.mp4",
+                "/library/46.mp4",
+                "/library/47.mp4",
+            ]
+        );
+        assert!(requests.len() <= MAX_GRID_THUMBNAIL_REQUESTS);
+        let generation = state.request_generation();
+        assert!(requests.iter().all(|r| r.generation == generation));
+
+        // Failed thumbnails stay skipped on the next prepare pass.
+        state
+            .failed
+            .borrow_mut()
+            .insert("/library/52.mp4".to_string());
+        state.note_filter_changed();
+        let requests = state.prepare_missing_requests(&items);
+        assert!(!requests.iter().any(|r| r.uri == "/library/52.mp4"));
+        assert!(
+            requests
+                .iter()
+                .all(|r| r.generation == state.request_generation())
+        );
+    }
+
+    #[test]
     fn thumbnail_lru_stays_bounded_at_24_for_48_inserts() {
         let mut lru = ThumbnailLru::new(GRID_THUMBNAIL_LRU_CAPACITY);
         let image = || {

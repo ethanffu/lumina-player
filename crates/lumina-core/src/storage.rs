@@ -4453,6 +4453,98 @@ mod tests {
     }
 
     #[test]
+    fn stale_probe_write_handles_missing_modified_at_and_updates_via_probe() {
+        let db = LibraryDb::open_in_memory().unwrap();
+        let folder = db.add_library_folder("/media/null-mtime").unwrap();
+        let uri = "/media/null-mtime/clip.mp4";
+        let mut original = scanned_item(uri, "Clip", MediaKind::Video);
+        original.modified_at = None;
+        db.sync_folder_items(folder.id, std::slice::from_ref(&original))
+            .unwrap();
+        assert_eq!(
+            db.update_video_metadata_if_modified(uri, None, Some(12.5), Some(1280), Some(720))
+                .unwrap(),
+            VideoMetadataUpdateOutcome::Updated
+        );
+        assert_eq!(
+            db.update_video_metadata_if_modified(uri, None, Some(12.5), Some(1280), Some(720))
+                .unwrap(),
+            VideoMetadataUpdateOutcome::Unchanged
+        );
+
+        let mut replacement = scanned_item(uri, "Clip", MediaKind::Video);
+        replacement.duration_secs = None;
+        replacement.modified_at = Some(77);
+        db.sync_folder_items(folder.id, &[replacement]).unwrap();
+        assert_eq!(
+            db.update_video_metadata_if_modified(uri, None, Some(40.0), Some(1920), Some(1080))
+                .unwrap(),
+            VideoMetadataUpdateOutcome::Stale
+        );
+        let stored = db.list_library_items(None, "clip", 10).unwrap();
+        assert_eq!(stored[0].modified_at, Some(77));
+        assert_eq!(stored[0].duration_secs, Some(12.5));
+        assert_eq!(stored[0].video_width, Some(1280));
+        assert_eq!(stored[0].video_height, Some(720));
+    }
+
+    #[test]
+    fn probed_video_metadata_updates_duration_sort_order() {
+        let db = LibraryDb::open_in_memory().unwrap();
+        let folder = db.add_library_folder("/media/duration-probe").unwrap();
+        let items: Vec<ScannedMediaItem> = ["Alpha", "Bravo", "Charlie", "Delta"]
+            .into_iter()
+            .enumerate()
+            .map(|(index, title)| {
+                let mut item = scanned_item(
+                    &format!("/media/duration-probe/{}.mp4", title.to_lowercase()),
+                    title,
+                    MediaKind::Video,
+                );
+                item.duration_secs = None;
+                item.modified_at = Some(10 + index as i64);
+                item
+            })
+            .collect();
+        db.sync_folder_items(folder.id, &items).unwrap();
+        let probe = |uri: &str, expected: i64, duration: f64| {
+            assert_eq!(
+                db.update_video_metadata_if_modified(
+                    uri,
+                    Some(expected),
+                    Some(duration),
+                    Some(1280),
+                    Some(720)
+                )
+                .unwrap(),
+                VideoMetadataUpdateOutcome::Updated
+            );
+        };
+        probe("/media/duration-probe/alpha.mp4", 10, 30.0);
+        probe("/media/duration-probe/bravo.mp4", 11, 10.0);
+        probe("/media/duration-probe/charlie.mp4", 12, 20.0);
+
+        let order = |sort: LibrarySortBy| -> Vec<String> {
+            db.list_library_items_sorted(Some(MediaKind::Video), "", sort, 10)
+                .unwrap()
+                .into_iter()
+                .map(|item| item.title)
+                .collect()
+        };
+        assert_eq!(
+            order(LibrarySortBy::DurationDesc),
+            vec!["Alpha", "Charlie", "Bravo", "Delta"]
+        );
+        assert_eq!(
+            order(LibrarySortBy::DurationAsc),
+            vec!["Bravo", "Charlie", "Alpha", "Delta"]
+        );
+        let missing = db.library_items_missing_video_metadata(10).unwrap();
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].title, "Delta");
+    }
+
+    #[test]
     fn schema_v7_migrates_membership_and_added_at_preserving_data() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("library.db");

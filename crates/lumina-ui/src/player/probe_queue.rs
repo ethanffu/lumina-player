@@ -6,17 +6,23 @@
 //! candidates, and tracks per-URI expected `modified_at` values so probes of
 //! replaced files cannot overwrite newer metadata.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 
 use lumina_backend_mpv::VideoProbeRequest;
 use lumina_core::{LibraryItem, VideoMetadataProbeCursor};
 
+struct InFlightProbe {
+    expected_modified_at: Option<i64>,
+    generation: u64,
+}
+
 pub(crate) struct VideoProbeQueue {
-    requested: HashMap<String, Option<i64>>,
+    requested: HashMap<String, VecDeque<InFlightProbe>>,
     failed: HashSet<String>,
     completed: HashSet<String>,
     cursor: Option<VideoMetadataProbeCursor>,
+    generation: u64,
     needs_refill: bool,
     exhausted: bool,
 }
@@ -28,6 +34,7 @@ impl VideoProbeQueue {
             failed: HashSet::new(),
             completed: HashSet::new(),
             cursor: None,
+            generation: 0,
             needs_refill: true,
             exhausted: false,
         }
@@ -37,14 +44,31 @@ impl VideoProbeQueue {
     /// files while keeping partial probes that completed successfully.
     pub(crate) fn reset_for_library_change(&mut self) {
         self.cursor = None;
+        self.generation = self.generation.wrapping_add(1);
         self.needs_refill = true;
         self.exhausted = false;
         self.failed.clear();
     }
 
+    fn has_current_request(&self, uri: &str) -> bool {
+        self.requested.get(uri).is_some_and(|in_flight| {
+            in_flight
+                .iter()
+                .any(|entry| entry.generation == self.generation)
+        })
+    }
+
+    fn current_in_flight_count(&self) -> usize {
+        self.requested
+            .values()
+            .flatten()
+            .filter(|entry| entry.generation == self.generation)
+            .count()
+    }
+
     /// True when the foreground pump should fetch one bounded candidate page.
     pub(crate) fn should_fetch_candidates(&self, refill_threshold: usize) -> bool {
-        self.needs_refill || (!self.exhausted && self.requested.len() < refill_threshold)
+        self.needs_refill || (!self.exhausted && self.current_in_flight_count() < refill_threshold)
     }
 
     pub(crate) fn cursor(&self) -> Option<VideoMetadataProbeCursor> {
@@ -61,7 +85,7 @@ impl VideoProbeQueue {
     ) -> Vec<VideoProbeRequest> {
         let mut requests = Vec::new();
         for item in page {
-            if self.requested.contains_key(&item.uri)
+            if self.has_current_request(&item.uri)
                 || self.failed.contains(&item.uri)
                 || self.completed.contains(&item.uri)
             {
@@ -70,7 +94,13 @@ impl VideoProbeQueue {
             let Some(path) = item.source().local_path().map(PathBuf::from) else {
                 continue;
             };
-            self.requested.insert(item.uri.clone(), item.modified_at);
+            self.requested
+                .entry(item.uri.clone())
+                .or_default()
+                .push_back(InFlightProbe {
+                    expected_modified_at: item.modified_at,
+                    generation: self.generation,
+                });
             requests.push(VideoProbeRequest {
                 uri: item.uri.clone(),
                 path,
@@ -86,8 +116,29 @@ impl VideoProbeQueue {
 
     /// Remove a completed request and return the `modified_at` observed when
     /// it was queued (if it was still tracked).
+    #[cfg(test)]
     pub(crate) fn take_in_flight(&mut self, uri: &str) -> Option<Option<i64>> {
-        self.requested.remove(uri)
+        self.take_in_flight_status(uri)
+            .map(|(expected, _)| expected)
+    }
+
+    /// Remove the oldest in-flight request for `uri`, returning the expected
+    /// `modified_at` and whether it predates the latest library refresh. The
+    /// worker processes requests FIFO, so a post-refresh probe queued behind
+    /// an older one is still correlated with its own `modified_at` value.
+    pub(crate) fn take_in_flight_status(&mut self, uri: &str) -> Option<(Option<i64>, bool)> {
+        let (entry, empty) = {
+            let in_flight = self.requested.get_mut(uri)?;
+            let entry = in_flight.pop_front()?;
+            (entry, in_flight.is_empty())
+        };
+        if empty {
+            self.requested.remove(uri);
+        }
+        Some((
+            entry.expected_modified_at,
+            entry.generation != self.generation,
+        ))
     }
 
     pub(crate) fn mark_failed(&mut self, uri: &str) {
@@ -230,5 +281,62 @@ mod tests {
         let requests = queue.enqueue_page(std::slice::from_ref(&replacement), 4);
         assert_eq!(requests.len(), 1);
         assert_eq!(queue.take_in_flight(&replacement.uri), Some(Some(999)));
+    }
+
+    #[test]
+    fn library_refresh_ignores_old_in_flight_results_and_reprobes_fresh() {
+        let original = item(1, "/media/replace.mp4");
+        let mut queue = VideoProbeQueue::new();
+        assert_eq!(
+            queue.enqueue_page(std::slice::from_ref(&original), 4).len(),
+            1
+        );
+
+        // A rescan happens while the old probe is still in flight. The new
+        // traversal queues a probe for the current row version behind it.
+        queue.reset_for_library_change();
+        assert!(queue.should_fetch_candidates(2));
+        let mut replacement = original.clone();
+        replacement.modified_at = Some(999);
+        let requests = queue.enqueue_page(std::slice::from_ref(&replacement), 4);
+        assert_eq!(requests.len(), 1);
+
+        // The worker is FIFO: the old result is discarded as stale even if it
+        // reports an error, and the fresh result keeps the new modified_at.
+        assert_eq!(
+            queue.take_in_flight_status(&original.uri),
+            Some((Some(100 + 1), true))
+        );
+        assert_eq!(
+            queue.take_in_flight_status(&replacement.uri),
+            Some((Some(999), false))
+        );
+        assert!(!queue.should_fetch_candidates(2));
+    }
+
+    #[test]
+    fn library_refresh_retries_failures_but_skips_partial_completions() {
+        let items: Vec<LibraryItem> = (0..2)
+            .map(|index| item(index, &format!("/media/mix{index}.mp4")))
+            .collect();
+        let mut queue = VideoProbeQueue::new();
+        let requests = queue.enqueue_page(&items, 4);
+        assert_eq!(requests.len(), 2);
+        assert!(queue.take_in_flight(&items[0].uri).is_some());
+        queue.mark_failed(&items[0].uri);
+        assert!(queue.take_in_flight(&items[1].uri).is_some());
+        queue.mark_partial_completed(&items[1].uri);
+
+        queue.reset_for_library_change();
+        let retried: Vec<String> = queue
+            .enqueue_page(&items, 4)
+            .into_iter()
+            .map(|request| request.uri)
+            .collect();
+        assert_eq!(retried, vec!["/media/mix0.mp4"]);
+        assert_eq!(
+            queue.take_in_flight_status(&items[0].uri),
+            Some((Some(100), false))
+        );
     }
 }

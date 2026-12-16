@@ -2077,7 +2077,9 @@ mod tests {
     #[test]
     fn resolution_badges_map_known_heights_and_skip_unknown() {
         assert_eq!(resolution_badge(Some(4320)).as_deref(), Some("8K"));
+        assert_eq!(resolution_badge(Some(4319)).as_deref(), Some("4K"));
         assert_eq!(resolution_badge(Some(2160)).as_deref(), Some("4K"));
+        assert_eq!(resolution_badge(Some(2159)).as_deref(), Some("2159p"));
         assert_eq!(resolution_badge(Some(1440)).as_deref(), Some("1440p"));
         assert_eq!(resolution_badge(Some(1080)).as_deref(), Some("1080p"));
         assert_eq!(resolution_badge(Some(720)).as_deref(), Some("720p"));
@@ -2103,5 +2105,9 @@ mod tests {
         let (labels, overflow) = tag_pill_summary(&[], 3);
         assert!(labels.is_empty());
         assert_eq!(overflow, 0);
+
+        let (labels, overflow) = tag_pill_summary(&tags, 0);
+        assert_eq!(labels, vec!["action"]);
+        assert_eq!(overflow, 4);
     }
 }

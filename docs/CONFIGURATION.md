@@ -111,7 +111,7 @@ format = "png"              # png | jpeg
 
 [export]
 # directory = "/path/to/exports"      # optional; default ~/Videos/Lumina Player
-# ffmpeg_path = "/usr/bin/ffmpeg"     # optional; auto-detected on PATH
+# ffmpeg_path = "/usr/bin/ffmpeg"     # optional; auto-detected on PATH (exports and video probes)
 contact_sheet_grid = "3x3"            # 3x3 | 4x4 | 5x5
 
 [danmaku]

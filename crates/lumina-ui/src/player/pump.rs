@@ -337,7 +337,18 @@ impl PlayerView {
             .video_probe_worker
             .try_recv_batch(VIDEO_PROBE_APPLY_BATCH)
         {
-            let expected_modified_at = self.video_probe_queue.take_in_flight(&result.uri);
+            let Some((expected_modified_at, stale)) =
+                self.video_probe_queue.take_in_flight_status(&result.uri)
+            else {
+                continue;
+            };
+            if stale {
+                tracing::debug!(
+                    uri = %result.uri,
+                    "discarding pre-refresh video metadata probe result"
+                );
+                continue;
+            }
             let metadata = match result.metadata {
                 Some(metadata) if !metadata.is_empty() => metadata,
                 _ => {
@@ -347,9 +358,6 @@ impl PlayerView {
                     self.video_probe_queue.mark_failed(&result.uri);
                     continue;
                 }
-            };
-            let Some(expected_modified_at) = expected_modified_at else {
-                continue;
             };
             let partial = metadata.duration_secs.is_none()
                 || metadata.video_width.is_none()

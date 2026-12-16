@@ -293,13 +293,26 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
   (added in v6 through `ensure_media_tags_table`, parallel-migration safe) with `add_tag` / `remove_tag` / `list_tags` /
   `tags_for_uri` / `library_items_by_tag`, plus 90%-progress watched-state lookups. Schema v9
   adds nullable `video_width`/`video_height` columns, live playback metadata backfill for local
-  library videos, and a missing-metadata candidate query for background duration/resolution
-  probing. The Library tab
+  library videos, and missing-metadata candidate queries. The Library tab
   adds a `List / Grid` toggle, tag filter chips and `All / Unwatched / Watched` pills; Grid mode
-  renders compact 2-column cards with async disk-cached thumbnails
-  (`$XDG_DATA_HOME/lumina-player/thumb-cache/`), a bounded in-memory LRU of `RenderImage`s that
-  calls `window.drop_image` on eviction/view switch/shutdown, progress bars, watched checkmarks and
-  a quick tag popover.
+  renders compact 2-column cards through a virtualized `uniform_list` whose visible-row window is
+  tracked with a two-row prefetch margin (bounded to 24 thumbnail requests), with async disk-cached
+  thumbnails (`$XDG_DATA_HOME/lumina-player/thumb-cache/`), a bounded 24-entry in-memory LRU of
+  `RenderImage`s that calls `window.drop_image` on eviction/view switch/shutdown, generation
+  invalidation on filter changes and multi-row viewport jumps (stale worker results are dropped),
+  progress bars, watched checkmarks and a quick tag popover. Library list rows enrich titles with
+  watched checkmarks, compact resolution badges (`8K`, `4K`, `1080p`, ...), favorite state and up to
+  three inline tag pills plus `+N` overflow.
+- **Background video metadata probing**: `lumina-backend-mpv::video_probe` runs a cancellable
+  worker that probes local library videos missing duration/dimensions with a metadata-only
+  `ffmpeg -i` pass (using `[export].ffmpeg_path` / `PATH`) and falls back to a paused headless
+  libmpv instance (`vo=null`, `ao=null`, `hwdec=no`). Each probe has a 15 s timeout and observes
+  cooperative cancellation on shutdown. `lumina-core` traverses candidates with a bounded keyset
+  cursor (missing durations first, then by scan time/id), so a full page of corrupt or unsupported
+  files never starves later rows; retries resume after library changes while partial completions
+  stay deduplicated. `lumina-ui` applies results in batches of 8, refreshes visible library rows,
+  and rejects stale results from replaced files (`modified_at` freshness checks) or pre-refresh
+  probes while preserving probed metadata across rescans.
 - **Trackpad & mouse gestures**: horizontal scroll / two-finger swipe seeking with a deadzone and
   OSD feedback, Ctrl+scroll and pinch smooth video zoom with OSD readout, and optional right-button
   drag gestures (left-half vertical brightness, right-half vertical volume, horizontal seek) with a

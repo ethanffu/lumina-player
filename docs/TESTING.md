@@ -20,7 +20,9 @@ release artifacts when triggered by a `v*` tag or manual dispatch.
   clamping (including legacy config defaults), chapter classification (EN/CJK + word-boundary
   false-positive guards), Prompt/Auto-Skip/dismiss/anti-loop state tests, shader stack CRUD and
   presets, queue sort/reverse/deduplicate cursor preservation, schema v8→v9 video metadata
-  migration/backfill and missing-metadata candidate queries, all five library sort orders,
+  migration/backfill, stale probe-write rejection (including NULL `modified_at`), rescan
+  preservation, probed duration re-sorting across `DurationDesc`/`DurationAsc`, missing-metadata
+  keyset paging and all five library sort orders,
   hex color normalization, sleep timer countdown / extend / cancel / Pause vs Quit expiry / EOF
   interception, yt-dlp JSON parsing/options/headers, metadata/artwork/embedded-lyrics extraction,
   LRC parsing, playlist/discovery, config parsing including default keybindings and clamping,
@@ -42,7 +44,8 @@ release artifacts when triggered by a `v*` tag or manual dispatch.
   styling, audio delay/EQ + loudness normalization composition, `RefreshAudioDevices`, live
   `UpdateNetworkConfig`, thumbnail worker rendering/aspect/cache/shutdown, deband, interpolation,
   GLSL shader apply/clear + missing-file warning, subtitle visibility, subtitle cue seeking,
-  preferred languages, `MediaStats::{file_format, file_size}`, and clean shutdown.
+  preferred languages, `MediaStats::{file_format, file_size}`, background video probe
+  ffmpeg/libmpv metadata extraction, batch draining, timeout/cancellation and clean shutdown.
 - `lumina-platform`: MPRIS mappings/metadata, IPC round-trip/conflict/stale-socket handling,
   inhibitor lifecycle, always-on-top outcomes.
 - `lumina-ui`: unit tests covering default keybindings parse/match config and action labels,
@@ -60,7 +63,13 @@ release artifacts when triggered by a `v*` tag or manual dispatch.
   embedded/external transitions, rejection of stale extraction results that reuse the same track
   ID after a media switch, single application of subtitle delay to cue/live timing, refusal to
   write delay back into extracted subtitle cache files, and localized Transcript extraction
-  states.
+  states. Video-probe queue tests cover full pages of failures advancing past the first page,
+  skipped/failed rows preserving cursor progression, library-refresh retries preserving partial
+  completions while discarding pre-refresh in-flight results, and stale row restarts. Library
+  grid tests cover virtualized requests past the first 24 items (including odd final rows),
+  prefetch-bounded viewport windows, generation invalidation on filter changes/large scrolls,
+  worker stale-generation result drops, LRU eviction at capacity and thumbnail shutdown; library
+  row tests cover resolution/tag-overflow badges and sort-pill duration toggling.
 
 ### Manual verification checklist (Linux Wayland, e.g. niri/sway/GNOME)
 
@@ -120,10 +129,15 @@ release artifacts when triggered by a `v*` tag or manual dispatch.
     legacy config files without `[appearance]`/`[network]` still load.
 19. **Library, favorites & Global Search**: add a folder in the Library sidebar tab and verify
     async recursive scanning, hidden-dir skipping, folder chip counts/removal, Rescan, kind filters
-    and search; use `H`/heart buttons to favorite/unfavorite from title bar, audio view, audio mini
-    player and context menu; verify Favorites Play All and search; open Global Search (`Ctrl+F`)
-    and test category chips, Up/Down selection, Enter play, Shift+Enter enqueue and Esc close; test
-    opening an existing v1–v8 `library.db` migrates to v9 without history/bookmark loss.
+    and search; verify local videos gain probed duration/dimensions in the background (status rows
+    update without blocking playback, list rows show resolution badges plus watched/tag/favorite
+    badges, `Duration` sorting reflects probed durations, and a folder with more than 24 items
+    scrolls smoothly in Grid mode with thumbnails loading and evicting cleanly; rescan and filter
+    switches preserve probed metadata and discard stale thumbnails); use `H`/heart buttons to
+    favorite/unfavorite from title bar, audio view, audio mini player and context menu; verify
+    Favorites Play All and search; open Global Search (`Ctrl+F`) and test category chips, Up/Down
+    selection, Enter play, Shift+Enter enqueue and Esc close; test opening an existing v1–v8
+    `library.db` migrates to v9 without history/bookmark loss.
 20. **Advanced A/V, subtitle styling, audio devices, sleep timer & stats**: test video zoom
     (`Ctrl+=` / `Ctrl+-` / `Ctrl+0`), pan (`←`/`↑`/`↓`/`→`/Center), deinterlace (`D`), and HDR tone
     mapping in the Video menu and Settings → Playback; adjust subtitle scale (`Shift+G` / `Shift+F`)
