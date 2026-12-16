@@ -291,7 +291,7 @@ impl StatusNotifierItem {
 
     #[zbus(property)]
     fn id(&self) -> &str {
-        "lumina-player"
+        "io.github.ethanffu.LuminaPlayer"
     }
 
     #[zbus(property)]

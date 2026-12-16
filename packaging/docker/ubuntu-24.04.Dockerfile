@@ -2,12 +2,16 @@
 #
 # Build the image:
 #   docker build -f packaging/docker/ubuntu-24.04.Dockerfile -t lumina-builder:ubuntu24 .
-# Build packages from a checkout (target dir kept outside the bind mount):
+# Build packages from a checkout (CARGO_TARGET_DIR is preset to
+# /tmp/lumina-target so artifacts stay outside the bind-mounted checkout;
+# packaging/appimage/build-appimage.sh and cargo build both honor it):
 #   docker run --rm -v "$PWD:/src" -w /src lumina-builder:ubuntu24 bash -lc '
+#     cargo install --locked cargo-deb &&
 #     cargo build --release --locked &&
 #     cargo deb -p lumina-app --no-build -o dist &&
 #     packaging/appimage/build-appimage.sh dist
 #   '
+# appimagetool is not pre-installed; see packaging/docker/README.md.
 #
 # Binaries produced on an LTS distribution link an older glibc and are the
 # recommended artifacts for distribution to other machines.

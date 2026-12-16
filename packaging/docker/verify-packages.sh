@@ -67,16 +67,27 @@ if [ -n "$APPIMAGE" ]; then
         cd "$WORK"
         "$APPIMAGE" --appimage-extract >/dev/null
     )
-    LIBS="$WORK/squashfs-root/usr/lib/lumina-player"
+    APP_ROOT="$WORK/squashfs-root"
+    LIBS="$APP_ROOT/usr/lib/lumina-player"
     echo "Bundled libraries: $(find "$LIBS" -maxdepth 1 -type f | wc -l)"
+    for required in \
+        "$APP_ROOT/usr/share/applications/io.github.ethanffu.LuminaPlayer.desktop" \
+        "$APP_ROOT/usr/share/metainfo/io.github.ethanffu.LuminaPlayer.metainfo.xml" \
+        "$APP_ROOT/usr/share/doc/lumina-player/NOTICE"; do
+        if [ ! -f "$required" ]; then
+            echo "error: AppImage is missing ${required#"$APP_ROOT/"}" >&2
+            fail=1
+        fi
+    done
+    FORBIDDEN_REGEX='^(libc\.so|libm\.so|libGL\.so|libGLX.*\.so|libEGL.*\.so|libOpenGL\.so|libvulkan.*\.so|libva.*\.so|libdrm.*\.so|ld-linux.*\.so|libstdc\+\+\.so|libgcc_s\.so)'
     if find "$LIBS" -maxdepth 1 -type f -printf '%f\n' \
-        | grep -Eq '^(libc\.so|libm\.so|libGL\.so|libGLX.*\.so|libEGL.*\.so|libOpenGL\.so|libvulkan.*\.so|libva.*\.so|libdrm.*\.so|ld-linux.*\.so)$'; then
+        | grep -Eq "$FORBIDDEN_REGEX"; then
         echo "error: AppImage bundles forbidden host/driver libraries" >&2
         find "$LIBS" -maxdepth 1 -type f -printf '%f\n' \
-            | grep -E '^(libc\.so|libm\.so|libGL\.so|libGLX.*\.so|libEGL.*\.so|libOpenGL\.so|libvulkan.*\.so|libva.*\.so|libdrm.*\.so|ld-linux.*\.so)$' >&2
+            | grep -E "$FORBIDDEN_REGEX" >&2
         fail=1
     else
-        echo "Excludelist check passed: no libc/libGL/libEGL/libvulkan/libva/libdrm bundled"
+        echo "Excludelist check passed: no libc/libGL/libEGL/libvulkan/libva/libdrm/libstdc++/libgcc_s bundled"
     fi
 else
     echo "error: no .AppImage found in $DIST" >&2

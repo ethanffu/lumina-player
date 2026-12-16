@@ -309,7 +309,7 @@ impl MprisService {
                 local.block_on(&runtime, async move {
                     let builder = Player::builder(BUS_NAME_SUFFIX)
                         .identity(IDENTITY)
-                        .desktop_entry("lumina-player")
+                        .desktop_entry("io.github.ethanffu.LuminaPlayer")
                         .supported_uri_schemes(["file", "http", "https", "rtsp", "rtmp", "mms"])
                         .supported_mime_types([
                             "video/mp4",

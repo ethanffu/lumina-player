@@ -19,7 +19,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 OUT_DIR="${1:-$ROOT/dist}"
-BIN="${LUMINA_BIN:-$ROOT/target/release/lumina-player}"
+BIN="${LUMINA_BIN:-${CARGO_TARGET_DIR:+$CARGO_TARGET_DIR/release/lumina-player}}"
+BIN="${BIN:-$ROOT/target/release/lumina-player}"
 APPIMAGETOOL="${APPIMAGETOOL:-appimagetool}"
 ARCH="${ARCH:-x86_64}"
 
@@ -77,41 +78,51 @@ mkdir -p \
 # 1. Application files
 # ---------------------------------------------------------------------------
 install -Dm755 "$BIN" "$APPDIR/usr/bin/lumina-player"
-install -Dm644 "$ROOT/assets/linux/lumina-player.desktop" \
-    "$APPDIR/usr/share/applications/lumina-player.desktop"
+install -Dm644 "$ROOT/assets/linux/io.github.ethanffu.LuminaPlayer.desktop" \
+    "$APPDIR/usr/share/applications/io.github.ethanffu.LuminaPlayer.desktop"
 install -Dm644 "$ROOT/assets/icons/lumina-player.svg" \
     "$APPDIR/usr/share/icons/hicolor/scalable/apps/lumina-player.svg"
 install -Dm644 "$ROOT/assets/linux/io.github.ethanffu.LuminaPlayer.metainfo.xml" \
     "$APPDIR/usr/share/metainfo/io.github.ethanffu.LuminaPlayer.metainfo.xml"
 install -Dm644 "$ROOT/LICENSE" "$APPDIR/usr/share/doc/lumina-player/LICENSE"
+install -Dm644 "$ROOT/NOTICE" "$APPDIR/usr/share/doc/lumina-player/NOTICE"
+
+BUILD_OS="Linux"
+if [ -r /etc/os-release ]; then
+    os_pretty_name="$(awk -F= '$1 == "PRETTY_NAME" { gsub(/"/, "", $2); print $2; exit }' /etc/os-release)"
+    if [ -n "$os_pretty_name" ]; then
+        BUILD_OS="$os_pretty_name"
+    fi
+fi
+
 cat > "$APPDIR/usr/share/doc/lumina-player/THIRD-PARTY.md" <<EOF
 # Third-party components
 
 Lumina Player is licensed under the Apache License 2.0 (see LICENSE).
 
 This AppImage bundles \`${NEEDED_MPV}\` and its non-core codec shared
-libraries, which are built from Ubuntu 24.04 official packages and are free
+libraries, which are built from ${BUILD_OS} official packages and are free
 software under their respective LGPL / GPL licenses (mpv / libmpv under
 LGPL-2.1-or-later, FFmpeg codec libraries under LGPL/GPL, libass, libplacebo
 and related projects). The AppImage keeps libmpv as a separate dynamically
 linked shared library in \`usr/lib/lumina-player\` so it can be replaced by the
 user.
 
-Corresponding source code can be obtained from the Ubuntu archive, for
-example with \`apt-get source <package>\` (enable deb-src entries in
-\`/etc/apt/sources.list.d/ubuntu.sources\`) on Ubuntu 24.04 for packages such
-as \`mpv\`, \`ffmpeg\`, \`libass9\`, \`libplacebo\` and their dependencies, or
-directly from the Ubuntu source archive at https://archive.ubuntu.com/ubuntu/pool/.
-Upstream source code is also available from the respective projects:
-https://mpv.io, https://ffmpeg.org, https://github.com/libass/libass, and
-https://code.videolan.org/videolan/libplacebo.
+Corresponding source code can be obtained from the distribution package
+archive of ${BUILD_OS} (for example with \`apt-get source <package>\` after
+enabling deb-src entries in \`/etc/apt/sources.list.d/ubuntu.sources\` on
+Debian/Ubuntu) for packages such as \`mpv\`, \`ffmpeg\`, \`libass9\`,
+\`libplacebo\` and their dependencies, or directly from the respective upstream
+projects: https://mpv.io, https://ffmpeg.org, https://github.com/libass/libass,
+and https://code.videolan.org/videolan/libplacebo.
 
 Host-provided libraries (glibc, libGL, libEGL, libvulkan, libva, libdrm,
 Wayland/X11, PipeWire/PulseAudio, fontconfig) are intentionally NOT bundled.
 EOF
 
 # AppDir root metadata required by appimagetool (.DirIcon must be PNG).
-cp "$ROOT/assets/linux/lumina-player.desktop" "$APPDIR/lumina-player.desktop"
+cp "$ROOT/assets/linux/io.github.ethanffu.LuminaPlayer.desktop" \
+    "$APPDIR/io.github.ethanffu.LuminaPlayer.desktop"
 rsvg-convert -w 256 -h 256 "$ROOT/assets/icons/lumina-player.svg" -o "$APPDIR/lumina-player.png"
 install -Dm644 "$APPDIR/lumina-player.png" \
     "$APPDIR/usr/share/icons/hicolor/256x256/apps/lumina-player.png"
@@ -119,10 +130,10 @@ ln -sf lumina-player.png "$APPDIR/.DirIcon"
 
 cat > "$APPDIR/AppRun" <<'EOF'
 #!/bin/sh
-# AppRun for Lumina Player: prepend bundled libraries (libmpv and codec deps)
-# while letting host GPU, display-server and audio libraries win.
+# AppRun for Lumina Player: rely on the $ORIGIN-patched RPATH embedded in the
+# executable and bundled libraries so libmpv resolves without overriding the
+# host's GPU, display-server and audio library lookup.
 HERE="$(dirname "$(readlink -f "$0")")"
-export LD_LIBRARY_PATH="$HERE/usr/lib/lumina-player${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export LUMINA_APPIMAGE=1
 exec "$HERE/usr/bin/lumina-player" "$@"
 EOF
@@ -134,10 +145,10 @@ chmod 755 "$APPDIR/AppRun"
 # Never bundle host-provided / driver / system libraries. This strict list
 # covers the AppImage excludelist plus everything that must match the host
 # GPU stack, display server and audio server.
-EXCLUDE_REGEX='^(ld-linux.*\.so|libc\.so|libm\.so|libpthread.*\.so|libdl\.so|librt\.so|libresolv\.so|libutil\.so|libnsl\.so|libanl\.so|libnss_.*\.so|libGL\.so|libGLX.*\.so|libGLdispatch\.so|libOpenGL\.so|libGLU\.so|libGLES.*\.so|libEGL.*\.so|libvulkan.*\.so|libva.*\.so|libdrm.*\.so|libgbm\.so|libglapi\.so|libnvidia.*\.so|libcuda.*\.so|libvdpau.*\.so|libX11.*\.so|libXext\.so|libXfixes\.so|libXrandr\.so|libXrender\.so|libXi\.so|libXcursor\.so|libXinerama\.so|libXau\.so|libXdmcp\.so|libXxf86vm\.so|libxcb.*\.so|libxkbcommon.*\.so|libwayland-.*\.so|libSM\.so|libICE\.so|libasound\.so|libpulse.*\.so|libpipewire.*\.so|libjack.*\.so|libdbus-1\.so|libsystemd\.so|libudev\.so|libfontconfig\.so|libfreetype\.so|libexpat\.so)'
+EXCLUDE_REGEX='^(ld-linux.*\.so|libc\.so|libm\.so|libpthread.*\.so|libdl\.so|librt\.so|libresolv\.so|libutil\.so|libnsl\.so|libanl\.so|libnss_.*\.so|libstdc\+\+\.so|libgcc_s\.so|libGL\.so|libGLX.*\.so|libGLdispatch\.so|libOpenGL\.so|libGLU\.so|libGLES.*\.so|libEGL.*\.so|libvulkan.*\.so|libva.*\.so|libdrm.*\.so|libgbm\.so|libglapi\.so|libnvidia.*\.so|libcuda.*\.so|libvdpau.*\.so|libX11.*\.so|libXext\.so|libXfixes\.so|libXrandr\.so|libXrender\.so|libXi\.so|libXcursor\.so|libXinerama\.so|libXau\.so|libXdmcp\.so|libXxf86vm\.so|libxcb.*\.so|libxkbcommon.*\.so|libwayland-.*\.so|libSM\.so|libICE\.so|libasound\.so|libpulse.*\.so|libpipewire.*\.so|libjack.*\.so|libdbus-1\.so|libsystemd\.so|libudev\.so|libfontconfig\.so|libfreetype\.so|libexpat\.so)'
 
 # Critical libraries that must never appear inside the AppDir.
-CRITICAL_REGEX='^(libc\.so|libm\.so|libGL\.so|libGLX.*\.so|libEGL.*\.so|libOpenGL\.so|libvulkan.*\.so|libva.*\.so|libdrm.*\.so|ld-linux.*\.so)'
+CRITICAL_REGEX='^(libc\.so|libm\.so|libGL\.so|libGLX.*\.so|libEGL.*\.so|libOpenGL\.so|libvulkan.*\.so|libva.*\.so|libdrm.*\.so|ld-linux.*\.so|libstdc\+\+\.so|libgcc_s\.so)'
 
 # Collect `ldd` output for the binary (already transitive) + libmpv trees.
 declare -A VISITED=()

@@ -58,11 +58,12 @@ depends = "$auto, libvulkan1, libwayland-client0, libwayland-cursor0, libfontcon
 maintainer-scripts = "debian"
 assets = [
     ["target/release/lumina-player", "usr/bin/lumina-player", "755"],
-    ["../../assets/linux/lumina-player.desktop", "usr/share/applications/lumina-player.desktop", "644"],
+    ["../../assets/linux/io.github.ethanffu.LuminaPlayer.desktop", "usr/share/applications/io.github.ethanffu.LuminaPlayer.desktop", "644"],
     ["../../assets/icons/lumina-player.svg", "usr/share/icons/hicolor/scalable/apps/lumina-player.svg", "644"],
     ["../../assets/icons/lumina-player.svg", "usr/share/pixmaps/lumina-player.svg", "644"],
     ["../../assets/linux/io.github.ethanffu.LuminaPlayer.metainfo.xml", "usr/share/metainfo/io.github.ethanffu.LuminaPlayer.metainfo.xml", "644"],
     ["../../LICENSE", "usr/share/doc/lumina-player/copyright", "644"],
+    ["../../NOTICE", "usr/share/doc/lumina-player/NOTICE", "644"],
 ]
 
 # Arch has no Debian package ownership database for dpkg-shlibdeps.
@@ -81,17 +82,19 @@ vendor = "Lumina Player Contributors"
 auto-req = "disabled"
 assets = [
     { source = "target/release/lumina-player", dest = "/usr/bin/lumina-player", mode = "755" },
-    { source = "../../assets/linux/lumina-player.desktop", dest = "/usr/share/applications/lumina-player.desktop", mode = "644" },
+    { source = "../../assets/linux/io.github.ethanffu.LuminaPlayer.desktop", dest = "/usr/share/applications/io.github.ethanffu.LuminaPlayer.desktop", mode = "644" },
     { source = "../../assets/icons/lumina-player.svg", dest = "/usr/share/icons/hicolor/scalable/apps/lumina-player.svg", mode = "644" },
     { source = "../../assets/icons/lumina-player.svg", dest = "/usr/share/pixmaps/lumina-player.svg", mode = "644" },
     { source = "../../assets/linux/io.github.ethanffu.LuminaPlayer.metainfo.xml", dest = "/usr/share/metainfo/io.github.ethanffu.LuminaPlayer.metainfo.xml", mode = "644" },
     { source = "../../LICENSE", dest = "/usr/share/licenses/lumina-player/LICENSE", mode = "644", doc = true },
+    { source = "../../NOTICE", dest = "/usr/share/licenses/lumina-player/NOTICE", mode = "644", doc = true },
 ]
 
 [package.metadata.generate-rpm.requires]
 mpv-libs = "*"
 vulkan-loader = "*"
 libwayland-client = "*"
+libwayland-cursor = "*"
 libxcb = "*"
 libxkbcommon = "*"
 libxkbcommon-x11 = "*"
