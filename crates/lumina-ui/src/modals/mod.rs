@@ -247,6 +247,13 @@ pub(crate) struct SaveShaderPresetModal {
 }
 
 // --- Audio Visuals, Tags & Groups ---
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum EditTagsLoadState {
+    Loading,
+    Ready,
+    Failed(String),
+}
+
 pub(crate) struct EditTagsModal {
     pub path: PathBuf,
     pub uri: String,
@@ -260,6 +267,8 @@ pub(crate) struct EditTagsModal {
     pub artwork_changed: bool,
     pub cover_name: Option<String>,
     pub load_token: u64,
+    pub cover_token: u64,
+    pub load_state: EditTagsLoadState,
     pub _subscriptions: Vec<Subscription>,
 }
 

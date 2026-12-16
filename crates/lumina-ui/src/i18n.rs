@@ -688,6 +688,8 @@ catalog! {
     EnqueueAll => "Enqueue All", "全部加入队列";
     LibraryGroupTracksOne => "{0} track · {1}", "{0} 首 · {1}";
     LibraryGroupTracksMany => "{0} tracks · {1}", "{0} 首 · {1}";
+    EditTagsLoadingMetadata => "Loading audio tags…", "正在加载音频标签…";
+    EditTagsLoadFailed => "Failed to load audio tags: {0}", "加载音频标签失败：{0}";
     EditTags => "Edit Tags", "编辑标签";
     EditTagsTitle => "Edit Audio Tags", "编辑音频标签";
     EditTagsSubtitle => "Update title, artist, album, year, track number and cover art", "修改标题、艺术家、专辑、年份、音轨号和封面";
