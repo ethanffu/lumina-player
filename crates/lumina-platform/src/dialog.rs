@@ -146,6 +146,22 @@ pub async fn pick_playlist_file(labels: &DialogLabels) -> Option<PathBuf> {
     Some(file.path().to_path_buf())
 }
 
+/// Choose a destination for exporting bookmarks in the selected format.
+pub async fn save_bookmark_export_file(
+    default_name: &str,
+    format: lumina_core::BookmarkExportFormat,
+) -> Option<PathBuf> {
+    let extension = format.extension();
+    let file = rfd::AsyncFileDialog::new()
+        .set_title("Export Bookmarks")
+        .set_file_name(default_name)
+        .add_filter(format.label(), &[extension])
+        .add_filter("All files", &["*"])
+        .save_file()
+        .await?;
+    Some(file.path().to_path_buf())
+}
+
 /// Choose a destination for exporting the current queue as an M3U playlist.
 pub async fn save_playlist_file(default_name: &str, labels: &DialogLabels) -> Option<PathBuf> {
     let file = rfd::AsyncFileDialog::new()

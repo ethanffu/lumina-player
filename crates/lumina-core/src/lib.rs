@@ -13,6 +13,7 @@
 //! through the [`PlaybackBackend`] trait.
 
 pub mod backend;
+pub mod bookmark_export;
 pub mod chapters;
 pub mod config;
 mod contact_sheet_text;
@@ -50,6 +51,10 @@ pub use backend::{
     clamp_crossfade_secs, clamp_eq_gain, clamp_replaygain_preamp_db, clamp_speed,
     clamp_video_adjustment, clamp_video_pan, clamp_video_zoom, clamp_volume, format_duration,
     migrate_legacy_eq_bands,
+};
+pub use bookmark_export::{
+    BOOKMARK_EXPORT_TAG, BookmarkExportFormat, bookmark_export_file_name, export_bookmarks,
+    save_bookmark_export,
 };
 pub use chapters::{
     ActiveSkipPrompt, ChapterSkipConfig, ChapterSkipKind, DEFAULT_INTRO_PATTERNS,

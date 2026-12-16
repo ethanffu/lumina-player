@@ -1356,6 +1356,58 @@ impl PlayerView {
         .detach();
     }
 
+    pub(crate) fn export_bookmarks_dialog(
+        &mut self,
+        format: lumina_core::BookmarkExportFormat,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_menu = None;
+        let snapshot = self.controller.snapshot();
+        if snapshot.bookmarks.is_empty() {
+            self.osd.show(
+                i18n::translate(self.locale, Key::NoBookmarksToExport),
+                Instant::now(),
+            );
+            self.controls_visible = true;
+            self.last_mouse_activity = Instant::now();
+            cx.notify();
+            return;
+        }
+        let title = snapshot.title.clone();
+        let bookmarks = snapshot.bookmarks.clone();
+        let default_name = lumina_core::bookmark_export_file_name(&title, format);
+        cx.spawn(async move |this, cx| {
+            if let Some(path) =
+                lumina_platform::dialog::save_bookmark_export_file(&default_name, format).await
+            {
+                let result = lumina_core::save_bookmark_export(&path, format, &title, &bookmarks);
+                let _ = this.update(cx, |this, cx| {
+                    let (message, is_error) = match result {
+                        Ok(()) => {
+                            let file_name = path
+                                .file_name()
+                                .map(|name| name.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| path.display().to_string());
+                            (this.locale.fmt(Key::BookmarkExported, &[&file_name]), false)
+                        }
+                        Err(err) => (
+                            this.locale.fmt(Key::ExportFailed, &[&err.to_string()]),
+                            true,
+                        ),
+                    };
+                    if is_error {
+                        tracing::warn!(%message, "bookmark export failed");
+                    }
+                    this.osd.show(message, Instant::now());
+                    this.controls_visible = true;
+                    this.last_mouse_activity = Instant::now();
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     pub(crate) fn load_subtitle_dialog(&mut self, cx: &mut Context<Self>) {
         let labels = i18n::dialog_labels(self.locale);
         cx.spawn(async move |this, cx| {

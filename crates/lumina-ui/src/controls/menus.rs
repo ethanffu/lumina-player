@@ -8,9 +8,9 @@ use gpui::{
 use gpui_component::switch::Switch;
 use gpui_kit_assets::IconName;
 use lumina_core::{
-    AspectRatio, AudioChannelMix, AudioEqPreset, AudioNormalization, DeinterlaceMode,
-    EQ_BAND_FREQS, GaplessAudioMode, HwDecMode, ReplayGainMode, ScreenshotMode, SleepTimerAction,
-    SleepTimerMode, ToneMappingMode, VIDEO_PAN_STEP, VIDEO_ZOOM_STEP,
+    AspectRatio, AudioChannelMix, AudioEqPreset, AudioNormalization, BookmarkExportFormat,
+    DeinterlaceMode, EQ_BAND_FREQS, GaplessAudioMode, HwDecMode, ReplayGainMode, ScreenshotMode,
+    SleepTimerAction, SleepTimerMode, ToneMappingMode, VIDEO_PAN_STEP, VIDEO_ZOOM_STEP,
     backend::{AUDIO_DELAY_STEP_SECS, CROSSFADE_STEP_SECS, SPEED_PRESETS},
     format_duration, format_speed,
 };
@@ -1354,6 +1354,32 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                             this.apply_and_show(events, cx);
                         })),
                     )
+                    .into_any_element(),
+            );
+            rows.push(menu_header(i18n::translate(locale, Key::ExportBookmarks)));
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .pb(px(4.))
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(5.))
+                    .children(BookmarkExportFormat::ALL.into_iter().map(|format| {
+                        chip_button(
+                            ("bookmarks-export", format as usize),
+                            i18n::bookmark_export_label(locale, format),
+                            false,
+                            palette,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.export_bookmarks_dialog(format, cx);
+                            },
+                        ))
+                    }))
                     .into_any_element(),
             );
             if snapshot.bookmarks.is_empty() {

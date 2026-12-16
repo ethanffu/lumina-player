@@ -2,9 +2,9 @@
 //! 简体中文).
 
 use lumina_core::{
-    AspectRatio, AudioNormalization, ChapterSkipKind, DanmakuRegion, DeinterlaceMode, ExportFormat,
-    HwDecMode, Language, OsdMessage, QueueSortBy, RepeatMode, SkipChapterMode, StreamQuality,
-    ToneMappingMode, VideoCropMode, format_speed,
+    AspectRatio, AudioNormalization, BookmarkExportFormat, ChapterSkipKind, DanmakuRegion,
+    DeinterlaceMode, ExportFormat, HwDecMode, Language, OsdMessage, QueueSortBy, RepeatMode,
+    SkipChapterMode, StreamQuality, ToneMappingMode, VideoCropMode, format_speed,
 };
 
 /// Resolved display locale.
@@ -176,6 +176,12 @@ catalog! {
     AddBookmarkAtCurrent => "+ Add at current time", "+ 在当前位置添加";
     NoBookmarks => "No bookmarks in this media yet", "此媒体还没有书签";
     BookmarkAt => "Bookmark at {0}", "{0} 处的书签";
+    ExportBookmarks => "Export Bookmarks", "导出书签";
+    ExportBookmarksAnki => "Export Bookmarks as Anki TSV", "导出书签为 Anki TSV";
+    ExportBookmarksCsv => "Export Bookmarks as CSV", "导出书签为 CSV";
+    ExportBookmarksMarkdown => "Export Bookmarks as Markdown", "导出书签为 Markdown";
+    BookmarkExported => "Bookmarks exported: {0}", "书签已导出：{0}";
+    NoBookmarksToExport => "No bookmarks to export", "没有可导出的书签";
     Geometry => "Geometry", "几何变换";
     Rotate => "Rotate", "旋转";
     Flip => "Flip", "翻转";
@@ -1282,6 +1288,15 @@ pub fn export_format_label(locale: Locale, format: ExportFormat) -> &'static str
     }
 }
 
+/// Localized bookmark export action label.
+pub fn bookmark_export_label(locale: Locale, format: BookmarkExportFormat) -> &'static str {
+    match format {
+        BookmarkExportFormat::AnkiTsv => translate(locale, Key::ExportBookmarksAnki),
+        BookmarkExportFormat::Csv => translate(locale, Key::ExportBookmarksCsv),
+        BookmarkExportFormat::Markdown => translate(locale, Key::ExportBookmarksMarkdown),
+    }
+}
+
 /// Localized quality preset label.
 pub fn quality_label(locale: Locale, quality: StreamQuality) -> &'static str {
     match quality {
@@ -1847,6 +1862,31 @@ mod tests {
                 let text = translate(locale, *key);
                 assert!(!text.trim().is_empty(), "{locale:?} {key:?} is empty");
             }
+        }
+    }
+
+    #[test]
+    fn bookmark_export_copy_and_labels_are_localized() {
+        for key in [
+            Key::ExportBookmarks,
+            Key::ExportBookmarksAnki,
+            Key::ExportBookmarksCsv,
+            Key::ExportBookmarksMarkdown,
+            Key::BookmarkExported,
+            Key::NoBookmarksToExport,
+        ] {
+            let en = translate(Locale::En, key);
+            let zh = translate(Locale::ZhCn, key);
+            assert!(!en.trim().is_empty());
+            assert!(!zh.trim().is_empty());
+            assert_ne!(en, zh, "{key:?} should be localized");
+        }
+        for format in BookmarkExportFormat::ALL {
+            let en = bookmark_export_label(Locale::En, format);
+            let zh = bookmark_export_label(Locale::ZhCn, format);
+            assert!(!en.trim().is_empty());
+            assert!(!zh.trim().is_empty());
+            assert_ne!(en, zh);
         }
     }
 

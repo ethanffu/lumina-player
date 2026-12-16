@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::player::MenuKind;
-use lumina_core::{Config, PlayerSnapshot};
+use lumina_core::{BookmarkExportFormat, Config, PlayerSnapshot};
 
 pub(crate) struct CommandPaletteModal {
     pub input: Entity<InputState>,
@@ -65,6 +65,7 @@ pub(crate) enum PaletteAction {
     SettingsTab(SettingsTab),
     SaveProfile,
     OpenProfilesMenu,
+    ExportBookmarks(BookmarkExportFormat),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -346,6 +347,16 @@ pub(crate) fn build_command_palette_entries(
         search_text: "playback profiles menu video quick switch".to_string(),
         action: PaletteAction::OpenProfilesMenu,
     });
+    for format in BookmarkExportFormat::ALL {
+        entries.push(CommandPaletteEntry {
+            category: PaletteCategory::Action,
+            title: i18n::bookmark_export_label(locale, format).to_string(),
+            subtitle: i18n::translate(locale, Key::ExportBookmarks).to_string(),
+            shortcut: String::new(),
+            search_text: format!("export bookmarks {} {}", format.as_str(), format.label()),
+            action: PaletteAction::ExportBookmarks(format),
+        });
+    }
     entries
 }
 
@@ -908,6 +919,9 @@ impl PlayerView {
             PaletteAction::OpenProfilesMenu => {
                 self.open_hud_menu(MenuKind::Video, cx);
             }
+            PaletteAction::ExportBookmarks(format) => {
+                self.export_bookmarks_dialog(format, cx);
+            }
         }
     }
 
@@ -1163,6 +1177,29 @@ mod tests {
         assert_eq!(indices[0], 1);
         assert_eq!(format_palette_chord("ctrl-shift-p"), "Ctrl+Shift+P");
         assert_eq!(format_palette_chord("space"), "Space");
+    }
+
+    #[test]
+    fn palette_offers_bookmark_export_actions_for_every_format() {
+        let entries = build_command_palette_entries(
+            &Config::default(),
+            &PlayerSnapshot::default(),
+            crate::i18n::Locale::En,
+        );
+        for format in BookmarkExportFormat::ALL {
+            assert!(
+                entries
+                    .iter()
+                    .any(|entry| entry.action == PaletteAction::ExportBookmarks(format)),
+                "missing command palette entry for {format}"
+            );
+        }
+        let indices = filter_palette_indices(&entries, "export bookmarks csv");
+        assert_eq!(indices.len(), 1);
+        assert_eq!(
+            entries[indices[0]].action,
+            PaletteAction::ExportBookmarks(BookmarkExportFormat::Csv)
+        );
     }
 
     #[test]
