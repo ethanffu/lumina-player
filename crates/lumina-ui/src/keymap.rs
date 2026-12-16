@@ -68,10 +68,18 @@ actions!(
         ToggleDeband,
         OpenMediaInfo,
         SkipChapter,
+        // --- Subtitle Study Tools ---
+        ToggleSentenceRepeat,
+        // --- Video Crop, Export & Danmaku ---
+        CycleVideoCrop,
+        ToggleDanmaku,
         Quit,
         // --- Audiophile Engine ---
         LyricsOffsetDown,
         LyricsOffsetUp,
+        // --- Profiles & Workflow ---
+        CycleProfile,
+        OpenCommandPalette,
     ]
 );
 
@@ -247,7 +255,23 @@ pub fn bindings(config: &Config) -> Vec<KeyBinding> {
         // --- Audiophile Engine ---
         KeyBinding::new(key("lyrics_offset_down", "alt-["), LyricsOffsetDown, player),
         KeyBinding::new(key("lyrics_offset_up", "alt-]"), LyricsOffsetUp, player),
+        // --- Subtitle Study Tools ---
+        KeyBinding::new(
+            key("toggle_sentence_repeat", "alt-r"),
+            ToggleSentenceRepeat,
+            player,
+        ),
+        // --- Video Crop, Export & Danmaku ---
+        KeyBinding::new(key("cycle_video_crop", "shift-c"), CycleVideoCrop, player),
+        KeyBinding::new(key("toggle_danmaku", "shift-n"), ToggleDanmaku, player),
         KeyBinding::new(key("quit", "ctrl-q"), Quit, None),
+        // --- Profiles & Workflow ---
+        KeyBinding::new(key("cycle_profile", "ctrl-p"), CycleProfile, player),
+        KeyBinding::new(
+            key("open_command_palette", "ctrl-shift-p"),
+            OpenCommandPalette,
+            player,
+        ),
     ]
 }
 
@@ -301,8 +325,8 @@ mod tests {
     fn all_default_actions_have_bindings() {
         let config = Config::default();
         let bindings = bindings(&config);
-        assert_eq!(bindings.len(), 59);
-        assert_eq!(config.resolved_keybindings().len(), 59);
+        assert_eq!(bindings.len(), 64);
+        assert_eq!(config.resolved_keybindings().len(), 64);
         assert_eq!(config.keybinding("lyrics_offset_down"), Some("alt-["));
         assert_eq!(config.keybinding("lyrics_offset_up"), Some("alt-]"));
         assert_eq!(chord_for(&config, "open_url", "ctrl-u"), "ctrl-u");
@@ -389,7 +413,15 @@ mod tests {
             "skip_chapter" => "SkipChapter",
             "lyrics_offset_down" => "LyricsOffsetDown",
             "lyrics_offset_up" => "LyricsOffsetUp",
+            // --- Subtitle Study Tools ---
+            "toggle_sentence_repeat" => "ToggleSentenceRepeat",
+            // --- Video Crop, Export & Danmaku ---
+            "cycle_video_crop" => "CycleVideoCrop",
+            "toggle_danmaku" => "ToggleDanmaku",
             "quit" => "Quit",
+            // --- Profiles & Workflow ---
+            "cycle_profile" => "CycleProfile",
+            "open_command_palette" => "OpenCommandPalette",
             other => panic!("missing action short-name mapping for {other}"),
         }
     }
@@ -399,8 +431,8 @@ mod tests {
         let config = Config::default();
         let resolved = config.resolved_keybindings();
         let bindings = bindings(&config);
-        assert_eq!(bindings.len(), 59);
-        assert_eq!(resolved.len(), 59);
+        assert_eq!(bindings.len(), 64);
+        assert_eq!(resolved.len(), 64);
 
         let labels = crate::modals::ACTION_LABELS
             .iter()
@@ -433,13 +465,13 @@ mod tests {
             );
             seen_bindings.insert(short_name);
         }
-        assert_eq!(seen_bindings.len(), 59);
+        assert_eq!(seen_bindings.len(), 64);
     }
 
     #[test]
     fn playback_actions_are_scoped_to_player_context() {
         let bindings = bindings(&Config::default());
-        assert_eq!(bindings.len(), 59);
+        assert_eq!(bindings.len(), 64);
         let mut names = Vec::new();
         for binding in &bindings {
             let name = binding.action().name();
@@ -458,7 +490,7 @@ mod tests {
         assert!(names.contains(&"OpenUrl"));
         assert!(names.contains(&"OpenSettings"));
         let default_actions = Config::default().resolved_keybindings();
-        assert_eq!(default_actions.len(), 59);
+        assert_eq!(default_actions.len(), 64);
         assert!(default_actions.contains_key("open_url"));
         assert!(default_actions.contains_key("open_settings"));
         assert!(default_actions.contains_key("add_bookmark"));
@@ -484,6 +516,9 @@ mod tests {
         assert!(names.contains(&"SubtitleScaleUp"));
         assert!(names.contains(&"SubtitleScaleDown"));
         assert!(names.contains(&"ToggleSleepTimer"));
+        // --- Video Crop, Export & Danmaku ---
+        assert!(names.contains(&"CycleVideoCrop"));
+        assert!(names.contains(&"ToggleDanmaku"));
     }
     #[test]
     fn chord_validation_rejects_garbage_and_bounds_length() {
@@ -517,5 +552,35 @@ mod tests {
             &vec!["play_pause".to_string(), "stats".to_string()]
         );
         assert!(find_duplicate_chords(&Config::default().resolved_keybindings()).is_empty());
+    }
+
+    // --- Profiles & Workflow ---
+    #[test]
+    fn profiles_and_command_palette_shortcuts_are_registered() {
+        let config = Config::default();
+        let bindings = bindings(&config);
+        let cycle = bindings
+            .iter()
+            .find(|binding| binding.action().name().ends_with("::CycleProfile"))
+            .expect("cycle_profile binding");
+        assert_eq!(
+            cycle.keystrokes()[0].inner(),
+            &Keystroke::parse("ctrl-p").unwrap()
+        );
+        assert_eq!(cycle.predicate().unwrap().to_string(), PLAYER_KEY_CONTEXT);
+        let palette = bindings
+            .iter()
+            .find(|binding| binding.action().name().ends_with("::OpenCommandPalette"))
+            .expect("open_command_palette binding");
+        assert_eq!(
+            palette.keystrokes()[0].inner(),
+            &Keystroke::parse("ctrl-shift-p").unwrap()
+        );
+        assert_eq!(palette.predicate().unwrap().to_string(), PLAYER_KEY_CONTEXT);
+        assert_eq!(config.keybinding("cycle_profile"), Some("ctrl-p"));
+        assert_eq!(
+            config.keybinding("open_command_palette"),
+            Some("ctrl-shift-p")
+        );
     }
 }

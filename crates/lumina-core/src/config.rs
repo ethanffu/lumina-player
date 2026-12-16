@@ -14,9 +14,13 @@ use crate::backend::{
     ToneMappingMode, clamp_crossfade_secs, clamp_replaygain_preamp_db, clamp_speed, clamp_volume,
 };
 use crate::chapters::ChapterSkipConfig;
+use crate::danmaku::DanmakuConfig;
+use crate::export::ContactSheetGrid;
 use crate::metadata::AudioArtwork;
 use crate::playlist::RepeatMode;
 use crate::stream::StreamQuality;
+// --- Profiles & Workflow ---
+use crate::profiles::PlaybackProfile;
 
 /// Application directory name under the user's config/data directories.
 pub const APP_DIR_NAME: &str = "lumina-player";
@@ -255,7 +259,7 @@ pub fn bg_opacity_to_mpv_color(opacity: f32) -> String {
 }
 
 /// Subtitle preferences applied to the libmpv engine and the subtitle menus.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SubtitleConfig {
     /// Primary subtitle font; falls back to a detected CJK font when missing.
@@ -289,6 +293,17 @@ pub struct SubtitleConfig {
     /// Preferred subtitle language list passed to libmpv `slang`
     /// (comma-separated, e.g. `zh,chs,chi,sc,en`).
     pub preferred_languages: String,
+    // --- Subtitle Study Tools ---
+    /// Secondary subtitle text color (`#RRGGBB` or `#AARRGGBB`).
+    pub secondary_color: String,
+    /// Secondary subtitle vertical position percentage (`0..=100`, default `10`).
+    pub secondary_pos: u8,
+    /// Secondary subtitle scale multiplier (`0.5..=2.5`, default `1.0`).
+    pub secondary_scale: f32,
+    /// Render secondary subtitles in bold weight.
+    pub secondary_bold: bool,
+    /// Optional OpenSubtitles REST API key stored under `[subtitles]`; never logged.
+    pub opensubtitles_api_key: Option<String>,
 }
 
 impl Default for SubtitleConfig {
@@ -309,7 +324,44 @@ impl Default for SubtitleConfig {
             bold: false,
             override_ass: false,
             preferred_languages: String::new(),
+            // --- Subtitle Study Tools ---
+            secondary_color: "#FFFFFF".to_string(),
+            secondary_pos: 10,
+            secondary_scale: 1.0,
+            secondary_bold: false,
+            opensubtitles_api_key: None,
         }
+    }
+}
+
+// --- Subtitle Study Tools ---
+impl std::fmt::Debug for SubtitleConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SubtitleConfig")
+            .field("font", &self.font)
+            .field("font_size", &self.font_size)
+            .field("secondary_font_size", &self.secondary_font_size)
+            .field("codepage", &self.codepage)
+            .field("delay_step", &self.delay_step)
+            .field("auto_load", &self.auto_load)
+            .field("scale", &self.scale)
+            .field("pos", &self.pos)
+            .field("color", &self.color)
+            .field("border_size", &self.border_size)
+            .field("border_color", &self.border_color)
+            .field("bg_opacity", &self.bg_opacity)
+            .field("bold", &self.bold)
+            .field("override_ass", &self.override_ass)
+            .field("preferred_languages", &self.preferred_languages)
+            .field("secondary_color", &self.secondary_color)
+            .field("secondary_pos", &self.secondary_pos)
+            .field("secondary_scale", &self.secondary_scale)
+            .field("secondary_bold", &self.secondary_bold)
+            .field(
+                "opensubtitles_api_key",
+                &self.opensubtitles_api_key.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
     }
 }
 
@@ -351,6 +403,22 @@ impl SubtitleConfig {
         }
         self.bg_opacity = ((self.bg_opacity.clamp(0.0, 0.85)) * 100.0).round() / 100.0;
         self.preferred_languages = normalize_language_codes(&self.preferred_languages);
+        // --- Subtitle Study Tools ---
+        self.secondary_color =
+            normalize_hex_color(&self.secondary_color, &defaults.secondary_color);
+        self.secondary_pos = self.secondary_pos.min(100);
+        if !self.secondary_scale.is_finite() {
+            self.secondary_scale = defaults.secondary_scale;
+        }
+        self.secondary_scale = ((self.secondary_scale.clamp(0.5, 2.5)) * 100.0).round() / 100.0;
+        if let Some(key) = &self.opensubtitles_api_key {
+            let trimmed = key.trim();
+            if trimmed.is_empty() {
+                self.opensubtitles_api_key = None;
+            } else if trimmed.len() != key.len() {
+                self.opensubtitles_api_key = Some(trimmed.to_string());
+            }
+        }
     }
 
     /// Libmpv `#AARRGGBB` `sub-back-color` derived from `bg_opacity`.
@@ -842,6 +910,88 @@ fn default_true() -> bool {
     true
 }
 
+// --- Video Crop, Export & Danmaku ---
+
+/// Clip export / contact-sheet preferences stored under `[export]`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExportConfig {
+    /// Destination directory; `None` uses the platform Videos directory.
+    pub directory: Option<PathBuf>,
+    /// Optional explicit `ffmpeg` binary path; `None` searches `PATH`.
+    pub ffmpeg_path: Option<PathBuf>,
+    /// Default contact-sheet grid (`3x3`, `4x4`, `5x5`).
+    pub contact_sheet_grid: ContactSheetGrid,
+}
+
+impl Default for ExportConfig {
+    fn default() -> Self {
+        Self {
+            directory: None,
+            ffmpeg_path: None,
+            contact_sheet_grid: ContactSheetGrid::ThreeByThree,
+        }
+    }
+}
+
+impl ExportConfig {
+    pub fn validate(&mut self) {
+        if self
+            .directory
+            .as_ref()
+            .is_some_and(|path| path.as_os_str().is_empty())
+        {
+            self.directory = None;
+        }
+        if self
+            .ffmpeg_path
+            .as_ref()
+            .is_some_and(|path| path.as_os_str().is_empty())
+        {
+            self.ffmpeg_path = None;
+        }
+    }
+}
+
+/// Default export directory: `~/Videos/Lumina Player`, falling back to
+/// `$XDG_DATA_HOME/lumina-player/exports`.
+pub fn default_export_dir() -> PathBuf {
+    UserDirs::new()
+        .and_then(|dirs| dirs.video_dir().map(|videos| videos.join("Lumina Player")))
+        .unwrap_or_else(|| data_dir().join("exports"))
+}
+
+/// Resolve the configured clip/contact-sheet output directory.
+pub fn export_dir(config: &ExportConfig) -> PathBuf {
+    config
+        .directory
+        .as_ref()
+        .filter(|path| !path.as_os_str().is_empty())
+        .cloned()
+        .unwrap_or_else(default_export_dir)
+}
+
+// --- Profiles & Workflow ---
+/// Minimum allowed temporary hold-to-fast-forward speed.
+pub const MIN_HOLD_SPEED: f64 = 1.25;
+/// Maximum allowed temporary hold-to-fast-forward speed.
+pub const MAX_HOLD_SPEED: f64 = 4.0;
+/// Default temporary hold-to-fast-forward speed.
+pub const DEFAULT_HOLD_SPEED: f64 = 2.0;
+
+fn default_hold_speed() -> f64 {
+    DEFAULT_HOLD_SPEED
+}
+
+/// Clamp and sanitize the temporary hold speed into `1.25..=4.0`.
+pub fn clamp_hold_speed(speed: f64) -> f64 {
+    if !speed.is_finite() {
+        return DEFAULT_HOLD_SPEED;
+    }
+    let clamped = speed.clamp(MIN_HOLD_SPEED, MAX_HOLD_SPEED);
+    (clamped * 100.0).round() / 100.0
+}
+
 /// User configuration loaded from `config.toml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -885,6 +1035,26 @@ pub struct Config {
     pub chapter_skip: ChapterSkipConfig,
     /// Logical action name -> key chord (e.g. `play_pause = "space"`).
     pub keybindings: BTreeMap<String, String>,
+    // --- Video Crop, Export & Danmaku ---
+    /// Clip export paths and contact-sheet defaults.
+    #[serde(default)]
+    pub export: ExportConfig,
+    /// Local danmaku overlay preferences.
+    #[serde(default)]
+    pub danmaku: DanmakuConfig,
+    // --- Profiles & Workflow ---
+    /// Automatically match playback profiles when media loads/stats arrive.
+    #[serde(default = "default_true")]
+    pub auto_profiles_enabled: bool,
+    /// Named playback profiles (empty by default; starter templates are opt-in).
+    #[serde(default)]
+    pub profiles: Vec<PlaybackProfile>,
+    /// Hold Space during playback to temporarily boost speed.
+    #[serde(default = "default_true")]
+    pub hold_space_2x: bool,
+    /// Temporary speed applied while Space is held (`1.25..=4.0`).
+    #[serde(default = "default_hold_speed")]
+    pub hold_speed: f64,
 }
 
 impl Default for Config {
@@ -906,6 +1076,14 @@ impl Default for Config {
             network: NetworkConfig::default(),
             chapter_skip: ChapterSkipConfig::default(),
             keybindings: default_keybindings(),
+            // --- Video Crop, Export & Danmaku ---
+            export: ExportConfig::default(),
+            danmaku: DanmakuConfig::default(),
+            // --- Profiles & Workflow ---
+            auto_profiles_enabled: true,
+            profiles: Vec::new(),
+            hold_space_2x: true,
+            hold_speed: DEFAULT_HOLD_SPEED,
         }
     }
 }
@@ -973,6 +1151,14 @@ pub fn default_keybindings() -> BTreeMap<String, String> {
         // --- Audiophile Engine ---
         ("lyrics_offset_down", "alt-["),
         ("lyrics_offset_up", "alt-]"),
+        // --- Subtitle Study Tools ---
+        ("toggle_sentence_repeat", "alt-r"),
+        // --- Video Crop, Export & Danmaku ---
+        ("cycle_video_crop", "shift-c"),
+        ("toggle_danmaku", "shift-n"),
+        // --- Profiles & Workflow ---
+        ("cycle_profile", "ctrl-p"),
+        ("open_command_palette", "ctrl-shift-p"),
     ]
     .into_iter()
     .map(|(action, chord)| (action.to_string(), chord.to_string()))
@@ -1051,8 +1237,21 @@ impl Config {
         }
         self.appearance.validate();
         self.network.validate();
+        // --- Video Crop, Export & Danmaku ---
+        self.export.validate();
+        self.danmaku.validate();
+        // --- Profiles & Workflow ---
+        self.hold_speed = clamp_hold_speed(self.hold_speed);
+        for profile in &mut self.profiles {
+            profile.validate();
+        }
+        let mut seen_names = std::collections::HashSet::new();
+        self.profiles.retain(|profile| {
+            !profile.name.is_empty() && seen_names.insert(profile.name.to_lowercase())
+        });
         debug_assert!((MIN_SPEED..=MAX_SPEED).contains(&self.speed));
         debug_assert!((MIN_VOLUME..=MAX_VOLUME).contains(&self.volume));
+        debug_assert!((MIN_HOLD_SPEED..=MAX_HOLD_SPEED).contains(&self.hold_speed));
     }
 
     /// Look up the configured chord for a logical action.
@@ -1263,7 +1462,7 @@ mod tests {
         assert_eq!(defaults.keybinding("subtitle_scale_up"), Some("shift-g"));
         assert_eq!(defaults.keybinding("subtitle_scale_down"), Some("shift-f"));
         assert_eq!(defaults.keybinding("toggle_sleep_timer"), Some("ctrl-t"));
-        assert_eq!(defaults.resolved_keybindings().len(), 59);
+        assert_eq!(defaults.resolved_keybindings().len(), 64);
 
         let mut config = Config::default();
         config.keybindings.clear();
@@ -1280,7 +1479,7 @@ mod tests {
             resolved.get("add_bookmark").map(String::as_str),
             Some("ctrl-d")
         );
-        assert_eq!(resolved.len(), 59);
+        assert_eq!(resolved.len(), 64);
     }
 
     #[test]
@@ -1435,7 +1634,7 @@ mod tests {
         assert_eq!(config.keybinding("toggle_mini_player"), Some("ctrl-m"));
         assert_eq!(config.keybinding("global_search"), Some("ctrl-f"));
         assert_eq!(config.keybinding("toggle_favorite"), Some("h"));
-        assert_eq!(config.resolved_keybindings().len(), 59);
+        assert_eq!(config.resolved_keybindings().len(), 64);
     }
 
     #[test]
@@ -1630,7 +1829,7 @@ mod tests {
         assert_eq!(legacy.chapter_skip, ChapterSkipConfig::default());
         assert_eq!(legacy.chapter_skip.mode, SkipChapterMode::Prompt);
         let resolved = legacy.resolved_keybindings();
-        assert_eq!(resolved.len(), 59);
+        assert_eq!(resolved.len(), 64);
         assert_eq!(
             resolved.get("toggle_sub_visibility").map(String::as_str),
             Some("u")
@@ -1808,5 +2007,190 @@ mod tests {
         bad.validate();
         assert_eq!(bad.audio.replaygain_preamp_db, 0.0);
         assert_eq!(bad.audio.crossfade_secs, 0.0);
+    }
+
+    #[test]
+    fn subtitle_study_config_validates_secondary_fields_and_redacts_api_key() {
+        let parsed = Config::from_toml_str(
+            r#"
+            [subtitles]
+            secondary_color = "not-a-color"
+            secondary_pos = 255
+            secondary_scale = 99.0
+            secondary_bold = true
+            opensubtitles_api_key = "  secret-key-value  "
+            "#,
+        )
+        .unwrap();
+        let defaults = SubtitleConfig::default();
+        assert_eq!(defaults.secondary_color, "#FFFFFF");
+        assert_eq!(defaults.secondary_pos, 10);
+        assert_eq!(defaults.secondary_scale, 1.0);
+        assert!(!defaults.secondary_bold);
+        assert_eq!(defaults.opensubtitles_api_key, None);
+        assert_eq!(parsed.subtitles.secondary_color, "#FFFFFF");
+        assert_eq!(parsed.subtitles.secondary_pos, 100);
+        assert_eq!(parsed.subtitles.secondary_scale, 2.5);
+        assert!(parsed.subtitles.secondary_bold);
+        assert_eq!(
+            parsed.subtitles.opensubtitles_api_key.as_deref(),
+            Some("secret-key-value")
+        );
+        let debug = format!("{parsed:?}");
+        assert!(!debug.contains("secret-key-value"));
+        assert!(debug.contains("redacted"));
+        assert_eq!(
+            Config::default().keybinding("toggle_sentence_repeat"),
+            Some("alt-r")
+        );
+
+        let mut clamped = Config::default();
+        clamped.subtitles.secondary_color = "#7dd3fc".into();
+        clamped.subtitles.secondary_pos = 5;
+        clamped.subtitles.secondary_scale = 0.1;
+        clamped.validate();
+        assert_eq!(clamped.subtitles.secondary_color, "#7DD3FC");
+        assert_eq!(clamped.subtitles.secondary_pos, 5);
+        assert_eq!(clamped.subtitles.secondary_scale, 0.5);
+        let serialized = clamped.to_toml_string().unwrap();
+        let reparsed = Config::from_toml_str(&serialized).unwrap();
+        assert_eq!(clamped, reparsed);
+
+        let empty_key =
+            Config::from_toml_str("[subtitles]\nopensubtitles_api_key = \"   \"\n").unwrap();
+        assert_eq!(empty_key.subtitles.opensubtitles_api_key, None);
+    }
+
+    // --- Video Crop, Export & Danmaku ---
+    #[test]
+    fn phase_7_export_and_danmaku_config_defaults_and_round_trip() {
+        let legacy = Config::from_toml_str("volume = 80.0\n").unwrap();
+        assert_eq!(legacy.export, ExportConfig::default());
+        assert_eq!(legacy.danmaku, DanmakuConfig::default());
+        assert_eq!(
+            legacy
+                .resolved_keybindings()
+                .get("cycle_video_crop")
+                .map(String::as_str),
+            Some("shift-c")
+        );
+        assert_eq!(
+            legacy
+                .resolved_keybindings()
+                .get("toggle_danmaku")
+                .map(String::as_str),
+            Some("shift-n")
+        );
+
+        let text = r#"
+            [export]
+            directory = "/tmp/lumina-exports"
+            ffmpeg_path = "/opt/ffmpeg"
+            contact_sheet_grid = "4x4"
+
+            [danmaku]
+            enabled = true
+            auto_discover = false
+            opacity = 5.0
+            font_scale = 0.1
+            region = "top_third"
+            scroll_duration_secs = 100.0
+            blocked_keywords = [" spoiler ", "spoiler", "", "剧透"]
+        "#;
+        let config = Config::from_toml_str(text).unwrap();
+        assert_eq!(
+            config.export.directory,
+            Some(PathBuf::from("/tmp/lumina-exports"))
+        );
+        assert_eq!(
+            config.export.ffmpeg_path,
+            Some(PathBuf::from("/opt/ffmpeg"))
+        );
+        assert_eq!(
+            config.export.contact_sheet_grid,
+            ContactSheetGrid::FourByFour
+        );
+        assert!(config.danmaku.enabled);
+        assert!(!config.danmaku.auto_discover);
+        assert_eq!(config.danmaku.opacity, 1.0);
+        assert_eq!(config.danmaku.font_scale, 0.5);
+        assert_eq!(
+            config.danmaku.region,
+            crate::danmaku::DanmakuRegion::TopThird
+        );
+        assert_eq!(config.danmaku.scroll_duration_secs, 20.0);
+        assert_eq!(config.danmaku.blocked_keywords, vec!["spoiler", "剧透"]);
+
+        let serialized = config.to_toml_string().unwrap();
+        let reparsed = Config::from_toml_str(&serialized).unwrap();
+        assert_eq!(config, reparsed);
+
+        let explicit = ExportConfig {
+            directory: Some(PathBuf::from("/tmp/explicit")),
+            ..ExportConfig::default()
+        };
+        assert_eq!(export_dir(&explicit), PathBuf::from("/tmp/explicit"));
+        let fallback = export_dir(&ExportConfig::default());
+        assert!(!fallback.as_os_str().is_empty());
+    }
+
+    // --- Profiles & Workflow ---
+    #[test]
+    fn profiles_workflow_defaults_legacy_compat_and_clamping() {
+        let legacy = Config::from_toml_str("volume = 75.0\n").unwrap();
+        assert!(legacy.auto_profiles_enabled);
+        assert!(legacy.profiles.is_empty());
+        assert!(legacy.hold_space_2x);
+        assert_eq!(legacy.hold_speed, 2.0);
+        assert_eq!(legacy.keybinding("cycle_profile"), Some("ctrl-p"));
+        assert_eq!(
+            legacy.keybinding("open_command_palette"),
+            Some("ctrl-shift-p")
+        );
+        assert!(legacy.profiles.is_empty(), "templates must be opt-in");
+
+        let mut low_hold = Config {
+            hold_speed: 0.1,
+            ..Config::default()
+        };
+        low_hold.validate();
+        assert_eq!(low_hold.hold_speed, MIN_HOLD_SPEED);
+        let mut high_hold = Config {
+            hold_speed: 99.0,
+            ..Config::default()
+        };
+        high_hold.validate();
+        assert_eq!(high_hold.hold_speed, MAX_HOLD_SPEED);
+        let mut nan_hold = Config {
+            hold_speed: f64::NAN,
+            ..Config::default()
+        };
+        nan_hold.validate();
+        assert_eq!(nan_hold.hold_speed, DEFAULT_HOLD_SPEED);
+        assert_eq!(clamp_hold_speed(1.5), 1.5);
+        assert_eq!(clamp_hold_speed(1.25), 1.25);
+    }
+
+    #[test]
+    fn profiles_round_trip_through_toml_and_validate() {
+        let mut config = Config {
+            auto_profiles_enabled: false,
+            hold_speed: 2.5,
+            profiles: crate::profiles::starter_templates(),
+            ..Config::default()
+        };
+        config.profiles.push(crate::profiles::PlaybackProfile::new(
+            "  ",
+            crate::profiles::ProfileConditions::default(),
+            crate::profiles::ProfileOverrides::default(),
+        ));
+        config.validate();
+        assert_eq!(config.profiles.len(), 3);
+        let serialized = config.to_toml_string().unwrap();
+        let reparsed = Config::from_toml_str(&serialized).unwrap();
+        assert_eq!(config, reparsed);
+        assert!(!reparsed.auto_profiles_enabled);
+        assert_eq!(reparsed.hold_speed, 2.5);
+        assert_eq!(reparsed.profiles.len(), 3);
     }
 }

@@ -52,7 +52,8 @@ pub fn clamp_menu_position(
 /// Conservative menu-size estimate used for viewport clamping. The rendered
 /// panel is additionally capped to the viewport height and scrolls if needed.
 pub fn estimated_menu_size(audio_mode: bool) -> Size<Pixels> {
-    let rows: f32 = if audio_mode { 27.0 } else { 26.0 };
+    // --- Video Crop, Export & Danmaku / Profiles & Workflow ---
+    let rows: f32 = if audio_mode { 30.0 } else { 29.0 };
     let headers: f32 = 5.0;
     let separators: f32 = 4.0;
     let height = CONTEXT_MENU_PADDING * 2.0
@@ -262,6 +263,14 @@ pub(crate) fn render_context_menu(
         cx,
         |this, _window, cx| this.open_file_dialog(cx),
     ));
+    // --- Profiles & Workflow ---
+    rows.push(context_item(
+        "ctx-command-palette",
+        t(Key::CtxCommandPalette),
+        shortcut_hint(view, "open_command_palette"),
+        cx,
+        |this, window, cx| this.open_command_palette_modal(window, cx),
+    ));
     rows.push(context_item(
         "ctx-open-folder",
         t(Key::CtxOpenFolder),
@@ -324,6 +333,21 @@ pub(crate) fn render_context_menu(
             let events = this.controller.take_screenshot(ScreenshotMode::Video);
             this.apply_and_show(events, cx);
         },
+    ));
+    // --- Video Crop, Export & Danmaku ---
+    rows.push(context_item(
+        "ctx-export-clip",
+        t(Key::CtxExportClip),
+        String::new(),
+        cx,
+        |this, window, cx| this.open_export_clip_modal(window, cx),
+    ));
+    rows.push(context_item(
+        "ctx-contact-sheet",
+        t(Key::CtxGenerateContactSheet),
+        String::new(),
+        cx,
+        |this, _window, cx| this.generate_contact_sheet(cx),
     ));
     rows.push(context_separator());
 
@@ -549,8 +573,9 @@ mod tests {
         assert!(audio.height > video.height);
         assert!(video.height > px(600.));
         // Phase 6 adds Toggle Subtitles and an optional Skip Chapter row.
+        // Video crop/export and Profiles & Workflow add rows.
         let expected_video_height = CONTEXT_MENU_PADDING * 2.0
-            + 26.0 * CONTEXT_MENU_ROW_HEIGHT
+            + 29.0 * CONTEXT_MENU_ROW_HEIGHT
             + 5.0 * CONTEXT_MENU_HEADER_HEIGHT
             + 4.0 * CONTEXT_MENU_SEPARATOR_HEIGHT;
         assert_eq!(video.height, px(expected_video_height));

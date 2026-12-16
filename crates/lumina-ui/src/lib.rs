@@ -20,6 +20,8 @@
 pub mod audio_view;
 pub mod context_menu;
 pub mod controls;
+// --- Video Crop, Export & Danmaku ---
+pub mod danmaku_overlay;
 pub mod i18n;
 pub mod keymap;
 pub mod lyrics_bar;
@@ -30,6 +32,8 @@ pub mod player;
 pub mod sidebar;
 pub mod stats_overlay;
 pub mod theme;
+// --- Subtitle Study Tools ---
+pub mod transcript_panel;
 pub mod video_canvas;
 
 pub use player::{MenuKind, PlayerView};

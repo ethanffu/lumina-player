@@ -94,6 +94,39 @@ pub fn render_title_bar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyE
             .child(div().text_size(px(11.)).child(IconName::Timer))
             .child(label)
     });
+    // --- Profiles & Workflow ---
+    let profile_badge = snapshot.active_profile.as_ref().map(|name| {
+        let label = locale.fmt(Key::ProfileBadge, &[name]);
+        div()
+            .id("title-profile-badge")
+            .flex_shrink_0()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.))
+            .max_w(px(150.))
+            .px(px(7.))
+            .py(px(2.))
+            .rounded_md()
+            .bg(palette.accent_soft_bg)
+            .border_1()
+            .border_color(palette.accent_border)
+            .text_size(px(10.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(palette.accent)
+            .cursor_pointer()
+            .hover(move |style| style.bg(palette.accent_soft_bg))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, _, cx| cx.stop_propagation()),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.toggle_menu(MenuKind::Video, cx);
+            }))
+            .child(div().text_size(px(11.)).child(IconName::Layers))
+            .child(div().truncate().child(label))
+    });
     let sidebar_icon = if view.sidebar_visible {
         IconName::PanelRightClose
     } else {
@@ -173,6 +206,8 @@ pub fn render_title_bar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyE
                         .text_color(rgba(0xffffffe6))
                         .child(title),
                 )
+                // --- Profiles & Workflow ---
+                .children(profile_badge)
                 .child(hwdec_badge)
                 .children(sleep_pill),
         )
@@ -199,6 +234,15 @@ pub fn render_title_bar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyE
                         cx.stop_propagation();
                         this.toggle_always_on_top(window, cx);
                     })),
+                )
+                // --- Profiles & Workflow ---
+                .child(
+                    window_button("title-command-palette", IconName::Command, false).on_click(
+                        cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.open_command_palette_modal(window, cx);
+                        }),
+                    ),
                 )
                 .child(
                     window_button("title-search", IconName::Search, false).on_click(cx.listener(

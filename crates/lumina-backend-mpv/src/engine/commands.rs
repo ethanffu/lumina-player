@@ -2,7 +2,7 @@ use std::path::Path;
 
 use libmpv2::Mpv;
 use lumina_core::{
-    MediaSource, PlaybackCommand, PlaybackEvent, VideoTransform, clamp_audio_delay,
+    MediaSource, PlaybackCommand, PlaybackEvent, VideoCropMode, VideoTransform, clamp_audio_delay,
     clamp_replaygain_preamp_db, clamp_speed, clamp_volume,
 };
 
@@ -10,8 +10,8 @@ use super::events::refresh_audio_devices;
 use super::filters::{
     apply_audio_channel_mix_filter, apply_audio_eq_filter, apply_audio_norm_filter,
     apply_color_properties, apply_crossfade_gain, apply_flip_filters, apply_glsl_shaders,
-    apply_network_options, build_gapless_option, build_replaygain_options, interpolation_tscale,
-    interpolation_video_sync, take_screenshot,
+    apply_network_options, apply_video_crop_filter, build_gapless_option, build_replaygain_options,
+    interpolation_tscale, interpolation_video_sync, take_screenshot,
 };
 use super::{EngineState, EventHub, Renderer, detect_subtitle_font, set_buffering};
 use crate::frame::FrameExchange;
@@ -91,7 +91,12 @@ pub(super) fn handle_command(
             state.last_stats_at = None;
             state.chapters.clear();
             state.video_transform = VideoTransform::default();
+            // --- Video Crop, Export & Danmaku ---
+            state.video_crop = VideoCropMode::Off;
+            state.auto_crop_pending = false;
             state.audio_delay = 0.0;
+            // --- Subtitle Study Tools ---
+            state.last_external_subtitle = None;
 
             let _ = mpv.set_property("pause", false);
             let _ = mpv.set_property("sub-delay", 0.0);
@@ -105,6 +110,8 @@ pub(super) fn handle_command(
             let _ = mpv.set_property("ab-loop-b", "no");
             let _ = mpv.command("vf", &["remove", "@lumina_hflip"]);
             let _ = mpv.command("vf", &["remove", "@lumina_vflip"]);
+            // --- Video Crop, Export & Danmaku ---
+            let _ = mpv.command("vf", &["remove", "@lumina_crop"]);
             let _ = mpv.set_property("secondary-sid", "no");
             let _ = mpv.set_property("sid", "auto");
             let _ = mpv.set_property("aid", "auto");
@@ -188,6 +195,8 @@ pub(super) fn handle_command(
             );
         }
         PlaybackCommand::AddExternalSubtitle(path) => {
+            // --- Subtitle Study Tools ---
+            state.last_external_subtitle = Some(path.clone());
             let path = path.to_string_lossy().into_owned();
             report_command_result(
                 "sub-add",
@@ -202,7 +211,10 @@ pub(super) fn handle_command(
         }
         PlaybackCommand::UpdateSubtitleStyle(mut style) => {
             style.validate();
-            let scale = (style.secondary_font_size / style.font_size).clamp(0.1, 10.0);
+            // --- Subtitle Study Tools ---
+            let scale = ((style.secondary_font_size / style.font_size).clamp(0.1, 10.0)
+                * style.secondary_scale)
+                .clamp(0.0, 100.0);
             let font = detect_subtitle_font(&style.font);
             report_command_result("sub-font", mpv.set_property("sub-font", font), event_hub);
             report_command_result(
@@ -215,6 +227,34 @@ pub(super) fn handle_command(
                 mpv.set_property("secondary-sub-scale", scale as f64),
                 event_hub,
             );
+            // --- Subtitle Study Tools ---
+            // Unknown properties on older libmpv warn in the log instead of
+            // surfacing a playback error or warning event.
+            if let Err(err) =
+                mpv.set_property("secondary-sub-color", style.secondary_color.as_str())
+            {
+                tracing::warn!(
+                    %err,
+                    property = "secondary-sub-color",
+                    "libmpv does not support secondary subtitle property"
+                );
+            }
+            if let Err(err) = mpv.set_property("secondary-sub-pos", i64::from(style.secondary_pos))
+            {
+                tracing::warn!(
+                    %err,
+                    property = "secondary-sub-pos",
+                    "libmpv does not support secondary subtitle property"
+                );
+            }
+            let secondary_bold = if style.secondary_bold { "yes" } else { "no" };
+            if let Err(err) = mpv.set_property("secondary-sub-bold", secondary_bold) {
+                tracing::warn!(
+                    %err,
+                    property = "secondary-sub-bold",
+                    "libmpv does not support secondary subtitle property"
+                );
+            }
             report_command_result(
                 "sub-codepage",
                 mpv.set_property("sub-codepage", style.codepage.as_str()),
@@ -511,6 +551,28 @@ pub(super) fn handle_command(
                 event_hub,
             );
         }
+        // --- Subtitle Study Tools ---
+        PlaybackCommand::SetSubtitleCodepage(codepage) => {
+            let codepage = codepage.trim();
+            let value = if codepage.is_empty() {
+                "auto"
+            } else {
+                codepage
+            };
+            let result = mpv.set_property("sub-codepage", value);
+            report_command_result("sub-codepage", result, event_hub);
+            if state.media_loaded
+                && mpv.command("sub-reload", &[]).is_err()
+                && let Some(path) = state.last_external_subtitle.clone()
+            {
+                let path = path.to_string_lossy().into_owned();
+                report_command_result(
+                    "sub-codepage reload",
+                    mpv.command("sub-add", &[&path, "select"]),
+                    event_hub,
+                );
+            }
+        }
         PlaybackCommand::SetPreferredLanguages { audio, subtitle } => {
             report_command_result(
                 "alang",
@@ -545,6 +607,16 @@ pub(super) fn handle_command(
                 1.0
             };
             apply_crossfade_gain(mpv, gain, event_hub);
+        }
+        // --- Video Crop, Export & Danmaku ---
+        PlaybackCommand::SetVideoCrop(mode) => {
+            let mode = mode.sanitized();
+            state.video_crop = mode;
+            state.auto_crop_pending = matches!(mode, VideoCropMode::AutoDetect);
+            apply_video_crop_filter(mpv, mode, event_hub);
+            if state.media_loaded && state.has_video {
+                state.force_redraw = true;
+            }
         }
     }
 }

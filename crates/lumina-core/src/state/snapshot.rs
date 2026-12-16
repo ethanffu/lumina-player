@@ -27,6 +27,9 @@ pub enum SleepTimerAction {
     #[default]
     Pause,
     Quit,
+    // --- Profiles & Workflow ---
+    Suspend,
+    LockScreen,
 }
 
 /// Observable sleep timer state on [`PlayerSnapshot`].
@@ -168,6 +171,15 @@ pub struct PlayerSnapshot {
     pub last_error: Option<String>,
     /// Whether the current media source is marked as a favorite.
     pub is_favorite: bool,
+    // --- Subtitle Study Tools ---
+    /// Sentence Repeat (`Alt+R`) is looping the active subtitle cue.
+    pub sentence_repeat: bool,
+    // --- Video Crop, Export & Danmaku ---
+    /// Active video crop mode (`@lumina_crop` filter).
+    pub video_crop: crate::backend::VideoCropMode,
+    // --- Profiles & Workflow ---
+    /// Name of the active playback profile, if any.
+    pub active_profile: Option<String>,
 }
 
 impl Default for PlayerSnapshot {
@@ -225,6 +237,12 @@ impl Default for PlayerSnapshot {
             metadata: None,
             last_error: None,
             is_favorite: false,
+            // --- Subtitle Study Tools ---
+            sentence_repeat: false,
+            // --- Video Crop, Export & Danmaku ---
+            video_crop: crate::backend::VideoCropMode::Off,
+            // --- Profiles & Workflow ---
+            active_profile: None,
         }
     }
 }

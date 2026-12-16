@@ -172,6 +172,8 @@ impl PlayerState {
         self.snapshot.ab_loop_a = None;
         self.snapshot.ab_loop_b = None;
         self.snapshot.video_transform = VideoTransform::default();
+        // --- Video Crop, Export & Danmaku ---
+        self.snapshot.video_crop = crate::backend::VideoCropMode::Off;
         self.snapshot.audio_delay = 0.0;
         self.snapshot.has_video = false;
         self.snapshot.metadata = None;

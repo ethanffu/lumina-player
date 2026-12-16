@@ -16,14 +16,21 @@ pub mod backend;
 pub mod chapters;
 pub mod config;
 pub mod cue;
+pub mod danmaku;
+pub mod export;
 pub mod library;
 pub mod lyrics;
 pub mod lyrics_online;
 pub mod metadata;
 pub mod playlist;
+// --- Profiles & Workflow ---
+pub mod profiles;
 pub mod state;
 pub mod storage;
 pub mod stream;
+// --- Subtitle Study Tools ---
+pub mod sub_search;
+pub mod subtitles;
 
 pub use backend::{
     AUDIO_DELAY_STEP_SECS, AspectRatio, AudioChannelMix, AudioDeviceInfo, AudioEqPreset,
@@ -35,27 +42,46 @@ pub use backend::{
     MIN_VIDEO_PAN, MIN_VIDEO_ZOOM, MediaMetadata, MediaSource, MediaStats, PlaybackBackend,
     PlaybackCommand, PlaybackEvent, PlaybackStatus, ReplayGainMode, ScreenshotFormat,
     ScreenshotMode, ToneMappingMode, TrackInfo, TrackType, VIDEO_PAN_STEP, VIDEO_ZOOM_STEP,
-    VideoAdjustments, VideoRotation, VideoTransform, clamp_audio_delay, clamp_crossfade_secs,
-    clamp_eq_gain, clamp_replaygain_preamp_db, clamp_speed, clamp_video_adjustment,
-    clamp_video_pan, clamp_video_zoom, clamp_volume, format_duration, migrate_legacy_eq_bands,
+    VideoAdjustments, VideoCropMode, VideoRotation, VideoTransform, clamp_audio_delay,
+    clamp_crossfade_secs, clamp_eq_gain, clamp_replaygain_preamp_db, clamp_speed,
+    clamp_video_adjustment, clamp_video_pan, clamp_video_zoom, clamp_volume, format_duration,
+    migrate_legacy_eq_bands,
 };
 pub use chapters::{
     ActiveSkipPrompt, ChapterSkipConfig, ChapterSkipKind, DEFAULT_INTRO_PATTERNS,
     DEFAULT_OUTRO_PATTERNS, SkipChapterMode, classify_chapter,
 };
 pub use config::{
-    AccentColor, AppThemeMode, AppearanceConfig, AudioConfig, Config, Language, NetworkConfig,
-    ScreenshotConfig, ShaderPreset, SubtitleConfig, VideoConfig, artwork_cache_dir,
-    bg_opacity_to_mpv_color, cache_audio_artwork, config_file_path, data_dir,
-    default_screenshot_dir, discover_shader_files, is_shader_path, next_screenshot_path,
-    normalize_hex_color, normalize_language_codes, sanitize_screenshot_title, screenshot_dir,
-    screenshot_file_path, screenshot_timestamp, shaders_dir,
+    AccentColor, AppThemeMode, AppearanceConfig, AudioConfig, Config, ExportConfig, Language,
+    NetworkConfig, ScreenshotConfig, ShaderPreset, SubtitleConfig, VideoConfig, artwork_cache_dir,
+    bg_opacity_to_mpv_color, cache_audio_artwork, config_file_path, data_dir, default_export_dir,
+    default_screenshot_dir, discover_shader_files, export_dir, is_shader_path,
+    next_screenshot_path, normalize_hex_color, normalize_language_codes, sanitize_screenshot_title,
+    screenshot_dir, screenshot_file_path, screenshot_timestamp, shaders_dir,
 };
 pub use cue::{
     CueSheet, CueTrack, cue_sheet_to_playlist_items, cue_to_playlist_items, decode_cue_bytes,
     is_cue_path, load_cue_sheet, parse_cue, parse_cue_bytes, parse_cue_file, parse_cue_index_time,
     resolve_cue_audio_file,
 };
+pub use danmaku::{
+    DANMAKU_BASE_FONT_SIZE, DANMAKU_FIXED_DURATION_SECS, DANMAKU_LANE_GAP, DANMAKU_PADDING,
+    DanmakuComment, DanmakuConfig, DanmakuLayout, DanmakuMode, DanmakuRegion, DanmakuVisual,
+    ScheduledDanmaku, decode_danmaku_bytes, discover_sidecar_danmaku, estimate_danmaku_width,
+    is_danmaku_path, load_danmaku_file, parse_bilibili_xml, parse_danmaku_json, parse_danmaku_str,
+    unescape_xml_entities,
+};
+pub use export::{
+    CONTACT_SHEET_GAP, CONTACT_SHEET_HEADER_HEIGHT, CONTACT_SHEET_LABEL_HEIGHT,
+    CONTACT_SHEET_PADDING, CONTACT_SHEET_TILE_HEIGHT, CONTACT_SHEET_TILE_WIDTH,
+    CONTACT_SHEET_TIMEOUT_SECS, ContactSheetGrid, EXPORT_TIMEOUT_SECS, ExportError, ExportFormat,
+    ExportRequest, build_ffmpeg_args, build_frame_extract_args, compose_contact_sheet_png,
+    contact_sheet_dimensions, contact_sheet_file_path, contact_sheet_timestamps,
+    detect_ffmpeg_binary, export_file_path, run_contact_sheet_export, run_ffmpeg_export,
+    sanitize_export_title,
+};
+// --- Profiles & Workflow ---
+pub use config::{DEFAULT_HOLD_SPEED, MAX_HOLD_SPEED, MIN_HOLD_SPEED, clamp_hold_speed};
 pub use library::{
     ExistingMediaFingerprint, MAX_SCAN_DEPTH, MediaKind, ScannedMediaItem, classify_media_path,
     scan_library_folder,
@@ -77,6 +103,12 @@ pub use playlist::{
     discover_siblings, find_media_in_dir, format_m3u, is_media_path, is_playlist_path,
     is_subtitle_path, parse_m3u, title_from_source,
 };
+pub use profiles::{
+    PlaybackProfile, ProfileConditions, ProfileMatchContext, ProfileOverrides,
+    STARTER_TEMPLATE_NAMES, best_matching_profile, best_matching_profile_index,
+    color_transfer_is_hdr, media_source_is_network, path_pattern_matches, starter_template,
+    starter_templates,
+};
 pub use state::{
     ControllerEvent, GlobalSearchHit, GlobalSearchKind, PlaybackController, PlayerSnapshot,
     PlayerState, SleepTimerAction, SleepTimerMode, SleepTimerSnapshot, crossfade_gain,
@@ -86,8 +118,22 @@ pub use storage::{
     Bookmark, FavoriteEntry, HistoryEntry, LibraryDb, LibraryFolder, LibraryItem, LibrarySortBy,
     PlaybackStatsSummary, PlaylistRecord, ResumeEntry, TopPlayedItem,
 };
+// --- Subtitle Study Tools ---
+pub use storage::ensure_bookmark_segment_columns;
+// --- Subtitle Study Tools ---
 pub use stream::{
     StreamQuality, YTDL_TIMEOUT, build_mpv_http_headers, build_ytdl_raw_options,
     detect_ytdl_binary, format_custom_headers, parse_custom_headers, parse_ytdl_json,
     resolve_ytdl_playlist,
+};
+pub use sub_search::{
+    OpenSubtitlesDownload, OpenSubtitlesResult, SubtitleSearchClient, SubtitleSearchRequest,
+    compute_opensubtitles_hash, filename_search_query, parse_download_response,
+    parse_subtitle_search_response, subtitle_download_dir,
+};
+pub use subtitles::{
+    SUBTITLE_CODEPAGE_AUTO, SUBTITLE_CODEPAGE_OPTIONS, SubtitleCue, SubtitleDocument,
+    SubtitleFormat, active_cue_index, decode_subtitle_bytes, format_srt_timestamp,
+    load_subtitle_file, normalize_codepage, parse_ass, parse_srt, parse_subtitle_timestamp,
+    parse_vtt, save_shifted_srt, search_cues, shift_srt_timestamps, strip_ass_tags,
 };

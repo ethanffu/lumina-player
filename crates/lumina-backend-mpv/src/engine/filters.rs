@@ -4,8 +4,9 @@ use std::time::{Duration, Instant};
 use libmpv2::Mpv;
 use lumina_core::{
     AudioChannelMix, AudioEqualizer, AudioNormalization, EQ_BAND_FREQS, GaplessAudioMode,
-    NetworkConfig, PlaybackEvent, ReplayGainMode, ScreenshotMode, VideoAdjustments, VideoTransform,
-    build_mpv_http_headers, build_ytdl_raw_options, clamp_replaygain_preamp_db, detect_ytdl_binary,
+    NetworkConfig, PlaybackEvent, ReplayGainMode, ScreenshotMode, VideoAdjustments, VideoCropMode,
+    VideoTransform, build_mpv_http_headers, build_ytdl_raw_options, clamp_replaygain_preamp_db,
+    detect_ytdl_binary,
 };
 
 use super::commands::report_command_result;
@@ -313,6 +314,139 @@ pub(super) fn apply_flip_filters(
     set_labeled_filter(mpv, "vf", "lumina_hflip", hflip, event_hub);
     let vflip = transform.flip_v.then(|| "@lumina_vflip:vflip".to_string());
     set_labeled_filter(mpv, "vf", "lumina_vflip", vflip, event_hub);
+}
+
+// --- Video Crop, Export & Danmaku ---
+
+/// Build the labeled `@lumina_crop` video filter for a crop mode.
+///
+/// Ratio modes use FFmpeg crop expressions with `min(...)` so they adapt to
+/// the decoded frame size. `AutoDetect` starts with `cropdetect`; the engine
+/// replaces it with a numeric `crop=...` filter once metadata is available.
+pub fn build_video_crop_filter(mode: VideoCropMode) -> Option<String> {
+    match mode.sanitized() {
+        VideoCropMode::Off => None,
+        VideoCropMode::AutoDetect => Some(
+            "@lumina_crop:lavfi=[cropdetect=limit=24:round=2:reset=1:skip=0]".to_string(),
+        ),
+        VideoCropMode::Ratio235 => Some(
+            "@lumina_crop:lavfi=[crop=w='min(iw,ih*235/100)':h='min(ih,iw*100/235)':x='(iw-ow)/2':y='(ih-oh)/2']"
+                .to_string(),
+        ),
+        VideoCropMode::Ratio169 => Some(
+            "@lumina_crop:lavfi=[crop=w='min(iw,ih*16/9)':h='min(ih,iw*9/16)':x='(iw-ow)/2':y='(ih-oh)/2']"
+                .to_string(),
+        ),
+        VideoCropMode::Ratio43 => Some(
+            "@lumina_crop:lavfi=[crop=w='min(iw,ih*4/3)':h='min(ih,iw*3/4)':x='(iw-ow)/2':y='(ih-oh)/2']"
+                .to_string(),
+        ),
+        VideoCropMode::Custom { w, h, x, y } => Some(format!(
+            "@lumina_crop:lavfi=[crop=w={w}:h={h}:x={x}:y={y}]"
+        )),
+    }
+}
+
+pub(super) fn apply_video_crop_filter(
+    mpv: &Mpv,
+    mode: VideoCropMode,
+    event_hub: &EventHub<PlaybackEvent>,
+) {
+    set_labeled_filter(
+        mpv,
+        "vf",
+        "lumina_crop",
+        build_video_crop_filter(mode),
+        event_hub,
+    );
+}
+
+/// Read `cropdetect` results from libmpv's `vf-metadata/lumina_crop` map.
+pub(super) fn read_cropdetect_result(mpv: &Mpv) -> Option<(u32, u32, u32, u32)> {
+    use std::ffi::{CStr, CString};
+    use std::os::raw::c_void;
+
+    let name = CString::new("vf-metadata/lumina_crop").ok()?;
+    // SAFETY: zeroed mpv_node is a valid empty node per libmpv docs.
+    let mut node: libmpv2_sys::mpv_node = unsafe { std::mem::zeroed() };
+    // SAFETY: valid mpv handle, NUL-terminated property name and node pointer.
+    let status = unsafe {
+        libmpv2_sys::mpv_get_property(
+            mpv.ctx.as_ptr(),
+            name.as_ptr(),
+            libmpv2_sys::mpv_format_MPV_FORMAT_NODE,
+            &mut node as *mut _ as *mut c_void,
+        )
+    };
+    if status < 0 {
+        return None;
+    }
+    let mut parsed: Option<(u32, u32, u32, u32)> = None;
+    // SAFETY: node was filled by mpv and is freed below.
+    unsafe {
+        if node.format == libmpv2_sys::mpv_format_MPV_FORMAT_NODE_MAP {
+            let list_ptr = node.u.list;
+            if !list_ptr.is_null() {
+                let list = &*list_ptr;
+                if list.num > 0 && !list.keys.is_null() && !list.values.is_null() {
+                    let keys = std::slice::from_raw_parts(list.keys, list.num as usize);
+                    let values = std::slice::from_raw_parts(list.values, list.num as usize);
+                    let mut w = None;
+                    let mut h = None;
+                    let mut x = None;
+                    let mut y = None;
+                    for (key_ptr, value) in keys.iter().zip(values.iter()) {
+                        if key_ptr.is_null() {
+                            continue;
+                        }
+                        let key = CStr::from_ptr(*key_ptr).to_string_lossy();
+                        let text = if value.format == libmpv2_sys::mpv_format_MPV_FORMAT_STRING
+                            && !value.u.string.is_null()
+                        {
+                            Some(
+                                CStr::from_ptr(value.u.string)
+                                    .to_string_lossy()
+                                    .into_owned(),
+                            )
+                        } else if value.format == libmpv2_sys::mpv_format_MPV_FORMAT_INT64 {
+                            Some(value.u.int64.to_string())
+                        } else {
+                            None
+                        };
+                        let Some(text) = text else { continue };
+                        let parsed_value =
+                            text.trim().parse::<f64>().ok().map(|v| v.round() as u32);
+                        match key.as_ref() {
+                            "lavfi.cropdetect.w" => w = parsed_value,
+                            "lavfi.cropdetect.h" => h = parsed_value,
+                            "lavfi.cropdetect.x" => x = parsed_value,
+                            "lavfi.cropdetect.y" => y = parsed_value,
+                            _ => {}
+                        }
+                    }
+                    if let (Some(w), Some(h), Some(x), Some(y)) = (w, h, x, y) {
+                        parsed = Some((w, h, x, y));
+                    }
+                }
+            }
+        }
+        libmpv2_sys::mpv_free_node_contents(&mut node);
+    }
+    parsed
+}
+
+/// Replace the `cropdetect` filter with the detected numeric crop once
+/// metadata is available. Returns true when the filter was replaced.
+pub(super) fn resolve_auto_crop(mpv: &Mpv, event_hub: &EventHub<PlaybackEvent>) -> bool {
+    let Some((w, h, x, y)) = read_cropdetect_result(mpv) else {
+        return false;
+    };
+    if w == 0 || h == 0 {
+        return false;
+    }
+    let filter = format!("@lumina_crop:lavfi=[crop=w={w}:h={h}:x={x}:y={y}]");
+    set_labeled_filter(mpv, "vf", "lumina_crop", Some(filter), event_hub);
+    true
 }
 
 pub(super) fn apply_color_properties(

@@ -14,6 +14,8 @@ use lumina_core::{
     backend::{AUDIO_DELAY_STEP_SECS, CROSSFADE_STEP_SECS, SPEED_PRESETS},
     format_duration, format_speed,
 };
+// --- Video Crop, Export & Danmaku ---
+use lumina_core::{ContactSheetGrid, DanmakuRegion, VideoCropMode};
 
 use super::{BOOKMARK_COLOR, TEXT, TEXT_MUTED, chip_button, text_button};
 use crate::i18n::{self, Key};
@@ -1046,6 +1048,146 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                 },
                 palette,
             ));
+            // --- Subtitle Study Tools ---
+            rows.push(menu_header(i18n::translate(locale, Key::SubtitleEncoding)));
+            let current_codepage = lumina_core::normalize_codepage(&config.subtitles.codepage);
+            for (index, (label, value)) in lumina_core::SUBTITLE_CODEPAGE_OPTIONS
+                .iter()
+                .copied()
+                .enumerate()
+            {
+                rows.push(menu_row(
+                    ("sub-codepage-option", index),
+                    label.to_string(),
+                    current_codepage == value,
+                    cx,
+                    move |this, cx| {
+                        let events = this.controller.set_subtitle_codepage(value);
+                        this.apply_and_show(events, cx);
+                    },
+                    palette,
+                ));
+            }
+            if view.controller.can_save_subtitle_delay() {
+                let label = locale.fmt(
+                    Key::SaveDelayToSrt,
+                    &[&format!("{:+.1}s", snapshot.subtitle_delay)],
+                );
+                rows.push(menu_row(
+                    "sub-save-delay",
+                    label,
+                    false,
+                    cx,
+                    |this, cx| {
+                        this.open_menu = None;
+                        let events = this.controller.save_subtitle_delay_to_srt();
+                        this.apply_and_show(events, cx);
+                    },
+                    palette,
+                ));
+            }
+            rows.push(menu_row(
+                "sub-online-search",
+                i18n::translate(locale, Key::OnlineSubtitleSearch).to_string(),
+                false,
+                cx,
+                |this, cx| {
+                    this.open_menu = None;
+                    this.pending_subtitle_search_modal = true;
+                    cx.notify();
+                },
+                palette,
+            ));
+            rows.push(menu_row(
+                "sub-open-transcript",
+                i18n::translate(locale, Key::OpenTranscriptSidebar).to_string(),
+                view.sidebar_tab == crate::sidebar::SidebarTab::Transcript,
+                cx,
+                |this, cx| {
+                    this.open_menu = None;
+                    this.sidebar_visible = true;
+                    this.set_sidebar_tab(crate::sidebar::SidebarTab::Transcript, cx);
+                },
+                palette,
+            ));
+
+            // --- Video Crop, Export & Danmaku ---
+            rows.push(menu_header(i18n::translate(locale, Key::DanmakuOverlay)));
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .text_size(px(12.))
+                    .text_color(TEXT)
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(i18n::translate(locale, Key::DanmakuEnable)),
+                    )
+                    .child(
+                        Switch::new("danmaku-enable-submenu")
+                            .checked(config.danmaku.enabled)
+                            .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                cx.stop_propagation();
+                                if this.controller.config().danmaku.enabled == *checked {
+                                    return;
+                                }
+                                let events = this.controller.set_danmaku_enabled(*checked);
+                                this.apply_and_show(events, cx);
+                                this.refresh_danmaku_after_settings(*checked, cx);
+                            })),
+                    )
+                    .into_any_element(),
+            );
+            rows.push(menu_row(
+                "danmaku-load-file",
+                i18n::translate(locale, Key::LoadDanmaku).to_string(),
+                false,
+                cx,
+                |this, cx| {
+                    this.open_menu = None;
+                    this.load_danmaku_dialog(cx);
+                },
+                palette,
+            ));
+            let danmaku_region_chips = DanmakuRegion::ALL
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(index, region)| {
+                    let active = config.danmaku.region == region;
+                    chip_button(
+                        ("danmaku-region", index),
+                        i18n::danmaku_region_label(locale, region),
+                        active,
+                        palette,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        let mut next = this.controller.config().danmaku.clone();
+                        next.region = region;
+                        let events = this.controller.update_danmaku_config(next);
+                        this.apply_and_show(events, cx);
+                    }))
+                })
+                .collect::<Vec<_>>();
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .pb(px(4.))
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(4.))
+                    .children(danmaku_region_chips)
+                    .into_any_element(),
+            );
         }
         MenuKind::Chapters => {
             rows.push(menu_header(i18n::translate(locale, Key::Chapters)));
@@ -1180,6 +1322,30 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     )
                     .into_any_element(),
             );
+            // --- Subtitle Study Tools ---
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(4.))
+                    .py(px(2.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .child(
+                        text_button(
+                            "bookmarks-add-segment",
+                            i18n::translate(locale, Key::AddSegmentBookmark).into(),
+                            false,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.add_segment_bookmark(None);
+                            this.apply_and_show(events, cx);
+                        })),
+                    )
+                    .into_any_element(),
+            );
             if snapshot.bookmarks.is_empty() {
                 rows.push(
                     div()
@@ -1194,6 +1360,14 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                 for (index, bookmark) in snapshot.bookmarks.iter().enumerate() {
                     let id = bookmark.id;
                     let position = bookmark.position_secs;
+                    // --- Subtitle Study Tools ---
+                    let end_secs = bookmark.end_secs;
+                    let time_label = match end_secs {
+                        Some(end) => {
+                            format!("[{} - {}]", format_duration(position), format_duration(end))
+                        }
+                        None => format_duration(position),
+                    };
                     let label = if bookmark.label.trim().is_empty() {
                         locale.fmt(Key::BookmarkAt, &[&format_duration(position)])
                     } else {
@@ -1229,7 +1403,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                                     .text_size(px(10.5))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(BOOKMARK_COLOR)
-                                    .child(format_duration(position)),
+                                    .child(time_label),
                             )
                             .child(
                                 div()
@@ -1240,6 +1414,34 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                                     .text_color(TEXT)
                                     .child(label),
                             )
+                            // --- Subtitle Study Tools ---
+                            .when(end_secs.is_some(), |el| {
+                                el.child(
+                                    div()
+                                        .id(("bookmark-load-ab", index))
+                                        .flex_shrink_0()
+                                        .px(px(5.))
+                                        .py(px(2.))
+                                        .rounded_md()
+                                        .bg(hsla(0.0, 0.0, 1.0, 0.10))
+                                        .text_size(px(9.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(TEXT)
+                                        .cursor_pointer()
+                                        .hover(|style| style.bg(hsla(0.0, 0.0, 1.0, 0.18)))
+                                        .child(i18n::translate(locale, Key::LoadAsAbLoop))
+                                        .on_click(cx.listener(
+                                            move |this, _: &ClickEvent, _window, cx| {
+                                                cx.stop_propagation();
+                                                this.open_menu = None;
+                                                let events = this
+                                                    .controller
+                                                    .load_segment_bookmark_as_ab_loop(id);
+                                                this.apply_and_show(events, cx);
+                                            },
+                                        )),
+                                )
+                            })
                             .child(
                                 div()
                                     .id(("bookmark-rename", index))
@@ -2016,6 +2218,244 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     )
                     .into_any_element(),
             );
+
+            // --- Video Crop, Export & Danmaku ---
+            rows.push(menu_header(i18n::translate(locale, Key::VideoCrop)));
+            let crop_label = |mode: VideoCropMode| -> String {
+                match mode {
+                    VideoCropMode::Off => i18n::translate(locale, Key::Off).to_string(),
+                    VideoCropMode::AutoDetect => i18n::translate(locale, Key::CropAuto).to_string(),
+                    VideoCropMode::Ratio235 => "2.35:1".to_string(),
+                    VideoCropMode::Ratio169 => "16:9".to_string(),
+                    VideoCropMode::Ratio43 => "4:3".to_string(),
+                    VideoCropMode::Custom { .. } => {
+                        i18n::translate(locale, Key::CropCustom).to_string()
+                    }
+                }
+            };
+            let mut crop_chips = VideoCropMode::ALL
+                .into_iter()
+                .enumerate()
+                .map(|(index, mode)| {
+                    let active = snapshot.video_crop == mode;
+                    chip_button(("video-crop", index), crop_label(mode), active, palette).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.set_video_crop(mode);
+                            this.apply_and_show(events, cx);
+                        }),
+                    )
+                })
+                .collect::<Vec<_>>();
+            if matches!(snapshot.video_crop, VideoCropMode::Custom { .. }) {
+                crop_chips.push(chip_button(
+                    "video-crop-custom",
+                    crop_label(VideoCropMode::Custom {
+                        w: 1,
+                        h: 1,
+                        x: 0,
+                        y: 0,
+                    }),
+                    true,
+                    palette,
+                ));
+            }
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .pb(px(4.))
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(4.))
+                    .children(crop_chips)
+                    .into_any_element(),
+            );
+
+            rows.push(menu_header(i18n::translate(locale, Key::ExportTools)));
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .py(px(3.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        text_button(
+                            "video-export-clip",
+                            i18n::translate(locale, Key::ExportClipMenu).into(),
+                            false,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.open_menu = None;
+                            this.open_export_clip_modal(window, cx);
+                        })),
+                    )
+                    .child(
+                        text_button(
+                            "video-contact-sheet",
+                            i18n::translate(locale, Key::GenerateContactSheet).into(),
+                            false,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.open_menu = None;
+                            this.generate_contact_sheet(cx);
+                        })),
+                    )
+                    .into_any_element(),
+            );
+            let contact_grid_chips = ContactSheetGrid::ALL
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(index, grid)| {
+                    let active = config.export.contact_sheet_grid == grid;
+                    chip_button(("video-contact-grid", index), grid.label(), active, palette)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.select_contact_sheet_grid(grid, cx);
+                        }))
+                })
+                .collect::<Vec<_>>();
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .pb(px(4.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .flex_wrap()
+                    .gap(px(4.))
+                    .text_size(px(11.))
+                    .text_color(TEXT_MUTED)
+                    .child(i18n::translate(locale, Key::ContactSheetGridLabel))
+                    .children(contact_grid_chips)
+                    .into_any_element(),
+            );
+
+            rows.push(menu_header(i18n::translate(locale, Key::DanmakuOverlay)));
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .text_size(px(12.))
+                    .text_color(TEXT)
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(i18n::translate(locale, Key::DanmakuEnable)),
+                    )
+                    .child(
+                        Switch::new("danmaku-enable-video-menu")
+                            .checked(config.danmaku.enabled)
+                            .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                cx.stop_propagation();
+                                if this.controller.config().danmaku.enabled == *checked {
+                                    return;
+                                }
+                                let events = this.controller.set_danmaku_enabled(*checked);
+                                this.apply_and_show(events, cx);
+                                this.refresh_danmaku_after_settings(*checked, cx);
+                            })),
+                    )
+                    .into_any_element(),
+            );
+            // --- Profiles & Workflow ---
+            rows.push(menu_header(i18n::translate(locale, Key::Profiles)));
+            let active_profile = snapshot.active_profile.clone();
+            let mut profile_chips = vec![
+                chip_button(
+                    "video-profile-off",
+                    i18n::translate(locale, Key::ProfileOff),
+                    active_profile.is_none(),
+                    palette,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    let events = this.controller.clear_active_profile();
+                    this.apply_and_show(events, cx);
+                })),
+            ];
+            for (index, profile) in config.profiles.iter().enumerate() {
+                let name = profile.name.clone();
+                let selected = active_profile
+                    .as_deref()
+                    .is_some_and(|active| active.eq_ignore_ascii_case(&profile.name));
+                profile_chips.push(
+                    chip_button(
+                        ("video-profile", index),
+                        profile.name.clone(),
+                        selected,
+                        palette,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        let events = this.controller.apply_profile(&name);
+                        this.apply_and_show(events, cx);
+                    })),
+                );
+            }
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .pb(px(4.))
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(4.))
+                    .children(profile_chips)
+                    .into_any_element(),
+            );
+            let cycle_hint = config
+                .keybinding("cycle_profile")
+                .unwrap_or("ctrl-p")
+                .to_uppercase();
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .py(px(3.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        text_button(
+                            "video-profile-save",
+                            i18n::translate(locale, Key::ProfileSaveCurrent).into(),
+                            false,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.open_menu = None;
+                            this.open_save_profile_modal(window, cx);
+                        })),
+                    )
+                    .child(
+                        div()
+                            .ml_auto()
+                            .pr(px(6.))
+                            .text_size(px(10.))
+                            .text_color(TEXT_MUTED)
+                            .child(locale.fmt(Key::ProfileCycleHint, &[&cycle_hint])),
+                    )
+                    .into_any_element(),
+            );
         }
         MenuKind::HwDec => {
             rows.push(menu_header(i18n::translate(locale, Key::HardwareDecoding)));
@@ -2181,6 +2621,9 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
             let action_chips = [
                 (SleepTimerAction::Pause, Key::SleepTimerPause),
                 (SleepTimerAction::Quit, Key::SleepTimerQuit),
+                // --- Profiles & Workflow ---
+                (SleepTimerAction::Suspend, Key::SleepTimerSuspend),
+                (SleepTimerAction::LockScreen, Key::SleepTimerLockScreen),
             ]
             .into_iter()
             .enumerate()
