@@ -180,6 +180,24 @@ pub fn render_lyrics_bar(props: LyricsBarProps<'_>) -> AnyElement {
                 LyricsBarAction::Save,
             ));
     }
+    if show_unsynced_badge(props.lyrics) {
+        toolbar = toolbar.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(px(24.))
+                .px(px(8.))
+                .rounded_full()
+                .border_1()
+                .border_color(hsla(0.11, 0.85, 0.55, 0.45))
+                .bg(hsla(0.11, 0.85, 0.5, 0.14))
+                .text_size(px(10.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(hsla(0.11, 0.9, 0.72, 0.95))
+                .child(i18n::translate(locale, Key::LyricsUnsynced)),
+        );
+    }
     toolbar
         .child(lyrics_button(
             "lyrics-fetch-online",
@@ -194,6 +212,10 @@ pub fn render_lyrics_bar(props: LyricsBarProps<'_>) -> AnyElement {
 
 fn show_offset_controls(lyrics: Option<&Lyrics>) -> bool {
     lyrics.is_some()
+}
+
+fn show_unsynced_badge(lyrics: Option<&Lyrics>) -> bool {
+    lyrics.is_some_and(|lyrics| !lyrics.synced)
 }
 
 #[cfg(test)]
@@ -220,5 +242,20 @@ mod tests {
             source_path: None,
         };
         assert!(show_offset_controls(Some(&lyrics)));
+    }
+
+    #[test]
+    fn unsynced_badge_shows_only_for_unsynced_lyrics() {
+        let mut lyrics = Lyrics {
+            lines: Vec::new(),
+            offset_secs: 0.0,
+            synced: false,
+            source: lumina_core::LyricsSource::ManualFile,
+            source_path: None,
+        };
+        assert!(!show_unsynced_badge(None));
+        assert!(show_unsynced_badge(Some(&lyrics)));
+        lyrics.synced = true;
+        assert!(!show_unsynced_badge(Some(&lyrics)));
     }
 }

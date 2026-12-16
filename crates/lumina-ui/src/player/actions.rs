@@ -66,6 +66,26 @@ pub(crate) fn save_fetched_lyrics_if_current(
     ))
 }
 
+/// Parse fetched online lyrics for display while preserving whether they are
+/// synchronized LRC or an unsynchronized plain-lyrics fallback.
+pub(crate) fn fetched_lyrics_for_display(
+    fetched: &lumina_core::FetchedLyrics,
+) -> Result<lumina_core::Lyrics, String> {
+    let lyrics = fetched
+        .to_lyrics()
+        .ok_or_else(|| "fetched lyrics could not be parsed".to_string())?;
+    if fetched.is_synced && !lyrics.synced {
+        return Err("fetched lyrics did not contain synchronized timestamps".to_string());
+    }
+    Ok(lyrics)
+}
+
+/// Plain fallback lyrics may replace unsynced/missing lyrics, but never an
+/// already displayed synced set.
+pub(crate) fn apply_plain_lyrics_over_existing(existing: Option<&lumina_core::Lyrics>) -> bool {
+    !existing.is_some_and(|lyrics| lyrics.synced)
+}
+
 fn preferred_online_lyrics_title(
     snapshot: &lumina_core::PlayerSnapshot,
     metadata_title: Option<&str>,
@@ -1175,12 +1195,8 @@ impl PlayerView {
                         duration,
                     )
                     .map_err(|err| err.to_string())?;
-                    let lyrics = parse_lrc(&fetched.raw_lrc, LyricsSource::SidecarFile)
-                        .filter(|lyrics| lyrics.synced)
-                        .ok_or_else(|| {
-                            "fetched lyrics did not contain synchronized timestamps".to_string()
-                        })?;
-                    Ok::<_, String>((lyrics, fetched.raw_lrc))
+                    let lyrics = fetched_lyrics_for_display(&fetched)?;
+                    Ok::<_, String>((lyrics, fetched))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -1200,34 +1216,52 @@ impl PlayerView {
                 }
                 this.lyrics_fetching = false;
                 match result {
-                    Ok((mut lyrics, raw_lrc)) => {
-                        match save_fetched_lyrics_if_current(
-                            audio_path.as_deref(),
-                            &title_for_save,
-                            &artist_for_save,
-                            &raw_lrc,
-                            (this.lyrics_fetch_token, &current_key),
-                            (fetch_token, &expected_key),
-                        ) {
-                            Some(Ok(saved)) => {
-                                lyrics.source_path = Some(saved.clone());
-                                this.audio_lyrics = Some(lyrics);
-                                this.audio_lyrics_revision =
-                                    this.audio_lyrics_revision.wrapping_add(1);
-                                this.show_lyrics = true;
-                                this.last_lyric_index = None;
-                                this.lyrics_scroll_handle.set_offset(point(px(0.), px(0.)));
-                                let message = this
-                                    .locale
-                                    .fmt(Key::LyricsFetchedSaved, &[&saved.display().to_string()]);
-                                this.osd.show(message, Instant::now());
+                    Ok((mut lyrics, fetched)) => {
+                        if fetched.is_synced {
+                            match save_fetched_lyrics_if_current(
+                                audio_path.as_deref(),
+                                &title_for_save,
+                                &artist_for_save,
+                                &fetched.raw_lrc,
+                                (this.lyrics_fetch_token, &current_key),
+                                (fetch_token, &expected_key),
+                            ) {
+                                Some(Ok(saved)) => {
+                                    lyrics.source_path = Some(saved.clone());
+                                    this.audio_lyrics = Some(lyrics);
+                                    this.audio_lyrics_revision =
+                                        this.audio_lyrics_revision.wrapping_add(1);
+                                    this.show_lyrics = true;
+                                    this.last_lyric_index = None;
+                                    this.lyrics_scroll_handle.set_offset(point(px(0.), px(0.)));
+                                    let message = this.locale.fmt(
+                                        Key::LyricsFetchedSaved,
+                                        &[&saved.display().to_string()],
+                                    );
+                                    this.osd.show(message, Instant::now());
+                                }
+                                Some(Err(err)) => {
+                                    let message = this
+                                        .locale
+                                        .fmt(Key::LyricsFetchFailed, &[&err.to_string()]);
+                                    this.osd.show(message, Instant::now());
+                                }
+                                None => return,
                             }
-                            Some(Err(err)) => {
-                                let message =
-                                    this.locale.fmt(Key::LyricsFetchFailed, &[&err.to_string()]);
-                                this.osd.show(message, Instant::now());
-                            }
-                            None => return,
+                        } else if apply_plain_lyrics_over_existing(this.audio_lyrics.as_ref()) {
+                            // Plain fallback lyrics are displayed in memory only
+                            // and never written beside or over a synced `.lrc`.
+                            lyrics.source_path = None;
+                            this.audio_lyrics = Some(lyrics);
+                            this.audio_lyrics_revision = this.audio_lyrics_revision.wrapping_add(1);
+                            this.show_lyrics = true;
+                            this.last_lyric_index = None;
+                            this.lyrics_scroll_handle.set_offset(point(px(0.), px(0.)));
+                            let message = i18n::translate(this.locale, Key::LyricsPlainLoaded);
+                            this.osd.show(message, Instant::now());
+                        } else {
+                            let message = i18n::translate(this.locale, Key::LyricsPlainKeptSynced);
+                            this.osd.show(message, Instant::now());
                         }
                     }
                     Err(err) => {
@@ -1825,5 +1859,51 @@ mod tests {
             embedded_transcript_view_state(&bitmap, true, &EmbeddedTranscriptStatus::Extracting),
             EmbeddedTranscriptViewState::Unsupported
         );
+    }
+
+    #[test]
+    fn offline_plain_fallback_does_not_replace_synced_lyrics() {
+        const PLAIN_FIXTURE: &str = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../lumina-core/tests/fixtures/lrclib_plain_only.json"
+        ));
+        let track = lumina_core::parse_lrclib_track_response(PLAIN_FIXTURE)
+            .expect("parsed plain fixture track");
+        let fetched = lumina_core::FetchedLyrics {
+            raw_lrc: track
+                .best_plain_lyrics()
+                .expect("plain lyrics fixture")
+                .to_string(),
+            track,
+            from_search: false,
+            is_synced: false,
+        };
+        let plain = fetched_lyrics_for_display(&fetched).expect("plain fallback display");
+        assert!(!plain.synced);
+        assert!(plain.source_path.is_none());
+        assert_eq!(plain.lines.len(), 3);
+
+        let synced = lumina_core::Lyrics {
+            lines: vec![lumina_core::LyricLine {
+                time_secs: 5.0,
+                text: "local synced".into(),
+                translation: None,
+            }],
+            offset_secs: 0.0,
+            synced: true,
+            source: lumina_core::LyricsSource::SidecarFile,
+            source_path: Some(std::path::PathBuf::from("/music/song.lrc")),
+        };
+        assert!(!apply_plain_lyrics_over_existing(Some(&synced)));
+        assert!(apply_plain_lyrics_over_existing(Some(&plain)));
+        assert!(apply_plain_lyrics_over_existing(None));
+
+        let mismatch = lumina_core::FetchedLyrics {
+            track: fetched.track.clone(),
+            raw_lrc: "plain text without timestamps".into(),
+            from_search: false,
+            is_synced: true,
+        };
+        assert!(fetched_lyrics_for_display(&mismatch).is_err());
     }
 }

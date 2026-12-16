@@ -753,6 +753,9 @@ catalog! {
     LyricsFetchingStarted => "Searching LRCLIB…", "正在搜索 LRCLIB…";
     LyricsFetchedSaved => "Lyrics saved: {0}", "歌词已保存：{0}";
     LyricsFetchFailed => "Online lyrics failed: {0}", "在线获取歌词失败：{0}";
+    LyricsPlainLoaded => "Plain lyrics loaded (unsynced)", "已加载纯文本歌词（未同步）";
+    LyricsPlainKeptSynced => "Online lyrics are unsynced; keeping existing synced lyrics", "在线歌词未同步，已保留现有同步歌词";
+    LyricsUnsynced => "Unsynced", "未同步";
     ActionLyricsOffsetDown => "Lyrics Offset Down", "歌词偏移减";
     ActionLyricsOffsetUp => "Lyrics Offset Up", "歌词偏移加";
     InfoReplayGain => "ReplayGain", "ReplayGain";

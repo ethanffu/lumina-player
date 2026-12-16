@@ -1,0 +1,12 @@
+[
+  {
+    "id": 9002,
+    "trackName": "Offline Song",
+    "artistName": "Fixture Artist",
+    "albumName": "Fixture Album",
+    "duration": 180.0,
+    "instrumental": false,
+    "plainLyrics": "First plain line\nSecond plain line\n[Chorus]",
+    "syncedLyrics": "[00:10.00]First synced line\n[01:30.00]\n[02:00.00]Last synced line"
+  }
+]
