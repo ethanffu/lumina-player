@@ -69,7 +69,6 @@ if [ -n "$APPIMAGE" ]; then
     )
     APP_ROOT="$WORK/squashfs-root"
     LIBS="$APP_ROOT/usr/lib/lumina-player"
-    echo "Bundled libraries: $(find "$LIBS" -maxdepth 1 -type f | wc -l)"
     for required in \
         "$APP_ROOT/usr/share/applications/io.github.ethanffu.LuminaPlayer.desktop" \
         "$APP_ROOT/usr/share/metainfo/io.github.ethanffu.LuminaPlayer.metainfo.xml" \
@@ -80,14 +79,26 @@ if [ -n "$APPIMAGE" ]; then
         fi
     done
     FORBIDDEN_REGEX='^(libc\.so|libm\.so|libGL\.so|libGLX.*\.so|libEGL.*\.so|libOpenGL\.so|libvulkan.*\.so|libva.*\.so|libdrm.*\.so|ld-linux.*\.so|libstdc\+\+\.so|libgcc_s\.so)'
-    if find "$LIBS" -maxdepth 1 -type f -printf '%f\n' \
-        | grep -Eq "$FORBIDDEN_REGEX"; then
-        echo "error: AppImage bundles forbidden host/driver libraries" >&2
-        find "$LIBS" -maxdepth 1 -type f -printf '%f\n' \
-            | grep -E "$FORBIDDEN_REGEX" >&2
+    # Capture the complete listing first (including symlinks) so pipefail cannot
+    # turn an early grep match into a false negative, and grep without -q so the
+    # producer consumes the entire listing.
+    if ! LIB_ENTRIES="$(find "$LIBS" -mindepth 1 -maxdepth 1 \
+        \( -type f -o -type l \) -printf '%f\n')"; then
+        echo "error: failed to audit bundled libraries in $LIBS" >&2
         fail=1
     else
-        echo "Excludelist check passed: no libc/libGL/libEGL/libvulkan/libva/libdrm/libstdc++/libgcc_s bundled"
+        LIB_COUNT=0
+        if [ -n "$LIB_ENTRIES" ]; then
+            LIB_COUNT="$(printf '%s\n' "$LIB_ENTRIES" | wc -l)"
+        fi
+        echo "Bundled libraries: $LIB_COUNT"
+        if FORBIDDEN_MATCHES="$(printf '%s\n' "$LIB_ENTRIES" | grep -E "$FORBIDDEN_REGEX")"; then
+            echo "error: AppImage bundles forbidden host/driver libraries" >&2
+            printf '%s\n' "$FORBIDDEN_MATCHES" >&2
+            fail=1
+        else
+            echo "Excludelist check passed: no libc/libGL/libEGL/libvulkan/libva/libdrm/libstdc++/libgcc_s bundled"
+        fi
     fi
 else
     echo "error: no .AppImage found in $DIST" >&2

@@ -185,9 +185,17 @@ if [ ! -f "$LIBDIR/$NEEDED_MPV" ]; then
 fi
 
 # Hard safety check: no critical system/driver library may be bundled.
-if find "$LIBDIR" -maxdepth 1 -type f -printf '%f\n' | grep -Eq "$CRITICAL_REGEX"; then
+# Capture the complete listing first (including symlinks) so pipefail cannot
+# turn an early grep match into a false negative, and grep without -q so the
+# producer consumes the entire listing.
+if ! library_entries="$(find "$LIBDIR" -mindepth 1 -maxdepth 1 \
+    \( -type f -o -type l \) -printf '%f\n')"; then
+    echo "error: failed to audit bundled libraries in $LIBDIR" >&2
+    exit 1
+fi
+if critical_matches="$(printf '%s\n' "$library_entries" | grep -E "$CRITICAL_REGEX")"; then
     echo "error: excludelist violation - a critical host library was bundled:" >&2
-    find "$LIBDIR" -maxdepth 1 -type f -printf '%f\n' | grep -E "$CRITICAL_REGEX" >&2
+    printf '%s\n' "$critical_matches" >&2
     exit 1
 fi
 
