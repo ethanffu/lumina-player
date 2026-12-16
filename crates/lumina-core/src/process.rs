@@ -142,14 +142,38 @@ mod tests {
         assert_eq!(read_bounded(data, 0, true), b"".as_slice());
     }
 
+    #[test]
+    fn bounded_reader_truncates_across_chunk_boundary() {
+        let data: Vec<u8> = (0..(8192 + 16)).map(|i| (i % 251) as u8).collect();
+        let limit = 8190;
+
+        assert_eq!(read_bounded(&data, limit, false).as_slice(), &data[..limit]);
+        assert_eq!(
+            read_bounded(&data, limit, true).as_slice(),
+            &data[data.len() - limit..]
+        );
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum ReadOutcome {
+        Released,
+        TimedOut,
+    }
+
     struct BlockingReader {
         release: mpsc::Receiver<()>,
+        outcome: mpsc::Sender<ReadOutcome>,
         done: Option<mpsc::Sender<()>>,
     }
 
     impl Read for BlockingReader {
         fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
-            let _ = self.release.recv();
+            let outcome = match self.release.recv_timeout(Duration::from_secs(5)) {
+                Ok(()) => ReadOutcome::Released,
+                Err(mpsc::RecvTimeoutError::Timeout)
+                | Err(mpsc::RecvTimeoutError::Disconnected) => ReadOutcome::TimedOut,
+            };
+            let _ = self.outcome.send(outcome);
             Ok(0)
         }
     }
@@ -165,19 +189,26 @@ mod tests {
     #[test]
     fn bounded_pipe_finish_times_out_and_detaches() {
         let (release_tx, release_rx) = mpsc::channel();
+        let (outcome_tx, outcome_rx) = mpsc::channel();
         let (done_tx, done_rx) = mpsc::channel();
         let reader = BlockingReader {
             release: release_rx,
+            outcome: outcome_tx,
             done: Some(done_tx),
         };
         let pipe = spawn_bounded_reader(reader, 8, false);
 
         assert!(pipe.finish(Duration::ZERO).is_empty());
 
-        release_tx.send(()).expect("release blocked reader");
+        let release_result = release_tx.send(());
+        let outcome = outcome_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("reader reports outcome after release");
         done_rx
             .recv_timeout(Duration::from_secs(10))
             .expect("detached reader exits after release");
+        assert_eq!(outcome, ReadOutcome::Released);
+        release_result.expect("reader accepted release");
     }
 
     #[cfg(unix)]
