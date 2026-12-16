@@ -871,19 +871,12 @@ impl PlayerView {
         cx.spawn(async move |this, cx| {
             if let Some(paths) = lumina_platform::dialog::pick_media_files().await {
                 let _ = this.update(cx, |this, cx| {
-                    if let Some((first, rest)) = paths.split_first() {
-                        let mut events = this
-                            .controller
-                            .open_source(MediaSource::LocalPath(first.clone()));
-                        if !rest.is_empty() {
-                            events.extend(
-                                this.controller.enqueue_sources(
-                                    rest.iter()
-                                        .map(|path| MediaSource::LocalPath(path.clone()))
-                                        .collect(),
-                                ),
-                            );
-                        }
+                    if !paths.is_empty() {
+                        let sources = paths
+                            .into_iter()
+                            .map(MediaSource::LocalPath)
+                            .collect::<Vec<_>>();
+                        let events = this.controller.open_sources(sources);
                         this.apply_and_show(events, cx);
                     }
                 });

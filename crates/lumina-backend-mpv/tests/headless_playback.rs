@@ -133,7 +133,7 @@ fn generate_chaptered_video(path: &Path) {
     let _ = std::fs::remove_file(metadata_path);
 }
 
-fn generate_test_audio(path: &Path) {
+fn generate_test_audio_with_duration(path: &Path, duration_secs: &str) {
     let status = Command::new("ffmpeg")
         .args([
             "-y",
@@ -142,7 +142,7 @@ fn generate_test_audio(path: &Path) {
             "-f",
             "lavfi",
             "-i",
-            "sine=frequency=330:duration=1.5",
+            &format!("sine=frequency=330:duration={duration_secs}"),
             "-c:a",
             "aac",
             "-b:a",
@@ -156,6 +156,10 @@ fn generate_test_audio(path: &Path) {
         "ffmpeg failed to generate {}",
         path.display()
     );
+}
+
+fn generate_test_audio(path: &Path) {
+    generate_test_audio_with_duration(path, "1.5");
 }
 
 fn wait_for_event<F>(
@@ -1952,4 +1956,67 @@ fn clip_export_runs_on_generated_media_and_honors_cancellation() {
         decoded.dimensions(),
         contact_sheet_dimensions(ContactSheetGrid::ThreeByThree)
     );
+}
+
+#[test]
+fn rapid_media_switch_suppresses_stale_backend_events() {
+    init_tracing();
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("rapid-a.m4a");
+    let second = dir.path().join("rapid-b.m4a");
+    generate_test_audio_with_duration(&first, "2.5");
+    generate_test_audio_with_duration(&second, "4.5");
+
+    let mut engine_config = EngineConfig::from_config(&Config::default());
+    engine_config.initial_viewport = (160, 90);
+    engine_config.force_software_renderer = true;
+    let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
+    let events = backend.subscribe_events();
+
+    load(&backend, &first, None);
+    // Let the first load start producing events, then switch rapidly.
+    std::thread::sleep(Duration::from_millis(80));
+    load(&backend, &second, None);
+
+    let marker = wait_for_event(&events, Duration::from_secs(10), |event| {
+        matches!(
+            event,
+            PlaybackEvent::LoadStarted { source }
+                if *source == MediaSource::LocalPath(second.clone())
+        )
+    })
+    .expect("LoadStarted marker for second file");
+    println!("second load marker: {marker:?}");
+
+    let loaded = wait_for_event(&events, Duration::from_secs(10), |event| {
+        matches!(event, PlaybackEvent::MediaLoaded(_))
+    })
+    .expect("MediaLoaded for second file");
+    let PlaybackEvent::MediaLoaded(metadata) = loaded else {
+        unreachable!()
+    };
+    assert!(
+        (metadata.duration_secs - 4.5).abs() < 0.5,
+        "stale MediaLoaded from first file leaked after switch: {metadata:?}"
+    );
+
+    // No delayed events from the replaced first file may surface afterwards.
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+        match events.recv_timeout(remaining) {
+            Ok(PlaybackEvent::MediaLoaded(stale)) => {
+                panic!("stale MediaLoaded after rapid switch: {stale:?}")
+            }
+            Ok(PlaybackEvent::LoadStarted { .. }) => {
+                panic!("unexpected extra LoadStarted after second marker")
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    backend.shutdown();
 }

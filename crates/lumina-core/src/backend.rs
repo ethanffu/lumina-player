@@ -1475,6 +1475,14 @@ pub enum PlaybackEvent {
     },
     Warning(String),
     Error(String),
+    /// A backend that sequences its event stream emits this after accepting a
+    /// `Load` command; events published afterwards belong to the new load.
+    LoadStarted {
+        source: MediaSource,
+    },
+    /// Emitted after a `Stop` command has reset the backend; earlier queued
+    /// events may still belong to the stopped media.
+    StopApplied,
 }
 
 /// Abstract playback backend implemented by libmpv (desktop), AVPlayer
@@ -1483,6 +1491,11 @@ pub trait PlaybackBackend: Send + 'static {
     fn send_command(&self, cmd: PlaybackCommand) -> Result<(), CoreError>;
     fn subscribe_events(&self) -> Receiver<PlaybackEvent>;
     fn shutdown(&self);
+    /// True when the backend frames `Load`/`Stop` transitions with
+    /// [`PlaybackEvent::LoadStarted`] and [`PlaybackEvent::StopApplied`].
+    fn sequences_events(&self) -> bool {
+        false
+    }
 }
 
 /// Errors surfaced by `lumina-core`.

@@ -158,21 +158,8 @@ fn apply_cli_media(controller: &mut PlaybackController, cli: &Cli) {
         .collect();
     if cli.enqueue {
         controller.enqueue_sources(sources);
-        return;
-    }
-    let Some((first, rest)) = sources.split_first() else {
-        return;
-    };
-    match first {
-        MediaSource::LocalPath(path) if path.is_file() || path.is_dir() => {
-            controller.open_source(first.clone());
-            if !rest.is_empty() {
-                controller.enqueue_sources(rest.to_vec());
-            }
-        }
-        _ => {
-            controller.load_playlist_and_play(sources, 0);
-        }
+    } else {
+        controller.open_sources(sources);
     }
 }
 
@@ -248,13 +235,14 @@ fn run(mut cli: Cli) -> Result<()> {
     };
 
     let (mut controller, backend, config) = build_controller(&cli)?;
+    // Subscribe before any CLI playback command can trigger backend events.
+    let event_rx = controller.subscribe_backend_events();
     let _ = controller.restore_saved_queue();
     apply_cli_media(&mut controller, &cli);
 
     let frames = backend.frames();
     // --- Audio Visuals, Tags & Groups ---
     let analysis = backend.analysis();
-    let event_rx = controller.subscribe_backend_events();
     let (initial_width, initial_height) = initial_window_size(&config);
     let ui_config = config;
     // The controller keeps its own Arc to the backend; release our extra handle.

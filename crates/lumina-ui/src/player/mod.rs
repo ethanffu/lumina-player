@@ -27,8 +27,7 @@ use lumina_core::{
     LibraryItem, LibrarySortBy, Lyrics, LyricsSource, MediaKind, MediaSource, PlaybackController,
     PlaybackEvent, PlaybackStatus, PlaylistItem, PlaylistRecord, RepeatMode, ScreenshotMode,
     VIDEO_ZOOM_STEP, cache_audio_artwork, decode_lyrics_bytes, extract_audio_metadata,
-    find_media_in_dir, is_playlist_path, is_subtitle_path, load_lyrics_for_audio, parse_lrc,
-    scan_library_folder,
+    is_playlist_path, is_subtitle_path, load_lyrics_for_audio, parse_lrc, scan_library_folder,
 };
 use lumina_platform::{
     LoopStatus as PlatformLoopStatus, PlatformBridge, PlatformCommand, source_from_arg,

@@ -763,8 +763,11 @@ gates before building release artifacts.
 - **CUE sheet multi-track playback**: `.cue` parser (`crates/lumina-core/src/cue.rs`) decodes UTF-8,
   UTF-16 and GB18030, reads `PERFORMER`/`TITLE`/`FILE`/`TRACK AUDIO`/`INDEX 01 MM:SS:FF` (75 fps),
   resolves sibling audio files safely, expands tracks into the queue with `start_secs`/`end_secs`
-  (`PlaylistItem` backward-compatible serde defaults), starts each range at its offset and advances
-  automatically at its end boundary; CUE sheets are also indexed by the library scanner.
+  (`PlaylistItem` backward-compatible serde defaults), constrains seeks/restarts to the active
+  track range, keeps track progress isolated from full-file resume history, and advances
+  automatically at its end boundary; M3U export/import preserves CUE ranges through VLC-compatible
+  `#EXTVLCOPT:start-time` / `stop-time` comments, and CUE sheets are also indexed by the library
+  scanner.
 - **Live LRC offset & online lyrics**: `Lyrics` tracks `source_path` with `adjust_offset`,
   `reset_offset`, `update_lrc_offset_tag` and atomic `save_lrc_offset`; the audio view toolbar
   (`crates/lumina-ui/src/lyrics_bar.rs`) renders `-0.5s`, click-to-reset offset pill, `+0.5s`,
@@ -789,7 +792,8 @@ gates before building release artifacts.
   config order breaks ties; empty conditions are manual-only). Starter templates (Anime,
   HDR Cinema, Music) are opt-in from Settings → Playback and are never added to existing configs.
   Overrides layer over the base config without changing saved defaults and restore cleanly when
-  cleared. Auto-matching runs on media load and on the first stats update carrying height/HDR
+  cleared (including the pre-profile session equalizer, and backend overrides are cleared when the
+  queue resets). Auto-matching runs on media load and on the first stats update carrying height/HDR
   transfer unless manually pinned for the current file. Use the clickable title-bar badge, Video
   menu quick-switch chips, `Ctrl+P` (`cycle_profile`), or **Save Current…** (`Modal::SaveProfile`).
 - **Command palette** (`Ctrl+Shift+P`, action `open_command_palette`; also in the title bar and
