@@ -180,10 +180,17 @@ architecture is layered from day one for Windows, macOS and HarmonyOS NEXT.
 - **Local media library, favorites & global search**: SQLite schema v3 adds `library_folders`,
   `library_items` and `favorites` with automatic v1/v2 → v3 migrations. Library tab (sidebar
   widened to `344px`) adds folders via the portal picker, scans recursively asynchronously
-  (max depth 16, hidden directories skipped, canonical symlink-cycle protection, incremental
-  audio fingerprints skipping unchanged `lofty` parsing), rescans with a scanning indicator,
-  filters by `All` / `Video` / `Audio` and search, and offers Play / Enqueue / Favorite actions.
-  Favorites tab adds Play All, search and Play / Enqueue / Unfavorite rows. Quick favorite toggle
+  (max depth 16, hidden files and directories skipped, canonical symlink-cycle protection,
+  incremental audio fingerprints skipping unchanged `lofty` parsing, and atomic failure reporting
+  so partial directory/traversal/metadata errors never prune indexed items), rescans with a
+  scanning indicator, filters by `All` / `Video` / `Audio` and search, and offers Play / Enqueue /
+  Favorite actions. Watched/tag filters are applied in SQL before pagination and `Load more`
+  exposes matches past the first 500 rows. Nested or overlapping library roots share item
+  memberships and folder counts on scans/removals and watcher rescans. Recently-added ordering is
+  tied to first-seen `added_at` rather than rescan timestamps. Favorites tab adds Play All (all
+  favorites, not capped at 500), search and Play / Enqueue / Unfavorite rows. Saved playlists
+  report duplicate creates instead of claiming success, and Save Queue requires explicit
+  overwrite confirmation before replacing an existing named playlist. Quick favorite toggle
   (`H`, title bar, audio view, audio Mini Player, context menu) syncs `PlayerSnapshot::is_favorite`.
   Global Search (`Ctrl+F`, title bar or context menu) merges active queue, library, favorites,
   history and saved playlists with category chips and `Up`/`Down`/`Enter`/`Shift+Enter`/`Esc`
@@ -471,14 +478,16 @@ to `~/Pictures/Lumina Player` via the platform Pictures directory, falling back 
 (`<title>-<timestamp>.<ext>`). Embedded audio artwork is cached under
 `$XDG_DATA_HOME/lumina-player/artwork-cache/` (64 most recent files) for MPRIS2 `mpris:artUrl`.
 
-`library.db` (schema v4) stores `playback_history` (resume position, preferred tracks, play
-count and accumulated `total_watch_secs`), `playlists` / `playlist_items` (saved queue and user
-playlists), `bookmarks` (per-media timestamp bookmarks), `library_folders` (`id`, `path` unique,
-`added_at`, `last_scanned_at`), `library_items` (`folder_id` FK cascade, `uri` unique,
-title/artist/album, `media_kind`, duration, file size/modified fingerprints, `scanned_at`, indexed
-by folder and `(media_kind, title)`), `favorites` (`uri` primary key, title, `media_kind`,
-`added_at`, indexed newest-first) and app state. Existing v1, v2 and v3 databases migrate
-automatically to v4 without data loss.
+`library.db` (schema v8) stores `playback_history` (resume position, preferred tracks, play
+count, watched state and accumulated `total_watch_secs`), `playlists` / `playlist_items` (saved
+queue and user playlists with CUE range boundaries), `bookmarks` (per-media timestamp bookmarks
+with optional segment ranges/notes), `library_folders` (`id`, `path` unique, `added_at`,
+`last_scanned_at`), `library_items` (`folder_id`, `uri` unique, title/artist/album, `media_kind`,
+duration, file size/modified fingerprints, `scanned_at`, first-seen `added_at`, indexed by folder
+and `(media_kind, title)`), `library_folder_items` (many-to-many memberships for nested/overlapping
+roots, idempotently backfilled from older databases), `media_tags`, `favorites` (`uri` primary
+key, title, `media_kind`, `added_at`, indexed newest-first) and app state. Existing v1–v7
+databases migrate automatically to v8 without data loss.
 
 ## Architecture notes
 
@@ -772,7 +781,7 @@ gates before building release artifacts.
   track range, keeps track progress isolated from full-file resume history, and advances
   automatically at its end boundary; M3U export/import preserves CUE ranges through VLC-compatible
   `#EXTVLCOPT:start-time` / `stop-time` comments, and CUE sheets are also indexed by the library
-  scanner.
+  scanner. Multi-file CUE albums report the summed duration of all referenced backing files.
 - **Live LRC offset & online lyrics**: `Lyrics` tracks `source_path` with `adjust_offset`,
   `reset_offset`, `update_lrc_offset_tag` and atomic `save_lrc_offset`; the audio view toolbar
   (`crates/lumina-ui/src/lyrics_bar.rs`) renders `-0.5s`, click-to-reset offset pill, `+0.5s`,
@@ -821,9 +830,9 @@ gates before building release artifacts.
 
 - **Automatic library folder watching**: `lumina-platform::watcher` uses pure-Rust `notify` with a
   recursive, debounced (~1.5 s) `LibraryWatcher` that emits `PlatformCommand::LibraryFolderChanged`
-  for watched library folders; `PlayerView` triggers the existing incremental
-  `scan_library_folder` scan automatically. Toggle `library_auto_watch` (default `true`) in
-  Settings → Playback.
+  for watched library folders (ignoring hidden media files consistently with the scanner);
+  `PlayerView` triggers the existing incremental `scan_library_folder` scan for every overlapping
+  folder root automatically. Toggle `library_auto_watch` (default `true`) in Settings → Playback.
 - **Poster grid, tags & watched state**: SQLite schema v6 adds an idempotent `media_tags` table
   (`ensure_media_tags_table`, parallel-migration safe) with `add_tag` / `remove_tag` / `list_tags` /
   `tags_for_uri` / `library_items_by_tag`, plus 90%-progress watched-state lookups. The Library tab

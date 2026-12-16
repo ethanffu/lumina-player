@@ -388,6 +388,9 @@ catalog! {
     PlaylistNamePlaceholder => "Playlist name", "播放列表名称";
     NewPlaylistNamePlaceholder => "New playlist name", "新播放列表名称";
     PlaylistNameEmpty => "Playlist name cannot be empty", "播放列表名称不能为空";
+    PlaylistOverwriteTitle => "Replace Playlist", "替换播放列表";
+    PlaylistOverwriteHint => "A playlist with this name already exists. Saving will replace its items.", "已存在同名播放列表。保存将替换其中的项目。";
+    Overwrite => "Replace", "替换";
     BookmarkRenameTitle => "Rename Bookmark", "重命名书签";
     BookmarkRenameSubtitle => "Update the bookmark label", "更新书签标签";
     BookmarkLabelHint => "Enter a new label for this bookmark.", "输入此书签的新标签。";
@@ -656,6 +659,7 @@ catalog! {
     LibrarySortRecent => "Recent", "最近";
     LibrarySortDuration => "Duration", "时长";
     LibraryMatchedCount => "{0} matched", "{0} 项匹配";
+    LibraryLoadMore => "Load more", "加载更多";
     StatsDeband => "Debanding", "去色带";
     StatsInterpolation => "Interpolation", "运动插值";
     StatsGlslShaders => "GLSL shaders", "GLSL 着色器";

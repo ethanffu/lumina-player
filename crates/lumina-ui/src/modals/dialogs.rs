@@ -697,22 +697,48 @@ pub(crate) fn render_playlist_name(
     palette: UiPalette,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
-    let (title, hint, confirm_label) = match modal.purpose {
-        PlaylistNamePurpose::SaveQueue => (
-            i18n::translate(locale, Key::PlaylistSaveTitle),
-            i18n::translate(locale, Key::PlaylistSaveHint),
-            i18n::translate(locale, Key::Save),
-        ),
-        PlaylistNamePurpose::Create => (
-            i18n::translate(locale, Key::PlaylistCreateTitle),
-            i18n::translate(locale, Key::PlaylistCreateHint),
-            i18n::translate(locale, Key::Create),
-        ),
-        PlaylistNamePurpose::Rename(_) => (
-            i18n::translate(locale, Key::PlaylistRenameTitle),
-            i18n::translate(locale, Key::PlaylistRenameHint),
-            i18n::translate(locale, Key::Rename),
-        ),
+    let overwrite_name = modal.pending_overwrite.clone();
+    let (title, hint, confirm_label) = if overwrite_name.is_some() {
+        (
+            i18n::translate(locale, Key::PlaylistOverwriteTitle),
+            i18n::translate(locale, Key::PlaylistOverwriteHint),
+            i18n::translate(locale, Key::Overwrite),
+        )
+    } else {
+        match modal.purpose {
+            PlaylistNamePurpose::SaveQueue => (
+                i18n::translate(locale, Key::PlaylistSaveTitle),
+                i18n::translate(locale, Key::PlaylistSaveHint),
+                i18n::translate(locale, Key::Save),
+            ),
+            PlaylistNamePurpose::Create => (
+                i18n::translate(locale, Key::PlaylistCreateTitle),
+                i18n::translate(locale, Key::PlaylistCreateHint),
+                i18n::translate(locale, Key::Create),
+            ),
+            PlaylistNamePurpose::Rename(_) => (
+                i18n::translate(locale, Key::PlaylistRenameTitle),
+                i18n::translate(locale, Key::PlaylistRenameHint),
+                i18n::translate(locale, Key::Rename),
+            ),
+        }
+    };
+    let field: AnyElement = if let Some(name) = overwrite_name {
+        div()
+            .w_full()
+            .px(px(10.))
+            .py(px(7.))
+            .rounded_md()
+            .bg(hsla(0.0, 0.0, 0.0, 0.16))
+            .text_size(px(12.5))
+            .text_color(TEXT)
+            .child(name)
+            .into_any_element()
+    } else {
+        div()
+            .w_full()
+            .child(Input::new(&modal.input).w_full().cleanable(true))
+            .into_any_element()
     };
     let body = div()
         .px(px(18.))
@@ -721,11 +747,7 @@ pub(crate) fn render_playlist_name(
         .flex_col()
         .gap(px(8.))
         .child(div().text_size(px(11.5)).text_color(TEXT_MUTED).child(hint))
-        .child(
-            div()
-                .w_full()
-                .child(Input::new(&modal.input).w_full().cleanable(true)),
-        )
+        .child(field)
         .into_any_element();
     let footer = div()
         .flex()
@@ -891,6 +913,7 @@ impl PlayerView {
         self.modal = Some(Modal::PlaylistName(PlaylistNameModal {
             purpose,
             input: input.clone(),
+            pending_overwrite: None,
             _subscription: subscription,
         }));
         input.update(cx, |state, cx| state.focus(window, cx));
@@ -1040,10 +1063,11 @@ impl PlayerView {
     }
 
     pub(crate) fn submit_playlist_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (value, purpose) = match self.modal.as_ref() {
+        let (value, purpose, pending_overwrite) = match self.modal.as_ref() {
             Some(Modal::PlaylistName(modal)) => (
                 modal.input.read(cx).value().trim().to_string(),
                 modal.purpose,
+                modal.pending_overwrite.clone(),
             ),
             _ => return,
         };
@@ -1053,6 +1077,27 @@ impl PlayerView {
                 Instant::now(),
             );
             cx.notify();
+            return;
+        }
+        if matches!(purpose, PlaylistNamePurpose::SaveQueue) {
+            let exists = self
+                .controller
+                .saved_playlists()
+                .iter()
+                .any(|playlist| playlist.name == value);
+            let confirmed = pending_overwrite.as_deref() == Some(value.as_str());
+            if exists && !confirmed {
+                if let Some(Modal::PlaylistName(modal)) = self.modal.as_mut() {
+                    modal.pending_overwrite = Some(value);
+                }
+                cx.notify();
+                return;
+            }
+            self.close_modal(window, cx);
+            let events = self
+                .controller
+                .save_queue_as_playlist_with_overwrite(&value, confirmed);
+            self.apply_and_show(events, cx);
             return;
         }
         self.close_modal(window, cx);

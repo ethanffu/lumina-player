@@ -109,6 +109,8 @@ pub(crate) struct OpenUrlModal {
 pub(crate) struct PlaylistNameModal {
     pub purpose: PlaylistNamePurpose,
     pub input: Entity<InputState>,
+    /// Name awaiting explicit overwrite confirmation for Save Queue.
+    pub pending_overwrite: Option<String>,
     pub _subscription: Subscription,
 }
 

@@ -1795,11 +1795,66 @@ impl PlaybackController {
         query: &str,
         sort_by: LibrarySortBy,
     ) -> Vec<LibraryItem> {
-        match self.db.list_library_items_sorted(kind, query, sort_by, 500) {
+        match self
+            .db
+            .list_library_items_sorted(kind, query, sort_by, usize::MAX)
+        {
             Ok(items) => items,
             Err(err) => {
                 tracing::warn!(%err, "failed to list sorted library items");
                 Vec::new()
+            }
+        }
+    }
+
+    /// List indexed library items with searched/watched/tag filters applied in
+    /// SQL before the page `limit`/`offset`, so filtered results and rows past
+    /// the first 500 remain reachable.
+    #[allow(clippy::too_many_arguments)]
+    pub fn library_items_filtered_sorted(
+        &self,
+        kind: Option<MediaKind>,
+        query: &str,
+        sort_by: LibrarySortBy,
+        watched_filter: Option<bool>,
+        tag: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Vec<LibraryItem> {
+        match self.db.list_library_items_filtered(
+            kind,
+            query,
+            sort_by,
+            watched_filter,
+            tag,
+            limit,
+            offset,
+        ) {
+            Ok(items) => items,
+            Err(err) => {
+                tracing::warn!(%err, "failed to list filtered library items");
+                Vec::new()
+            }
+        }
+    }
+
+    /// Count indexed library items matching the same filters used by
+    /// [`PlaybackController::library_items_filtered_sorted`].
+    pub fn library_items_filtered_count(
+        &self,
+        kind: Option<MediaKind>,
+        query: &str,
+        watched_filter: Option<bool>,
+        tag: Option<&str>,
+    ) -> usize {
+        match self
+            .db
+            .count_library_items_filtered(kind, query, watched_filter, tag)
+        {
+            Ok(count) => count,
+            Err(err) => {
+                tracing::warn!(%err, "failed to count filtered library items");
+                0
             }
         }
     }
@@ -3005,9 +3060,10 @@ impl PlaybackController {
         }
     }
 
-    /// List favorites filtered by an optional search query.
+    /// List all favorites filtered by an optional search query (not capped at
+    /// 500 so Favorites Play All includes every entry).
     pub fn favorites(&self, query: &str) -> Vec<FavoriteEntry> {
-        match self.db.list_favorites(query, 500) {
+        match self.db.list_favorites(query, usize::MAX) {
             Ok(entries) => entries,
             Err(err) => {
                 tracing::warn!(%err, "failed to list favorites");
@@ -3105,7 +3161,7 @@ impl PlaybackController {
 
     /// List indexed library items filtered by kind and query.
     pub fn library_items(&self, kind: Option<MediaKind>, query: &str) -> Vec<LibraryItem> {
-        match self.db.list_library_items(kind, query, 500) {
+        match self.db.list_library_items(kind, query, usize::MAX) {
             Ok(items) => items,
             Err(err) => {
                 tracing::warn!(%err, "failed to list library items");
@@ -3400,6 +3456,19 @@ impl PlaybackController {
         let Some(name) = Self::normalized_playlist_name(name) else {
             return vec![ControllerEvent::Osd("Invalid playlist name".into())];
         };
+        match self.db.playlist_by_name(&name) {
+            Ok(Some(_)) => {
+                return vec![ControllerEvent::Osd(format!(
+                    "Playlist already exists: {name}"
+                ))];
+            }
+            Ok(None) => {}
+            Err(err) => {
+                return vec![ControllerEvent::Osd(format!(
+                    "Failed to create playlist: {err}"
+                ))];
+            }
+        }
         match self.db.create_playlist(&name) {
             Ok(_) => vec![
                 ControllerEvent::SavedPlaylistsChanged,
@@ -3411,17 +3480,47 @@ impl PlaybackController {
         }
     }
 
+    /// Save the current queue as a named playlist. Existing playlists are
+    /// protected from silent replacement; use
+    /// [`PlaybackController::save_queue_as_playlist_with_overwrite`] after
+    /// explicit user confirmation to intentionally replace one.
     pub fn save_queue_as_playlist(&mut self, name: &str) -> Vec<ControllerEvent> {
+        self.save_queue_as_playlist_with_overwrite(name, false)
+    }
+
+    /// Save the current queue as a named playlist, optionally replacing an
+    /// existing playlist's items when `overwrite` is true.
+    pub fn save_queue_as_playlist_with_overwrite(
+        &mut self,
+        name: &str,
+        overwrite: bool,
+    ) -> Vec<ControllerEvent> {
         let Some(name) = Self::normalized_playlist_name(name) else {
             return vec![ControllerEvent::Osd("Invalid playlist name".into())];
         };
-        let playlist_id = match self.db.create_playlist(&name) {
-            Ok(id) => id,
+        let existing = match self.db.playlist_by_name(&name) {
+            Ok(existing) => existing,
             Err(err) => {
                 return vec![ControllerEvent::Osd(format!(
-                    "Failed to create playlist: {err}"
+                    "Failed to save playlist: {err}"
                 ))];
             }
+        };
+        if existing.is_some() && !overwrite {
+            return vec![ControllerEvent::Osd(format!(
+                "Playlist already exists: {name}"
+            ))];
+        }
+        let playlist_id = match existing {
+            Some(existing) => existing.id,
+            None => match self.db.create_playlist(&name) {
+                Ok(id) => id,
+                Err(err) => {
+                    return vec![ControllerEvent::Osd(format!(
+                        "Failed to create playlist: {err}"
+                    ))];
+                }
+            },
         };
         let items = self.state.playlist.items().to_vec();
         if let Err(err) = self.db.replace_playlist_items(playlist_id, &items) {

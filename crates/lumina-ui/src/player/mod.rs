@@ -68,6 +68,9 @@ pub(crate) struct SeekHover {
 }
 
 const VIEWPORT_DEBOUNCE: Duration = Duration::from_millis(120);
+/// Initial/step row page size for the filtered Library tab; the `Load more`
+/// action pages beyond this limit instead of hiding items past 500.
+pub(crate) const LIBRARY_PAGE_SIZE: usize = 500;
 const FRAME_POLL_ACTIVE: Duration = Duration::from_millis(8);
 const FRAME_POLL_IDLE: Duration = Duration::from_millis(30);
 
@@ -123,6 +126,10 @@ pub struct PlayerView {
     pub(crate) library_dirty: bool,
     pub(crate) library_scan_count: usize,
     pub(crate) library_pending_rescans: std::collections::HashSet<i64>,
+    pub(crate) library_total_count: usize,
+    pub(crate) library_has_more: bool,
+    library_page_limit: usize,
+    library_query_signature: Option<String>,
     // --- Library Watch, Grid, Gestures & Tray ---
     pub(crate) library_grid: crate::library_grid::LibraryGridState,
     pub(crate) library_tags: Vec<String>,
@@ -407,6 +414,10 @@ impl PlayerView {
             library_dirty: true,
             library_scan_count: 0,
             library_pending_rescans: std::collections::HashSet::new(),
+            library_total_count: 0,
+            library_has_more: false,
+            library_page_limit: LIBRARY_PAGE_SIZE,
+            library_query_signature: None,
             // --- Library Watch, Grid, Gestures & Tray ---
             library_grid: crate::library_grid::LibraryGridState::new(),
             library_tags: Vec::new(),

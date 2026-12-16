@@ -5330,3 +5330,67 @@ fn sequenced_backend_ignores_stale_events_until_load_marker() {
     assert_eq!(controller.snapshot().status, PlaybackStatus::Playing);
     assert_eq!(controller.snapshot().title, "after-stop.mkv");
 }
+
+#[test]
+fn save_queue_overwrite_requires_confirmation_and_duplicate_create_reports_exists() {
+    let mut h = Harness::new(config());
+    h.controller
+        .load_playlist_and_play(vec![MediaSource::Uri("https://x/old.mp4".into())], 0);
+    h.controller.save_queue_as_playlist("Mix");
+    assert_eq!(h.controller.saved_playlists().len(), 1);
+    let id = h.controller.saved_playlists()[0].id;
+    let original = h.controller.saved_playlist_items(id);
+    let first_title = original.first().map(|item| item.title.clone());
+
+    h.controller
+        .load_playlist_and_play(vec![MediaSource::Uri("https://x/new.mp4".into())], 0);
+    let events = h.controller.save_queue_as_playlist("Mix");
+    assert!(!events.contains(&ControllerEvent::SavedPlaylistsChanged));
+    assert!(events.iter().any(
+        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("already exists"))
+    ));
+    let items = h.controller.saved_playlist_items(id);
+    assert_eq!(items.first().map(|item| item.title.clone()), first_title);
+    assert_eq!(h.controller.saved_playlists().len(), 1);
+
+    let events = h
+        .controller
+        .save_queue_as_playlist_with_overwrite("Mix", true);
+    assert!(events.contains(&ControllerEvent::SavedPlaylistsChanged));
+    let items = h.controller.saved_playlist_items(id);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].title, "new.mp4");
+    assert_eq!(h.controller.saved_playlists().len(), 1);
+
+    let events = h.controller.create_saved_playlist("Mix");
+    assert!(!events.contains(&ControllerEvent::SavedPlaylistsChanged));
+    assert!(events.iter().any(
+        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("already exists"))
+    ));
+    assert_eq!(h.controller.saved_playlists().len(), 1);
+}
+
+#[test]
+fn favorites_controller_lists_entries_beyond_500() {
+    let mut h = Harness::new(config());
+    for index in 0..510 {
+        h.controller.toggle_favorite(
+            &format!("/favorites/{index:03}.mp4"),
+            &format!("Favorite {index:03}"),
+            MediaKind::Video,
+        );
+    }
+    assert_eq!(h.controller.favorites("").len(), 510);
+    assert_eq!(
+        h.controller.db().list_favorites("", 500).unwrap().len(),
+        500
+    );
+    assert_eq!(
+        h.controller
+            .db()
+            .list_favorites("", usize::MAX)
+            .unwrap()
+            .len(),
+        510
+    );
+}
