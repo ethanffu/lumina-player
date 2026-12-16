@@ -254,6 +254,35 @@ pub(crate) fn validate_download_link(base_url: &str, link: &str) -> Result<(), C
     Ok(())
 }
 
+/// Reject subtitle file downloads whenever the metadata agent's effective proxy
+/// policy would route the request through a proxy. The pinned resolver requires
+/// a direct connection, so silently bypassing an applicable proxy is not safe.
+fn ensure_direct_download_allowed(
+    proxy: Option<&ureq::Proxy>,
+    target_uri: &ureq::http::Uri,
+) -> Result<(), CoreError> {
+    if proxy.is_some_and(|proxy| !proxy.is_no_proxy(target_uri)) {
+        return Err(CoreError::Config(
+            "OpenSubtitles subtitle downloads require a direct connection to validate and pin DNS results, but an active proxy applies to the download host; add the download host to NO_PROXY or disable the proxy to allow subtitle downloads."
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Validate a download target and its proxy policy before any DNS lookup or
+/// direct connection is attempted for this hop.
+fn validate_download_target(
+    base_url: &str,
+    target_url: &str,
+    proxy: Option<&ureq::Proxy>,
+) -> Result<ureq::http::Uri, CoreError> {
+    validate_download_link(base_url, target_url)?;
+    let target_uri = parse_absolute_http_uri(target_url)?;
+    ensure_direct_download_allowed(proxy, &target_uri)?;
+    Ok(target_uri)
+}
+
 /// Ensure every resolved socket address is acceptable for a subtitle download.
 fn validate_resolved_addresses(addrs: &[SocketAddr], allow_local: bool) -> Result<(), CoreError> {
     if addrs.is_empty() {
@@ -611,6 +640,14 @@ impl SubtitleSearchClient {
 
     /// Create a client with an explicit base URL (used by tests/proxies).
     pub fn with_base_url(api_key: impl Into<String>, base_url: impl Into<String>) -> Self {
+        Self::with_base_url_and_proxy(api_key, base_url, ureq::Proxy::try_from_env())
+    }
+
+    fn with_base_url_and_proxy(
+        api_key: impl Into<String>,
+        base_url: impl Into<String>,
+        proxy: Option<ureq::Proxy>,
+    ) -> Self {
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(
                 OPENSUBTITLES_REQUEST_TIMEOUT_SECS,
@@ -618,6 +655,7 @@ impl SubtitleSearchClient {
             .timeout_connect(Some(Duration::from_secs(
                 OPENSUBTITLES_CONNECT_TIMEOUT_SECS,
             )))
+            .proxy(proxy)
             .build();
         Self {
             api_key: api_key.into().trim().to_string(),
@@ -635,6 +673,7 @@ impl SubtitleSearchClient {
                 OPENSUBTITLES_CONNECT_TIMEOUT_SECS,
             )))
             .max_redirects(0)
+            // Direct pinned connection; download_to rejects applicable proxies first.
             .proxy(None)
             .build();
         ureq::Agent::with_parts(
@@ -786,11 +825,11 @@ impl SubtitleSearchClient {
             .map_err(|err| CoreError::Backend(format!("OpenSubtitles read failed: {err}")))?;
         let download = parse_download_response(&body)?;
         let allow_local = local_mock_base(&parse_absolute_http_uri(&self.base_url)?);
+        let proxy = self.agent.config().proxy();
         let mut current_url = download.link;
         let mut redirects = 0usize;
         let mut response = loop {
-            validate_download_link(&self.base_url, &current_url)?;
-            let target_uri = parse_absolute_http_uri(&current_url)?;
+            let target_uri = validate_download_target(&self.base_url, &current_url, proxy)?;
             let addresses = resolve_download_addresses(&target_uri, allow_local)?;
             let agent = Self::download_agent(PinnedResolver::new(&target_uri, addresses));
             let response = agent
@@ -1031,6 +1070,73 @@ mod tests {
         (format!("http://127.0.0.1:{port}"), handle)
     }
 
+    fn spawn_connect_proxy(response: String) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        fn read_headers(stream: &mut std::net::TcpStream) -> (String, Vec<u8>) {
+            let mut buffer = Vec::new();
+            let mut chunk = [0u8; 1024];
+            let mut header_end = None;
+            while header_end.is_none() {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        buffer.extend_from_slice(&chunk[..n]);
+                        if let Some(pos) =
+                            buffer.windows(4).position(|window| window == b"\r\n\r\n")
+                        {
+                            header_end = Some(pos + 4);
+                        }
+                    }
+                }
+            }
+            let header_end = header_end.unwrap_or(buffer.len());
+            let header_text = String::from_utf8_lossy(&buffer[..header_end]).into_owned();
+            (header_text, buffer[header_end..].to_vec())
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            let Ok((mut stream, _)) = listener.accept() else {
+                return requests;
+            };
+            let (connect_headers, _) = read_headers(&mut stream);
+            if !connect_headers.starts_with("CONNECT ") {
+                return requests;
+            }
+            if stream
+                .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                .is_err()
+            {
+                return requests;
+            }
+            let (request_headers, mut body) = read_headers(&mut stream);
+            let content_length = request_headers
+                .lines()
+                .find_map(|line| {
+                    line.to_ascii_lowercase()
+                        .strip_prefix("content-length:")
+                        .and_then(|value| value.trim().parse::<usize>().ok())
+                })
+                .unwrap_or(0);
+            let mut chunk = [0u8; 1024];
+            while body.len() < content_length {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => body.extend_from_slice(&chunk[..n]),
+                }
+            }
+            requests.push(request_headers);
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush();
+            requests
+        });
+        (format!("http://127.0.0.1:{port}"), handle)
+    }
+
     #[test]
     fn opensubtitles_hash_rejects_files_under_64_kib() {
         let dir = tempfile::tempdir().unwrap();
@@ -1109,7 +1215,7 @@ mod tests {
     fn search_for_media_preserves_languages_without_media_path() {
         let (base_url, server) =
             spawn_http_server(|_| vec![http_response("application/json", br#"{"data":[]}"#)]);
-        let client = SubtitleSearchClient::with_base_url("test-key", base_url);
+        let client = SubtitleSearchClient::with_base_url_and_proxy("test-key", base_url, None);
         let results = client
             .search_for_media(None, "Inception", Some("zh-cn".into()))
             .unwrap();
@@ -1135,7 +1241,7 @@ mod tests {
                 http_response("application/octet-stream", payload),
             ]
         });
-        let client = SubtitleSearchClient::with_base_url("test-key", base_url);
+        let client = SubtitleSearchClient::with_base_url_and_proxy("test-key", base_url, None);
         let result = OpenSubtitlesResult {
             id: "1".into(),
             file_id: 42,
@@ -1191,6 +1297,18 @@ mod tests {
             download_count: 0,
             release: None,
         }
+    }
+
+    fn explicit_proxy(no_proxy: Option<&str>) -> ureq::Proxy {
+        let mut builder = ureq::Proxy::builder(ureq::ProxyProtocol::Http)
+            .host("proxy.invalid")
+            .port(8080)
+            .username("proxy-user")
+            .password("proxy-secret");
+        if let Some(pattern) = no_proxy {
+            builder = builder.no_proxy(pattern);
+        }
+        builder.build().unwrap()
     }
 
     #[test]
@@ -1319,7 +1437,7 @@ mod tests {
                 http_response("application/octet-stream", payload),
             ]
         });
-        let client = SubtitleSearchClient::with_base_url("test-key", base_url);
+        let client = SubtitleSearchClient::with_base_url_and_proxy("test-key", base_url, None);
         let dir = tempfile::tempdir().unwrap();
         let path = client
             .download_to(&test_download_result(), dir.path())
@@ -1345,7 +1463,7 @@ mod tests {
                 http_redirect_response(302, "http://169.254.169.254/latest/meta-data"),
             ]
         });
-        let client = SubtitleSearchClient::with_base_url("test-key", base_url);
+        let client = SubtitleSearchClient::with_base_url_and_proxy("test-key", base_url, None);
         let dir = tempfile::tempdir().unwrap();
         let err = client
             .download_to(&test_download_result(), dir.path())
@@ -1370,7 +1488,7 @@ mod tests {
             }
             responses
         });
-        let client = SubtitleSearchClient::with_base_url("test-key", base_url);
+        let client = SubtitleSearchClient::with_base_url_and_proxy("test-key", base_url, None);
         let dir = tempfile::tempdir().unwrap();
         let err = client
             .download_to(&test_download_result(), dir.path())
@@ -1378,5 +1496,103 @@ mod tests {
         assert!(matches!(err, CoreError::Backend(_)), "{err:?}");
         let requests = server.join().unwrap();
         assert_eq!(requests.len(), 1 + MAX_DOWNLOAD_REDIRECTS + 1);
+    }
+
+    #[test]
+    fn download_proxy_policy_allows_direct_only_when_no_proxy_applies() {
+        let proxy = explicit_proxy(Some("exempt.example.test"));
+        let proxied = parse_absolute_http_uri("https://cdn.example.test/sub.srt").unwrap();
+        let exempt = parse_absolute_http_uri("https://exempt.example.test/sub.srt").unwrap();
+
+        assert!(ensure_direct_download_allowed(None, &proxied).is_ok());
+        assert!(ensure_direct_download_allowed(Some(&proxy), &exempt).is_ok());
+
+        let err = ensure_direct_download_allowed(Some(&proxy), &proxied).unwrap_err();
+        assert!(matches!(err, CoreError::Config(_)), "{err:?}");
+        let message = err.to_string();
+        assert!(message.contains("NO_PROXY"), "{message}");
+        assert!(!message.contains("cdn.example.test"), "{message}");
+        assert!(!message.contains("/sub.srt"), "{message}");
+        assert!(!message.contains("proxy.invalid"), "{message}");
+        assert!(!message.contains("proxy-user"), "{message}");
+        assert!(!message.contains("proxy-secret"), "{message}");
+    }
+
+    #[test]
+    fn download_to_fails_closed_before_dns_or_get_when_proxy_applies() {
+        let response = http_response(
+            "application/json",
+            br#"{"link":"https://cdn.example.test/sub.srt","file_name":"Movie.srt"}"#,
+        );
+        let (proxy_url, server) = spawn_connect_proxy(response);
+        let proxy = ureq::Proxy::new(&proxy_url).unwrap();
+        let client = SubtitleSearchClient::with_base_url_and_proxy(
+            "test-key",
+            "http://api.example.test/api/v1",
+            Some(proxy),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let err = client
+            .download_to(&test_download_result(), dir.path())
+            .unwrap_err();
+        assert!(matches!(err, CoreError::Config(_)), "{err:?}");
+        let message = err.to_string();
+        assert!(message.contains("NO_PROXY"), "{message}");
+        assert!(!message.contains("api.example.test"), "{message}");
+        assert!(!message.contains("cdn.example.test"), "{message}");
+        assert!(!message.contains("sub.srt"), "{message}");
+        assert!(!message.contains("127.0.0.1"), "{message}");
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].starts_with("POST /api/v1/download HTTP/1.1"));
+    }
+
+    #[test]
+    fn local_mock_download_succeeds_with_explicit_exempt_proxy() {
+        let payload = b"1\n00:00:01,000 --> 00:00:02,000\nExempt\n";
+        let (base_url, server) = spawn_http_server(move |port| {
+            let link = format!("http://127.0.0.1:{port}/sub.srt");
+            vec![
+                http_response(
+                    "application/json",
+                    format!(r#"{{"link":"{link}","file_name":"Movie.srt"}}"#).as_bytes(),
+                ),
+                http_response("application/octet-stream", payload),
+            ]
+        });
+        let proxy = explicit_proxy(Some("127.0.0.1"));
+        let client =
+            SubtitleSearchClient::with_base_url_and_proxy("test-key", base_url, Some(proxy));
+        let dir = tempfile::tempdir().unwrap();
+        let path = client
+            .download_to(&test_download_result(), dir.path())
+            .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), payload);
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].starts_with("POST /download"));
+        assert!(requests[1].starts_with("GET /sub.srt"));
+    }
+
+    #[test]
+    fn download_proxy_policy_is_checked_after_redirect_resolution() {
+        let proxy = explicit_proxy(Some("origin.example.test"));
+        let base = "https://api.opensubtitles.com/api/v1";
+        let start = "https://origin.example.test/start";
+
+        assert!(validate_download_target(base, start, Some(&proxy)).is_ok());
+        let same_origin_redirect = resolve_redirect_url(start, "/next").unwrap();
+        assert!(validate_download_target(base, &same_origin_redirect, Some(&proxy)).is_ok());
+
+        let proxied_redirect =
+            resolve_redirect_url(start, "https://cdn.example.test/final").unwrap();
+        let err = validate_download_target(base, &proxied_redirect, Some(&proxy)).unwrap_err();
+        assert!(matches!(err, CoreError::Config(_)), "{err:?}");
+        let message = err.to_string();
+        assert!(message.contains("NO_PROXY"), "{message}");
+        assert!(!message.contains("origin.example.test"), "{message}");
+        assert!(!message.contains("cdn.example.test"), "{message}");
+        assert!(!message.contains("/final"), "{message}");
+        assert!(!message.contains("proxy.invalid"), "{message}");
     }
 }
