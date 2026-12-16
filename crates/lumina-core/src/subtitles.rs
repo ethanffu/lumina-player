@@ -7,7 +7,9 @@
 //! `encoding_rs` for UTF-8, UTF-16, GB18030, Big5, Shift-JIS, EUC-KR and
 //! Windows-1252 decoding.
 
-use std::path::Path;
+use std::fs::{File, OpenOptions};
+use std::io::{self, ErrorKind, Write};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use encoding_rs::{
@@ -1111,28 +1113,159 @@ pub fn shift_ass_timestamps(content: &str, delta_secs: f64) -> String {
     shift_ass_timestamps_counted(content, delta_secs).0
 }
 
+const MAX_TEMP_FILE_ATTEMPTS: u64 = 64;
+
+struct OwnedTempFile {
+    path: PathBuf,
+    owned: bool,
+}
+
+impl OwnedTempFile {
+    fn new(path: PathBuf) -> Self {
+        Self { path, owned: true }
+    }
+
+    fn disarm(&mut self) {
+        self.owned = false;
+    }
+}
+
+impl Drop for OwnedTempFile {
+    fn drop(&mut self) {
+        if self.owned {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn temp_file_path(path: &Path, nonce: u64) -> PathBuf {
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "subtitle.srt".to_string());
+    path.with_file_name(format!(".{file_name}.{}.{nonce}.tmp", std::process::id()))
+}
+
+fn open_private_temp_file(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
+fn create_private_temp_with_retry(
+    path: &Path,
+    start_nonce: u64,
+) -> Result<(PathBuf, File), CoreError> {
+    let mut last_collision = None;
+    for offset in 0..MAX_TEMP_FILE_ATTEMPTS {
+        let temp_path = temp_file_path(path, start_nonce.wrapping_add(offset));
+        match open_private_temp_file(&temp_path) {
+            Ok(file) => return Ok((temp_path, file)),
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => last_collision = Some(err),
+            Err(err) => return Err(err.into()),
+        }
+    }
+    let detail = last_collision
+        .map(|err| err.to_string())
+        .unwrap_or_else(|| "temporary file already exists".to_string());
+    Err(CoreError::InvalidInput(format!(
+        "could not allocate a temporary subtitle file for {} after {MAX_TEMP_FILE_ATTEMPTS} attempts: {detail}",
+        path.display()
+    )))
+}
+
+fn validate_writable_regular_target(
+    path: &Path,
+) -> Result<Option<std::fs::Permissions>, CoreError> {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err.into()),
+    };
+    let file_type = metadata.file_type();
+    if file_type.is_symlink() {
+        return Err(CoreError::InvalidInput(format!(
+            "refusing to write through symlink: {}",
+            path.display()
+        )));
+    }
+    if !file_type.is_file() {
+        return Err(CoreError::InvalidInput(format!(
+            "refusing to replace non-regular subtitle target: {}",
+            path.display()
+        )));
+    }
+    if metadata.permissions().readonly() {
+        return Err(CoreError::InvalidInput(format!(
+            "refusing to replace read-only subtitle target: {}",
+            path.display()
+        )));
+    }
+    let mut options = OpenOptions::new();
+    options.write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = options.open(path).map_err(|err| {
+        CoreError::InvalidInput(format!(
+            "subtitle target is not writable ({}): {err}",
+            path.display()
+        ))
+    })?;
+    let opened_metadata = file.metadata()?;
+    if !opened_metadata.file_type().is_file() {
+        return Err(CoreError::InvalidInput(format!(
+            "refusing to replace non-regular subtitle target: {}",
+            path.display()
+        )));
+    }
+    if opened_metadata.permissions().readonly() {
+        return Err(CoreError::InvalidInput(format!(
+            "refusing to replace read-only subtitle target: {}",
+            path.display()
+        )));
+    }
+    Ok(Some(opened_metadata.permissions()))
+}
+
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
     static TEMP_NONCE: AtomicU64 = AtomicU64::new(0);
+    let start_nonce = TEMP_NONCE.fetch_add(MAX_TEMP_FILE_ATTEMPTS, Ordering::Relaxed);
+    atomic_write_with_nonce(path, bytes, start_nonce)
+}
+
+fn atomic_write_with_nonce(path: &Path, bytes: &[u8], start_nonce: u64) -> Result<(), CoreError> {
+    let original_permissions = validate_writable_regular_target(path)?;
     if let Some(parent) = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
     {
         std::fs::create_dir_all(parent)?;
     }
-    let file_name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "subtitle.srt".to_string());
-    let nonce = TEMP_NONCE.fetch_add(1, Ordering::Relaxed);
-    let temp_path = path.with_file_name(format!(".{file_name}.{}.{nonce}.tmp", std::process::id()));
-    if let Err(err) = std::fs::write(&temp_path, bytes) {
-        let _ = std::fs::remove_file(&temp_path);
-        return Err(err.into());
+    let (temp_path, mut file) = create_private_temp_with_retry(path, start_nonce)?;
+    let mut owned = OwnedTempFile::new(temp_path.clone());
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    let permissions_before_replace = validate_writable_regular_target(path)?;
+    if original_permissions.is_some() && permissions_before_replace.is_none() {
+        return Err(CoreError::InvalidInput(format!(
+            "subtitle target disappeared before replacement: {}",
+            path.display()
+        )));
     }
-    if let Err(err) = std::fs::rename(&temp_path, path) {
-        let _ = std::fs::remove_file(&temp_path);
-        return Err(err.into());
+    if let Some(permissions) = permissions_before_replace.or(original_permissions) {
+        file.set_permissions(permissions)?;
     }
+    drop(file);
+    std::fs::rename(&temp_path, path)?;
+    owned.disarm();
     Ok(())
 }
 
@@ -1188,6 +1321,9 @@ fn shift_subtitle_file_as(
             shift_ass_timestamps_counted(&content, delay_secs)
         }
     };
+    if shifted_count == 0 {
+        return Ok(0);
+    }
     let output = encode_shifted_subtitle(&shifted, encoding, &bytes)?;
     atomic_write(path, &output)?;
     Ok(shifted_count)
@@ -1196,7 +1332,8 @@ fn shift_subtitle_file_as(
 /// Read a `.srt`, `.vtt`, `.ass` or `.ssa` file, shift its cue timestamps by
 /// `delay_secs`, and atomically replace it via a same-directory temp file +
 /// rename while preserving the original encoding and line endings. Returns
-/// the number of shifted cue timing entries.
+/// the number of shifted cue timing entries; when no cue timing entries are
+/// present the file is left untouched and `0` is returned.
 pub fn shift_subtitle_file(
     path: &Path,
     delay_secs: f64,
@@ -1593,6 +1730,172 @@ Hi\n",
         let err = shift_subtitle_file(&txt, 1.0, None).unwrap_err();
         assert!(matches!(err, CoreError::InvalidInput(_)));
         assert_eq!(std::fs::read_to_string(&txt).unwrap(), "x");
+    }
+
+    #[test]
+    fn atomic_write_retries_bounded_collisions_and_cleans_only_owned_temp_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sub.srt");
+        std::fs::write(&path, "original").unwrap();
+
+        let start_nonce = 77u64;
+        let first_collision = temp_file_path(&path, start_nonce);
+        let second_collision = temp_file_path(&path, start_nonce + 1);
+        std::fs::write(&first_collision, "foreign-1").unwrap();
+        std::fs::write(&second_collision, "foreign-2").unwrap();
+
+        atomic_write_with_nonce(&path, b"updated", start_nonce).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"updated");
+        assert_eq!(std::fs::read(&first_collision).unwrap(), b"foreign-1");
+        assert_eq!(std::fs::read(&second_collision).unwrap(), b"foreign-2");
+
+        let leftover_temps: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .map(|entry| entry.path())
+            .collect();
+        assert_eq!(leftover_temps.len(), 2, "{leftover_temps:?}");
+
+        let exhaustion_nonce = 10_000u64;
+        for offset in 0..MAX_TEMP_FILE_ATTEMPTS {
+            let collision = temp_file_path(&path, exhaustion_nonce + offset);
+            std::fs::write(&collision, format!("foreign-{offset}")).unwrap();
+        }
+        let err = atomic_write_with_nonce(&path, b"never-written", exhaustion_nonce).unwrap_err();
+        assert!(matches!(err, CoreError::InvalidInput(_)));
+        assert_eq!(std::fs::read(&path).unwrap(), b"updated");
+        for offset in 0..MAX_TEMP_FILE_ATTEMPTS {
+            let collision = temp_file_path(&path, exhaustion_nonce + offset);
+            assert_eq!(
+                std::fs::read_to_string(&collision).unwrap(),
+                format!("foreign-{offset}")
+            );
+        }
+
+        let owned_temp = dir.path().join("owned.tmp");
+        std::fs::write(&owned_temp, "owned").unwrap();
+        {
+            let _guard = OwnedTempFile::new(owned_temp.clone());
+        }
+        assert!(!owned_temp.exists());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn atomic_write_uses_private_temp_and_preserves_regular_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let probe = dir.path().join("probe.tmp");
+        let probe_file = open_private_temp_file(&probe).unwrap();
+        let probe_mode = probe_file.metadata().unwrap().permissions().mode() & 0o777;
+        assert_eq!(probe_mode, 0o600);
+        drop(probe_file);
+        std::fs::remove_file(&probe).unwrap();
+
+        std::fs::write(&probe, "sentinel").unwrap();
+        let err = open_private_temp_file(&probe).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(&probe).unwrap(), "sentinel");
+
+        let path = dir.path().join("sub.srt");
+        std::fs::write(&path, SAMPLE_SRT).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        assert_eq!(shift_subtitle_file(&path, 0.5, None).unwrap(), 2);
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o640);
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("00:00:01,500 --> 00:00:04,000")
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn writeback_refuses_readonly_symlink_and_nonregular_targets_safely() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = tempfile::tempdir().unwrap();
+
+        let readonly = dir.path().join("readonly.srt");
+        std::fs::write(&readonly, SAMPLE_SRT).unwrap();
+        std::fs::set_permissions(&readonly, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let readonly_before = std::fs::read(&readonly).unwrap();
+        let err = shift_subtitle_file(&readonly, 1.0, None).unwrap_err();
+        assert!(matches!(err, CoreError::InvalidInput(_)));
+        assert_eq!(std::fs::read(&readonly).unwrap(), readonly_before);
+        assert_eq!(
+            std::fs::metadata(&readonly).unwrap().permissions().mode() & 0o777,
+            0o444
+        );
+
+        let real = dir.path().join("real.srt");
+        std::fs::write(&real, SAMPLE_SRT).unwrap();
+        let real_before = std::fs::read(&real).unwrap();
+        let link = dir.path().join("link.srt");
+        symlink(&real, &link).unwrap();
+        let err = shift_subtitle_file(&link, 1.0, None).unwrap_err();
+        assert!(matches!(err, CoreError::InvalidInput(_)));
+        assert_eq!(std::fs::read(&real).unwrap(), real_before);
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+
+        let dangling = dir.path().join("dangling.srt");
+        let missing = dir.path().join("missing.srt");
+        symlink(&missing, &dangling).unwrap();
+        let err = atomic_write(&dangling, b"x").unwrap_err();
+        assert!(matches!(err, CoreError::InvalidInput(_)));
+        assert!(
+            std::fs::symlink_metadata(&dangling)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(!missing.exists());
+
+        let directory = dir.path().join("directory.srt");
+        std::fs::create_dir(&directory).unwrap();
+        let err = atomic_write(&directory, b"x").unwrap_err();
+        assert!(matches!(err, CoreError::InvalidInput(_)));
+        assert!(directory.is_dir());
+
+        let temp_files: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(temp_files.is_empty(), "{temp_files:?}");
+    }
+
+    #[test]
+    fn shift_subtitle_file_rejects_zero_cues_without_modifying_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let vtt = dir.path().join("notes.vtt");
+        let content = "WEBVTT\n\nNOTE only a note --> 00:01.000\n";
+        std::fs::write(&vtt, content).unwrap();
+        #[cfg(unix)]
+        let inode_before = {
+            use std::os::unix::fs::MetadataExt;
+            std::fs::metadata(&vtt).unwrap().ino()
+        };
+        assert_eq!(shift_subtitle_file(&vtt, 1.0, None).unwrap(), 0);
+        assert_eq!(std::fs::read_to_string(&vtt).unwrap(), content);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(std::fs::metadata(&vtt).unwrap().ino(), inode_before);
+        }
+
+        let empty_srt = dir.path().join("empty.srt");
+        std::fs::write(&empty_srt, "").unwrap();
+        assert_eq!(shift_subtitle_file(&empty_srt, 1.0, None).unwrap(), 0);
+        assert_eq!(std::fs::read(&empty_srt).unwrap(), b"");
     }
 
     #[test]

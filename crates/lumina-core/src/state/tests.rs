@@ -3859,6 +3859,130 @@ fn subtitle_delay_writeback_supports_vtt_ass_ssa_and_rejects_extracted_cache() {
 }
 
 #[test]
+fn subtitle_delay_writeback_rejects_zero_cues_and_unwritable_targets_without_resetting() {
+    let dir = tempfile::tempdir().unwrap();
+    let media = media_file(dir.path(), "writeback-errors.mp4");
+    let mut h = Harness::new(config());
+    h.controller
+        .load_playlist_and_play(vec![MediaSource::LocalPath(media)], 0);
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "writeback-errors.mp4",
+            120.0,
+            true,
+        )));
+    let _ = h.drain_commands();
+
+    // A file with no shiftable cues is rejected without rewriting it or resetting delay.
+    let empty_vtt = dir.path().join("notes.vtt");
+    let empty_content = "WEBVTT\n\nNOTE only a note --> 00:01.000\n";
+    std::fs::write(&empty_vtt, empty_content).unwrap();
+    h.controller
+        .handle_backend_event(PlaybackEvent::TracksUpdated {
+            audio: Vec::new(),
+            subtitle: vec![subtitle_track_info(40, Some(&empty_vtt), true)],
+        });
+    let _ = h.drain_commands();
+    h.controller.set_subtitle_delay(0.5);
+    let _ = h.drain_commands();
+    assert!(h.controller.can_save_subtitle_delay());
+    let events = h.controller.save_subtitle_delay_to_file();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        ControllerEvent::Osd(message)
+            if message.contains("No subtitle cues") && message.contains("unchanged")
+    )));
+    assert_eq!(h.controller.snapshot().subtitle_delay, 0.5);
+    assert!(h.drain_commands().is_empty());
+    assert_eq!(std::fs::read_to_string(&empty_vtt).unwrap(), empty_content);
+    assert!(
+        h.controller.can_save_subtitle_delay(),
+        "menu availability stays consistent while the delay is still pending"
+    );
+
+    // A read-only SRT is rejected, preserving its contents, permissions and delay.
+    let readonly = dir.path().join("readonly.srt");
+    let readonly_content = "1\n00:00:01,000 --> 00:00:02,000\nHello\n";
+    std::fs::write(&readonly, readonly_content).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&readonly, std::fs::Permissions::from_mode(0o444)).unwrap();
+    }
+    h.controller
+        .handle_backend_event(PlaybackEvent::TracksUpdated {
+            audio: Vec::new(),
+            subtitle: vec![subtitle_track_info(41, Some(&readonly), true)],
+        });
+    let _ = h.drain_commands();
+    h.controller.set_subtitle_delay(0.5);
+    let _ = h.drain_commands();
+    assert!(h.controller.can_save_subtitle_delay());
+    let events = h.controller.save_subtitle_delay_to_file();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        ControllerEvent::Osd(message)
+            if message.contains("Failed") && message.contains("read-only")
+    )));
+    assert_eq!(h.controller.snapshot().subtitle_delay, 0.5);
+    assert!(h.drain_commands().is_empty());
+    assert_eq!(
+        std::fs::read_to_string(&readonly).unwrap(),
+        readonly_content
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&readonly).unwrap().permissions().mode() & 0o777,
+            0o444
+        );
+    }
+
+    // A symlinked external subtitle is rejected without touching the link target.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let real = dir.path().join("real.srt");
+        let real_content = "1\n00:00:01,000 --> 00:00:02,000\nReal\n";
+        std::fs::write(&real, real_content).unwrap();
+        let link = dir.path().join("link.srt");
+        symlink(&real, &link).unwrap();
+        h.controller
+            .handle_backend_event(PlaybackEvent::TracksUpdated {
+                audio: Vec::new(),
+                subtitle: vec![subtitle_track_info(42, Some(&link), true)],
+            });
+        let _ = h.drain_commands();
+        h.controller.set_subtitle_delay(0.5);
+        let _ = h.drain_commands();
+        assert!(h.controller.can_save_subtitle_delay());
+        let events = h.controller.save_subtitle_delay_to_file();
+        assert!(events.iter().any(|event| matches!(
+            event,
+            ControllerEvent::Osd(message)
+                if message.contains("Failed") && message.contains("symlink")
+        )));
+        assert_eq!(h.controller.snapshot().subtitle_delay, 0.5);
+        assert!(h.drain_commands().is_empty());
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), real_content);
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
+
+    let temp_files: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+        .collect();
+    assert!(temp_files.is_empty(), "{temp_files:?}");
+}
+
+#[test]
 fn update_config_codepage_change_reparses_selected_transcript() {
     let dir = tempfile::tempdir().unwrap();
     let media = media_file(dir.path(), "gbk.mp4");

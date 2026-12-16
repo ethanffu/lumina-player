@@ -5398,7 +5398,8 @@ impl PlaybackController {
     pub fn can_save_subtitle_delay(&self) -> bool {
         self.state.snapshot.subtitle_delay.abs() > 1e-9
             && self.selected_external_subtitle_path().is_some_and(|path| {
-                SubtitleFormat::from_path(path).is_some() && !is_extracted_subtitle_cache_path(path)
+                SubtitleFormat::from_path(path).is_some()
+                    && !is_extracted_subtitle_cache_path_lexical(path)
             })
     }
 
@@ -5427,6 +5428,9 @@ impl PlaybackController {
         }
         let codepage = self.config.subtitles.codepage.clone();
         match shift_subtitle_file(&path, delay, Some(&codepage)) {
+            Ok(0) => vec![ControllerEvent::Osd(
+                "No subtitle cues found; subtitle delay unchanged".into(),
+            )],
             Ok(shifted) => {
                 self.state.snapshot.subtitle_delay = 0.0;
                 let _ = self.send_command(PlaybackCommand::SetSubtitleDelay(0.0));
@@ -5452,10 +5456,7 @@ impl PlaybackController {
     }
 }
 
-fn normalize_path_for_compare(path: &Path) -> PathBuf {
-    if let Ok(canonical) = std::fs::canonicalize(path) {
-        return canonical;
-    }
+fn normalize_path_lexically(path: &Path) -> PathBuf {
     let mut normalized = PathBuf::new();
     for component in path.components() {
         match component {
@@ -5469,15 +5470,33 @@ fn normalize_path_for_compare(path: &Path) -> PathBuf {
     normalized
 }
 
+fn path_is_within_dir_lexically(path: &Path, root: &Path) -> bool {
+    let path = normalize_path_lexically(path);
+    let root = normalize_path_lexically(root);
+    path != root && path.starts_with(&root)
+}
+
+fn normalize_path_for_compare(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| normalize_path_lexically(path))
+}
+
 fn path_is_within_dir(path: &Path, root: &Path) -> bool {
     let path = normalize_path_for_compare(path);
     let root = normalize_path_for_compare(root);
     path != root && path.starts_with(&root)
 }
 
-fn is_extracted_subtitle_cache_path(path: &Path) -> bool {
-    let cache_root = crate::config::data_dir()
+fn extracted_subtitle_cache_root() -> PathBuf {
+    crate::config::data_dir()
         .join("subtitles")
-        .join("extracted");
-    path_is_within_dir(path, &cache_root)
+        .join("extracted")
+}
+
+fn is_extracted_subtitle_cache_path_lexical(path: &Path) -> bool {
+    path_is_within_dir_lexically(path, &extracted_subtitle_cache_root())
+}
+
+fn is_extracted_subtitle_cache_path(path: &Path) -> bool {
+    let cache_root = extracted_subtitle_cache_root();
+    is_extracted_subtitle_cache_path_lexical(path) || path_is_within_dir(path, &cache_root)
 }
