@@ -41,23 +41,6 @@ represented as `MediaSource` (`LocalPath` / `Uri` / `FileDescriptor`) and comman
 serializable DTOs, so future Windows/macOS/HarmonyOS NEXT ports implement `PlaybackBackend` and
 reuse the state machine, playlist, SQLite storage, metadata and configuration unchanged.
 
-### Layering & cross-platform boundary
-
-```text
-GPUI desktop shell (lumina-ui)  ──►  lumina-core (PlaybackBackend trait, state, storage, config)
-        │                                   ▲
-        └── lumina-app / lumina-platform    │
-                                             │
-lumina-backend-mpv (libmpv) ────────────────┘          Future HarmonyOS NEXT:
-                                                       ArkUI + AVPlayer bridged through
-                                                       ohos-rs (NAPI) to the same lumina-core
-```
-
-`lumina-core` has **zero dependencies** on GPUI, libmpv, D-Bus, X11 or Wayland. Media inputs are
-represented as `MediaSource` (`LocalPath` / `Uri` / `FileDescriptor`) and commands/events are plain
-serializable DTOs, so future Windows/macOS/HarmonyOS NEXT ports implement `PlaybackBackend` and
-reuse the state machine, playlist, SQLite storage, metadata and configuration unchanged.
-
 ## Architecture notes
 
 ### Video presentation pipeline

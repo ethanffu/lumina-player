@@ -4,7 +4,14 @@
   - Saves are atomic (same-directory temp file + rename), preserve existing file permissions and
     follow symlinks without replacing them. If the existing config is invalid or unreadable, the
     app runs with in-memory defaults and never overwrites that file on autosave or exit.
-- Data: `$XDG_DATA_HOME/lumina-player/library.db` (or `$LUMINA_DATA_DIR/library.db`)
+- Data directory: `$XDG_DATA_HOME/lumina-player/` (or `$LUMINA_DATA_DIR/`)
+  - `library.db` — SQLite library, history, playlists, bookmarks, tags, favorites and app state
+  - `artwork-cache/` — cached embedded album artwork for MPRIS2 (`mpris:artUrl`, 64 most recent)
+  - `thumb-cache/` — disk-cached library poster/cover thumbnails
+  - `lyrics-cache/` — fetched online `.lrc` lyrics when no sidecar is present
+  - `subtitles/` — downloaded OpenSubtitles subtitle files
+  - `exports/` — fallback clip/contact-sheet export directory when no Videos directory is available
+  - `screenshots/` — fallback screenshot directory when no Pictures directory is available
 
 ```toml
 hwdec = "auto-safe"         # auto-safe | vaapi | nvdec | vulkan | off
@@ -15,6 +22,36 @@ seek_thumbnails = true      # decoded preview thumbnails when hovering the seek 
 default_repeat_mode = "off" # off | repeat_one | repeat_all | shuffle
 window_width = 1280         # last non-fullscreen logical size (optional)
 window_height = 760
+auto_profiles_enabled = true
+hold_space_2x = true        # hold Space during playback for temporary speed-up
+hold_speed = 2.0            # temporary speed while Space is held, clamped 1.25..=4.0
+library_auto_watch = true   # auto-rescan watched library folders
+desktop_notifications = false
+
+[[profiles]]
+name = "Anime"
+
+[profiles.conditions]
+media_kind = "video"           # video | audio
+path_patterns = ["*/Anime/*"]  # case-insensitive *, ? wildcards
+min_height = 720               # optional minimum video height
+hdr_only = false
+network_only = false
+
+[profiles.overrides]
+# hwdec = "nvdec"                # optional; omitted fields inherit base config
+# deinterlace = "auto"           # off | auto | on
+# tone_mapping = "spline"        # auto | clip | hable | reinhard | bt2390 | spline
+# deband = true
+# interpolation = true
+# shaders = ["/path/to/shader.glsl"]
+# audio_normalization = "ebu_r128" # off | dynamic | ebu_r128
+# eq_preset = "vocal"            # flat | bass_boost | vocal | treble | cinema | rock | classical | electronic | custom
+# speed = 1.25
+# chapter_skip_mode = "auto_skip" # off | prompt | auto_skip
+# subtitle_scale = 1.2
+# preferred_audio_langs = "ja,zh"
+# preferred_subtitle_langs = "zh,en"
 
 [subtitles]
 font = "Noto Sans CJK SC"
@@ -32,6 +69,11 @@ bg_opacity = 0.0            # clamped 0.0..=0.85
 bold = false
 override_ass = false
 preferred_languages = ""    # slang preference, e.g. "zh,chs,chi,sc,en"
+secondary_color = "#FFFFFF" # bilingual secondary subtitle color
+secondary_pos = 10          # secondary vertical position 0..=100
+secondary_scale = 1.0       # clamped 0.5..=2.5
+secondary_bold = false
+# opensubtitles_api_key = "your-api-key"  # optional; never logged
 
 [video]
 deinterlace = "off"         # off | auto | on
@@ -48,6 +90,15 @@ shaders = ["/home/me/.config/lumina-player/shaders/denoise.glsl"]
 # output_device = "pipewire/..."  # optional; omitted uses auto
 normalization = "off"       # off | dynamic | ebu_r128
 preferred_languages = ""    # alang preference, e.g. "ja,zh,en"
+replaygain_mode = "off"     # off | track | album
+replaygain_preamp_db = 0.0  # clamped -12.0..=12.0
+gapless_audio_mode = "weak" # off | weak | on
+channel_mix = "auto"        # auto | stereo_downmix | mono | night_mode
+crossfade_secs = 0.0        # clamped 0.0..=12.0
+
+[[audio.eq_presets]]
+name = "Warm"
+bands = [2.0, 1.5, 1.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.5, 2.0]  # 10 ISO bands (31 Hz..16 kHz)
 
 [chapter_skip]
 mode = "prompt"             # off | prompt | auto_skip
@@ -79,6 +130,9 @@ accent_color = "sky"        # sky | violet | emerald | amber | rose | coral
 hud_opacity = 0.85          # clamped 0.45..=0.98
 hud_auto_hide_secs = 2.5    # clamped 1.0..=10.0
 mini_player_always_on_top = true
+visualizer_mode = "spectrum_bars"  # off | spectrum_bars | waveform
+dynamic_audio_backdrop = true      # derive audio backdrop gradient from cover art
+close_to_tray = false              # hide to system tray on window close
 
 [network]
 ytdl_enabled = true
@@ -93,6 +147,14 @@ readahead_secs = 30         # clamped 5..=600
 [network.headers]
 # Authorization = "Bearer ..."
 
+[input]
+swipe_seek = true           # horizontal / two-finger swipe seeking
+pinch_zoom = true           # Ctrl+scroll and pinch-to-zoom video zoom
+right_drag_gestures = true  # right-button drag brightness/volume/seek gestures
+
+[advanced.extra_mpv_options]
+# volume-max = "180"        # extra libmpv options (managed/blocklisted keys rejected)
+
 [keybindings]
 play_pause = "space"
 open_url = "ctrl-u"
@@ -100,17 +162,20 @@ open_settings = "ctrl-,"
 # ... any action from the keybindings table
 ```
 
-Existing configuration files without the new `seek_thumbnails`, `default_repeat_mode`,
+Existing configuration files without the newer top-level fields (`auto_profiles_enabled`,
+`[[profiles]]`, `hold_space_2x`, `hold_speed`, `library_auto_watch`, `desktop_notifications`),
+`[input]`, `[advanced.extra_mpv_options]`, `seek_thumbnails`, `default_repeat_mode`,
 `window_width`, `window_height`, `[video]` (including `deband`, `interpolation`,
-`active_shaders`, `[[video.shader_presets]]`), `[audio]` (`preferred_languages`), `[screenshots]`,
-`[export]`, `[danmaku]`, `[appearance]`, `[network]`, `[chapter_skip]` or extended `[subtitles]`
-fields (including `preferred_languages`) load with defaults, and out-of-range numeric values are
-clamped on load. All 64 default keybindings are merged with user overrides. User GLSL shaders live in
-`$XDG_CONFIG_HOME/lumina-player/shaders` (`.glsl` / `.hook`, discovered deterministically).
-Screenshots default
-to `~/Pictures/Lumina Player` via the platform Pictures directory, falling back to
-`$XDG_DATA_HOME/lumina-player/screenshots`; filenames are sanitized and collision-free
-(`<title>-<timestamp>.<ext>`). Embedded audio artwork is cached under
+`active_shaders`, `[[video.shader_presets]]`), `[audio]` (including `preferred_languages`,
+ReplayGain, gapless, channel mix, crossfade and `[[audio.eq_presets]]`), `[screenshots]`,
+`[export]`, `[danmaku]`, `[appearance]` (including visualizer and backdrop/tray options),
+`[network]`, `[chapter_skip]` or extended `[subtitles]` fields (including secondary styling,
+`preferred_languages` and `opensubtitles_api_key`) load with defaults, and out-of-range numeric
+values are clamped on load. All 64 default keybindings are merged with user overrides. User GLSL
+shaders live in `$XDG_CONFIG_HOME/lumina-player/shaders` (`.glsl` / `.hook`, discovered
+deterministically). Screenshots default to `~/Pictures/Lumina Player` via the platform Pictures
+directory, falling back to `$XDG_DATA_HOME/lumina-player/screenshots`; filenames are sanitized
+and collision-free (`<title>-<timestamp>.<ext>`). Embedded audio artwork is cached under
 `$XDG_DATA_HOME/lumina-player/artwork-cache/` (64 most recent files) for MPRIS2 `mpris:artUrl`.
 
 `library.db` (schema v8) stores `playback_history` (resume position, preferred tracks, play

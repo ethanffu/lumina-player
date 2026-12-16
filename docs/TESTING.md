@@ -12,44 +12,47 @@ workspace tests on Ubuntu 24.04 for pushes to `main` and pull requests.
 `.github/workflows/release-linux.yml` runs the same formatting and Clippy gates before building
 release artifacts when triggered by a `v*` tag or manual dispatch.
 
-- `lumina-core` (307 unit tests): unit tests covering state machine, auto-advance, resume
-  boundaries, storage upserts, queue persistence, v1/v2/v3 → v4 migrations, watch-time
+- `lumina-core`: unit tests covering state machine, auto-advance, resume boundaries, storage
+  upserts, queue persistence, schema migrations from v1 through v8, watch-time
   accumulation/seek filtering, `playback_stats` / `reset_watch_stats`, library folder
-  sync/cascade, favorites CRUD, cross-table search, global search merging, `is_favorite` sync,
-  appearance/network/video/audio/extended subtitle config persistence and clamping (including
-  Phase 1–5 legacy config defaults), Phase 6 chapter classification (EN/CJK + word-boundary
+  sync/cascade and nested membership, favorites CRUD, cross-table search, global search merging,
+  `is_favorite` sync, appearance/network/video/audio/extended subtitle config persistence and
+  clamping (including legacy config defaults), chapter classification (EN/CJK + word-boundary
   false-positive guards), Prompt/Auto-Skip/dismiss/anti-loop state tests, shader stack CRUD and
   presets, queue sort/reverse/deduplicate cursor preservation, all five library sort orders,
   hex color normalization, sleep timer countdown / extend / cancel / Pause vs Quit expiry / EOF
   interception, yt-dlp JSON parsing/options/headers, metadata/artwork/embedded-lyrics extraction,
-  LRC parsing, playlist/discovery, config parsing including all 64 keybindings, chapters, A-B
-  loop, bookmarks, video transforms (zoom/pan/rotate/flip/aspect), deinterlace/HDR tone mapping,
+  LRC parsing, playlist/discovery, config parsing including default keybindings and clamping,
+  documentation drift regression tests (the `KEYBINDINGS.md` action table and `CONFIGURATION.md`
+  reference must cover the default keybindings and active `Config` keys), chapters, A-B loop,
+  bookmarks, video transforms (zoom/pan/rotate/flip/aspect), deinterlace/HDR tone mapping,
   color adjustments, audio delay/10-band EQ/devices/normalization and screenshot paths, video crop
   mode cycle/sanitization, export argv/filename sanitization, contact-sheet grid/timestamp math
   and PNG composition, export collision handling, concurrent subtitle downloads, local file URI
   encoding, danmaku XML/JSON parsing, XML entity unescaping, GB18030 decoding,
   blocklist filtering and deterministic lane collision scheduling.
-- `lumina-backend-mpv` (39 unit tests + 18 headless `ffmpeg`-generated integration tests):
-  filter builders, crop filter generation, shader/option helpers, EGL/PBO GPU path, software
-  fallback, resize, pause quiescence, seek, speed, volume/mute, resume offset, EOF, audio-only
-  playback, invalid media, multi-chapter MKV chapter seeking, A-B loop, paused frame stepping,
-  both screenshot modes, video zoom/pan/transforms/deinterlace/tone mapping/adjustments, crop
-  filter rendering/composition with flips, async A-B clip/GIF/WebP export plus cancellation and
-  contact-sheet generation on generated media, extended subtitle styling, audio delay/EQ +
-  loudness normalization composition, `RefreshAudioDevices`, live `UpdateNetworkConfig`,
-  thumbnail worker rendering/aspect/cache/shutdown, Phase 6 deband, interpolation, GLSL shader
-  apply/clear + missing-file warning, subtitle visibility, subtitle cue seeking, preferred
-  languages, `MediaStats::{file_format, file_size}`, and clean shutdown.
+- `lumina-backend-mpv`: unit tests and headless `ffmpeg`-generated integration tests (skipped when
+  `ffmpeg` is unavailable): filter builders, crop filter generation, shader/option helpers,
+  EGL/PBO GPU path, software fallback, resize, pause quiescence, seek, speed, volume/mute,
+  resume offset, EOF, audio-only playback, invalid media, multi-chapter MKV chapter seeking,
+  A-B loop, paused frame stepping, both screenshot modes, video zoom/pan/transforms/deinterlace/
+  tone mapping/adjustments, crop filter rendering/composition with flips, async A-B clip/GIF/WebP
+  export plus cancellation and contact-sheet generation on generated media, extended subtitle
+  styling, audio delay/EQ + loudness normalization composition, `RefreshAudioDevices`, live
+  `UpdateNetworkConfig`, thumbnail worker rendering/aspect/cache/shutdown, deband, interpolation,
+  GLSL shader apply/clear + missing-file warning, subtitle visibility, subtitle cue seeking,
+  preferred languages, `MediaStats::{file_format, file_size}`, and clean shutdown.
 - `lumina-platform`: MPRIS mappings/metadata, IPC round-trip/conflict/stale-socket handling,
   inhibitor lifecycle, always-on-top outcomes.
-- `lumina-ui` (63 unit tests): all 64 keybindings parse/match config and action labels, scoping,
-  keymap overrides, bounded chord validation, duplicate-chord conflict detection, i18n catalog
-  completeness in English and 简体中文, `Language::resolve_from_env`, all six accent palettes and
-  HUD opacity clamping, Mini Player window sizing across aspect ratios, OSD expiry, aspect-ratio
-  contain math, artwork decoding, context-menu clamping/size estimation and shortcut hint
-  formatting, export time parsing, Media Info plain-text formatting (including local metadata
-  file-size fallback), and transcript copy-all filtering, empty-query/all-cue output, no-match
-  clipboard guard and multiline cue preservation.
+- `lumina-ui`: unit tests covering default keybindings parse/match config and action labels,
+  scoping, keymap overrides, bounded chord validation, duplicate-chord conflict detection, i18n
+  catalog completeness in English and 简体中文 (including sidebar tab labels such as Transcript),
+  `Language::resolve_from_env`, all six accent palettes and HUD opacity clamping, Mini Player
+  window sizing across aspect ratios, OSD expiry, aspect-ratio contain math, artwork decoding,
+  context-menu clamping/size estimation and shortcut hint formatting, export time parsing, Media
+  Info plain-text formatting (including local metadata file-size fallback), and transcript
+  copy-all filtering, empty-query/all-cue output, no-match clipboard guard and multiline cue
+  preservation.
 
 ### Manual verification checklist (Linux Wayland, e.g. niri/sway/GNOME)
 
@@ -112,7 +115,7 @@ release artifacts when triggered by a `v*` tag or manual dispatch.
     and search; use `H`/heart buttons to favorite/unfavorite from title bar, audio view, audio mini
     player and context menu; verify Favorites Play All and search; open Global Search (`Ctrl+F`)
     and test category chips, Up/Down selection, Enter play, Shift+Enter enqueue and Esc close; test
-    opening an existing v1/v2/v3 `library.db` migrates to v4 without history/bookmark loss.
+    opening an existing v1–v7 `library.db` migrates to v8 without history/bookmark loss.
 20. **Advanced A/V, subtitle styling, audio devices, sleep timer & stats**: test video zoom
     (`Ctrl+=` / `Ctrl+-` / `Ctrl+0`), pan (`←`/`↑`/`↓`/`→`/Center), deinterlace (`D`), and HDR tone
     mapping in the Video menu and Settings → Playback; adjust subtitle scale (`Shift+G` / `Shift+F`)
@@ -140,5 +143,6 @@ release artifacts when triggered by a `v*` tag or manual dispatch.
     (`A–Z`, `Z–A`, `Duration`, `Reverse`, `Deduplicate`) and Library sort pills (`Name`, `Recent`,
     `Duration`) with matched-count badge; inspect Stats overlay Deband/Interpolation/GLSL rows and
     context-menu Media Info/Toggle Subtitles/Skip Chapter entries; check Settings → Shortcuts lists
-    all 64 actions with duplicate-chord warning badges and rejects oversized/invalid chords; verify
-    a Phase 1–5 `config.toml` still loads with defaults.
+    all default actions with duplicate-chord warning badges and rejects oversized/invalid chords;
+    verify a legacy `config.toml` still loads with defaults; check all six sidebar tabs (Playlist,
+    Library, Favorites, Saved, History and Transcript) render and switch correctly.

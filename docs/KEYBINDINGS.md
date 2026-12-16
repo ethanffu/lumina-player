@@ -28,56 +28,64 @@ Environment variables:
 
 ## Keybindings
 
-| Key | Action |
-| :--- | :--- |
-| `Space` | Play / pause |
-| `Left` / `Right` | Seek -5 s / +5 s |
-| `Shift+Left` / `Shift+Right` | Seek -30 s / +30 s |
-| `Up` / `Down`, mouse wheel | Volume +5% / -5% |
-| `M` | Mute / unmute |
-| `F` or double-click video | Toggle fullscreen |
-| `Esc` | Exit fullscreen (or close menu / sidebar / stats) |
-| `[` / `]` | Speed -0.25x / +0.25x (0.25x–4.0x) |
-| `Backspace` | Reset speed to 1.0x |
-| `V` | Cycle primary subtitle (Off → tracks) |
-| `Shift+V` | Cycle secondary (bilingual) subtitle |
-| `A` | Cycle audio track |
-| `Z` / `X` | Subtitle delay -0.1 s / +0.1 s |
-| `I` | Toggle media / hardware diagnostics overlay |
-| `L` | Toggle playlist / library / favorites / saved / history sidebar |
-| `Ctrl+O` | Open file dialog |
-| `Ctrl+U` | Open URL / network stream |
-| `Ctrl+,` | Open Settings panel |
-| `N` / `P` | Next / previous item |
-| `PageUp` / `PageDown` | Previous / next chapter |
-| `B` / `Shift+B` | Cycle A-B loop (`A → A–B → Clear`) / clear A-B loop |
-| `S` / `Shift+S` | Screenshot with subtitles / video-only screenshot |
-| `.` / `,` | Step one frame forward / backward (when paused on video) |
-| `Shift+Z` / `Shift+X` | Audio delay -0.05 s / +0.05 s |
-| `R` | Rotate video 90° |
-| `T` | Toggle always-on-top (X11; opens compositor menu on Wayland) |
-| `Ctrl+D` | Add timestamp bookmark at current position |
-| `K` | Toggle bookmarks menu |
-| `Y` | Toggle synchronized lyrics in the audio view |
-| `Ctrl+M` | Toggle Mini Player (`Esc` exits when no menu/modal is open) |
-| `Ctrl+F` | Open Global Search (queue / library / favorites / history / saved playlists) |
-| `H` | Toggle favorite for the currently loaded media |
-| `Ctrl+=` / `Ctrl+-` | Video zoom in / out |
-| `Ctrl+0` | Reset video zoom to 100% |
-| `D` | Cycle deinterlace mode (`Off` → `Auto` → `On`) |
-| `Shift+G` / `Shift+F` | Subtitle scale up / down |
-| `Ctrl+T` | Toggle Sleep Timer menu |
-| `U` | Toggle subtitle visibility (`sub-visibility`) |
-| `Ctrl+Left` / `Ctrl+Right` | Previous / next subtitle cue (`sub-seek`) |
-| `Shift+D` | Toggle debanding |
-| `Ctrl+I` | Open Media Info inspector |
-| `G` | Skip active intro/outro chapter (or explicit current match) |
-| `Shift+C` | Cycle video crop (`Off` → `Auto` → `2.35:1` → `16:9` → `4:3`) |
-| `Shift+N` | Toggle local danmaku overlay |
-| `Ctrl+Q` | Quit |
+Each row lists the corresponding `[keybindings]` TOML action key. Combined rows map left/right or
+paired actions to their individual config keys, separated by `/`.
+
+| Key | Action | Config Action |
+| :--- | :--- | :--- |
+| `Space` | Play / pause | `play_pause` |
+| `Left` / `Right` | Seek -5 s / +5 s | `seek_backward` / `seek_forward` |
+| `Shift+Left` / `Shift+Right` | Seek -30 s / +30 s | `seek_backward_large` / `seek_forward_large` |
+| `Up` / `Down`, mouse wheel | Volume +5% / -5% | `volume_up` / `volume_down` |
+| `M` | Mute / unmute | `mute` |
+| `F` or double-click video | Toggle fullscreen | `fullscreen` |
+| `Esc` | Exit fullscreen (or close menu / sidebar / stats) | `exit_fullscreen` |
+| `[` / `]` | Speed -0.25x / +0.25x (0.25x–4.0x) | `speed_down` / `speed_up` |
+| `Backspace` | Reset speed to 1.0x | `speed_reset` |
+| `V` | Cycle primary subtitle (Off → tracks) | `cycle_subtitle` |
+| `Shift+V` | Cycle secondary (bilingual) subtitle | `cycle_secondary_subtitle` |
+| `A` | Cycle audio track | `cycle_audio` |
+| `Z` / `X` | Subtitle delay -0.1 s / +0.1 s | `subtitle_delay_down` / `subtitle_delay_up` |
+| `I` | Toggle media / hardware diagnostics overlay | `stats` |
+| `L` | Toggle playlist / library / favorites / saved / history / transcript sidebar | `toggle_sidebar` |
+| `Ctrl+O` | Open file dialog | `open_file` |
+| `Ctrl+U` | Open URL / network stream | `open_url` |
+| `Ctrl+,` | Open Settings panel | `open_settings` |
+| `N` / `P` | Next / previous item | `next` / `previous` |
+| `PageUp` / `PageDown` | Previous / next chapter | `chapter_prev` / `chapter_next` |
+| `B` / `Shift+B` | Cycle A-B loop (`A → A–B → Clear`) / clear A-B loop | `ab_loop` / `ab_loop_clear` |
+| `S` / `Shift+S` | Screenshot with subtitles / video-only screenshot | `screenshot` / `screenshot_video` |
+| `.` / `,` | Step one frame forward / backward (when paused on video) | `frame_step_forward` / `frame_step_backward` |
+| `Shift+Z` / `Shift+X` | Audio delay -0.05 s / +0.05 s | `audio_delay_down` / `audio_delay_up` |
+| `R` | Rotate video 90° | `rotate_video` |
+| `T` | Toggle always-on-top (X11; opens compositor menu on Wayland) | `toggle_always_on_top` |
+| `Ctrl+D` | Add timestamp bookmark at current position | `add_bookmark` |
+| `K` | Toggle bookmarks menu | `toggle_bookmarks` |
+| `Y` | Toggle synchronized lyrics in the audio view | `toggle_lyrics` |
+| `Alt+[` / `Alt+]` | Lyrics offset -0.5 s / +0.5 s | `lyrics_offset_down` / `lyrics_offset_up` |
+| `Alt+R` | Toggle sentence repeat for the active subtitle/transcript cue | `toggle_sentence_repeat` |
+| `Ctrl+M` | Toggle Mini Player (`Esc` exits when no menu/modal is open) | `toggle_mini_player` |
+| `Ctrl+F` | Open Global Search (queue / library / favorites / history / saved playlists) | `global_search` |
+| `H` | Toggle favorite for the currently loaded media | `toggle_favorite` |
+| `Ctrl+=` / `Ctrl+-` | Video zoom in / out | `zoom_in` / `zoom_out` |
+| `Ctrl+0` | Reset video zoom to 100% | `zoom_reset` |
+| `D` | Cycle deinterlace mode (`Off` → `Auto` → `On`) | `cycle_deinterlace` |
+| `Shift+G` / `Shift+F` | Subtitle scale up / down | `subtitle_scale_up` / `subtitle_scale_down` |
+| `Ctrl+T` | Toggle Sleep Timer menu | `toggle_sleep_timer` |
+| `U` | Toggle subtitle visibility (`sub-visibility`) | `toggle_sub_visibility` |
+| `Ctrl+Left` / `Ctrl+Right` | Previous / next subtitle cue (`sub-seek`) | `sub_seek_prev` / `sub_seek_next` |
+| `Shift+D` | Toggle debanding | `toggle_deband` |
+| `Ctrl+I` | Open Media Info inspector | `open_media_info` |
+| `G` | Skip active intro/outro chapter (or explicit current match) | `skip_chapter` |
+| `Shift+C` | Cycle video crop (`Off` → `Auto` → `2.35:1` → `16:9` → `4:3`) | `cycle_video_crop` |
+| `Shift+N` | Toggle local danmaku overlay | `toggle_danmaku` |
+| `Ctrl+P` | Cycle playback profile | `cycle_profile` |
+| `Ctrl+Shift+P` | Open command palette | `open_command_palette` |
+| `Ctrl+Q` | Quit | `quit` |
 
 Single left-click on the video/audio stage toggles playback and double-click toggles fullscreen
 without toggling playback; right-click opens the stage context menu. Hovering the seek bar previews the timestamp, chapter,
 nearest bookmark and a decoded thumbnail for local videos; lyrics lines are clickable to seek.
-Playlist rows reorder by dragging the grip handle. All shortcuts can be overridden under
+Playlist rows reorder by dragging the grip handle. The sidebar has six tabs: Playlist, Library,
+Favorites, Saved, History and Transcript. All shortcuts can be overridden under
 `[keybindings]` in the configuration file.

@@ -2860,4 +2860,241 @@ mod tests {
             assert_eq!(std::fs::metadata(path).unwrap().len(), 0);
         }
     }
+
+    #[test]
+    fn documentation_keybinding_table_matches_default_actions() {
+        let doc = include_str!("../../../docs/KEYBINDINGS.md");
+        let mut header: Option<Vec<&str>> = None;
+        let mut documented = std::collections::BTreeSet::new();
+        for line in doc.lines().map(str::trim) {
+            if !line.starts_with('|') {
+                if header.is_some() {
+                    break;
+                }
+                continue;
+            }
+            let cells: Vec<&str> = line.trim_matches('|').split('|').map(str::trim).collect();
+            let is_separator = cells.iter().all(|cell| {
+                !cell.is_empty() && cell.chars().all(|ch| ch == ':' || ch == '-' || ch == ' ')
+            });
+            if is_separator {
+                continue;
+            }
+            if header.is_none() {
+                if cells.contains(&"Config Action") {
+                    header = Some(cells);
+                }
+                continue;
+            }
+            let header = header.as_ref().expect("keybinding table header");
+            let config_column = header
+                .iter()
+                .position(|cell| *cell == "Config Action")
+                .expect("Config Action column");
+            let config_cell = cells
+                .get(config_column)
+                .unwrap_or_else(|| panic!("missing Config Action cell in row: {line}"));
+            let actions: Vec<&str> = config_cell.split('`').skip(1).step_by(2).collect();
+            assert!(
+                !actions.is_empty(),
+                "keybinding row has no Config Action key: {line}"
+            );
+            for action in actions {
+                assert!(
+                    documented.insert(action.to_string()),
+                    "duplicate Config Action `{action}` in docs/KEYBINDINGS.md"
+                );
+            }
+        }
+
+        let defaults = default_keybindings();
+        for action in defaults.keys() {
+            assert!(
+                documented.contains(action),
+                "action `{action}` from default_keybindings() is missing from the Config Action column in docs/KEYBINDINGS.md"
+            );
+        }
+        for action in &documented {
+            assert!(
+                defaults.contains_key(action),
+                "docs/KEYBINDINGS.md lists unknown Config Action `{action}`"
+            );
+        }
+    }
+
+    fn flatten_config_keys(
+        prefix: &str,
+        value: &toml::Value,
+        out: &mut std::collections::BTreeSet<String>,
+    ) {
+        const DYNAMIC_MAPS: [&str; 3] = [
+            "keybindings",
+            "network.headers",
+            "advanced.extra_mpv_options",
+        ];
+        match value {
+            toml::Value::Table(table) => {
+                for (key, child) in table {
+                    let path = if prefix.is_empty() {
+                        key.clone()
+                    } else {
+                        format!("{prefix}.{key}")
+                    };
+                    out.insert(path.clone());
+                    if DYNAMIC_MAPS.contains(&path.as_str()) {
+                        continue;
+                    }
+                    flatten_config_keys(&path, child, out);
+                }
+            }
+            toml::Value::Array(items) => {
+                for item in items {
+                    if item.is_table() {
+                        flatten_config_keys(prefix, item, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn serialized_config_keys(value: &Config) -> std::collections::BTreeSet<String> {
+        let serialized = value.to_toml_string().unwrap();
+        let parsed: toml::Value = toml::from_str(&serialized).unwrap();
+        let mut keys = std::collections::BTreeSet::new();
+        flatten_config_keys("", &parsed, &mut keys);
+        keys
+    }
+
+    fn documented_config_keys(doc: &str) -> std::collections::BTreeSet<String> {
+        let mut keys = std::collections::BTreeSet::new();
+        let mut in_toml = false;
+        let mut section = String::new();
+        for raw in doc.lines() {
+            let line = raw.trim();
+            if line.starts_with("```") {
+                if in_toml {
+                    in_toml = false;
+                } else if line == "```toml" {
+                    in_toml = true;
+                }
+                continue;
+            }
+            if !in_toml {
+                continue;
+            }
+            let mut content = line;
+            while let Some(rest) = content.strip_prefix('#') {
+                content = rest.trim_start();
+            }
+            if content.is_empty() {
+                continue;
+            }
+            if content.starts_with('[') {
+                if let Some(end) = content.find(']') {
+                    let mut header = &content[1..end];
+                    if let Some(stripped) = header.strip_prefix('[') {
+                        header = stripped;
+                    }
+                    section = header.trim().to_string();
+                    let mut current = String::new();
+                    for part in section.split('.') {
+                        if !current.is_empty() {
+                            current.push('.');
+                        }
+                        current.push_str(part);
+                        keys.insert(current.clone());
+                    }
+                }
+                continue;
+            }
+            if let Some((left, _)) = content.split_once('=') {
+                let key = left.trim();
+                if !key.is_empty()
+                    && key
+                        .chars()
+                        .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+                {
+                    let path = if section.is_empty() {
+                        key.to_string()
+                    } else {
+                        format!("{section}.{key}")
+                    };
+                    keys.insert(path);
+                }
+            }
+        }
+        keys
+    }
+
+    #[test]
+    fn documentation_config_reference_covers_active_config_keys() {
+        let doc = include_str!("../../../docs/CONFIGURATION.md");
+        let documented = documented_config_keys(doc);
+        let mut expected = serialized_config_keys(&Config::default());
+
+        let mut populated = Config {
+            window_width: Some(1280),
+            window_height: Some(760),
+            ..Config::default()
+        };
+        populated.subtitles.opensubtitles_api_key = Some("test-key".into());
+        populated.video.active_shaders = vec!["/tmp/a.glsl".into()];
+        populated.video.shader_presets = vec![ShaderPreset {
+            name: "Anime".into(),
+            shaders: vec!["/tmp/a.glsl".into()],
+        }];
+        populated.audio.output_device = Some("pipewire/test".into());
+        populated.audio.eq_presets = vec![crate::backend::CustomEqPreset {
+            name: "Warm".into(),
+            bands: [0.0; 10],
+        }];
+        populated.screenshots.directory = Some(PathBuf::from("/tmp/screenshots"));
+        populated.network.ytdl_path = Some(PathBuf::from("/usr/bin/yt-dlp"));
+        populated.network.proxy = Some("http://127.0.0.1:8080".into());
+        populated.network.user_agent = Some("Lumina Player".into());
+        populated.network.referrer = Some("https://example.com".into());
+        populated
+            .network
+            .headers
+            .insert("Authorization".into(), "Bearer test".into());
+        populated.export.directory = Some(PathBuf::from("/tmp/exports"));
+        populated.export.ffmpeg_path = Some(PathBuf::from("/usr/bin/ffmpeg"));
+        populated
+            .advanced
+            .extra_mpv_options
+            .insert("volume-max".into(), "180".into());
+        populated.profiles = vec![crate::profiles::PlaybackProfile {
+            name: "Anime".into(),
+            conditions: crate::profiles::ProfileConditions {
+                media_kind: Some(crate::library::MediaKind::Video),
+                path_patterns: vec!["*/Anime/*".into()],
+                min_height: Some(720),
+                hdr_only: true,
+                network_only: true,
+            },
+            overrides: crate::profiles::ProfileOverrides {
+                hwdec: Some(crate::backend::HwDecMode::NvDec),
+                deinterlace: Some(crate::backend::DeinterlaceMode::Auto),
+                tone_mapping: Some(crate::backend::ToneMappingMode::Spline),
+                deband: Some(true),
+                interpolation: Some(true),
+                shaders: Some(vec!["/tmp/a.glsl".into()]),
+                audio_normalization: Some(crate::backend::AudioNormalization::EbuR128),
+                eq_preset: Some(crate::backend::AudioEqPreset::Vocal),
+                speed: Some(1.25),
+                chapter_skip_mode: Some(SkipChapterMode::AutoSkip),
+                subtitle_scale: Some(1.2),
+                preferred_audio_langs: Some("ja,zh".into()),
+                preferred_subtitle_langs: Some("zh,en".into()),
+            },
+        }];
+        expected.extend(serialized_config_keys(&populated));
+
+        let missing: Vec<_> = expected.difference(&documented).cloned().collect();
+        assert!(
+            missing.is_empty(),
+            "docs/CONFIGURATION.md is missing config keys: {missing:?}"
+        );
+    }
 }
