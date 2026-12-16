@@ -3,7 +3,7 @@ use std::time::Instant;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, ClickEvent, Context, Div, FontWeight, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, div, hsla, px,
+    StatefulInteractiveElement, Styled, Window, div, hsla, px,
 };
 use gpui_component::switch::Switch;
 use gpui_kit_assets::IconName;
@@ -39,7 +39,7 @@ fn menu_row(
     label: String,
     selected: bool,
     cx: &mut Context<PlayerView>,
-    handler: impl Fn(&mut PlayerView, &mut Context<PlayerView>) + 'static,
+    handler: impl Fn(&mut PlayerView, &mut Window, &mut Context<PlayerView>) + 'static,
     palette: UiPalette,
 ) -> AnyElement {
     div()
@@ -71,9 +71,9 @@ fn menu_row(
                 }),
         )
         .child(div().flex_1().min_w(px(0.)).truncate().child(label))
-        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
             cx.stop_propagation();
-            handler(this, cx);
+            handler(this, window, cx);
         }))
         .into_any_element()
 }
@@ -120,7 +120,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     format_speed(preset),
                     selected,
                     cx,
-                    move |this, cx| {
+                    move |this, _window, cx| {
                         this.open_menu = None;
                         let events = this.controller.set_speed(preset);
                         this.apply_and_show(events, cx);
@@ -137,7 +137,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                 i18n::translate(locale, Key::Off).to_string(),
                 selected_off,
                 cx,
-                |this, cx| {
+                |this, _window, cx| {
                     this.open_menu = None;
                     let events = this.controller.set_audio_track(None);
                     this.apply_and_show(events, cx);
@@ -156,7 +156,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     label,
                     selected,
                     cx,
-                    move |this, cx| {
+                    move |this, _window, cx| {
                         this.open_menu = None;
                         let events = this.controller.set_audio_track(Some(id));
                         this.apply_and_show(events, cx);
@@ -205,7 +205,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     i18n::translate(locale, Key::AudioDeviceAuto).to_string(),
                     selected,
                     cx,
-                    |this, cx| {
+                    |this, _window, cx| {
                         let events = this.controller.set_audio_device("auto");
                         this.apply_and_show(events, cx);
                     },
@@ -228,7 +228,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                         label,
                         selected,
                         cx,
-                        move |this, cx| {
+                        move |this, _window, cx| {
                             let events = this.controller.set_audio_device(device_name.clone());
                             this.apply_and_show(events, cx);
                         },
@@ -762,7 +762,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                 .to_string(),
                 snapshot.subtitle_visible,
                 cx,
-                |this, cx| {
+                |this, _window, cx| {
                     let events = this.controller.toggle_subtitle_visibility();
                     this.apply_and_show(events, cx);
                 },
@@ -813,7 +813,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                 i18n::translate(locale, Key::Off).to_string(),
                 primary.is_none(),
                 cx,
-                |this, cx| {
+                |this, _window, cx| {
                     let events = this.controller.set_subtitle_track(None);
                     this.apply_and_show(events, cx);
                 },
@@ -830,7 +830,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     label,
                     primary == Some(id),
                     cx,
-                    move |this, cx| {
+                    move |this, _window, cx| {
                         let events = this.controller.set_subtitle_track(Some(id));
                         this.apply_and_show(events, cx);
                     },
@@ -844,7 +844,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                 i18n::translate(locale, Key::Off).to_string(),
                 secondary.is_none(),
                 cx,
-                |this, cx| {
+                |this, _window, cx| {
                     let events = this.controller.set_secondary_subtitle_track(None);
                     this.apply_and_show(events, cx);
                 },
@@ -866,7 +866,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     label,
                     secondary == Some(id),
                     cx,
-                    move |this, cx| {
+                    move |this, _window, cx| {
                         let events = this.controller.set_secondary_subtitle_track(Some(id));
                         this.apply_and_show(events, cx);
                     },
@@ -1042,7 +1042,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                 i18n::translate(locale, Key::LoadExternalSubtitle).to_string(),
                 false,
                 cx,
-                |this, cx| {
+                |this, _window, cx| {
                     this.open_menu = None;
                     this.load_subtitle_dialog(cx);
                 },
@@ -1061,7 +1061,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     label.to_string(),
                     current_codepage == value,
                     cx,
-                    move |this, cx| {
+                    move |this, _window, cx| {
                         let events = this.controller.set_subtitle_codepage(value);
                         this.apply_and_show(events, cx);
                     },
@@ -1078,7 +1078,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     label,
                     false,
                     cx,
-                    |this, cx| {
+                    |this, _window, cx| {
                         this.open_menu = None;
                         let events = this.controller.save_subtitle_delay_to_srt();
                         this.apply_and_show(events, cx);
@@ -1091,7 +1091,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                 i18n::translate(locale, Key::OnlineSubtitleSearch).to_string(),
                 false,
                 cx,
-                |this, cx| {
+                |this, _window, cx| {
                     this.open_menu = None;
                     this.pending_subtitle_search_modal = true;
                     cx.notify();
@@ -1103,10 +1103,10 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                 i18n::translate(locale, Key::OpenTranscriptSidebar).to_string(),
                 view.sidebar_tab == crate::sidebar::SidebarTab::Transcript,
                 cx,
-                |this, cx| {
+                |this, window, cx| {
                     this.open_menu = None;
                     this.sidebar_visible = true;
-                    this.set_sidebar_tab(crate::sidebar::SidebarTab::Transcript, cx);
+                    this.set_sidebar_tab(crate::sidebar::SidebarTab::Transcript, window, cx);
                 },
                 palette,
             ));
@@ -1149,7 +1149,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                 i18n::translate(locale, Key::LoadDanmaku).to_string(),
                 false,
                 cx,
-                |this, cx| {
+                |this, _window, cx| {
                     this.open_menu = None;
                     this.load_danmaku_dialog(cx);
                 },
@@ -1273,7 +1273,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     label,
                     current == Some(index),
                     cx,
-                    move |this, cx| {
+                    move |this, _window, cx| {
                         this.open_menu = None;
                         let events = this.controller.jump_to_chapter(index);
                         this.apply_and_show(events, cx);
@@ -2473,7 +2473,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     label.to_string(),
                     selected,
                     cx,
-                    move |this, cx| {
+                    move |this, _window, cx| {
                         this.open_menu = None;
                         let events = this.controller.set_hwdec(mode);
                         this.apply_and_show(events, cx);
@@ -2671,6 +2671,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
         .border_1()
         .border_color(hsla(0.0, 0.0, 1.0, 0.14))
         .shadow_2xl()
+        .on_scroll(|_, _, cx| cx.stop_propagation())
         .child(
             div()
                 .id("menu-scroll")

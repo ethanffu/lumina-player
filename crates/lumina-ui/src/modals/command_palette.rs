@@ -528,6 +528,145 @@ pub(crate) fn render_command_palette(
     )
 }
 
+/// Every command-palette shortcut action that has an explicit dispatcher arm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PaletteShortcut {
+    PlayPause,
+    SeekBackward,
+    SeekForward,
+    SeekBackwardLarge,
+    SeekForwardLarge,
+    VolumeUp,
+    VolumeDown,
+    Mute,
+    Fullscreen,
+    ExitFullscreen,
+    SpeedDown,
+    SpeedUp,
+    SpeedReset,
+    CycleSubtitle,
+    CycleSecondarySubtitle,
+    CycleAudio,
+    SubtitleDelayDown,
+    SubtitleDelayUp,
+    Stats,
+    ToggleSidebar,
+    OpenFile,
+    OpenUrl,
+    OpenSettings,
+    Next,
+    Previous,
+    Quit,
+    ChapterPrev,
+    ChapterNext,
+    AbLoop,
+    AbLoopClear,
+    Screenshot,
+    ScreenshotVideo,
+    FrameStepForward,
+    FrameStepBackward,
+    AudioDelayDown,
+    AudioDelayUp,
+    RotateVideo,
+    ToggleAlwaysOnTop,
+    AddBookmark,
+    ToggleBookmarks,
+    ToggleLyrics,
+    ToggleMiniPlayer,
+    GlobalSearch,
+    ToggleFavorite,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    CycleDeinterlace,
+    SubtitleScaleUp,
+    SubtitleScaleDown,
+    ToggleSleepTimer,
+    ToggleSubVisibility,
+    SubSeekPrev,
+    SubSeekNext,
+    ToggleDeband,
+    OpenMediaInfo,
+    SkipChapter,
+    CycleProfile,
+    LyricsOffsetDown,
+    LyricsOffsetUp,
+    ToggleSentenceRepeat,
+    CycleVideoCrop,
+    ToggleDanmaku,
+    OpenCommandPalette,
+}
+
+fn palette_shortcut_for_action(action: &str) -> Option<PaletteShortcut> {
+    Some(match action {
+        "play_pause" => PaletteShortcut::PlayPause,
+        "seek_backward" => PaletteShortcut::SeekBackward,
+        "seek_forward" => PaletteShortcut::SeekForward,
+        "seek_backward_large" => PaletteShortcut::SeekBackwardLarge,
+        "seek_forward_large" => PaletteShortcut::SeekForwardLarge,
+        "volume_up" => PaletteShortcut::VolumeUp,
+        "volume_down" => PaletteShortcut::VolumeDown,
+        "mute" => PaletteShortcut::Mute,
+        "fullscreen" => PaletteShortcut::Fullscreen,
+        "exit_fullscreen" => PaletteShortcut::ExitFullscreen,
+        "speed_down" => PaletteShortcut::SpeedDown,
+        "speed_up" => PaletteShortcut::SpeedUp,
+        "speed_reset" => PaletteShortcut::SpeedReset,
+        "cycle_subtitle" => PaletteShortcut::CycleSubtitle,
+        "cycle_secondary_subtitle" => PaletteShortcut::CycleSecondarySubtitle,
+        "cycle_audio" => PaletteShortcut::CycleAudio,
+        "subtitle_delay_down" => PaletteShortcut::SubtitleDelayDown,
+        "subtitle_delay_up" => PaletteShortcut::SubtitleDelayUp,
+        "stats" => PaletteShortcut::Stats,
+        "toggle_sidebar" => PaletteShortcut::ToggleSidebar,
+        "open_file" => PaletteShortcut::OpenFile,
+        "open_url" => PaletteShortcut::OpenUrl,
+        "open_settings" => PaletteShortcut::OpenSettings,
+        "next" => PaletteShortcut::Next,
+        "previous" => PaletteShortcut::Previous,
+        "quit" => PaletteShortcut::Quit,
+        "chapter_prev" => PaletteShortcut::ChapterPrev,
+        "chapter_next" => PaletteShortcut::ChapterNext,
+        "ab_loop" => PaletteShortcut::AbLoop,
+        "ab_loop_clear" => PaletteShortcut::AbLoopClear,
+        "screenshot" => PaletteShortcut::Screenshot,
+        "screenshot_video" => PaletteShortcut::ScreenshotVideo,
+        "frame_step_forward" => PaletteShortcut::FrameStepForward,
+        "frame_step_backward" => PaletteShortcut::FrameStepBackward,
+        "audio_delay_down" => PaletteShortcut::AudioDelayDown,
+        "audio_delay_up" => PaletteShortcut::AudioDelayUp,
+        "rotate_video" => PaletteShortcut::RotateVideo,
+        "toggle_always_on_top" => PaletteShortcut::ToggleAlwaysOnTop,
+        "add_bookmark" => PaletteShortcut::AddBookmark,
+        "toggle_bookmarks" => PaletteShortcut::ToggleBookmarks,
+        "toggle_lyrics" => PaletteShortcut::ToggleLyrics,
+        "toggle_mini_player" => PaletteShortcut::ToggleMiniPlayer,
+        "global_search" => PaletteShortcut::GlobalSearch,
+        "toggle_favorite" => PaletteShortcut::ToggleFavorite,
+        "zoom_in" => PaletteShortcut::ZoomIn,
+        "zoom_out" => PaletteShortcut::ZoomOut,
+        "zoom_reset" => PaletteShortcut::ZoomReset,
+        "cycle_deinterlace" => PaletteShortcut::CycleDeinterlace,
+        "subtitle_scale_up" => PaletteShortcut::SubtitleScaleUp,
+        "subtitle_scale_down" => PaletteShortcut::SubtitleScaleDown,
+        "toggle_sleep_timer" => PaletteShortcut::ToggleSleepTimer,
+        "toggle_sub_visibility" => PaletteShortcut::ToggleSubVisibility,
+        "sub_seek_prev" => PaletteShortcut::SubSeekPrev,
+        "sub_seek_next" => PaletteShortcut::SubSeekNext,
+        "toggle_deband" => PaletteShortcut::ToggleDeband,
+        "open_media_info" => PaletteShortcut::OpenMediaInfo,
+        "skip_chapter" => PaletteShortcut::SkipChapter,
+        "cycle_profile" => PaletteShortcut::CycleProfile,
+        "lyrics_offset_down" => PaletteShortcut::LyricsOffsetDown,
+        "lyrics_offset_up" => PaletteShortcut::LyricsOffsetUp,
+        "toggle_sentence_repeat" => PaletteShortcut::ToggleSentenceRepeat,
+        "cycle_video_crop" => PaletteShortcut::CycleVideoCrop,
+        "toggle_danmaku" => PaletteShortcut::ToggleDanmaku,
+        "open_command_palette" => PaletteShortcut::OpenCommandPalette,
+        _ => return None,
+    })
+}
+
 impl PlayerView {
     pub(crate) fn open_command_palette_modal(
         &mut self,
@@ -710,20 +849,24 @@ impl PlayerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let events = match action {
-            "play_pause" => self.controller.toggle_pause(),
-            "seek_backward" => self.controller.seek_relative(-5.0),
-            "seek_forward" => self.controller.seek_relative(5.0),
-            "seek_backward_large" => self.controller.seek_relative(-30.0),
-            "seek_forward_large" => self.controller.seek_relative(30.0),
-            "volume_up" => self
+        let Some(shortcut) = palette_shortcut_for_action(action) else {
+            tracing::debug!(%action, "unmapped command palette action");
+            return;
+        };
+        let events = match shortcut {
+            PaletteShortcut::PlayPause => self.controller.toggle_pause(),
+            PaletteShortcut::SeekBackward => self.controller.seek_relative(-5.0),
+            PaletteShortcut::SeekForward => self.controller.seek_relative(5.0),
+            PaletteShortcut::SeekBackwardLarge => self.controller.seek_relative(-30.0),
+            PaletteShortcut::SeekForwardLarge => self.controller.seek_relative(30.0),
+            PaletteShortcut::VolumeUp => self
                 .controller
                 .adjust_volume(lumina_core::backend::VOLUME_STEP),
-            "volume_down" => self
+            PaletteShortcut::VolumeDown => self
                 .controller
                 .adjust_volume(-lumina_core::backend::VOLUME_STEP),
-            "mute" => self.controller.toggle_mute(),
-            "fullscreen" => {
+            PaletteShortcut::Mute => self.controller.toggle_mute(),
+            PaletteShortcut::Fullscreen => {
                 if self.mini_mode {
                     self.exit_mini_player(window, cx);
                 }
@@ -731,7 +874,7 @@ impl PlayerView {
                 self.show_controls(cx);
                 Vec::new()
             }
-            "exit_fullscreen" => {
+            PaletteShortcut::ExitFullscreen => {
                 if self.context_menu.take().is_some() {
                     cx.notify();
                 } else if window.is_fullscreen() {
@@ -745,6 +888,7 @@ impl PlayerView {
                     self.exit_mini_player(window, cx);
                 } else if self.sidebar_visible {
                     self.sidebar_visible = false;
+                    self.clear_library_thumbnails(window);
                     cx.notify();
                 } else if self.show_stats {
                     self.show_stats = false;
@@ -752,118 +896,137 @@ impl PlayerView {
                 }
                 Vec::new()
             }
-            "speed_down" => self
+            PaletteShortcut::SpeedDown => self
                 .controller
                 .adjust_speed(-lumina_core::backend::SPEED_STEP),
-            "speed_up" => self
+            PaletteShortcut::SpeedUp => self
                 .controller
                 .adjust_speed(lumina_core::backend::SPEED_STEP),
-            "speed_reset" => self.controller.reset_speed(),
-            "cycle_subtitle" => self.controller.cycle_subtitle_track(),
-            "cycle_secondary_subtitle" => self.controller.cycle_secondary_subtitle_track(),
-            "cycle_audio" => self.controller.cycle_audio_track(),
-            "subtitle_delay_down" => {
+            PaletteShortcut::SpeedReset => self.controller.reset_speed(),
+            PaletteShortcut::CycleSubtitle => self.controller.cycle_subtitle_track(),
+            PaletteShortcut::CycleSecondarySubtitle => {
+                self.controller.cycle_secondary_subtitle_track()
+            }
+            PaletteShortcut::CycleAudio => self.controller.cycle_audio_track(),
+            PaletteShortcut::SubtitleDelayDown => {
                 let step = self.controller.config().subtitles.delay_step;
                 self.controller.adjust_subtitle_delay(-step)
             }
-            "subtitle_delay_up" => {
+            PaletteShortcut::SubtitleDelayUp => {
                 let step = self.controller.config().subtitles.delay_step;
                 self.controller.adjust_subtitle_delay(step)
             }
-            "stats" => {
+            PaletteShortcut::Stats => {
                 self.action_toggle_stats(cx);
                 Vec::new()
             }
-            "toggle_sidebar" => {
-                self.toggle_sidebar(cx);
+            PaletteShortcut::ToggleSidebar => {
+                self.toggle_sidebar(window, cx);
                 Vec::new()
             }
-            "open_file" => {
+            PaletteShortcut::OpenFile => {
                 self.open_file_dialog(cx);
                 Vec::new()
             }
-            "open_url" => {
+            PaletteShortcut::OpenUrl => {
                 self.open_url_modal(window, cx);
                 Vec::new()
             }
-            "open_settings" => {
+            PaletteShortcut::OpenSettings => {
                 self.open_settings_modal(window, cx);
                 Vec::new()
             }
-            "next" => self.controller.next_track(),
-            "previous" => self.controller.previous_track(),
-            "quit" => {
+            PaletteShortcut::Next => self.controller.next_track(),
+            PaletteShortcut::Previous => self.controller.previous_track(),
+            PaletteShortcut::Quit => {
                 self.shutdown(Some(window));
                 window.remove_window();
                 cx.quit();
                 Vec::new()
             }
-            "chapter_prev" => self.controller.previous_chapter(),
-            "chapter_next" => self.controller.next_chapter(),
-            "ab_loop" => self.controller.cycle_ab_loop(),
-            "ab_loop_clear" => self.controller.clear_ab_loop(),
-            "screenshot" => self
+            PaletteShortcut::ChapterPrev => self.controller.previous_chapter(),
+            PaletteShortcut::ChapterNext => self.controller.next_chapter(),
+            PaletteShortcut::AbLoop => self.controller.cycle_ab_loop(),
+            PaletteShortcut::AbLoopClear => self.controller.clear_ab_loop(),
+            PaletteShortcut::Screenshot => self
                 .controller
                 .take_screenshot(lumina_core::ScreenshotMode::Subtitles),
-            "screenshot_video" => self
+            PaletteShortcut::ScreenshotVideo => self
                 .controller
                 .take_screenshot(lumina_core::ScreenshotMode::Video),
-            "frame_step_forward" => self.controller.frame_step_forward(),
-            "frame_step_backward" => self.controller.frame_step_backward(),
-            "audio_delay_down" => self
+            PaletteShortcut::FrameStepForward => self.controller.frame_step_forward(),
+            PaletteShortcut::FrameStepBackward => self.controller.frame_step_backward(),
+            PaletteShortcut::AudioDelayDown => self
                 .controller
                 .adjust_audio_delay(-lumina_core::backend::AUDIO_DELAY_STEP_SECS),
-            "audio_delay_up" => self
+            PaletteShortcut::AudioDelayUp => self
                 .controller
                 .adjust_audio_delay(lumina_core::backend::AUDIO_DELAY_STEP_SECS),
-            "rotate_video" => self.controller.rotate_video(),
-            "toggle_always_on_top" => {
+            PaletteShortcut::RotateVideo => self.controller.rotate_video(),
+            PaletteShortcut::ToggleAlwaysOnTop => {
                 self.toggle_always_on_top(window, cx);
                 Vec::new()
             }
-            "add_bookmark" => self.controller.add_bookmark(None),
-            "toggle_bookmarks" => {
+            PaletteShortcut::AddBookmark => self.controller.add_bookmark(None),
+            PaletteShortcut::ToggleBookmarks => {
                 self.toggle_menu(MenuKind::Bookmarks, cx);
                 Vec::new()
             }
-            "toggle_lyrics" => {
+            PaletteShortcut::ToggleLyrics => {
                 self.action_toggle_lyrics(cx);
                 Vec::new()
             }
-            "toggle_mini_player" => {
+            PaletteShortcut::ToggleMiniPlayer => {
                 self.toggle_mini_player(window, cx);
                 Vec::new()
             }
-            "global_search" => {
+            PaletteShortcut::GlobalSearch => {
                 self.open_global_search_modal(window, cx);
                 Vec::new()
             }
-            "toggle_favorite" => self.controller.toggle_current_favorite(),
-            "zoom_in" => self
+            PaletteShortcut::ToggleFavorite => self.controller.toggle_current_favorite(),
+            PaletteShortcut::ZoomIn => self
                 .controller
                 .adjust_video_zoom(lumina_core::VIDEO_ZOOM_STEP),
-            "zoom_out" => self
+            PaletteShortcut::ZoomOut => self
                 .controller
                 .adjust_video_zoom(-lumina_core::VIDEO_ZOOM_STEP),
-            "zoom_reset" => self.controller.reset_video_zoom(),
-            "cycle_deinterlace" => self.controller.cycle_deinterlace(),
-            "subtitle_scale_up" => self.controller.adjust_subtitle_scale(0.1),
-            "subtitle_scale_down" => self.controller.adjust_subtitle_scale(-0.1),
-            "toggle_sleep_timer" => {
+            PaletteShortcut::ZoomReset => self.controller.reset_video_zoom(),
+            PaletteShortcut::CycleDeinterlace => self.controller.cycle_deinterlace(),
+            PaletteShortcut::SubtitleScaleUp => self.controller.adjust_subtitle_scale(0.1),
+            PaletteShortcut::SubtitleScaleDown => self.controller.adjust_subtitle_scale(-0.1),
+            PaletteShortcut::ToggleSleepTimer => {
                 self.toggle_menu(MenuKind::SleepTimer, cx);
                 Vec::new()
             }
-            "toggle_sub_visibility" => self.controller.toggle_subtitle_visibility(),
-            "sub_seek_prev" => self.controller.seek_prev_subtitle(),
-            "sub_seek_next" => self.controller.seek_next_subtitle(),
-            "toggle_deband" => self.controller.toggle_deband(),
-            "open_media_info" => {
+            PaletteShortcut::ToggleSubVisibility => self.controller.toggle_subtitle_visibility(),
+            PaletteShortcut::SubSeekPrev => self.controller.seek_prev_subtitle(),
+            PaletteShortcut::SubSeekNext => self.controller.seek_next_subtitle(),
+            PaletteShortcut::ToggleDeband => self.controller.toggle_deband(),
+            PaletteShortcut::OpenMediaInfo => {
                 self.open_media_info_modal(window, cx);
                 Vec::new()
             }
-            "skip_chapter" => self.controller.skip_active_chapter(),
-            "cycle_profile" => self.controller.cycle_profile(),
-            _ => Vec::new(),
+            PaletteShortcut::SkipChapter => self.controller.skip_active_chapter(),
+            PaletteShortcut::CycleProfile => self.controller.cycle_profile(),
+            PaletteShortcut::LyricsOffsetDown => {
+                self.action_adjust_lyrics_offset(-0.5, cx);
+                Vec::new()
+            }
+            PaletteShortcut::LyricsOffsetUp => {
+                self.action_adjust_lyrics_offset(0.5, cx);
+                Vec::new()
+            }
+            PaletteShortcut::ToggleSentenceRepeat => self.controller.toggle_sentence_repeat(),
+            PaletteShortcut::CycleVideoCrop => self.controller.cycle_video_crop(),
+            PaletteShortcut::ToggleDanmaku => {
+                self.action_toggle_danmaku(cx);
+                Vec::new()
+            }
+            PaletteShortcut::OpenCommandPalette => {
+                self.open_command_palette_modal(window, cx);
+                Vec::new()
+            }
         };
         if !events.is_empty() {
             self.apply_and_show(events, cx);
@@ -917,5 +1080,36 @@ mod tests {
         assert_eq!(indices[0], 1);
         assert_eq!(format_palette_chord("ctrl-shift-p"), "Ctrl+Shift+P");
         assert_eq!(format_palette_chord("space"), "Space");
+    }
+
+    #[test]
+    fn every_action_label_has_a_palette_dispatcher() {
+        for (action, _) in crate::modals::ACTION_LABELS {
+            assert!(
+                palette_shortcut_for_action(action).is_some(),
+                "missing command palette dispatcher for {action}"
+            );
+        }
+        assert_eq!(
+            palette_shortcut_for_action("lyrics_offset_down"),
+            Some(PaletteShortcut::LyricsOffsetDown)
+        );
+        assert_eq!(
+            palette_shortcut_for_action("lyrics_offset_up"),
+            Some(PaletteShortcut::LyricsOffsetUp)
+        );
+        assert_eq!(
+            palette_shortcut_for_action("toggle_sentence_repeat"),
+            Some(PaletteShortcut::ToggleSentenceRepeat)
+        );
+        assert_eq!(
+            palette_shortcut_for_action("cycle_video_crop"),
+            Some(PaletteShortcut::CycleVideoCrop)
+        );
+        assert_eq!(
+            palette_shortcut_for_action("toggle_danmaku"),
+            Some(PaletteShortcut::ToggleDanmaku)
+        );
+        assert_eq!(palette_shortcut_for_action("not_an_action"), None);
     }
 }

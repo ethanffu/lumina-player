@@ -129,9 +129,15 @@ mod imp {
                 return Err(std::io::Error::last_os_error().to_string());
             }
             // O_RDWR keeps a writer reference so the helper mpv never blocks on
-            // open and reads become EAGAIN instead of EOF.
+            // open and reads become EAGAIN instead of EOF. O_CLOEXEC prevents
+            // the descriptor leaking into child processes.
             // SAFETY: valid path string and flags.
-            let fd = unsafe { libc::open(c_path.as_ptr(), libc::O_RDWR | libc::O_NONBLOCK) };
+            let fd = unsafe {
+                libc::open(
+                    c_path.as_ptr(),
+                    libc::O_RDWR | libc::O_NONBLOCK | libc::O_CLOEXEC,
+                )
+            };
             if fd < 0 {
                 let err = std::io::Error::last_os_error().to_string();
                 let _ = std::fs::remove_file(&path);
@@ -200,6 +206,20 @@ mod imp {
         /// instead of deadlocking. Any buffered audio is discarded afterwards
         /// by the caller as part of the control transition.
         fn with_drain<R>(&self, command: impl FnOnce() -> R) -> R {
+            struct DrainGuard {
+                stop: Arc<AtomicBool>,
+                handle: Option<JoinHandle<()>>,
+            }
+
+            impl Drop for DrainGuard {
+                fn drop(&mut self) {
+                    self.stop.store(true, Ordering::Relaxed);
+                    if let Some(handle) = self.handle.take() {
+                        let _ = handle.join();
+                    }
+                }
+            }
+
             let stop = Arc::new(AtomicBool::new(false));
             let stop_drain = stop.clone();
             let fd = self.fd;
@@ -219,9 +239,12 @@ mod imp {
                     }
                 }
             });
+            let guard = DrainGuard {
+                stop,
+                handle: Some(drainer),
+            };
             let result = command();
-            stop.store(true, Ordering::Relaxed);
-            let _ = drainer.join();
+            drop(guard);
             result
         }
     }
@@ -237,8 +260,10 @@ mod imp {
     }
 
     struct AnalyzerSession {
-        fifo: Option<Fifo>,
+        // `mpv` must be destroyed while the FIFO reader is still open; the
+        // explicit Drop impl below uses `Fifo::with_drain` to do so.
         mpv: Option<Mpv>,
+        fifo: Option<Fifo>,
         loaded: bool,
         playing: bool,
         speed: f64,
@@ -248,11 +273,23 @@ mod imp {
         last_tick: Instant,
     }
 
+    impl Drop for AnalyzerSession {
+        fn drop(&mut self) {
+            if let Some(mpv) = self.mpv.take() {
+                if let Some(fifo) = &self.fifo {
+                    fifo.with_drain(|| drop(mpv));
+                } else {
+                    drop(mpv);
+                }
+            }
+        }
+    }
+
     impl AnalyzerSession {
         fn new() -> Self {
             Self {
-                fifo: None,
                 mpv: None,
+                fifo: None,
                 loaded: false,
                 playing: false,
                 speed: 1.0,
@@ -455,9 +492,7 @@ mod imp {
                 .as_secs_f32()
                 .clamp(0.0, 0.1);
             self.last_tick = now;
-            self.credit_frames = (self.credit_frames
-                + elapsed * SAMPLE_RATE as f32 * self.speed as f32)
-                .min(MAX_CREDIT_FRAMES);
+            self.credit_frames = advance_credit_frames(self.credit_frames, elapsed);
             let available_frames = self.credit_frames.floor().max(0.0) as usize;
             if available_frames == 0 {
                 return;
@@ -478,6 +513,13 @@ mod imp {
             self.pending.drain(..complete);
             exchange.publish_frame(frame);
         }
+    }
+
+    /// Advance the output-frame read credit by one tick. The auxiliary mpv
+    /// decoder always emits 48 kHz PCM in wall-clock time, even when its
+    /// `speed` property is not 1.0, so playback speed must not be applied here.
+    fn advance_credit_frames(credit_frames: f32, elapsed_secs: f32) -> f32 {
+        (credit_frames + elapsed_secs * SAMPLE_RATE as f32).min(MAX_CREDIT_FRAMES)
     }
 
     fn worker_loop(rx: Receiver<AnalysisCommand>, exchange: AudioAnalysisExchange) {
@@ -533,6 +575,29 @@ mod imp {
                     }
                 }
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn credit_advances_at_output_sample_rate_without_speed_multiplier() {
+            let credit = advance_credit_frames(0.0, 0.01);
+            assert!((credit - 480.0).abs() < 0.001);
+            let capped = advance_credit_frames(0.0, 1.0);
+            assert_eq!(capped, MAX_CREDIT_FRAMES);
+        }
+
+        #[test]
+        fn drain_guard_joins_worker_on_panic() {
+            let fifo = Fifo::create().expect("create FIFO");
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                fifo.with_drain(|| panic!("simulated command panic"));
+            }));
+            assert!(result.is_err());
+            drop(fifo);
         }
     }
 }

@@ -9,16 +9,48 @@
 //! BGRA pixels are then read back asynchronously through two pixel-pack
 //! buffers (PBOs) into the [`FrameExchange`].
 
-use std::ffi::c_void;
+use std::ffi::{CStr, c_void};
+use std::marker::PhantomData;
+use std::os::raw::{c_char, c_int};
 use std::ptr;
 use std::sync::{Arc, OnceLock};
 
 use gl::types::{GLbitfield, GLenum, GLint, GLsizei, GLsizeiptr, GLuint};
 use khronos_egl as egl;
 use libmpv2::Mpv;
-use libmpv2::render::{OpenGLInitParams, RenderContext, RenderParam, RenderParamApiType};
+use libmpv2_sys as sys;
 
 use crate::frame::{FrameExchange, PixelFormat, VideoFrame};
+
+type UpdateCallback = Box<dyn Fn() + Send + Sync + 'static>;
+
+fn render_param(type_: sys::mpv_render_param_type, data: *mut c_void) -> sys::mpv_render_param {
+    sys::mpv_render_param { type_, data }
+}
+
+unsafe extern "C" fn egl_update_callback(ctx: *mut c_void) {
+    if ctx.is_null() {
+        return;
+    }
+    // SAFETY: `ctx` is the `UpdateCallback` box leaked in `EglRenderer::new`,
+    // which stays alive until after the callback is unregistered in `Drop`.
+    let callback = unsafe { &*(ctx as *const UpdateCallback) };
+    // Never allow a Rust panic to unwind across the FFI boundary into libmpv.
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(callback));
+}
+
+unsafe extern "C" fn gl_get_proc_address(ctx: *mut c_void, name: *const c_char) -> *mut c_void {
+    if ctx.is_null() || name.is_null() {
+        return ptr::null_mut();
+    }
+    // SAFETY: `ctx` points to the boxed `GlProcLoader` stored in `EglRenderer`,
+    // which outlives the render context; `name` is a NUL-terminated GL symbol.
+    let loader = unsafe { &*(ctx as *const GlProcLoader) };
+    let Ok(name) = (unsafe { CStr::from_ptr(name) }).to_str() else {
+        return ptr::null_mut();
+    };
+    loader.get(name)
+}
 
 /// `EGL_PLATFORM_SURFACELESS_MESA` from `egl_mesa_platform_surfaceless.h`.
 const EGL_PLATFORM_SURFACELESS_MESA: egl::Enum = 0x31DD;
@@ -62,7 +94,7 @@ impl EglCore {
     }
 }
 
-/// Cloneable loader handed to libmpv's `OpenGLInitParams`.
+/// Cloneable loader handed to libmpv's OpenGL render initializer.
 #[derive(Clone)]
 pub struct GlProcLoader {
     core: Arc<EglCore>,
@@ -74,8 +106,37 @@ impl GlProcLoader {
     }
 }
 
-fn gl_get_proc_address(ctx: &GlProcLoader, name: &str) -> *mut c_void {
-    ctx.get(name)
+fn first_missing_gl_symbol() -> Option<&'static str> {
+    macro_rules! check {
+        ($symbol:ident) => {
+            if !gl::$symbol::is_loaded() {
+                return Some(stringify!($symbol));
+            }
+        };
+    }
+    check!(GetString);
+    check!(GenFramebuffers);
+    check!(BindFramebuffer);
+    check!(DeleteFramebuffers);
+    check!(FramebufferTexture2D);
+    check!(CheckFramebufferStatus);
+    check!(ReadBuffer);
+    check!(GenTextures);
+    check!(BindTexture);
+    check!(TexParameteri);
+    check!(TexImage2D);
+    check!(DeleteTextures);
+    check!(GenBuffers);
+    check!(BindBuffer);
+    check!(BufferData);
+    check!(DeleteBuffers);
+    check!(MapBufferRange);
+    check!(UnmapBuffer);
+    check!(PixelStorei);
+    check!(Viewport);
+    check!(GetError);
+    check!(ReadPixels);
+    None
 }
 
 /// Owns the headless EGL display and OpenGL context (kept current on the
@@ -123,102 +184,13 @@ impl EglHeadless {
             .map_err(|err| format!("eglInitialize failed: {err:?}"))?;
         tracing::debug!(major, minor, "EGL display initialized");
 
-        core.egl
-            .bind_api(egl::OPENGL_API)
-            .map_err(|err| format!("eglBindAPI(OPENGL_API) failed: {err:?}"))?;
-
-        let preferred_config = [
-            egl::SURFACE_TYPE,
-            egl::PBUFFER_BIT,
-            egl::RENDERABLE_TYPE,
-            egl::OPENGL_BIT,
-            egl::RED_SIZE,
-            8,
-            egl::GREEN_SIZE,
-            8,
-            egl::BLUE_SIZE,
-            8,
-            egl::ALPHA_SIZE,
-            8,
-            egl::NONE,
-        ];
-        let config = match core
-            .egl
-            .choose_first_config(display, &preferred_config)
-            .map_err(|err| format!("eglChooseConfig failed: {err:?}"))?
-        {
-            Some(config) => config,
-            None => core
-                .egl
-                .choose_first_config(display, &[egl::RENDERABLE_TYPE, egl::OPENGL_BIT, egl::NONE])
-                .map_err(|err| format!("eglChooseConfig fallback failed: {err:?}"))?
-                .ok_or_else(|| "no EGL config with OpenGL support".to_string())?,
-        };
-
-        let context_attempts: [&[egl::Int]; 2] = [
-            &[
-                egl::CONTEXT_MAJOR_VERSION,
-                3,
-                egl::CONTEXT_MINOR_VERSION,
-                3,
-                egl::CONTEXT_OPENGL_PROFILE_MASK,
-                egl::CONTEXT_OPENGL_CORE_PROFILE_BIT,
-                egl::NONE,
-            ],
-            &[
-                egl::CONTEXT_MAJOR_VERSION,
-                2,
-                egl::CONTEXT_MINOR_VERSION,
-                1,
-                egl::NONE,
-            ],
-        ];
-        let mut context = None;
-        let mut last_error = None;
-        for attributes in context_attempts {
-            match core.egl.create_context(display, config, None, attributes) {
-                Ok(created) => {
-                    context = Some(created);
-                    break;
-                }
-                Err(err) => last_error = Some(err),
-            }
-        }
-        let context = context.ok_or_else(|| {
-            format!("eglCreateContext failed (OpenGL 3.3 and 2.1): {last_error:?}")
-        })?;
-
-        // Surfaceless contexts are supported by EGL_KHR_surfaceless_context on
-        // Mesa and NVIDIA; otherwise fall back to a tiny pbuffer.
-        let mut surface = None;
-        if let Err(err) = core.egl.make_current(display, None, None, Some(context)) {
-            tracing::debug!(
-                ?err,
-                "surfaceless eglMakeCurrent failed; creating a 1x1 pbuffer"
-            );
-            let pbuffer = match core.egl.create_pbuffer_surface(
-                display,
-                config,
-                &[egl::WIDTH, 1, egl::HEIGHT, 1, egl::NONE],
-            ) {
-                Ok(pbuffer) => pbuffer,
-                Err(err) => {
-                    let _ = core.egl.destroy_context(display, context);
-                    let _ = core.egl.terminate(display);
-                    return Err(format!("eglCreatePbufferSurface failed: {err:?}"));
-                }
-            };
-            if let Err(err) =
-                core.egl
-                    .make_current(display, Some(pbuffer), Some(pbuffer), Some(context))
-            {
-                let _ = core.egl.destroy_surface(display, pbuffer);
-                let _ = core.egl.destroy_context(display, context);
+        let (context, surface) = match initialize_egl_objects(&core, display) {
+            Ok(objects) => objects,
+            Err(err) => {
                 let _ = core.egl.terminate(display);
-                return Err(format!("eglMakeCurrent(pbuffer) failed: {err:?}"));
+                return Err(err);
             }
-            surface = Some(pbuffer);
-        }
+        };
 
         let headless = Self {
             core,
@@ -229,6 +201,12 @@ impl EglHeadless {
         let loader = headless.loader();
         // The EGL context is current on this thread while GL entry points load.
         gl::load_with(|symbol| loader.get(symbol));
+        if let Some(missing) = first_missing_gl_symbol() {
+            // Drop runs while the context is still current.
+            return Err(format!(
+                "headless OpenGL context is missing required symbol {missing}"
+            ));
+        }
         let version = unsafe { gl_string(gl::VERSION) };
         let renderer = unsafe { gl_string(gl::RENDERER) };
         tracing::debug!(?version, ?renderer, "headless OpenGL context ready");
@@ -244,6 +222,106 @@ impl EglHeadless {
             core: self.core.clone(),
         }
     }
+}
+
+fn initialize_egl_objects(
+    core: &EglCore,
+    display: egl::Display,
+) -> Result<(egl::Context, Option<egl::Surface>), String> {
+    core.egl
+        .bind_api(egl::OPENGL_API)
+        .map_err(|err| format!("eglBindAPI(OPENGL_API) failed: {err:?}"))?;
+
+    let preferred_config = [
+        egl::SURFACE_TYPE,
+        egl::PBUFFER_BIT,
+        egl::RENDERABLE_TYPE,
+        egl::OPENGL_BIT,
+        egl::RED_SIZE,
+        8,
+        egl::GREEN_SIZE,
+        8,
+        egl::BLUE_SIZE,
+        8,
+        egl::ALPHA_SIZE,
+        8,
+        egl::NONE,
+    ];
+    let config = match core
+        .egl
+        .choose_first_config(display, &preferred_config)
+        .map_err(|err| format!("eglChooseConfig failed: {err:?}"))?
+    {
+        Some(config) => config,
+        None => core
+            .egl
+            .choose_first_config(display, &[egl::RENDERABLE_TYPE, egl::OPENGL_BIT, egl::NONE])
+            .map_err(|err| format!("eglChooseConfig fallback failed: {err:?}"))?
+            .ok_or_else(|| "no EGL config with OpenGL support".to_string())?,
+    };
+
+    let context_attempts: [&[egl::Int]; 2] = [
+        &[
+            egl::CONTEXT_MAJOR_VERSION,
+            3,
+            egl::CONTEXT_MINOR_VERSION,
+            3,
+            egl::CONTEXT_OPENGL_PROFILE_MASK,
+            egl::CONTEXT_OPENGL_CORE_PROFILE_BIT,
+            egl::NONE,
+        ],
+        &[
+            egl::CONTEXT_MAJOR_VERSION,
+            2,
+            egl::CONTEXT_MINOR_VERSION,
+            1,
+            egl::NONE,
+        ],
+    ];
+    let mut context = None;
+    let mut last_error = None;
+    for attributes in context_attempts {
+        match core.egl.create_context(display, config, None, attributes) {
+            Ok(created) => {
+                context = Some(created);
+                break;
+            }
+            Err(err) => last_error = Some(err),
+        }
+    }
+    let context = context
+        .ok_or_else(|| format!("eglCreateContext failed (OpenGL 3.3 and 2.1): {last_error:?}"))?;
+
+    // Surfaceless contexts are supported by EGL_KHR_surfaceless_context on
+    // Mesa and NVIDIA; otherwise fall back to a tiny pbuffer.
+    let mut surface = None;
+    if let Err(err) = core.egl.make_current(display, None, None, Some(context)) {
+        tracing::debug!(
+            ?err,
+            "surfaceless eglMakeCurrent failed; creating a 1x1 pbuffer"
+        );
+        let pbuffer = match core.egl.create_pbuffer_surface(
+            display,
+            config,
+            &[egl::WIDTH, 1, egl::HEIGHT, 1, egl::NONE],
+        ) {
+            Ok(pbuffer) => pbuffer,
+            Err(err) => {
+                let _ = core.egl.destroy_context(display, context);
+                return Err(format!("eglCreatePbufferSurface failed: {err:?}"));
+            }
+        };
+        if let Err(err) =
+            core.egl
+                .make_current(display, Some(pbuffer), Some(pbuffer), Some(context))
+        {
+            let _ = core.egl.destroy_surface(display, pbuffer);
+            let _ = core.egl.destroy_context(display, context);
+            return Err(format!("eglMakeCurrent(pbuffer) failed: {err:?}"));
+        }
+        surface = Some(pbuffer);
+    }
+    Ok((context, surface))
 }
 
 unsafe fn gl_string(name: GLenum) -> Option<String> {
@@ -386,7 +464,10 @@ pub struct EglRenderer<'a> {
     // Field order is significant for Drop: GL objects first, then the mpv
     // render context (needs the GL context current), then EGL itself.
     resources: Option<GlResources>,
-    render_ctx: RenderContext<'a>,
+    ctx: *mut sys::mpv_render_context,
+    callback: *mut UpdateCallback,
+    _loader: Box<GlProcLoader>,
+    _marker: PhantomData<&'a Mpv>,
     gl_ctx: EglHeadless,
     width: u32,
     height: u32,
@@ -402,31 +483,70 @@ impl<'a> EglRenderer<'a> {
         mpv: &'a Mpv,
         width: u32,
         height: u32,
-        on_update: impl Fn() + Send + 'static,
+        on_update: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self, String> {
         let (width, height) = sanitize_dimensions(width, height);
         let gl_ctx = EglHeadless::new()?;
         let resources = GlResources::new(width, height)?;
-        let loader = gl_ctx.loader();
-        let mut render_ctx = mpv
-            .create_render_context(vec![
-                RenderParam::ApiType(RenderParamApiType::OpenGl),
-                RenderParam::InitParams(OpenGLInitParams {
-                    get_proc_address: gl_get_proc_address,
-                    ctx: loader,
-                }),
-            ])
-            .map_err(|err| format!("failed to create mpv OpenGL render context: {err}"))?;
-        render_ctx.set_update_callback(on_update);
+        let loader = Box::new(gl_ctx.loader());
+        let mut init_params = sys::mpv_opengl_init_params {
+            get_proc_address: Some(gl_get_proc_address),
+            get_proc_address_ctx: (&*loader as *const GlProcLoader) as *mut GlProcLoader
+                as *mut c_void,
+        };
+        let mut params = [
+            render_param(
+                sys::mpv_render_param_type_MPV_RENDER_PARAM_API_TYPE,
+                sys::MPV_RENDER_API_TYPE_OPENGL.as_ptr() as *mut c_void,
+            ),
+            render_param(
+                sys::mpv_render_param_type_MPV_RENDER_PARAM_OPENGL_INIT_PARAMS,
+                (&mut init_params as *mut sys::mpv_opengl_init_params).cast::<c_void>(),
+            ),
+            render_param(0, ptr::null_mut()),
+        ];
+        let mut ctx: *mut sys::mpv_render_context = ptr::null_mut();
+        // SAFETY: valid mpv handle; `params` is terminated and its pointed-to
+        // structures stay alive for the duration of the call.
+        let err = unsafe {
+            sys::mpv_render_context_create(&mut ctx, mpv.ctx.as_ptr(), params.as_mut_ptr())
+        };
+        if err < 0 || ctx.is_null() {
+            return Err(format!(
+                "failed to create mpv OpenGL render context: {}",
+                sys::mpv_error_str(err)
+            ));
+        }
+        let callback_box: UpdateCallback = Box::new(on_update);
+        let callback: *mut UpdateCallback = Box::into_raw(Box::new(callback_box));
+        // SAFETY: `ctx` is a valid render context; callback stays alive until
+        // after it is unregistered in `Drop`.
+        unsafe {
+            sys::mpv_render_context_set_update_callback(
+                ctx,
+                Some(egl_update_callback),
+                callback.cast::<c_void>(),
+            );
+        }
         Ok(Self {
             resources: Some(resources),
-            render_ctx,
+            ctx,
+            callback,
+            _loader: loader,
+            _marker: PhantomData,
             gl_ctx,
             width,
             height,
             next_pbo: 0,
             pending: None,
         })
+    }
+
+    fn report_swap(&self) {
+        if !self.ctx.is_null() {
+            // SAFETY: `ctx` is a live render context until dropped.
+            unsafe { sys::mpv_render_context_report_swap(self.ctx) };
+        }
     }
 
     pub fn kind(&self) -> &'static str {
@@ -455,7 +575,7 @@ impl<'a> EglRenderer<'a> {
         if self.pending.take().is_some() {
             // Complete the swap for the discarded in-flight frame so mpv does
             // not stall waiting for the previous readback to be acknowledged.
-            self.render_ctx.report_swap();
+            self.report_swap();
         }
         self.next_pbo = 0;
         let _ = &self.gl_ctx;
@@ -476,12 +596,12 @@ impl<'a> EglRenderer<'a> {
             return Ok(());
         };
         let Some(resources) = self.resources.as_ref() else {
-            self.render_ctx.report_swap();
+            self.report_swap();
             return Ok(());
         };
         if pending.width != resources.width || pending.height != resources.height {
             // Target was resized while this readback was in flight.
-            self.render_ctx.report_swap();
+            self.report_swap();
             return Ok(());
         }
         let byte_len = resources.byte_len;
@@ -497,6 +617,7 @@ impl<'a> EglRenderer<'a> {
             );
             if mapped.is_null() {
                 gl::BindBuffer(gl::PIXEL_PACK_BUFFER, 0);
+                self.report_swap();
                 return Err("glMapBufferRange returned null during PBO readback".to_string());
             }
             let mut pixels = frames.acquire_buffer(byte_len);
@@ -505,7 +626,7 @@ impl<'a> EglRenderer<'a> {
             gl::BindBuffer(gl::PIXEL_PACK_BUFFER, 0);
             pixels
         };
-        self.render_ctx.report_swap();
+        self.report_swap();
         let frame = VideoFrame::new(
             pending.width,
             pending.height,
@@ -550,9 +671,33 @@ impl<'a> EglRenderer<'a> {
                 gl::BindFramebuffer(gl::FRAMEBUFFER, fbo);
                 gl::Viewport(0, 0, width as GLint, height as GLint);
             }
-            self.render_ctx
-                .render::<GlProcLoader>(fbo as i32, width as i32, height as i32, false)
-                .map_err(|err| format!("mpv OpenGL render failed: {err}"))?;
+            let mut fbo_param = sys::mpv_opengl_fbo {
+                fbo: fbo as c_int,
+                w: width as c_int,
+                h: height as c_int,
+                internal_format: gl::RGBA8 as c_int,
+            };
+            let mut flip_y: c_int = 0;
+            let mut params = [
+                render_param(
+                    sys::mpv_render_param_type_MPV_RENDER_PARAM_OPENGL_FBO,
+                    (&mut fbo_param as *mut sys::mpv_opengl_fbo).cast::<c_void>(),
+                ),
+                render_param(
+                    sys::mpv_render_param_type_MPV_RENDER_PARAM_FLIP_Y,
+                    (&mut flip_y as *mut c_int).cast::<c_void>(),
+                ),
+                render_param(0, ptr::null_mut()),
+            ];
+            // SAFETY: `self.ctx` is valid, `params` is terminated and all
+            // pointed-to values live for the duration of the call.
+            let err = unsafe { sys::mpv_render_context_render(self.ctx, params.as_mut_ptr()) };
+            if err < 0 {
+                return Err(format!(
+                    "mpv OpenGL render failed: {}",
+                    sys::mpv_error_str(err)
+                ));
+            }
         }
 
         let current_pbo = self.next_pbo;
@@ -580,6 +725,7 @@ impl<'a> EglRenderer<'a> {
             gl::BindBuffer(gl::PIXEL_PACK_BUFFER, 0);
             gl::BindFramebuffer(gl::READ_FRAMEBUFFER, 0);
             if error != gl::NO_ERROR {
+                self.report_swap();
                 return Err(format!(
                     "glReadPixels into PBO failed (GL error 0x{error:x})"
                 ));
@@ -592,5 +738,61 @@ impl<'a> EglRenderer<'a> {
             height,
         });
         Ok(())
+    }
+}
+
+impl Drop for EglRenderer<'_> {
+    fn drop(&mut self) {
+        // Preserve the required teardown order: GL objects while the context
+        // is current, unregister the mpv update callback, free the mpv render
+        // context, then release the callback allocation. `gl_ctx` is the last
+        // field and drops afterwards, destroying EGL.
+        self.resources = None;
+        unsafe {
+            if !self.ctx.is_null() {
+                sys::mpv_render_context_set_update_callback(self.ctx, None, ptr::null_mut());
+                sys::mpv_render_context_free(self.ctx);
+                self.ctx = ptr::null_mut();
+            }
+            if !self.callback.is_null() {
+                drop(Box::from_raw(self.callback));
+                self.callback = ptr::null_mut();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::*;
+
+    #[test]
+    fn sanitize_dimensions_clamps_to_renderable_bounds() {
+        assert_eq!(sanitize_dimensions(0, 1), (2, 2));
+        assert_eq!(sanitize_dimensions(640, 360), (640, 360));
+        assert_eq!(
+            sanitize_dimensions(MAX_VIEWPORT_DIMENSION + 10, MAX_VIEWPORT_DIMENSION + 10),
+            (MAX_VIEWPORT_DIMENSION, MAX_VIEWPORT_DIMENSION)
+        );
+    }
+
+    #[test]
+    fn update_callback_catches_panics() {
+        let ran = Arc::new(AtomicBool::new(false));
+        let ran_clone = ran.clone();
+        let callback: UpdateCallback = Box::new(move || {
+            ran_clone.store(true, Ordering::SeqCst);
+            panic!("callback panic must not unwind across FFI");
+        });
+        let ptr = Box::into_raw(Box::new(callback)).cast::<c_void>();
+        // SAFETY: `ptr` is a valid leaked `UpdateCallback` box for this call.
+        let result = std::panic::catch_unwind(|| unsafe { egl_update_callback(ptr) });
+        // SAFETY: reclaim the box leaked above.
+        unsafe { drop(Box::from_raw(ptr.cast::<UpdateCallback>())) };
+        assert!(result.is_ok());
+        assert!(ran.load(Ordering::SeqCst));
     }
 }

@@ -503,7 +503,9 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
                 view.sidebar_visible,
                 palette,
             )
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.toggle_sidebar(window, cx);
+            })),
         );
 
     div()

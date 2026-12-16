@@ -10,8 +10,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
-use notify::event::{CreateKind, EventKind, ModifyKind, RemoveKind};
-use notify::{Event, RecursiveMode, Watcher};
+use notify::event::{AccessKind, AccessMode, CreateKind, EventKind, Flag, ModifyKind, RemoveKind};
+use notify::{Config, Event, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
 use parking_lot::Mutex;
 
 use crate::PlatformCommand;
@@ -122,9 +122,14 @@ fn worker(
     debounce_window: Duration,
 ) {
     let (event_tx, event_rx) = unbounded::<notify::Result<Event>>();
-    let mut watcher = match notify::recommended_watcher(move |event| {
-        let _ = event_tx.send(event);
-    }) {
+    let config =
+        Config::default().with_event_kinds(EventKindMask::CORE | EventKindMask::ACCESS_CLOSE);
+    let mut watcher = match RecommendedWatcher::new(
+        move |event| {
+            let _ = event_tx.send(event);
+        },
+        config,
+    ) {
         Ok(watcher) => watcher,
         Err(err) => {
             tracing::debug!(%err, "library watcher unavailable");
@@ -189,17 +194,7 @@ fn worker(
                 debounce = Debounce::new(debounce_window);
             }
             Some(Outcome::Event(event)) => match event {
-                Ok(event) => {
-                    for root in &roots {
-                        let triggered = event.paths.iter().any(|path| {
-                            (path.starts_with(root) || path == root)
-                                && path_triggers_watch_rescan(&event.kind, path, root)
-                        });
-                        if triggered {
-                            debounce.record(root.clone(), Instant::now());
-                        }
-                    }
-                }
+                Ok(event) => record_event_changes(&event, &roots, &mut debounce, Instant::now()),
                 Err(err) => tracing::debug!(%err, "library watch event error"),
             },
             Some(Outcome::Stop) => break,
@@ -234,6 +229,44 @@ fn event_rx_result(
     match message {
         Ok(event) => Outcome::Event(event),
         Err(_) => Outcome::Disconnected,
+    }
+}
+
+fn should_ignore_event_kind(kind: &EventKind) -> bool {
+    matches!(
+        kind,
+        EventKind::Access(access) if !matches!(access, AccessKind::Close(AccessMode::Write))
+    )
+}
+
+fn record_event_changes(event: &Event, roots: &[PathBuf], debounce: &mut Debounce, now: Instant) {
+    if event.flag() == Some(Flag::Rescan) {
+        for root in roots {
+            debounce.record(root.clone(), now);
+        }
+        return;
+    }
+    if should_ignore_event_kind(&event.kind) {
+        return;
+    }
+    let close_write = matches!(
+        event.kind,
+        EventKind::Access(AccessKind::Close(AccessMode::Write))
+    );
+    for path in &event.paths {
+        for root in roots {
+            if !(path.starts_with(root) || path == root) {
+                continue;
+            }
+            let triggers = if close_write {
+                lumina_core::is_media_path(path) && !is_hidden_watch_path(path, root)
+            } else {
+                path_triggers_watch_rescan(&event.kind, path, root)
+            };
+            if triggers {
+                debounce.record(root.clone(), now);
+            }
+        }
     }
 }
 
@@ -300,6 +333,7 @@ fn should_trigger_watch_rescan_in(event: &Event, root: &Path) -> bool {
 mod tests {
     use super::*;
     use notify::event::AccessKind;
+    use notify::event::RenameMode;
 
     #[test]
     fn debounce_resets_window_and_flushes_once_after_quiet_period() {
@@ -428,6 +462,80 @@ mod tests {
     }
 
     #[test]
+    fn record_event_ignores_read_access_and_accepts_close_write() {
+        let now = Instant::now();
+        let root = PathBuf::from("/library");
+        let roots = vec![root.clone()];
+
+        for ignored_kind in [
+            EventKind::Access(AccessKind::Open(AccessMode::Any)),
+            EventKind::Access(AccessKind::Close(AccessMode::Read)),
+            EventKind::Access(AccessKind::Read),
+        ] {
+            let mut debounce = Debounce::new(Duration::from_millis(100));
+            let event = Event::new(ignored_kind).add_path(root.join("movie.mp4"));
+            record_event_changes(&event, &roots, &mut debounce, now);
+            assert!(
+                debounce.is_empty(),
+                "event {ignored_kind:?} must be ignored"
+            );
+        }
+
+        let mut debounce = Debounce::new(Duration::from_millis(100));
+        let close_write = Event::new(EventKind::Access(AccessKind::Close(AccessMode::Write)))
+            .add_path(root.join("movie.mp4"));
+        record_event_changes(&close_write, &roots, &mut debounce, now);
+        assert_eq!(
+            debounce.take_due(now + Duration::from_millis(100)),
+            vec![root]
+        );
+    }
+
+    #[test]
+    fn record_event_handles_rescan_directory_mutations_and_nested_roots() {
+        let now = Instant::now();
+        let outer = PathBuf::from("/media");
+        let inner = PathBuf::from("/media/movies");
+        let other = PathBuf::from("/music");
+        let roots = vec![outer.clone(), inner.clone(), other.clone()];
+
+        // Rescan flag schedules all roots even without paths.
+        let mut debounce = Debounce::new(Duration::from_millis(100));
+        let rescan = Event::new(EventKind::Other).set_flag(Flag::Rescan);
+        record_event_changes(&rescan, &roots, &mut debounce, now);
+        assert_eq!(
+            debounce.take_due(now + Duration::from_millis(100)),
+            vec![outer.clone(), inner.clone(), other.clone()]
+        );
+
+        // Nested media path triggers ALL matching roots.
+        let mut debounce = Debounce::new(Duration::from_millis(100));
+        let nested_media =
+            Event::new(EventKind::Create(CreateKind::File)).add_path(inner.join("clip.mkv"));
+        record_event_changes(&nested_media, &roots, &mut debounce, now);
+        assert_eq!(
+            debounce.take_due(now + Duration::from_millis(100)),
+            vec![outer.clone(), inner.clone()]
+        );
+
+        // Directory mutations trigger even though folder paths have no media extension.
+        for kind in [
+            EventKind::Create(CreateKind::Folder),
+            EventKind::Remove(RemoveKind::Folder),
+            EventKind::Modify(ModifyKind::Name(RenameMode::Any)),
+        ] {
+            let mut debounce = Debounce::new(Duration::from_millis(100));
+            let event = Event::new(kind).add_path(other.join("Album"));
+            record_event_changes(&event, &roots, &mut debounce, now);
+            assert_eq!(
+                debounce.take_due(now + Duration::from_millis(100)),
+                vec![other.clone()],
+                "directory event {kind:?} should trigger rescan"
+            );
+        }
+    }
+
+    #[test]
     fn watcher_emits_debounced_folder_command_for_media_changes() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
@@ -439,7 +547,14 @@ mod tests {
         std::fs::write(root.join("clip.mp4"), b"video").unwrap();
         std::fs::write(root.join("notes.txt"), b"ignored").unwrap();
         let command = rx.recv_timeout(Duration::from_secs(3)).ok();
-        assert_eq!(command, Some(PlatformCommand::LibraryFolderChanged(root)));
+        assert_eq!(
+            command,
+            Some(PlatformCommand::LibraryFolderChanged(root.clone()))
+        );
+
+        // Reading an existing media file must NOT retrigger a rescan loop.
+        let _ = std::fs::read(root.join("clip.mp4")).unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_millis(350)).ok(), None);
         watcher.shutdown();
     }
 }

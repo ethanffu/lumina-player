@@ -277,7 +277,7 @@ pub fn find_media_in_dir(dir: &Path) -> Vec<PathBuf> {
 /// Return every supported media file in the same directory as `media`,
 /// including `media` itself when it still exists on disk.
 pub fn discover_siblings(media: &Path) -> Vec<PathBuf> {
-    let Some(parent) = media.parent().filter(|p| !p.as_os_str().is_empty()) else {
+    let Some(parent) = media.parent() else {
         return Vec::new();
     };
     let dir = if parent.as_os_str().is_empty() {
@@ -310,8 +310,13 @@ pub fn discover_external_subtitles(media: &Path) -> Vec<PathBuf> {
     let Some(file_name) = media.file_name().and_then(|n| n.to_str()) else {
         return Vec::new();
     };
-    let Some(parent) = media.parent().filter(|p| !p.as_os_str().is_empty()) else {
+    let Some(parent) = media.parent() else {
         return Vec::new();
+    };
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
     };
     let Some(stem) = media.file_stem().and_then(|s| s.to_str()) else {
         return Vec::new();
@@ -1211,5 +1216,35 @@ mod tests {
         assert_eq!(with_dupes.current_index(), Some(1));
         assert_eq!(with_dupes.current().unwrap().title, "Alpha");
         assert_eq!(with_dupes.deduplicate(), 0);
+    }
+    #[test]
+    fn discovery_supports_bare_relative_filenames() {
+        let suffix = std::process::id();
+        let media_name = format!(".lumina-relative-{suffix}.mp4");
+        let other_name = format!(".lumina-relative-{suffix}-second.mkv");
+        let sub_name = format!(".lumina-relative-{suffix}.srt");
+        let media = Path::new(&media_name);
+        let other = Path::new(&other_name);
+        let sub = Path::new(&sub_name);
+        std::fs::write(media, b"x").unwrap();
+        std::fs::write(other, b"x").unwrap();
+        std::fs::write(sub, b"1").unwrap();
+        let siblings = discover_siblings(media);
+        assert!(
+            siblings.iter().any(|p| p.file_name() == media.file_name()),
+            "{siblings:?}"
+        );
+        assert!(
+            siblings.iter().any(|p| p.file_name() == other.file_name()),
+            "{siblings:?}"
+        );
+        let subtitles = discover_external_subtitles(media);
+        assert!(
+            subtitles.iter().any(|p| p.file_name() == sub.file_name()),
+            "{subtitles:?}"
+        );
+        let _ = std::fs::remove_file(media);
+        let _ = std::fs::remove_file(other);
+        let _ = std::fs::remove_file(sub);
     }
 }

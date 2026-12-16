@@ -23,7 +23,7 @@ use libmpv2_sys::{
 
 use crate::frame::{FrameExchange, PixelFormat, VideoFrame};
 
-type UpdateCallback = Box<dyn Fn() + Send + 'static>;
+type UpdateCallback = Box<dyn Fn() + Send + Sync + 'static>;
 
 unsafe extern "C" fn sw_update_callback(ctx: *mut c_void) {
     if ctx.is_null() {
@@ -32,7 +32,8 @@ unsafe extern "C" fn sw_update_callback(ctx: *mut c_void) {
     // SAFETY: `ctx` is the `UpdateCallback` box leaked in `SwRenderer::new`,
     // which stays alive until after the callback is unregistered in `Drop`.
     let callback = unsafe { &*(ctx as *const UpdateCallback) };
-    callback();
+    // Never allow a Rust panic to unwind across the FFI boundary into libmpv.
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(callback));
 }
 
 fn render_param(type_: mpv_render_param_type, data: *mut c_void) -> mpv_render_param {
@@ -58,7 +59,7 @@ impl SwRenderer {
         mpv: &Mpv,
         width: u32,
         height: u32,
-        on_update: impl Fn() + Send + 'static,
+        on_update: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self, String> {
         let mut ctx: *mut mpv_render_context = ptr::null_mut();
         let mut params = [
@@ -220,5 +221,30 @@ impl Drop for SwRenderer {
                 drop(Box::from_raw(self.callback));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::*;
+
+    #[test]
+    fn update_callback_runs_and_catches_panics() {
+        let ran = Arc::new(AtomicBool::new(false));
+        let ran_clone = ran.clone();
+        let callback: UpdateCallback = Box::new(move || {
+            ran_clone.store(true, Ordering::SeqCst);
+            panic!("callback panic must not unwind across FFI");
+        });
+        let ptr = Box::into_raw(Box::new(callback)).cast::<c_void>();
+        // SAFETY: `ptr` is a valid leaked `UpdateCallback` box for this call.
+        let result = std::panic::catch_unwind(|| unsafe { sw_update_callback(ptr) });
+        // SAFETY: reclaim the box leaked above.
+        unsafe { drop(Box::from_raw(ptr.cast::<UpdateCallback>())) };
+        assert!(result.is_ok());
+        assert!(ran.load(Ordering::SeqCst));
     }
 }

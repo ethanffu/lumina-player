@@ -30,6 +30,14 @@ pub(crate) struct ExportClipModal {
 
 const EXPORT_TIME_PLACEHOLDER: &str = "0.00";
 
+fn remove_active_cancel(cancels: &mut Vec<Arc<AtomicBool>>, finished: &Arc<AtomicBool>) {
+    cancels.retain(|active| !Arc::ptr_eq(active, finished));
+}
+
+fn modal_cancel_matches(modal: &ExportClipModal, cancel: &Arc<AtomicBool>) -> bool {
+    Arc::ptr_eq(&modal.cancel, cancel)
+}
+
 /// Parse an export time field: seconds (`12.5`), `M:SS` or `H:MM:SS`.
 pub(crate) fn parse_export_time(text: &str) -> Option<f64> {
     let trimmed = text.trim();
@@ -417,7 +425,7 @@ impl PlayerView {
             return;
         }
         let cancel = Arc::new(AtomicBool::new(false));
-        self.active_export_cancel = Some(cancel.clone());
+        self.active_export_cancels.push(cancel.clone());
         if let Some(Modal::ExportClip(modal)) = self.modal.as_mut() {
             modal.exporting = true;
             modal.cancel = cancel.clone();
@@ -442,18 +450,16 @@ impl PlayerView {
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if let Some(Modal::ExportClip(modal)) = this.modal.as_mut() {
-                    modal.exporting = false;
-                }
-                if matches!(this.modal, Some(Modal::ExportClip(_))) {
+                remove_active_cancel(&mut this.active_export_cancels, &cancel);
+                let owns_modal = matches!(
+                    this.modal.as_ref(),
+                    Some(Modal::ExportClip(modal)) if modal_cancel_matches(modal, &cancel)
+                );
+                if owns_modal {
+                    if let Some(Modal::ExportClip(modal)) = this.modal.as_mut() {
+                        modal.exporting = false;
+                    }
                     this.close_modal(window, cx);
-                }
-                if this
-                    .active_export_cancel
-                    .as_ref()
-                    .is_some_and(|active| Arc::ptr_eq(active, &cancel))
-                {
-                    this.active_export_cancel = None;
                 }
                 match result {
                     Ok(()) => {
@@ -529,7 +535,7 @@ impl PlayerView {
         let output =
             contact_sheet_file_path(&export_dir(&config.export), &title, SystemTime::now());
         let cancel = Arc::new(AtomicBool::new(false));
-        self.active_export_cancel = Some(cancel.clone());
+        self.active_export_cancels.push(cancel.clone());
         self.osd.show(
             i18n::translate(self.locale, Key::ContactSheetGenerating),
             Instant::now(),
@@ -558,13 +564,7 @@ impl PlayerView {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this
-                    .active_export_cancel
-                    .as_ref()
-                    .is_some_and(|active| Arc::ptr_eq(active, &cancel))
-                {
-                    this.active_export_cancel = None;
-                }
+                remove_active_cancel(&mut this.active_export_cancels, &cancel);
                 match result {
                     Ok(()) => {
                         let message =
@@ -615,5 +615,29 @@ mod tests {
         assert_eq!(parse_export_time("-1"), None);
         assert_eq!(parse_export_time("1:75"), None);
         assert_eq!(parse_export_time("abc"), None);
+    }
+
+    #[test]
+    fn cancel_registry_tracks_concurrent_exports_by_identity() {
+        let first = Arc::new(AtomicBool::new(false));
+        let second = Arc::new(AtomicBool::new(false));
+        let mut cancels = vec![first.clone(), second.clone()];
+
+        // The same allocation (cloned handle) removes its entry.
+        remove_active_cancel(&mut cancels, &first.clone());
+        assert_eq!(cancels.len(), 1);
+        assert!(Arc::ptr_eq(&cancels[0], &second));
+
+        // A different allocation with the same initial value is not matched.
+        let unrelated = Arc::new(AtomicBool::new(false));
+        remove_active_cancel(&mut cancels, &unrelated);
+        assert_eq!(cancels.len(), 1);
+
+        // Cancelling all remaining handles affects only their own flags.
+        for cancel in &cancels {
+            cancel.store(true, Ordering::SeqCst);
+        }
+        assert!(second.load(Ordering::SeqCst));
+        assert!(!unrelated.load(Ordering::SeqCst));
     }
 }

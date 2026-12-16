@@ -316,6 +316,7 @@ fn render_lyrics_pane(props: &AudioViewProps<'_>) -> AnyElement {
         .max_h(px(430.))
         .overflow_y_scroll()
         .track_scroll(props.lyrics_scroll)
+        .on_scroll(|_, _, cx| cx.stop_propagation())
         .gap(px(1.))
         .px(px(6.))
         .py(px(8.));

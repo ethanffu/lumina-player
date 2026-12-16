@@ -121,16 +121,27 @@ fn intern_chord(chord: &str) -> Option<&'static str> {
     Some(leaked)
 }
 
-/// Validate a key chord with [`gpui::Keystroke::parse`]. Used by the Settings
+/// Validate a key chord with GPUI's keystroke parser. Used by the Settings
 /// panel for live validation of editable shortcuts.
+///
+/// Validation must not intern user input: every intermediate keystroke typed
+/// into the shortcut editor would otherwise permanently consume an entry in
+/// the bounded static intern pool.
 pub fn validate_chord(chord: &str) -> bool {
     let chord = chord.trim();
     if !is_valid_chord_format(chord) {
         return false;
     }
-    intern_chord(chord)
-        .map(|interned| Keystroke::parse(interned).is_ok())
-        .unwrap_or(false)
+    // `Keystroke::parse` requires a `&'static str` in gpui 0.3, so use the
+    // dynamic parser. Reject the platform-specific `secondary-` alias to keep
+    // validation platform-independent, matching `Keystroke::parse`.
+    if chord
+        .split('-')
+        .any(|part| part.eq_ignore_ascii_case("secondary"))
+    {
+        return false;
+    }
+    Keystroke::parse_with_os(chord, gpui::OperatingSystem::Linux).is_ok()
 }
 
 /// Find logical actions that share the same key chord (case-insensitive after
@@ -536,6 +547,20 @@ mod tests {
         assert!(validate_chord(&"a".repeat(MAX_CHORD_LEN)));
         let cap = MAX_INTERNED_CHORDS;
         assert!((64..=1024).contains(&cap));
+    }
+
+    #[test]
+    fn repeated_invalid_validation_does_not_exhaust_intern_pool() {
+        for index in 0..600 {
+            let invalid = format!("ctrl-x-{index}");
+            assert!(!validate_chord(&invalid), "{invalid} should be rejected");
+        }
+        let mut config = Config::default();
+        config
+            .keybindings
+            .insert("play_pause".into(), "ctrl-alt-k".into());
+        assert_eq!(chord_for(&config, "play_pause", "space"), "ctrl-alt-k");
+        assert!(validate_chord("ctrl-alt-k"));
     }
 
     #[test]

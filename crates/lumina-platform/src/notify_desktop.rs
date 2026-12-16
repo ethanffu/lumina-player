@@ -8,8 +8,8 @@
 use std::collections::HashMap;
 use std::thread::{self, JoinHandle};
 
-use crossbeam_channel::{Receiver, Sender, unbounded};
 use parking_lot::Mutex;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 /// Application name passed to the notification daemon.
 pub const APP_NAME: &str = "Lumina Player";
@@ -83,14 +83,14 @@ trait Notifications {
 
 /// Background desktop notification worker. Never fails at startup.
 pub struct DesktopNotifier {
-    tx: Option<Sender<TrackNotification>>,
+    tx: Option<UnboundedSender<TrackNotification>>,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl DesktopNotifier {
     /// Spawn the notification worker thread.
     pub fn start() -> Self {
-        let (tx, rx) = unbounded::<TrackNotification>();
+        let (tx, rx) = unbounded_channel::<TrackNotification>();
         let thread = thread::Builder::new()
             .name("lumina-notify".into())
             .spawn(move || worker(rx))
@@ -123,7 +123,7 @@ impl Drop for DesktopNotifier {
     }
 }
 
-fn worker(rx: Receiver<TrackNotification>) {
+fn worker(mut rx: UnboundedReceiver<TrackNotification>) {
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -139,7 +139,7 @@ fn worker(rx: Receiver<TrackNotification>) {
             Ok(connection) => connection,
             Err(err) => {
                 tracing::debug!(%err, "desktop notifications disabled: no D-Bus session bus");
-                while rx.recv().is_ok() {}
+                while rx.recv().await.is_some() {}
                 return;
             }
         };
@@ -147,11 +147,11 @@ fn worker(rx: Receiver<TrackNotification>) {
             Ok(proxy) => proxy,
             Err(err) => {
                 tracing::debug!(%err, "desktop notifications proxy unavailable");
-                while rx.recv().is_ok() {}
+                while rx.recv().await.is_some() {}
                 return;
             }
         };
-        while let Ok(notification) = rx.recv() {
+        while let Some(notification) = rx.recv().await {
             let result = proxy
                 .notify(
                     &notification.app_name,

@@ -386,6 +386,10 @@ pub(super) fn handle_command(
                     ),
                     event_hub,
                 );
+                // --- Audio Visuals, Tags & Groups ---
+                if let Some(analysis) = &state.analysis {
+                    analysis.seek_absolute(chapter.start_secs);
+                }
             }
         }
         PlaybackCommand::SetAbLoop { a, b } => {
@@ -419,6 +423,10 @@ pub(super) fn handle_command(
                     mpv.command("seek", &[&format!("{a_value:.3}"), "absolute+exact"]),
                     event_hub,
                 );
+                // --- Audio Visuals, Tags & Groups ---
+                if let Some(analysis) = &state.analysis {
+                    analysis.seek_absolute(a_value);
+                }
             }
         }
         PlaybackCommand::TakeScreenshot { path, mode } => {

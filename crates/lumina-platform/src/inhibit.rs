@@ -13,8 +13,8 @@
 use std::collections::HashMap;
 use std::thread::{self, JoinHandle};
 
-use crossbeam_channel::{Receiver, Sender, unbounded};
 use parking_lot::Mutex;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 const APP_NAME: &str = "Lumina Player";
 const INHIBIT_REASON: &str = "Playing media";
@@ -101,6 +101,7 @@ async fn acquire(conn: &zbus::Connection) -> Result<ActiveInhibit, String> {
         let result = async {
             let proxy = ScreenSaverProxy::builder(conn)
                 .destination(service)
+                .interface(service)
                 .path(path)
                 .build()
                 .await?;
@@ -162,6 +163,7 @@ async fn release(conn: &zbus::Connection, inhibit: ActiveInhibit) -> Result<(), 
         } => {
             let proxy = ScreenSaverProxy::builder(conn)
                 .destination(service)
+                .interface(service)
                 .path(path)
                 .build()
                 .await
@@ -194,7 +196,7 @@ async fn release(conn: &zbus::Connection, inhibit: ActiveInhibit) -> Result<(), 
 
 /// Handle to the background idle-inhibit worker.
 pub struct Inhibitor {
-    tx: Option<Sender<bool>>,
+    tx: Option<UnboundedSender<bool>>,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -202,7 +204,7 @@ impl Inhibitor {
     /// Spawn the idle-inhibit worker thread. Never fails; if D-Bus is not
     /// available the worker simply becomes a no-op.
     pub fn start() -> Self {
-        let (tx, rx) = unbounded::<bool>();
+        let (tx, rx) = unbounded_channel::<bool>();
         let thread = thread::Builder::new()
             .name("lumina-inhibit".into())
             .spawn(move || worker(rx))
@@ -236,7 +238,7 @@ impl Drop for Inhibitor {
     }
 }
 
-fn worker(rx: Receiver<bool>) {
+fn worker(mut rx: UnboundedReceiver<bool>) {
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -253,7 +255,7 @@ fn worker(rx: Receiver<bool>) {
             Err(err) => {
                 tracing::debug!(%err, "idle inhibit disabled: no D-Bus session bus");
                 // Drain requests so senders never block; nothing to do.
-                while rx.recv().is_ok() {}
+                while rx.recv().await.is_some() {}
                 return;
             }
         };
@@ -261,7 +263,7 @@ fn worker(rx: Receiver<bool>) {
         let mut active: Option<ActiveInhibit> = None;
         let mut backend_unavailable = false;
 
-        while let Ok(want_active) = rx.recv() {
+        while let Some(want_active) = rx.recv().await {
             if want_active {
                 if active.is_none() && !backend_unavailable {
                     match acquire(&connection).await {

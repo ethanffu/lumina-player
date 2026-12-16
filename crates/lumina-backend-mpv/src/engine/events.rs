@@ -1,7 +1,7 @@
-use std::ffi::{CStr, c_void};
+use std::ffi::{CStr, CString, c_void};
+use std::os::raw::{c_char, c_int};
 
 use libmpv2::Mpv;
-use libmpv2::events::{Event, PropertyData};
 use libmpv2_sys as sys;
 use lumina_core::{
     AudioDeviceInfo, ChapterInfo, EofReason, MediaMetadata, MediaStats, PlaybackEvent,
@@ -15,80 +15,219 @@ use super::{
     OBS_PAUSE, OBS_PAUSED_FOR_CACHE, OBS_SPEED, OBS_TIME_POS, OBS_VOLUME, set_buffering,
 };
 
-pub(super) fn handle_mpv_event(
+/// Read an `MPV_FORMAT_FLAG` property into a 4-byte `c_int`. libmpv's
+/// `MPV_FORMAT_FLAG` always writes an `int`; libmpv2's generic bool getter
+/// passes a 1-byte `MaybeUninit<bool>` and overflows the stack.
+pub(super) fn get_flag_property(mpv: &Mpv, name: &str) -> Option<bool> {
+    let name = CString::new(name).ok()?;
+    let mut value: c_int = 0;
+    // SAFETY: valid mpv handle, NUL-terminated property name, and
+    // MPV_FORMAT_FLAG writes a c_int (4 bytes) through the pointer.
+    let status = unsafe {
+        sys::mpv_get_property(
+            mpv.ctx.as_ptr(),
+            name.as_ptr(),
+            sys::mpv_format_MPV_FORMAT_FLAG,
+            (&mut value as *mut c_int).cast::<c_void>(),
+        )
+    };
+    (status >= 0).then_some(value != 0)
+}
+
+pub(super) fn drain_mpv_events(
     mpv: &Mpv,
     state: &mut EngineState,
-    event: Event<'_>,
     event_hub: &EventHub<PlaybackEvent>,
 ) {
-    match event {
-        Event::LogMessage {
-            prefix,
-            level,
-            text,
-            ..
-        } => {
-            tracing::warn!(target: "libmpv", prefix, level, "{}", text.trim_end());
+    loop {
+        // SAFETY: `mpv.ctx` is valid; the event pointer stays valid until the
+        // next `mpv_wait_event` call, which only happens after its event has
+        // been fully handled.
+        let event_ptr = unsafe { sys::mpv_wait_event(mpv.ctx.as_ptr(), 0.0) };
+        if event_ptr.is_null() {
+            break;
         }
-        Event::PropertyChange {
-            name,
-            change,
-            reply_userdata,
-        } => match (reply_userdata, change) {
-            (OBS_PAUSE, PropertyData::Flag(paused)) => {
-                tracing::debug!(
-                    paused,
-                    media_loaded = state.media_loaded,
-                    "pause property changed"
-                );
-                if state.media_loaded {
-                    event_hub.publish(&PlaybackEvent::StateChanged(if paused {
-                        PlaybackStatus::Paused
-                    } else {
-                        PlaybackStatus::Playing
-                    }));
-                    // --- Audio Visuals, Tags & Groups ---
-                    if state.has_audio
-                        && !state.has_video
-                        && let Some(analysis) = &state.analysis
-                    {
-                        analysis.set_paused(paused);
-                    }
+        // SAFETY: non-null event pointer returned by libmpv.
+        let event = unsafe { &*event_ptr };
+        if event.event_id == sys::mpv_event_id_MPV_EVENT_NONE {
+            break;
+        }
+        handle_raw_mpv_event(mpv, state, event, event_hub);
+    }
+}
+
+fn handle_raw_mpv_event(
+    mpv: &Mpv,
+    state: &mut EngineState,
+    event: &sys::mpv_event,
+    event_hub: &EventHub<PlaybackEvent>,
+) {
+    if event.event_id != sys::mpv_event_id_MPV_EVENT_END_FILE && event.error < 0 {
+        tracing::warn!(
+            event_id = event.event_id,
+            error = event.error,
+            "libmpv event error"
+        );
+        return;
+    }
+    match event.event_id {
+        sys::mpv_event_id_MPV_EVENT_LOG_MESSAGE => {
+            if event.data.is_null() {
+                return;
+            }
+            // SAFETY: LOG_MESSAGE event data is mpv_event_log_message.
+            let log = unsafe { &*(event.data as *const sys::mpv_event_log_message) };
+            let prefix = unsafe { c_str_to_lossy(log.prefix) };
+            let level = unsafe { c_str_to_lossy(log.level) };
+            let text = unsafe { c_str_to_lossy(log.text) };
+            tracing::warn!(target: "libmpv", %prefix, %level, "{}", text.trim_end());
+        }
+        sys::mpv_event_id_MPV_EVENT_PROPERTY_CHANGE => {
+            if event.data.is_null() {
+                return;
+            }
+            // SAFETY: PROPERTY_CHANGE event data is mpv_event_property.
+            let property = unsafe { &*(event.data as *const sys::mpv_event_property) };
+            handle_property_change(mpv, state, property, event.reply_userdata, event_hub);
+        }
+        sys::mpv_event_id_MPV_EVENT_START_FILE | sys::mpv_event_id_MPV_EVENT_PLAYBACK_RESTART => {}
+        sys::mpv_event_id_MPV_EVENT_FILE_LOADED => handle_file_loaded(mpv, state, event_hub),
+        sys::mpv_event_id_MPV_EVENT_END_FILE => {
+            if event.data.is_null() {
+                return;
+            }
+            // SAFETY: END_FILE event data is mpv_event_end_file.
+            let end_file = unsafe { &*(event.data as *const sys::mpv_event_end_file) };
+            handle_end_file(state, end_file.reason, end_file.error, event_hub);
+        }
+        sys::mpv_event_id_MPV_EVENT_VIDEO_RECONFIG | sys::mpv_event_id_MPV_EVENT_AUDIO_RECONFIG => {
+            if state.media_loaded {
+                refresh_tracks(mpv, state, event_hub);
+                state.last_stats = None;
+            }
+        }
+        sys::mpv_event_id_MPV_EVENT_SEEK => {
+            sync_analysis_after_seek(mpv, state);
+        }
+        sys::mpv_event_id_MPV_EVENT_QUEUE_OVERFLOW => {
+            tracing::warn!("libmpv event queue overflow");
+        }
+        _ => {}
+    }
+}
+
+unsafe fn c_str_to_lossy(ptr: *const c_char) -> String {
+    if ptr.is_null() {
+        return String::new();
+    }
+    // SAFETY: libmpv supplies a NUL-terminated C string for the lifetime of
+    // the current event.
+    unsafe { CStr::from_ptr(ptr) }
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn property_flag(data: *mut c_void) -> Option<bool> {
+    if data.is_null() {
+        return None;
+    }
+    // SAFETY: MPV_FORMAT_FLAG data points to an event-owned c_int.
+    Some(unsafe { *(data as *const c_int) } != 0)
+}
+
+fn property_f64(data: *mut c_void) -> Option<f64> {
+    if data.is_null() {
+        return None;
+    }
+    // SAFETY: MPV_FORMAT_DOUBLE data points to an event-owned double.
+    Some(unsafe { *(data as *const f64) })
+}
+
+fn property_i64(data: *mut c_void) -> Option<i64> {
+    if data.is_null() {
+        return None;
+    }
+    // SAFETY: MPV_FORMAT_INT64 data points to an event-owned int64_t.
+    Some(unsafe { *(data as *const i64) })
+}
+
+fn handle_property_change(
+    mpv: &Mpv,
+    state: &mut EngineState,
+    property: &sys::mpv_event_property,
+    reply_userdata: u64,
+    event_hub: &EventHub<PlaybackEvent>,
+) {
+    let name = unsafe { c_str_to_lossy(property.name) };
+    match reply_userdata {
+        OBS_PAUSE if property.format == sys::mpv_format_MPV_FORMAT_FLAG => {
+            let Some(paused) = property_flag(property.data) else {
+                return;
+            };
+            tracing::debug!(
+                paused,
+                media_loaded = state.media_loaded,
+                "pause property changed"
+            );
+            if state.media_loaded {
+                event_hub.publish(&PlaybackEvent::StateChanged(if paused {
+                    PlaybackStatus::Paused
+                } else {
+                    PlaybackStatus::Playing
+                }));
+                // --- Audio Visuals, Tags & Groups ---
+                if state.has_audio
+                    && !state.has_video
+                    && let Some(analysis) = &state.analysis
+                {
+                    analysis.set_paused(paused);
                 }
             }
-            (OBS_TIME_POS, PropertyData::Double(position)) => {
-                if state.media_loaded && position.is_finite() {
-                    let position = position.max(0.0);
-                    state.last_position = position;
-                    event_hub.publish(&PlaybackEvent::PositionChanged {
-                        position,
-                        duration: state.last_duration,
-                    });
-                }
+        }
+        OBS_TIME_POS if property.format == sys::mpv_format_MPV_FORMAT_DOUBLE => {
+            if let Some(position) = property_f64(property.data)
+                && state.media_loaded
+                && position.is_finite()
+            {
+                let position = position.max(0.0);
+                state.last_position = position;
+                event_hub.publish(&PlaybackEvent::PositionChanged {
+                    position,
+                    duration: state.last_duration,
+                });
             }
-            (OBS_DURATION, PropertyData::Double(duration)) => {
-                if duration.is_finite() && duration >= 0.0 {
-                    state.last_duration = duration;
-                }
+        }
+        OBS_DURATION if property.format == sys::mpv_format_MPV_FORMAT_DOUBLE => {
+            if let Some(duration) = property_f64(property.data)
+                && duration.is_finite()
+                && duration >= 0.0
+            {
+                state.last_duration = duration;
             }
-            (OBS_VOLUME, PropertyData::Double(_)) => {
-                // The engine owns the mpv volume property (base volume scaled
-                // by the crossfade gain) and publishes VolumeChanged from the
-                // SetVolume command, so property echoes are ignored.
-            }
-            (OBS_MUTE, PropertyData::Flag(muted)) => {
+        }
+        OBS_VOLUME if property.format == sys::mpv_format_MPV_FORMAT_DOUBLE => {
+            // The engine owns the mpv volume property (base volume scaled by
+            // the crossfade gain) and publishes VolumeChanged from the
+            // SetVolume command, so property echoes are ignored.
+        }
+        OBS_MUTE if property.format == sys::mpv_format_MPV_FORMAT_FLAG => {
+            if let Some(muted) = property_flag(property.data) {
                 state.muted = muted;
                 event_hub.publish(&PlaybackEvent::VolumeChanged {
                     volume: state.volume,
                     muted,
                 });
             }
-            (OBS_SPEED, PropertyData::Double(speed)) => {
+        }
+        OBS_SPEED if property.format == sys::mpv_format_MPV_FORMAT_DOUBLE => {
+            if let Some(speed) = property_f64(property.data) {
                 let speed = clamp_speed(speed);
                 state.speed = speed;
                 event_hub.publish(&PlaybackEvent::SpeedChanged(speed));
             }
-            (OBS_PAUSED_FOR_CACHE, PropertyData::Flag(paused)) => {
+        }
+        OBS_PAUSED_FOR_CACHE if property.format == sys::mpv_format_MPV_FORMAT_FLAG => {
+            if let Some(paused) = property_flag(property.data) {
                 let percent = if paused {
                     mpv.get_property::<i64>("cache-buffering-state")
                         .ok()
@@ -99,214 +238,241 @@ pub(super) fn handle_mpv_event(
                 };
                 set_buffering(state, paused, percent, event_hub);
             }
-            (OBS_CACHE_BUFFERING, PropertyData::Int64(value)) => {
+        }
+        OBS_CACHE_BUFFERING if property.format == sys::mpv_format_MPV_FORMAT_INT64 => {
+            if let Some(value) = property_i64(property.data) {
                 let percent = Some(value.clamp(0, 100) as u8);
                 let buffering = state.buffering;
                 set_buffering(state, buffering, percent, event_hub);
             }
-            (OBS_CHAPTER, PropertyData::Int64(chapter)) => {
-                if state.media_loaded {
-                    let index = usize::try_from(chapter).ok();
-                    event_hub.publish(&PlaybackEvent::CurrentChapterChanged(index));
-                }
+        }
+        OBS_CHAPTER if property.format == sys::mpv_format_MPV_FORMAT_INT64 => {
+            if let Some(chapter) = property_i64(property.data)
+                && state.media_loaded
+            {
+                let index = usize::try_from(chapter).ok();
+                event_hub.publish(&PlaybackEvent::CurrentChapterChanged(index));
             }
-            (OBS_AUDIO_DEVICE, PropertyData::Str(_)) => {
-                refresh_audio_devices(mpv, state, event_hub, false);
-            }
-            (OBS_EOF_REACHED, PropertyData::Flag(true)) => {
-                // With keep-open=yes mpv keeps the last frame on screen and
-                // defers MPV_EVENT_END_FILE; report EOF as soon as the
-                // eof-reached property flips so auto-advance works promptly.
-                if state.media_loaded && !state.eof_emitted {
-                    state.eof_emitted = true;
-                    state.media_loaded = false;
-                    state.has_video = false;
-                    state.has_audio = false;
-                    state.force_redraw = false;
-                    // --- Audio Visuals, Tags & Groups ---
-                    if let Some(analysis) = &state.analysis {
-                        analysis.stop();
-                    }
-                    set_buffering(state, false, None, event_hub);
-                    event_hub.publish(&PlaybackEvent::EndOfFile {
-                        reason: EofReason::Eof,
-                    });
+        }
+        OBS_AUDIO_DEVICE if property.format == sys::mpv_format_MPV_FORMAT_STRING => {
+            refresh_audio_devices(mpv, state, event_hub, false);
+        }
+        OBS_EOF_REACHED if property.format == sys::mpv_format_MPV_FORMAT_FLAG => {
+            // With keep-open=yes mpv keeps the last frame on screen and
+            // defers MPV_EVENT_END_FILE; report EOF as soon as the
+            // eof-reached property flips so auto-advance works promptly.
+            if let Some(true) = property_flag(property.data)
+                && state.media_loaded
+                && !state.eof_emitted
+            {
+                state.eof_emitted = true;
+                state.media_loaded = false;
+                state.has_video = false;
+                state.has_audio = false;
+                state.force_redraw = false;
+                // --- Audio Visuals, Tags & Groups ---
+                if let Some(analysis) = &state.analysis {
+                    analysis.stop();
                 }
-            }
-            _ => {
-                tracing::trace!(property = name, "unhandled property change");
-            }
-        },
-        Event::FileLoaded => {
-            state.media_loaded = true;
-            state.eof_emitted = false;
-            state.last_position = 0.0;
-            state.last_stats = None;
-            let duration = mpv.get_property::<f64>("duration").unwrap_or(0.0);
-            state.last_duration = if duration.is_finite() {
-                duration.max(0.0)
-            } else {
-                0.0
-            };
-            let paused = mpv.get_property::<bool>("pause").unwrap_or(false);
-
-            let tracks = match query_track_snapshot(mpv) {
-                Ok(tracks) => tracks,
-                Err(err) => {
-                    tracing::warn!(%err, "failed to query track-list after FileLoaded");
-                    TrackSnapshot::default()
-                }
-            };
-            tracing::debug!(
-                video = tracks.video.len(),
-                audio = tracks.audio.len(),
-                subtitle = tracks.subtitle.len(),
-                "FileLoaded track snapshot"
-            );
-            refresh_tracks_from_snapshot(state, &tracks, event_hub);
-
-            let chapters = match query_raw_chapters(mpv) {
-                Ok(chapters) => chapters,
-                Err(err) => {
-                    tracing::warn!(%err, "failed to query chapter-list after FileLoaded");
-                    Vec::new()
-                }
-            };
-            state.chapters = chapters.clone();
-            event_hub.publish(&PlaybackEvent::ChaptersUpdated(chapters));
-            let initial_chapter = mpv
-                .get_property::<i64>("chapter")
-                .ok()
-                .and_then(|chapter| usize::try_from(chapter).ok());
-            event_hub.publish(&PlaybackEvent::CurrentChapterChanged(initial_chapter));
-            // Session-scoped adjustments, equalizer and loudness normalization survive file loads.
-            apply_color_properties(mpv, state.video_adjustments, None);
-            apply_audio_eq_filter(mpv, &state.audio_eq, event_hub);
-            apply_audio_norm_filter(mpv, state.audio_normalization, event_hub);
-
-            let video_track = tracks.video.first();
-            let video_codec = video_track
-                .and_then(|track| track.codec.clone())
-                .or_else(|| {
-                    mpv.get_property::<String>("video-codec")
-                        .ok()
-                        .filter(|codec| !codec.is_empty())
+                set_buffering(state, false, None, event_hub);
+                event_hub.publish(&PlaybackEvent::EndOfFile {
+                    reason: EofReason::Eof,
                 });
-            let audio_codec = mpv
-                .get_property::<String>("audio-codec-name")
+            }
+        }
+        _ => {
+            tracing::trace!(property = %name, "unhandled property change");
+        }
+    }
+}
+
+fn handle_file_loaded(mpv: &Mpv, state: &mut EngineState, event_hub: &EventHub<PlaybackEvent>) {
+    state.media_loaded = true;
+    state.eof_emitted = false;
+    state.last_position = 0.0;
+    state.last_stats = None;
+    let duration = mpv.get_property::<f64>("duration").unwrap_or(0.0);
+    state.last_duration = if duration.is_finite() {
+        duration.max(0.0)
+    } else {
+        0.0
+    };
+    let paused = get_flag_property(mpv, "pause").unwrap_or(false);
+
+    let tracks = match query_track_snapshot(mpv) {
+        Ok(tracks) => tracks,
+        Err(err) => {
+            tracing::warn!(%err, "failed to query track-list after FileLoaded");
+            TrackSnapshot::default()
+        }
+    };
+    tracing::debug!(
+        video = tracks.video.len(),
+        audio = tracks.audio.len(),
+        subtitle = tracks.subtitle.len(),
+        "FileLoaded track snapshot"
+    );
+    refresh_tracks_from_snapshot(state, &tracks, event_hub);
+
+    let chapters = match query_raw_chapters(mpv) {
+        Ok(chapters) => chapters,
+        Err(err) => {
+            tracing::warn!(%err, "failed to query chapter-list after FileLoaded");
+            Vec::new()
+        }
+    };
+    state.chapters = chapters.clone();
+    event_hub.publish(&PlaybackEvent::ChaptersUpdated(chapters));
+    let initial_chapter = mpv
+        .get_property::<i64>("chapter")
+        .ok()
+        .and_then(|chapter| usize::try_from(chapter).ok());
+    event_hub.publish(&PlaybackEvent::CurrentChapterChanged(initial_chapter));
+    // Session-scoped adjustments, equalizer and loudness normalization survive file loads.
+    apply_color_properties(mpv, state.video_adjustments, None);
+    apply_audio_eq_filter(mpv, &state.audio_eq, event_hub);
+    apply_audio_norm_filter(mpv, state.audio_normalization, event_hub);
+
+    let video_track = tracks.video.first();
+    let video_codec = video_track
+        .and_then(|track| track.codec.clone())
+        .or_else(|| {
+            mpv.get_property::<String>("video-codec")
                 .ok()
                 .filter(|codec| !codec.is_empty())
-                .or_else(|| tracks.audio.first().and_then(|track| track.codec.clone()));
-            let width = tracks.video_width.or_else(|| {
-                mpv.get_property::<i64>("dwidth")
-                    .ok()
-                    .filter(|w| *w > 0)
-                    .map(|w| w as u32)
+        });
+    let audio_codec = mpv
+        .get_property::<String>("audio-codec-name")
+        .ok()
+        .filter(|codec| !codec.is_empty())
+        .or_else(|| tracks.audio.first().and_then(|track| track.codec.clone()));
+    let width = tracks.video_width.or_else(|| {
+        mpv.get_property::<i64>("dwidth")
+            .ok()
+            .filter(|w| *w > 0)
+            .map(|w| w as u32)
+    });
+    let height = tracks.video_height.or_else(|| {
+        mpv.get_property::<i64>("dheight")
+            .ok()
+            .filter(|h| *h > 0)
+            .map(|h| h as u32)
+    });
+    let has_video = !tracks.video.is_empty() || width.is_some();
+    state.has_video = has_video;
+    if has_video {
+        // Draw the first frame even if the update callback raced
+        // ahead of FileLoaded.
+        state.force_redraw = true;
+    }
+    let has_audio = !tracks.audio.is_empty() || audio_codec.is_some();
+    state.has_audio = has_audio;
+    // --- Audio Visuals, Tags & Groups ---
+    // Only local audio with the visualizer enabled starts the auxiliary
+    // decoder; network streams reuse the main playback connection instead of
+    // opening a second one.
+    sync_audio_analysis(mpv, state);
+    let title = mpv
+        .get_property::<String>("media-title")
+        .unwrap_or_default();
+    let metadata = MediaMetadata {
+        title,
+        artist: None,
+        album: None,
+        duration_secs: state.last_duration,
+        has_video,
+        has_audio,
+        width: if has_video { width } else { None },
+        height: if has_video { height } else { None },
+        video_codec: if has_video { video_codec } else { None },
+        audio_codec,
+    };
+    event_hub.publish(&PlaybackEvent::MediaLoaded(metadata));
+    event_hub.publish(&PlaybackEvent::StateChanged(if paused {
+        PlaybackStatus::Paused
+    } else {
+        PlaybackStatus::Playing
+    }));
+}
+
+pub(super) fn handle_end_file(
+    state: &mut EngineState,
+    reason: sys::mpv_end_file_reason,
+    error: c_int,
+    event_hub: &EventHub<PlaybackEvent>,
+) {
+    let was_loaded = state.media_loaded;
+    let eof_already_emitted = state.eof_emitted;
+    // --- Audio Visuals, Tags & Groups ---
+    if let Some(analysis) = &state.analysis {
+        analysis.stop();
+    }
+    set_buffering(state, false, None, event_hub);
+    state.media_loaded = false;
+    state.has_video = false;
+    state.has_audio = false;
+    state.eof_emitted = false;
+    state.force_redraw = false;
+    let is_error = error < 0 || reason == sys::mpv_end_file_reason_MPV_END_FILE_REASON_ERROR;
+    let mapped = if is_error {
+        EofReason::Error
+    } else if reason == sys::mpv_end_file_reason_MPV_END_FILE_REASON_EOF {
+        EofReason::Eof
+    } else if reason == sys::mpv_end_file_reason_MPV_END_FILE_REASON_STOP {
+        EofReason::Stopped
+    } else if reason == sys::mpv_end_file_reason_MPV_END_FILE_REASON_QUIT {
+        EofReason::Quit
+    } else if reason == sys::mpv_end_file_reason_MPV_END_FILE_REASON_REDIRECT {
+        EofReason::Redirect
+    } else {
+        EofReason::Error
+    };
+    match mapped {
+        EofReason::Eof => {
+            // Ignore the deferred END_FILE mpv emits when replacing a
+            // finished file (keep-open), and avoid a duplicate report
+            // when `eof-reached` already surfaced this EOF.
+            if was_loaded && !eof_already_emitted {
+                event_hub.publish(&PlaybackEvent::EndOfFile {
+                    reason: EofReason::Eof,
+                });
+            }
+        }
+        EofReason::Stopped | EofReason::Quit => {
+            if was_loaded {
+                event_hub.publish(&PlaybackEvent::EndOfFile { reason: mapped });
+            }
+        }
+        EofReason::Redirect => {}
+        EofReason::Error => {
+            event_hub.publish(&PlaybackEvent::EndOfFile {
+                reason: EofReason::Error,
             });
-            let height = tracks.video_height.or_else(|| {
-                mpv.get_property::<i64>("dheight")
-                    .ok()
-                    .filter(|h| *h > 0)
-                    .map(|h| h as u32)
-            });
-            let has_video = !tracks.video.is_empty() || width.is_some();
-            state.has_video = has_video;
-            if has_video {
-                // Draw the first frame even if the update callback raced
-                // ahead of FileLoaded.
-                state.force_redraw = true;
-            }
-            let has_audio = !tracks.audio.is_empty() || audio_codec.is_some();
-            state.has_audio = has_audio;
-            // --- Audio Visuals, Tags & Groups ---
-            // Only local audio with the visualizer enabled starts the
-            // auxiliary decoder; network streams reuse the main playback
-            // connection instead of opening a second one.
-            sync_audio_analysis(mpv, state);
-            let title = mpv
-                .get_property::<String>("media-title")
-                .unwrap_or_default();
-            let metadata = MediaMetadata {
-                title,
-                artist: None,
-                album: None,
-                duration_secs: state.last_duration,
-                has_video,
-                has_audio,
-                width: if has_video { width } else { None },
-                height: if has_video { height } else { None },
-                video_codec: if has_video { video_codec } else { None },
-                audio_codec,
-            };
-            event_hub.publish(&PlaybackEvent::MediaLoaded(metadata));
-            event_hub.publish(&PlaybackEvent::StateChanged(if paused {
-                PlaybackStatus::Paused
+            let message = if error < 0 {
+                format!(
+                    "playback ended because of an error: {}",
+                    sys::mpv_error_str(error)
+                )
             } else {
-                PlaybackStatus::Playing
-            }));
-        }
-        Event::VideoReconfig | Event::AudioReconfig => {
-            if state.media_loaded {
-                refresh_tracks(mpv, state, event_hub);
-                state.last_stats = None;
-            }
-        }
-        Event::EndFile(reason) => {
-            let was_loaded = state.media_loaded;
-            let eof_already_emitted = state.eof_emitted;
-            // --- Audio Visuals, Tags & Groups ---
-            if let Some(analysis) = &state.analysis {
-                analysis.stop();
-            }
-            set_buffering(state, false, None, event_hub);
-            state.media_loaded = false;
-            state.has_video = false;
-            state.has_audio = false;
-            state.eof_emitted = false;
-            state.force_redraw = false;
-            let mapped = if reason == sys::mpv_end_file_reason_MPV_END_FILE_REASON_EOF {
-                EofReason::Eof
-            } else if reason == sys::mpv_end_file_reason_MPV_END_FILE_REASON_STOP {
-                EofReason::Stopped
-            } else if reason == sys::mpv_end_file_reason_MPV_END_FILE_REASON_QUIT {
-                EofReason::Quit
-            } else if reason == sys::mpv_end_file_reason_MPV_END_FILE_REASON_REDIRECT {
-                EofReason::Redirect
-            } else {
-                EofReason::Error
+                "playback ended because of an error".to_string()
             };
-            match mapped {
-                EofReason::Eof => {
-                    // Ignore the deferred END_FILE mpv emits when replacing a
-                    // finished file (keep-open), and avoid a duplicate report
-                    // when `eof-reached` already surfaced this EOF.
-                    if was_loaded && !eof_already_emitted {
-                        event_hub.publish(&PlaybackEvent::EndOfFile {
-                            reason: EofReason::Eof,
-                        });
-                    }
-                }
-                EofReason::Stopped | EofReason::Quit => {
-                    if was_loaded {
-                        event_hub.publish(&PlaybackEvent::EndOfFile { reason: mapped });
-                    }
-                }
-                EofReason::Redirect => {}
-                EofReason::Error => {
-                    event_hub.publish(&PlaybackEvent::EndOfFile {
-                        reason: EofReason::Error,
-                    });
-                    event_hub.publish(&PlaybackEvent::Error(
-                        "playback ended because of an error".to_string(),
-                    ));
-                }
-            }
+            event_hub.publish(&PlaybackEvent::Error(message));
         }
-        Event::Seek | Event::PlaybackRestart | Event::StartFile => {}
-        Event::QueueOverflow => {
-            tracing::warn!("libmpv event queue overflow");
-        }
-        _ => {}
+    }
+}
+
+fn sync_analysis_after_seek(mpv: &Mpv, state: &EngineState) {
+    if !state.media_loaded || state.has_video {
+        return;
+    }
+    let Some(analysis) = &state.analysis else {
+        return;
+    };
+    if let Ok(position) = mpv.get_property::<f64>("time-pos")
+        && position.is_finite()
+        && position >= 0.0
+    {
+        analysis.seek_absolute(position);
     }
 }
 

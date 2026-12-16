@@ -286,6 +286,12 @@ mod tests {
         assert_eq!(swipe.update(0.0, TouchPhase::Ended), None);
         assert!(!swipe.is_active());
         assert_eq!(swipe.update(5.0, TouchPhase::Moved), None);
+        // A cancelled gesture resets identically.
+        let _ = swipe.update(40.0, TouchPhase::Moved).expect("seek delta");
+        assert!(swipe.is_active());
+        assert_eq!(swipe.update(0.0, TouchPhase::Cancelled), None);
+        assert!(!swipe.is_active());
+        assert_eq!(swipe.update(5.0, TouchPhase::Moved), None);
     }
 
     #[test]

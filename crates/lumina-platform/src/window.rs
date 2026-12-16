@@ -47,7 +47,7 @@ pub fn set_always_on_top<W: HasWindowHandle + HasDisplayHandle>(
 }
 
 fn apply_x11(window_id: u32, enabled: bool) -> AlwaysOnTopOutcome {
-    let (connection, screen_num) = match x11rb::connect(None) {
+    let (connection, _) = match x11rb::connect(None) {
         Ok(connection) => connection,
         Err(err) => {
             return AlwaysOnTopOutcome::Unsupported(format!(
@@ -55,12 +55,9 @@ fn apply_x11(window_id: u32, enabled: bool) -> AlwaysOnTopOutcome {
             ));
         }
     };
-    let Some(screen) = connection.setup().roots.get(screen_num) else {
-        return AlwaysOnTopOutcome::Unsupported("X11 screen is unavailable".to_string());
-    };
-    let root = screen.root;
 
     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+        let root = connection.get_geometry(window_id)?.reply()?.root;
         let state_atom = connection
             .intern_atom(false, b"_NET_WM_STATE")?
             .reply()?
@@ -77,7 +74,7 @@ fn apply_x11(window_id: u32, enabled: bool) -> AlwaysOnTopOutcome {
         let data = [action, above_atom, 0, 1, 0];
         let event = ClientMessageEvent::new(32, window_id, state_atom, data);
         let mask = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
-        connection.send_event(false, root, mask, event)?;
+        connection.send_event(false, root, mask, event)?.check()?;
         connection.flush()?;
         Ok(())
     })();

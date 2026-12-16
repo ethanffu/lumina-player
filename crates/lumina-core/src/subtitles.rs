@@ -7,6 +7,7 @@
 //! Windows-1252 decoding.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use encoding_rs::{
     BIG5, EUC_KR, Encoding, GB18030, SHIFT_JIS, UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1252,
@@ -434,12 +435,12 @@ fn strip_vtt_markup(line: &str) -> String {
             _ => {}
         }
     }
-    out.replace("&amp;", "&")
-        .replace("&lt;", "<")
+    out.replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&nbsp;", " ")
         .replace("&lrm;", "")
         .replace("&rlm;", "")
+        .replace("&amp;", "&")
 }
 
 /// Parse a WebVTT (`.vtt`) document.
@@ -588,10 +589,7 @@ pub fn parse_ass(content: &str) -> Vec<SubtitleCue> {
             .unwrap_or(1);
         let end_index = fields.iter().position(|field| field == "end").unwrap_or(2);
         let text_index = fields.iter().position(|field| field == "text").unwrap_or(9);
-        if parts.len() <= start_index
-            || parts.len() <= end_index
-            || parts.len() <= text_index.min(parts.len() - 1)
-        {
+        if parts.len() <= start_index || parts.len() <= end_index || parts.len() <= text_index {
             continue;
         }
         let Some(start_secs) = parse_subtitle_timestamp(parts[start_index]) else {
@@ -600,11 +598,7 @@ pub fn parse_ass(content: &str) -> Vec<SubtitleCue> {
         let Some(end_secs) = parse_subtitle_timestamp(parts[end_index]) else {
             continue;
         };
-        let raw_text = if text_index < parts.len() {
-            parts[text_index..].join(",")
-        } else {
-            parts.last().copied().unwrap_or_default().to_string()
-        };
+        let raw_text = parts[text_index..].join(",");
         let text = strip_ass_tags(&raw_text);
         if !text.is_empty() {
             cues.push(SubtitleCue {
@@ -675,22 +669,40 @@ pub fn shift_srt_timestamps(content: &str, delta_secs: f64) -> String {
         0.0
     };
     let mut out = String::with_capacity(content.len());
-    for segment in content.split_inclusive('\n') {
-        let (body, ending) = if let Some(stripped) = segment.strip_suffix("\r\n") {
-            (stripped, "\r\n")
-        } else if let Some(stripped) = segment.strip_suffix('\n') {
-            (stripped, "\n")
+    let bytes = content.as_bytes();
+    let mut line_start = 0usize;
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index] == b'\r' || bytes[index] == b'\n' {
+            let body = &content[line_start..index];
+            let ending = if bytes[index] == b'\r' && bytes.get(index + 1) == Some(&b'\n') {
+                index += 2;
+                "\r\n"
+            } else if bytes[index] == b'\r' {
+                index += 1;
+                "\r"
+            } else {
+                index += 1;
+                "\n"
+            };
+            let shifted = shift_srt_timing_line(body, delta).unwrap_or_else(|| body.to_string());
+            out.push_str(&shifted);
+            out.push_str(ending);
+            line_start = index;
         } else {
-            (segment, "")
-        };
+            index += 1;
+        }
+    }
+    if line_start < bytes.len() {
+        let body = &content[line_start..];
         let shifted = shift_srt_timing_line(body, delta).unwrap_or_else(|| body.to_string());
         out.push_str(&shifted);
-        out.push_str(ending);
     }
     out
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
+    static TEMP_NONCE: AtomicU64 = AtomicU64::new(0);
     if let Some(parent) = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -701,7 +713,8 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "subtitle.srt".to_string());
-    let temp_path = path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
+    let nonce = TEMP_NONCE.fetch_add(1, Ordering::Relaxed);
+    let temp_path = path.with_file_name(format!(".{file_name}.{}.{nonce}.tmp", std::process::id()));
     if let Err(err) = std::fs::write(&temp_path, bytes) {
         let _ = std::fs::remove_file(&temp_path);
         return Err(err.into());
@@ -906,5 +919,57 @@ mod tests {
             decode_subtitle_bytes(&saved, Some("gb18030")),
             decode_subtitle_bytes(&saved, None)
         );
+    }
+    #[test]
+    fn parse_ass_truncated_dialogue_does_not_emit_metadata_as_text() {
+        let cues = parse_ass("[Events]\nDialogue: 0,0:00:01.00,0:00:02.00,Default\n");
+        assert!(cues.is_empty(), "{cues:?}");
+        let full = parse_ass(
+            "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Hello, world\n",
+        );
+        assert_eq!(full.len(), 1);
+        assert_eq!(full[0].text, "Hello, world");
+    }
+
+    #[test]
+    fn strip_vtt_markup_unescapes_amp_last() {
+        assert_eq!(strip_vtt_markup("&amp;lt;b&amp;gt;"), "&lt;b&gt;");
+        assert_eq!(strip_vtt_markup("Tom &amp; Jerry"), "Tom & Jerry");
+    }
+
+    #[test]
+    fn shift_srt_handles_cr_only_and_preserves_endings() {
+        let content = "1\r00:00:01,000 --> 00:00:02,000\rHi\r";
+        let shifted = shift_srt_timestamps(content, 1.0);
+        assert_eq!(shifted, "1\r00:00:02,000 --> 00:00:03,000\rHi\r");
+        let mixed = "1\r\n00:00:01,000 --> 00:00:02,000\r\nHi\r\n";
+        assert_eq!(
+            shift_srt_timestamps(mixed, -0.5),
+            "1\r\n00:00:00,500 --> 00:00:01,500\r\nHi\r\n"
+        );
+    }
+
+    #[test]
+    fn atomic_write_concurrent_targets_use_distinct_temp_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sub.srt");
+        let mut handles = Vec::new();
+        for index in 0..8 {
+            let path = path.clone();
+            let content = format!("content {index}");
+            handles.push(std::thread::spawn(move || {
+                atomic_write(&path, content.as_bytes()).unwrap();
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        assert!(path.is_file());
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
     }
 }

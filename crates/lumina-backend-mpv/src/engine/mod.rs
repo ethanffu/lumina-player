@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, Sender, TryRecvError, unbounded};
+use crossbeam_channel::{Receiver, Sender, TryRecvError, bounded, unbounded};
 use libmpv2::{Format, Mpv, MpvInitializer};
 use libmpv2_sys as sys;
 use lumina_core::{
@@ -37,10 +37,13 @@ use crate::renderer_egl::EglRenderer;
 use crate::renderer_sw::SwRenderer;
 
 use commands::handle_command;
-use events::{handle_mpv_event, publish_stats, refresh_audio_devices, refresh_tracks};
+use events::{
+    drain_mpv_events, get_flag_property, publish_stats, refresh_audio_devices, refresh_tracks,
+};
 use filters::{
     apply_audio_channel_mix_filter, apply_audio_norm_filter, apply_glsl_shaders,
-    interpolation_tscale, interpolation_video_sync, network_options, startup_language_options,
+    apply_http_header_fields, interpolation_tscale, interpolation_video_sync, network_options,
+    startup_language_options,
 };
 pub use filters::{
     build_audio_channel_mix_filter, build_audio_eq_filter, build_audio_mix_filter,
@@ -521,7 +524,7 @@ fn sync_audio_analysis(mpv: &Mpv, state: &mut EngineState) {
                 .filter(|value| value.is_finite())
                 .unwrap_or(0.0)
                 .max(0.0);
-            let paused = mpv.get_property::<bool>("pause").unwrap_or(false);
+            let paused = get_flag_property(mpv, "pause").unwrap_or(false);
             analysis.load(&path, position, paused);
         }
     } else if let Some(analysis) = &state.analysis {
@@ -541,22 +544,6 @@ fn set_buffering(
         state.buffering_percent = percent;
         event_hub.publish(&PlaybackEvent::BufferingChanged { buffering, percent });
     }
-}
-
-#[cfg(unix)]
-fn set_numeric_locale_c() -> Result<(), String> {
-    // SAFETY: plain libc call with a static NUL-terminated string.
-    let result = unsafe { libc::setlocale(libc::LC_NUMERIC, c"C".as_ptr()) };
-    if result.is_null() {
-        Err("setlocale(LC_NUMERIC, \"C\") failed".to_string())
-    } else {
-        Ok(())
-    }
-}
-
-#[cfg(not(unix))]
-fn set_numeric_locale_c() -> Result<(), String> {
-    Ok(())
 }
 
 /// Choose a subtitle font that exists on the system, preferring the user's
@@ -837,6 +824,22 @@ fn create_renderer<'a>(
     }
 }
 
+/// Unregisters the libmpv wakeup callback before `Mpv` is dropped so mpv can
+/// never invoke the closure after libmpv2 frees it during teardown.
+struct MpvWakeupGuard {
+    ctx: *mut sys::mpv_handle,
+}
+
+impl Drop for MpvWakeupGuard {
+    fn drop(&mut self) {
+        // SAFETY: `ctx` is valid until the owning `Mpv` is dropped; this guard
+        // is always dropped before that `Mpv` (including on early returns).
+        unsafe {
+            sys::mpv_set_wakeup_callback(self.ctx, None, std::ptr::null_mut());
+        }
+    }
+}
+
 fn engine_thread(
     config: EngineConfig,
     command_rx: Receiver<EngineMessage>,
@@ -846,10 +849,6 @@ fn engine_thread(
     analysis_exchange: AudioAnalysisExchange,
     ready_tx: std::sync::mpsc::SyncSender<Result<RendererKind, String>>,
 ) {
-    if let Err(err) = set_numeric_locale_c() {
-        tracing::warn!(%err, "LC_NUMERIC=C could not be set; libmpv may reject initialization");
-    }
-
     let mut mpv = match Mpv::with_initializer(|init| configure_mpv(&init, &config)) {
         Ok(mpv) => mpv,
         Err(err) => {
@@ -859,13 +858,16 @@ fn engine_thread(
     };
 
     // Wake the engine loop from both mpv events and render update callbacks.
-    let (wake_tx, wake_rx) = unbounded::<()>();
+    let (wake_tx, wake_rx) = bounded::<()>(1);
     {
         let wake_tx = wake_tx.clone();
         mpv.set_wakeup_callback(move || {
             let _ = wake_tx.try_send(());
         });
     }
+    let wakeup_guard = MpvWakeupGuard {
+        ctx: mpv.ctx.as_ptr(),
+    };
 
     // Forward libmpv warnings/errors into tracing.
     let log_level = CString::new("warn").expect("static string");
@@ -927,6 +929,7 @@ fn engine_thread(
         .unwrap_or(state.speed);
     apply_audio_norm_filter(&mpv, state.audio_normalization, &event_hub);
     apply_audio_channel_mix_filter(&mpv, state.audio_channel_mix, &event_hub);
+    apply_http_header_fields(&mpv, &config.network, &event_hub);
     let initial_shaders: Vec<std::path::PathBuf> = config
         .video
         .active_shaders
@@ -965,20 +968,7 @@ fn engine_thread(
         }
 
         // 2. Drain all pending libmpv events.
-        loop {
-            match mpv.wait_event(0.0) {
-                Some(Ok(event)) => handle_mpv_event(&mpv, &mut state, event, &event_hub),
-                Some(Err(err)) => {
-                    // libmpv2 surfaces events carrying a negative error code
-                    // (for example END_FILE with MPV_END_FILE_REASON_ERROR)
-                    // as `Err`; treat those as playback errors so the UI can
-                    // tell the user why a file did not play.
-                    tracing::warn!(%err, "libmpv event error");
-                    event_hub.publish(&PlaybackEvent::Error(format!("libmpv: {err}")));
-                }
-                None => break,
-            }
-        }
+        drain_mpv_events(&mpv, &mut state, &event_hub);
 
         // 2b. Resolve auto-crop metadata into a concrete numeric crop filter.
         // --- Video Crop, Export & Danmaku ---
@@ -1053,6 +1043,7 @@ fn engine_thread(
         } else {
             IDLE_HEARTBEAT
         };
+        while wake_rx.try_recv().is_ok() {}
         crossbeam_channel::select! {
             recv(command_rx) -> message => {
                 // Handle the received message directly: a `select!` arm that
@@ -1077,9 +1068,11 @@ fn engine_thread(
     }
 
     tracing::info!("libmpv engine shutting down");
-    // Explicit teardown order: GL/mpv render context first, then mpv core.
+    // Explicit teardown order: GL/mpv render context first, then unregister
+    // the wakeup callback, then destroy the mpv core.
     tracing::info!("teardown: dropping renderer");
     drop(renderer);
+    drop(wakeup_guard);
     tracing::info!("teardown: renderer dropped; dropping mpv");
     drop(mpv);
     tracing::info!("teardown: mpv dropped");

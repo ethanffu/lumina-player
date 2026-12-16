@@ -4,7 +4,6 @@
 //! libmpv backend and the GPUI window. Linux single-instance IPC, MPRIS2 and
 //! idle inhibition are wired in `lumina-platform`.
 
-use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -64,13 +63,37 @@ fn init_logging() {
         .try_init();
 }
 
-fn parse_source(raw: &str) -> MediaSource {
+#[cfg(unix)]
+fn configure_numeric_locale() {
+    // SAFETY: `C` is a valid NUL-terminated static string and setlocale has no
+    // other preconditions. libmpv requires the C numeric locale.
+    let result = unsafe { libc::setlocale(libc::LC_NUMERIC, c"C".as_ptr()) };
+    if result.is_null() {
+        tracing::warn!("LC_NUMERIC=C could not be set; libmpv may reject initialization");
+    }
+}
+
+#[cfg(not(unix))]
+fn configure_numeric_locale() {}
+
+fn resolve_cli_arg(raw: &str, cwd: &std::path::Path) -> String {
     if raw.contains("://") {
-        MediaSource::Uri(raw.to_string())
+        return raw.to_string();
+    }
+    let path = std::path::Path::new(raw);
+    if path.is_absolute() {
+        raw.to_string()
     } else {
-        let path = PathBuf::from(raw);
-        let normalized = std::fs::canonicalize(&path).unwrap_or(path);
-        MediaSource::LocalPath(normalized)
+        cwd.join(path).to_string_lossy().into_owned()
+    }
+}
+
+fn resolve_cli_paths(paths: &mut [String]) {
+    let Ok(cwd) = std::env::current_dir() else {
+        return;
+    };
+    for raw in paths {
+        *raw = resolve_cli_arg(raw, &cwd);
     }
 }
 
@@ -128,7 +151,11 @@ fn apply_cli_media(controller: &mut PlaybackController, cli: &Cli) {
     if cli.paths.is_empty() {
         return;
     }
-    let sources: Vec<MediaSource> = cli.paths.iter().map(|raw| parse_source(raw)).collect();
+    let sources: Vec<MediaSource> = cli
+        .paths
+        .iter()
+        .map(|raw| lumina_platform::source_from_arg(raw))
+        .collect();
     if cli.enqueue {
         controller.enqueue_sources(sources);
         return;
@@ -155,7 +182,11 @@ fn ipc_disabled() -> bool {
         .unwrap_or(false)
 }
 
-fn run(cli: Cli) -> Result<()> {
+fn run(mut cli: Cli) -> Result<()> {
+    // Resolve relative CLI paths against this invocation's working directory
+    // before they are forwarded to a primary instance.
+    resolve_cli_paths(&mut cli.paths);
+
     // Single-instance guard: forward paths to the already running primary
     // instance before touching the database or spawning an engine.
     if !ipc_disabled() {
@@ -174,6 +205,48 @@ fn run(cli: Cli) -> Result<()> {
         }
     }
 
+    // Create the platform command channel before binding IPC so requests that
+    // arrive during initialization are buffered instead of dropped.
+    let (platform_sender, platform_commands) = crossbeam_channel::unbounded::<PlatformCommand>();
+    let request = IpcRequest::new(cli.paths.clone(), cli.enqueue);
+    let _ipc_server = if ipc_disabled() {
+        None
+    } else {
+        let sender = platform_sender.clone();
+        match IpcServer::bind_with_handler(move |request: IpcRequest| {
+            if !request.paths.is_empty() {
+                sender
+                    .send(PlatformCommand::OpenPaths {
+                        paths: request.paths,
+                        enqueue: request.enqueue,
+                    })
+                    .map_err(|_| "Lumina Player UI is shutting down".to_string())?;
+            }
+            sender
+                .send(PlatformCommand::Raise)
+                .map_err(|_| "Lumina Player UI is shutting down".to_string())?;
+            Ok(())
+        }) {
+            Ok(server) => Some(server),
+            Err(ipc::IpcError::AlreadyRunning) => {
+                tracing::info!("another Lumina Player instance already owns the IPC socket");
+                match ipc::send_request(&request) {
+                    Ok(()) => {
+                        tracing::info!("forwarded media to the running Lumina Player instance");
+                    }
+                    Err(err) => {
+                        tracing::warn!(%err, "could not forward request to the running instance");
+                    }
+                }
+                return Ok(());
+            }
+            Err(err) => {
+                tracing::warn!(%err, "single-instance IPC unavailable; continuing without it");
+                None
+            }
+        }
+    };
+
     let (mut controller, backend, config) = build_controller(&cli)?;
     let _ = controller.restore_saved_queue();
     apply_cli_media(&mut controller, &cli);
@@ -187,33 +260,9 @@ fn run(cli: Cli) -> Result<()> {
     // The controller keeps its own Arc to the backend; release our extra handle.
     drop(backend);
 
-    // Desktop integrations: MPRIS2 + idle inhibition, plus the single-instance
-    // Unix socket that injects OpenPaths commands into the UI loop.
-    let platform = PlatformBridge::start();
-    let platform_sender = platform.sender();
-    let _ipc_server = if ipc_disabled() {
-        None
-    } else {
-        let sender = platform_sender.clone();
-        match IpcServer::bind_with_handler(move |request: IpcRequest| {
-            sender
-                .send(PlatformCommand::OpenPaths {
-                    paths: request.paths,
-                    enqueue: request.enqueue,
-                })
-                .map_err(|_| "Lumina Player UI is shutting down".to_string())
-        }) {
-            Ok(server) => Some(server),
-            Err(ipc::IpcError::AlreadyRunning) => {
-                tracing::info!("another Lumina Player instance already owns the IPC socket");
-                return Ok(());
-            }
-            Err(err) => {
-                tracing::warn!(%err, "single-instance IPC unavailable; continuing without it");
-                None
-            }
-        }
-    };
+    // Desktop integrations: MPRIS2 + idle inhibition; the IPC listener above
+    // already feeds this shared command channel.
+    let platform = PlatformBridge::start_with_channel(platform_sender, platform_commands);
 
     application()
         .with_assets(gpui_kit_assets::AllAssets)
@@ -237,15 +286,21 @@ fn run(cli: Cli) -> Result<()> {
                 window_min_size: Some(size(px(320.), px(120.))),
                 ..Default::default()
             };
-            cx.open_window(options, move |window, cx| {
+            let open_task = cx.open_window(options, move |window, cx| {
                 let view = cx.new(|cx| {
                     PlayerView::new(window, cx, controller, frames, event_rx, Some(platform))
                 });
                 // --- Audio Visuals, Tags & Groups ---
                 view.update(cx, |view, _cx| view.set_audio_analysis(analysis));
                 cx.new(|cx| Root::new(view, window, cx))
+            });
+            cx.spawn(async move |cx| {
+                if let Err(err) = open_task.await {
+                    tracing::error!(%err, "failed to open the Lumina Player window");
+                    cx.update(|cx| cx.quit());
+                }
             })
-            .detach_and_log_err(cx);
+            .detach();
             cx.activate(true);
         });
     Ok(())
@@ -253,6 +308,7 @@ fn run(cli: Cli) -> Result<()> {
 
 fn main() -> ExitCode {
     init_logging();
+    configure_numeric_locale();
     let cli = Cli::parse();
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
@@ -277,5 +333,36 @@ mod tests {
         config.window_width = Some(1920);
         config.window_height = Some(1080);
         assert_eq!(initial_window_size(&config), (1920.0, 1080.0));
+    }
+
+    #[test]
+    fn relative_cli_paths_resolve_against_invocation_cwd() {
+        let cwd = std::path::Path::new("/mnt/videos");
+        assert_eq!(resolve_cli_arg("movie.mkv", cwd), "/mnt/videos/movie.mkv");
+        assert_eq!(
+            resolve_cli_arg("./sub/clip.mp4", cwd),
+            "/mnt/videos/./sub/clip.mp4"
+        );
+        assert_eq!(resolve_cli_arg("/abs/movie.mkv", cwd), "/abs/movie.mkv");
+        assert_eq!(
+            resolve_cli_arg("https://example.com/video.mp4", cwd),
+            "https://example.com/video.mp4"
+        );
+        assert_eq!(
+            resolve_cli_arg("file:///tmp/My%20Movie.mp4", cwd),
+            "file:///tmp/My%20Movie.mp4"
+        );
+
+        let mut paths = vec!["movie.mkv".to_string(), "/abs/a.mp4".to_string()];
+        resolve_cli_paths(&mut paths);
+        let resolved_cwd = std::env::current_dir().unwrap();
+        assert_eq!(
+            paths[0],
+            resolved_cwd
+                .join("movie.mkv")
+                .to_string_lossy()
+                .into_owned()
+        );
+        assert_eq!(paths[1], "/abs/a.mp4");
     }
 }

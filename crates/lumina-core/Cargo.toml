@@ -12,7 +12,7 @@ rust-version.workspace = true
 # desktop-only dependencies. It must stay portable to Windows, macOS and
 # HarmonyOS NEXT (aarch64-unknown-linux-ohos via ohos-rs/NAPI).
 [dependencies]
-rusqlite.workspace = true
+rusqlite = { workspace = true, features = ["functions"] }
 lofty.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -25,6 +25,9 @@ encoding_rs.workspace = true
 # --- Subtitle Study Tools ---
 ureq.workspace = true
 image.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -277,16 +277,16 @@ impl PlayerView {
             let loaded = cx
                 .background_executor()
                 .spawn(async move {
-                    std::fs::read(&path).ok().map(|data| {
-                        let mime = image::guess_format(&data)
-                            .ok()
-                            .map(|format| format.to_mime_type().to_string());
-                        (data, mime)
-                    })
+                    let data = std::fs::read(&path).ok()?;
+                    if data.is_empty() {
+                        return None;
+                    }
+                    let format = image::guess_format(&data).ok()?;
+                    Some((data, Some(format.to_mime_type().to_string())))
                 })
                 .await;
             let _ = this.update_in(cx, |this, _window, cx| match loaded {
-                Some((data, mime)) if !data.is_empty() => {
+                Some((data, mime)) => {
                     if let Some(Modal::EditAudioTags(modal)) = &mut this.modal {
                         modal.artwork = Some(AudioArtwork { data, mime });
                         modal.artwork_changed = true;
@@ -363,6 +363,18 @@ impl PlayerView {
         };
         let path = modal.path.clone();
         let uri = modal.uri.clone();
+        let old_modified_at = self
+            .library_items
+            .iter()
+            .find(|item| item.uri.as_str() == uri.as_str())
+            .and_then(|item| item.modified_at)
+            .or_else(|| {
+                self.controller
+                    .library_items(None, "")
+                    .into_iter()
+                    .find(|item| item.uri == uri)
+                    .and_then(|item| item.modified_at)
+            });
 
         self.close_modal(window, cx);
         cx.spawn_in(window, async move |this, cx| {
@@ -371,6 +383,11 @@ impl PlayerView {
                 .spawn(async move {
                     write_audio_metadata(&path, &edit)?;
                     let metadata = extract_audio_metadata(&path)?;
+                    let modified_at = std::fs::metadata(&path)
+                        .ok()
+                        .and_then(|meta| meta.modified().ok())
+                        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|duration| duration.as_millis() as i64);
                     let art_url = metadata
                         .artwork
                         .as_ref()
@@ -379,11 +396,11 @@ impl PlayerView {
                             let absolute = std::fs::canonicalize(&cached).unwrap_or(cached);
                             format!("file://{}", absolute.to_string_lossy())
                         });
-                    Ok::<_, CoreError>((path, metadata, art_url))
+                    Ok::<_, CoreError>((path, metadata, art_url, modified_at))
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok((path, metadata, cached_art_url)) => {
+                Ok((path, metadata, cached_art_url, new_modified_at)) => {
                     let uri = MediaSource::LocalPath(path.clone()).storage_uri();
                     let title = metadata.display_title(&path);
                     let artist = metadata.artist.clone();
@@ -417,6 +434,11 @@ impl PlayerView {
                         &title,
                         artist.as_deref(),
                         album.as_deref(),
+                    );
+                    this.library_grid.invalidate_uri(
+                        window,
+                        &uri,
+                        &[old_modified_at, new_modified_at],
                     );
                     let _ = this.apply_controller_events(events, cx);
                     if this.sidebar_visible && this.sidebar_tab == SidebarTab::Library {

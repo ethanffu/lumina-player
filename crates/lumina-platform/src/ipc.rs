@@ -7,7 +7,11 @@
 //! exit immediately, so opening a video from a file manager reuses the
 //! existing window.
 
-use std::io::{BufRead, BufReader, Write};
+use std::ffi::OsString;
+use std::fs::{File, OpenOptions};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -24,6 +28,8 @@ pub const SOCKET_NAME: &str = "lumina-player.sock";
 pub const ENV_SOCKET: &str = "LUMINA_SOCKET";
 /// Environment override for the runtime directory.
 const ENV_RUNTIME_DIR: &str = "XDG_RUNTIME_DIR";
+/// Maximum accepted request line size in bytes.
+const MAX_IPC_LINE_BYTES: usize = 64 * 1024;
 
 /// Request forwarded from a secondary invocation to the primary instance.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,15 +65,32 @@ pub enum IpcError {
 }
 
 /// Default socket path: `$LUMINA_SOCKET` or `$XDG_RUNTIME_DIR/lumina-player.sock`.
+/// Without `XDG_RUNTIME_DIR`, a per-UID path in the temporary directory is used.
 pub fn socket_path() -> PathBuf {
-    if let Some(path) = std::env::var_os(ENV_SOCKET).filter(|v| !v.is_empty()) {
+    socket_path_from_env(
+        std::env::var_os(ENV_SOCKET),
+        std::env::var_os(ENV_RUNTIME_DIR),
+        current_uid(),
+    )
+}
+
+fn current_uid() -> u32 {
+    // SAFETY: getuid has no preconditions and never fails.
+    unsafe { libc::getuid() }
+}
+
+fn socket_path_from_env(
+    socket_override: Option<OsString>,
+    runtime_dir: Option<OsString>,
+    uid: u32,
+) -> PathBuf {
+    if let Some(path) = socket_override.filter(|v| !v.is_empty()) {
         return PathBuf::from(path);
     }
-    let runtime = std::env::var_os(ENV_RUNTIME_DIR)
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    runtime.join(SOCKET_NAME)
+    match runtime_dir.filter(|v| !v.is_empty()) {
+        Some(dir) => PathBuf::from(dir).join(SOCKET_NAME),
+        None => std::env::temp_dir().join(format!("lumina-player-{uid}.sock")),
+    }
 }
 
 /// Send a request to the primary instance at the default socket path.
@@ -75,21 +98,22 @@ pub fn send_request(request: &IpcRequest) -> Result<(), IpcError> {
     send_request_to(&socket_path(), request)
 }
 
+fn map_connect_error(err: io::Error) -> IpcError {
+    if matches!(
+        err.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+    ) {
+        IpcError::NotRunning
+    } else {
+        IpcError::Io(err)
+    }
+}
+
 /// Send a request to an explicit socket path, waiting for the acknowledgement.
 pub fn send_request_to(path: &Path, request: &IpcRequest) -> Result<(), IpcError> {
     let mut stream = match UnixStream::connect(path) {
         Ok(stream) => stream,
-        Err(err)
-            if matches!(
-                err.kind(),
-                std::io::ErrorKind::NotFound
-                    | std::io::ErrorKind::ConnectionRefused
-                    | std::io::ErrorKind::PermissionDenied
-            ) =>
-        {
-            return Err(IpcError::NotRunning);
-        }
-        Err(err) => return Err(IpcError::Io(err)),
+        Err(err) => return Err(map_connect_error(err)),
     };
     let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
@@ -124,9 +148,78 @@ type RequestHandler = Box<dyn Fn(IpcRequest) -> Result<(), String> + Send + 'sta
 /// a handler closure passed to [`IpcServer::bind_with_handler`].
 pub struct IpcServer {
     path: PathBuf,
+    identity: SocketIdentity,
     requests: Receiver<IpcRequest>,
     shutdown: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SocketIdentity {
+    dev: u64,
+    ino: u64,
+}
+
+impl SocketIdentity {
+    fn from_path(path: &Path) -> Result<Self, IpcError> {
+        let metadata = std::fs::symlink_metadata(path)?;
+        Ok(Self {
+            dev: metadata.dev(),
+            ino: metadata.ino(),
+        })
+    }
+
+    fn matches(self, path: &Path) -> bool {
+        std::fs::symlink_metadata(path)
+            .map(|metadata| metadata.dev() == self.dev && metadata.ino() == self.ino)
+            .unwrap_or(false)
+    }
+}
+
+struct SocketLock {
+    file: File,
+}
+
+impl SocketLock {
+    fn acquire(socket_path: &Path) -> Result<Self, IpcError> {
+        let lock_path = lock_path_for(socket_path);
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .mode(0o600)
+            .open(&lock_path)?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        loop {
+            // SAFETY: flock only operates on the valid open file descriptor.
+            let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+            if result == 0 {
+                break;
+            }
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(IpcError::Io(err));
+        }
+        Ok(Self { file })
+    }
+}
+
+impl Drop for SocketLock {
+    fn drop(&mut self) {
+        // SAFETY: flock only operates on the valid open file descriptor.
+        unsafe {
+            libc::flock(self.file.as_raw_fd(), libc::LOCK_UN);
+        }
+    }
+}
+
+fn lock_path_for(socket_path: &Path) -> PathBuf {
+    let mut lock_path = socket_path.as_os_str().to_os_string();
+    lock_path.push(".lock");
+    PathBuf::from(lock_path)
 }
 
 impl IpcServer {
@@ -155,14 +248,36 @@ impl IpcServer {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
+        let _lock = SocketLock::acquire(&path)?;
 
         // Is a live instance already accepting connections?
         if UnixStream::connect(&path).is_ok() {
             return Err(IpcError::AlreadyRunning);
         }
-        // Stale socket file from a crashed instance: remove it.
-        if path.exists() {
-            let _ = std::fs::remove_file(&path);
+
+        // Remove only stale sockets (or dangling symlinks at our socket path).
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata) => {
+                let file_type = metadata.file_type();
+                let broken_symlink = file_type.is_symlink() && std::fs::metadata(&path).is_err();
+                let symlink_to_socket = file_type.is_symlink()
+                    && std::fs::metadata(&path)
+                        .map(|target| target.file_type().is_socket())
+                        .unwrap_or(false);
+                if file_type.is_socket() || broken_symlink || symlink_to_socket {
+                    std::fs::remove_file(&path)?;
+                } else {
+                    return Err(IpcError::Io(io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        format!(
+                            "IPC socket path {} is occupied by a non-socket file",
+                            path.display()
+                        ),
+                    )));
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(IpcError::Io(err)),
         }
 
         let listener = match UnixListener::bind(&path) {
@@ -173,6 +288,17 @@ impl IpcServer {
             Err(err) => return Err(IpcError::Io(err)),
         };
         listener.set_nonblocking(true)?;
+        if let Err(err) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)) {
+            let _ = std::fs::remove_file(&path);
+            return Err(IpcError::Io(err));
+        }
+        let identity = match SocketIdentity::from_path(&path) {
+            Ok(identity) => identity,
+            Err(err) => {
+                let _ = std::fs::remove_file(&path);
+                return Err(err);
+            }
+        };
 
         let (tx, rx) = unbounded();
         let shutdown = Arc::new(AtomicBool::new(false));
@@ -200,6 +326,7 @@ impl IpcServer {
 
         Ok(Self {
             path,
+            identity,
             requests: rx,
             shutdown,
             thread: Some(thread),
@@ -216,13 +343,15 @@ impl IpcServer {
         &self.path
     }
 
-    /// Stop listening and remove the socket file.
+    /// Stop listening and remove the socket file if it still belongs to this server.
     pub fn shutdown(&mut self) {
         self.shutdown.store(true, Ordering::Relaxed);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
-        let _ = std::fs::remove_file(&self.path);
+        if self.identity.matches(&self.path) {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -232,30 +361,49 @@ impl Drop for IpcServer {
     }
 }
 
+fn error_reply(message: &str) -> String {
+    let sanitized: String = message
+        .chars()
+        .map(|ch| match ch {
+            '\r' | '\n' => ' ',
+            _ => ch,
+        })
+        .collect();
+    format!("ERR {sanitized}\n")
+}
+
 fn handle_client(
     stream: UnixStream,
     queue: &crossbeam_channel::Sender<IpcRequest>,
     handler: Option<&RequestHandler>,
 ) {
+    let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_millis(1500)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(1500)));
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
-    let reply = match reader.read_line(&mut line) {
+    let read_result = {
+        let mut limited = reader.by_ref().take(MAX_IPC_LINE_BYTES as u64);
+        limited.read_line(&mut line)
+    };
+    let reply = match read_result {
+        Ok(_) if line.len() >= MAX_IPC_LINE_BYTES && !line.ends_with('\n') => {
+            error_reply("request line too long")
+        }
         Ok(_) => match serde_json::from_str::<IpcRequest>(&line) {
             Ok(request) => match handler {
                 Some(handler) => match handler(request) {
                     Ok(()) => "OK\n".to_string(),
-                    Err(message) => format!("ERR {message}\n"),
+                    Err(message) => error_reply(&message),
                 },
                 None => match queue.send(request) {
                     Ok(()) => "OK\n".to_string(),
-                    Err(_) => "ERR UI loop is not running\n".to_string(),
+                    Err(_) => error_reply("UI loop is not running"),
                 },
             },
-            Err(err) => format!("ERR invalid request: {err}\n"),
+            Err(err) => error_reply(&format!("invalid request: {err}")),
         },
-        Err(err) => format!("ERR read failed: {err}\n"),
+        Err(err) => error_reply(&format!("read failed: {err}")),
     };
     let _ = reader.get_mut().write_all(reply.as_bytes());
     let _ = reader.get_mut().flush();
@@ -264,6 +412,7 @@ fn handle_client(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::FileTypeExt;
     use std::sync::Mutex;
 
     #[test]
@@ -328,8 +477,9 @@ mod tests {
         server.shutdown();
         assert!(!path.exists());
 
-        // A leftover file that nobody listens on is treated as stale.
-        std::fs::write(&path, b"stale").unwrap();
+        // A leftover stale socket that nobody listens on is replaced.
+        let stale_listener = UnixListener::bind(&path).unwrap();
+        drop(stale_listener);
         let server = IpcServer::bind_at(&path, None).unwrap();
         send_request_to(&path, &IpcRequest::new(vec!["/x.mp4".into()], false)).unwrap();
         assert!(
@@ -338,6 +488,26 @@ mod tests {
                 .recv_timeout(Duration::from_secs(2))
                 .is_ok()
         );
+        drop(server);
+
+        // A non-socket file is never deleted; binding fails without claiming another
+        // instance owns the socket.
+        std::fs::write(&path, b"user data").unwrap();
+        let err = IpcServer::bind_at(&path, None).err().unwrap();
+        assert!(matches!(err, IpcError::Io(_)));
+        assert_eq!(std::fs::read(&path).unwrap(), b"user data");
+        std::fs::remove_file(&path).unwrap();
+
+        // A dangling symlink at the socket path is replaced rather than treated as live.
+        std::os::unix::fs::symlink(dir.path().join("missing-target"), &path).unwrap();
+        let server = IpcServer::bind_at(&path, None).unwrap();
+        assert!(
+            std::fs::symlink_metadata(&path)
+                .unwrap()
+                .file_type()
+                .is_socket()
+        );
+        drop(server);
     }
 
     #[test]
@@ -358,5 +528,152 @@ mod tests {
         // `enqueue` is optional for forward compatibility.
         let decoded: IpcRequest = serde_json::from_str(r#"{"paths":["/a.mp4"]}"#).unwrap();
         assert!(!decoded.enqueue);
+    }
+
+    #[test]
+    fn socket_path_fallback_is_uid_scoped() {
+        assert_eq!(
+            socket_path_from_env(None, None, 4242),
+            std::env::temp_dir().join("lumina-player-4242.sock")
+        );
+        assert_eq!(
+            socket_path_from_env(None, Some(OsString::from("")), 7),
+            std::env::temp_dir().join("lumina-player-7.sock")
+        );
+        assert_eq!(
+            socket_path_from_env(None, Some(OsString::from("/run/user/1000")), 1000),
+            PathBuf::from("/run/user/1000").join(SOCKET_NAME)
+        );
+        assert_eq!(
+            socket_path_from_env(Some(OsString::from("/tmp/custom.sock")), None, 1000),
+            PathBuf::from("/tmp/custom.sock")
+        );
+        assert_eq!(
+            socket_path_from_env(Some(OsString::from("")), Some("/run/user/1".into()), 1),
+            PathBuf::from("/run/user/1").join(SOCKET_NAME)
+        );
+    }
+
+    #[test]
+    fn bound_socket_is_owner_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lumina.sock");
+        let _server = IpcServer::bind_at(&path, None).unwrap();
+        let mode = std::fs::symlink_metadata(&path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+        let lock_mode = std::fs::metadata(lock_path_for(&path))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(lock_mode, 0o600);
+    }
+
+    #[test]
+    fn concurrent_bind_elects_exactly_one_primary() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lumina.sock");
+        let barrier = Arc::new(std::sync::Barrier::new(4));
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let path = path.clone();
+            let barrier = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                IpcServer::bind_at(&path, None)
+            }));
+        }
+        let results: Vec<_> = handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect();
+        assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+        assert_eq!(
+            results
+                .iter()
+                .filter(|result| matches!(result, Err(IpcError::AlreadyRunning)))
+                .count(),
+            3
+        );
+    }
+
+    #[test]
+    fn shutdown_does_not_unlink_a_replaced_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lumina.sock");
+        let mut server = IpcServer::bind_at(&path, None).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let replacement = UnixListener::bind(&path).unwrap();
+        let replacement_ino = std::fs::symlink_metadata(&path).unwrap().ino();
+
+        server.shutdown();
+        let metadata = std::fs::symlink_metadata(&path).expect("replacement socket kept");
+        assert_eq!(metadata.ino(), replacement_ino);
+        assert!(metadata.file_type().is_socket());
+        drop(replacement);
+    }
+
+    #[test]
+    fn permission_denied_is_not_reported_as_not_running() {
+        let err = map_connect_error(io::Error::from(io::ErrorKind::PermissionDenied));
+        assert!(matches!(
+            err,
+            IpcError::Io(ref io_err) if io_err.kind() == io::ErrorKind::PermissionDenied
+        ));
+        let missing = map_connect_error(io::Error::from(io::ErrorKind::NotFound));
+        assert!(matches!(missing, IpcError::NotRunning));
+        let refused = map_connect_error(io::Error::from(io::ErrorKind::ConnectionRefused));
+        assert!(matches!(refused, IpcError::NotRunning));
+    }
+
+    #[test]
+    fn oversized_request_line_is_rejected_without_invoking_handler() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lumina.sock");
+        let called = Arc::new(AtomicBool::new(false));
+        let called_flag = called.clone();
+        let _server = IpcServer::bind_at(
+            &path,
+            Some(Box::new(move |_| {
+                called_flag.store(true, Ordering::SeqCst);
+                Ok(())
+            })),
+        )
+        .unwrap();
+
+        let mut stream = UnixStream::connect(&path).unwrap();
+        let oversized = vec![b'a'; MAX_IPC_LINE_BYTES + 256];
+        stream.write_all(&oversized).unwrap();
+        let mut reply = String::new();
+        BufReader::new(stream).read_line(&mut reply).unwrap();
+        assert!(reply.starts_with("ERR "), "unexpected reply: {reply:?}");
+        assert!(reply.contains("too long"), "unexpected reply: {reply:?}");
+        assert!(!called.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn error_replies_escape_newlines() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lumina.sock");
+        let _server = IpcServer::bind_at(
+            &path,
+            Some(Box::new(|_| Err("first line\nsecond\rthird".into()))),
+        )
+        .unwrap();
+
+        let err =
+            send_request_to(&path, &IpcRequest::new(vec!["/a.mp4".into()], false)).unwrap_err();
+        match err {
+            IpcError::Rejected(message) => {
+                assert_eq!(message, "first line second third");
+                assert!(!message.contains('\n'));
+                assert!(!message.contains('\r'));
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
     }
 }

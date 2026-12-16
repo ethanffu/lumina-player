@@ -5,7 +5,9 @@
 //! only in request headers and are never logged.
 
 use std::io::{Read, Seek, SeekFrom};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -97,6 +99,11 @@ pub fn compute_opensubtitles_hash(path: &Path) -> Result<String, CoreError> {
     const CHUNK_SIZE: usize = 65_536;
     let mut file = std::fs::File::open(path)?;
     let file_size = file.metadata()?.len();
+    if file_size < CHUNK_SIZE as u64 {
+        return Err(CoreError::InvalidInput(
+            "OpenSubtitles hash requires a file of at least 64 KiB".to_string(),
+        ));
+    }
     let mut hash = file_size;
 
     let mut hash_region = |offset: u64, length: usize| -> Result<(), CoreError> {
@@ -119,6 +126,122 @@ pub fn compute_opensubtitles_hash(path: &Path) -> Result<String, CoreError> {
     let last_len = file_size.min(CHUNK_SIZE as u64) as usize;
     hash_region(file_size.saturating_sub(CHUNK_SIZE as u64), last_len)?;
     Ok(format!("{hash:016x}"))
+}
+
+fn parse_absolute_http_uri(raw: &str) -> Result<ureq::http::Uri, CoreError> {
+    let trimmed = raw.trim();
+    let uri: ureq::http::Uri = trimmed.parse().map_err(|_| {
+        CoreError::InvalidInput("OpenSubtitles download URL is not a valid URI".to_string())
+    })?;
+    if uri.scheme_str().is_none() || uri.host().is_none() {
+        return Err(CoreError::InvalidInput(
+            "OpenSubtitles download URL must be an absolute URL".to_string(),
+        ));
+    }
+    Ok(uri)
+}
+
+fn uri_scheme(uri: &ureq::http::Uri) -> String {
+    uri.scheme_str().unwrap_or_default().to_ascii_lowercase()
+}
+
+fn uri_effective_port(uri: &ureq::http::Uri) -> u16 {
+    uri.port_u16()
+        .unwrap_or_else(|| if uri_scheme(uri) == "https" { 443 } else { 80 })
+}
+
+fn ipv4_is_blocked(ip: std::net::Ipv4Addr) -> bool {
+    ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_broadcast()
+        || ip.is_multicast()
+}
+
+fn host_is_blocked(host: &str) -> bool {
+    let lower = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if lower.is_empty() || lower == "localhost" || lower.ends_with(".localhost") {
+        return true;
+    }
+    if let Ok(decimal) = lower.parse::<u32>() {
+        return ipv4_is_blocked(std::net::Ipv4Addr::from(decimal));
+    }
+    match lower.parse::<IpAddr>() {
+        Ok(IpAddr::V4(ip)) => ipv4_is_blocked(ip),
+        Ok(IpAddr::V6(ip)) => {
+            if let Some(mapped) = ip.to_ipv4_mapped() {
+                return ipv4_is_blocked(mapped);
+            }
+            let segments = ip.segments();
+            let unique_local = (segments[0] & 0xfe00) == 0xfc00;
+            let link_local = (segments[0] & 0xffc0) == 0xfe80;
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || ip.is_multicast()
+                || unique_local
+                || link_local
+        }
+        Err(_) => false,
+    }
+}
+
+fn local_mock_base(uri: &ureq::http::Uri) -> bool {
+    if uri_scheme(uri) != "http" {
+        return false;
+    }
+    let Some(host) = uri.host() else {
+        return false;
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("127.0.0.1") || host.eq_ignore_ascii_case("localhost")
+}
+
+/// Validate a `/download` response link against the configured API base URL.
+///
+/// HTTPS endpoints may only redirect downloads to public HTTPS hosts. Local
+/// plain-HTTP endpoints (used by mock servers in tests) may only download from
+/// the same local origin.
+pub(crate) fn validate_download_link(base_url: &str, link: &str) -> Result<(), CoreError> {
+    let base = parse_absolute_http_uri(base_url)?;
+    let target = parse_absolute_http_uri(link)?;
+    let target_scheme = uri_scheme(&target);
+    let Some(target_host) = target.host() else {
+        return Err(CoreError::InvalidInput(
+            "OpenSubtitles download URL has no host".to_string(),
+        ));
+    };
+    if local_mock_base(&base) {
+        let Some(base_host) = base.host() else {
+            return Err(CoreError::InvalidInput(
+                "invalid OpenSubtitles base URL".to_string(),
+            ));
+        };
+        let same_host = target_host.eq_ignore_ascii_case(base_host);
+        let same_port = uri_effective_port(&target) == uri_effective_port(&base);
+        if target_scheme == uri_scheme(&base) && same_host && same_port {
+            return Ok(());
+        }
+        return Err(CoreError::InvalidInput(
+            "OpenSubtitles download URL is not the configured local origin".to_string(),
+        ));
+    }
+    if target_scheme != "https" {
+        return Err(CoreError::InvalidInput(
+            "OpenSubtitles download URL must use https".to_string(),
+        ));
+    }
+    if host_is_blocked(target_host) {
+        return Err(CoreError::InvalidInput(
+            "OpenSubtitles download URL points to a private or local host".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 /// Convert a media filename into a filename search fallback query.
@@ -316,6 +439,7 @@ fn unique_destination(dir: &Path, file_name: &str) -> PathBuf {
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
+    static TEMP_NONCE: AtomicU64 = AtomicU64::new(0);
     if let Some(parent) = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -326,7 +450,8 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "subtitle.srt".to_string());
-    let temp = path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
+    let nonce = TEMP_NONCE.fetch_add(1, Ordering::Relaxed);
+    let temp = path.with_file_name(format!(".{file_name}.{}.{nonce}.tmp", std::process::id()));
     if let Err(err) = std::fs::write(&temp, bytes) {
         let _ = std::fs::remove_file(&temp);
         return Err(err.into());
@@ -456,7 +581,10 @@ impl SubtitleSearchClient {
             .filter(|fallback| !fallback.is_empty());
         let mut primary = media_path
             .map(|path| SubtitleSearchRequest::for_media_path(path, languages.clone()))
-            .unwrap_or_default();
+            .unwrap_or_else(|| SubtitleSearchRequest {
+                languages: languages.clone(),
+                ..SubtitleSearchRequest::default()
+            });
         if !query.is_empty() && Some(query.to_string()) != fallback_query {
             primary.movie_hash = None;
             primary.movie_size = None;
@@ -515,6 +643,7 @@ impl SubtitleSearchClient {
             .read_to_string()
             .map_err(|err| CoreError::Backend(format!("OpenSubtitles read failed: {err}")))?;
         let download = parse_download_response(&body)?;
+        validate_download_link(&self.base_url, &download.link)?;
         let mut response = self
             .agent
             .get(download.link.as_str())
@@ -662,5 +791,220 @@ mod tests {
         let debug = format!("{:?}", SubtitleSearchClient::new("super-secret-key"));
         assert!(!debug.contains("super-secret-key"));
         assert!(debug.contains("redacted"));
+    }
+
+    fn http_response(content_type: &str, body: &[u8]) -> String {
+        let header = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let mut response = header.into_bytes();
+        response.extend_from_slice(body);
+        String::from_utf8_lossy(&response).into_owned()
+    }
+
+    fn spawn_http_server(
+        build_responses: impl FnOnce(u16) -> Vec<String>,
+    ) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let responses = build_responses(port);
+        let handle = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for response in responses {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buffer = Vec::new();
+                let mut chunk = [0u8; 1024];
+                let mut header_end = None;
+                while header_end.is_none() {
+                    match stream.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            buffer.extend_from_slice(&chunk[..n]);
+                            if let Some(pos) =
+                                buffer.windows(4).position(|window| window == b"\r\n\r\n")
+                            {
+                                header_end = Some(pos + 4);
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                let header_end = header_end.unwrap_or(buffer.len());
+                let header_text = String::from_utf8_lossy(&buffer[..header_end]).into_owned();
+                let content_length = header_text
+                    .lines()
+                    .find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .and_then(|value| value.trim().parse::<usize>().ok())
+                    })
+                    .unwrap_or(0);
+                let target_len = header_end + content_length;
+                while buffer.len() < target_len {
+                    match stream.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => buffer.extend_from_slice(&chunk[..n]),
+                    }
+                }
+                requests.push(header_text);
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+            }
+            requests
+        });
+        (format!("http://127.0.0.1:{port}"), handle)
+    }
+
+    #[test]
+    fn opensubtitles_hash_rejects_files_under_64_kib() {
+        let dir = tempfile::tempdir().unwrap();
+        let empty = dir.path().join("empty.mkv");
+        std::fs::write(&empty, b"").unwrap();
+        assert!(compute_opensubtitles_hash(&empty).is_err());
+        let small = dir.path().join("small.mkv");
+        std::fs::write(&small, vec![0u8; 65_535]).unwrap();
+        assert!(compute_opensubtitles_hash(&small).is_err());
+        let exact = dir.path().join("exact.mkv");
+        std::fs::write(&exact, vec![0u8; 65_536]).unwrap();
+        let hash = compute_opensubtitles_hash(&exact).unwrap();
+        assert_eq!(hash.len(), 16);
+    }
+
+    #[test]
+    fn download_link_validation_blocks_ssrf_and_allows_local_mock_origin() {
+        assert!(
+            validate_download_link(
+                "https://api.opensubtitles.com/api/v1",
+                "https://dl.example.com/subtitle.srt"
+            )
+            .is_ok()
+        );
+        for link in [
+            "http://dl.example.com/subtitle.srt",
+            "https://127.0.0.1/subtitle.srt",
+            "https://localhost/subtitle.srt",
+            "https://[::1]/subtitle.srt",
+            "https://10.1.2.3/subtitle.srt",
+            "https://172.16.0.1/subtitle.srt",
+            "https://192.168.1.5/subtitle.srt",
+            "https://169.254.169.254/latest/meta-data",
+            "https://[fc00::1]/subtitle.srt",
+            "https://[fe80::1]/subtitle.srt",
+            "https://0.0.0.0/subtitle.srt",
+            "https://[::ffff:127.0.0.1]/subtitle.srt",
+            "/relative/path.srt",
+        ] {
+            assert!(
+                validate_download_link("https://api.opensubtitles.com/api/v1", link).is_err(),
+                "{link} should be rejected"
+            );
+        }
+        assert!(
+            validate_download_link(
+                "http://127.0.0.1:8123/api",
+                "http://127.0.0.1:8123/file.srt"
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_download_link(
+                "http://localhost:8123/api",
+                "http://localhost:8123/file.srt"
+            )
+            .is_ok()
+        );
+        for link in [
+            "http://127.0.0.1:9999/file.srt",
+            "http://localhost:8123/file.srt",
+            "http://10.0.0.1/file.srt",
+            "https://127.0.0.1:8123/file.srt",
+        ] {
+            assert!(
+                validate_download_link("http://127.0.0.1:8123/api", link).is_err(),
+                "{link} should not match the local origin"
+            );
+        }
+        assert!(
+            validate_download_link("https://api.example.com/api", "http://127.0.0.1/file").is_err()
+        );
+    }
+
+    #[test]
+    fn search_for_media_preserves_languages_without_media_path() {
+        let (base_url, server) =
+            spawn_http_server(|_| vec![http_response("application/json", br#"{"data":[]}"#)]);
+        let client = SubtitleSearchClient::with_base_url("test-key", base_url);
+        let results = client
+            .search_for_media(None, "Inception", Some("zh-cn".into()))
+            .unwrap();
+        assert!(results.is_empty());
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 1);
+        let request_line = requests[0].lines().next().unwrap_or_default();
+        assert!(request_line.contains("query=Inception"), "{request_line}");
+        assert!(request_line.contains("languages=zh-cn"), "{request_line}");
+    }
+
+    #[test]
+    fn download_to_accepts_same_origin_local_mock_server() {
+        let payload = b"1\n00:00:01,000 --> 00:00:02,000\nHello\n";
+        let (base_url, server) = spawn_http_server(move |port| {
+            let link = format!("http://127.0.0.1:{port}/sub.srt");
+            vec![
+                http_response(
+                    "application/json",
+                    format!(r#"{{"link":"{link}","file_name":"Movie.srt","remaining":4}}"#)
+                        .as_bytes(),
+                ),
+                http_response("application/octet-stream", payload),
+            ]
+        });
+        let client = SubtitleSearchClient::with_base_url("test-key", base_url);
+        let result = OpenSubtitlesResult {
+            id: "1".into(),
+            file_id: 42,
+            file_name: "Movie.srt".into(),
+            language: "en".into(),
+            rating: None,
+            download_count: 0,
+            release: None,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = client.download_to(&result, dir.path()).unwrap();
+        assert_eq!(path.file_name().unwrap(), "Movie.srt");
+        assert_eq!(std::fs::read(&path).unwrap(), payload);
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].starts_with("POST /download"));
+        assert!(requests[1].starts_with("GET /sub.srt"));
+    }
+
+    #[test]
+    fn atomic_write_uses_unique_temp_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sub.srt");
+        let mut handles = Vec::new();
+        for index in 0..8 {
+            let path = path.clone();
+            let bytes = format!("content {index}").into_bytes();
+            handles.push(std::thread::spawn(move || {
+                write_atomic(&path, &bytes).unwrap();
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        assert!(path.is_file());
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
     }
 }
