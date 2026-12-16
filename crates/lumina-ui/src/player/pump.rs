@@ -159,7 +159,7 @@ impl PlayerView {
                         state.set_placeholder(language, window, cx);
                     });
                 }
-                Modal::MediaInfo => {}
+                Modal::MediaInfo(_) => {}
                 Modal::SaveShaderPreset(modal) => {
                     let placeholder = i18n::translate(locale, Key::SaveShaderPresetPlaceholder);
                     modal.input.update(cx, |state, cx| {

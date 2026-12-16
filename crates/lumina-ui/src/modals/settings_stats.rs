@@ -53,13 +53,13 @@ fn stat_card(label: &str, value: String, palette: UiPalette) -> AnyElement {
 }
 
 pub(crate) fn render_stats_tab(
-    view: &PlayerView,
+    _view: &PlayerView,
     settings: &SettingsModal,
     locale: Locale,
     palette: UiPalette,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
-    let stats = view.controller.playback_stats();
+    let stats = &settings.cached_stats;
     let cards = vec![
         stat_card(
             i18n::translate(locale, Key::StatsSummaryWatchTime),
@@ -108,7 +108,7 @@ pub(crate) fn render_stats_tab(
     } else {
         let rows = stats
             .top_played
-            .into_iter()
+            .iter()
             .enumerate()
             .map(|(index, item)| {
                 let source = item.source();
@@ -223,6 +223,10 @@ pub(crate) fn render_stats_tab(
                         settings.confirm_reset_stats = false;
                     }
                     let events = this.controller.reset_watch_stats();
+                    let stats = this.controller.playback_stats();
+                    if let Some(Modal::Settings(settings)) = &mut this.modal {
+                        settings.cached_stats = stats;
+                    }
                     this.apply_and_show(events, cx);
                 })),
             )

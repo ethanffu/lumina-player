@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use lumina_core::{
@@ -7,8 +8,30 @@ use lumina_core::{
 };
 
 use crate::audio_view::decode_artwork;
-use crate::sidebar::SidebarTab;
 use crate::visualizer_view;
+
+static EDIT_TAGS_LOAD_TOKEN: AtomicU64 = AtomicU64::new(0);
+
+fn old_modified_at_for(library_items: &[lumina_core::LibraryItem], uri: &str) -> Option<i64> {
+    library_items
+        .iter()
+        .find(|item| item.uri == uri)
+        .and_then(|item| item.modified_at)
+}
+
+fn apply_cached_tag_metadata(
+    library_items: &mut [lumina_core::LibraryItem],
+    uri: &str,
+    title: &str,
+    artist: Option<&str>,
+    album: Option<&str>,
+) {
+    for item in library_items.iter_mut().filter(|item| item.uri == uri) {
+        item.title = title.to_string();
+        item.artist = artist.map(str::to_string);
+        item.album = album.map(str::to_string);
+    }
+}
 
 fn field_label(label: &str) -> AnyElement {
     div()
@@ -173,11 +196,13 @@ impl PlayerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let metadata = prefill
-            .or_else(|| extract_audio_metadata(&path).ok())
-            .unwrap_or_default();
         let locale = self.locale;
         let uri = MediaSource::LocalPath(path.clone()).storage_uri();
+        let load_token = EDIT_TAGS_LOAD_TOKEN
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
+        let load_metadata = prefill.is_none();
+        let metadata = prefill.unwrap_or_default();
         let title_value = metadata.title.clone().unwrap_or_default();
         let artist_value = metadata.artist.clone().unwrap_or_default();
         let album_value = metadata.album.clone().unwrap_or_default();
@@ -223,15 +248,23 @@ impl PlayerView {
             &year_input,
             &track_input,
         ] {
-            subscriptions.push(cx.subscribe(input, |_this, _, _: &InputEvent, cx| cx.notify()));
+            subscriptions.push(cx.subscribe_in(
+                input,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { .. } => this.submit_edit_tags(window, cx),
+                    InputEvent::Change => cx.notify(),
+                    _ => {}
+                },
+            ));
         }
         self.open_menu = None;
         self.context_menu = None;
         let existing_artwork = metadata.artwork.is_some();
         self.modal = Some(Modal::EditAudioTags(Box::new(EditTagsModal {
-            path,
-            uri,
-            title_input,
+            path: path.clone(),
+            uri: uri.clone(),
+            title_input: title_input.clone(),
             artist_input,
             album_input,
             year_input,
@@ -240,9 +273,62 @@ impl PlayerView {
             existing_artwork,
             artwork_changed: false,
             cover_name: None,
+            load_token,
             _subscriptions: subscriptions,
         })));
-        window.focus(&self.modal_focus_handle, cx);
+        title_input.update(cx, |state, cx| state.focus(window, cx));
+        if load_metadata {
+            let load_path = path;
+            cx.spawn_in(window, async move |this, cx| {
+                let loaded = cx
+                    .background_executor()
+                    .spawn(async move { extract_audio_metadata(&load_path).ok() })
+                    .await;
+                let Some(metadata) = loaded else {
+                    return;
+                };
+                let title_value = metadata.title.clone().unwrap_or_default();
+                let artist_value = metadata.artist.clone().unwrap_or_default();
+                let album_value = metadata.album.clone().unwrap_or_default();
+                let year_value = metadata
+                    .year
+                    .map(|year| year.to_string())
+                    .unwrap_or_default();
+                let track_value = metadata
+                    .track_number
+                    .map(|track| track.to_string())
+                    .unwrap_or_default();
+                let _ = this.update_in(cx, |this, window, cx| {
+                    let Some(Modal::EditAudioTags(modal)) = &mut this.modal else {
+                        return;
+                    };
+                    if modal.load_token != load_token {
+                        return;
+                    }
+                    modal.title_input.update(cx, |state, cx| {
+                        state.set_value(title_value, window, cx);
+                    });
+                    modal.artist_input.update(cx, |state, cx| {
+                        state.set_value(artist_value, window, cx);
+                    });
+                    modal.album_input.update(cx, |state, cx| {
+                        state.set_value(album_value, window, cx);
+                    });
+                    modal.year_input.update(cx, |state, cx| {
+                        state.set_value(year_value, window, cx);
+                    });
+                    modal.track_input.update(cx, |state, cx| {
+                        state.set_value(track_value, window, cx);
+                    });
+                    if !modal.artwork_changed {
+                        modal.artwork = metadata.artwork;
+                        modal.existing_artwork = modal.artwork.is_some();
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         cx.notify();
     }
 
@@ -363,18 +449,7 @@ impl PlayerView {
         };
         let path = modal.path.clone();
         let uri = modal.uri.clone();
-        let old_modified_at = self
-            .library_items
-            .iter()
-            .find(|item| item.uri.as_str() == uri.as_str())
-            .and_then(|item| item.modified_at)
-            .or_else(|| {
-                self.controller
-                    .library_items(None, "")
-                    .into_iter()
-                    .find(|item| item.uri == uri)
-                    .and_then(|item| item.modified_at)
-            });
+        let old_modified_at = old_modified_at_for(&self.library_items, &uri);
 
         self.close_modal(window, cx);
         cx.spawn_in(window, async move |this, cx| {
@@ -393,11 +468,30 @@ impl PlayerView {
                         .as_ref()
                         .and_then(|artwork| cache_audio_artwork(&uri, artwork).ok())
                         .and_then(|cached| crate::audio_view::cached_artwork_file_uri(&cached));
-                    Ok::<_, CoreError>((path, metadata, art_url, modified_at))
+                    let decoded_artwork = metadata.artwork.as_ref().and_then(decode_artwork);
+                    let backdrop = metadata
+                        .artwork
+                        .as_ref()
+                        .and_then(visualizer_view::artwork_colors);
+                    Ok::<_, CoreError>((
+                        path,
+                        metadata,
+                        art_url,
+                        modified_at,
+                        decoded_artwork,
+                        backdrop,
+                    ))
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok((path, metadata, cached_art_url, new_modified_at)) => {
+                Ok((
+                    path,
+                    metadata,
+                    cached_art_url,
+                    new_modified_at,
+                    decoded_artwork,
+                    backdrop,
+                )) => {
                     let uri = MediaSource::LocalPath(path.clone()).storage_uri();
                     let title = metadata.display_title(&path);
                     let artist = metadata.artist.clone();
@@ -418,11 +512,8 @@ impl PlayerView {
                         if let Some(previous) = this.audio_artwork.take() {
                             let _ = window.drop_image(previous);
                         }
-                        this.audio_artwork = metadata.artwork.as_ref().and_then(decode_artwork);
-                        this.audio_backdrop = metadata
-                            .artwork
-                            .as_ref()
-                            .and_then(visualizer_view::artwork_colors);
+                        this.audio_artwork = decoded_artwork;
+                        this.audio_backdrop = backdrop;
                         this.art_url = cached_art_url;
                         this.audio_metadata = Some(metadata);
                     }
@@ -433,15 +524,25 @@ impl PlayerView {
                         artist.as_deref(),
                         album.as_deref(),
                     );
+                    apply_cached_tag_metadata(
+                        &mut this.library_items,
+                        &uri,
+                        &title,
+                        artist.as_deref(),
+                        album.as_deref(),
+                    );
                     this.library_grid.invalidate_uri(
                         window,
                         &uri,
                         &[old_modified_at, new_modified_at],
                     );
-                    let _ = this.apply_controller_events(events, cx);
-                    if this.sidebar_visible && this.sidebar_tab == SidebarTab::Library {
-                        this.reload_library(cx);
-                    }
+                    let ui_events = events
+                        .into_iter()
+                        .filter(|event| {
+                            !matches!(event, lumina_core::ControllerEvent::LibraryChanged)
+                        })
+                        .collect::<Vec<_>>();
+                    let _ = this.apply_controller_events(ui_events, cx);
                     this.osd
                         .show(i18n::translate(this.locale, Key::TagsSaved), Instant::now());
                     this.controls_visible = true;
@@ -460,5 +561,60 @@ impl PlayerView {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lumina_core::{LibraryItem, MediaKind};
+
+    fn item(uri: &str, title: &str, modified_at: Option<i64>) -> LibraryItem {
+        LibraryItem {
+            id: 1,
+            folder_id: 1,
+            uri: uri.to_string(),
+            title: title.to_string(),
+            artist: None,
+            album: None,
+            media_kind: MediaKind::Audio,
+            duration_secs: None,
+            file_size: None,
+            modified_at,
+            scanned_at: 0,
+        }
+    }
+
+    #[test]
+    fn cached_library_lookup_is_used_for_old_modified_at() {
+        let items = vec![
+            item("file:///music/a.flac", "A", Some(10)),
+            item("file:///music/b.flac", "B", Some(20)),
+        ];
+        assert_eq!(
+            old_modified_at_for(&items, "file:///music/a.flac"),
+            Some(10)
+        );
+        assert_eq!(old_modified_at_for(&items, "file:///music/c.flac"), None);
+    }
+
+    #[test]
+    fn tag_save_updates_only_matching_cached_library_item() {
+        let mut items = vec![
+            item("file:///music/a.flac", "A", Some(10)),
+            item("file:///music/b.flac", "B", Some(20)),
+        ];
+        apply_cached_tag_metadata(
+            &mut items,
+            "file:///music/a.flac",
+            "Renamed",
+            Some("Artist"),
+            Some("Album"),
+        );
+        assert_eq!(items[0].title, "Renamed");
+        assert_eq!(items[0].artist.as_deref(), Some("Artist"));
+        assert_eq!(items[0].album.as_deref(), Some("Album"));
+        assert_eq!(items[1].title, "B");
+        assert_eq!(items[1].artist, None);
     }
 }

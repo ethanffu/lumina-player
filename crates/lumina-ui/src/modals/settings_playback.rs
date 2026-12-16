@@ -166,6 +166,7 @@ pub(crate) fn render_playback_tab(
         -12.0,
         12.0,
         " dB",
+        true,
         palette,
         cx,
         |settings, value| settings.replaygain_preamp_db = value,
@@ -177,6 +178,7 @@ pub(crate) fn render_playback_tab(
         0.0,
         12.0,
         " s",
+        false,
         palette,
         cx,
         |settings, value| settings.crossfade_secs = value,
@@ -1476,6 +1478,14 @@ pub(crate) fn render_playback_tab(
         .into_any_element()
 }
 
+fn format_audiophile_stepper_value(value: f32, suffix: &str, signed: bool) -> String {
+    if signed {
+        format!("{value:+.1}{suffix}")
+    } else {
+        format!("{value:.1}{suffix}")
+    }
+}
+
 // --- Audiophile Engine ---
 #[allow(clippy::too_many_arguments)]
 fn render_audiophile_stepper(
@@ -1485,6 +1495,7 @@ fn render_audiophile_stepper(
     min: f32,
     max: f32,
     suffix: &'static str,
+    signed: bool,
     palette: UiPalette,
     cx: &mut Context<PlayerView>,
     apply: impl Fn(&mut SettingsModal, f32) + Copy + 'static,
@@ -1511,7 +1522,7 @@ fn render_audiophile_stepper(
                 .justify_center()
                 .text_size(px(12.))
                 .text_color(palette.accent)
-                .child(format!("{value:+.1}{suffix}")),
+                .child(format_audiophile_stepper_value(value, suffix, signed)),
         )
         .child(
             modal_button((id, 1usize), "+", false, palette).on_click(cx.listener(
@@ -1524,4 +1535,20 @@ fn render_audiophile_stepper(
             )),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_audiophile_stepper_value;
+
+    #[test]
+    fn crossfade_stepper_has_no_spurious_plus_sign() {
+        assert_eq!(format_audiophile_stepper_value(0.0, " s", false), "0.0 s");
+        assert_eq!(format_audiophile_stepper_value(2.5, " s", false), "2.5 s");
+        assert_eq!(format_audiophile_stepper_value(3.0, " dB", true), "+3.0 dB");
+        assert_eq!(
+            format_audiophile_stepper_value(-1.5, " dB", true),
+            "-1.5 dB"
+        );
+    }
 }

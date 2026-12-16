@@ -14,8 +14,25 @@ pub(crate) struct SubtitleSearchModal {
     pub downloading: Option<i64>,
     pub has_searched: bool,
     pub error: Option<String>,
+    pub scroll_handle: ScrollHandle,
     pub _subscriptions: Vec<Subscription>,
     pub _keystroke_subscription: Subscription,
+}
+
+fn select_previous_result(selected: usize, len: usize) -> usize {
+    if len == 0 {
+        0
+    } else {
+        selected.min(len - 1).saturating_sub(1)
+    }
+}
+
+fn select_next_result(selected: usize, len: usize) -> usize {
+    if len == 0 {
+        0
+    } else {
+        selected.min(len - 1).saturating_add(1).min(len - 1)
+    }
 }
 
 fn subtitle_source_matches(current: Option<&str>, expected: Option<&str>) -> bool {
@@ -173,13 +190,25 @@ pub(crate) fn render_subtitle_search(
                     .cursor_pointer()
                     .when(is_selected, |el| el.bg(palette.accent_soft_bg))
                     .hover(move |style| style.bg(hsla(0.0, 0.0, 1.0, 0.08)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        if let Some(Modal::SubtitleSearch(modal)) = &mut this.modal {
-                            modal.selected = index;
-                        }
-                        cx.notify();
-                    }))
+                    .on_click(
+                        cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            let should_download =
+                                if let Some(Modal::SubtitleSearch(modal)) = &mut this.modal {
+                                    modal.selected = index;
+                                    modal.scroll_handle.scroll_to_item(index);
+                                    event.click_count() >= 2
+                                        && !modal.searching
+                                        && modal.downloading.is_none()
+                                } else {
+                                    false
+                                };
+                            if should_download {
+                                this.download_selected_subtitle(window, cx);
+                            }
+                            cx.notify();
+                        }),
+                    )
                     .child(
                         div()
                             .flex_shrink_0()
@@ -228,20 +257,41 @@ pub(crate) fn render_subtitle_search(
                     )
                     .child(
                         div()
+                            .id(("subtitle-search-download", index))
                             .flex_shrink_0()
+                            .px(px(6.))
+                            .py(px(2.))
+                            .rounded_md()
                             .text_size(px(11.))
                             .text_color(if downloading || is_selected {
                                 palette.accent
                             } else {
                                 TEXT_MUTED
                             })
+                            .when(downloading, |el| el.opacity(0.6))
+                            .when(!downloading, |el| {
+                                el.cursor_pointer()
+                                    .hover(|style| style.bg(hsla(0.0, 0.0, 1.0, 0.10)))
+                            })
                             .child(if downloading {
                                 i18n::translate(locale, Key::SubtitleSearchDownloading).to_string()
-                            } else if is_selected {
-                                i18n::translate(locale, Key::SubtitleSearchDownload).to_string()
                             } else {
-                                String::new()
-                            }),
+                                i18n::translate(locale, Key::SubtitleSearchDownload).to_string()
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                let should_download =
+                                    if let Some(Modal::SubtitleSearch(modal)) = &mut this.modal {
+                                        modal.selected = index;
+                                        !modal.searching && modal.downloading.is_none()
+                                    } else {
+                                        false
+                                    };
+                                if should_download {
+                                    this.download_selected_subtitle(window, cx);
+                                }
+                                cx.notify();
+                            })),
                     )
                     .into_any_element()
             })
@@ -251,6 +301,7 @@ pub(crate) fn render_subtitle_search(
             .flex_1()
             .min_h(px(0.))
             .overflow_y_scroll()
+            .track_scroll(&modal.scroll_handle)
             .flex()
             .flex_col()
             .gap(px(2.))
@@ -411,7 +462,9 @@ impl PlayerView {
                         }
                         "up" => {
                             if let Some(Modal::SubtitleSearch(modal)) = &mut this.modal {
-                                modal.selected = modal.selected.saturating_sub(1);
+                                modal.selected =
+                                    select_previous_result(modal.selected, modal.results.len());
+                                modal.scroll_handle.scroll_to_item(modal.selected);
                             }
                             cx.notify();
                             true
@@ -420,7 +473,9 @@ impl PlayerView {
                             if let Some(Modal::SubtitleSearch(modal)) = &mut this.modal
                                 && !modal.results.is_empty()
                             {
-                                modal.selected = (modal.selected + 1).min(modal.results.len() - 1);
+                                modal.selected =
+                                    select_next_result(modal.selected, modal.results.len());
+                                modal.scroll_handle.scroll_to_item(modal.selected);
                             }
                             cx.notify();
                             true
@@ -460,6 +515,7 @@ impl PlayerView {
             downloading: None,
             has_searched: false,
             error: None,
+            scroll_handle: ScrollHandle::new(),
             _subscriptions: subscriptions,
             _keystroke_subscription: keystroke_subscription,
         }));
@@ -550,6 +606,7 @@ impl PlayerView {
                             Ok(results) => {
                                 modal.results = results;
                                 modal.selected = 0;
+                                modal.scroll_handle.scroll_to_item(0);
                                 modal.error = None;
                             }
                             Err(err) => {
@@ -697,7 +754,7 @@ impl PlayerView {
 
 #[cfg(test)]
 mod tests {
-    use super::subtitle_source_matches;
+    use super::{select_next_result, select_previous_result, subtitle_source_matches};
 
     #[test]
     fn subtitle_request_is_only_current_for_same_source() {
@@ -711,5 +768,17 @@ mod tests {
         ));
         assert!(!subtitle_source_matches(None, Some("file:///videos/a.mkv")));
         assert!(subtitle_source_matches(None, None));
+    }
+
+    #[test]
+    fn subtitle_selection_stays_within_result_bounds() {
+        assert_eq!(select_previous_result(0, 0), 0);
+        assert_eq!(select_next_result(0, 0), 0);
+        assert_eq!(select_previous_result(0, 3), 0);
+        assert_eq!(select_previous_result(2, 3), 1);
+        assert_eq!(select_previous_result(9, 3), 1);
+        assert_eq!(select_next_result(2, 3), 2);
+        assert_eq!(select_next_result(9, 3), 2);
+        assert_eq!(select_next_result(0, 3), 1);
     }
 }

@@ -11,8 +11,8 @@ use std::time::Instant;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, ClipboardItem, Context, Div, ElementId, Entity, FontWeight, IntoElement,
-    MouseButton, ParentElement, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    hsla, px, rgb, rgba,
+    MouseButton, ParentElement, ScrollHandle, StatefulInteractiveElement, Styled, Subscription,
+    Window, div, hsla, px, rgb, rgba,
 };
 use gpui_component::Sizable;
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -24,10 +24,10 @@ use lumina_core::PlaybackProfile;
 use lumina_core::{
     AccentColor, AppThemeMode, AudioChannelMix, AudioNormalization, ChapterSkipConfig, Config,
     DeinterlaceMode, GaplessAudioMode, GlobalSearchHit, GlobalSearchKind, HwDecMode, Language,
-    MediaSource, NetworkConfig, RepeatMode, ReplayGainMode, ScreenshotFormat, ShaderPreset,
-    SkipChapterMode, StreamQuality, ToneMappingMode, detect_ytdl_binary, discover_shader_files,
-    format_duration, format_extra_mpv_options, format_speed, is_shader_path, parse_custom_headers,
-    parse_extra_mpv_options, resolve_ytdl_playlist, shaders_dir,
+    MediaSource, NetworkConfig, PlaybackStatsSummary, RepeatMode, ReplayGainMode, ScreenshotFormat,
+    ShaderPreset, SkipChapterMode, StreamQuality, ToneMappingMode, detect_ytdl_binary,
+    discover_shader_files, format_duration, format_extra_mpv_options, format_speed, is_shader_path,
+    parse_custom_headers, parse_extra_mpv_options, resolve_ytdl_playlist, shaders_dir,
 };
 
 use crate::i18n::{self, Key, Locale, quality_label, shortcut_label};
@@ -104,6 +104,7 @@ pub(crate) struct OpenUrlModal {
     pub quality: StreamQuality,
     pub resolving: bool,
     pub token: u64,
+    pub ytdl_binary: Option<PathBuf>,
     pub _subscription: Subscription,
 }
 
@@ -185,6 +186,8 @@ pub(crate) struct SettingsModal {
     pub dynamic_audio_backdrop: bool,
     // Stats tab
     pub confirm_reset_stats: bool,
+    pub cached_stats: PlaybackStatsSummary,
+    pub ytdl_binary: Option<PathBuf>,
     pub shortcut_inputs: Vec<(String, String, Entity<InputState>)>,
     pub _subscriptions: Vec<Subscription>,
     // --- Subtitle Study Tools ---
@@ -216,16 +219,30 @@ pub(crate) struct SettingsModal {
     pub extra_mpv_options_input: Entity<InputState>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct GlobalSearchResults {
+    pub query: String,
+    pub hits: Vec<GlobalSearchHit>,
+}
+
 pub(crate) struct GlobalSearchModal {
     pub input: Entity<InputState>,
     pub filter: Option<GlobalSearchKind>,
     pub selected: usize,
+    pub results: GlobalSearchResults,
+    pub scroll_handle: ScrollHandle,
     pub _subscription: Subscription,
     pub _keystroke_subscription: Subscription,
 }
 
+pub(crate) struct MediaInfoModal {
+    pub report: String,
+    pub sections: Vec<(String, Vec<(String, String)>)>,
+}
+
 pub(crate) struct SaveShaderPresetModal {
     pub input: Entity<InputState>,
+    pub return_to_settings: Option<Box<SettingsModal>>,
     pub _subscription: Subscription,
 }
 
@@ -242,6 +259,7 @@ pub(crate) struct EditTagsModal {
     pub existing_artwork: bool,
     pub artwork_changed: bool,
     pub cover_name: Option<String>,
+    pub load_token: u64,
     pub _subscriptions: Vec<Subscription>,
 }
 
@@ -251,7 +269,7 @@ pub(crate) enum ModalKind {
     BookmarkLabel(BookmarkLabelModal),
     Settings(Box<SettingsModal>),
     GlobalSearch(GlobalSearchModal),
-    MediaInfo,
+    MediaInfo(MediaInfoModal),
     SaveShaderPreset(SaveShaderPresetModal),
     // --- Audio Visuals, Tags & Groups ---
     EditAudioTags(Box<EditTagsModal>),
@@ -473,7 +491,7 @@ pub(crate) fn render_modal(view: &PlayerView, cx: &mut Context<PlayerView>) -> O
         Modal::BookmarkLabel(modal) => render_bookmark_label(modal, locale, palette, cx),
         Modal::Settings(modal) => render_settings(view, modal, cx),
         Modal::GlobalSearch(modal) => render_global_search(view, modal, cx),
-        Modal::MediaInfo => render_media_info(view, locale, palette, cx),
+        Modal::MediaInfo(modal) => render_media_info(view, modal, locale, palette, cx),
         Modal::SaveShaderPreset(modal) => render_save_shader_preset(view, modal, cx),
         // --- Audio Visuals, Tags & Groups ---
         Modal::EditAudioTags(modal) => render_edit_tags(view, modal, cx),
@@ -522,6 +540,24 @@ impl PlayerView {
             modal
                 .cancel
                 .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        let return_to_settings = match self.modal.as_ref() {
+            Some(Modal::SaveShaderPreset(modal)) if modal.return_to_settings.is_some() => true,
+            Some(Modal::SaveProfile(modal)) if modal.return_to_settings.is_some() => true,
+            _ => false,
+        };
+        if return_to_settings {
+            let parent = match self.modal.take() {
+                Some(Modal::SaveShaderPreset(modal)) => modal.return_to_settings,
+                Some(Modal::SaveProfile(modal)) => modal.return_to_settings,
+                _ => None,
+            };
+            if let Some(parent) = parent {
+                self.modal = Some(Modal::Settings(parent));
+                window.focus(&self.modal_focus_handle, cx);
+                cx.notify();
+                return;
+            }
         }
         if self.modal.take().is_some() {
             if was_settings {

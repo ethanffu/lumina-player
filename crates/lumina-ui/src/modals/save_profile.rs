@@ -4,6 +4,7 @@ use super::*;
 
 pub(crate) struct SaveProfileModal {
     pub input: Entity<InputState>,
+    pub return_to_settings: Option<Box<SettingsModal>>,
     pub _subscription: Subscription,
 }
 
@@ -90,6 +91,13 @@ impl PlayerView {
     pub(crate) fn open_save_profile_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_menu = None;
         self.context_menu = None;
+        let return_to_settings = match self.modal.take() {
+            Some(Modal::Settings(settings)) => Some(settings),
+            other => {
+                self.modal = other;
+                None
+            }
+        };
         let locale = self.locale;
         let placeholder = i18n::translate(locale, Key::SaveProfilePlaceholder);
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
@@ -106,6 +114,7 @@ impl PlayerView {
         );
         self.modal = Some(Modal::SaveProfile(SaveProfileModal {
             input: input.clone(),
+            return_to_settings,
             _subscription: subscription,
         }));
         input.update(cx, |state, cx| state.focus(window, cx));
@@ -123,6 +132,38 @@ impl PlayerView {
                 Instant::now(),
             );
             cx.notify();
+            return;
+        }
+        let return_to_settings = match self.modal.as_mut() {
+            Some(Modal::SaveProfile(modal)) => modal.return_to_settings.take(),
+            _ => None,
+        };
+        if let Some(mut settings) = return_to_settings {
+            let profile_name = name.trim().to_string();
+            let events = self
+                .controller
+                .capture_current_as_profile(profile_name.clone());
+            if let Some(profile) = self
+                .controller
+                .config()
+                .profiles
+                .iter()
+                .find(|profile| profile.name.eq_ignore_ascii_case(&profile_name))
+                .cloned()
+            {
+                if let Some(existing) = settings
+                    .profiles
+                    .iter_mut()
+                    .find(|candidate| candidate.name.eq_ignore_ascii_case(&profile.name))
+                {
+                    *existing = profile;
+                } else {
+                    settings.profiles.push(profile);
+                }
+            }
+            self.modal = Some(Modal::Settings(settings));
+            window.focus(&self.modal_focus_handle, cx);
+            self.apply_and_show(events, cx);
             return;
         }
         self.close_modal(window, cx);

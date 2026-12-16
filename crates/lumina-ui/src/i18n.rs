@@ -489,6 +489,7 @@ catalog! {
     SettingsShortcutsHint => "Use chords like space, f, shift-v or ctrl-u. Invalid or empty chords block saving.", "使用类似 space、f、shift-v 或 ctrl-u 的按键组合。无效或空的组合会阻止保存。";
     Invalid => "Invalid", "无效";
     InvalidShortcut => "Invalid shortcut for {0}: '{1}'", "{0} 的快捷键无效：'{1}'";
+    DuplicateShortcutConflict => "Resolve duplicate shortcut conflicts before saving: {0}", "保存前请解决重复快捷键冲突：{0}";
     FailedSaveSettings => "Failed to save settings: {0}", "保存设置失败：{0}";
 
     // Shortcut action labels (61)

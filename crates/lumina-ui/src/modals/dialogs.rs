@@ -322,16 +322,9 @@ fn media_info_sections(
     ]
 }
 
-/// Format the full media info inspector report as plain text (Copy Info).
-pub(crate) fn format_media_info_plain(
-    snapshot: &lumina_core::PlayerSnapshot,
-    locale: Locale,
-) -> String {
+fn format_media_info_sections(sections: &[(String, Vec<(String, String)>)]) -> String {
     let mut out = String::new();
-    for (index, (heading, rows)) in media_info_sections(snapshot, locale)
-        .into_iter()
-        .enumerate()
-    {
+    for (index, (heading, rows)) in sections.iter().enumerate() {
         if index > 0 {
             out.push('\n');
         }
@@ -343,24 +336,34 @@ pub(crate) fn format_media_info_plain(
     out
 }
 
+/// Format the full media info inspector report as plain text (Copy Info).
+#[cfg(test)]
+pub(crate) fn format_media_info_plain(
+    snapshot: &lumina_core::PlayerSnapshot,
+    locale: Locale,
+) -> String {
+    let sections = media_info_sections(snapshot, locale);
+    format_media_info_sections(&sections)
+}
+
 pub(crate) fn render_media_info(
-    view: &PlayerView,
+    _view: &PlayerView,
+    modal: &MediaInfoModal,
     locale: Locale,
     palette: UiPalette,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
-    let snapshot = view.controller.snapshot().clone();
-    let report = format_media_info_plain(&snapshot, locale);
-    let report_clone = report.clone();
-    let sections = media_info_sections(&snapshot, locale)
-        .into_iter()
+    let report_clone = modal.report.clone();
+    let sections = modal
+        .sections
+        .iter()
         .map(|(heading, rows)| {
             div()
                 .flex()
                 .flex_col()
                 .gap(px(4.))
-                .child(section_label(&heading))
-                .children(rows.into_iter().map(|(label, value)| {
+                .child(section_label(heading))
+                .children(rows.iter().map(|(label, value)| {
                     div()
                         .flex()
                         .flex_row()
@@ -373,7 +376,7 @@ pub(crate) fn render_media_info(
                                 .flex_shrink_0()
                                 .text_size(px(11.5))
                                 .text_color(TEXT_MUTED)
-                                .child(label),
+                                .child(label.clone()),
                         )
                         .child(
                             div()
@@ -381,7 +384,7 @@ pub(crate) fn render_media_info(
                                 .min_w(px(0.))
                                 .text_size(px(11.5))
                                 .text_color(TEXT)
-                                .child(value),
+                                .child(value.clone()),
                         )
                         .into_any_element()
                 }))
@@ -455,7 +458,10 @@ pub(crate) fn render_save_shader_preset(
 ) -> AnyElement {
     let locale = view.locale;
     let palette = palette(cx, &view.controller.config().appearance);
-    let active_count = view.controller.snapshot().active_shaders.len();
+    let active_count = match &modal.return_to_settings {
+        Some(settings) => settings.active_shaders.len(),
+        None => view.controller.snapshot().active_shaders.len(),
+    };
     let body = div()
         .px(px(18.))
         .pb(px(10.))
@@ -533,7 +539,7 @@ pub(crate) fn render_open_url(
 ) -> AnyElement {
     let locale = view.locale;
     let palette = palette(cx, &view.controller.config().appearance);
-    let detected = detect_ytdl_binary(view.controller.config().network.ytdl_path.as_deref());
+    let detected = modal.ytdl_binary.as_ref();
     let can_resolve =
         detected.is_some() && !modal.resolving && !modal.input.read(cx).value().trim().is_empty();
 
@@ -559,7 +565,7 @@ pub(crate) fn render_open_url(
         })
         .collect::<Vec<_>>();
 
-    let detected_line = match &detected {
+    let detected_line = match detected {
         Some(path) => locale.fmt(Key::SettingsYtdlDetected, &[&path.display().to_string()]),
         None => i18n::translate(locale, Key::SettingsYtdlNotFound).to_string(),
     };
@@ -750,7 +756,6 @@ pub(crate) fn render_playlist_name(
         .flex()
         .flex_col()
         .gap(px(8.))
-        .child(div().text_size(px(11.5)).text_color(TEXT_MUTED).child(hint))
         .child(field)
         .into_any_element();
     let footer = div()
@@ -876,12 +881,14 @@ impl PlayerView {
             },
         );
         let quality = self.controller.config().network.ytdl_quality;
+        let ytdl_binary = detect_ytdl_binary(self.controller.config().network.ytdl_path.as_deref());
         self.open_url_modal_token = self.open_url_modal_token.wrapping_add(1);
         self.modal = Some(Modal::OpenUrl(OpenUrlModal {
             input: input.clone(),
             quality,
             resolving: false,
             token: self.open_url_modal_token,
+            ytdl_binary,
             _subscription: subscription,
         }));
         input.update(cx, |state, cx| state.focus(window, cx));
@@ -1005,12 +1012,14 @@ impl PlayerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (url, quality, modal_token, already_resolving) = match self.modal.as_ref() {
+        let (url, quality, modal_token, already_resolving, ytdl_binary) = match self.modal.as_ref()
+        {
             Some(Modal::OpenUrl(modal)) => (
                 modal.input.read(cx).value().trim().to_string(),
                 modal.quality,
                 modal.token,
                 modal.resolving,
+                modal.ytdl_binary.clone(),
             ),
             _ => return,
         };
@@ -1019,7 +1028,7 @@ impl PlayerView {
         }
         self.apply_open_url_quality(quality);
         let network = self.controller.config().network.clone();
-        let Some(binary) = detect_ytdl_binary(network.ytdl_path.as_deref()) else {
+        let Some(binary) = ytdl_binary else {
             self.osd.show(
                 i18n::translate(self.locale, Key::SettingsYtdlNotFound),
                 Instant::now(),
@@ -1127,7 +1136,10 @@ impl PlayerView {
     pub(crate) fn open_media_info_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_menu = None;
         self.context_menu = None;
-        self.modal = Some(Modal::MediaInfo);
+        let snapshot = self.controller.snapshot().clone();
+        let sections = media_info_sections(&snapshot, self.locale);
+        let report = format_media_info_sections(&sections);
+        self.modal = Some(Modal::MediaInfo(MediaInfoModal { report, sections }));
         window.focus(&self.modal_focus_handle, cx);
         cx.notify();
     }
@@ -1139,6 +1151,13 @@ impl PlayerView {
     ) {
         self.open_menu = None;
         self.context_menu = None;
+        let return_to_settings = match self.modal.take() {
+            Some(Modal::Settings(settings)) => Some(settings),
+            other => {
+                self.modal = other;
+                None
+            }
+        };
         let locale = self.locale;
         let placeholder = i18n::translate(locale, Key::SaveShaderPresetPlaceholder);
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
@@ -1155,6 +1174,7 @@ impl PlayerView {
         );
         self.modal = Some(Modal::SaveShaderPreset(SaveShaderPresetModal {
             input: input.clone(),
+            return_to_settings,
             _subscription: subscription,
         }));
         input.update(cx, |state, cx| state.focus(window, cx));
@@ -1178,9 +1198,55 @@ impl PlayerView {
             cx.notify();
             return;
         }
+        let return_to_settings = match self.modal.as_mut() {
+            Some(Modal::SaveShaderPreset(modal)) => modal.return_to_settings.take(),
+            _ => None,
+        };
+        if let Some(mut settings) = return_to_settings {
+            if settings.active_shaders.is_empty() {
+                self.osd.show(
+                    i18n::translate(self.locale, Key::ShadersActiveEmpty),
+                    Instant::now(),
+                );
+                if let Some(Modal::SaveShaderPreset(modal)) = &mut self.modal {
+                    modal.return_to_settings = Some(settings);
+                }
+                self.controls_visible = true;
+                cx.notify();
+                return;
+            }
+            upsert_shader_preset(
+                &mut settings.shader_presets,
+                &name,
+                settings.active_shaders.clone(),
+            );
+            self.modal = Some(Modal::Settings(settings));
+            window.focus(&self.modal_focus_handle, cx);
+            cx.notify();
+            return;
+        }
         self.close_modal(window, cx);
         let events = self.controller.save_shader_preset(name);
         self.apply_and_show(events, cx);
+    }
+}
+
+pub(crate) fn upsert_shader_preset(
+    presets: &mut Vec<ShaderPreset>,
+    name: &str,
+    shaders: Vec<String>,
+) {
+    if let Some(existing) = presets
+        .iter_mut()
+        .find(|preset| preset.name.eq_ignore_ascii_case(name))
+    {
+        existing.name = name.to_string();
+        existing.shaders = shaders;
+    } else {
+        presets.push(ShaderPreset {
+            name: name.to_string(),
+            shaders,
+        });
     }
 }
 
@@ -1324,5 +1390,30 @@ mod tests {
         assert_eq!(format_file_size(512), "512 B");
         assert_eq!(format_file_size(1536), "1.5 KiB");
         assert_eq!(format_file_size(2 * 1024 * 1024), "2.00 MiB");
+    }
+
+    #[test]
+    fn shader_preset_upsert_uses_draft_shaders_and_replaces_case_insensitively() {
+        let mut presets = vec![ShaderPreset {
+            name: "Anime".into(),
+            shaders: vec!["/tmp/old.glsl".into()],
+        }];
+        upsert_shader_preset(
+            &mut presets,
+            "anime",
+            vec!["/tmp/draft-a.glsl".into(), "/tmp/draft-b.glsl".into()],
+        );
+        assert_eq!(presets.len(), 1);
+        assert_eq!(presets[0].name, "anime");
+        assert_eq!(
+            presets[0].shaders,
+            vec![
+                "/tmp/draft-a.glsl".to_string(),
+                "/tmp/draft-b.glsl".to_string()
+            ]
+        );
+        upsert_shader_preset(&mut presets, "Cinema", vec!["/tmp/draft-c.glsl".into()]);
+        assert_eq!(presets.len(), 2);
+        assert_eq!(presets[1].name, "Cinema");
     }
 }

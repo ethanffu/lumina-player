@@ -26,8 +26,13 @@ pub(crate) fn render_settings(
             palette,
         )
         .on_click(cx.listener(move |this, _, _, cx| {
+            let refreshed_stats =
+                (tab == SettingsTab::Stats).then(|| this.controller.playback_stats());
             if let Some(Modal::Settings(settings)) = &mut this.modal {
                 settings.tab = tab;
+                if let Some(stats) = refreshed_stats {
+                    settings.cached_stats = stats;
+                }
                 if tab != SettingsTab::Stats {
                     settings.confirm_reset_stats = false;
                 }
@@ -127,6 +132,8 @@ impl PlayerView {
         self.context_menu = None;
         let locale = self.locale;
         let config = self.controller.config().clone();
+        let cached_stats = self.controller.playback_stats();
+        let ytdl_binary = detect_ytdl_binary(config.network.ytdl_path.as_deref());
         let subtitle_font = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Noto Sans CJK SC")
@@ -222,7 +229,6 @@ impl PlayerView {
                 .default_value(format_extra_mpv_options(&config.advanced.extra_mpv_options))
         });
         for input in [
-            &ytdl_path_input,
             &proxy_input,
             &user_agent_input,
             &referrer_input,
@@ -236,6 +242,19 @@ impl PlayerView {
         ] {
             subscriptions.push(cx.subscribe(input, |_this, _, _: &InputEvent, cx| cx.notify()));
         }
+        subscriptions.push(cx.subscribe(
+            &ytdl_path_input,
+            |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change)
+                    && let Some(Modal::Settings(settings)) = &mut this.modal
+                {
+                    let value = input.read(cx).value().trim().to_string();
+                    let configured = (!value.is_empty()).then(|| PathBuf::from(value));
+                    settings.ytdl_binary = detect_ytdl_binary(configured.as_deref());
+                }
+                cx.notify();
+            },
+        ));
         // --- Video Crop, Export & Danmaku ---
         let danmaku_blocklist_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -320,6 +339,8 @@ impl PlayerView {
             visualizer_mode: config.appearance.visualizer_mode,
             dynamic_audio_backdrop: config.appearance.dynamic_audio_backdrop,
             confirm_reset_stats: false,
+            cached_stats,
+            ytdl_binary,
             shortcut_inputs,
             _subscriptions: subscriptions,
             // --- Subtitle Study Tools ---
@@ -538,6 +559,7 @@ impl PlayerView {
                 cx,
             );
         });
+        settings.ytdl_binary = detect_ytdl_binary(defaults.network.ytdl_path.as_deref());
         settings.proxy_input.update(cx, |state, cx| {
             state.set_value(
                 defaults.network.proxy.clone().unwrap_or_default(),
@@ -604,173 +626,181 @@ impl PlayerView {
     }
 
     pub(crate) fn save_settings_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let defaults = default_keybindings();
         let mut next = self.controller.config().clone();
-        let invalid_error = {
+        let entries = {
             let Some(Modal::Settings(settings)) = self.modal.as_ref() else {
                 return;
             };
-            let mut keybindings = BTreeMap::new();
-            let mut error = None;
-            for (action, label, input) in &settings.shortcut_inputs {
-                let chord = input.read(cx).value().trim().to_string();
-                if !keymap::validate_chord(&chord) {
-                    error = Some(
-                        self.locale
-                            .fmt(Key::InvalidShortcut, &[label, &format!("'{chord}'")]),
-                    );
-                    break;
-                }
-                if defaults.get(action).map(String::as_str) != Some(chord.as_str()) {
-                    keybindings.insert(action.clone(), chord);
-                }
-            }
-            if error.is_none() {
-                let font = settings.subtitle_font.read(cx).value().trim().to_string();
-                next.hwdec = settings.hwdec;
-                next.video.deinterlace = settings.deinterlace;
-                next.video.tone_mapping = settings.tone_mapping;
-                next.video.deband = settings.deband;
-                next.video.interpolation = settings.interpolation;
-                next.video.active_shaders = settings.active_shaders.clone();
-                next.video.shader_presets = settings.shader_presets.clone();
-                let split_patterns = |value: String| -> Vec<String> {
-                    value
-                        .split(',')
-                        .map(|part| part.trim().to_string())
-                        .filter(|part| !part.is_empty())
-                        .collect()
-                };
-                next.chapter_skip = ChapterSkipConfig {
-                    mode: settings.chapter_skip_mode,
-                    intro_patterns: split_patterns(
-                        settings.chapter_skip_intro.read(cx).value().to_string(),
-                    ),
-                    outro_patterns: split_patterns(
-                        settings.chapter_skip_outro.read(cx).value().to_string(),
-                    ),
-                };
-                next.audio.preferred_languages =
-                    settings.preferred_audio_input.read(cx).value().to_string();
-                next.subtitles.preferred_languages = settings
-                    .preferred_subtitle_input
-                    .read(cx)
-                    .value()
-                    .to_string();
-                next.audio.normalization = settings.audio_normalization;
-                // --- Audiophile Engine ---
-                next.audio.replaygain_mode = settings.replaygain_mode;
-                next.audio.replaygain_preamp_db = settings.replaygain_preamp_db;
-                next.audio.gapless_audio_mode = settings.gapless_audio_mode;
-                next.audio.channel_mix = settings.channel_mix;
-                next.audio.crossfade_secs = settings.crossfade_secs;
-                next.resume_playback = settings.resume_playback;
-                next.seek_thumbnails = settings.seek_thumbnails;
-                next.default_repeat_mode = settings.repeat_mode;
-                next.volume = settings.volume;
-                next.speed = settings.speed;
-                next.subtitles.auto_load = settings.subtitle_auto_load;
-                next.subtitles.font = font;
-                next.subtitles.font_size = settings.subtitle_font_size;
-                next.subtitles.secondary_font_size = settings.subtitle_secondary_font_size;
-                next.subtitles.codepage = settings.subtitle_codepage.clone();
-                next.subtitles.delay_step = settings.subtitle_delay_step;
-                next.subtitles.scale = settings.subtitle_scale;
-                next.subtitles.pos = settings.subtitle_pos;
-                next.subtitles.color = settings.subtitle_color.clone();
-                next.subtitles.border_size = settings.subtitle_border_size;
-                next.subtitles.bg_opacity = settings.subtitle_bg_opacity;
-                next.subtitles.bold = settings.subtitle_bold;
-                next.subtitles.override_ass = settings.subtitle_override_ass;
-                // --- Subtitle Study Tools ---
-                next.subtitles.secondary_color = settings.subtitle_secondary_color.clone();
-                next.subtitles.secondary_pos = settings.subtitle_secondary_pos;
-                next.subtitles.secondary_scale = settings.subtitle_secondary_scale;
-                next.subtitles.secondary_bold = settings.subtitle_secondary_bold;
-                let opensubtitles_key = settings
-                    .opensubtitles_api_key_input
-                    .read(cx)
-                    .value()
-                    .trim()
-                    .to_string();
-                next.subtitles.opensubtitles_api_key =
-                    (!opensubtitles_key.is_empty()).then_some(opensubtitles_key);
-                next.screenshots.directory = settings.screenshot_directory.clone();
-                next.screenshots.format = settings.screenshot_format;
-                next.keybindings = keybindings;
-
-                let ytdl_path = settings.ytdl_path_input.read(cx).value().trim().to_string();
-                let proxy = settings.proxy_input.read(cx).value().trim().to_string();
-                let user_agent = settings
-                    .user_agent_input
-                    .read(cx)
-                    .value()
-                    .trim()
-                    .to_string();
-                let referrer = settings.referrer_input.read(cx).value().trim().to_string();
-                let headers_raw = settings.headers_input.read(cx).value().to_string();
-                next.network = NetworkConfig {
-                    ytdl_enabled: settings.ytdl_enabled,
-                    ytdl_path: if ytdl_path.is_empty() {
-                        None
-                    } else {
-                        Some(PathBuf::from(ytdl_path))
-                    },
-                    ytdl_quality: settings.ytdl_quality,
-                    proxy: (!proxy.is_empty()).then_some(proxy),
-                    user_agent: (!user_agent.is_empty()).then_some(user_agent),
-                    referrer: (!referrer.is_empty()).then_some(referrer),
-                    headers: parse_custom_headers(&headers_raw),
-                    cache_max_mib: settings.cache_max_mib,
-                    readahead_secs: settings.readahead_secs,
-                };
-                next.appearance.language = settings.language;
-                next.appearance.theme_mode = settings.theme_mode;
-                next.appearance.accent_color = settings.accent_color;
-                next.appearance.hud_opacity = settings.hud_opacity;
-                next.appearance.hud_auto_hide_secs = settings.hud_auto_hide_secs;
-                next.appearance.mini_player_always_on_top = settings.mini_player_always_on_top;
-                // --- Audio Visuals, Tags & Groups ---
-                next.appearance.visualizer_mode = settings.visualizer_mode;
-                next.appearance.dynamic_audio_backdrop = settings.dynamic_audio_backdrop;
-                // --- Video Crop, Export & Danmaku ---
-                next.danmaku.enabled = settings.danmaku_enabled;
-                next.danmaku.auto_discover = settings.danmaku_auto_discover;
-                next.danmaku.opacity = settings.danmaku_opacity;
-                next.danmaku.font_scale = settings.danmaku_font_scale;
-                next.danmaku.region = settings.danmaku_region;
-                next.danmaku.scroll_duration_secs = settings.danmaku_scroll_duration;
-                next.danmaku.blocked_keywords = settings
-                    .danmaku_blocklist_input
-                    .read(cx)
-                    .value()
-                    .split(',')
-                    .map(|part| part.trim().to_string())
-                    .filter(|part| !part.is_empty())
-                    .collect();
-                // --- Profiles & Workflow ---
-                next.auto_profiles_enabled = settings.auto_profiles_enabled;
-                next.profiles = settings.profiles.clone();
-                next.hold_space_2x = settings.hold_space_2x;
-                next.hold_speed = settings.hold_speed;
-                // --- Library Watch, Grid, Gestures & Tray ---
-                next.library_auto_watch = settings.library_auto_watch;
-                next.input.swipe_seek = settings.input_swipe_seek;
-                next.input.pinch_zoom = settings.input_pinch_zoom;
-                next.input.right_drag_gestures = settings.input_right_drag_gestures;
-                next.desktop_notifications = settings.desktop_notifications;
-                next.appearance.close_to_tray = settings.close_to_tray;
-                next.advanced.extra_mpv_options =
-                    parse_extra_mpv_options(&settings.extra_mpv_options_input.read(cx).value());
-            }
-            error
+            settings
+                .shortcut_inputs
+                .iter()
+                .map(|(action, label, input)| {
+                    (
+                        action.clone(),
+                        label.clone(),
+                        input.read(cx).value().trim().to_string(),
+                    )
+                })
+                .collect::<Vec<_>>()
         };
-        if let Some(error) = invalid_error {
-            self.osd.show(error, Instant::now());
-            self.controls_visible = true;
-            cx.notify();
+        let keybindings = match validate_shortcut_draft(self.locale, &entries) {
+            Ok(keybindings) => keybindings,
+            Err(ShortcutDraftError::Invalid(error)) => {
+                self.osd.show(error, Instant::now());
+                self.controls_visible = true;
+                cx.notify();
+                return;
+            }
+            Err(ShortcutDraftError::Duplicate(error)) => {
+                if let Some(Modal::Settings(settings)) = &mut self.modal {
+                    settings.tab = SettingsTab::Shortcuts;
+                    settings.confirm_reset_stats = false;
+                }
+                self.osd.show(error, Instant::now());
+                self.controls_visible = true;
+                cx.notify();
+                return;
+            }
+        };
+        let Some(Modal::Settings(settings)) = self.modal.as_ref() else {
             return;
-        }
+        };
+        let font = settings.subtitle_font.read(cx).value().trim().to_string();
+        next.hwdec = settings.hwdec;
+        next.video.deinterlace = settings.deinterlace;
+        next.video.tone_mapping = settings.tone_mapping;
+        next.video.deband = settings.deband;
+        next.video.interpolation = settings.interpolation;
+        next.video.active_shaders = settings.active_shaders.clone();
+        next.video.shader_presets = settings.shader_presets.clone();
+        let split_patterns = |value: String| -> Vec<String> {
+            value
+                .split(',')
+                .map(|part| part.trim().to_string())
+                .filter(|part| !part.is_empty())
+                .collect()
+        };
+        next.chapter_skip = ChapterSkipConfig {
+            mode: settings.chapter_skip_mode,
+            intro_patterns: split_patterns(
+                settings.chapter_skip_intro.read(cx).value().to_string(),
+            ),
+            outro_patterns: split_patterns(
+                settings.chapter_skip_outro.read(cx).value().to_string(),
+            ),
+        };
+        next.audio.preferred_languages =
+            settings.preferred_audio_input.read(cx).value().to_string();
+        next.subtitles.preferred_languages = settings
+            .preferred_subtitle_input
+            .read(cx)
+            .value()
+            .to_string();
+        next.audio.normalization = settings.audio_normalization;
+        // --- Audiophile Engine ---
+        next.audio.replaygain_mode = settings.replaygain_mode;
+        next.audio.replaygain_preamp_db = settings.replaygain_preamp_db;
+        next.audio.gapless_audio_mode = settings.gapless_audio_mode;
+        next.audio.channel_mix = settings.channel_mix;
+        next.audio.crossfade_secs = settings.crossfade_secs;
+        next.resume_playback = settings.resume_playback;
+        next.seek_thumbnails = settings.seek_thumbnails;
+        next.default_repeat_mode = settings.repeat_mode;
+        next.volume = settings.volume;
+        next.speed = settings.speed;
+        next.subtitles.auto_load = settings.subtitle_auto_load;
+        next.subtitles.font = font;
+        next.subtitles.font_size = settings.subtitle_font_size;
+        next.subtitles.secondary_font_size = settings.subtitle_secondary_font_size;
+        next.subtitles.codepage = settings.subtitle_codepage.clone();
+        next.subtitles.delay_step = settings.subtitle_delay_step;
+        next.subtitles.scale = settings.subtitle_scale;
+        next.subtitles.pos = settings.subtitle_pos;
+        next.subtitles.color = settings.subtitle_color.clone();
+        next.subtitles.border_size = settings.subtitle_border_size;
+        next.subtitles.bg_opacity = settings.subtitle_bg_opacity;
+        next.subtitles.bold = settings.subtitle_bold;
+        next.subtitles.override_ass = settings.subtitle_override_ass;
+        // --- Subtitle Study Tools ---
+        next.subtitles.secondary_color = settings.subtitle_secondary_color.clone();
+        next.subtitles.secondary_pos = settings.subtitle_secondary_pos;
+        next.subtitles.secondary_scale = settings.subtitle_secondary_scale;
+        next.subtitles.secondary_bold = settings.subtitle_secondary_bold;
+        let opensubtitles_key = settings
+            .opensubtitles_api_key_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        next.subtitles.opensubtitles_api_key =
+            (!opensubtitles_key.is_empty()).then_some(opensubtitles_key);
+        next.screenshots.directory = settings.screenshot_directory.clone();
+        next.screenshots.format = settings.screenshot_format;
+        next.keybindings = keybindings;
+
+        let ytdl_path = settings.ytdl_path_input.read(cx).value().trim().to_string();
+        let proxy = settings.proxy_input.read(cx).value().trim().to_string();
+        let user_agent = settings
+            .user_agent_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let referrer = settings.referrer_input.read(cx).value().trim().to_string();
+        let headers_raw = settings.headers_input.read(cx).value().to_string();
+        next.network = NetworkConfig {
+            ytdl_enabled: settings.ytdl_enabled,
+            ytdl_path: if ytdl_path.is_empty() {
+                None
+            } else {
+                Some(PathBuf::from(ytdl_path))
+            },
+            ytdl_quality: settings.ytdl_quality,
+            proxy: (!proxy.is_empty()).then_some(proxy),
+            user_agent: (!user_agent.is_empty()).then_some(user_agent),
+            referrer: (!referrer.is_empty()).then_some(referrer),
+            headers: parse_custom_headers(&headers_raw),
+            cache_max_mib: settings.cache_max_mib,
+            readahead_secs: settings.readahead_secs,
+        };
+        next.appearance.language = settings.language;
+        next.appearance.theme_mode = settings.theme_mode;
+        next.appearance.accent_color = settings.accent_color;
+        next.appearance.hud_opacity = settings.hud_opacity;
+        next.appearance.hud_auto_hide_secs = settings.hud_auto_hide_secs;
+        next.appearance.mini_player_always_on_top = settings.mini_player_always_on_top;
+        // --- Audio Visuals, Tags & Groups ---
+        next.appearance.visualizer_mode = settings.visualizer_mode;
+        next.appearance.dynamic_audio_backdrop = settings.dynamic_audio_backdrop;
+        // --- Video Crop, Export & Danmaku ---
+        next.danmaku.enabled = settings.danmaku_enabled;
+        next.danmaku.auto_discover = settings.danmaku_auto_discover;
+        next.danmaku.opacity = settings.danmaku_opacity;
+        next.danmaku.font_scale = settings.danmaku_font_scale;
+        next.danmaku.region = settings.danmaku_region;
+        next.danmaku.scroll_duration_secs = settings.danmaku_scroll_duration;
+        next.danmaku.blocked_keywords = settings
+            .danmaku_blocklist_input
+            .read(cx)
+            .value()
+            .split(',')
+            .map(|part| part.trim().to_string())
+            .filter(|part| !part.is_empty())
+            .collect();
+        // --- Profiles & Workflow ---
+        next.auto_profiles_enabled = settings.auto_profiles_enabled;
+        next.profiles = settings.profiles.clone();
+        next.hold_space_2x = settings.hold_space_2x;
+        next.hold_speed = settings.hold_speed;
+        // --- Library Watch, Grid, Gestures & Tray ---
+        next.library_auto_watch = settings.library_auto_watch;
+        next.input.swipe_seek = settings.input_swipe_seek;
+        next.input.pinch_zoom = settings.input_pinch_zoom;
+        next.input.right_drag_gestures = settings.input_right_drag_gestures;
+        next.desktop_notifications = settings.desktop_notifications;
+        next.appearance.close_to_tray = settings.close_to_tray;
+        next.advanced.extra_mpv_options =
+            parse_extra_mpv_options(&settings.extra_mpv_options_input.read(cx).value());
         match self.controller.update_config(next) {
             Ok(events) => {
                 let config = self.controller.config().clone();
@@ -805,5 +835,153 @@ impl PlayerView {
                 cx.notify();
             }
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ShortcutDraftError {
+    Invalid(String),
+    Duplicate(String),
+}
+
+pub(crate) fn validate_shortcut_draft(
+    locale: Locale,
+    entries: &[(String, String, String)],
+) -> Result<BTreeMap<String, String>, ShortcutDraftError> {
+    let defaults = default_keybindings();
+    let mut keybindings = BTreeMap::new();
+    let mut current = BTreeMap::new();
+    let mut labels = BTreeMap::new();
+    for (action, label, chord) in entries {
+        labels.insert(action.as_str(), label.as_str());
+        let trimmed = chord.trim().to_string();
+        if !keymap::validate_chord(&trimmed) {
+            let display = shortcut_label(locale, action).unwrap_or(label.as_str());
+            return Err(ShortcutDraftError::Invalid(
+                locale.fmt(Key::InvalidShortcut, &[display, &trimmed]),
+            ));
+        }
+        current.insert(action.clone(), trimmed.clone());
+        if defaults.get(action).map(String::as_str) != Some(trimmed.as_str()) {
+            keybindings.insert(action.clone(), trimmed);
+        }
+    }
+    let duplicates = keymap::find_duplicate_chords(&current);
+    if !duplicates.is_empty() {
+        let mut conflicts = duplicates
+            .into_iter()
+            .map(|(chord, actions)| {
+                let mut action_labels = actions
+                    .iter()
+                    .map(|action| {
+                        let fallback = labels
+                            .get(action.as_str())
+                            .copied()
+                            .unwrap_or(action.as_str());
+                        format!(
+                            "{} ({chord})",
+                            shortcut_label(locale, action).unwrap_or(fallback)
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                action_labels.sort();
+                action_labels.join(" / ")
+            })
+            .collect::<Vec<_>>();
+        conflicts.sort();
+        let summary = conflicts.join(", ");
+        return Err(ShortcutDraftError::Duplicate(
+            locale.fmt(Key::DuplicateShortcutConflict, &[&summary]),
+        ));
+    }
+    Ok(keybindings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entries(pairs: &[(&str, &str, &str)]) -> Vec<(String, String, String)> {
+        pairs
+            .iter()
+            .map(|(action, label, chord)| {
+                (action.to_string(), label.to_string(), chord.to_string())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn invalid_shortcut_message_has_single_quotes_and_localized_label() {
+        let error = validate_shortcut_draft(
+            Locale::En,
+            &entries(&[("play_pause", "Play / Pause", "not a chord")]),
+        )
+        .unwrap_err();
+        assert_eq!(
+            error,
+            ShortcutDraftError::Invalid(
+                "Invalid shortcut for Play / Pause: 'not a chord'".to_string()
+            )
+        );
+        let error = validate_shortcut_draft(
+            Locale::ZhCn,
+            &entries(&[("play_pause", "Play / Pause", "not a chord")]),
+        )
+        .unwrap_err();
+        match error {
+            ShortcutDraftError::Invalid(message) => {
+                assert!(message.contains("播放 / 暂停"), "{message}");
+                assert!(message.contains("'not a chord'"), "{message}");
+                assert!(!message.contains("''"), "{message}");
+            }
+            other => panic!("expected invalid shortcut error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn duplicate_shortcut_draft_is_rejected_with_localized_warning() {
+        let error = validate_shortcut_draft(
+            Locale::En,
+            &entries(&[
+                ("play_pause", "Play / Pause", "m"),
+                ("mute", "Mute / Unmute", "m"),
+            ]),
+        )
+        .unwrap_err();
+        match error {
+            ShortcutDraftError::Duplicate(message) => {
+                assert!(message.contains("Play / Pause"), "{message}");
+                assert!(message.contains("Mute / Unmute"), "{message}");
+            }
+            other => panic!("expected duplicate shortcut error, got {other:?}"),
+        }
+        let error = validate_shortcut_draft(
+            Locale::ZhCn,
+            &entries(&[
+                ("play_pause", "Play / Pause", "m"),
+                ("mute", "Mute / Unmute", "m"),
+            ]),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, ShortcutDraftError::Duplicate(ref message) if message.contains("冲突"))
+        );
+    }
+
+    #[test]
+    fn valid_shortcut_draft_only_returns_changed_bindings() {
+        let bindings = validate_shortcut_draft(
+            Locale::En,
+            &entries(&[
+                ("play_pause", "Play / Pause", "ctrl-space"),
+                ("mute", "Mute / Unmute", "m"),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(
+            bindings.get("play_pause").map(String::as_str),
+            Some("ctrl-space")
+        );
+        assert!(!bindings.contains_key("mute"));
     }
 }

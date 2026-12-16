@@ -9,18 +9,11 @@ pub(crate) fn render_network_tab(
     palette: UiPalette,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
-    let custom_path = settings.ytdl_path_input.read(cx).value().trim().to_string();
-    let configured = if custom_path.is_empty() {
-        None
-    } else {
-        Some(PathBuf::from(custom_path))
-    };
-    let detected = detect_ytdl_binary(configured.as_deref());
-    let status_text = match &detected {
+    let status_text = match settings.ytdl_binary.as_ref() {
         Some(path) => locale.fmt(Key::SettingsYtdlDetected, &[&path.display().to_string()]),
         None => i18n::translate(locale, Key::SettingsYtdlNotFound).to_string(),
     };
-    let status_color = if detected.is_some() {
+    let status_color = if settings.ytdl_binary.is_some() {
         hsla(0.42, 0.85, 0.62, 1.0)
     } else {
         DANGER

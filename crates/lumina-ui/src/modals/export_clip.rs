@@ -25,6 +25,7 @@ pub(crate) struct ExportClipModal {
     pub format: ExportFormat,
     pub exporting: bool,
     pub cancel: Arc<AtomicBool>,
+    pub ffmpeg_binary: Option<PathBuf>,
     pub _subscriptions: Vec<Subscription>,
 }
 
@@ -88,8 +89,8 @@ pub(crate) fn render_export_clip(
 ) -> AnyElement {
     let locale = view.locale;
     let palette = palette(cx, &view.controller.config().appearance);
-    let ffmpeg = detect_ffmpeg_binary(view.controller.config().export.ffmpeg_path.as_deref());
-    let detected_line = match &ffmpeg {
+    let ffmpeg = modal.ffmpeg_binary.as_ref();
+    let detected_line = match ffmpeg {
         Some(path) => locale.fmt(Key::ExportFfmpegDetected, &[&path.display().to_string()]),
         None => i18n::translate(locale, Key::ExportFfmpegNotFound).to_string(),
     };
@@ -126,12 +127,6 @@ pub(crate) fn render_export_clip(
         .flex()
         .flex_col()
         .gap(px(8.))
-        .child(
-            div()
-                .text_size(px(11.5))
-                .text_color(TEXT_MUTED)
-                .child(i18n::translate(locale, Key::ExportClipSubtitle)),
-        )
         .child(
             div()
                 .flex()
@@ -346,6 +341,8 @@ impl PlayerView {
         } else {
             snapshot.title.clone()
         };
+        let ffmpeg_binary =
+            detect_ffmpeg_binary(self.controller.config().export.ffmpeg_path.as_deref());
         self.modal = Some(Modal::ExportClip(ExportClipModal {
             input_path: local_path,
             title,
@@ -354,6 +351,7 @@ impl PlayerView {
             format: ExportFormat::CopyVideo,
             exporting: false,
             cancel: Arc::new(AtomicBool::new(false)),
+            ffmpeg_binary,
             _subscriptions: subscriptions,
         }));
         start_input.update(cx, |state, cx| state.focus(window, cx));
@@ -367,21 +365,23 @@ impl PlayerView {
     }
 
     pub(crate) fn submit_export_clip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (input_path, title, start_text, end_text, format) = match self.modal.as_ref() {
-            Some(Modal::ExportClip(modal)) => {
-                if modal.exporting {
-                    return;
+        let (input_path, title, start_text, end_text, format, ffmpeg_binary) =
+            match self.modal.as_ref() {
+                Some(Modal::ExportClip(modal)) => {
+                    if modal.exporting {
+                        return;
+                    }
+                    (
+                        modal.input_path.clone(),
+                        modal.title.clone(),
+                        modal.start_input.read(cx).value().to_string(),
+                        modal.end_input.read(cx).value().to_string(),
+                        modal.format,
+                        modal.ffmpeg_binary.clone(),
+                    )
                 }
-                (
-                    modal.input_path.clone(),
-                    modal.title.clone(),
-                    modal.start_input.read(cx).value().to_string(),
-                    modal.end_input.read(cx).value().to_string(),
-                    modal.format,
-                )
-            }
-            _ => return,
-        };
+                _ => return,
+            };
         let (Some(start), Some(end)) =
             (parse_export_time(&start_text), parse_export_time(&end_text))
         else {
@@ -401,7 +401,7 @@ impl PlayerView {
             return;
         }
         let config = self.controller.config().clone();
-        let Some(ffmpeg) = detect_ffmpeg_binary(config.export.ffmpeg_path.as_deref()) else {
+        let Some(ffmpeg) = ffmpeg_binary else {
             self.osd.show(
                 i18n::translate(self.locale, Key::ExportFfmpegNotFound),
                 Instant::now(),

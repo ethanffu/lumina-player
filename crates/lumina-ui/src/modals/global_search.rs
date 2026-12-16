@@ -10,6 +10,12 @@ fn filtered_global_hits(
     }
 }
 
+impl GlobalSearchResults {
+    pub(crate) fn filtered_hits(&self, filter: Option<GlobalSearchKind>) -> Vec<GlobalSearchHit> {
+        filtered_global_hits(self.hits.clone(), filter)
+    }
+}
+
 fn kind_label(locale: Locale, kind: GlobalSearchKind) -> &'static str {
     match kind {
         GlobalSearchKind::Queue => i18n::translate(locale, Key::GlobalSearchQueue),
@@ -27,8 +33,7 @@ pub(crate) fn render_global_search(
 ) -> AnyElement {
     let locale = view.locale;
     let palette = palette(cx, &view.controller.config().appearance);
-    let query = modal.input.read(cx).value().trim().to_string();
-    let hits = filtered_global_hits(view.controller.global_search(&query), modal.filter);
+    let hits = modal.results.filtered_hits(modal.filter);
     let selected = modal.selected.min(hits.len().saturating_sub(1));
 
     let filters = [
@@ -56,6 +61,7 @@ pub(crate) fn render_global_search(
             if let Some(Modal::GlobalSearch(modal)) = &mut this.modal {
                 modal.filter = kind;
                 modal.selected = 0;
+                modal.scroll_handle.scroll_to_item(0);
             }
             cx.notify();
         }))
@@ -189,6 +195,7 @@ pub(crate) fn render_global_search(
             .min_h(px(0.))
             .max_h(px(320.))
             .overflow_y_scroll()
+            .track_scroll(&modal.scroll_handle)
             .flex()
             .flex_col()
             .gap(px(2.))
@@ -260,13 +267,8 @@ pub(crate) fn render_global_search(
 }
 
 impl PlayerView {
-    fn global_search_hits_for_modal(
-        &self,
-        cx: &Context<Self>,
-        modal: &GlobalSearchModal,
-    ) -> Vec<GlobalSearchHit> {
-        let query = modal.input.read(cx).value().trim().to_string();
-        filtered_global_hits(self.controller.global_search(&query), modal.filter)
+    fn global_search_hits_for_modal(&self, modal: &GlobalSearchModal) -> Vec<GlobalSearchHit> {
+        modal.results.filtered_hits(modal.filter)
     }
 
     fn activate_global_search_selection(
@@ -278,7 +280,7 @@ impl PlayerView {
         let Some(Modal::GlobalSearch(modal)) = self.modal.as_ref() else {
             return;
         };
-        let hits = self.global_search_hits_for_modal(cx, modal);
+        let hits = self.global_search_hits_for_modal(modal);
         let selected = modal.selected.min(hits.len().saturating_sub(1));
         let Some(hit) = hits.get(selected).cloned() else {
             return;
@@ -331,13 +333,17 @@ impl PlayerView {
         let subscription = cx.subscribe_in(
             &input,
             window,
-            |this, _, event: &InputEvent, window, cx| match event {
+            |this, input, event: &InputEvent, window, cx| match event {
                 InputEvent::PressEnter { .. } => {
                     this.activate_global_search_selection(false, window, cx);
                 }
                 InputEvent::Change => {
+                    let query = input.read(cx).value().trim().to_string();
+                    let hits = this.controller.global_search(&query);
                     if let Some(Modal::GlobalSearch(modal)) = &mut this.modal {
+                        modal.results = GlobalSearchResults { query, hits };
                         modal.selected = 0;
+                        modal.scroll_handle.scroll_to_item(0);
                     }
                     cx.notify();
                 }
@@ -364,6 +370,7 @@ impl PlayerView {
                         "up" => {
                             if let Some(Modal::GlobalSearch(modal)) = &mut this.modal {
                                 modal.selected = modal.selected.saturating_sub(1);
+                                modal.scroll_handle.scroll_to_item(modal.selected);
                             }
                             cx.notify();
                             true
@@ -371,11 +378,7 @@ impl PlayerView {
                         "down" => {
                             let hits = match this.modal.as_ref() {
                                 Some(Modal::GlobalSearch(modal)) => {
-                                    let query = modal.input.read(cx).value().trim().to_string();
-                                    filtered_global_hits(
-                                        this.controller.global_search(&query),
-                                        modal.filter,
-                                    )
+                                    modal.results.filtered_hits(modal.filter)
                                 }
                                 _ => Vec::new(),
                             };
@@ -383,6 +386,7 @@ impl PlayerView {
                                 && !hits.is_empty()
                             {
                                 modal.selected = (modal.selected + 1).min(hits.len() - 1);
+                                modal.scroll_handle.scroll_to_item(modal.selected);
                             }
                             cx.notify();
                             true
@@ -403,10 +407,47 @@ impl PlayerView {
             input: input.clone(),
             filter: None,
             selected: 0,
+            results: GlobalSearchResults::default(),
+            scroll_handle: ScrollHandle::new(),
             _subscription: subscription,
             _keystroke_subscription: keystroke_subscription,
         }));
         input.update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hit(kind: GlobalSearchKind, title: &str) -> GlobalSearchHit {
+        GlobalSearchHit {
+            kind,
+            title: title.to_string(),
+            uri: format!("file:///tmp/{title}"),
+            subtitle: String::new(),
+            source: None,
+            playlist_id: None,
+            media_kind: None,
+            duration_secs: None,
+        }
+    }
+
+    #[test]
+    fn cached_results_filter_without_requerying() {
+        let results = GlobalSearchResults {
+            query: "night".to_string(),
+            hits: vec![
+                hit(GlobalSearchKind::Library, "Night One"),
+                hit(GlobalSearchKind::Favorite, "Night Two"),
+                hit(GlobalSearchKind::Queue, "Night Three"),
+            ],
+        };
+        assert_eq!(results.filtered_hits(None).len(), 3);
+        let favorites = results.filtered_hits(Some(GlobalSearchKind::Favorite));
+        assert_eq!(favorites.len(), 1);
+        assert_eq!(favorites[0].title, "Night Two");
+        assert_eq!(results.query, "night");
     }
 }
