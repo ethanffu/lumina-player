@@ -6,10 +6,14 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
+use std::fs::OpenOptions;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 use image::{ImageFormat, Rgba, RgbaImage};
@@ -23,6 +27,8 @@ use crate::process::{
 
 /// Maximum stdout bytes buffered from ffmpeg (frame extraction pipes PNG data).
 const MAX_STDOUT_BYTES: usize = 32 * 1024 * 1024;
+/// Maximum bytes retained for a single `-progress pipe:1` line.
+const MAX_PROGRESS_LINE_BYTES: usize = 4096;
 
 /// Default bounded timeout for an ffmpeg clip export.
 pub const EXPORT_TIMEOUT_SECS: u64 = 300;
@@ -223,39 +229,128 @@ pub fn sanitize_export_title(title: &str) -> String {
     }
 }
 
-fn unique_output_path(directory: &Path, stem: &str, extension: &str) -> PathBuf {
-    let mut candidate = directory.join(format!("{stem}.{extension}"));
-    let mut suffix = 1u32;
-    while candidate.exists() {
-        candidate = directory.join(format!("{stem}-{suffix}.{extension}"));
-        suffix += 1;
+fn unique_output_candidate(directory: &Path, stem: &str, extension: &str, suffix: u32) -> PathBuf {
+    if suffix == 0 {
+        directory.join(format!("{stem}.{extension}"))
+    } else {
+        directory.join(format!("{stem}-{suffix}.{extension}"))
     }
-    candidate
 }
 
-/// Build a sanitized, collision-free clip output path.
+fn reserve_unique_output_path(
+    directory: &Path,
+    stem: &str,
+    extension: &str,
+) -> Result<PathBuf, ExportError> {
+    std::fs::create_dir_all(directory)?;
+    let mut suffix = 0u32;
+    loop {
+        let candidate = unique_output_candidate(directory, stem, extension, suffix);
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(_) => return Ok(candidate),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                suffix = suffix.checked_add(1).ok_or_else(|| {
+                    ExportError::InvalidRequest(format!(
+                        "exhausted export filename suffixes for {}",
+                        candidate.display()
+                    ))
+                })?;
+            }
+            Err(err) => return Err(ExportError::Io(err)),
+        }
+    }
+}
+
+/// An atomically reserved output path whose empty placeholder is removed if
+/// the export fails or is cancelled before publication.
+#[derive(Debug)]
+pub struct ExportReservation {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl ExportReservation {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for ExportReservation {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        if let Ok(metadata) = std::fs::symlink_metadata(&self.path)
+            && metadata.is_file()
+            && metadata.len() == 0
+        {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// Build a sanitized, collision-free clip output path and reserve it atomically.
 pub fn export_file_path(
     directory: &Path,
     title: &str,
     format: ExportFormat,
     time: SystemTime,
-) -> PathBuf {
+) -> Result<PathBuf, ExportError> {
     let stem = format!(
         "{}-{}",
         sanitize_export_title(title),
         screenshot_timestamp(time)
     );
-    unique_output_path(directory, &stem, format.extension())
+    reserve_unique_output_path(directory, &stem, format.extension())
 }
 
-/// Build a sanitized, collision-free contact-sheet output path.
-pub fn contact_sheet_file_path(directory: &Path, title: &str, time: SystemTime) -> PathBuf {
+/// Atomically reserve a sanitized, collision-free clip output path.
+///
+/// The empty placeholder is cleaned up automatically if the reservation is
+/// dropped without a successful publication.
+pub fn reserve_export_file_path(
+    directory: &Path,
+    title: &str,
+    format: ExportFormat,
+    time: SystemTime,
+) -> Result<ExportReservation, ExportError> {
+    Ok(ExportReservation::new(export_file_path(
+        directory, title, format, time,
+    )?))
+}
+
+/// Build a sanitized, collision-free contact-sheet output path and reserve it
+/// atomically.
+pub fn contact_sheet_file_path(
+    directory: &Path,
+    title: &str,
+    time: SystemTime,
+) -> Result<PathBuf, ExportError> {
     let stem = format!(
         "{}-contact-{}",
         sanitize_export_title(title),
         screenshot_timestamp(time)
     );
-    unique_output_path(directory, &stem, "png")
+    reserve_unique_output_path(directory, &stem, "png")
+}
+
+/// Atomically reserve a sanitized, collision-free contact-sheet output path.
+pub fn reserve_contact_sheet_file_path(
+    directory: &Path,
+    title: &str,
+    time: SystemTime,
+) -> Result<ExportReservation, ExportError> {
+    Ok(ExportReservation::new(contact_sheet_file_path(
+        directory, title, time,
+    )?))
 }
 
 /// Prefix a local filesystem path with `file:` without losing non-UTF-8 bytes
@@ -277,6 +372,9 @@ pub fn build_ffmpeg_args(request: &ExportRequest) -> Result<Vec<OsString>, Expor
         "-loglevel".into(),
         "error".into(),
         "-nostdin".into(),
+        "-nostats".into(),
+        "-progress".into(),
+        "pipe:1".into(),
         "-y".into(),
         "-ss".into(),
         format!("{start:.3}").into(),
@@ -341,14 +439,136 @@ pub fn build_ffmpeg_args(request: &ExportRequest) -> Result<Vec<OsString>, Expor
     Ok(args)
 }
 
+type ProgressCallback = Box<dyn Fn(f32) + Send + Sync + 'static>;
+
 struct CommandOutput {
     status: ExitStatus,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
 }
 
+fn clamp_progress_fraction(fraction: f64) -> f32 {
+    if !fraction.is_finite() {
+        return 0.0;
+    }
+    fraction.clamp(0.0, 1.0) as f32
+}
+
+/// Parse a single `-progress pipe:1` line into a clamped completion fraction.
+///
+/// ffmpeg reports `out_time_us` and `out_time_ms` in microseconds (despite the
+/// latter's name) and terminates each update block with `progress=end`.
+fn parse_progress_line(line: &str, duration_secs: f64) -> Option<f32> {
+    if !duration_secs.is_finite() || duration_secs <= 0.0 {
+        return None;
+    }
+    let line = line.trim();
+    if line == "progress=end" {
+        return Some(1.0);
+    }
+    let value = line
+        .strip_prefix("out_time_us=")
+        .or_else(|| line.strip_prefix("out_time_ms="))?;
+    let micros = value.trim().parse::<i64>().ok()?;
+    let seconds = micros.max(0) as f64 / 1_000_000.0;
+    Some(clamp_progress_fraction(seconds / duration_secs))
+}
+
+struct ProgressPipe {
+    receiver: Receiver<()>,
+    handle: JoinHandle<()>,
+}
+
+impl ProgressPipe {
+    fn finish(self, timeout: Duration) {
+        match self.receiver.recv_timeout(timeout) {
+            Ok(()) => {
+                let _ = self.handle.join();
+            }
+            Err(_) => {
+                // The reader is blocked on a pipe that will never close;
+                // detach instead of hanging the caller forever.
+                drop(self.handle);
+            }
+        }
+    }
+}
+
+fn spawn_progress_reader<R>(
+    mut pipe: R,
+    duration_secs: f64,
+    progress: ProgressCallback,
+) -> ProgressPipe
+where
+    R: Read + Send + 'static,
+{
+    let (tx, rx) = mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        let mut pending = Vec::new();
+        let mut discarding = false;
+        let mut chunk = [0u8; 8192];
+        let process_line = |line: &[u8]| {
+            if let Ok(text) = std::str::from_utf8(line)
+                && let Some(fraction) = parse_progress_line(text, duration_secs)
+            {
+                progress(fraction);
+            }
+        };
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    for &byte in &chunk[..n] {
+                        if byte == b'\n' || byte == b'\r' {
+                            if !discarding && !pending.is_empty() {
+                                process_line(&pending);
+                            }
+                            pending.clear();
+                            discarding = false;
+                        } else if discarding {
+                            continue;
+                        } else if pending.len() < MAX_PROGRESS_LINE_BYTES {
+                            pending.push(byte);
+                        } else {
+                            pending.clear();
+                            discarding = true;
+                        }
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        if !discarding && !pending.is_empty() {
+            process_line(&pending);
+        }
+        let _ = tx.send(());
+    });
+    ProgressPipe {
+        receiver: rx,
+        handle,
+    }
+}
+
+enum StdoutPipe {
+    Captured(crate::process::BoundedPipe),
+    Progress(ProgressPipe),
+}
+
+impl StdoutPipe {
+    fn finish(self, timeout: Duration) -> Vec<u8> {
+        match self {
+            Self::Captured(pipe) => pipe.finish(timeout),
+            Self::Progress(pipe) => {
+                pipe.finish(timeout);
+                Vec::new()
+            }
+        }
+    }
+}
+
 fn drain_pipes(
-    stdout: Option<crate::process::BoundedPipe>,
+    stdout: Option<StdoutPipe>,
     stderr: Option<crate::process::BoundedPipe>,
     timeout: Duration,
 ) -> (Vec<u8>, Vec<u8>) {
@@ -364,11 +584,41 @@ fn run_command_with_control(
     cancel: Option<&AtomicBool>,
     capture_stdout: bool,
 ) -> Result<CommandOutput, ExportError> {
+    run_command_with_control_progress(program, args, timeout, cancel, capture_stdout, None)
+}
+
+fn run_command_with_progress(
+    program: &Path,
+    args: &[OsString],
+    timeout: Duration,
+    cancel: Option<&AtomicBool>,
+    duration_secs: f64,
+    progress: ProgressCallback,
+) -> Result<CommandOutput, ExportError> {
+    run_command_with_control_progress(
+        program,
+        args,
+        timeout,
+        cancel,
+        false,
+        Some((duration_secs, progress)),
+    )
+}
+
+fn run_command_with_control_progress(
+    program: &Path,
+    args: &[OsString],
+    timeout: Duration,
+    cancel: Option<&AtomicBool>,
+    capture_stdout: bool,
+    progress: Option<(f64, ProgressCallback)>,
+) -> Result<CommandOutput, ExportError> {
+    let pipe_stdout = capture_stdout || progress.is_some();
     let mut command = Command::new(program);
     command
         .args(args)
         .stdin(Stdio::null())
-        .stdout(if capture_stdout {
+        .stdout(if pipe_stdout {
             Stdio::piped()
         } else {
             Stdio::null()
@@ -383,14 +633,18 @@ fn run_command_with_control(
         }
     })?;
 
-    let stdout_pipe = if capture_stdout {
-        child
-            .stdout
-            .take()
-            .map(|pipe| spawn_bounded_reader(pipe, MAX_STDOUT_BYTES, false))
-    } else {
-        None
-    };
+    let stdout_pipe =
+        if capture_stdout {
+            child.stdout.take().map(|pipe| {
+                StdoutPipe::Captured(spawn_bounded_reader(pipe, MAX_STDOUT_BYTES, false))
+            })
+        } else if let Some((duration_secs, progress)) = progress {
+            child.stdout.take().map(|pipe| {
+                StdoutPipe::Progress(spawn_progress_reader(pipe, duration_secs, progress))
+            })
+        } else {
+            None
+        };
     let stderr_pipe = child
         .stderr
         .take()
@@ -462,15 +716,34 @@ fn publish_output(file: tempfile::NamedTempFile, output: &Path) -> Result<(), Ex
     Ok(())
 }
 
-/// Execute a clip export with a hard timeout and cooperative cancellation.
-/// Partial output is removed on error, timeout or cancellation.
-pub fn run_ffmpeg_export(
+fn publish_reserved_output(
+    file: tempfile::NamedTempFile,
+    reservation: &mut ExportReservation,
+) -> Result<(), ExportError> {
+    let metadata = std::fs::symlink_metadata(&reservation.path)?;
+    if !metadata.is_file() || metadata.len() != 0 {
+        return Err(ExportError::Io(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            format!(
+                "reserved export path changed before publication: {}",
+                reservation.path.display()
+            ),
+        )));
+    }
+    file.persist(&reservation.path).map_err(|err| err.error)?;
+    reservation.armed = false;
+    Ok(())
+}
+
+fn run_ffmpeg_export_inner(
     ffmpeg: &Path,
     request: &ExportRequest,
     timeout: Duration,
     cancel: &AtomicBool,
+    progress: ProgressCallback,
+    reservation: Option<&mut ExportReservation>,
 ) -> Result<(), ExportError> {
-    request.timing()?;
+    let (_start, duration) = request.timing()?;
     if cancel.load(Ordering::SeqCst) {
         return Err(ExportError::Cancelled);
     }
@@ -479,7 +752,8 @@ pub fn run_ffmpeg_export(
         output: file.path().to_owned(),
         ..request.clone()
     })?;
-    let output = run_command_with_control(ffmpeg, &args, timeout, Some(cancel), false)?;
+    let output =
+        run_command_with_progress(ffmpeg, &args, timeout, Some(cancel), duration, progress)?;
     if !output.status.success() {
         return Err(ExportError::FfmpegFailed(stderr_summary(
             &output.stderr,
@@ -491,7 +765,69 @@ pub fn run_ffmpeg_export(
             "ffmpeg did not produce an output file".to_string(),
         ));
     }
-    publish_output(file, &request.output)
+    match reservation {
+        Some(reservation) => publish_reserved_output(file, reservation),
+        None => publish_output(file, &request.output),
+    }
+}
+
+/// Execute a clip export with a hard timeout and cooperative cancellation.
+/// Partial output is removed on error, timeout or cancellation; existing
+/// targets are never overwritten.
+pub fn run_ffmpeg_export(
+    ffmpeg: &Path,
+    request: &ExportRequest,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Result<(), ExportError> {
+    run_ffmpeg_export_with_progress(ffmpeg, request, timeout, cancel, |_| {})
+}
+
+/// Execute a clip export while streaming clamped progress fractions in
+/// `0.0..=1.0` from ffmpeg's `-progress pipe:1` output.
+pub fn run_ffmpeg_export_with_progress<F>(
+    ffmpeg: &Path,
+    request: &ExportRequest,
+    timeout: Duration,
+    cancel: &AtomicBool,
+    progress: F,
+) -> Result<(), ExportError>
+where
+    F: Fn(f32) + Send + Sync + 'static,
+{
+    run_ffmpeg_export_inner(ffmpeg, request, timeout, cancel, Box::new(progress), None)
+}
+
+/// Execute a clip export into a path returned by `reserve_export_file_path`.
+///
+/// The reservation's empty placeholder is replaced only after ffmpeg succeeds
+/// and is automatically removed on error, timeout or cancellation.
+pub fn run_ffmpeg_export_reserved_with_progress<F>(
+    ffmpeg: &Path,
+    request: &ExportRequest,
+    mut reservation: ExportReservation,
+    timeout: Duration,
+    cancel: &AtomicBool,
+    progress: F,
+) -> Result<(), ExportError>
+where
+    F: Fn(f32) + Send + Sync + 'static,
+{
+    if request.output != reservation.path {
+        return Err(ExportError::InvalidRequest(format!(
+            "request output {} does not match reserved path {}",
+            request.output.display(),
+            reservation.path.display()
+        )));
+    }
+    run_ffmpeg_export_inner(
+        ffmpeg,
+        request,
+        timeout,
+        cancel,
+        Box::new(progress),
+        Some(&mut reservation),
+    )
 }
 
 /// Configurable grid layout for contact sheets.
@@ -802,6 +1138,17 @@ pub fn compose_contact_sheet_png(
     grid: ContactSheetGrid,
     output: &Path,
 ) -> Result<(), ExportError> {
+    compose_contact_sheet_png_inner(frames, title, timestamps, grid, output, None)
+}
+
+fn compose_contact_sheet_png_inner(
+    frames: &[RgbaImage],
+    title: &str,
+    timestamps: &[f64],
+    grid: ContactSheetGrid,
+    output: &Path,
+    reservation: Option<&mut ExportReservation>,
+) -> Result<(), ExportError> {
     let (width, height) = contact_sheet_dimensions(grid);
     let background = Rgba([12, 15, 22, 255]);
     let mut canvas = RgbaImage::from_pixel(width, height, background);
@@ -872,7 +1219,10 @@ pub fn compose_contact_sheet_png(
     canvas
         .write_to(file.as_file_mut(), ImageFormat::Png)
         .map_err(|err| ExportError::Image(err.to_string()))?;
-    publish_output(file, output)
+    match reservation {
+        Some(reservation) => publish_reserved_output(file, reservation),
+        None => publish_output(file, output),
+    }
 }
 
 /// Run the complete contact-sheet workflow: sample evenly spaced frames with
@@ -887,6 +1237,59 @@ pub fn run_contact_sheet_export(
     grid: ContactSheetGrid,
     timeout: Duration,
     cancel: &AtomicBool,
+) -> Result<(), ExportError> {
+    run_contact_sheet_export_inner(
+        ffmpeg,
+        input,
+        output,
+        title,
+        duration_secs,
+        grid,
+        timeout,
+        cancel,
+        None,
+    )
+}
+
+/// Run the complete contact-sheet workflow into a path returned by
+/// `reserve_contact_sheet_file_path`. The reserved placeholder is removed on
+/// error, timeout or cancellation.
+#[allow(clippy::too_many_arguments)]
+pub fn run_contact_sheet_export_reserved(
+    ffmpeg: &Path,
+    input: &Path,
+    mut reservation: ExportReservation,
+    title: &str,
+    duration_secs: f64,
+    grid: ContactSheetGrid,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Result<(), ExportError> {
+    let output = reservation.path().to_owned();
+    run_contact_sheet_export_inner(
+        ffmpeg,
+        input,
+        &output,
+        title,
+        duration_secs,
+        grid,
+        timeout,
+        cancel,
+        Some(&mut reservation),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_contact_sheet_export_inner(
+    ffmpeg: &Path,
+    input: &Path,
+    output: &Path,
+    title: &str,
+    duration_secs: f64,
+    grid: ContactSheetGrid,
+    timeout: Duration,
+    cancel: &AtomicBool,
+    reservation: Option<&mut ExportReservation>,
 ) -> Result<(), ExportError> {
     if !input.is_file() {
         return Err(ExportError::InvalidRequest(format!(
@@ -930,7 +1333,7 @@ pub fn run_contact_sheet_export(
     if cancel.load(Ordering::SeqCst) {
         return Err(ExportError::Cancelled);
     }
-    compose_contact_sheet_png(&frames, title, &timestamps, grid, output)
+    compose_contact_sheet_png_inner(&frames, title, &timestamps, grid, output, reservation)
 }
 
 #[cfg(test)]
@@ -1093,20 +1496,376 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
         let stamp = screenshot_timestamp(time);
-        let first = export_file_path(dir.path(), "Movie: Title", ExportFormat::Gif, time);
+        let first = export_file_path(dir.path(), "Movie: Title", ExportFormat::Gif, time).unwrap();
         let first_name = first.file_name().unwrap().to_string_lossy().into_owned();
         assert_eq!(first_name, format!("Movie-Title-{stamp}.gif"));
-        std::fs::write(&first, b"x").unwrap();
-        let second = export_file_path(dir.path(), "Movie: Title", ExportFormat::Gif, time);
+        assert_eq!(std::fs::metadata(&first).unwrap().len(), 0);
+        let second = export_file_path(dir.path(), "Movie: Title", ExportFormat::Gif, time).unwrap();
         assert_eq!(
             second.file_name().unwrap().to_string_lossy(),
             format!("Movie-Title-{stamp}-1.gif")
         );
-        let sheet = contact_sheet_file_path(dir.path(), "Movie: Title", time);
+        assert_eq!(std::fs::metadata(&second).unwrap().len(), 0);
+        let sheet = contact_sheet_file_path(dir.path(), "Movie: Title", time).unwrap();
         assert_eq!(
             sheet.file_name().unwrap().to_string_lossy(),
             format!("Movie-Title-contact-{stamp}.png")
         );
+        assert_eq!(std::fs::metadata(&sheet).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn concurrent_export_path_reservations_never_collide() {
+        let dir = tempfile::tempdir().unwrap();
+        let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let dir = dir.path().to_path_buf();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    export_file_path(&dir, "Same Second", ExportFormat::CopyVideo, time).unwrap()
+                })
+            })
+            .collect();
+        let paths: std::collections::HashSet<PathBuf> = handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect();
+        assert_eq!(paths.len(), 8);
+        for path in paths {
+            assert!(path.is_file());
+            assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+        }
+    }
+
+    #[test]
+    fn export_argv_requests_machine_readable_progress() {
+        for format in ExportFormat::ALL {
+            let args = arg_strings(&build_ffmpeg_args(&request(format)).unwrap());
+            assert!(
+                args.windows(2).any(|w| w == ["-progress", "pipe:1"]),
+                "missing -progress pipe:1 for {format}"
+            );
+            assert!(
+                args.contains(&"-nostats".to_string()),
+                "missing -nostats for {format}"
+            );
+        }
+    }
+
+    #[test]
+    fn ffmpeg_progress_lines_parse_and_clamp() {
+        assert_eq!(parse_progress_line("out_time_us=2500000", 10.0), Some(0.25));
+        assert_eq!(parse_progress_line("out_time_ms=2500000", 10.0), Some(0.25));
+        assert_eq!(parse_progress_line("out_time_us=0", 10.0), Some(0.0));
+        assert_eq!(parse_progress_line("out_time_us=-500000", 10.0), Some(0.0));
+        assert_eq!(
+            parse_progress_line("out_time_us=999999999", 10.0),
+            Some(1.0)
+        );
+        assert_eq!(
+            parse_progress_line("out_time_ms=999999999", 10.0),
+            Some(1.0)
+        );
+        assert_eq!(parse_progress_line("progress=end", 10.0), Some(1.0));
+        assert_eq!(parse_progress_line("progress=continue", 10.0), None);
+        assert_eq!(parse_progress_line("out_time_us=abc", 10.0), None);
+        assert_eq!(parse_progress_line("out_time_us=1000", 0.0), None);
+    }
+
+    #[test]
+    fn reserved_export_cleans_placeholder_on_error_and_cancel() {
+        let dir = tempfile::tempdir().unwrap();
+        let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let existing = dir.path().join("existing.mkv");
+        std::fs::write(&existing, b"original").unwrap();
+        let request = ExportRequest {
+            input: dir.path().join("input.mkv"),
+            output: existing.clone(),
+            start_secs: 0.0,
+            end_secs: 1.0,
+            format: ExportFormat::CopyVideo,
+        };
+        let raw_result = run_ffmpeg_export(
+            &dir.path().join("missing"),
+            &request,
+            Duration::from_secs(1),
+            &AtomicBool::new(false),
+        );
+        assert!(raw_result.is_err());
+        assert_eq!(std::fs::read(&existing).unwrap(), b"original");
+
+        let existing_empty = dir.path().join("existing-empty.mkv");
+        std::fs::write(&existing_empty, b"").unwrap();
+        let request = ExportRequest {
+            output: existing_empty.clone(),
+            ..request
+        };
+        let raw_result = run_ffmpeg_export(
+            &dir.path().join("missing"),
+            &request,
+            Duration::from_secs(1),
+            &AtomicBool::new(false),
+        );
+        assert!(raw_result.is_err());
+        assert!(existing_empty.exists());
+        assert_eq!(std::fs::metadata(&existing_empty).unwrap().len(), 0);
+
+        let reservation =
+            reserve_export_file_path(dir.path(), "Clip", ExportFormat::CopyVideo, time).unwrap();
+        let reserved_path = reservation.path().to_path_buf();
+        assert_eq!(std::fs::metadata(&reserved_path).unwrap().len(), 0);
+        let request = ExportRequest {
+            input: dir.path().join("input.mkv"),
+            output: reserved_path.clone(),
+            start_secs: 0.0,
+            end_secs: 1.0,
+            format: ExportFormat::CopyVideo,
+        };
+        let result = run_ffmpeg_export_reserved_with_progress(
+            &dir.path().join("missing"),
+            &request,
+            reservation,
+            Duration::from_secs(1),
+            &AtomicBool::new(false),
+            |_| {},
+        );
+        assert!(result.is_err());
+        assert!(!reserved_path.exists());
+
+        let reservation =
+            reserve_export_file_path(dir.path(), "Clip", ExportFormat::CopyVideo, time).unwrap();
+        let reserved_path = reservation.path().to_path_buf();
+        let request = ExportRequest {
+            output: reserved_path.clone(),
+            ..request
+        };
+        let result = run_ffmpeg_export_reserved_with_progress(
+            &dir.path().join("missing"),
+            &request,
+            reservation,
+            Duration::from_secs(1),
+            &AtomicBool::new(true),
+            |_| {},
+        );
+        assert!(matches!(result, Err(ExportError::Cancelled)));
+        assert!(!reserved_path.exists());
+        assert_eq!(std::fs::read(&existing).unwrap(), b"original");
+        assert!(existing_empty.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn progress_callback_reports_clamped_progress_and_publishes_reserved_output() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-ffmpeg.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nout=\"\"\nfor last do out=\"$last\"; done\n\
+             printf 'out_time_us=500000\\nout_time_ms=500000\\nprogress=continue\\n\
+             out_time_us=999999999\\nout_time_us=abc\\nprogress=end\\n' >&1\n\
+             printf 'encoded' > \"${out#file:}\"\n",
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+        let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let reservation =
+            reserve_export_file_path(dir.path(), "Clip", ExportFormat::CopyVideo, time).unwrap();
+        let output = reservation.path().to_path_buf();
+        let request = ExportRequest {
+            input: dir.path().join("input.mkv"),
+            output: output.clone(),
+            start_secs: 0.0,
+            end_secs: 2.0,
+            format: ExportFormat::CopyVideo,
+        };
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_callback = seen.clone();
+        let result = run_ffmpeg_export_reserved_with_progress(
+            &script,
+            &request,
+            reservation,
+            Duration::from_secs(5),
+            &AtomicBool::new(false),
+            move |fraction| {
+                seen_callback
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner())
+                    .push(fraction);
+            },
+        );
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(std::fs::read(&output).unwrap(), b"encoded");
+        let seen = seen.lock().unwrap_or_else(|err| err.into_inner());
+        assert!(!seen.is_empty());
+        assert!(seen.iter().all(|p| (0.0..=1.0).contains(p)));
+        assert!(seen.iter().any(|p| (*p - 0.25).abs() < 1e-4));
+        assert!(seen.contains(&1.0));
+    }
+
+    #[test]
+    fn real_ffmpeg_export_reports_progress_into_reserved_path() {
+        let Some(ffmpeg) = detect_ffmpeg_binary(None) else {
+            eprintln!("skipping: ffmpeg is not installed");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("source.mp4");
+        let status = Command::new(&ffmpeg)
+            .args([
+                "-nostdin",
+                "-y",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=duration=2:size=160x90:rate=15",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&input)
+            .status()
+            .unwrap();
+        assert!(status.success(), "failed to generate source video");
+        let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let reservation =
+            reserve_export_file_path(dir.path(), "Progress", ExportFormat::CopyVideo, time)
+                .unwrap();
+        let output = reservation.path().to_path_buf();
+        let request = ExportRequest {
+            input,
+            output: output.clone(),
+            start_secs: 0.0,
+            end_secs: 1.0,
+            format: ExportFormat::CopyVideo,
+        };
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_callback = seen.clone();
+        let result = run_ffmpeg_export_reserved_with_progress(
+            &ffmpeg,
+            &request,
+            reservation,
+            Duration::from_secs(60),
+            &AtomicBool::new(false),
+            move |fraction| {
+                seen_callback
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner())
+                    .push(fraction);
+            },
+        );
+        assert!(result.is_ok(), "{result:?}");
+        assert!(std::fs::read(&output).unwrap().len() > 100);
+        let seen = seen.lock().unwrap_or_else(|err| err.into_inner());
+        assert!(!seen.is_empty());
+        assert!(seen.iter().all(|p| (0.0..=1.0).contains(p)));
+        assert!(seen.iter().any(|p| (*p - 1.0).abs() < 1e-6));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn in_flight_cancellation_cleans_reserved_placeholder_and_temp_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("hang.sh");
+        std::fs::write(&script, "#!/bin/sh\nwhile true; do sleep 1; done\n").unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+        let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let reservation =
+            reserve_export_file_path(dir.path(), "Clip", ExportFormat::CopyVideo, time).unwrap();
+        let output = reservation.path().to_path_buf();
+        let request = ExportRequest {
+            input: dir.path().join("input.mkv"),
+            output: output.clone(),
+            start_secs: 0.0,
+            end_secs: 1.0,
+            format: ExportFormat::CopyVideo,
+        };
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let cancel_worker = cancel.clone();
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            cancel_worker.store(true, Ordering::SeqCst);
+        });
+        let start = Instant::now();
+        let result = run_ffmpeg_export_reserved_with_progress(
+            &script,
+            &request,
+            reservation,
+            Duration::from_secs(10),
+            &cancel,
+            |_| {},
+        );
+        canceller.join().unwrap();
+        assert!(matches!(result, Err(ExportError::Cancelled)));
+        assert!(start.elapsed() < Duration::from_secs(3));
+        assert!(!output.exists());
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| name != "hang.sh")
+            .collect();
+        assert!(leftovers.is_empty(), "leftover files: {leftovers:?}");
+    }
+
+    #[test]
+    fn reserved_contact_sheet_path_cleans_placeholder_on_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let reservation = reserve_contact_sheet_file_path(dir.path(), "Sheet", time).unwrap();
+        let output = reservation.path().to_path_buf();
+        assert!(output.exists());
+        let result = run_contact_sheet_export_reserved(
+            &dir.path().join("missing"),
+            &dir.path().join("missing.mp4"),
+            reservation,
+            "Sheet",
+            10.0,
+            ContactSheetGrid::ThreeByThree,
+            Duration::from_secs(1),
+            &AtomicBool::new(false),
+        );
+        assert!(result.is_err());
+        assert!(!output.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn progress_command_timeout_kills_process_group_and_reaps_child() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("hang.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nprintf 'out_time_us=1\\n'\nsleep 10 &\nwait\n",
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+        let start = Instant::now();
+        let result = run_command_with_progress(
+            &script,
+            &[],
+            Duration::from_millis(100),
+            None,
+            1.0,
+            Box::new(|_| {}),
+        );
+        assert!(matches!(result, Err(ExportError::Timeout(0))));
+        assert!(start.elapsed() < Duration::from_secs(2));
     }
 
     #[test]

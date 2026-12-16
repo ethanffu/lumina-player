@@ -1,16 +1,16 @@
 //! A-B clip / GIF / WebP export modal and contact-sheet generation actions.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use gpui::{AnyElement, Context, StatefulInteractiveElement, Window, div, px};
+use gpui::{AnyElement, Context, StatefulInteractiveElement, Window, div, px, relative};
 use gpui_component::input::{Input, InputEvent, InputState};
 use lumina_core::{
     CONTACT_SHEET_TIMEOUT_SECS, ContactSheetGrid, EXPORT_TIMEOUT_SECS, ExportFormat, ExportRequest,
-    contact_sheet_file_path, detect_ffmpeg_binary, export_dir, export_file_path,
-    run_contact_sheet_export, run_ffmpeg_export,
+    detect_ffmpeg_binary, export_dir, reserve_contact_sheet_file_path, reserve_export_file_path,
+    run_contact_sheet_export_reserved, run_ffmpeg_export_reserved_with_progress,
 };
 
 use super::*;
@@ -24,12 +24,20 @@ pub(crate) struct ExportClipModal {
     pub end_input: Entity<InputState>,
     pub format: ExportFormat,
     pub exporting: bool,
+    pub progress: f32,
     pub cancel: Arc<AtomicBool>,
     pub ffmpeg_binary: Option<PathBuf>,
     pub _subscriptions: Vec<Subscription>,
 }
 
 const EXPORT_TIME_PLACEHOLDER: &str = "0.00";
+
+fn export_progress_percent(progress: f32) -> u32 {
+    if !progress.is_finite() {
+        return 0;
+    }
+    (progress.clamp(0.0, 1.0) * 100.0).round() as u32
+}
 
 fn remove_active_cancel(cancels: &mut Vec<Arc<AtomicBool>>, finished: &Arc<AtomicBool>) {
     cancels.retain(|active| !Arc::ptr_eq(active, finished));
@@ -121,6 +129,12 @@ pub(crate) fn render_export_clip(
         })
         .collect::<Vec<_>>();
 
+    let progress = if modal.progress.is_finite() {
+        modal.progress.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let progress_percent = export_progress_percent(progress);
     let body = div()
         .px(px(18.))
         .pb(px(12.))
@@ -204,6 +218,49 @@ pub(crate) fn render_export_clip(
                         .child(detected_line),
                 ),
         )
+        .when(modal.exporting, |el| {
+            el.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_size(px(10.5))
+                                    .text_color(TEXT_MUTED)
+                                    .child(i18n::translate(locale, Key::Exporting)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(TEXT)
+                                    .child(format!("{progress_percent}%")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(6.))
+                            .rounded_full()
+                            .bg(hsla(0.0, 0.0, 1.0, 0.12))
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(progress))
+                                    .rounded_full()
+                                    .bg(palette.accent_solid),
+                            ),
+                    ),
+            )
+        })
         .into_any_element();
 
     let cancel_label = if modal.exporting {
@@ -350,6 +407,7 @@ impl PlayerView {
             end_input: end_input.clone(),
             format: ExportFormat::CopyVideo,
             exporting: false,
+            progress: 0.0,
             cancel: Arc::new(AtomicBool::new(false)),
             ffmpeg_binary,
             _subscriptions: subscriptions,
@@ -410,10 +468,20 @@ impl PlayerView {
             return;
         };
         let directory = export_dir(&config.export);
-        let output = export_file_path(&directory, &title, format, SystemTime::now());
+        let reservation =
+            match reserve_export_file_path(&directory, &title, format, SystemTime::now()) {
+                Ok(reservation) => reservation,
+                Err(err) => {
+                    let message = self.locale.fmt(Key::ExportFailed, &[&err.to_string()]);
+                    self.osd.show(message, Instant::now());
+                    self.controls_notify(cx);
+                    return;
+                }
+            };
+        let output = reservation.path().to_path_buf();
         let request = ExportRequest {
             input: input_path,
-            output: output.clone(),
+            output,
             start_secs: start,
             end_secs: end,
             format,
@@ -424,29 +492,88 @@ impl PlayerView {
             self.controls_notify(cx);
             return;
         }
+        let output = reservation.path().to_path_buf();
         let cancel = Arc::new(AtomicBool::new(false));
+        let progress = Arc::new(Mutex::new(0.0f32));
+        let finished = Arc::new(AtomicBool::new(false));
         self.active_export_cancels.push(cancel.clone());
         if let Some(Modal::ExportClip(modal)) = self.modal.as_mut() {
             modal.exporting = true;
+            modal.progress = 0.0;
             modal.cancel = cancel.clone();
         }
         self.osd
             .show(i18n::translate(self.locale, Key::Exporting), Instant::now());
         cx.notify();
+
+        let progress_ui = progress.clone();
+        let finished_ui = finished.clone();
+        let poll_cancel = cancel.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                let value = *progress_ui.lock().unwrap_or_else(|err| err.into_inner());
+                let done = finished_ui.load(Ordering::SeqCst);
+                let keep_polling = this
+                    .update_in(cx, |this, _window, cx| {
+                        let Some(Modal::ExportClip(modal)) = this.modal.as_mut() else {
+                            return false;
+                        };
+                        if !modal_cancel_matches(modal, &poll_cancel) || !modal.exporting {
+                            return false;
+                        }
+                        let clamped = if value.is_finite() {
+                            value.clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        if (modal.progress - clamped).abs() > f32::EPSILON {
+                            modal.progress = clamped;
+                            cx.notify();
+                        }
+                        !done
+                    })
+                    .unwrap_or(false);
+                if !keep_polling {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+            }
+        })
+        .detach();
+
         let locale = self.locale;
         cx.spawn_in(window, async move |this, cx| {
             let task_cancel = cancel.clone();
             let task_request = request.clone();
             let task_output = output.clone();
+            let progress_worker = progress.clone();
+            let finished_worker = finished.clone();
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    run_ffmpeg_export(
+                    let progress_callback = move |fraction: f32| {
+                        let clamped = if fraction.is_finite() {
+                            fraction.clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        let mut guard = progress_worker
+                            .lock()
+                            .unwrap_or_else(|err| err.into_inner());
+                        *guard = clamped;
+                    };
+                    let result = run_ffmpeg_export_reserved_with_progress(
                         &ffmpeg,
                         &task_request,
+                        reservation,
                         Duration::from_secs(EXPORT_TIMEOUT_SECS),
                         &task_cancel,
-                    )
+                        progress_callback,
+                    );
+                    finished_worker.store(true, Ordering::SeqCst);
+                    result
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -532,8 +659,22 @@ impl PlayerView {
             snapshot.title.clone()
         };
         let duration = snapshot.duration;
-        let output =
-            contact_sheet_file_path(&export_dir(&config.export), &title, SystemTime::now());
+        let reservation = match reserve_contact_sheet_file_path(
+            &export_dir(&config.export),
+            &title,
+            SystemTime::now(),
+        ) {
+            Ok(reservation) => reservation,
+            Err(err) => {
+                let message = self
+                    .locale
+                    .fmt(Key::ContactSheetFailed, &[&err.to_string()]);
+                self.osd.show(message, Instant::now());
+                self.controls_notify(cx);
+                return;
+            }
+        };
+        let output = reservation.path().to_path_buf();
         let cancel = Arc::new(AtomicBool::new(false));
         self.active_export_cancels.push(cancel.clone());
         self.osd.show(
@@ -546,15 +687,14 @@ impl PlayerView {
         let locale = self.locale;
         cx.spawn(async move |this, cx| {
             let task_cancel = cancel.clone();
-            let task_output = output.clone();
             let task_title = title.clone();
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    run_contact_sheet_export(
+                    run_contact_sheet_export_reserved(
                         &ffmpeg,
                         &input,
-                        &task_output,
+                        reservation,
                         &task_title,
                         duration,
                         grid,
@@ -615,6 +755,17 @@ mod tests {
         assert_eq!(parse_export_time("-1"), None);
         assert_eq!(parse_export_time("1:75"), None);
         assert_eq!(parse_export_time("abc"), None);
+    }
+
+    #[test]
+    fn export_progress_percent_clamps_and_handles_non_finite_values() {
+        assert_eq!(export_progress_percent(0.0), 0);
+        assert_eq!(export_progress_percent(0.256), 26);
+        assert_eq!(export_progress_percent(1.0), 100);
+        assert_eq!(export_progress_percent(-0.5), 0);
+        assert_eq!(export_progress_percent(2.5), 100);
+        assert_eq!(export_progress_percent(f32::NAN), 0);
+        assert_eq!(export_progress_percent(f32::INFINITY), 0);
     }
 
     #[test]
