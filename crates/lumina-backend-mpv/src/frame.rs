@@ -179,6 +179,20 @@ impl FrameExchange {
         self.inner.state.lock().latest.take()
     }
 
+    /// Drop the latest frame (recycling its pixel buffer when possible) so a
+    /// previous file's frame cannot leak into the next load or an audio-only
+    /// track.
+    pub fn clear(&self) {
+        let mut state = self.inner.state.lock();
+        if let Some(mut previous) = state.latest.take()
+            && previous.pixels.capacity() <= self.inner.max_buffer_bytes
+            && state.pool.len() < self.inner.max_pool_buffers
+        {
+            previous.pixels.clear();
+            state.pool.push(previous.pixels);
+        }
+    }
+
     /// Non-destructively clone the latest published frame without consuming
     /// it (used by the screenshot fallback and diagnostics).
     pub fn peek_latest(&self) -> Option<VideoFrame> {
@@ -317,5 +331,18 @@ mod tests {
         assert!(!bad_stride.is_consistent());
         let short = VideoFrame::new(4, 2, 16, vec![0; 16], PixelFormat::Bgra8);
         assert!(!short.is_consistent());
+    }
+    #[test]
+    fn clear_drops_stale_latest_frame_and_recycles_buffer() {
+        let exchange = FrameExchange::with_pool_limits(2, 1024 * 1024);
+        exchange.publish(frame(8, 8, 1));
+        assert!(exchange.peek_latest().is_some());
+        exchange.clear();
+        assert!(exchange.peek_latest().is_none());
+        assert!(exchange.take_latest().is_none());
+        assert_eq!(exchange.pooled_buffers(), 1);
+        // Clearing an empty exchange is a no-op.
+        exchange.clear();
+        assert_eq!(exchange.pooled_buffers(), 1);
     }
 }

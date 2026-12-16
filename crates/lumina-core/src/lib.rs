@@ -133,9 +133,9 @@ pub use storage::ensure_bookmark_segment_columns;
 pub use storage::{ensure_playback_history_watched_column, ensure_playlist_item_range_columns};
 // --- Subtitle Study Tools ---
 pub use stream::{
-    StreamQuality, YTDL_TIMEOUT, build_mpv_http_headers, build_ytdl_raw_options,
-    detect_ytdl_binary, format_custom_headers, parse_custom_headers, parse_ytdl_json,
-    resolve_ytdl_playlist,
+    StreamQuality, YTDL_TIMEOUT, build_mpv_http_headers, build_ytdl_headers_config,
+    build_ytdl_raw_options, build_ytdl_raw_options_with_headers_config, detect_ytdl_binary,
+    format_custom_headers, parse_custom_headers, parse_ytdl_json, resolve_ytdl_playlist,
 };
 // --- Audio Visuals, Tags & Groups ---
 pub use visualizer::{

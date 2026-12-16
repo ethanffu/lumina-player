@@ -1,13 +1,54 @@
+use std::collections::BTreeMap;
+use std::ffi::{CStr, CString};
+
 use super::commands::source_to_mpv_path;
 use super::events::{accept_mpv_event, get_flag_property, handle_end_file};
 use super::filters::{
-    effective_crossfade_volume, interpolation_tscale, interpolation_video_sync, network_options,
-    normalize_crossfade_gain, set_http_header_fields, shader_append_path, startup_language_options,
+    YtdlHeadersConfig, effective_crossfade_volume, interpolation_tscale, interpolation_video_sync,
+    network_options, normalize_crossfade_gain, set_http_header_fields, shader_append_path,
+    startup_language_options, temporary_screenshot_path,
 };
 use super::*;
 use crate::frame::VideoFrame;
 use libmpv2::Mpv;
-use lumina_core::{EofReason, MediaSource, NetworkConfig, SubtitleConfig, VideoCropMode};
+use lumina_core::{
+    EofReason, MediaSource, NetworkConfig, SubtitleConfig, VideoCropMode,
+    build_ytdl_raw_options_with_headers_config,
+};
+
+#[cfg(unix)]
+#[test]
+fn audio_analysis_receives_initial_and_synced_speed() {
+    use crate::analysis::{AnalysisCommand, AnalysisControl};
+
+    let mpv = test_mpv();
+    let mut state = EngineState::new(&EngineConfig::default());
+    let (control, commands) = AnalysisControl::recording();
+    state.analysis = Some(control);
+    state.speed = 1.75;
+    apply_initial_analysis_speed(&state);
+    match commands.try_recv().expect("initial speed command") {
+        AnalysisCommand::SetSpeed(speed) => assert!((speed - 1.75).abs() < 1e-9),
+        _ => panic!("expected SetSpeed"),
+    }
+
+    state.loaded_source = Some(MediaSource::LocalPath(std::path::PathBuf::from(
+        "/tmp/lumina-analysis-speed.flac",
+    )));
+    state.media_loaded = true;
+    state.has_video = false;
+    state.has_audio = true;
+    state.visualizer_enabled = true;
+    sync_audio_analysis(&mpv, &mut state);
+    assert!(matches!(
+        commands.try_recv().expect("load command"),
+        AnalysisCommand::Load { .. }
+    ));
+    match commands.try_recv().expect("synced speed command") {
+        AnalysisCommand::SetSpeed(speed) => assert!((speed - 1.75).abs() < 1e-9),
+        _ => panic!("expected SetSpeed after sync"),
+    }
+}
 
 #[test]
 fn stats_use_track_size_until_both_display_dimensions_are_ready() {
@@ -488,6 +529,206 @@ fn script_opts_uses_length_prefix_for_commas_and_backslashes() {
             .any(|(name, _)| *name == "http-header-fields"),
         "headers must be applied as a node array, not a string option"
     );
+}
+
+fn read_keyvalue_map(mpv: &Mpv, property: &str) -> BTreeMap<String, String> {
+    let name = CString::new(property).unwrap();
+    let mut node = std::mem::MaybeUninit::<sys::mpv_node>::zeroed();
+    // SAFETY: valid mpv handle, static property name, and node is owned here.
+    let status = unsafe {
+        sys::mpv_get_property(
+            mpv.ctx.as_ptr(),
+            name.as_ptr(),
+            sys::mpv_format_MPV_FORMAT_NODE,
+            node.as_mut_ptr().cast::<std::ffi::c_void>(),
+        )
+    };
+    assert!(status >= 0, "get_property({property}) failed: {status}");
+    let mut node = unsafe { node.assume_init() };
+    assert_eq!(node.format, sys::mpv_format_MPV_FORMAT_NODE_MAP);
+    let mut map = BTreeMap::new();
+    // SAFETY: MPV_FORMAT_NODE_MAP guarantees a valid node list for the node lifetime.
+    unsafe {
+        let list = &*node.u.list;
+        for index in 0..list.num as usize {
+            let key_ptr = *list.keys.add(index);
+            let value = *list.values.add(index);
+            if key_ptr.is_null() || value.format != sys::mpv_format_MPV_FORMAT_STRING {
+                continue;
+            }
+            let key = CStr::from_ptr(key_ptr).to_string_lossy().into_owned();
+            let value_ptr = value.u.string;
+            if value_ptr.is_null() {
+                continue;
+            }
+            let value = CStr::from_ptr(value_ptr).to_string_lossy().into_owned();
+            map.insert(key, value);
+        }
+        sys::mpv_free_node_contents(&mut node);
+    }
+    map
+}
+
+fn test_mpv() -> Mpv {
+    Mpv::with_initializer(|init| {
+        init.set_option("config", "no")?;
+        init.set_option("terminal", "no")?;
+        init.set_option("idle", "yes")?;
+        Ok(())
+    })
+    .expect("create mpv")
+}
+
+#[test]
+fn ytdl_raw_options_round_trip_values_through_libmpv() {
+    let proxy = "http://user:pass@proxy.example:8080/a,b?x=1=2&p=100%\\z";
+    let user_agent = "Lumina,Agent\\1=v%";
+    let referrer = "https://ref.example/a,b?q=%20\\";
+    let header_value = "a,b=c%20\\d";
+    let mut network = NetworkConfig {
+        proxy: Some(proxy.into()),
+        user_agent: Some(user_agent.into()),
+        referrer: Some(referrer.into()),
+        ..NetworkConfig::default()
+    };
+    network.headers.insert("X-One".into(), header_value.into());
+    let options = network_options(&network);
+    let raw = options
+        .iter()
+        .find(|(name, _)| *name == "ytdl-raw-options")
+        .map(|(_, value)| value.clone())
+        .expect("ytdl-raw-options");
+    let mpv = test_mpv();
+    mpv.set_property("ytdl-raw-options", raw.as_str())
+        .expect("set ytdl-raw-options");
+    let parsed = read_keyvalue_map(&mpv, "ytdl-raw-options");
+    assert_eq!(parsed.get("proxy").map(String::as_str), Some(proxy));
+    assert_eq!(
+        parsed.get("user-agent").map(String::as_str),
+        Some(user_agent)
+    );
+    assert_eq!(parsed.get("referer").map(String::as_str), Some(referrer));
+    let expected_header = format!("X-One: {header_value}");
+    assert_eq!(
+        parsed.get("add-headers").map(String::as_str),
+        Some(expected_header.as_str())
+    );
+}
+
+#[test]
+fn multiple_ytdl_headers_survive_via_config_file_without_key_collision() {
+    let mut network = NetworkConfig {
+        ytdl_enabled: true,
+        ..NetworkConfig::default()
+    };
+    network
+        .headers
+        .insert("Authorization".into(), "Bearer a,b=c\\d".into());
+    network.headers.insert("X-Trace".into(), "3%4=5".into());
+    let config = YtdlHeadersConfig::prepare(&network)
+        .expect("prepare headers config")
+        .expect("multiple headers require a config file");
+    let raw = build_ytdl_raw_options_with_headers_config(&network, Some(config.path()));
+    let mpv = test_mpv();
+    mpv.set_property("ytdl-raw-options", raw.as_str())
+        .expect("set ytdl-raw-options");
+    let parsed = read_keyvalue_map(&mpv, "ytdl-raw-options");
+    assert_eq!(parsed.len(), 1, "parsed={parsed:?}");
+    assert_eq!(
+        parsed.get("config-locations").map(String::as_str),
+        Some(config.path().to_string_lossy().as_ref())
+    );
+    assert!(!parsed.contains_key("add-headers"));
+    let content = std::fs::read_to_string(config.path()).expect("headers config file");
+    assert_eq!(content.lines().count(), 2);
+    assert!(content.contains("--add-headers \"Authorization: Bearer a,b=c\\\\d\""));
+    assert!(content.contains("--add-headers \"X-Trace: 3%4=5\""));
+    let config_path = config.path().to_path_buf();
+    drop(config);
+    assert!(
+        !config_path.exists(),
+        "temp headers config should be removed"
+    );
+}
+
+#[test]
+fn ytdl_headers_config_creation_is_exclusive_private_and_cleans_partial_files() {
+    use std::io::Write as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let existing = dir.path().join("existing.conf");
+    std::fs::write(&existing, b"original").unwrap();
+    let err =
+        YtdlHeadersConfig::create_with_writer(&existing, |file| file.write_all(b"replacement"))
+            .expect_err("existing file must not be overwritten");
+    assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&existing).unwrap(), b"original");
+
+    let fresh = dir.path().join("fresh.conf");
+    let guard = YtdlHeadersConfig::create_with_writer(&fresh, |file| {
+        file.write_all(b"--add-headers \"X-Secret: hidden\"\n")
+    })
+    .expect("create fresh config");
+    assert_eq!(
+        std::fs::read_to_string(&fresh).unwrap(),
+        "--add-headers \"X-Secret: hidden\"\n"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&fresh).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "headers config must be owner-only");
+    }
+    drop(guard);
+    assert!(!fresh.exists(), "dropping config must remove the file");
+
+    let partial = dir.path().join("partial.conf");
+    let err = YtdlHeadersConfig::create_with_writer(&partial, |file| {
+        file.write_all(b"partial secret")?;
+        Err(std::io::Error::other("simulated write failure"))
+    })
+    .expect_err("simulated write failure");
+    assert_eq!(err.kind(), std::io::ErrorKind::Other);
+    assert!(
+        !partial.exists(),
+        "failed write must remove the partially created file"
+    );
+}
+
+#[test]
+fn screenshot_temp_path_keeps_extension_for_mpv_format_detection() {
+    let target = std::path::Path::new("/tmp/shots/movie.png");
+    let temp = temporary_screenshot_path(target);
+    assert_eq!(temp.parent(), target.parent());
+    assert_eq!(temp.extension().and_then(|ext| ext.to_str()), Some("png"));
+    assert_ne!(temp, target);
+    assert_ne!(
+        temporary_screenshot_path(target),
+        temporary_screenshot_path(target)
+    );
+}
+
+#[test]
+fn event_hub_retained_events_replay_to_late_subscribers() {
+    let hub = EventHub::<String>::new();
+    hub.publish_retained(&"AudioDevicesUpdated".to_string());
+    let first = hub.subscribe();
+    let second = hub.subscribe();
+    assert_eq!(first.try_recv().unwrap(), "AudioDevicesUpdated");
+    assert_eq!(second.try_recv().unwrap(), "AudioDevicesUpdated");
+    hub.publish_retained(&"Updated".to_string());
+    assert_eq!(first.try_recv().unwrap(), "Updated");
+}
+
+#[test]
+fn subtitle_font_detection_result_is_cached() {
+    let key = format!("Lumina Cached Font Test {}", std::process::id());
+    let first = detect_subtitle_font(&key);
+    assert!(
+        subtitle_font_cache().lock().contains_key(&key),
+        "detect_subtitle_font should populate the cache"
+    );
+    assert_eq!(detect_subtitle_font(&key), first);
 }
 
 #[test]

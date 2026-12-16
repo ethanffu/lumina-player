@@ -1134,6 +1134,24 @@ fn chapters_ab_loop_frame_step_screenshots_and_video_audio_controls() {
 }
 
 #[test]
+fn audio_devices_event_is_retained_for_late_subscribers() {
+    init_tracing();
+    let backend =
+        MpvBackend::spawn(headless_engine_config(&Config::default())).expect("spawn mpv backend");
+    let events = backend.subscribe_events();
+    let event = wait_for_event(&events, Duration::from_secs(5), |event| {
+        matches!(event, PlaybackEvent::AudioDevicesUpdated { .. })
+    })
+    .expect("initial AudioDevicesUpdated must replay to late subscribers");
+    let PlaybackEvent::AudioDevicesUpdated { devices, active } = event else {
+        unreachable!()
+    };
+    assert!(!active.is_empty());
+    assert!(!devices.is_empty());
+    backend.shutdown();
+}
+
+#[test]
 fn thumbnail_service_renders_caches_and_shuts_down() {
     init_tracing();
     if !ffmpeg_available() {

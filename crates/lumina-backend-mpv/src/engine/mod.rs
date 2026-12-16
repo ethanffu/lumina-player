@@ -12,9 +12,10 @@ mod filters;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
 use std::ffi::CString;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -41,9 +42,9 @@ use events::{
     drain_mpv_events, get_flag_property, publish_stats, refresh_audio_devices, refresh_tracks,
 };
 use filters::{
-    apply_audio_channel_mix_filter, apply_audio_norm_filter, apply_glsl_shaders,
-    apply_http_header_fields, interpolation_tscale, interpolation_video_sync, network_options,
-    startup_language_options,
+    YtdlHeadersConfig, apply_audio_channel_mix_filter, apply_audio_norm_filter, apply_glsl_shaders,
+    apply_http_header_fields, interpolation_tscale, interpolation_video_sync,
+    network_options_with_headers_config, startup_language_options,
 };
 pub use filters::{
     build_audio_channel_mix_filter, build_audio_eq_filter, build_audio_mix_filter,
@@ -156,12 +157,14 @@ impl EngineConfig {
 /// independent unbounded channel; disconnected receivers are pruned lazily.
 pub(crate) struct EventHub<T> {
     subscribers: Arc<Mutex<Vec<Sender<T>>>>,
+    retained: Arc<Mutex<Option<T>>>,
 }
 
 impl<T> Clone for EventHub<T> {
     fn clone(&self) -> Self {
         Self {
             subscribers: self.subscribers.clone(),
+            retained: self.retained.clone(),
         }
     }
 }
@@ -176,19 +179,33 @@ impl<T> EventHub<T> {
     pub fn new() -> Self {
         Self {
             subscribers: Arc::new(Mutex::new(Vec::new())),
+            retained: Arc::new(Mutex::new(None)),
         }
-    }
-
-    pub fn subscribe(&self) -> Receiver<T> {
-        let (tx, rx) = unbounded();
-        self.subscribers.lock().push(tx);
-        rx
     }
 }
 
 impl<T: Clone> EventHub<T> {
+    pub fn subscribe(&self) -> Receiver<T> {
+        let (tx, rx) = unbounded();
+        let mut subscribers = self.subscribers.lock();
+        if let Some(retained) = self.retained.lock().clone() {
+            let _ = tx.send(retained);
+        }
+        subscribers.push(tx);
+        rx
+    }
+
     pub fn publish(&self, event: &T) {
         let mut subscribers = self.subscribers.lock();
+        subscribers.retain(|tx| tx.send(event.clone()).is_ok());
+    }
+
+    /// Publish an event and retain the latest copy so subscribers created
+    /// later (e.g. a controller subscribing after engine startup) still
+    /// observe it.
+    pub fn publish_retained(&self, event: &T) {
+        let mut subscribers = self.subscribers.lock();
+        *self.retained.lock() = Some(event.clone());
         subscribers.retain(|tx| tx.send(event.clone()).is_ok());
     }
 }
@@ -453,6 +470,10 @@ struct EngineState {
     /// After a `Stop` (or a failed `Load` command), ignore mpv events until the
     /// next load command installs a new expected entry id.
     discard_events_until_load: bool,
+    /// Requested hardware decoding mode currently applied to libmpv.
+    hwdec_mode: HwDecMode,
+    /// Temporary yt-dlp config file for multi-header custom HTTP headers.
+    ytdl_headers_config: Option<YtdlHeadersConfig>,
 }
 
 impl EngineState {
@@ -498,6 +519,8 @@ impl EngineState {
             auto_crop_pending: false,
             awaiting_start_entry_id: None,
             discard_events_until_load: false,
+            hwdec_mode: config.hwdec,
+            ytdl_headers_config: None,
         }
     }
 }
@@ -519,6 +542,12 @@ fn should_run_audio_analysis(
 /// Start, stop or restart the auxiliary PCM analysis decoder so it only runs
 /// for local audio files while the visualizer is enabled. Network streams and
 /// video files never spawn a second decoder.
+fn apply_initial_analysis_speed(state: &EngineState) {
+    if let Some(analysis) = &state.analysis {
+        analysis.set_speed(state.speed);
+    }
+}
+
 fn sync_audio_analysis(mpv: &Mpv, state: &mut EngineState) {
     let local_path = match &state.loaded_source {
         Some(MediaSource::LocalPath(path)) => Some(crate::local_path_mpv_url(path)),
@@ -541,6 +570,7 @@ fn sync_audio_analysis(mpv: &Mpv, state: &mut EngineState) {
                 .max(0.0);
             let paused = get_flag_property(mpv, "pause").unwrap_or(false);
             analysis.load(&path, position, paused);
+            analysis.set_speed(state.speed);
         }
     } else if let Some(analysis) = &state.analysis {
         analysis.stop();
@@ -608,14 +638,31 @@ fn resolve_subtitle_font(
     }
 }
 
+static SUBTITLE_FONT_CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+
+fn subtitle_font_cache() -> &'static Mutex<HashMap<String, String>> {
+    SUBTITLE_FONT_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 /// Choose a subtitle font that exists on the system, preferring the user's
 /// configured font and falling back to an installed CJK font (or, on minimal
 /// environments without CJK fonts, any installed system font via fontconfig)
-/// so subtitles render reliably.
+/// so subtitles render reliably. Results are cached per preferred font so
+/// live style updates do not fork fontconfig probes repeatedly.
 pub fn detect_subtitle_font(preferred: &str) -> String {
     if !cfg!(target_os = "linux") {
         return preferred.trim().to_string();
     }
+    let key = preferred.to_string();
+    if let Some(resolved) = subtitle_font_cache().lock().get(&key).cloned() {
+        return resolved;
+    }
+    let resolved = detect_subtitle_font_uncached(preferred);
+    subtitle_font_cache().lock().insert(key, resolved.clone());
+    resolved
+}
+
+fn detect_subtitle_font_uncached(preferred: &str) -> String {
     let font_available = |font: &str| -> bool {
         if font.is_empty() {
             return false;
@@ -666,7 +713,11 @@ pub fn detect_subtitle_font(preferred: &str) -> String {
     resolve_subtitle_font(preferred, font_available, cjk_font, system_font)
 }
 
-fn configure_mpv(init: &MpvInitializer, config: &EngineConfig) -> Result<(), libmpv2::Error> {
+fn configure_mpv(
+    init: &MpvInitializer,
+    config: &EngineConfig,
+    headers_config: Option<&std::path::Path>,
+) -> Result<(), libmpv2::Error> {
     let mut subtitles = config.subtitles.clone();
     subtitles.validate();
     let subtitle_font = detect_subtitle_font(&subtitles.font);
@@ -794,7 +845,10 @@ fn configure_mpv(init: &MpvInitializer, config: &EngineConfig) -> Result<(), lib
         config.audio.replaygain_preamp_db,
     ));
     options.push(build_gapless_option(config.audio.gapless_audio_mode));
-    options.extend(network_options(&config.network));
+    options.extend(network_options_with_headers_config(
+        &config.network,
+        headers_config,
+    ));
     for (name, value) in options {
         if init.set_option(name, value.as_str()).is_err() {
             if name == "deinterlace" && value == "auto" && init.set_option(name, "no").is_ok() {
@@ -908,7 +962,20 @@ fn engine_thread(
     analysis_exchange: AudioAnalysisExchange,
     ready_tx: std::sync::mpsc::SyncSender<Result<RendererKind, String>>,
 ) {
-    let mut mpv = match Mpv::with_initializer(|init| configure_mpv(&init, &config)) {
+    let ytdl_headers_config = match YtdlHeadersConfig::prepare(&config.network) {
+        Ok(config) => config,
+        Err(err) => {
+            tracing::warn!(%err, "failed to prepare yt-dlp headers config");
+            None
+        }
+    };
+    let mut mpv = match Mpv::with_initializer(|init| {
+        configure_mpv(
+            &init,
+            &config,
+            ytdl_headers_config.as_ref().map(YtdlHeadersConfig::path),
+        )
+    }) {
         Ok(mpv) => mpv,
         Err(err) => {
             let _ = ready_tx.send(Err(format!("failed to initialize libmpv: {err}")));
@@ -976,6 +1043,7 @@ fn engine_thread(
     drop(ready_tx);
 
     let mut state = EngineState::new(&config);
+    state.ytdl_headers_config = ytdl_headers_config;
     // --- Audio Visuals, Tags & Groups ---
     state.analysis = Some(crate::analysis::AnalysisControl::spawn(analysis_exchange));
     state.volume = mpv
@@ -986,6 +1054,7 @@ fn engine_thread(
         .get_property::<f64>("speed")
         .map(clamp_speed)
         .unwrap_or(state.speed);
+    apply_initial_analysis_speed(&state);
     apply_audio_norm_filter(&mpv, state.audio_normalization, &event_hub);
     apply_audio_channel_mix_filter(&mpv, state.audio_channel_mix, &event_hub);
     apply_http_header_fields(&mpv, &config.network, &event_hub);
@@ -1008,6 +1077,10 @@ fn engine_thread(
     let mut pending_since: Option<Instant> = None;
 
     'engine: loop {
+        // Drain frame wake-up tokens at the start of the iteration (before
+        // draining mpv events and swapping the update flag) so a render
+        // callback cannot be lost in the race window before `select!`.
+        while wake_rx.try_recv().is_ok() {}
         // 1. Commands from the UI/core thread.
         loop {
             match command_rx.try_recv() {
@@ -1094,7 +1167,9 @@ fn engine_thread(
         }
 
         // 6. Sleep until an mpv event, frame update or command wakes us.
-        let timeout = if state.force_redraw {
+        // A render callback that lands after the swap above keeps
+        // `update_flag` set and must not let the loop sleep.
+        let timeout = if state.force_redraw || update_flag.load(Ordering::SeqCst) {
             Duration::ZERO
         } else if renderer.has_pending() {
             let elapsed = pending_since.map(|at| at.elapsed()).unwrap_or_default();
@@ -1102,7 +1177,6 @@ fn engine_thread(
         } else {
             IDLE_HEARTBEAT
         };
-        while wake_rx.try_recv().is_ok() {}
         crossbeam_channel::select! {
             recv(command_rx) -> message => {
                 // Handle the received message directly: a `select!` arm that

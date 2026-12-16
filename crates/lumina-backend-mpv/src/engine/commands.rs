@@ -75,7 +75,9 @@ pub(super) fn handle_command(
             source,
             start_position_secs,
         } => {
-            // Fence stale events from the previous file before anything else.
+            // Fence stale events and drop any stale rendered frame from the
+            // previous file before starting the new load.
+            frames.clear();
             state.awaiting_start_entry_id = None;
             state.discard_events_until_load = true;
             event_hub.publish(&PlaybackEvent::LoadStarted {
@@ -182,6 +184,7 @@ pub(super) fn handle_command(
         PlaybackCommand::Stop => {
             let was_loaded = state.media_loaded;
             report_command_result("stop", mpv.command("stop", &[]), event_hub);
+            frames.clear();
             // --- Audio Visuals, Tags & Groups ---
             if let Some(analysis) = &state.analysis {
                 analysis.stop();
@@ -401,12 +404,16 @@ pub(super) fn handle_command(
             }
         }
         PlaybackCommand::SetHwDecMode(mode) => {
+            let changed = state.hwdec_mode != mode;
+            state.hwdec_mode = mode;
             let result = mpv.set_property("hwdec", mode.as_mpv_value());
             report_command_result("hwdec", result, event_hub);
-            state.last_stats_at = None;
-            if state.media_loaded {
-                // Force the video decoder to be re-created with the new mode.
-                let _ = mpv.command("seek", &["0", "relative"]);
+            if changed {
+                state.last_stats_at = None;
+                if state.media_loaded {
+                    // Force the video decoder to be re-created with the new mode.
+                    let _ = mpv.command("seek", &["0", "relative"]);
+                }
             }
         }
         PlaybackCommand::ResizeViewport { width, height } => {
@@ -466,6 +473,7 @@ pub(super) fn handle_command(
                 event_hub,
             );
             if let (Some(a_value), Some(b_value)) = (a, b)
+                && state.media_loaded
                 && state.last_position > b_value
             {
                 state.last_position = a_value;
@@ -614,7 +622,7 @@ pub(super) fn handle_command(
             apply_audio_norm_filter(mpv, mode, event_hub);
         }
         PlaybackCommand::UpdateNetworkConfig(network) => {
-            apply_network_options(mpv, &network, event_hub);
+            apply_network_options(mpv, &network, state, event_hub);
         }
         PlaybackCommand::SetDeband(enabled) => {
             report_command_result("deband", mpv.set_property("deband", enabled), event_hub);

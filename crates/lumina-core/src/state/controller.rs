@@ -86,6 +86,8 @@ pub struct PlaybackController {
     config_path: Option<PathBuf>,
     state: PlayerState,
     pending_track_restore: Option<ResumeEntry>,
+    pending_audio_languages: Option<String>,
+    pending_subtitle_languages: Option<String>,
     pending_external_subtitles: Vec<PathBuf>,
     is_shutdown: bool,
     // --- Audiophile Engine ---
@@ -109,6 +111,72 @@ struct LoadedSubtitle {
     document: SubtitleDocument,
 }
 
+fn canonical_language_code(code: &str) -> String {
+    let lower = code.trim().to_ascii_lowercase();
+    let base = lower.split(['-', '_']).next().unwrap_or(lower.as_str());
+    match base {
+        "en" | "eng" => "en",
+        "ja" | "jpn" => "ja",
+        "zh" | "chi" | "zho" | "chs" | "cht" | "cmn" | "yue" | "sc" | "tc" => "zh",
+        "ko" | "kor" => "ko",
+        "fr" | "fre" | "fra" => "fr",
+        "de" | "ger" | "deu" => "de",
+        "es" | "spa" => "es",
+        "it" | "ita" => "it",
+        "pt" | "por" => "pt",
+        "ru" | "rus" => "ru",
+        "ar" | "ara" => "ar",
+        "nl" | "dut" | "nld" => "nl",
+        "sv" | "swe" => "sv",
+        "pl" | "pol" => "pl",
+        "tr" | "tur" => "tr",
+        "uk" | "ukr" => "uk",
+        "cs" | "cze" | "ces" => "cs",
+        "el" | "gre" | "ell" => "el",
+        "he" | "heb" => "he",
+        "hi" | "hin" => "hi",
+        "th" | "tha" => "th",
+        "vi" | "vie" => "vi",
+        "id" | "ind" => "id",
+        other => other,
+    }
+    .to_string()
+}
+
+fn language_matches(preferred: &str, track_language: &str) -> bool {
+    let preferred = canonical_language_code(preferred);
+    let track = canonical_language_code(track_language);
+    if preferred.is_empty() || track.is_empty() {
+        return false;
+    }
+    preferred == track
+        || (preferred.len() >= 2
+            && track.len() >= 2
+            && (preferred.starts_with(&track) || track.starts_with(&preferred)))
+}
+
+fn first_track_for_languages(tracks: &[TrackInfo], preferred_languages: &str) -> Option<i64> {
+    let preferences: Vec<&str> = preferred_languages
+        .split(',')
+        .map(str::trim)
+        .filter(|code| !code.is_empty())
+        .collect();
+    if preferences.is_empty() {
+        return None;
+    }
+    for preferred in preferences {
+        if let Some(track) = tracks.iter().find(|track| {
+            track
+                .lang
+                .as_deref()
+                .is_some_and(|language| language_matches(preferred, language))
+        }) {
+            return Some(track.id);
+        }
+    }
+    None
+}
+
 impl PlaybackController {
     pub fn new(backend: Arc<dyn PlaybackBackend>, db: LibraryDb, config: Config) -> Self {
         let state = PlayerState::new(&config);
@@ -120,6 +188,8 @@ impl PlaybackController {
             config_path: None,
             state,
             pending_track_restore: None,
+            pending_audio_languages: None,
+            pending_subtitle_languages: None,
             pending_external_subtitles: Vec::new(),
             is_shutdown: false,
             // --- Audiophile Engine ---
@@ -335,6 +405,8 @@ impl PlaybackController {
         self.state.active_end_secs = None;
         self.state.range_end_reached = false;
         self.pending_track_restore = None;
+        self.pending_audio_languages = None;
+        self.pending_subtitle_languages = None;
         self.pending_external_subtitles.clear();
         // --- Profiles & Workflow ---
         snapshot.active_profile = None;
@@ -398,19 +470,33 @@ impl PlaybackController {
         };
 
         // --- Profiles & Workflow ---
+        let source_changed = self.state.snapshot.source.as_ref() != Some(&item.source);
         let mut profile_events = Vec::new();
-        if self.state.snapshot.source.as_ref() != Some(&item.source) {
-            if self.profile_overrides.is_some() || self.state.snapshot.active_profile.is_some() {
-                profile_events = self.apply_profile_state(None, None);
-            }
+        if source_changed {
             self.profile_manual_pin_uri = None;
+            if !self.config.auto_profiles_enabled
+                && (self.profile_overrides.is_some()
+                    || self.state.snapshot.active_profile.is_some())
+            {
+                profile_events = self
+                    .apply_profile_state(None, None)
+                    .into_iter()
+                    .filter(|event| !matches!(event, ControllerEvent::Osd(_)))
+                    .collect();
+            }
         }
         self.profile_stats_evaluated = None;
 
         self.state.playlist.select(index);
         let command = self.state.begin_load(item.source.clone(), start);
+        self.pending_audio_languages = None;
+        self.pending_subtitle_languages = None;
         self.state
             .set_playback_range(item.start_secs, item.end_secs);
+        // Evaluate path/media-kind/network profile criteria before issuing
+        // Load so preferred languages and hwdec are in effect when libmpv
+        // opens the file. MediaLoaded/StatsUpdated refine resolution/HDR.
+        profile_events.extend(self.evaluate_auto_profile());
         // A new load always starts at full gain; clear any fade-out left on
         // the previous track before issuing the load command.
         self.sync_crossfade_gain();
@@ -441,14 +527,7 @@ impl PlaybackController {
             ControllerEvent::StateChanged,
         ];
         // --- Profiles & Workflow ---
-        if !profile_events.is_empty() {
-            events.extend(
-                profile_events
-                    .into_iter()
-                    .filter(|event| !matches!(event, ControllerEvent::Osd(_)))
-                    .collect::<Vec<_>>(),
-            );
-        }
+        events.extend(profile_events);
         if let Err(err) = self.send_command(command) {
             events.push(ControllerEvent::Osd(format!("Error: {err}")));
         }
@@ -461,6 +540,8 @@ impl PlaybackController {
             None => {
                 if self.state.active_end_secs.is_some() {
                     let _ = self.send_command(PlaybackCommand::Stop);
+                    self.pending_audio_languages = None;
+                    self.pending_subtitle_languages = None;
                 }
                 self.state.snapshot.status = PlaybackStatus::Stopped;
                 self.sync_crossfade_gain();
@@ -797,6 +878,8 @@ impl PlaybackController {
         self.flush_watch_time();
         self.save_current_position();
         let _ = self.send_command(PlaybackCommand::Stop);
+        self.pending_audio_languages = None;
+        self.pending_subtitle_languages = None;
         self.state.snapshot.status = PlaybackStatus::Stopped;
         self.state.snapshot.position = 0.0;
         self.state.pending_resume = None;
@@ -928,6 +1011,7 @@ impl PlaybackController {
     }
 
     pub fn set_audio_track(&mut self, id: Option<i64>) -> Vec<ControllerEvent> {
+        self.pending_audio_languages = None;
         let _ = self.send_command(PlaybackCommand::SetAudioTrack(id));
         self.state.snapshot.active_audio_track = id;
         let label = Self::track_label(&self.state.snapshot.audio_tracks, id);
@@ -950,6 +1034,7 @@ impl PlaybackController {
     }
 
     pub fn set_subtitle_track(&mut self, id: Option<i64>) -> Vec<ControllerEvent> {
+        self.pending_subtitle_languages = None;
         if let Some(id) = id
             && self.state.snapshot.active_secondary_subtitle_track == Some(id)
         {
@@ -1056,11 +1141,23 @@ impl PlaybackController {
         }
         let base_scale = self.state.snapshot.subtitle_scale;
         let scale = ((base_scale + delta).clamp(0.5, 2.5) * 100.0).round() / 100.0;
-        self.config.subtitles.scale = scale;
         self.state.snapshot.subtitle_scale = scale;
-        let style = self.config.subtitles.clone();
+        if self.profile_is_active() {
+            if let Some(overrides) = self.profile_overrides.as_mut() {
+                overrides.subtitle_scale = Some(scale);
+            } else {
+                self.profile_overrides = Some(ProfileOverrides {
+                    subtitle_scale: Some(scale),
+                    ..ProfileOverrides::default()
+                });
+            }
+        } else {
+            self.config.subtitles.scale = scale;
+            self.persist_config_best_effort();
+        }
+        let mut style = self.config.subtitles.clone();
+        style.scale = scale;
         let _ = self.send_command(PlaybackCommand::UpdateSubtitleStyle(style));
-        self.persist_config_best_effort();
         vec![
             ControllerEvent::StateChanged,
             ControllerEvent::Osd(format!("Subtitle scale {:.0}%", scale * 100.0)),
@@ -1068,11 +1165,24 @@ impl PlaybackController {
     }
 
     pub fn reset_subtitle_scale(&mut self) -> Vec<ControllerEvent> {
-        self.config.subtitles.scale = 1.0;
-        self.state.snapshot.subtitle_scale = 1.0;
-        let style = self.config.subtitles.clone();
+        let scale = 1.0;
+        self.state.snapshot.subtitle_scale = scale;
+        if self.profile_is_active() {
+            if let Some(overrides) = self.profile_overrides.as_mut() {
+                overrides.subtitle_scale = Some(scale);
+            } else {
+                self.profile_overrides = Some(ProfileOverrides {
+                    subtitle_scale: Some(scale),
+                    ..ProfileOverrides::default()
+                });
+            }
+        } else {
+            self.config.subtitles.scale = scale;
+            self.persist_config_best_effort();
+        }
+        let mut style = self.config.subtitles.clone();
+        style.scale = scale;
         let _ = self.send_command(PlaybackCommand::UpdateSubtitleStyle(style));
-        self.persist_config_best_effort();
         vec![
             ControllerEvent::StateChanged,
             ControllerEvent::Osd("Subtitle scale 100%".into()),
@@ -1220,16 +1330,31 @@ impl PlaybackController {
         if prompt.kind == ChapterSkipKind::Outro {
             let len = self.state.playlist.len();
             let repeat = self.state.playlist.repeat_mode();
-            let next = if len > 1 && repeat != RepeatMode::RepeatOne {
-                self.state.playlist.next_after_end()
-            } else {
-                None
-            };
-            if let Some(index) = next {
+            let has_next = len > 1
+                && match repeat {
+                    RepeatMode::RepeatOne => false,
+                    RepeatMode::Off => self
+                        .state
+                        .playlist
+                        .current_index()
+                        .is_none_or(|current| current + 1 < len),
+                    RepeatMode::RepeatAll | RepeatMode::Shuffle => true,
+                };
+            if has_next {
                 self.state.snapshot.active_skip_prompt = None;
-                let mut events = self.load_index(index, false);
-                events.push(ControllerEvent::Notice(notice));
-                return events;
+                // Skipping the final outro finishes the current episode:
+                // mark it watched and clear its resumable position before any
+                // EndOfFile sleep-timer handling or advancing to the next item.
+                self.mark_current_episode_watched_and_clear_resume();
+                if let Some(mut timer_events) = self.handle_end_of_file_sleep_timer() {
+                    timer_events.push(ControllerEvent::Notice(notice));
+                    return timer_events;
+                }
+                if let Some(index) = self.state.playlist.next_after_end() {
+                    let mut events = self.load_index(index, false);
+                    events.push(ControllerEvent::Notice(notice));
+                    return events;
+                }
             }
             let duration = self.state.snapshot.duration;
             let position = self.state.snapshot.position;
@@ -1394,8 +1519,19 @@ impl PlaybackController {
     pub fn set_deband(&mut self, enabled: bool) -> Vec<ControllerEvent> {
         let _ = self.send_command(PlaybackCommand::SetDeband(enabled));
         self.state.snapshot.deband = enabled;
-        self.config.video.deband = enabled;
-        self.persist_config_best_effort();
+        if self.profile_is_active() {
+            if let Some(overrides) = self.profile_overrides.as_mut() {
+                overrides.deband = Some(enabled);
+            } else {
+                self.profile_overrides = Some(ProfileOverrides {
+                    deband: Some(enabled),
+                    ..ProfileOverrides::default()
+                });
+            }
+        } else {
+            self.config.video.deband = enabled;
+            self.persist_config_best_effort();
+        }
         vec![
             ControllerEvent::StateChanged,
             ControllerEvent::Osd(format!("Debanding {}", if enabled { "on" } else { "off" })),
@@ -1410,8 +1546,19 @@ impl PlaybackController {
     pub fn set_interpolation(&mut self, enabled: bool) -> Vec<ControllerEvent> {
         let _ = self.send_command(PlaybackCommand::SetInterpolation(enabled));
         self.state.snapshot.interpolation = enabled;
-        self.config.video.interpolation = enabled;
-        self.persist_config_best_effort();
+        if self.profile_is_active() {
+            if let Some(overrides) = self.profile_overrides.as_mut() {
+                overrides.interpolation = Some(enabled);
+            } else {
+                self.profile_overrides = Some(ProfileOverrides {
+                    interpolation: Some(enabled),
+                    ..ProfileOverrides::default()
+                });
+            }
+        } else {
+            self.config.video.interpolation = enabled;
+            self.persist_config_best_effort();
+        }
         vec![
             ControllerEvent::StateChanged,
             ControllerEvent::Osd(format!(
@@ -1432,9 +1579,7 @@ impl PlaybackController {
         video.validate();
         let active = video.active_shaders.clone();
         self.state.snapshot.active_shaders = active.clone();
-        let profile_active =
-            self.profile_overrides.is_some() || self.state.snapshot.active_profile.is_some();
-        if profile_active {
+        if self.profile_is_active() {
             if let Some(overrides) = self.profile_overrides.as_mut() {
                 overrides.shaders = Some(active.clone());
             }
@@ -1699,9 +1844,22 @@ impl PlaybackController {
     ) -> Vec<ControllerEvent> {
         let audio = normalize_language_codes(&audio.into());
         let subtitle = normalize_language_codes(&subtitle.into());
-        self.config.audio.preferred_languages = audio.clone();
-        self.config.subtitles.preferred_languages = subtitle.clone();
-        self.persist_config_best_effort();
+        if self.profile_is_active() {
+            if let Some(overrides) = self.profile_overrides.as_mut() {
+                overrides.preferred_audio_langs = Some(audio.clone());
+                overrides.preferred_subtitle_langs = Some(subtitle.clone());
+            } else {
+                self.profile_overrides = Some(ProfileOverrides {
+                    preferred_audio_langs: Some(audio.clone()),
+                    preferred_subtitle_langs: Some(subtitle.clone()),
+                    ..ProfileOverrides::default()
+                });
+            }
+        } else {
+            self.config.audio.preferred_languages = audio.clone();
+            self.config.subtitles.preferred_languages = subtitle.clone();
+            self.persist_config_best_effort();
+        }
         let _ = self.send_command(PlaybackCommand::SetPreferredLanguages {
             audio: audio.clone(),
             subtitle: subtitle.clone(),
@@ -1724,7 +1882,10 @@ impl PlaybackController {
         &mut self,
         audio: impl Into<String>,
     ) -> Vec<ControllerEvent> {
-        let subtitle = self.config.subtitles.preferred_languages.clone();
+        let subtitle = self
+            .build_profile_effective_config(self.profile_overrides.as_ref())
+            .subtitles
+            .preferred_languages;
         self.set_preferred_languages(audio, subtitle)
     }
 
@@ -1732,7 +1893,10 @@ impl PlaybackController {
         &mut self,
         subtitle: impl Into<String>,
     ) -> Vec<ControllerEvent> {
-        let audio = self.config.audio.preferred_languages.clone();
+        let audio = self
+            .build_profile_effective_config(self.profile_overrides.as_ref())
+            .audio
+            .preferred_languages;
         self.set_preferred_languages(audio, subtitle)
     }
 
@@ -2058,6 +2222,9 @@ impl PlaybackController {
         if self.state.snapshot.source.is_none() {
             return vec![ControllerEvent::Osd("No media loaded".into())];
         }
+        if !self.state.snapshot.has_video {
+            return vec![ControllerEvent::Osd("No video loaded".into())];
+        }
         let title = if self.state.snapshot.title.trim().is_empty() {
             "screenshot".to_string()
         } else {
@@ -2207,8 +2374,19 @@ impl PlaybackController {
     pub fn set_deinterlace(&mut self, mode: DeinterlaceMode) -> Vec<ControllerEvent> {
         let _ = self.send_command(PlaybackCommand::SetDeinterlace(mode));
         self.state.snapshot.deinterlace = mode;
-        self.config.video.deinterlace = mode;
-        self.persist_config_best_effort();
+        if self.profile_is_active() {
+            if let Some(overrides) = self.profile_overrides.as_mut() {
+                overrides.deinterlace = Some(mode);
+            } else {
+                self.profile_overrides = Some(ProfileOverrides {
+                    deinterlace: Some(mode),
+                    ..ProfileOverrides::default()
+                });
+            }
+        } else {
+            self.config.video.deinterlace = mode;
+            self.persist_config_best_effort();
+        }
         vec![
             ControllerEvent::StateChanged,
             ControllerEvent::Osd(format!("Deinterlace: {}", mode.label())),
@@ -2223,8 +2401,19 @@ impl PlaybackController {
     pub fn set_tone_mapping(&mut self, mode: ToneMappingMode) -> Vec<ControllerEvent> {
         let _ = self.send_command(PlaybackCommand::SetToneMapping(mode));
         self.state.snapshot.tone_mapping = mode;
-        self.config.video.tone_mapping = mode;
-        self.persist_config_best_effort();
+        if self.profile_is_active() {
+            if let Some(overrides) = self.profile_overrides.as_mut() {
+                overrides.tone_mapping = Some(mode);
+            } else {
+                self.profile_overrides = Some(ProfileOverrides {
+                    tone_mapping: Some(mode),
+                    ..ProfileOverrides::default()
+                });
+            }
+        } else {
+            self.config.video.tone_mapping = mode;
+            self.persist_config_best_effort();
+        }
         vec![
             ControllerEvent::StateChanged,
             ControllerEvent::Osd(format!("HDR tone mapping: {}", mode.label())),
@@ -2404,8 +2593,19 @@ impl PlaybackController {
     pub fn set_audio_normalization(&mut self, mode: AudioNormalization) -> Vec<ControllerEvent> {
         let _ = self.send_command(PlaybackCommand::SetAudioNormalization(mode));
         self.state.snapshot.audio_normalization = mode;
-        self.config.audio.normalization = mode;
-        self.persist_config_best_effort();
+        if self.profile_is_active() {
+            if let Some(overrides) = self.profile_overrides.as_mut() {
+                overrides.audio_normalization = Some(mode);
+            } else {
+                self.profile_overrides = Some(ProfileOverrides {
+                    audio_normalization: Some(mode),
+                    ..ProfileOverrides::default()
+                });
+            }
+        } else {
+            self.config.audio.normalization = mode;
+            self.persist_config_best_effort();
+        }
         vec![
             ControllerEvent::StateChanged,
             ControllerEvent::Osd(format!("Loudness normalization: {}", mode.label())),
@@ -2629,6 +2829,84 @@ impl PlaybackController {
     // Sleep timer
     // ------------------------------------------------------------------
 
+    fn mark_current_episode_watched_and_clear_resume(&mut self) {
+        if self.state.has_active_playback_range()
+            || self
+                .state
+                .playlist
+                .current()
+                .is_some_and(PlaylistItem::has_playback_range)
+        {
+            return;
+        }
+        self.flush_watch_time();
+        let Some(source) = self.state.snapshot.source.clone() else {
+            return;
+        };
+        let uri = source.storage_uri();
+        let snapshot = &self.state.snapshot;
+        if let Err(err) = self.db.save_position_with_watched(
+            &uri,
+            &snapshot.title,
+            0.0,
+            snapshot.duration,
+            snapshot.active_audio_track,
+            snapshot.active_subtitle_track,
+            snapshot.active_secondary_subtitle_track,
+            true,
+        ) {
+            tracing::warn!(%err, "failed to mark skipped episode as watched");
+        }
+        let snapshot = &mut self.state.snapshot;
+        snapshot.position = 0.0;
+        self.state.last_persisted_position = 0.0;
+        self.state.last_watch_position = None;
+        self.state.pending_watch_secs = 0.0;
+    }
+
+    fn handle_end_of_file_sleep_timer(&mut self) -> Option<Vec<ControllerEvent>> {
+        if self.state.snapshot.sleep_timer.mode != SleepTimerMode::EndOfFile {
+            return None;
+        }
+        let action = self.state.snapshot.sleep_timer.action;
+        self.state.snapshot.sleep_timer.mode = SleepTimerMode::Off;
+        let mut events = Vec::new();
+        match action {
+            SleepTimerAction::Pause => {
+                let _ = self.send_command(PlaybackCommand::Pause);
+                events.push(ControllerEvent::StateChanged);
+                events.push(ControllerEvent::Osd(
+                    "Sleep timer: paused at end of file".into(),
+                ));
+            }
+            SleepTimerAction::Quit => {
+                events.push(ControllerEvent::StateChanged);
+                events.push(ControllerEvent::Osd(
+                    "Sleep timer: quitting at end of file".into(),
+                ));
+                events.push(ControllerEvent::SleepTimerTriggeredQuit);
+            }
+            // --- Profiles & Workflow ---
+            SleepTimerAction::Suspend => {
+                let _ = self.send_command(PlaybackCommand::Pause);
+                events.push(ControllerEvent::StateChanged);
+                events.push(ControllerEvent::Osd(
+                    "Sleep timer: suspending system at end of file".into(),
+                ));
+                events.push(ControllerEvent::SleepTimerTriggeredSuspend);
+            }
+            SleepTimerAction::LockScreen => {
+                let _ = self.send_command(PlaybackCommand::Pause);
+                events.push(ControllerEvent::StateChanged);
+                events.push(ControllerEvent::Osd(
+                    "Sleep timer: locking screen at end of file".into(),
+                ));
+                events.push(ControllerEvent::SleepTimerTriggeredLockScreen);
+            }
+        }
+        Some(events)
+    }
+
     pub fn set_sleep_timer(
         &mut self,
         mode: SleepTimerMode,
@@ -2779,7 +3057,18 @@ impl PlaybackController {
     pub fn set_hwdec(&mut self, mode: HwDecMode) -> Vec<ControllerEvent> {
         let _ = self.send_command(PlaybackCommand::SetHwDecMode(mode));
         self.state.snapshot.hwdec_requested = mode;
-        self.config.hwdec = mode;
+        if self.profile_is_active() {
+            if let Some(overrides) = self.profile_overrides.as_mut() {
+                overrides.hwdec = Some(mode);
+            } else {
+                self.profile_overrides = Some(ProfileOverrides {
+                    hwdec: Some(mode),
+                    ..ProfileOverrides::default()
+                });
+            }
+        } else {
+            self.config.hwdec = mode;
+        }
         vec![
             ControllerEvent::StateChanged,
             ControllerEvent::Osd(format!("Hardware decoding: {mode}")),
@@ -2793,45 +3082,93 @@ impl PlaybackController {
         if let Some(path) = &self.config_path {
             next.save_to(path)?;
         }
-        let previous_codepage = normalize_codepage(&self.config.subtitles.codepage);
+        let previous = self.config.clone();
+        let previous_effective =
+            self.build_profile_effective_config(self.profile_overrides.as_ref());
+        self.config = next.clone();
+        let effective = self.build_profile_effective_config(self.profile_overrides.as_ref());
+        let previous_codepage = normalize_codepage(&previous.subtitles.codepage);
         let next_codepage = normalize_codepage(&next.subtitles.codepage);
         let codepage_changed = previous_codepage != next_codepage;
-        let _ = self.send_command(PlaybackCommand::SetHwDecMode(next.hwdec));
-        let _ = self.send_command(PlaybackCommand::UpdateSubtitleStyle(next.subtitles.clone()));
+
+        if previous_effective.hwdec != effective.hwdec {
+            let _ = self.send_command(PlaybackCommand::SetHwDecMode(effective.hwdec));
+        }
+        if previous_effective.subtitles != effective.subtitles {
+            let _ = self.send_command(PlaybackCommand::UpdateSubtitleStyle(
+                effective.subtitles.clone(),
+            ));
+        }
         if codepage_changed {
             let _ = self.send_command(PlaybackCommand::SetSubtitleCodepage(next_codepage.clone()));
         }
-        let _ = self.send_command(PlaybackCommand::SetVolume(next.volume));
-        let _ = self.send_command(PlaybackCommand::SetSpeed(next.speed));
-        let _ = self.send_command(PlaybackCommand::SetDeinterlace(next.video.deinterlace));
-        let _ = self.send_command(PlaybackCommand::SetToneMapping(next.video.tone_mapping));
-        let _ = self.send_command(PlaybackCommand::SetDeband(next.video.deband));
-        let _ = self.send_command(PlaybackCommand::SetInterpolation(next.video.interpolation));
-        let shader_paths: Vec<PathBuf> = next
-            .video
-            .active_shaders
-            .iter()
-            .map(PathBuf::from)
-            .collect();
-        let _ = self.send_command(PlaybackCommand::SetGlslShaders(shader_paths));
-        let _ = self.send_command(PlaybackCommand::SetPreferredLanguages {
-            audio: next.audio.preferred_languages.clone(),
-            subtitle: next.subtitles.preferred_languages.clone(),
-        });
-        let _ = self.send_command(PlaybackCommand::SetAudioNormalization(
-            next.audio.normalization,
-        ));
-        let _ = self.send_command(PlaybackCommand::UpdateNetworkConfig(next.network.clone()));
+        if previous_effective.volume != effective.volume {
+            let _ = self.send_command(PlaybackCommand::SetVolume(effective.volume));
+        }
+        if previous_effective.speed != effective.speed {
+            let _ = self.send_command(PlaybackCommand::SetSpeed(effective.speed));
+        }
+        if previous_effective.video.deinterlace != effective.video.deinterlace {
+            let _ = self.send_command(PlaybackCommand::SetDeinterlace(effective.video.deinterlace));
+        }
+        if previous_effective.video.tone_mapping != effective.video.tone_mapping {
+            let _ = self.send_command(PlaybackCommand::SetToneMapping(
+                effective.video.tone_mapping,
+            ));
+        }
+        if previous_effective.video.deband != effective.video.deband {
+            let _ = self.send_command(PlaybackCommand::SetDeband(effective.video.deband));
+        }
+        if previous_effective.video.interpolation != effective.video.interpolation {
+            let _ = self.send_command(PlaybackCommand::SetInterpolation(
+                effective.video.interpolation,
+            ));
+        }
+        if previous_effective.video.active_shaders != effective.video.active_shaders {
+            let shader_paths: Vec<PathBuf> = effective
+                .video
+                .active_shaders
+                .iter()
+                .map(PathBuf::from)
+                .collect();
+            let _ = self.send_command(PlaybackCommand::SetGlslShaders(shader_paths));
+        }
+        if previous_effective.audio.preferred_languages != effective.audio.preferred_languages
+            || previous_effective.subtitles.preferred_languages
+                != effective.subtitles.preferred_languages
+        {
+            let _ = self.send_command(PlaybackCommand::SetPreferredLanguages {
+                audio: effective.audio.preferred_languages.clone(),
+                subtitle: effective.subtitles.preferred_languages.clone(),
+            });
+        }
+        if previous_effective.audio.normalization != effective.audio.normalization {
+            let _ = self.send_command(PlaybackCommand::SetAudioNormalization(
+                effective.audio.normalization,
+            ));
+        }
+        if previous.network != next.network {
+            let _ = self.send_command(PlaybackCommand::UpdateNetworkConfig(next.network.clone()));
+        }
         // --- Audiophile Engine ---
-        let _ = self.send_command(PlaybackCommand::SetReplayGain {
-            mode: next.audio.replaygain_mode,
-            preamp_db: next.audio.replaygain_preamp_db,
-        });
-        let _ = self.send_command(PlaybackCommand::SetGaplessAudio(
-            next.audio.gapless_audio_mode,
-        ));
-        let _ = self.send_command(PlaybackCommand::SetAudioChannelMix(next.audio.channel_mix));
-        if self.config.appearance.visualizer_mode != next.appearance.visualizer_mode {
+        if previous.audio.replaygain_mode != next.audio.replaygain_mode
+            || (previous.audio.replaygain_preamp_db - next.audio.replaygain_preamp_db).abs()
+                > f32::EPSILON
+        {
+            let _ = self.send_command(PlaybackCommand::SetReplayGain {
+                mode: next.audio.replaygain_mode,
+                preamp_db: next.audio.replaygain_preamp_db,
+            });
+        }
+        if previous.audio.gapless_audio_mode != next.audio.gapless_audio_mode {
+            let _ = self.send_command(PlaybackCommand::SetGaplessAudio(
+                next.audio.gapless_audio_mode,
+            ));
+        }
+        if previous.audio.channel_mix != next.audio.channel_mix {
+            let _ = self.send_command(PlaybackCommand::SetAudioChannelMix(next.audio.channel_mix));
+        }
+        if previous.appearance.visualizer_mode != next.appearance.visualizer_mode {
             let _ = self.send_command(PlaybackCommand::SetVisualizerEnabled(
                 next.appearance.visualizer_mode != VisualizerMode::Off,
             ));
@@ -2841,17 +3178,29 @@ impl PlaybackController {
             .output_device
             .clone()
             .unwrap_or_else(|| "auto".to_string());
-        let _ = self.send_command(PlaybackCommand::SetAudioDevice(audio_device.clone()));
-        self.state.snapshot.volume = next.volume;
-        self.state.snapshot.speed = next.speed;
-        self.state.snapshot.subtitle_scale = next.subtitles.scale;
-        self.state.snapshot.subtitle_pos = next.subtitles.pos;
-        self.state.snapshot.deinterlace = next.video.deinterlace;
-        self.state.snapshot.tone_mapping = next.video.tone_mapping;
-        self.state.snapshot.deband = next.video.deband;
-        self.state.snapshot.interpolation = next.video.interpolation;
-        self.state.snapshot.active_shaders = next.video.active_shaders.clone();
-        self.state.snapshot.audio_normalization = next.audio.normalization;
+        let previous_audio_device = previous
+            .audio
+            .output_device
+            .clone()
+            .unwrap_or_else(|| "auto".to_string());
+        if previous_audio_device != audio_device {
+            let _ = self.send_command(PlaybackCommand::SetAudioDevice(audio_device.clone()));
+        }
+
+        if previous_effective.volume != effective.volume {
+            self.state.snapshot.volume = effective.volume;
+        }
+        if previous_effective.speed != effective.speed {
+            self.state.snapshot.speed = effective.speed;
+        }
+        self.state.snapshot.subtitle_scale = effective.subtitles.scale;
+        self.state.snapshot.subtitle_pos = effective.subtitles.pos;
+        self.state.snapshot.deinterlace = effective.video.deinterlace;
+        self.state.snapshot.tone_mapping = effective.video.tone_mapping;
+        self.state.snapshot.deband = effective.video.deband;
+        self.state.snapshot.interpolation = effective.video.interpolation;
+        self.state.snapshot.active_shaders = effective.video.active_shaders.clone();
+        self.state.snapshot.audio_normalization = effective.audio.normalization;
         self.state.snapshot.active_audio_device = audio_device;
         // --- Audiophile Engine ---
         self.state.snapshot.replaygain_mode = next.audio.replaygain_mode;
@@ -2859,41 +3208,42 @@ impl PlaybackController {
         self.state.snapshot.gapless_audio_mode = next.audio.gapless_audio_mode;
         self.state.snapshot.audio_channel_mix = next.audio.channel_mix;
         self.state.snapshot.crossfade_secs = next.audio.crossfade_secs;
-        self.state.snapshot.hwdec_requested = next.hwdec;
+        self.state.snapshot.hwdec_requested = effective.hwdec;
         self.state.snapshot.active_skip_prompt = None;
         self.state.last_evaluated_chapter = None;
         self.state.auto_skipped_chapters.clear();
         self.state.dismissed_skip_chapters.clear();
-        self.state
-            .playlist
-            .set_repeat_mode(next.default_repeat_mode);
-        self.state.snapshot.repeat_mode = next.default_repeat_mode;
+        if previous.default_repeat_mode != next.default_repeat_mode {
+            self.state
+                .playlist
+                .set_repeat_mode(next.default_repeat_mode);
+            self.state.snapshot.repeat_mode = next.default_repeat_mode;
+        }
         // --- Profiles & Workflow ---
-        let clearing_eq_profile = self
-            .profile_overrides
-            .as_ref()
-            .is_some_and(|overrides| overrides.eq_preset.is_some());
-        let previous_audio_eq = self.pre_profile_audio_eq.take();
-        self.profile_overrides = None;
         self.profile_manual_pin_uri = None;
         self.profile_stats_evaluated = None;
-        self.state.snapshot.active_profile = None;
-        if clearing_eq_profile {
-            let eq = previous_audio_eq.unwrap_or_default();
-            let _ = self.send_command(PlaybackCommand::SetAudioEqualizer(eq));
-            self.state.snapshot.audio_eq = eq;
+        let mut events = Vec::new();
+        if self.config.auto_profiles_enabled {
+            events.extend(self.evaluate_auto_profile());
+        } else if self.profile_is_active() {
+            events.extend(self.apply_profile_state(None, None));
         }
-        self.config = next;
         if codepage_changed {
             self.reload_selected_subtitle_document();
         }
         // --- Audiophile Engine ---
         self.sync_crossfade_gain();
-        Ok(vec![
+        let mut events_out = vec![
             ControllerEvent::StateChanged,
             ControllerEvent::PlaylistChanged,
             ControllerEvent::Osd("Settings saved".into()),
-        ])
+        ];
+        events_out.extend(
+            events
+                .into_iter()
+                .filter(|event| !matches!(event, ControllerEvent::StateChanged)),
+        );
+        Ok(events_out)
     }
 
     /// Validate, persist and live-apply network/streaming preferences.
@@ -3363,6 +3713,13 @@ impl PlaybackController {
     pub fn remove_playlist_item(&mut self, index: usize) -> Vec<ControllerEvent> {
         let current = self.state.playlist.current_index();
         let removed_current = current == Some(index) && self.state.snapshot.source.is_some();
+        if removed_current && self.state.snapshot.status != PlaybackStatus::Stopped {
+            // Persist the active item's position while it is still the
+            // playlist cursor; removing it first would change the cursor and
+            // its playlist-range context before saving.
+            self.flush_watch_time();
+            self.save_current_position();
+        }
         if self.state.playlist.remove(index).is_none() {
             return Vec::new();
         }
@@ -3374,9 +3731,9 @@ impl PlaybackController {
                     if self.state.snapshot.source.is_some()
                         && self.state.snapshot.status != PlaybackStatus::Stopped
                     {
-                        self.flush_watch_time();
-                        self.save_current_position();
                         let _ = self.send_command(PlaybackCommand::Stop);
+                        self.pending_audio_languages = None;
+                        self.pending_subtitle_languages = None;
                     }
                     self.reset_snapshot_to_idle();
                     events.push(ControllerEvent::StateChanged);
@@ -3386,6 +3743,7 @@ impl PlaybackController {
             self.reset_snapshot_to_idle();
             events.push(ControllerEvent::StateChanged);
         }
+        self.save_queue_best_effort();
         events
     }
 
@@ -3408,8 +3766,11 @@ impl PlaybackController {
             self.flush_watch_time();
             self.save_current_position();
             let _ = self.send_command(PlaybackCommand::Stop);
+            self.pending_audio_languages = None;
+            self.pending_subtitle_languages = None;
         }
         self.state.playlist.clear();
+        self.save_queue_best_effort();
         self.reset_snapshot_to_idle();
         vec![
             ControllerEvent::PlaylistChanged,
@@ -3798,8 +4159,19 @@ impl PlaybackController {
         if self.pending_backend_markers > 0 {
             // Events queued before the backend accepted our latest Load/Stop
             // command belong to a previous generation and must not mutate the
-            // newly selected state.
-            return Vec::new();
+            // newly selected state. Global, non-file-scoped events are safe to
+            // process immediately.
+            let global_event = matches!(
+                &event,
+                PlaybackEvent::AudioDevicesUpdated { .. }
+                    | PlaybackEvent::VolumeChanged { .. }
+                    | PlaybackEvent::SpeedChanged(_)
+                    | PlaybackEvent::ScreenshotSaved(_)
+                    | PlaybackEvent::ScreenshotFailed(_)
+            );
+            if !global_event {
+                return Vec::new();
+            }
         }
         let is_media_loaded = matches!(&event, PlaybackEvent::MediaLoaded(_));
         let load_failed = matches!(
@@ -3883,42 +4255,8 @@ impl PlaybackController {
                     events.push(ControllerEvent::HistoryChanged);
                 }
                 StateEffect::AutoAdvance => {
-                    if self.state.snapshot.sleep_timer.mode == SleepTimerMode::EndOfFile {
-                        let action = self.state.snapshot.sleep_timer.action;
-                        self.state.snapshot.sleep_timer.mode = SleepTimerMode::Off;
-                        match action {
-                            SleepTimerAction::Pause => {
-                                let _ = self.send_command(PlaybackCommand::Pause);
-                                events.push(ControllerEvent::StateChanged);
-                                events.push(ControllerEvent::Osd(
-                                    "Sleep timer: paused at end of file".into(),
-                                ));
-                            }
-                            SleepTimerAction::Quit => {
-                                events.push(ControllerEvent::StateChanged);
-                                events.push(ControllerEvent::Osd(
-                                    "Sleep timer: quitting at end of file".into(),
-                                ));
-                                events.push(ControllerEvent::SleepTimerTriggeredQuit);
-                            }
-                            // --- Profiles & Workflow ---
-                            SleepTimerAction::Suspend => {
-                                let _ = self.send_command(PlaybackCommand::Pause);
-                                events.push(ControllerEvent::StateChanged);
-                                events.push(ControllerEvent::Osd(
-                                    "Sleep timer: suspending system at end of file".into(),
-                                ));
-                                events.push(ControllerEvent::SleepTimerTriggeredSuspend);
-                            }
-                            SleepTimerAction::LockScreen => {
-                                let _ = self.send_command(PlaybackCommand::Pause);
-                                events.push(ControllerEvent::StateChanged);
-                                events.push(ControllerEvent::Osd(
-                                    "Sleep timer: locking screen at end of file".into(),
-                                ));
-                                events.push(ControllerEvent::SleepTimerTriggeredLockScreen);
-                            }
-                        }
+                    if let Some(timer_events) = self.handle_end_of_file_sleep_timer() {
+                        events.extend(timer_events);
                     } else {
                         events.extend(self.advance_after_end());
                     }
@@ -3950,6 +4288,7 @@ impl PlaybackController {
             }
         }
         if tracks_updated {
+            self.select_pending_profile_tracks();
             self.sync_loaded_subtitle_with_track();
         }
         // --- Profiles & Workflow ---
@@ -4094,6 +4433,10 @@ impl PlaybackController {
     // --- Profiles & Workflow ---
     // ------------------------------------------------------------------
 
+    fn profile_is_active(&self) -> bool {
+        self.profile_overrides.is_some() || self.state.snapshot.active_profile.is_some()
+    }
+
     fn effective_chapter_skip_config(&self) -> ChapterSkipConfig {
         let mut chapter_skip = self.config.chapter_skip.clone();
         if let Some(mode) = self
@@ -4207,6 +4550,25 @@ impl PlaybackController {
         effective
     }
 
+    // Track lists can arrive after the metadata that selected the profile.
+    // Consume each preference once so later updates preserve manual choices.
+    fn select_pending_profile_tracks(&mut self) {
+        if !self.state.snapshot.audio_tracks.is_empty()
+            && let Some(languages) = self.pending_audio_languages.take()
+            && let Some(id) =
+                first_track_for_languages(&self.state.snapshot.audio_tracks, &languages)
+        {
+            self.set_audio_track(Some(id));
+        }
+        if !self.state.snapshot.subtitle_tracks.is_empty()
+            && let Some(languages) = self.pending_subtitle_languages.take()
+            && let Some(id) =
+                first_track_for_languages(&self.state.snapshot.subtitle_tracks, &languages)
+        {
+            self.set_subtitle_track(Some(id));
+        }
+    }
+
     fn apply_profile_state(
         &mut self,
         overrides: Option<ProfileOverrides>,
@@ -4217,6 +4579,8 @@ impl PlaybackController {
             .as_ref()
             .is_some_and(|overrides| overrides.eq_preset.is_some());
         let next_eq_preset = overrides.as_ref().and_then(|overrides| overrides.eq_preset);
+        let previous_effective =
+            self.build_profile_effective_config(self.profile_overrides.as_ref());
         let effective = self.build_profile_effective_config(overrides.as_ref());
         let new_eq = if let Some(preset) = next_eq_preset {
             if !previous_eq_overridden {
@@ -4263,6 +4627,20 @@ impl PlaybackController {
             audio: effective.audio.preferred_languages.clone(),
             subtitle: effective.subtitles.preferred_languages.clone(),
         });
+        let media_loaded =
+            self.state.snapshot.metadata.is_some() && self.state.snapshot.status.is_active();
+        if media_loaded {
+            if previous_effective.audio.preferred_languages != effective.audio.preferred_languages {
+                self.pending_audio_languages = Some(effective.audio.preferred_languages.clone());
+            }
+            if previous_effective.subtitles.preferred_languages
+                != effective.subtitles.preferred_languages
+            {
+                self.pending_subtitle_languages =
+                    Some(effective.subtitles.preferred_languages.clone());
+            }
+            self.select_pending_profile_tracks();
+        }
         if let Some(eq) = new_eq {
             let _ = self.send_command(PlaybackCommand::SetAudioEqualizer(eq));
             self.state.snapshot.audio_eq = eq;

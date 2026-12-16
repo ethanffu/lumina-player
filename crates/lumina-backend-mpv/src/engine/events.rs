@@ -851,7 +851,7 @@ pub(super) fn refresh_audio_devices(
         .unwrap_or(true);
     if force || changed {
         state.last_audio_devices = Some((devices.clone(), active.clone()));
-        event_hub.publish(&PlaybackEvent::AudioDevicesUpdated { devices, active });
+        event_hub.publish_retained(&PlaybackEvent::AudioDevicesUpdated { devices, active });
     }
 }
 
