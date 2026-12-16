@@ -59,6 +59,9 @@ pub struct PlayerState {
     pub(super) playlist: Playlist,
     pub(super) last_persisted_position: f64,
     pub(super) pending_resume: Option<f64>,
+    /// True when `pending_resume` is a saved user position rather than a CUE
+    /// track's `INDEX 01` start offset.
+    pub(super) pending_resume_is_user_resume: bool,
     pub(super) last_watch_position: Option<f64>,
     pub(super) pending_watch_secs: f64,
     /// Chapters auto-skipped for the currently loaded media (anti-loop guard).
@@ -71,6 +74,10 @@ pub struct PlayerState {
     pub(super) active_start_secs: Option<f64>,
     pub(super) active_end_secs: Option<f64>,
     pub(super) range_end_reached: bool,
+    /// An end-of-file sleep timer paused playback exactly at a CUE track's
+    /// `end_secs`; resuming must advance to the next track instead of bleeding
+    /// past the boundary.
+    pub(super) range_eof_paused: bool,
     /// Whether a `TracksUpdated` event was already observed for the current load.
     pub(super) has_tracks_updated: bool,
     /// Backend-reported selected subtitle track on the previous `TracksUpdated`.
@@ -114,6 +121,7 @@ impl PlayerState {
             playlist,
             last_persisted_position: 0.0,
             pending_resume: None,
+            pending_resume_is_user_resume: false,
             last_watch_position: None,
             pending_watch_secs: 0.0,
             auto_skipped_chapters: HashSet::new(),
@@ -122,6 +130,7 @@ impl PlayerState {
             active_start_secs: None,
             active_end_secs: None,
             range_end_reached: false,
+            range_eof_paused: false,
             has_tracks_updated: false,
             last_selected_subtitle: None,
         }
@@ -153,6 +162,7 @@ impl PlayerState {
         self.snapshot.track_range_start = start;
         self.snapshot.track_range_end = end;
         self.range_end_reached = false;
+        self.range_eof_paused = false;
     }
 
     /// True when the current queue entry is a CUE track range rather than a
@@ -207,6 +217,13 @@ impl PlayerState {
             .as_ref()
             .and_then(|item| item.end_secs)
             .filter(|value| value.is_finite() && *value > 0.0);
+        let cue_start = ranged_item
+            .as_ref()
+            .and_then(|item| item.start_secs)
+            .filter(|value| value.is_finite());
+        let is_user_resume = start.is_some_and(|position| {
+            !cue_start.is_some_and(|cue_start| (position - cue_start).abs() < 1e-9)
+        });
         self.snapshot.status = PlaybackStatus::Loading;
         self.snapshot.title = ranged_title.unwrap_or_else(|| title_from_source(&source));
         self.snapshot.source = Some(source.clone());
@@ -242,12 +259,14 @@ impl PlayerState {
         self.snapshot.hwdec_current = String::new();
         self.snapshot.is_favorite = false;
         self.pending_resume = start;
+        self.pending_resume_is_user_resume = is_user_resume;
         self.last_persisted_position = start.unwrap_or(0.0);
         self.last_watch_position = start;
         self.pending_watch_secs = 0.0;
         self.active_start_secs = None;
         self.active_end_secs = None;
         self.range_end_reached = false;
+        self.range_eof_paused = false;
         self.has_tracks_updated = false;
         self.last_selected_subtitle = None;
         PlaybackCommand::Load {
@@ -262,6 +281,8 @@ impl PlayerState {
         self.snapshot.position = position;
         self.last_persisted_position = position;
         self.last_watch_position = Some(position);
+        self.range_end_reached = false;
+        self.range_eof_paused = false;
     }
 
     /// Drain any pending accumulated watch time into a `RecordWatchTime` effect.
@@ -449,13 +470,18 @@ impl PlayerState {
                 }
 
                 if let Some(start) = self.pending_resume.take() {
+                    let is_user_resume = self.pending_resume_is_user_resume;
+                    self.pending_resume_is_user_resume = false;
                     self.snapshot.position = start;
                     self.last_persisted_position = start;
-                    effects.push(StateEffect::Osd(format!(
-                        "Resumed at {}",
-                        format_duration(start)
-                    )));
+                    if is_user_resume {
+                        effects.push(StateEffect::Osd(format!(
+                            "Resumed at {}",
+                            format_duration(start)
+                        )));
+                    }
                 } else {
+                    self.pending_resume_is_user_resume = false;
                     self.snapshot.position = 0.0;
                     self.last_persisted_position = 0.0;
                 }

@@ -397,6 +397,7 @@ impl PlaybackController {
         snapshot.sentence_repeat = false;
         self.loaded_subtitle = None;
         self.state.pending_resume = None;
+        self.state.pending_resume_is_user_resume = false;
         self.state.last_persisted_position = 0.0;
         self.state.last_watch_position = None;
         self.state.pending_watch_secs = 0.0;
@@ -406,6 +407,7 @@ impl PlaybackController {
         self.state.active_start_secs = None;
         self.state.active_end_secs = None;
         self.state.range_end_reached = false;
+        self.state.range_eof_paused = false;
         self.pending_track_restore = None;
         self.pending_audio_languages = None;
         self.pending_subtitle_languages = None;
@@ -433,9 +435,24 @@ impl PlaybackController {
 
     /// Load playlist entry `index`, optionally resuming from the database.
     fn load_index(&mut self, index: usize, allow_resume: bool) -> Vec<ControllerEvent> {
+        self.load_index_with_mode(index, allow_resume, false)
+    }
+
+    fn load_index_with_mode(
+        &mut self,
+        index: usize,
+        allow_resume: bool,
+        natural_advance: bool,
+    ) -> Vec<ControllerEvent> {
         let Some(item) = self.state.playlist.get(index).cloned() else {
             return Vec::new();
         };
+        let same_source_cue_switch = self.state.snapshot.source.as_ref() == Some(&item.source)
+            && self.state.snapshot.status != PlaybackStatus::Stopped
+            && item.has_playback_range();
+        if same_source_cue_switch {
+            return self.switch_same_source_cue(index, item, natural_advance);
+        }
         self.pending_external_subtitles.clear();
         let same_as_current = self.state.snapshot.source.as_ref() == Some(&item.source)
             && self.state.snapshot.status.is_active();
@@ -536,9 +553,99 @@ impl PlaybackController {
         events
     }
 
+    /// Switch between CUE tracks in the same backing file without issuing a
+    /// new `Load`. Naturally contiguous boundaries advance silently; explicit
+    /// jumps and non-contiguous boundaries seek to the track's absolute start.
+    fn switch_same_source_cue(
+        &mut self,
+        index: usize,
+        item: PlaylistItem,
+        natural_advance: bool,
+    ) -> Vec<ControllerEvent> {
+        if self.state.snapshot.status.is_active() {
+            self.flush_watch_time();
+        }
+        self.save_current_position();
+        let previous_position = self.state.snapshot.position;
+        let contiguous = natural_advance
+            && self.state.range_end_reached
+            && self.state.active_end_secs.is_some()
+            && item
+                .start_secs
+                .is_some_and(|start| (start - previous_position).abs() <= 0.25);
+        let was_paused = self.state.snapshot.status == PlaybackStatus::Paused;
+
+        self.state.playlist.select(index);
+        self.state
+            .set_playback_range(item.start_secs, item.end_secs);
+        let title = if item.title.trim().is_empty() {
+            title_from_source(&item.source)
+        } else {
+            item.title.clone()
+        };
+        self.state.snapshot.title = title.clone();
+        if let Some(metadata) = self.state.snapshot.metadata.as_mut() {
+            metadata.title = title.clone();
+        }
+        self.state.snapshot.sentence_repeat = false;
+        self.state.pending_resume = None;
+        self.state.pending_resume_is_user_resume = false;
+        self.pending_track_restore = None;
+        self.pending_audio_languages = None;
+        self.pending_subtitle_languages = None;
+        let duration = self.state.snapshot.duration;
+        if duration.is_finite()
+            && duration > 0.0
+            && let Some(current) = self.state.playlist.items_mut().get_mut(index)
+        {
+            let start = current.start_secs.unwrap_or(0.0);
+            let end = current.end_secs.unwrap_or(duration);
+            current.duration_secs = Some((end - start).max(0.0));
+        }
+        self.state.last_watch_position = Some(self.state.snapshot.position);
+        self.state.pending_watch_secs = 0.0;
+        self.reload_bookmarks_for_source(&item.source);
+        self.refresh_current_favorite();
+        self.sync_crossfade_gain();
+
+        let mut events = vec![
+            ControllerEvent::PlaylistChanged,
+            ControllerEvent::StateChanged,
+        ];
+        if !contiguous {
+            let target = self.state.clamp_position_to_active_range(
+                item.start_secs.unwrap_or(0.0),
+                self.state.snapshot.duration,
+            );
+            if let Err(err) = self.send_command(PlaybackCommand::SeekAbsolute(target)) {
+                events.push(ControllerEvent::Osd(format!("Error: {err}")));
+            }
+            self.state.note_seek(target);
+        }
+        if was_paused {
+            if let Err(err) = self.send_command(PlaybackCommand::Play) {
+                events.push(ControllerEvent::Osd(format!("Error: {err}")));
+            } else {
+                self.state.snapshot.status = PlaybackStatus::Playing;
+                self.state.last_watch_position = Some(self.state.snapshot.position);
+            }
+        }
+        if contiguous {
+            self.state.last_persisted_position = self.state.snapshot.position;
+        }
+        if let Err(err) = self
+            .db
+            .record_play(&item.source.storage_uri(), &title, duration)
+        {
+            tracing::warn!(%err, "failed to record playback history");
+        }
+        events.push(ControllerEvent::HistoryChanged);
+        events
+    }
+
     fn advance_after_end(&mut self) -> Vec<ControllerEvent> {
         match self.state.playlist.next_after_end() {
-            Some(index) => self.load_index(index, false),
+            Some(index) => self.load_index_with_mode(index, false, true),
             None => {
                 if self.state.active_end_secs.is_some() {
                     let _ = self.send_command(PlaybackCommand::Stop);
@@ -546,6 +653,8 @@ impl PlaybackController {
                     self.pending_subtitle_languages = None;
                 }
                 self.state.snapshot.status = PlaybackStatus::Stopped;
+                self.state.range_eof_paused = false;
+                self.state.last_watch_position = None;
                 self.sync_crossfade_gain();
                 vec![ControllerEvent::StateChanged]
             }
@@ -807,6 +916,9 @@ impl PlaybackController {
     // ------------------------------------------------------------------
 
     pub fn play(&mut self) -> Vec<ControllerEvent> {
+        if self.state.range_eof_paused {
+            return self.resume_after_range_eof();
+        }
         match self.state.snapshot.status {
             PlaybackStatus::Paused => {
                 if let Err(err) = self.send_command(PlaybackCommand::Play) {
@@ -818,6 +930,45 @@ impl PlaybackController {
             PlaybackStatus::Idle | PlaybackStatus::Stopped => self.start_or_restart(),
             _ => {
                 let _ = self.send_command(PlaybackCommand::Play);
+                vec![ControllerEvent::StateChanged]
+            }
+        }
+    }
+
+    fn resume_after_range_eof(&mut self) -> Vec<ControllerEvent> {
+        self.state.range_eof_paused = false;
+        match self.state.playlist.next_after_end() {
+            Some(index) => {
+                let Some(item) = self.state.playlist.get(index).cloned() else {
+                    return Vec::new();
+                };
+                let same_source_cue = self.state.snapshot.source.as_ref() == Some(&item.source)
+                    && self.state.snapshot.status != PlaybackStatus::Stopped
+                    && item.has_playback_range();
+                if same_source_cue {
+                    self.switch_same_source_cue(index, item, true)
+                } else {
+                    self.load_index_with_mode(index, false, false)
+                }
+            }
+            None => {
+                if self.state.snapshot.source.is_none()
+                    || self.state.snapshot.status == PlaybackStatus::Stopped
+                {
+                    return Vec::new();
+                }
+                self.flush_watch_time();
+                self.save_current_position();
+                let _ = self.send_command(PlaybackCommand::Stop);
+                self.pending_audio_languages = None;
+                self.pending_subtitle_languages = None;
+                self.state.snapshot.status = PlaybackStatus::Stopped;
+                self.state.range_end_reached = false;
+                self.state.range_eof_paused = false;
+                self.state.last_watch_position = None;
+                self.state.pending_resume = None;
+                self.state.pending_resume_is_user_resume = false;
+                self.sync_crossfade_gain();
                 vec![ControllerEvent::StateChanged]
             }
         }
@@ -885,6 +1036,8 @@ impl PlaybackController {
         self.state.snapshot.status = PlaybackStatus::Stopped;
         self.state.snapshot.position = 0.0;
         self.state.pending_resume = None;
+        self.state.pending_resume_is_user_resume = false;
+        self.state.range_eof_paused = false;
         self.state.last_persisted_position = 0.0;
         self.state.last_watch_position = None;
         self.sync_crossfade_gain();
@@ -2880,10 +3033,23 @@ impl PlaybackController {
         }
         let action = self.state.snapshot.sleep_timer.action;
         self.state.snapshot.sleep_timer.mode = SleepTimerMode::Off;
+        let paused_cue_range = self.state.range_end_reached && self.state.active_end_secs.is_some();
+        let mark_range_eof_paused = |state: &mut PlayerState| {
+            if paused_cue_range {
+                state.range_eof_paused = true;
+                if state.snapshot.status.is_playing()
+                    || state.snapshot.status == PlaybackStatus::Loading
+                {
+                    state.snapshot.status = PlaybackStatus::Paused;
+                }
+                state.last_watch_position = None;
+            }
+        };
         let mut events = Vec::new();
         match action {
             SleepTimerAction::Pause => {
                 let _ = self.send_command(PlaybackCommand::Pause);
+                mark_range_eof_paused(&mut self.state);
                 events.push(ControllerEvent::StateChanged);
                 events.push(ControllerEvent::Osd(
                     "Sleep timer: paused at end of file".into(),
@@ -2899,6 +3065,7 @@ impl PlaybackController {
             // --- Profiles & Workflow ---
             SleepTimerAction::Suspend => {
                 let _ = self.send_command(PlaybackCommand::Pause);
+                mark_range_eof_paused(&mut self.state);
                 events.push(ControllerEvent::StateChanged);
                 events.push(ControllerEvent::Osd(
                     "Sleep timer: suspending system at end of file".into(),
@@ -2907,6 +3074,7 @@ impl PlaybackController {
             }
             SleepTimerAction::LockScreen => {
                 let _ = self.send_command(PlaybackCommand::Pause);
+                mark_range_eof_paused(&mut self.state);
                 events.push(ControllerEvent::StateChanged);
                 events.push(ControllerEvent::Osd(
                     "Sleep timer: locking screen at end of file".into(),

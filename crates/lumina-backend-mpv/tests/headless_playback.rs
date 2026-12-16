@@ -2128,3 +2128,86 @@ fn rapid_media_switch_suppresses_stale_backend_events() {
     }
     backend.shutdown();
 }
+
+#[test]
+fn same_file_cue_style_seeks_resume_without_reloading() {
+    init_tracing();
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let audio = dir.path().join("cue-album.m4a");
+    generate_test_audio_with_duration(&audio, "6");
+
+    let mut engine_config = headless_engine_config(&Config::default());
+    engine_config.initial_viewport = (160, 90);
+    engine_config.force_software_renderer = true;
+    let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
+    let events = backend.subscribe_events();
+
+    load(&backend, &audio, None);
+    wait_for_event(&events, Duration::from_secs(10), |event| {
+        matches!(event, PlaybackEvent::MediaLoaded(_))
+    })
+    .expect("MediaLoaded for audio file");
+    wait_for_event(
+        &events,
+        Duration::from_secs(8),
+        |event| matches!(event, PlaybackEvent::PositionChanged { position, .. } if *position > 0.2),
+    )
+    .expect("initial playback position");
+
+    let wait_for_seek_without_reload = |start: f64, end: f64, label: &str| {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let mut seeked = false;
+        let mut forbidden = Vec::new();
+        while Instant::now() < deadline && !seeked {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match events.recv_timeout(remaining) {
+                Ok(PlaybackEvent::PositionChanged { position, .. })
+                    if position >= start && position < end =>
+                {
+                    seeked = true;
+                }
+                Ok(event @ PlaybackEvent::LoadStarted { .. })
+                | Ok(event @ PlaybackEvent::MediaLoaded(_)) => forbidden.push(event),
+                Ok(PlaybackEvent::Error(message)) => {
+                    panic!("{label}: backend error {message}");
+                }
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        assert!(seeked, "{label}: position did not reach {start}..{end}");
+        assert!(
+            forbidden.is_empty(),
+            "{label}: same-file seek must not reload: {forbidden:?}"
+        );
+    };
+
+    // A CUE-style track jump seeks inside the loaded file without reload.
+    backend
+        .send_command(PlaybackCommand::SeekAbsolute(2.0))
+        .unwrap();
+    wait_for_seek_without_reload(1.8, 3.8, "forward track jump");
+
+    // Pausing at a boundary, seeking to the next track start and resuming
+    // keeps the same loaded media.
+    backend.send_command(PlaybackCommand::Pause).unwrap();
+    wait_for_event(&events, Duration::from_secs(5), |event| {
+        matches!(event, PlaybackEvent::StateChanged(PlaybackStatus::Paused))
+    })
+    .expect("paused state");
+    backend
+        .send_command(PlaybackCommand::SeekAbsolute(4.0))
+        .unwrap();
+    backend.send_command(PlaybackCommand::Play).unwrap();
+    wait_for_event(&events, Duration::from_secs(5), |event| {
+        matches!(event, PlaybackEvent::StateChanged(PlaybackStatus::Playing))
+    })
+    .expect("playing state after resume");
+    wait_for_seek_without_reload(3.8, 5.8, "paused resume jump");
+
+    backend.shutdown();
+}

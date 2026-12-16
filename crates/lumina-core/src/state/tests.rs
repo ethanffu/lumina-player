@@ -3205,7 +3205,8 @@ fn cue_sheet_open_expands_tracks_and_advances_at_end_boundary() {
         )));
     let _ = h.drain_commands();
 
-    // Reaching the first track's end_secs advances to the next queue range.
+    // Reaching the first track's end_secs transitions seamlessly to the next
+    // queue range without reloading or seeking the backing file.
     let events = h
         .controller
         .handle_backend_event(PlaybackEvent::PositionChanged {
@@ -3216,22 +3217,16 @@ fn cue_sheet_open_expands_tracks_and_advances_at_end_boundary() {
     assert_eq!(h.controller.playlist().current_index(), Some(1));
     let commands = h.drain_commands();
     assert!(
-        commands.iter().any(|command| matches!(
-            command,
-            PlaybackCommand::Load {
-                source: MediaSource::LocalPath(path),
-                start_position_secs: Some(start),
-            } if *path == canonical_audio && (*start - 60.0).abs() < 1e-9
-        )),
-        "expected cue track 2 load at 60s, got {commands:?}"
+        commands.is_empty(),
+        "contiguous cue advance must not send Load or SeekAbsolute, got {commands:?}"
     );
+    assert_eq!(h.controller.snapshot().title, "Track Two");
+    assert_eq!(h.controller.snapshot().track_range_start, Some(60.0));
+    assert_eq!(h.controller.snapshot().track_range_end, items[1].end_secs);
+    assert_eq!(h.controller.snapshot().display_position(), 0.0);
+    assert_eq!(h.controller.snapshot().position, 60.0);
+
     // A duplicate position tick at the boundary must not skip another track.
-    h.controller
-        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
-            "full album",
-            240.0,
-            false,
-        )));
     let events = h
         .controller
         .handle_backend_event(PlaybackEvent::PositionChanged {
@@ -3240,6 +3235,7 @@ fn cue_sheet_open_expands_tracks_and_advances_at_end_boundary() {
         });
     assert!(!events.contains(&ControllerEvent::PlaylistChanged));
     assert_eq!(h.controller.playlist().current_index(), Some(1));
+    let _ = canonical_audio;
 }
 
 #[test]
@@ -4491,15 +4487,21 @@ fn cue_tracks_keep_title_and_range_duration() {
     assert_eq!(h.controller.playlist().items()[0].title, "Track One");
     assert_eq!(h.controller.playlist().items()[0].duration_secs, Some(60.0));
 
-    h.controller.play_index(2);
-    let _ = h.drain_commands();
-    h.controller
-        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
-            "full album",
-            240.0,
-            false,
-        )));
     let last_start = 150.0 + 37.0 / 75.0;
+    h.controller.play_index(2);
+    let commands = h.drain_commands();
+    assert!(
+        commands
+            .iter()
+            .any(|command| matches!(command, PlaybackCommand::SeekAbsolute(target) if (*target - last_start).abs() < 1e-6)),
+        "expected same-file cue jump to seek track 3, got {commands:?}"
+    );
+    assert!(
+        !commands
+            .iter()
+            .any(|command| matches!(command, PlaybackCommand::Load { .. })),
+        "same-file cue jump must not reload: {commands:?}"
+    );
     assert_eq!(h.controller.snapshot().title, "Track Three");
     assert_eq!(
         h.controller.playlist().current().unwrap().title,
@@ -6825,4 +6827,460 @@ fn update_config_removing_auto_profile_restores_base_and_unchanged_hwdec() {
     assert!(commands.contains(&PlaybackCommand::SetDeband(false)));
     assert!(commands.contains(&PlaybackCommand::SetSpeed(1.0)));
     assert!(commands.contains(&PlaybackCommand::SetHwDecMode(HwDecMode::AutoSafe)));
+}
+
+fn cue_items_with_ranges(source: &MediaSource, ranges: &[(f64, Option<f64>)]) -> Vec<PlaylistItem> {
+    ranges
+        .iter()
+        .enumerate()
+        .map(|(index, (start, end))| PlaylistItem {
+            source: source.clone(),
+            title: format!("Track {}", index + 1),
+            duration_secs: end.map(|end| (end - start).max(0.0)),
+            start_secs: Some(*start),
+            end_secs: *end,
+        })
+        .collect()
+}
+
+#[test]
+fn contiguous_cue_advance_is_seamless_and_records_history() {
+    let source = MediaSource::Uri("https://x/album.flac".into());
+    let uri = source.storage_uri();
+    let db = LibraryDb::open_in_memory().unwrap();
+    db.add_bookmark(&uri, 30.0, "Verse").unwrap();
+    let items = cue_items_with_ranges(
+        &source,
+        &[(0.0, Some(60.0)), (60.0, Some(120.0)), (120.0, None)],
+    );
+    let mut cfg = config();
+    cfg.audio.crossfade_secs = 4.0;
+    let mut h = Harness::with_db(db, cfg);
+    h.controller.open_resolved_items(items, false);
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "full album",
+            180.0,
+            false,
+        )));
+    let _ = h.drain_commands();
+    assert_eq!(
+        h.controller.snapshot().metadata.as_ref().unwrap().title,
+        "full album"
+    );
+    assert_eq!(h.controller.snapshot().bookmarks.len(), 1);
+    assert_eq!(h.controller.playlist().items()[0].duration_secs, Some(60.0));
+
+    let events = h
+        .controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 60.0,
+            duration: 180.0,
+        });
+    assert!(events.contains(&ControllerEvent::PlaylistChanged));
+    assert!(events.contains(&ControllerEvent::HistoryChanged));
+    let commands = h.drain_commands();
+    assert!(
+        commands.is_empty(),
+        "contiguous transition must not send Load, SeekAbsolute or crossfade commands: {commands:?}"
+    );
+    assert_eq!(h.controller.playlist().current_index(), Some(1));
+    assert_eq!(h.controller.snapshot().title, "Track 2");
+    assert_eq!(
+        h.controller.snapshot().metadata.as_ref().unwrap().title,
+        "Track 2"
+    );
+    assert_eq!(h.controller.snapshot().track_range_start, Some(60.0));
+    assert_eq!(h.controller.snapshot().track_range_end, Some(120.0));
+    assert_eq!(h.controller.snapshot().position, 60.0);
+    assert_eq!(h.controller.snapshot().display_position(), 0.0);
+    assert_eq!(h.controller.snapshot().display_duration(), 60.0);
+    assert_eq!(h.controller.snapshot().bookmarks[0].label, "Verse");
+    assert_eq!(
+        h.controller.playlist().current().unwrap().duration_secs,
+        Some(60.0)
+    );
+    let history = h.controller.history(5);
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].title, "Track 2");
+    assert_eq!(history[0].play_count, 2);
+
+    let events = h
+        .controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 61.0,
+            duration: 180.0,
+        });
+    assert!(!events.contains(&ControllerEvent::PlaylistChanged));
+    assert_eq!(h.controller.snapshot().display_position(), 1.0);
+
+    // The open-ended final track advances with no reward/seek commands either.
+    h.controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 120.0,
+            duration: 180.0,
+        });
+    assert!(h.drain_commands().is_empty());
+    assert_eq!(h.controller.playlist().current_index(), Some(2));
+    assert_eq!(h.controller.snapshot().title, "Track 3");
+    assert_eq!(
+        h.controller.snapshot().metadata.as_ref().unwrap().title,
+        "Track 3"
+    );
+    assert_eq!(h.controller.snapshot().track_range_start, Some(120.0));
+    assert_eq!(h.controller.snapshot().track_range_end, None);
+    assert_eq!(h.controller.snapshot().display_position(), 0.0);
+    assert_eq!(h.controller.snapshot().display_duration(), 60.0);
+    assert_eq!(h.controller.history(5)[0].play_count, 3);
+}
+
+#[test]
+fn non_contiguous_and_manual_same_file_cue_jumps_seek_without_load() {
+    let source = MediaSource::Uri("https://x/album.flac".into());
+    let items = cue_items_with_ranges(
+        &source,
+        &[(0.0, Some(60.0)), (70.0, Some(120.0)), (120.0, Some(180.0))],
+    );
+    let mut h = Harness::new(config());
+    h.controller.open_resolved_items(items, false);
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "full album",
+            180.0,
+            false,
+        )));
+    let _ = h.drain_commands();
+
+    // Natural boundary with a gap > 0.25s seeks the next CUE start explicitly.
+    let events = h
+        .controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 60.0,
+            duration: 180.0,
+        });
+    assert!(events.contains(&ControllerEvent::PlaylistChanged));
+    assert_eq!(
+        h.drain_commands(),
+        vec![PlaybackCommand::SeekAbsolute(70.0)]
+    );
+    assert_eq!(h.controller.playlist().current_index(), Some(1));
+    assert_eq!(h.controller.snapshot().title, "Track 2");
+    assert_eq!(h.controller.snapshot().track_range_start, Some(70.0));
+    assert_eq!(h.controller.snapshot().position, 70.0);
+    assert_eq!(h.controller.snapshot().display_position(), 0.0);
+    assert_eq!(h.controller.history(5)[0].play_count, 2);
+
+    // Manual next while playing seeks only, never reloads.
+    h.controller.next_track();
+    assert_eq!(
+        h.drain_commands(),
+        vec![PlaybackCommand::SeekAbsolute(120.0)]
+    );
+    assert_eq!(h.controller.playlist().current_index(), Some(2));
+    assert_eq!(h.controller.snapshot().title, "Track 3");
+
+    // Manual previous while playing seeks back instead of loading.
+    h.controller.previous_track();
+    assert_eq!(
+        h.drain_commands(),
+        vec![PlaybackCommand::SeekAbsolute(70.0)]
+    );
+    assert_eq!(h.controller.playlist().current_index(), Some(1));
+
+    // Manual jump while paused seeks first, then unpauses.
+    h.controller.pause();
+    let _ = h.drain_commands();
+    h.controller.next_track();
+    assert_eq!(
+        h.drain_commands(),
+        vec![PlaybackCommand::SeekAbsolute(120.0), PlaybackCommand::Play,]
+    );
+    assert_eq!(h.controller.playlist().current_index(), Some(2));
+    assert_eq!(h.controller.snapshot().status, PlaybackStatus::Playing);
+    assert_eq!(h.controller.snapshot().position, 120.0);
+
+    // Re-selecting the current same-file track restarts via seek.
+    h.controller.play_index(2);
+    assert_eq!(
+        h.drain_commands(),
+        vec![PlaybackCommand::SeekAbsolute(120.0)]
+    );
+}
+
+#[test]
+fn cue_track_start_suppresses_resumed_osd_while_user_resume_emits() {
+    let source = MediaSource::Uri("https://x/cue-osd.flac".into());
+    let items = cue_items_with_ranges(&source, &[(0.0, Some(60.0)), (60.0, Some(120.0))]);
+    let mut h = Harness::new(config());
+    h.controller.open_resolved_items(items, false);
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "full album",
+            120.0,
+            false,
+        )));
+    let _ = h.drain_commands();
+    let _ = h.controller.stop();
+    let _ = h.drain_commands();
+
+    // Loading a CUE track starts at INDEX 01 but is not a user resume.
+    h.controller.play_index(1);
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::Load {
+            source: source.clone(),
+            start_position_secs: Some(60.0),
+        })
+    );
+    let events = h
+        .controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "full album",
+            120.0,
+            false,
+        )));
+    assert!(
+        events
+            .iter()
+            .all(|event| !matches!(event, ControllerEvent::Osd(message) if message.contains("Resumed at"))),
+        "CUE track start must not emit a resume OSD: {events:?}"
+    );
+    assert_eq!(h.controller.snapshot().position, 60.0);
+    assert_eq!(h.controller.snapshot().title, "Track 2");
+    assert_eq!(h.controller.snapshot().track_range_start, Some(60.0));
+
+    // A saved user playback position still shows the resume OSD.
+    let movie = MediaSource::Uri("https://x/movie.mp4".into());
+    let db = LibraryDb::open_in_memory().unwrap();
+    db.save_position(
+        &movie.storage_uri(),
+        "movie.mp4",
+        42.0,
+        300.0,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let mut resume = Harness::with_db(db, config());
+    resume.controller.open_source(movie);
+    let _ = resume.drain_commands();
+    let events = resume
+        .controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("movie", 300.0, true)));
+    assert!(events.contains(&ControllerEvent::Osd("Resumed at 0:42".into())));
+}
+
+#[test]
+fn sleep_timer_end_of_file_at_cue_boundary_advances_on_resume() {
+    for action in [
+        SleepTimerAction::Pause,
+        SleepTimerAction::Suspend,
+        SleepTimerAction::LockScreen,
+    ] {
+        let source = MediaSource::Uri("https://x/sleep-cue.flac".into());
+        let items = cue_items_with_ranges(&source, &[(0.0, Some(60.0)), (60.0, Some(120.0))]);
+        let mut h = Harness::new(config());
+        h.controller.open_resolved_items(items, false);
+        let _ = h.drain_commands();
+        h.controller
+            .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+                "full album",
+                120.0,
+                false,
+            )));
+        let _ = h.drain_commands();
+        h.controller
+            .set_sleep_timer(SleepTimerMode::EndOfFile, action);
+        let _ = h.drain_commands();
+
+        let events = h
+            .controller
+            .handle_backend_event(PlaybackEvent::PositionChanged {
+                position: 60.0,
+                duration: 120.0,
+            });
+        assert_eq!(h.controller.playlist().current_index(), Some(0));
+        assert_eq!(h.controller.snapshot().status, PlaybackStatus::Paused);
+        assert!(!h.controller.snapshot().sleep_timer.is_active());
+        assert_eq!(h.drain_commands(), vec![PlaybackCommand::Pause]);
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, ControllerEvent::Osd(message) if message.contains("end of file")))
+        );
+
+        // Resuming advances to track 2 seamlessly and unpauses.
+        let events = h.controller.play();
+        assert!(events.contains(&ControllerEvent::StateChanged));
+        assert_eq!(h.drain_commands(), vec![PlaybackCommand::Play]);
+        assert_eq!(h.controller.playlist().current_index(), Some(1));
+        assert_eq!(h.controller.snapshot().status, PlaybackStatus::Playing);
+        assert_eq!(h.controller.snapshot().title, "Track 2");
+        assert_eq!(h.controller.snapshot().track_range_start, Some(60.0));
+        assert_eq!(h.controller.snapshot().track_range_end, Some(120.0));
+        assert_eq!(h.controller.snapshot().position, 60.0);
+        assert_eq!(h.controller.snapshot().display_position(), 0.0);
+    }
+
+    // A non-contiguous next CUE track seeks before unpausing.
+    let source = MediaSource::Uri("https://x/sleep-cue-gap.flac".into());
+    let items = cue_items_with_ranges(&source, &[(0.0, Some(60.0)), (70.0, Some(120.0))]);
+    let mut h = Harness::new(config());
+    h.controller.open_resolved_items(items, false);
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "full album",
+            120.0,
+            false,
+        )));
+    let _ = h.drain_commands();
+    h.controller
+        .set_sleep_timer(SleepTimerMode::EndOfFile, SleepTimerAction::Pause);
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 60.0,
+            duration: 120.0,
+        });
+    let _ = h.drain_commands();
+    h.controller.play();
+    assert_eq!(
+        h.drain_commands(),
+        vec![PlaybackCommand::SeekAbsolute(70.0), PlaybackCommand::Play,]
+    );
+    assert_eq!(h.controller.playlist().current_index(), Some(1));
+    assert_eq!(h.controller.snapshot().position, 70.0);
+    assert_eq!(h.controller.snapshot().status, PlaybackStatus::Playing);
+
+    // At the end of a CUE album, resuming stops cleanly instead of bleeding.
+    let source = MediaSource::Uri("https://x/sleep-cue-last.flac".into());
+    let items = cue_items_with_ranges(&source, &[(0.0, Some(60.0))]);
+    let mut h = Harness::new(config());
+    h.controller.open_resolved_items(items, false);
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "full album",
+            120.0,
+            false,
+        )));
+    let _ = h.drain_commands();
+    h.controller
+        .set_sleep_timer(SleepTimerMode::EndOfFile, SleepTimerAction::Pause);
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 60.0,
+            duration: 120.0,
+        });
+    let _ = h.drain_commands();
+    assert_eq!(h.controller.snapshot().status, PlaybackStatus::Paused);
+    let events = h.controller.play();
+    assert!(events.contains(&ControllerEvent::StateChanged));
+    assert_eq!(h.drain_commands(), vec![PlaybackCommand::Stop]);
+    assert_eq!(h.controller.snapshot().status, PlaybackStatus::Stopped);
+    assert_eq!(h.controller.playlist().current_index(), Some(0));
+}
+
+#[test]
+fn cue_repeat_modes_seek_or_stop_without_reloading() {
+    let source = MediaSource::Uri("https://x/repeat-cue.flac".into());
+    let items = cue_items_with_ranges(&source, &[(0.0, Some(60.0)), (60.0, Some(120.0))]);
+    let mut h = Harness::new(config());
+    h.controller.open_resolved_items(items, false);
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "full album",
+            120.0,
+            false,
+        )));
+    let _ = h.drain_commands();
+
+    // RepeatOne restarts the completed CUE track via seek without reloading.
+    h.controller.set_repeat_mode(RepeatMode::RepeatOne);
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 60.0,
+            duration: 120.0,
+        });
+    assert_eq!(h.drain_commands(), vec![PlaybackCommand::SeekAbsolute(0.0)]);
+    assert_eq!(h.controller.playlist().current_index(), Some(0));
+    assert_eq!(h.controller.snapshot().title, "Track 1");
+    assert_eq!(h.controller.snapshot().position, 0.0);
+
+    // RepeatAll at the last CUE boundary wraps to the first track via seek.
+    h.controller.play_index(1);
+    let _ = h.drain_commands();
+    h.controller.set_repeat_mode(RepeatMode::RepeatAll);
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 120.0,
+            duration: 120.0,
+        });
+    assert_eq!(h.drain_commands(), vec![PlaybackCommand::SeekAbsolute(0.0)]);
+    assert_eq!(h.controller.playlist().current_index(), Some(0));
+    assert_eq!(h.controller.snapshot().title, "Track 1");
+    assert_eq!(h.controller.snapshot().track_range_start, Some(0.0));
+
+    // RepeatOff at the last CUE boundary stops the backend.
+    h.controller.set_repeat_mode(RepeatMode::Off);
+    let _ = h.drain_commands();
+    h.controller.play_index(1);
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 120.0,
+            duration: 120.0,
+        });
+    assert_eq!(h.drain_commands(), vec![PlaybackCommand::Stop]);
+    assert_eq!(h.controller.snapshot().status, PlaybackStatus::Stopped);
+    assert_eq!(h.controller.playlist().current_index(), Some(1));
+}
+
+#[test]
+fn seek_relative_clamps_within_cue_bounds() {
+    let source = MediaSource::Uri("https://x/seek-clamp.flac".into());
+    let items = cue_items_with_ranges(&source, &[(60.0, Some(120.0))]);
+    let mut h = Harness::new(config());
+    h.controller.open_resolved_items(items, false);
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "full album",
+            240.0,
+            false,
+        )));
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 100.0,
+            duration: 240.0,
+        });
+    let _ = h.drain_commands();
+
+    h.controller.seek_relative(50.0);
+    assert_eq!(
+        h.drain_commands(),
+        vec![PlaybackCommand::SeekAbsolute(120.0)]
+    );
+    assert_eq!(h.controller.snapshot().position, 120.0);
+
+    h.controller.seek_relative(-500.0);
+    assert_eq!(
+        h.drain_commands(),
+        vec![PlaybackCommand::SeekAbsolute(60.0)]
+    );
+    assert_eq!(h.controller.snapshot().position, 60.0);
+
+    assert!(h.controller.seek_relative(f64::NAN).is_empty());
+    assert!(h.controller.seek_relative(f64::INFINITY).is_empty());
+    assert_eq!(h.drain_commands(), Vec::<PlaybackCommand>::new());
 }
