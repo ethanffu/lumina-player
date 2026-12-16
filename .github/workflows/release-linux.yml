@@ -241,29 +241,47 @@ jobs:
       - name: Install build dependencies
         run: |
           pacman -Syu --noconfirm --needed \
-            git mpv wayland libxcb libxkbcommon fontconfig \
+            git rustup mpv wayland libxcb libxkbcommon fontconfig \
             freetype2 expat vulkan-icd-loader clang pkgconf patchelf curl
 
       - name: Install Rust toolchain (>= 1.95)
         run: |
           useradd -m builder
-          echo 'builder ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/builder
-          su - builder -c 'curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable'
-          RUSTC="/home/builder/.cargo/bin/rustc"
-          "$RUSTC" --version
-          VERSION="$("$RUSTC" --version | awk '{print $2}')"
-          MAJOR="${VERSION%%.*}"
-          MINOR="${VERSION#*.}"; MINOR="${MINOR%%.*}"
-          if [ "$MAJOR" -lt 1 ] || { [ "$MAJOR" -eq 1 ] && [ "$MINOR" -lt 95 ]; }; then
-            echo "error: Rust >= 1.95 is required by Cargo.toml, found $VERSION" >&2
-            exit 1
-          fi
+          su -s /bin/sh -c '
+            export HOME=/home/builder
+            export CARGO_HOME="$HOME/.cargo"
+            export RUSTUP_HOME="$HOME/.rustup"
+            export PATH="/usr/bin:/bin:$PATH"
+            rustup toolchain install stable --profile minimal --no-self-update
+            rustup default stable
+            VERSION="$(rustc --version | cut -d" " -f2)"
+            echo "rustc $VERSION"
+            MAJOR="${VERSION%%.*}"
+            MINOR="${VERSION#*.}"; MINOR="${MINOR%%.*}"
+            if [ "$MAJOR" -lt 1 ] || { [ "$MAJOR" -eq 1 ] && [ "$MINOR" -lt 95 ]; }; then
+              echo "error: Rust >= 1.95 is required by Cargo.toml, found $VERSION" >&2
+              exit 1
+            fi
+          ' - builder
 
       - name: Build .pacman package with makepkg
         run: |
-          mkdir -p dist
-          chown -R builder:builder dist packaging
-          su - builder -c 'export PATH="/home/builder/.cargo/bin:$PATH"; cd packaging/arch && PKGDEST="$GITHUB_WORKSPACE/dist" CARGO_TARGET_DIR=/tmp/lumina-target LUMINA_REPO_ROOT="$GITHUB_WORKSPACE" PKGEXT=".pkg.tar.zst" makepkg --nodeps --noconfirm --force'
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          chown -R builder:builder "$GITHUB_WORKSPACE/dist" "$GITHUB_WORKSPACE/packaging"
+          su -s /bin/sh -c '
+            set -eu
+            export HOME=/home/builder
+            export CARGO_HOME="$HOME/.cargo"
+            export RUSTUP_HOME="$HOME/.rustup"
+            export PATH="/usr/bin:/bin:${PATH:-}"
+            cd "$1/packaging/arch"
+            "$1/.github/scripts/check-release-versions.sh" --root "$1"
+            PKGDEST="$1/dist" \
+            CARGO_TARGET_DIR=/tmp/lumina-target \
+            LUMINA_REPO_ROOT="$1" \
+            PKGEXT=".pkg.tar.zst" \
+              makepkg --noconfirm --force
+          ' - builder sh "$GITHUB_WORKSPACE"
 
       - name: Verify .pacman package
         run: |
