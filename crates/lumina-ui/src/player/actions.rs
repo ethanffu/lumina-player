@@ -316,6 +316,10 @@ impl PlayerView {
                 SidebarTab::Library => self.reload_library(cx),
                 SidebarTab::Favorites => self.reload_favorites(cx),
                 SidebarTab::Playlist => {}
+                // --- Subtitle Study Tools ---
+                SidebarTab::Transcript => {
+                    self.last_active_transcript_cue = None;
+                }
             }
         }
         self.last_mouse_activity = Instant::now();
@@ -330,6 +334,10 @@ impl PlayerView {
             SidebarTab::Library => self.reload_library(cx),
             SidebarTab::Favorites => self.reload_favorites(cx),
             SidebarTab::Playlist => {}
+            // --- Subtitle Study Tools ---
+            SidebarTab::Transcript => {
+                self.last_active_transcript_cue = None;
+            }
         }
         cx.notify();
     }

@@ -765,6 +765,69 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                 },
                 palette,
             ));
+            // --- Subtitle Study Tools ---
+            rows.push(menu_header(i18n::translate(locale, Key::SubtitleEncoding)));
+            let current_codepage = lumina_core::normalize_codepage(&config.subtitles.codepage);
+            for (index, (label, value)) in lumina_core::SUBTITLE_CODEPAGE_OPTIONS
+                .iter()
+                .copied()
+                .enumerate()
+            {
+                rows.push(menu_row(
+                    ("sub-codepage-option", index),
+                    label.to_string(),
+                    current_codepage == value,
+                    cx,
+                    move |this, cx| {
+                        let events = this.controller.set_subtitle_codepage(value);
+                        this.apply_and_show(events, cx);
+                    },
+                    palette,
+                ));
+            }
+            if view.controller.can_save_subtitle_delay() {
+                let label = locale.fmt(
+                    Key::SaveDelayToSrt,
+                    &[&format!("{:+.1}s", snapshot.subtitle_delay)],
+                );
+                rows.push(menu_row(
+                    "sub-save-delay",
+                    label,
+                    false,
+                    cx,
+                    |this, cx| {
+                        this.open_menu = None;
+                        let events = this.controller.save_subtitle_delay_to_srt();
+                        this.apply_and_show(events, cx);
+                    },
+                    palette,
+                ));
+            }
+            rows.push(menu_row(
+                "sub-online-search",
+                i18n::translate(locale, Key::OnlineSubtitleSearch).to_string(),
+                false,
+                cx,
+                |this, cx| {
+                    this.open_menu = None;
+                    this.pending_subtitle_search_modal = true;
+                    cx.notify();
+                },
+                palette,
+            ));
+            rows.push(menu_row(
+                "sub-open-transcript",
+                i18n::translate(locale, Key::OpenTranscriptSidebar).to_string(),
+                view.sidebar_tab == crate::sidebar::SidebarTab::Transcript,
+                cx,
+                |this, cx| {
+                    this.open_menu = None;
+                    this.sidebar_visible = true;
+                    this.set_sidebar_tab(crate::sidebar::SidebarTab::Transcript, cx);
+                },
+                palette,
+            ));
+
             // --- Video Crop, Export & Danmaku ---
             rows.push(menu_header(i18n::translate(locale, Key::DanmakuOverlay)));
             rows.push(
@@ -976,6 +1039,30 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     )
                     .into_any_element(),
             );
+            // --- Subtitle Study Tools ---
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(4.))
+                    .py(px(2.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .child(
+                        text_button(
+                            "bookmarks-add-segment",
+                            i18n::translate(locale, Key::AddSegmentBookmark).into(),
+                            false,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.add_segment_bookmark(None);
+                            this.apply_and_show(events, cx);
+                        })),
+                    )
+                    .into_any_element(),
+            );
             if snapshot.bookmarks.is_empty() {
                 rows.push(
                     div()
@@ -990,6 +1077,14 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                 for (index, bookmark) in snapshot.bookmarks.iter().enumerate() {
                     let id = bookmark.id;
                     let position = bookmark.position_secs;
+                    // --- Subtitle Study Tools ---
+                    let end_secs = bookmark.end_secs;
+                    let time_label = match end_secs {
+                        Some(end) => {
+                            format!("[{} - {}]", format_duration(position), format_duration(end))
+                        }
+                        None => format_duration(position),
+                    };
                     let label = if bookmark.label.trim().is_empty() {
                         locale.fmt(Key::BookmarkAt, &[&format_duration(position)])
                     } else {
@@ -1025,7 +1120,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                                     .text_size(px(10.5))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(BOOKMARK_COLOR)
-                                    .child(format_duration(position)),
+                                    .child(time_label),
                             )
                             .child(
                                 div()
@@ -1036,6 +1131,34 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                                     .text_color(TEXT)
                                     .child(label),
                             )
+                            // --- Subtitle Study Tools ---
+                            .when(end_secs.is_some(), |el| {
+                                el.child(
+                                    div()
+                                        .id(("bookmark-load-ab", index))
+                                        .flex_shrink_0()
+                                        .px(px(5.))
+                                        .py(px(2.))
+                                        .rounded_md()
+                                        .bg(hsla(0.0, 0.0, 1.0, 0.10))
+                                        .text_size(px(9.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(TEXT)
+                                        .cursor_pointer()
+                                        .hover(|style| style.bg(hsla(0.0, 0.0, 1.0, 0.18)))
+                                        .child(i18n::translate(locale, Key::LoadAsAbLoop))
+                                        .on_click(cx.listener(
+                                            move |this, _: &ClickEvent, _window, cx| {
+                                                cx.stop_propagation();
+                                                this.open_menu = None;
+                                                let events = this
+                                                    .controller
+                                                    .load_segment_bookmark_as_ab_loop(id);
+                                                this.apply_and_show(events, cx);
+                                            },
+                                        )),
+                                )
+                            })
                             .child(
                                 div()
                                     .id(("bookmark-rename", index))

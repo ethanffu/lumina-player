@@ -179,6 +179,7 @@ impl<T: Clone> EventHub<T> {
 }
 
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)]
 enum EngineMessage {
     Command(PlaybackCommand),
     Shutdown,
@@ -399,6 +400,8 @@ struct EngineState {
     audio_normalization: AudioNormalization,
     last_audio_devices: Option<(Vec<AudioDeviceInfo>, String)>,
     audio_delay: f64,
+    // --- Subtitle Study Tools ---
+    last_external_subtitle: Option<std::path::PathBuf>,
     // --- Video Crop, Export & Danmaku ---
     video_crop: VideoCropMode,
     auto_crop_pending: bool,
@@ -431,6 +434,8 @@ impl EngineState {
             audio_normalization: config.audio.normalization,
             last_audio_devices: None,
             audio_delay: 0.0,
+            // --- Subtitle Study Tools ---
+            last_external_subtitle: None,
             // --- Video Crop, Export & Danmaku ---
             video_crop: VideoCropMode::Off,
             auto_crop_pending: false,
@@ -539,9 +544,11 @@ fn configure_mpv(init: &MpvInitializer, config: &EngineConfig) -> Result<(), lib
     let subtitle_font = detect_subtitle_font(&subtitles.font);
     let scale = if subtitles.font_size > 0.0 {
         (subtitles.secondary_font_size / subtitles.font_size).clamp(0.1, 10.0)
+            * subtitles.secondary_scale
     } else {
-        1.0
+        subtitles.secondary_scale
     };
+    let scale = scale.clamp(0.0, 100.0);
     let mut options: Vec<(&str, String)> = vec![
         ("config", "no".to_string()),
         ("vo", "libmpv".to_string()),
@@ -590,6 +597,18 @@ fn configure_mpv(init: &MpvInitializer, config: &EngineConfig) -> Result<(), lib
         ("sub-font", subtitle_font),
         ("sub-font-size", format!("{:.1}", subtitles.font_size)),
         ("secondary-sub-scale", format!("{scale:.3}")),
+        // --- Subtitle Study Tools ---
+        ("secondary-sub-color", subtitles.secondary_color.clone()),
+        ("secondary-sub-pos", subtitles.secondary_pos.to_string()),
+        (
+            "secondary-sub-bold",
+            if subtitles.secondary_bold {
+                "yes"
+            } else {
+                "no"
+            }
+            .to_string(),
+        ),
         ("sub-scale", format!("{:.2}", subtitles.scale)),
         ("sub-pos", subtitles.pos.to_string()),
         ("sub-color", subtitles.color.clone()),

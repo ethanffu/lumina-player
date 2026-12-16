@@ -94,6 +94,8 @@ pub(super) fn handle_command(
             state.video_crop = VideoCropMode::Off;
             state.auto_crop_pending = false;
             state.audio_delay = 0.0;
+            // --- Subtitle Study Tools ---
+            state.last_external_subtitle = None;
 
             let _ = mpv.set_property("pause", false);
             let _ = mpv.set_property("sub-delay", 0.0);
@@ -192,6 +194,8 @@ pub(super) fn handle_command(
             );
         }
         PlaybackCommand::AddExternalSubtitle(path) => {
+            // --- Subtitle Study Tools ---
+            state.last_external_subtitle = Some(path.clone());
             let path = path.to_string_lossy().into_owned();
             report_command_result(
                 "sub-add",
@@ -206,7 +210,10 @@ pub(super) fn handle_command(
         }
         PlaybackCommand::UpdateSubtitleStyle(mut style) => {
             style.validate();
-            let scale = (style.secondary_font_size / style.font_size).clamp(0.1, 10.0);
+            // --- Subtitle Study Tools ---
+            let scale = ((style.secondary_font_size / style.font_size).clamp(0.1, 10.0)
+                * style.secondary_scale)
+                .clamp(0.0, 100.0);
             let font = detect_subtitle_font(&style.font);
             report_command_result("sub-font", mpv.set_property("sub-font", font), event_hub);
             report_command_result(
@@ -219,6 +226,34 @@ pub(super) fn handle_command(
                 mpv.set_property("secondary-sub-scale", scale as f64),
                 event_hub,
             );
+            // --- Subtitle Study Tools ---
+            // Unknown properties on older libmpv warn in the log instead of
+            // surfacing a playback error or warning event.
+            if let Err(err) =
+                mpv.set_property("secondary-sub-color", style.secondary_color.as_str())
+            {
+                tracing::warn!(
+                    %err,
+                    property = "secondary-sub-color",
+                    "libmpv does not support secondary subtitle property"
+                );
+            }
+            if let Err(err) = mpv.set_property("secondary-sub-pos", i64::from(style.secondary_pos))
+            {
+                tracing::warn!(
+                    %err,
+                    property = "secondary-sub-pos",
+                    "libmpv does not support secondary subtitle property"
+                );
+            }
+            let secondary_bold = if style.secondary_bold { "yes" } else { "no" };
+            if let Err(err) = mpv.set_property("secondary-sub-bold", secondary_bold) {
+                tracing::warn!(
+                    %err,
+                    property = "secondary-sub-bold",
+                    "libmpv does not support secondary subtitle property"
+                );
+            }
             report_command_result(
                 "sub-codepage",
                 mpv.set_property("sub-codepage", style.codepage.as_str()),
@@ -514,6 +549,28 @@ pub(super) fn handle_command(
                 mpv.command("sub-seek", &[delta.as_str()]),
                 event_hub,
             );
+        }
+        // --- Subtitle Study Tools ---
+        PlaybackCommand::SetSubtitleCodepage(codepage) => {
+            let codepage = codepage.trim();
+            let value = if codepage.is_empty() {
+                "auto"
+            } else {
+                codepage
+            };
+            let result = mpv.set_property("sub-codepage", value);
+            report_command_result("sub-codepage", result, event_hub);
+            if state.media_loaded
+                && mpv.command("sub-reload", &[]).is_err()
+                && let Some(path) = state.last_external_subtitle.clone()
+            {
+                let path = path.to_string_lossy().into_owned();
+                report_command_result(
+                    "sub-codepage reload",
+                    mpv.command("sub-add", &[&path, "select"]),
+                    event_hub,
+                );
+            }
         }
         PlaybackCommand::SetPreferredLanguages { audio, subtitle } => {
             report_command_result(

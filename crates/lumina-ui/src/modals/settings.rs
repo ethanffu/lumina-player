@@ -197,6 +197,21 @@ impl PlayerView {
                 .placeholder("zh,chs,chi,sc,en")
                 .default_value(config.subtitles.preferred_languages.clone())
         });
+        // --- Subtitle Study Tools ---
+        let opensubtitles_api_key_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(i18n::translate(
+                    locale,
+                    Key::SettingsOpenSubtitlesPlaceholder,
+                ))
+                .default_value(
+                    config
+                        .subtitles
+                        .opensubtitles_api_key
+                        .clone()
+                        .unwrap_or_default(),
+                )
+        });
         for input in [
             &ytdl_path_input,
             &proxy_input,
@@ -207,6 +222,7 @@ impl PlayerView {
             &chapter_skip_outro,
             &preferred_audio_input,
             &preferred_subtitle_input,
+            &opensubtitles_api_key_input,
         ] {
             subscriptions.push(cx.subscribe(input, |_this, _, _: &InputEvent, cx| cx.notify()));
         }
@@ -287,6 +303,12 @@ impl PlayerView {
             confirm_reset_stats: false,
             shortcut_inputs,
             _subscriptions: subscriptions,
+            // --- Subtitle Study Tools ---
+            subtitle_secondary_color: config.subtitles.secondary_color.clone(),
+            subtitle_secondary_pos: config.subtitles.secondary_pos,
+            subtitle_secondary_scale: config.subtitles.secondary_scale,
+            subtitle_secondary_bold: config.subtitles.secondary_bold,
+            opensubtitles_api_key_input,
             // --- Video Crop, Export & Danmaku ---
             danmaku_enabled: config.danmaku.enabled,
             danmaku_auto_discover: config.danmaku.auto_discover,
@@ -429,6 +451,11 @@ impl PlayerView {
         settings.subtitle_bg_opacity = defaults.subtitles.bg_opacity;
         settings.subtitle_bold = defaults.subtitles.bold;
         settings.subtitle_override_ass = defaults.subtitles.override_ass;
+        // --- Subtitle Study Tools ---
+        settings.subtitle_secondary_color = defaults.subtitles.secondary_color.clone();
+        settings.subtitle_secondary_pos = defaults.subtitles.secondary_pos;
+        settings.subtitle_secondary_scale = defaults.subtitles.secondary_scale;
+        settings.subtitle_secondary_bold = defaults.subtitles.secondary_bold;
         settings.screenshot_directory = defaults.screenshots.directory.clone();
         settings.screenshot_format = defaults.screenshots.format;
         settings.ytdl_enabled = defaults.network.ytdl_enabled;
@@ -497,6 +524,12 @@ impl PlayerView {
         settings.preferred_subtitle_input.update(cx, |state, cx| {
             state.set_value(defaults.subtitles.preferred_languages.clone(), window, cx);
         });
+        // --- Subtitle Study Tools ---
+        settings
+            .opensubtitles_api_key_input
+            .update(cx, |state, cx| {
+                state.set_value(String::new(), window, cx);
+            });
         let resolved = defaults.resolved_keybindings();
         for (action, _label, input) in &settings.shortcut_inputs {
             let chord = resolved.get(action).cloned().unwrap_or_default();
@@ -593,6 +626,19 @@ impl PlayerView {
                 next.subtitles.bg_opacity = settings.subtitle_bg_opacity;
                 next.subtitles.bold = settings.subtitle_bold;
                 next.subtitles.override_ass = settings.subtitle_override_ass;
+                // --- Subtitle Study Tools ---
+                next.subtitles.secondary_color = settings.subtitle_secondary_color.clone();
+                next.subtitles.secondary_pos = settings.subtitle_secondary_pos;
+                next.subtitles.secondary_scale = settings.subtitle_secondary_scale;
+                next.subtitles.secondary_bold = settings.subtitle_secondary_bold;
+                let opensubtitles_key = settings
+                    .opensubtitles_api_key_input
+                    .read(cx)
+                    .value()
+                    .trim()
+                    .to_string();
+                next.subtitles.opensubtitles_api_key =
+                    (!opensubtitles_key.is_empty()).then_some(opensubtitles_key);
                 next.screenshots.directory = settings.screenshot_directory.clone();
                 next.screenshots.format = settings.screenshot_format;
                 next.keybindings = keybindings;

@@ -14,6 +14,8 @@ impl PlayerView {
             (&self.history_filter, Key::SearchHistoryPlaceholder),
             (&self.library_filter, Key::SearchLibraryPlaceholder),
             (&self.favorites_filter, Key::SearchFavoritesPlaceholder),
+            // --- Subtitle Study Tools ---
+            (&self.transcript_filter, Key::TranscriptSearchPlaceholder),
         ];
         for (input, key) in filters {
             let placeholder = i18n::translate(locale, key);
@@ -85,6 +87,12 @@ impl PlayerView {
                             state.set_placeholder(placeholder, window, cx);
                         });
                     }
+                    // --- Subtitle Study Tools ---
+                    let placeholder =
+                        i18n::translate(locale, Key::SettingsOpenSubtitlesPlaceholder);
+                    modal.opensubtitles_api_key_input.update(cx, |state, cx| {
+                        state.set_placeholder(placeholder, window, cx);
+                    });
                     // --- Video Crop, Export & Danmaku ---
                     let placeholder =
                         i18n::translate(locale, Key::DanmakuBlocklistPlaceholder).to_string();
@@ -96,6 +104,17 @@ impl PlayerView {
                     let placeholder = i18n::translate(locale, Key::GlobalSearchPlaceholder);
                     modal.input.update(cx, |state, cx| {
                         state.set_placeholder(placeholder, window, cx);
+                    });
+                }
+                // --- Subtitle Study Tools ---
+                Modal::SubtitleSearch(modal) => {
+                    let query = i18n::translate(locale, Key::SubtitleSearchQueryPlaceholder);
+                    modal.query.update(cx, |state, cx| {
+                        state.set_placeholder(query, window, cx);
+                    });
+                    let language = i18n::translate(locale, Key::SubtitleSearchLanguagePlaceholder);
+                    modal.language.update(cx, |state, cx| {
+                        state.set_placeholder(language, window, cx);
                     });
                 }
                 Modal::MediaInfo => {}
@@ -248,6 +267,8 @@ impl PlayerView {
                 SidebarTab::Library => self.reload_library(cx),
                 SidebarTab::Favorites => self.reload_favorites(cx),
                 SidebarTab::Playlist => {}
+                // --- Subtitle Study Tools ---
+                SidebarTab::Transcript => {}
             }
         }
         self.controls_visible = true;
@@ -714,6 +735,13 @@ impl PlayerView {
         if self.shut_down {
             return;
         }
+        // --- Subtitle Study Tools ---
+        if self.pending_subtitle_search_modal {
+            self.pending_subtitle_search_modal = false;
+            if self.modal.is_none() {
+                self.open_subtitle_search_modal(window, cx);
+            }
+        }
         let mut dirty = false;
         let now = Instant::now();
 
@@ -815,6 +843,26 @@ impl PlayerView {
             self.last_lyric_index = active_lyric;
             if let Some(index) = active_lyric {
                 self.lyrics_scroll_handle.scroll_to_item(index);
+            }
+            dirty = true;
+        }
+        // --- Subtitle Study Tools ---
+        // Auto-scroll the Transcript tab to the active cue.
+        let transcript_position =
+            self.controller.snapshot().position - self.controller.snapshot().subtitle_delay;
+        let transcript_query = self.transcript_filter.read(cx).value().to_string();
+        let active_transcript = self.controller.subtitle_document().and_then(|document| {
+            let active = document.active_cue_index(transcript_position)?;
+            let visible = document.search(&transcript_query);
+            visible.iter().position(|index| *index == active)
+        });
+        if active_transcript != self.last_active_transcript_cue {
+            self.last_active_transcript_cue = active_transcript;
+            if let Some(index) = active_transcript
+                && self.sidebar_visible
+                && self.sidebar_tab == SidebarTab::Transcript
+            {
+                self.transcript_scroll_handle.scroll_to_item(index);
             }
             dirty = true;
         }

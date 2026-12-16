@@ -50,6 +50,8 @@ mod settings_playback;
 mod settings_shortcuts;
 mod settings_stats;
 mod settings_subtitles;
+// --- Subtitle Study Tools ---
+mod subtitle_search;
 // --- Profiles & Workflow ---
 mod command_palette;
 mod save_profile;
@@ -68,6 +70,8 @@ pub(crate) use settings_playback::render_playback_tab;
 pub(crate) use settings_shortcuts::{ACTION_LABELS, render_shortcuts_tab};
 pub(crate) use settings_stats::render_stats_tab;
 pub(crate) use settings_subtitles::render_subtitles_tab;
+// --- Subtitle Study Tools ---
+pub(crate) use subtitle_search::{SubtitleSearchModal, render_subtitle_search};
 // --- Profiles & Workflow ---
 pub(crate) use command_palette::{CommandPaletteModal, render_command_palette};
 pub(crate) use save_profile::{SaveProfileModal, render_save_profile};
@@ -165,6 +169,12 @@ pub(crate) struct SettingsModal {
     pub confirm_reset_stats: bool,
     pub shortcut_inputs: Vec<(String, String, Entity<InputState>)>,
     pub _subscriptions: Vec<Subscription>,
+    // --- Subtitle Study Tools ---
+    pub subtitle_secondary_color: String,
+    pub subtitle_secondary_pos: u8,
+    pub subtitle_secondary_scale: f32,
+    pub subtitle_secondary_bold: bool,
+    pub opensubtitles_api_key_input: Entity<InputState>,
     // --- Video Crop, Export & Danmaku ---
     pub danmaku_enabled: bool,
     pub danmaku_auto_discover: bool,
@@ -201,6 +211,8 @@ pub(crate) enum ModalKind {
     GlobalSearch(GlobalSearchModal),
     MediaInfo,
     SaveShaderPreset(SaveShaderPresetModal),
+    // --- Subtitle Study Tools ---
+    SubtitleSearch(SubtitleSearchModal),
     // --- Video Crop, Export & Danmaku ---
     ExportClip(ExportClipModal),
     // --- Profiles & Workflow ---
@@ -419,6 +431,8 @@ pub(crate) fn render_modal(view: &PlayerView, cx: &mut Context<PlayerView>) -> O
         Modal::GlobalSearch(modal) => render_global_search(view, modal, cx),
         Modal::MediaInfo => render_media_info(view, locale, palette, cx),
         Modal::SaveShaderPreset(modal) => render_save_shader_preset(view, modal, cx),
+        // --- Subtitle Study Tools ---
+        Modal::SubtitleSearch(modal) => render_subtitle_search(view, modal, cx),
         // --- Video Crop, Export & Danmaku ---
         Modal::ExportClip(modal) => render_export_clip(view, modal, cx),
         // --- Profiles & Workflow ---

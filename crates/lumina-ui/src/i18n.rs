@@ -668,6 +668,47 @@ catalog! {
     ActionToggleDeband => "Toggle Debanding", "切换去色带";
     ActionOpenMediaInfo => "Open Media Info", "打开媒体信息";
     ActionSkipChapter => "Skip Intro / Outro Chapter", "跳过片头 / 片尾章节";
+    // --- Subtitle Study Tools ---
+    ActionToggleSentenceRepeat => "Toggle Sentence Repeat", "切换单句循环";
+    Transcript => "Transcript", "字幕文本";
+    TranscriptSearchPlaceholder => "Search subtitles…", "搜索字幕…";
+    TranscriptEmpty => "No external subtitle loaded", "尚未加载外部字幕";
+    TranscriptEmptyHint => "Load an .srt, .vtt or .ass file from the Subtitles menu or drop it onto the player.", "从字幕菜单加载 .srt、.vtt 或 .ass 文件，或将文件拖入播放器。";
+    TranscriptNoMatches => "No matching subtitle lines", "没有匹配的字幕";
+    TranscriptNoMatchesHint => "Try a different search term.", "请尝试其他搜索词。";
+    TranscriptLoadSubtitle => "Load Subtitle…", "加载字幕…";
+    TranscriptCopyLine => "Copy line", "复制此行";
+    TranscriptCopied => "Subtitle line copied", "已复制字幕行";
+    SubtitleEncoding => "Subtitle Encoding", "字幕编码";
+    SaveDelayToSrt => "Save Delay to .srt ({0})", "将延迟写入 .srt（{0}）";
+    OnlineSubtitleSearch => "Online Subtitle Search…", "在线搜索字幕…";
+    OpenTranscriptSidebar => "Subtitle Transcript", "字幕文本";
+    AddSegmentBookmark => "+ Save Segment (A-B / cue)", "+ 保存片段（A-B / 当前字幕）";
+    LoadAsAbLoop => "Load as A-B Loop", "载入为 A-B 循环";
+    SettingsSecondaryColor => "Secondary color", "次字幕颜色";
+    SettingsSecondaryPosition => "Secondary vertical position", "次字幕垂直位置";
+    SettingsSecondaryScale => "Secondary scale", "次字幕缩放";
+    SettingsSecondaryBold => "Secondary bold", "次字幕粗体";
+    SettingsOpenSubtitles => "OpenSubtitles API key", "OpenSubtitles API 密钥";
+    SettingsOpenSubtitlesHint => "Stored in config.toml under [subtitles]; never logged.", "保存在 config.toml 的 [subtitles] 下；不会记录日志。";
+    SettingsOpenSubtitlesPlaceholder => "Paste your OpenSubtitles API key", "粘贴 OpenSubtitles API 密钥";
+    SubtitleSearchTitle => "Online Subtitle Search", "在线字幕搜索";
+    SubtitleSearchSubtitle => "Search OpenSubtitles by movie hash or filename", "通过影片哈希或文件名搜索 OpenSubtitles";
+    SubtitleSearchQueryPlaceholder => "Movie name or filename…", "影片名称或文件名…";
+    SubtitleSearchLanguagePlaceholder => "Languages (e.g. en,zh)", "语言（如 en,zh）";
+    SubtitleSearchDownload => "Download", "下载";
+    SubtitleSearchDownloading => "Downloading…", "正在下载…";
+    SubtitleSearchSearching => "Searching…", "正在搜索…";
+    SubtitleSearchNoApiKey => "Set an OpenSubtitles API key in Settings → Subtitles", "请在 设置 → 字幕 中填写 OpenSubtitles API 密钥";
+    SubtitleSearchNoResults => "No subtitles found", "未找到字幕";
+    SubtitleSearchNoResultsHint => "Try another query, language or filename.", "请尝试其他关键词、语言或文件名。";
+    SubtitleSearchFailed => "Subtitle search failed: {0}", "字幕搜索失败：{0}";
+    SubtitleSearchDownloadFailed => "Subtitle download failed: {0}", "字幕下载失败：{0}";
+    SubtitleSearchResultsCount => "{0} subtitles", "{0} 条字幕";
+    SubtitleSearchDownloads => "{0} downloads", "{0} 次下载";
+    SubtitleSearchSelectHint => "Enter to download · Up/Down to select · Esc to close", "Enter 下载 · 上下键选择 · Esc 关闭";
+    SubtitleSearchReady => "Enter a movie name and press Search", "输入影片名称后点击搜索";
+
 
     // --- Video Crop, Export & Danmaku ---
     ActionCycleVideoCrop => "Cycle Video Crop", "切换视频裁切";
@@ -786,7 +827,7 @@ pub fn text(locale: Locale, key: Key) -> &'static str {
     translate(locale, key)
 }
 
-/// Localized shortcut action label for the 61 logical actions.
+/// Localized shortcut action label for the 62 logical actions.
 pub fn shortcut_label(locale: Locale, action: &str) -> Option<&'static str> {
     let key = match action {
         "play_pause" => Key::ActionPlayPause,
@@ -846,6 +887,8 @@ pub fn shortcut_label(locale: Locale, action: &str) -> Option<&'static str> {
         "toggle_deband" => Key::ActionToggleDeband,
         "open_media_info" => Key::ActionOpenMediaInfo,
         "skip_chapter" => Key::ActionSkipChapter,
+        // --- Subtitle Study Tools ---
+        "toggle_sentence_repeat" => Key::ActionToggleSentenceRepeat,
         // --- Video Crop, Export & Danmaku ---
         "cycle_video_crop" => Key::ActionCycleVideoCrop,
         "toggle_danmaku" => Key::ActionToggleDanmaku,
@@ -993,6 +1036,7 @@ mod tests {
             "toggle_deband",
             "open_media_info",
             "skip_chapter",
+            "toggle_sentence_repeat",
             "cycle_video_crop",
             "toggle_danmaku",
             // --- Profiles & Workflow ---
@@ -1003,7 +1047,7 @@ mod tests {
             assert!(shortcut_label(Locale::ZhCn, action).is_some());
         }
         assert!(shortcut_label(Locale::En, "missing").is_none());
-        assert_eq!(crate::modals::ACTION_LABELS.len(), 61);
+        assert_eq!(crate::modals::ACTION_LABELS.len(), 62);
         for (action, _) in crate::modals::ACTION_LABELS {
             for locale in Locale::ALL {
                 let label = shortcut_label(locale, action)

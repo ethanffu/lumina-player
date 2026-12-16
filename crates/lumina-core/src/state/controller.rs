@@ -31,6 +31,10 @@ use crate::storage::{
     Bookmark, FavoriteEntry, HistoryEntry, LibraryDb, LibraryFolder, LibraryItem, LibrarySortBy,
     PlaybackStatsSummary, PlaylistRecord, ResumeEntry, SAVED_QUEUE_NAME,
 };
+// --- Subtitle Study Tools ---
+use crate::subtitles::{
+    SubtitleCue, SubtitleDocument, SubtitleFormat, normalize_codepage, save_shifted_srt,
+};
 
 use super::{
     GlobalSearchHit, GlobalSearchKind, MAX_SUBTITLE_DELAY_SECS, PlayerSnapshot, PlayerState,
@@ -80,10 +84,18 @@ pub struct PlaybackController {
     pending_track_restore: Option<ResumeEntry>,
     pending_external_subtitles: Vec<PathBuf>,
     is_shutdown: bool,
+    // --- Subtitle Study Tools ---
+    loaded_subtitle: Option<LoadedSubtitle>,
     // --- Profiles & Workflow ---
     profile_overrides: Option<ProfileOverrides>,
     profile_manual_pin_uri: Option<String>,
     profile_stats_evaluated: bool,
+}
+
+// --- Subtitle Study Tools ---
+struct LoadedSubtitle {
+    path: PathBuf,
+    document: SubtitleDocument,
 }
 
 impl PlaybackController {
@@ -98,6 +110,8 @@ impl PlaybackController {
             pending_track_restore: None,
             pending_external_subtitles: Vec::new(),
             is_shutdown: false,
+            // --- Subtitle Study Tools ---
+            loaded_subtitle: None,
             // --- Profiles & Workflow ---
             profile_overrides: None,
             profile_manual_pin_uri: None,
@@ -266,6 +280,9 @@ impl PlaybackController {
         snapshot.stats = MediaStats::default();
         snapshot.hwdec_current = String::new();
         snapshot.is_favorite = false;
+        // --- Subtitle Study Tools ---
+        snapshot.sentence_repeat = false;
+        self.loaded_subtitle = None;
         self.state.pending_resume = None;
         self.state.last_persisted_position = 0.0;
         self.state.last_watch_position = None;
@@ -337,6 +354,17 @@ impl PlaybackController {
 
         self.state.playlist.select(index);
         let command = self.state.begin_load(item.source.clone(), start);
+        // --- Subtitle Study Tools ---
+        self.loaded_subtitle = None;
+        self.state.snapshot.sentence_repeat = false;
+        if self.config.subtitles.auto_load
+            && let MediaSource::LocalPath(path) = &item.source
+            && let Some(subtitle) = crate::playlist::discover_external_subtitles(path)
+                .into_iter()
+                .next()
+        {
+            self.load_external_subtitle_document(&subtitle);
+        }
         self.reload_bookmarks_for_source(&item.source);
         self.refresh_current_favorite();
         self.pending_track_restore = resume_entry
@@ -819,6 +847,8 @@ impl PlaybackController {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.to_string_lossy().into_owned());
+        // --- Subtitle Study Tools ---
+        self.load_external_subtitle_document(&path);
         let _ = self.send_command(PlaybackCommand::AddExternalSubtitle(path));
         vec![
             ControllerEvent::StateChanged,
@@ -1615,6 +1645,8 @@ impl PlaybackController {
         let _ = self.send_command(PlaybackCommand::SetAbLoop { a, b });
         self.state.snapshot.ab_loop_a = a;
         self.state.snapshot.ab_loop_b = b;
+        // --- Subtitle Study Tools ---
+        self.state.snapshot.sentence_repeat = false;
         vec![
             ControllerEvent::StateChanged,
             ControllerEvent::Osd(Self::ab_loop_message(a, b)),
@@ -3290,6 +3322,8 @@ impl PlaybackController {
         if is_media_loaded && !self.pending_external_subtitles.is_empty() {
             let subtitles = std::mem::take(&mut self.pending_external_subtitles);
             for subtitle in subtitles {
+                // --- Subtitle Study Tools ---
+                self.load_external_subtitle_document(&subtitle);
                 let _ = self.send_command(PlaybackCommand::AddExternalSubtitle(subtitle));
             }
         }
@@ -3748,5 +3782,299 @@ impl PlaybackController {
             tracing::warn!(%err, path = %path.display(), "failed to persist config");
         }
         self.backend.shutdown();
+    }
+}
+
+// ------------------------------------------------------------------
+// Subtitle Study Tools: transcript, sentence repeat, segment bookmarks,
+// encoding override and `.srt` delay write-back
+// ------------------------------------------------------------------
+
+impl PlaybackController {
+    fn load_external_subtitle_document(&mut self, path: &Path) {
+        let codepage = self.config.subtitles.codepage.clone();
+        let document = match SubtitleDocument::from_path(path, Some(&codepage)) {
+            Ok(document) => document,
+            Err(err) => {
+                tracing::warn!(%err, path = %path.display(), "failed to parse external subtitle");
+                SubtitleDocument {
+                    format: SubtitleFormat::from_path(path).unwrap_or(SubtitleFormat::Srt),
+                    cues: Vec::new(),
+                }
+            }
+        };
+        self.loaded_subtitle = Some(LoadedSubtitle {
+            path: path.to_path_buf(),
+            document,
+        });
+    }
+
+    /// Parsed document of the currently loaded external subtitle, if any.
+    pub fn subtitle_document(&self) -> Option<&SubtitleDocument> {
+        self.loaded_subtitle
+            .as_ref()
+            .map(|subtitle| &subtitle.document)
+    }
+
+    /// Path of the currently loaded external subtitle, if any.
+    pub fn loaded_subtitle_path(&self) -> Option<&Path> {
+        self.loaded_subtitle
+            .as_ref()
+            .map(|subtitle| subtitle.path.as_path())
+    }
+
+    /// Active subtitle cue index at the current playback position, accounting
+    /// for the live subtitle delay.
+    pub fn active_subtitle_cue_index(&self) -> Option<usize> {
+        let document = self.subtitle_document()?;
+        let position = self.state.snapshot.position - self.state.snapshot.subtitle_delay;
+        document.active_cue_index(position)
+    }
+
+    /// Active subtitle cue at the current playback position.
+    pub fn active_subtitle_cue(&self) -> Option<(usize, &SubtitleCue)> {
+        let document = self.subtitle_document()?;
+        let position = self.state.snapshot.position - self.state.snapshot.subtitle_delay;
+        document.active_cue(position)
+    }
+
+    fn active_subtitle_cue_range(&self) -> Option<(f64, f64, String)> {
+        let (_, cue) = self.active_subtitle_cue()?;
+        let delay = self.state.snapshot.subtitle_delay;
+        let start = (cue.start_secs + delay).max(0.0);
+        let end = (cue.end_secs + delay).max(start);
+        Some((start, end, cue.text.clone()))
+    }
+
+    /// Current manual subtitle codepage selection (`Auto` or explicit label).
+    pub fn subtitle_codepage(&self) -> &str {
+        &self.config.subtitles.codepage
+    }
+
+    /// Override external subtitle encoding and reload the subtitle live.
+    pub fn set_subtitle_codepage(&mut self, codepage: impl Into<String>) -> Vec<ControllerEvent> {
+        let normalized = normalize_codepage(&codepage.into());
+        self.config.subtitles.codepage = normalized.clone();
+        let path = self
+            .loaded_subtitle
+            .as_ref()
+            .map(|subtitle| subtitle.path.clone());
+        let _ = self.send_command(PlaybackCommand::SetSubtitleCodepage(normalized.clone()));
+        if let Some(path) = path {
+            self.load_external_subtitle_document(&path);
+        }
+        self.persist_config_best_effort();
+        vec![
+            ControllerEvent::StateChanged,
+            ControllerEvent::Osd(format!("Subtitle encoding: {normalized}")),
+        ]
+    }
+
+    /// Toggle Sentence Repeat (`Alt+R`), looping the active subtitle cue's
+    /// `[start, end]` interval through the A-B loop mechanism.
+    pub fn toggle_sentence_repeat(&mut self) -> Vec<ControllerEvent> {
+        if self.state.snapshot.sentence_repeat {
+            self.state.snapshot.sentence_repeat = false;
+            self.state.snapshot.ab_loop_a = None;
+            self.state.snapshot.ab_loop_b = None;
+            let _ = self.send_command(PlaybackCommand::SetAbLoop { a: None, b: None });
+            return vec![
+                ControllerEvent::StateChanged,
+                ControllerEvent::Osd("Sentence repeat off".into()),
+            ];
+        }
+        let Some((start, end, _)) = self.active_subtitle_cue_range() else {
+            return vec![
+                ControllerEvent::StateChanged,
+                ControllerEvent::Osd("No active subtitle cue".into()),
+            ];
+        };
+        let mut events = self.set_ab_loop(Some(start), Some(end));
+        self.state.snapshot.sentence_repeat = true;
+        for event in &mut events {
+            if let ControllerEvent::Osd(message) = event
+                && message.starts_with("A-B loop")
+            {
+                *message = format!(
+                    "Sentence repeat: {} – {}",
+                    format_duration(start),
+                    format_duration(end)
+                );
+            }
+        }
+        events
+    }
+
+    fn segment_auto_label(&self, start: f64, end: f64, cue_text: Option<&str>) -> String {
+        if let Some(text) = cue_text {
+            let first_line = text
+                .lines()
+                .map(str::trim)
+                .find(|line| !line.is_empty())
+                .unwrap_or("");
+            if !first_line.is_empty() {
+                let mut label: String = first_line.chars().take(48).collect();
+                if first_line.chars().count() > 48 {
+                    label.push('…');
+                }
+                return label;
+            }
+        }
+        if let Some(index) = self.state.snapshot.active_chapter_index()
+            && let Some(chapter) = self.state.snapshot.chapters.get(index)
+            && !chapter.title.trim().is_empty()
+            && start >= chapter.start_secs
+        {
+            return format!(
+                "{} · {} – {}",
+                chapter.title.trim(),
+                format_duration(start),
+                format_duration(end)
+            );
+        }
+        format!(
+            "Segment {} – {}",
+            format_duration(start),
+            format_duration(end)
+        )
+    }
+
+    /// Save a named segment bookmark from the active A-B loop, falling back to
+    /// the current subtitle cue interval.
+    pub fn add_segment_bookmark(&mut self, label: Option<String>) -> Vec<ControllerEvent> {
+        let Some(source) = self.state.snapshot.source.clone() else {
+            return vec![ControllerEvent::Osd("No media loaded".into())];
+        };
+        let duration = self.state.snapshot.duration;
+        let clamp_time = |value: f64| {
+            let mut value = if value.is_finite() {
+                value.max(0.0)
+            } else {
+                0.0
+            };
+            if duration > 0.0 {
+                value = value.min(duration);
+            }
+            value
+        };
+        let (mut start, mut end, cue_text) = if let (Some(a), Some(b)) =
+            (self.state.snapshot.ab_loop_a, self.state.snapshot.ab_loop_b)
+        {
+            let a = clamp_time(a);
+            let b = clamp_time(b);
+            if b >= a { (a, b, None) } else { (b, a, None) }
+        } else if let Some((start, end, text)) = self.active_subtitle_cue_range() {
+            (clamp_time(start), clamp_time(end), Some(text))
+        } else {
+            return vec![ControllerEvent::Osd(
+                "No A-B loop or active subtitle cue".into(),
+            )];
+        };
+        if end < start {
+            std::mem::swap(&mut start, &mut end);
+        }
+        let label = label
+            .map(|label| label.trim().to_string())
+            .filter(|label| !label.is_empty())
+            .unwrap_or_else(|| self.segment_auto_label(start, end, cue_text.as_deref()));
+        let note = cue_text.unwrap_or_default();
+        let uri = source.storage_uri();
+        match self
+            .db
+            .add_segment_bookmark(&uri, start, Some(end), &label, &note)
+        {
+            Ok(bookmark) => {
+                self.refresh_bookmarks();
+                vec![
+                    ControllerEvent::StateChanged,
+                    ControllerEvent::Osd(format!(
+                        "Segment bookmark added: {} [{} - {}]",
+                        bookmark.label,
+                        format_duration(bookmark.position_secs),
+                        format_duration(bookmark.end_secs.unwrap_or(bookmark.position_secs))
+                    )),
+                ]
+            }
+            Err(err) => vec![ControllerEvent::Osd(format!(
+                "Failed to add segment bookmark: {err}"
+            ))],
+        }
+    }
+
+    /// Load a saved segment bookmark as the active A-B loop.
+    pub fn load_segment_bookmark_as_ab_loop(&mut self, id: i64) -> Vec<ControllerEvent> {
+        let Some(bookmark) = self
+            .state
+            .snapshot
+            .bookmarks
+            .iter()
+            .find(|bookmark| bookmark.id == id)
+            .cloned()
+        else {
+            return vec![ControllerEvent::Osd("Bookmark not found".into())];
+        };
+        let Some(end_secs) = bookmark.end_secs else {
+            return vec![ControllerEvent::Osd("Bookmark is not a segment".into())];
+        };
+        if self.state.snapshot.source.is_none() {
+            return vec![ControllerEvent::Osd("No media loaded".into())];
+        }
+        self.set_ab_loop(Some(bookmark.position_secs), Some(end_secs))
+    }
+
+    /// True when an external `.srt` subtitle is loaded and a non-zero delay
+    /// can be written back into the file.
+    pub fn can_save_subtitle_delay(&self) -> bool {
+        self.state.snapshot.subtitle_delay.abs() > 1e-9
+            && self.loaded_subtitle.as_ref().is_some_and(|subtitle| {
+                subtitle
+                    .path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("srt"))
+            })
+    }
+
+    /// Atomically apply the current subtitle delay to the external `.srt`
+    /// file, reload it and reset `sub-delay` to `0.0`.
+    pub fn save_subtitle_delay_to_srt(&mut self) -> Vec<ControllerEvent> {
+        let delay = self.state.snapshot.subtitle_delay;
+        if delay.abs() <= 1e-9 {
+            return vec![ControllerEvent::Osd("Subtitle delay is zero".into())];
+        }
+        let Some(path) = self
+            .loaded_subtitle
+            .as_ref()
+            .map(|subtitle| subtitle.path.clone())
+        else {
+            return vec![ControllerEvent::Osd(
+                "No external .srt subtitle loaded".into(),
+            )];
+        };
+        let is_srt = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("srt"));
+        if !is_srt {
+            return vec![ControllerEvent::Osd(
+                "Save delay is only available for .srt subtitles".into(),
+            )];
+        }
+        match save_shifted_srt(&path, delay) {
+            Ok(()) => {
+                self.state.snapshot.subtitle_delay = 0.0;
+                let _ = self.send_command(PlaybackCommand::SetSubtitleDelay(0.0));
+                let codepage = self.config.subtitles.codepage.clone();
+                let _ = self.send_command(PlaybackCommand::SetSubtitleCodepage(codepage));
+                self.load_external_subtitle_document(&path);
+                vec![
+                    ControllerEvent::StateChanged,
+                    ControllerEvent::Osd(format!("Subtitle delay {delay:+.1}s saved to .srt")),
+                ]
+            }
+            Err(err) => vec![ControllerEvent::Osd(format!(
+                "Failed to save subtitle delay: {err}"
+            ))],
+        }
     }
 }

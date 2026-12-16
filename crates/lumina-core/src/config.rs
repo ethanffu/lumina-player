@@ -258,7 +258,7 @@ pub fn bg_opacity_to_mpv_color(opacity: f32) -> String {
 }
 
 /// Subtitle preferences applied to the libmpv engine and the subtitle menus.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SubtitleConfig {
     /// Primary subtitle font; falls back to a detected CJK font when missing.
@@ -292,6 +292,17 @@ pub struct SubtitleConfig {
     /// Preferred subtitle language list passed to libmpv `slang`
     /// (comma-separated, e.g. `zh,chs,chi,sc,en`).
     pub preferred_languages: String,
+    // --- Subtitle Study Tools ---
+    /// Secondary subtitle text color (`#RRGGBB` or `#AARRGGBB`).
+    pub secondary_color: String,
+    /// Secondary subtitle vertical position percentage (`0..=100`, default `10`).
+    pub secondary_pos: u8,
+    /// Secondary subtitle scale multiplier (`0.5..=2.5`, default `1.0`).
+    pub secondary_scale: f32,
+    /// Render secondary subtitles in bold weight.
+    pub secondary_bold: bool,
+    /// Optional OpenSubtitles REST API key stored under `[subtitles]`; never logged.
+    pub opensubtitles_api_key: Option<String>,
 }
 
 impl Default for SubtitleConfig {
@@ -312,7 +323,44 @@ impl Default for SubtitleConfig {
             bold: false,
             override_ass: false,
             preferred_languages: String::new(),
+            // --- Subtitle Study Tools ---
+            secondary_color: "#FFFFFF".to_string(),
+            secondary_pos: 10,
+            secondary_scale: 1.0,
+            secondary_bold: false,
+            opensubtitles_api_key: None,
         }
+    }
+}
+
+// --- Subtitle Study Tools ---
+impl std::fmt::Debug for SubtitleConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SubtitleConfig")
+            .field("font", &self.font)
+            .field("font_size", &self.font_size)
+            .field("secondary_font_size", &self.secondary_font_size)
+            .field("codepage", &self.codepage)
+            .field("delay_step", &self.delay_step)
+            .field("auto_load", &self.auto_load)
+            .field("scale", &self.scale)
+            .field("pos", &self.pos)
+            .field("color", &self.color)
+            .field("border_size", &self.border_size)
+            .field("border_color", &self.border_color)
+            .field("bg_opacity", &self.bg_opacity)
+            .field("bold", &self.bold)
+            .field("override_ass", &self.override_ass)
+            .field("preferred_languages", &self.preferred_languages)
+            .field("secondary_color", &self.secondary_color)
+            .field("secondary_pos", &self.secondary_pos)
+            .field("secondary_scale", &self.secondary_scale)
+            .field("secondary_bold", &self.secondary_bold)
+            .field(
+                "opensubtitles_api_key",
+                &self.opensubtitles_api_key.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
     }
 }
 
@@ -354,6 +402,22 @@ impl SubtitleConfig {
         }
         self.bg_opacity = ((self.bg_opacity.clamp(0.0, 0.85)) * 100.0).round() / 100.0;
         self.preferred_languages = normalize_language_codes(&self.preferred_languages);
+        // --- Subtitle Study Tools ---
+        self.secondary_color =
+            normalize_hex_color(&self.secondary_color, &defaults.secondary_color);
+        self.secondary_pos = self.secondary_pos.min(100);
+        if !self.secondary_scale.is_finite() {
+            self.secondary_scale = defaults.secondary_scale;
+        }
+        self.secondary_scale = ((self.secondary_scale.clamp(0.5, 2.5)) * 100.0).round() / 100.0;
+        if let Some(key) = &self.opensubtitles_api_key {
+            let trimmed = key.trim();
+            if trimmed.is_empty() {
+                self.opensubtitles_api_key = None;
+            } else if trimmed.len() != key.len() {
+                self.opensubtitles_api_key = Some(trimmed.to_string());
+            }
+        }
     }
 
     /// Libmpv `#AARRGGBB` `sub-back-color` derived from `bg_opacity`.
@@ -1039,6 +1103,8 @@ pub fn default_keybindings() -> BTreeMap<String, String> {
         ("toggle_deband", "shift-d"),
         ("open_media_info", "ctrl-i"),
         ("skip_chapter", "g"),
+        // --- Subtitle Study Tools ---
+        ("toggle_sentence_repeat", "alt-r"),
         // --- Video Crop, Export & Danmaku ---
         ("cycle_video_crop", "shift-c"),
         ("toggle_danmaku", "shift-n"),
@@ -1344,7 +1410,7 @@ mod tests {
         assert_eq!(defaults.keybinding("subtitle_scale_up"), Some("shift-g"));
         assert_eq!(defaults.keybinding("subtitle_scale_down"), Some("shift-f"));
         assert_eq!(defaults.keybinding("toggle_sleep_timer"), Some("ctrl-t"));
-        assert_eq!(defaults.resolved_keybindings().len(), 61);
+        assert_eq!(defaults.resolved_keybindings().len(), 62);
 
         let mut config = Config::default();
         config.keybindings.clear();
@@ -1361,7 +1427,7 @@ mod tests {
             resolved.get("add_bookmark").map(String::as_str),
             Some("ctrl-d")
         );
-        assert_eq!(resolved.len(), 61);
+        assert_eq!(resolved.len(), 62);
     }
 
     #[test]
@@ -1516,7 +1582,7 @@ mod tests {
         assert_eq!(config.keybinding("toggle_mini_player"), Some("ctrl-m"));
         assert_eq!(config.keybinding("global_search"), Some("ctrl-f"));
         assert_eq!(config.keybinding("toggle_favorite"), Some("h"));
-        assert_eq!(config.resolved_keybindings().len(), 61);
+        assert_eq!(config.resolved_keybindings().len(), 62);
     }
 
     #[test]
@@ -1711,7 +1777,7 @@ mod tests {
         assert_eq!(legacy.chapter_skip, ChapterSkipConfig::default());
         assert_eq!(legacy.chapter_skip.mode, SkipChapterMode::Prompt);
         let resolved = legacy.resolved_keybindings();
-        assert_eq!(resolved.len(), 61);
+        assert_eq!(resolved.len(), 62);
         assert_eq!(
             resolved.get("toggle_sub_visibility").map(String::as_str),
             Some("u")
@@ -1807,6 +1873,58 @@ mod tests {
             .collect();
         assert_eq!(names, vec!["A.hook", "b.glsl"]);
         assert!(discover_shader_files(&dir.path().join("missing")).is_empty());
+    }
+
+    #[test]
+    fn subtitle_study_config_validates_secondary_fields_and_redacts_api_key() {
+        let parsed = Config::from_toml_str(
+            r#"
+            [subtitles]
+            secondary_color = "not-a-color"
+            secondary_pos = 255
+            secondary_scale = 99.0
+            secondary_bold = true
+            opensubtitles_api_key = "  secret-key-value  "
+            "#,
+        )
+        .unwrap();
+        let defaults = SubtitleConfig::default();
+        assert_eq!(defaults.secondary_color, "#FFFFFF");
+        assert_eq!(defaults.secondary_pos, 10);
+        assert_eq!(defaults.secondary_scale, 1.0);
+        assert!(!defaults.secondary_bold);
+        assert_eq!(defaults.opensubtitles_api_key, None);
+        assert_eq!(parsed.subtitles.secondary_color, "#FFFFFF");
+        assert_eq!(parsed.subtitles.secondary_pos, 100);
+        assert_eq!(parsed.subtitles.secondary_scale, 2.5);
+        assert!(parsed.subtitles.secondary_bold);
+        assert_eq!(
+            parsed.subtitles.opensubtitles_api_key.as_deref(),
+            Some("secret-key-value")
+        );
+        let debug = format!("{parsed:?}");
+        assert!(!debug.contains("secret-key-value"));
+        assert!(debug.contains("redacted"));
+        assert_eq!(
+            Config::default().keybinding("toggle_sentence_repeat"),
+            Some("alt-r")
+        );
+
+        let mut clamped = Config::default();
+        clamped.subtitles.secondary_color = "#7dd3fc".into();
+        clamped.subtitles.secondary_pos = 5;
+        clamped.subtitles.secondary_scale = 0.1;
+        clamped.validate();
+        assert_eq!(clamped.subtitles.secondary_color, "#7DD3FC");
+        assert_eq!(clamped.subtitles.secondary_pos, 5);
+        assert_eq!(clamped.subtitles.secondary_scale, 0.5);
+        let serialized = clamped.to_toml_string().unwrap();
+        let reparsed = Config::from_toml_str(&serialized).unwrap();
+        assert_eq!(clamped, reparsed);
+
+        let empty_key =
+            Config::from_toml_str("[subtitles]\nopensubtitles_api_key = \"   \"\n").unwrap();
+        assert_eq!(empty_key.subtitles.opensubtitles_api_key, None);
     }
 
     // --- Video Crop, Export & Danmaku ---

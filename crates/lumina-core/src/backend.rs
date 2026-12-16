@@ -1155,6 +1155,9 @@ pub enum PlaybackCommand {
         audio: String,
         subtitle: String,
     },
+    // --- Subtitle Study Tools ---
+    /// Override the subtitle text codepage and reload external subtitles live.
+    SetSubtitleCodepage(String),
     // --- Video Crop, Export & Danmaku ---
     /// Apply or clear the labeled `@lumina_crop` video filter.
     SetVideoCrop(VideoCropMode),

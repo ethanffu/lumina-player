@@ -2887,6 +2887,196 @@ fn phase_6_controller_queue_sort_reverse_and_deduplicate_persist() {
     assert_eq!(h.controller.playlist().current_index(), Some(0));
 }
 
+// ------------------------------------------------------------------
+// Subtitle Study Tools
+// ------------------------------------------------------------------
+
+#[test]
+fn subtitle_study_transcript_sentence_repeat_encoding_and_delay_writeback() {
+    let dir = tempfile::tempdir().unwrap();
+    let media = media_file(dir.path(), "study.mp4");
+    let srt = dir.path().join("study.srt");
+    std::fs::write(
+        &srt,
+        "1\n00:00:01,000 --> 00:00:02,500\nHello\n\n2\n00:00:05,000 --> 00:00:06,000\nWorld\n",
+    )
+    .unwrap();
+    let mut h = Harness::new(config());
+    h.controller
+        .load_playlist_and_play(vec![MediaSource::LocalPath(media)], 0);
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "study.mp4",
+            120.0,
+            true,
+        )));
+    let _ = h.drain_commands();
+    h.controller.add_external_subtitle(srt.clone());
+    assert!(
+        h.drain_commands()
+            .contains(&PlaybackCommand::AddExternalSubtitle(srt.clone()))
+    );
+    assert_eq!(h.controller.subtitle_document().unwrap().cues.len(), 2);
+    h.controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 1.2,
+            duration: 120.0,
+        });
+    assert_eq!(h.controller.active_subtitle_cue_index(), Some(0));
+
+    let events = h.controller.toggle_sentence_repeat();
+    assert!(h.controller.snapshot().sentence_repeat);
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, ControllerEvent::Osd(message) if message.contains("Sentence repeat")))
+    );
+    let commands = h.drain_commands();
+    assert_eq!(commands.len(), 1);
+    match &commands[0] {
+        PlaybackCommand::SetAbLoop {
+            a: Some(a),
+            b: Some(b),
+        } => {
+            assert!((a - 1.0).abs() < 1e-6);
+            assert!((b - 2.5).abs() < 1e-6);
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+    let _ = h.controller.toggle_sentence_repeat();
+    assert!(!h.controller.snapshot().sentence_repeat);
+    assert_eq!(h.controller.snapshot().ab_loop_a, None);
+    assert_eq!(h.controller.snapshot().ab_loop_b, None);
+    assert!(
+        h.drain_commands()
+            .contains(&PlaybackCommand::SetAbLoop { a: None, b: None })
+    );
+
+    // Delay adjustment + atomic write-back into the external .srt.
+    h.controller.set_subtitle_delay(0.5);
+    let _ = h.drain_commands();
+    assert!(h.controller.can_save_subtitle_delay());
+    let events = h.controller.save_subtitle_delay_to_srt();
+    assert!(events.iter().any(
+        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("saved to .srt"))
+    ));
+    assert_eq!(h.controller.snapshot().subtitle_delay, 0.0);
+    let commands = h.drain_commands();
+    assert!(commands.contains(&PlaybackCommand::SetSubtitleDelay(0.0)));
+    let saved = std::fs::read_to_string(&srt).unwrap();
+    assert!(saved.contains("00:00:01,500 --> 00:00:03,000"));
+    assert!(saved.contains("00:00:05,500 --> 00:00:06,500"));
+    assert!((h.controller.subtitle_document().unwrap().cues[0].start_secs - 1.5).abs() < 1e-6);
+    assert!(!h.controller.can_save_subtitle_delay());
+
+    // Manual encoding override reloads the external subtitle parser.
+    let gbk_srt = dir.path().join("gbk.srt");
+    let (gbk_bytes, _, _) = encoding_rs::GB18030.encode("1\n00:00:00,000 --> 00:00:01,000\n你好\n");
+    std::fs::write(&gbk_srt, gbk_bytes.as_ref()).unwrap();
+    h.controller.add_external_subtitle(gbk_srt);
+    let _ = h.drain_commands();
+    let events = h.controller.set_subtitle_codepage("GBK");
+    assert_eq!(h.controller.subtitle_codepage(), "gb18030");
+    assert_eq!(
+        h.controller.subtitle_document().unwrap().cues[0].text,
+        "你好"
+    );
+    assert!(
+        h.drain_commands()
+            .contains(&PlaybackCommand::SetSubtitleCodepage("gb18030".into()))
+    );
+    assert!(events.iter().any(
+        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("encoding"))
+    ));
+}
+
+#[test]
+fn segment_bookmarks_from_ab_loop_and_cue_load_as_ab_loop() {
+    let dir = tempfile::tempdir().unwrap();
+    let media = media_file(dir.path(), "segment.mp4");
+    let srt = dir.path().join("segment.srt");
+    std::fs::write(
+        &srt,
+        "1\n00:00:10,000 --> 00:00:20,000\nStudy this sentence\n",
+    )
+    .unwrap();
+    let mut h = Harness::new(config());
+    h.controller
+        .load_playlist_and_play(vec![MediaSource::LocalPath(media)], 0);
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "segment.mp4",
+            120.0,
+            true,
+        )));
+    let _ = h.drain_commands();
+    h.controller.add_external_subtitle(srt);
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 12.0,
+            duration: 120.0,
+        });
+
+    // With no A-B loop, a segment bookmark uses the active subtitle cue.
+    let _ = h.controller.add_segment_bookmark(None);
+    let bookmarks = h.controller.snapshot().bookmarks.clone();
+    assert_eq!(bookmarks.len(), 1);
+    assert_eq!(bookmarks[0].label, "Study this sentence");
+    assert_eq!(bookmarks[0].note, "Study this sentence");
+    assert!((bookmarks[0].position_secs - 10.0).abs() < 1e-6);
+    assert_eq!(bookmarks[0].end_secs, Some(20.0));
+
+    // An explicit A-B loop takes priority and supports an explicit label.
+    h.controller.set_ab_loop(Some(11.0), Some(19.0));
+    let _ = h
+        .controller
+        .add_segment_bookmark(Some("  Loop drill  ".into()));
+    let bookmarks = h.controller.snapshot().bookmarks.clone();
+    assert_eq!(bookmarks.len(), 2);
+    let loop_bookmark = bookmarks
+        .iter()
+        .find(|bookmark| bookmark.label == "Loop drill")
+        .unwrap()
+        .clone();
+    assert_eq!(loop_bookmark.end_secs, Some(19.0));
+    assert_eq!(loop_bookmark.note, "");
+
+    let _ = h.drain_commands();
+    let events = h
+        .controller
+        .load_segment_bookmark_as_ab_loop(loop_bookmark.id);
+    assert!(events.iter().any(
+        |event| matches!(event, ControllerEvent::Osd(message) if message.starts_with("A-B loop"))
+    ));
+    assert_eq!(h.controller.snapshot().ab_loop_a, Some(11.0));
+    assert_eq!(h.controller.snapshot().ab_loop_b, Some(19.0));
+    assert!(h.drain_commands().iter().any(|command| matches!(
+        command,
+        PlaybackCommand::SetAbLoop {
+            a: Some(_),
+            b: Some(_)
+        }
+    )));
+
+    // Point bookmarks cannot be loaded as an A-B loop.
+    let point = h.controller.db().add_bookmark("/x", 5.0, "Point").unwrap();
+    let _ = h.controller.add_bookmark(None);
+    let point_now = h
+        .controller
+        .snapshot()
+        .bookmarks
+        .iter()
+        .find(|bookmark| bookmark.end_secs.is_none())
+        .cloned()
+        .unwrap();
+    assert_ne!(point.id, point_now.id);
+    let events = h.controller.load_segment_bookmark_as_ab_loop(point_now.id);
+    assert!(events.iter().any(
+        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("not a segment"))
+    ));
+}
+
 // --- Video Crop, Export & Danmaku ---
 #[test]
 fn phase_7_controller_crop_danmaku_and_contact_sheet_settings() {

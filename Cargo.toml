@@ -50,6 +50,8 @@ parking_lot = "0.12"
 crossbeam-channel = "0.5"
 encoding_rs = "0.8"
 clap = { version = "4", features = ["derive"] }
+# --- Subtitle Study Tools ---
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 # Async runtime & Linux desktop integration
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "sync", "time", "net", "io-util", "signal"] }

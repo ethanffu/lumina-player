@@ -156,6 +156,12 @@ pub struct PlayerView {
     viewport_token: u64,
     last_sleep_tick: Instant,
     shut_down: bool,
+    // --- Subtitle Study Tools ---
+    pub(crate) transcript_filter: gpui::Entity<InputState>,
+    _transcript_filter_subscription: Subscription,
+    pub(crate) transcript_scroll_handle: ScrollHandle,
+    pub(crate) last_active_transcript_cue: Option<usize>,
+    pub(crate) pending_subtitle_search_modal: bool,
     // --- Video Crop, Export & Danmaku ---
     pub(crate) danmaku: crate::danmaku_overlay::DanmakuOverlayState,
     pub(crate) active_export_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
@@ -250,6 +256,19 @@ impl PlayerView {
         });
         let favorites_filter_sub = cx.subscribe(
             &favorites_filter,
+            |_this, _, _: &gpui_component::input::InputEvent, cx| {
+                cx.notify();
+            },
+        );
+        // --- Subtitle Study Tools ---
+        let transcript_filter = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(i18n::translate(
+                initial_locale,
+                Key::TranscriptSearchPlaceholder,
+            ))
+        });
+        let transcript_filter_sub = cx.subscribe(
+            &transcript_filter,
             |_this, _, _: &gpui_component::input::InputEvent, cx| {
                 cx.notify();
             },
@@ -357,6 +376,12 @@ impl PlayerView {
             viewport_token: 0,
             last_sleep_tick: Instant::now(),
             shut_down: false,
+            // --- Subtitle Study Tools ---
+            transcript_filter,
+            _transcript_filter_subscription: transcript_filter_sub,
+            transcript_scroll_handle: ScrollHandle::new(),
+            last_active_transcript_cue: None,
+            pending_subtitle_search_modal: false,
             // --- Video Crop, Export & Danmaku ---
             danmaku: crate::danmaku_overlay::DanmakuOverlayState::new(),
             active_export_cancel: None,
@@ -1168,6 +1193,11 @@ impl Render for PlayerView {
             }))
             .on_action(cx.listener(|this, _: &SkipChapter, _, cx| {
                 let events = this.controller.skip_active_chapter();
+                this.apply_and_show(events, cx);
+            }))
+            // --- Subtitle Study Tools ---
+            .on_action(cx.listener(|this, _: &ToggleSentenceRepeat, _, cx| {
+                let events = this.controller.toggle_sentence_repeat();
                 this.apply_and_show(events, cx);
             }))
             // --- Video Crop, Export & Danmaku ---

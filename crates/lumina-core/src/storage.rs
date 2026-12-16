@@ -20,7 +20,10 @@ pub(crate) const SAVED_QUEUE_NAME: &str = "__lumina_saved_queue__";
 /// `app_state` key for the saved queue cursor.
 const QUEUE_CURSOR_KEY: &str = "saved_queue.current_index";
 /// Current schema version stored in `PRAGMA user_version`.
-const SCHEMA_VERSION: i64 = 4;
+///
+/// Subtitle study tools bump this to 5 with additive columns only; if a rebase
+/// later bumps it again the column-presence helper keeps migration lossless.
+const SCHEMA_VERSION: i64 = 5;
 
 /// Persisted resume data for a media source.
 #[derive(Debug, Clone, PartialEq)]
@@ -82,6 +85,11 @@ pub struct Bookmark {
     pub position_secs: f64,
     pub label: String,
     pub created_at: i64,
+    // --- Subtitle Study Tools ---
+    /// Optional inclusive end time for named segment bookmarks.
+    pub end_secs: Option<f64>,
+    /// Optional free-form note attached to the bookmark.
+    pub note: String,
 }
 
 /// A monitored local library folder.
@@ -217,6 +225,27 @@ fn now_millis() -> i64 {
         .unwrap_or(0)
 }
 
+// --- Subtitle Study Tools ---
+/// Idempotently add the segment bookmark columns (`end_secs`, `note`) to the
+/// `bookmarks` table. Safe to call on every startup and concurrent migrations.
+pub fn ensure_bookmark_segment_columns(conn: &Connection) -> Result<(), CoreError> {
+    let mut stmt = conn.prepare("PRAGMA table_info(bookmarks)")?;
+    let columns = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt);
+    if columns.is_empty() {
+        return Ok(());
+    }
+    if !columns.iter().any(|name| name == "end_secs") {
+        conn.execute_batch("ALTER TABLE bookmarks ADD COLUMN end_secs REAL;")?;
+    }
+    if !columns.iter().any(|name| name == "note") {
+        conn.execute_batch("ALTER TABLE bookmarks ADD COLUMN note TEXT NOT NULL DEFAULT '';")?;
+    }
+    Ok(())
+}
+
 /// Handle to the SQLite library database (`$XDG_DATA_HOME/lumina-player/library.db`).
 pub struct LibraryDb {
     conn: Connection,
@@ -245,6 +274,11 @@ impl LibraryDb {
 
     fn init(&self) -> Result<(), CoreError> {
         self.conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+        self.migrate()
+    }
+
+    /// Run all schema migrations (v1–v4 preserved verbatim, v5 additive).
+    fn migrate(&self) -> Result<(), CoreError> {
         let version: i64 = self
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -346,7 +380,7 @@ impl LibraryDb {
                 "#,
             )?;
         }
-        if version < SCHEMA_VERSION {
+        if version < 4 {
             let has_watch_col = self.has_column("playback_history", "total_watch_secs")?;
             if has_watch_col {
                 self.conn.execute_batch("PRAGMA user_version = 4;")?;
@@ -361,6 +395,15 @@ impl LibraryDb {
                     "#,
                 )?;
             }
+        }
+        // --- Subtitle Study Tools ---
+        // Unconditional column-presence migration: safe even if a parallel
+        // branch already added the columns or a rebase bumps SCHEMA_VERSION.
+        ensure_bookmark_segment_columns(&self.conn)?;
+        if version < SCHEMA_VERSION {
+            // Additive v5 migration; rebasing can bump this version cleanly
+            // without data loss because all changes are column additions.
+            self.conn.execute_batch("PRAGMA user_version = 5;")?;
         }
         Ok(())
     }
@@ -949,16 +992,33 @@ impl LibraryDb {
         position_secs: f64,
         label: &str,
     ) -> Result<Bookmark, CoreError> {
+        self.add_segment_bookmark(uri, position_secs, None, label, "")
+    }
+
+    // --- Subtitle Study Tools ---
+    /// Add a point or named segment bookmark with optional note.
+    pub fn add_segment_bookmark(
+        &self,
+        uri: &str,
+        position_secs: f64,
+        end_secs: Option<f64>,
+        label: &str,
+        note: &str,
+    ) -> Result<Bookmark, CoreError> {
         let position = if position_secs.is_finite() {
             position_secs.max(0.0)
         } else {
             0.0
         };
+        let end = end_secs.filter(|value| value.is_finite()).map(|value| {
+            let end = value.max(0.0);
+            if end < position { position } else { end }
+        });
         let now = now_millis();
         self.conn.execute(
-            "INSERT INTO bookmarks (uri, position_secs, label, created_at)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![uri, position, label, now],
+            "INSERT INTO bookmarks (uri, position_secs, label, created_at, end_secs, note)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![uri, position, label, now, end, note],
         )?;
         let id = self.conn.last_insert_rowid();
         Ok(Bookmark {
@@ -967,13 +1027,15 @@ impl LibraryDb {
             position_secs: position,
             label: label.to_string(),
             created_at: now,
+            end_secs: end,
+            note: note.to_string(),
         })
     }
 
     /// List bookmarks for `uri`, ordered by timestamp then insertion order.
     pub fn list_bookmarks(&self, uri: &str) -> Result<Vec<Bookmark>, CoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, uri, position_secs, label, created_at
+            "SELECT id, uri, position_secs, label, created_at, end_secs, note
              FROM bookmarks WHERE uri = ?1
              ORDER BY position_secs ASC, id ASC",
         )?;
@@ -984,6 +1046,8 @@ impl LibraryDb {
                 position_secs: row.get(2)?,
                 label: row.get(3)?,
                 created_at: row.get(4)?,
+                end_secs: row.get(5)?,
+                note: row.get(6)?,
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -994,6 +1058,15 @@ impl LibraryDb {
         self.conn.execute(
             "UPDATE bookmarks SET label = ?1 WHERE id = ?2",
             params![label, id],
+        )?;
+        Ok(())
+    }
+
+    /// Change the note of an existing bookmark.
+    pub fn set_bookmark_note(&self, id: i64, note: &str) -> Result<(), CoreError> {
+        self.conn.execute(
+            "UPDATE bookmarks SET note = ?1 WHERE id = ?2",
+            params![note, id],
         )?;
         Ok(())
     }
@@ -2078,7 +2151,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, SCHEMA_VERSION);
         assert_eq!(db.resume_position("/v3.mp4").unwrap(), Some(45.0));
         db.add_watch_time("/v3.mp4", "v3.mp4", 200.0, 120.5)
             .unwrap();
@@ -2224,6 +2297,154 @@ mod tests {
                 .len(),
             0
         );
+    }
+
+    #[test]
+    fn segment_bookmark_crud_and_note_round_trip() {
+        let db = LibraryDb::open_in_memory().unwrap();
+        let segment = db
+            .add_segment_bookmark(
+                "/movie.mkv",
+                10.0,
+                Some(20.5),
+                "Dialogue drill",
+                "Study line",
+            )
+            .unwrap();
+        assert_eq!(segment.end_secs, Some(20.5));
+        assert_eq!(segment.note, "Study line");
+        let listed = db.list_bookmarks("/movie.mkv").unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].end_secs, Some(20.5));
+        assert_eq!(listed[0].note, "Study line");
+
+        db.rename_bookmark(segment.id, "Renamed segment").unwrap();
+        db.set_bookmark_note(segment.id, "Updated note").unwrap();
+        let listed = db.list_bookmarks("/movie.mkv").unwrap();
+        assert_eq!(listed[0].label, "Renamed segment");
+        assert_eq!(listed[0].note, "Updated note");
+
+        // End before start is clamped to the start position; non-finite ends are dropped.
+        let clamped = db
+            .add_segment_bookmark("/movie.mkv", 30.0, Some(5.0), "Clamped", "")
+            .unwrap();
+        assert_eq!(clamped.end_secs, Some(30.0));
+        let point = db
+            .add_segment_bookmark("/movie.mkv", 5.0, Some(f64::NAN), "Point", "")
+            .unwrap();
+        assert_eq!(point.end_secs, None);
+        assert_eq!(point.note, "");
+
+        db.delete_bookmark(segment.id).unwrap();
+        let remaining = db.list_bookmarks("/movie.mkv").unwrap();
+        assert_eq!(remaining.len(), 2);
+        db.clear_bookmarks("/movie.mkv").unwrap();
+        assert!(db.list_bookmarks("/movie.mkv").unwrap().is_empty());
+    }
+
+    #[test]
+    fn schema_v4_migrates_to_v5_and_segment_columns_are_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                r#"
+                BEGIN;
+                CREATE TABLE playback_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    uri TEXT NOT NULL UNIQUE,
+                    title TEXT NOT NULL DEFAULT '',
+                    duration_secs REAL NOT NULL DEFAULT 0.0,
+                    last_position_secs REAL NOT NULL DEFAULT 0.0,
+                    last_audio_track INTEGER,
+                    last_sub_track INTEGER,
+                    last_secondary_sub_track INTEGER,
+                    play_count INTEGER NOT NULL DEFAULT 1,
+                    updated_at INTEGER NOT NULL,
+                    total_watch_secs REAL NOT NULL DEFAULT 0.0
+                );
+                CREATE TABLE playlists (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL UNIQUE,
+                    updated_at INTEGER NOT NULL
+                );
+                CREATE TABLE playlist_items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+                    position INTEGER NOT NULL,
+                    uri TEXT NOT NULL,
+                    title TEXT NOT NULL DEFAULT '',
+                    duration_secs REAL
+                );
+                CREATE TABLE app_state (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+                CREATE TABLE bookmarks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    uri TEXT NOT NULL,
+                    position_secs REAL NOT NULL,
+                    label TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL
+                );
+                CREATE TABLE library_folders (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    path TEXT NOT NULL UNIQUE,
+                    added_at INTEGER NOT NULL,
+                    last_scanned_at INTEGER
+                );
+                CREATE TABLE library_items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    folder_id INTEGER NOT NULL REFERENCES library_folders(id) ON DELETE CASCADE,
+                    uri TEXT NOT NULL UNIQUE,
+                    title TEXT NOT NULL DEFAULT '',
+                    artist TEXT,
+                    album TEXT,
+                    media_kind TEXT NOT NULL DEFAULT 'video',
+                    duration_secs REAL,
+                    file_size INTEGER,
+                    modified_at INTEGER,
+                    scanned_at INTEGER NOT NULL
+                );
+                CREATE TABLE favorites (
+                    uri TEXT PRIMARY KEY,
+                    title TEXT NOT NULL DEFAULT '',
+                    media_kind TEXT NOT NULL DEFAULT 'video',
+                    added_at INTEGER NOT NULL
+                );
+                INSERT INTO bookmarks (uri, position_secs, label, created_at)
+                VALUES ('/v4.mp4', 12.0, 'Legacy', 1700000000000);
+                PRAGMA user_version = 4;
+                COMMIT;
+                "#,
+            )
+            .unwrap();
+        }
+        let db = LibraryDb::open(&path).unwrap();
+        let version: i64 = db
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let legacy = db.list_bookmarks("/v4.mp4").unwrap();
+        assert_eq!(legacy.len(), 1);
+        assert_eq!(legacy[0].label, "Legacy");
+        assert_eq!(legacy[0].end_secs, None);
+        assert_eq!(legacy[0].note, "");
+
+        // Calling the helper directly repeatedly must be a no-op.
+        ensure_bookmark_segment_columns(&db.conn).unwrap();
+        ensure_bookmark_segment_columns(&db.conn).unwrap();
+        let segment = db
+            .add_segment_bookmark("/v4.mp4", 12.0, Some(18.0), "Study", "note")
+            .unwrap();
+        assert_eq!(segment.end_secs, Some(18.0));
+        assert_eq!(db.list_bookmarks("/v4.mp4").unwrap().len(), 2);
+
+        drop(db);
+        let db = LibraryDb::open(&path).unwrap();
+        assert_eq!(db.list_bookmarks("/v4.mp4").unwrap().len(), 2);
     }
 
     // --- Profiles & Workflow ---

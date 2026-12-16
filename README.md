@@ -727,6 +727,14 @@ gates before building release artifacts.
     all 61 actions with duplicate-chord warning badges and rejects oversized/invalid chords; verify
     a Phase 1–5 `config.toml` still loads with defaults.
 
+## Subtitle Study Tools
+
+- **Searchable Transcript sidebar**: a `Transcript` sidebar tab parses external `.srt`, `.vtt` and `.ass`/`.ssa` files (ASS override tags stripped) with automatic or manual UTF-8/UTF-16/GB18030/Big5/Shift-JIS/EUC-KR/Windows-1252 decoding. Cues update with live search, auto-scroll to the active line, click-to-seek and per-line clipboard copy. Press `Alt+R` (`toggle_sentence_repeat`) to loop the active cue's `[start, end]` as an A-B loop.
+- **Named segment bookmarks**: save the active A-B loop or current subtitle cue as a named segment bookmark (schema v5 adds `end_secs` and `note` through the idempotent `ensure_bookmark_segment_columns` migration). The Bookmarks menu shows `[start - end]` ranges with one-click Jump and **Load as A-B Loop**.
+- **Manual subtitle encoding override & `.srt` delay write-back**: quick encoding options (`Auto`, `UTF-8`, `GB18030`, `Big5`, `Shift-JIS`, `EUC-KR`, `Windows-1252`) in the Subtitles menu reload external subtitles live via `PlaybackCommand::SetSubtitleCodepage`. When an external `.srt` is loaded with a non-zero delay, **Save Delay to .srt** atomically shifts timestamps, reloads the file and resets `sub-delay` to `0.0`.
+- **Independent secondary subtitle styling**: `secondary_color`, `secondary_pos` (default `10`, clamped `0..=100`), `secondary_scale` (`0.5..=2.5`) and `secondary_bold` configure bilingual secondary subtitles in `Settings → Subtitles`; unsupported older libmpv properties warn gracefully.
+- **Online subtitle search & download**: `Modal::SubtitleSearch` searches OpenSubtitles REST API v1 with the 64-bit movie hash or filename fallback, displays filename/language/rating/downloads, and downloads the selected subtitle to the video folder (or `$XDG_DATA_HOME/lumina-player/subtitles/`) before loading it immediately. The optional `opensubtitles_api_key` lives under `[subtitles]` and is never logged; HTTP uses pure-Rust `ureq` with rustls and bounded timeouts.
+
 ## Playback Profiles & Workflow
 
 - **Playback profiles**: create named profiles with AND-matched conditions (`media_kind`,
@@ -752,7 +760,7 @@ gates before building release artifacts.
   actions. Linux uses existing `zbus` calls to `org.freedesktop.login1.Manager.Suspend(false)`
   and `org.freedesktop.ScreenSaver.Lock` / `org.freedesktop.login1.Session.Lock`; unavailable
   backends surface a non-fatal OSD message. `config.toml` remains backward-compatible and the
-  SQLite schema stays at v4.
+  SQLite schema extends additively to v5.
 
 ## License
 

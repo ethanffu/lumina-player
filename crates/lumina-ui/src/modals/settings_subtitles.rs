@@ -1,6 +1,8 @@
 use super::*;
 
 const CODEPAGES: &[&str] = &["uchardet", "utf-8", "gb18030", "big5", "shift_jis"];
+// --- Subtitle Study Tools ---
+const EXTRA_SUBTITLE_CODEPAGES: &[&str] = &["euc-kr", "windows-1252"];
 const DELAY_STEPS: &[f64] = &[0.05, 0.1, 0.25, 0.5];
 const SUB_COLOR_PRESETS: &[(&str, Key, u32)] = &[
     ("#FFFFFF", Key::SubColorWhite, 0xffffff),
@@ -12,6 +14,8 @@ const SUB_BORDER_SIZE_PRESETS: &[f32] = &[0.0, 1.5, 2.5, 4.0];
 const SUB_BG_OPACITY_PRESETS: &[f32] = &[0.0, 0.35, 0.60, 0.80];
 const SUB_SCALE_PRESETS: &[f32] = &[0.75, 1.0, 1.25, 1.5];
 const SUB_POS_PRESETS: &[u8] = &[85, 92, 100];
+// --- Subtitle Study Tools ---
+const SECONDARY_POS_PRESETS: &[u8] = &[5, 10, 15, 25];
 
 pub(crate) fn render_subtitles_tab(
     settings: &SettingsModal,
@@ -21,10 +25,12 @@ pub(crate) fn render_subtitles_tab(
 ) -> AnyElement {
     let codepages = CODEPAGES
         .iter()
+        .chain(EXTRA_SUBTITLE_CODEPAGES.iter())
         .copied()
         .enumerate()
         .map(|(index, codepage)| {
-            let selected = settings.subtitle_codepage == codepage;
+            let selected = lumina_core::normalize_codepage(&settings.subtitle_codepage)
+                == lumina_core::normalize_codepage(codepage);
             choice_button(("settings-codepage", index), codepage, selected, palette).on_click(
                 cx.listener(move |this, _, _, cx| {
                     if let Some(Modal::Settings(settings)) = &mut this.modal {
@@ -437,6 +443,154 @@ pub(crate) fn render_subtitles_tab(
                             cx.notify();
                         })),
                 ),
+        )
+        // --- Subtitle Study Tools ---
+        .child(section_label(i18n::translate(
+            locale,
+            Key::SettingsSecondaryColor,
+        )))
+        .child(
+            div().flex().flex_row().flex_wrap().gap(px(14.)).children(
+                SUB_COLOR_PRESETS
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .map(|(index, (hex, label_key, color_u32))| {
+                        let selected = settings.subtitle_secondary_color.eq_ignore_ascii_case(hex);
+                        div()
+                            .id(("settings-secondary-sub-color", index))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(3.))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(Modal::Settings(settings)) = &mut this.modal {
+                                    settings.subtitle_secondary_color = hex.to_string();
+                                }
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .size(px(24.))
+                                    .rounded_full()
+                                    .bg(rgb(color_u32))
+                                    .border_2()
+                                    .border_color(if selected {
+                                        palette.accent
+                                    } else {
+                                        hsla(0.0, 0.0, 1.0, 0.22)
+                                    })
+                                    .when(selected, |el| el.shadow_lg()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.))
+                                    .text_color(if selected { TEXT } else { TEXT_MUTED })
+                                    .child(i18n::translate(locale, label_key)),
+                            )
+                            .into_any_element()
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+        )
+        .child(section_label(i18n::translate(
+            locale,
+            Key::SettingsSecondaryPosition,
+        )))
+        .child(
+            div().flex().flex_row().flex_wrap().gap(px(6.)).children(
+                SECONDARY_POS_PRESETS
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .map(|(index, pos)| {
+                        let selected = settings.subtitle_secondary_pos == pos;
+                        choice_button(
+                            ("settings-secondary-sub-pos", index),
+                            format!("{pos}%"),
+                            selected,
+                            palette,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(Modal::Settings(settings)) = &mut this.modal {
+                                settings.subtitle_secondary_pos = pos;
+                            }
+                            cx.notify();
+                        }))
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+        )
+        .child(section_label(i18n::translate(
+            locale,
+            Key::SettingsSecondaryScale,
+        )))
+        .child(
+            div().flex().flex_row().flex_wrap().gap(px(6.)).children(
+                SUB_SCALE_PRESETS
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .map(|(index, scale)| {
+                        let selected = (settings.subtitle_secondary_scale - scale).abs() < 0.02;
+                        choice_button(
+                            ("settings-secondary-sub-scale", index),
+                            format!("{:.0}%", scale * 100.0),
+                            selected,
+                            palette,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(Modal::Settings(settings)) = &mut this.modal {
+                                settings.subtitle_secondary_scale = scale;
+                            }
+                            cx.notify();
+                        }))
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .py(px(2.))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(TEXT)
+                        .child(i18n::translate(locale, Key::SettingsSecondaryBold)),
+                )
+                .child(
+                    Switch::new("settings-secondary-sub-bold")
+                        .checked(settings.subtitle_secondary_bold)
+                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                            if let Some(Modal::Settings(settings)) = &mut this.modal {
+                                settings.subtitle_secondary_bold = *checked;
+                            }
+                            cx.notify();
+                        })),
+                ),
+        )
+        .child(section_label(i18n::translate(
+            locale,
+            Key::SettingsOpenSubtitles,
+        )))
+        .child(
+            div().w_full().child(
+                Input::new(&settings.opensubtitles_api_key_input)
+                    .w_full()
+                    .cleanable(true),
+            ),
+        )
+        .child(
+            div()
+                .text_size(px(10.5))
+                .text_color(TEXT_MUTED)
+                .child(i18n::translate(locale, Key::SettingsOpenSubtitlesHint)),
         )
         // --- Video Crop, Export & Danmaku ---
         .child(section_label(i18n::translate(locale, Key::DanmakuOverlay)))

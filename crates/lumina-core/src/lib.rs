@@ -26,6 +26,9 @@ pub mod profiles;
 pub mod state;
 pub mod storage;
 pub mod stream;
+// --- Subtitle Study Tools ---
+pub mod sub_search;
+pub mod subtitles;
 
 pub use backend::{
     AUDIO_DELAY_STEP_SECS, AspectRatio, AudioDeviceInfo, AudioEqPreset, AudioEqualizer,
@@ -98,8 +101,22 @@ pub use storage::{
     Bookmark, FavoriteEntry, HistoryEntry, LibraryDb, LibraryFolder, LibraryItem, LibrarySortBy,
     PlaybackStatsSummary, PlaylistRecord, ResumeEntry, TopPlayedItem,
 };
+// --- Subtitle Study Tools ---
+pub use storage::ensure_bookmark_segment_columns;
+// --- Subtitle Study Tools ---
 pub use stream::{
     StreamQuality, YTDL_TIMEOUT, build_mpv_http_headers, build_ytdl_raw_options,
     detect_ytdl_binary, format_custom_headers, parse_custom_headers, parse_ytdl_json,
     resolve_ytdl_playlist,
+};
+pub use sub_search::{
+    OpenSubtitlesDownload, OpenSubtitlesResult, SubtitleSearchClient, SubtitleSearchRequest,
+    compute_opensubtitles_hash, filename_search_query, parse_download_response,
+    parse_subtitle_search_response, subtitle_download_dir,
+};
+pub use subtitles::{
+    SUBTITLE_CODEPAGE_AUTO, SUBTITLE_CODEPAGE_OPTIONS, SubtitleCue, SubtitleDocument,
+    SubtitleFormat, active_cue_index, decode_subtitle_bytes, format_srt_timestamp,
+    load_subtitle_file, normalize_codepage, parse_ass, parse_srt, parse_subtitle_timestamp,
+    parse_vtt, save_shifted_srt, search_cues, shift_srt_timestamps, strip_ass_tags,
 };
