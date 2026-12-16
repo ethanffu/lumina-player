@@ -37,6 +37,8 @@ pub mod tray;
 #[cfg(target_os = "linux")]
 pub mod watcher;
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
@@ -53,7 +55,14 @@ pub enum PlatformCommand {
     Next,
     Previous,
     SeekRelativeMicros(i64),
+    /// Legacy untracked track-relative seek in microseconds.
     SetPositionMicros(i64),
+    /// Track-relative seek in microseconds that only applies while `track_id`
+    /// still matches the active snapshot's track identity.
+    SetPositionForTrackMicros {
+        track_id: u64,
+        position_micros: i64,
+    },
     /// Volume percentage `0.0..=150.0`.
     SetVolumePercent(f64),
     SetRate(f64),
@@ -177,6 +186,47 @@ pub fn source_from_arg(raw: &str) -> MediaSource {
         let normalized = std::fs::canonicalize(&path).unwrap_or(path);
         MediaSource::LocalPath(normalized)
     }
+}
+
+/// Stable identity for a track, including its CUE playback range.
+///
+/// Shared by MPRIS track IDs and UI command consumption so a queued seek
+/// cannot apply to a different track with the same source and title.
+pub fn track_identity(
+    source: Option<&MediaSource>,
+    title: &str,
+    track_range_start: Option<f64>,
+    track_range_end: Option<f64>,
+) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    source
+        .map(MediaSource::storage_uri)
+        .unwrap_or_default()
+        .hash(&mut hasher);
+    title.hash(&mut hasher);
+    track_range_start.map(f64::to_bits).hash(&mut hasher);
+    track_range_end.map(f64::to_bits).hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Track identity token for a player snapshot.
+pub fn snapshot_track_identity(snapshot: &PlayerSnapshot) -> u64 {
+    track_identity(
+        snapshot.source.as_ref(),
+        &snapshot.title,
+        snapshot.track_range_start,
+        snapshot.track_range_end,
+    )
+}
+
+/// Resolve a track-scoped relative seek in microseconds against the current
+/// snapshot, returning `None` when playback has moved to another track.
+pub fn track_position_relative_secs(
+    snapshot: &PlayerSnapshot,
+    track_id: u64,
+    position_micros: i64,
+) -> Option<f64> {
+    (snapshot_track_identity(snapshot) == track_id).then_some(position_micros as f64 / 1_000_000.0)
 }
 
 /// Combined Linux desktop integration handle used by the UI.
@@ -454,6 +504,78 @@ mod tests {
         assert_eq!(
             repeat_mode_for_loop_status(LoopStatus::Playlist),
             RepeatMode::RepeatAll
+        );
+    }
+
+    fn queued_cue_snapshot(start: f64, end: f64, position: f64) -> PlayerSnapshot {
+        PlayerSnapshot {
+            source: Some(MediaSource::Uri("file:///music/album.flac".into())),
+            title: "Same Title".into(),
+            position,
+            duration: 300.0,
+            track_range_start: Some(start),
+            track_range_end: Some(end),
+            ..PlayerSnapshot::default()
+        }
+    }
+
+    #[test]
+    fn track_scoped_set_position_is_ignored_after_same_file_track_advance() {
+        let track_a = queued_cue_snapshot(60.0, 120.0, 75.0);
+        let track_b = queued_cue_snapshot(120.0, 180.0, 125.0);
+        let track_a_id = snapshot_track_identity(&track_a);
+        let track_b_id = snapshot_track_identity(&track_b);
+        assert_ne!(track_a_id, track_b_id);
+
+        // Command queued while A was current, consumed after playback reached B.
+        let command = PlatformCommand::SetPositionForTrackMicros {
+            track_id: track_a_id,
+            position_micros: 12_500_000,
+        };
+        let PlatformCommand::SetPositionForTrackMicros {
+            track_id,
+            position_micros,
+        } = command
+        else {
+            unreachable!();
+        };
+        assert_eq!(
+            track_position_relative_secs(&track_b, track_id, position_micros),
+            None
+        );
+        assert_eq!(
+            track_position_relative_secs(&track_a, track_id, position_micros),
+            Some(12.5)
+        );
+    }
+
+    #[test]
+    fn track_scoped_set_position_applies_to_matching_and_ordinary_tracks() {
+        let ordinary = PlayerSnapshot {
+            source: Some(MediaSource::Uri("https://example.com/song.flac".into())),
+            title: "Ordinary Song".into(),
+            position: 10.0,
+            duration: 200.0,
+            ..PlayerSnapshot::default()
+        };
+        let ordinary_id = snapshot_track_identity(&ordinary);
+        assert_eq!(
+            track_position_relative_secs(&ordinary, ordinary_id, 42_000_000),
+            Some(42.0)
+        );
+
+        let cue = queued_cue_snapshot(60.0, 120.0, 75.0);
+        let cue_id = snapshot_track_identity(&cue);
+        assert_eq!(
+            track_position_relative_secs(&cue, cue_id, 7_500_000),
+            Some(7.5)
+        );
+
+        let mut changed_title = cue.clone();
+        changed_title.title = "Other Title".into();
+        assert_eq!(
+            track_position_relative_secs(&changed_title, cue_id, 7_500_000),
+            None
         );
     }
 }

@@ -1340,6 +1340,17 @@ impl PlayerView {
             PlatformCommand::SetPositionMicros(micros) => {
                 self.controller.seek_absolute(micros as f64 / 1_000_000.0)
             }
+            PlatformCommand::SetPositionForTrackMicros {
+                track_id,
+                position_micros,
+            } => match lumina_platform::track_position_relative_secs(
+                self.controller.snapshot(),
+                track_id,
+                position_micros,
+            ) {
+                Some(seconds) => self.controller.seek_track_relative(seconds),
+                None => Vec::new(),
+            },
             PlatformCommand::SetVolumePercent(percent) => self.controller.set_volume(percent),
             PlatformCommand::SetRate(rate) => self.controller.set_speed(rate),
             PlatformCommand::SetLoopStatus(status) => {

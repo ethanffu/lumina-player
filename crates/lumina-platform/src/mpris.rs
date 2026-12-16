@@ -3,8 +3,6 @@
 //! and remote Play/Pause/Next/Previous/Seek/SetPosition/Volume/Rate/OpenUri
 //! routed back to the UI as [`PlatformCommand`]s.
 
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 use std::thread::{self, JoinHandle};
 
 use crossbeam_channel::Sender;
@@ -17,7 +15,7 @@ use tokio::sync::mpsc;
 
 use lumina_core::{MediaSource, PlaybackStatus, PlayerSnapshot, Playlist, RepeatMode};
 
-use crate::{LoopStatus as PlatformLoopStatus, PlatformCommand, PlatformError};
+use crate::{LoopStatus as PlatformLoopStatus, PlatformCommand, PlatformError, track_identity};
 
 /// Bus-name suffix; the exported name is `org.mpris.MediaPlayer2.lumina_player`.
 pub const BUS_NAME_SUFFIX: &str = "lumina_player";
@@ -217,21 +215,26 @@ pub fn secs_to_time(secs: f64) -> Time {
     }
 }
 
+const TRACK_ID_PREFIX: &str = "/io/github/lumina_player/track/";
+
 /// Stable D-Bus object path for the current track (`/io/github/lumina_player/track/<hash>`).
 pub fn track_id_for(state: &MprisState) -> TrackId {
-    let mut hasher = DefaultHasher::new();
-    state
-        .source
-        .as_ref()
-        .map(MediaSource::storage_uri)
-        .unwrap_or_default()
-        .hash(&mut hasher);
-    state.title.hash(&mut hasher);
-    state.track_range_start.map(f64::to_bits).hash(&mut hasher);
-    state.track_range_end.map(f64::to_bits).hash(&mut hasher);
-    let hash = hasher.finish();
-    let path = format!("/io/github/lumina_player/track/{hash:016x}");
+    let hash = track_identity(
+        state.source.as_ref(),
+        &state.title,
+        state.track_range_start,
+        state.track_range_end,
+    );
+    let path = format!("{TRACK_ID_PREFIX}{hash:016x}");
     TrackId::try_from(path.as_str()).unwrap_or(TrackId::NO_TRACK)
+}
+
+fn track_identity_from_id(track_id: &TrackId) -> Option<u64> {
+    let hex = track_id.as_str().strip_prefix(TRACK_ID_PREFIX)?;
+    if hex.len() != 16 {
+        return None;
+    }
+    u64::from_str_radix(hex, 16).ok()
 }
 
 /// Build the MPRIS metadata map for the current state.
@@ -438,8 +441,8 @@ fn set_position_is_for_current_track(current: Option<TrackId>, requested: &Track
     }
 }
 
-/// Translate an MPRIS SetPosition call into a track-relative microsecond
-/// command for the current track, ignoring requests targeting stale tracks.
+/// Translate an MPRIS SetPosition call into a track-scoped relative
+/// microsecond command, ignoring requests targeting stale tracks.
 fn set_position_command(
     current: Option<TrackId>,
     requested: &TrackId,
@@ -448,7 +451,11 @@ fn set_position_command(
     if !set_position_is_for_current_track(current, requested) {
         return None;
     }
-    Some(PlatformCommand::SetPositionMicros(position.as_micros()))
+    let track_id = track_identity_from_id(requested)?;
+    Some(PlatformCommand::SetPositionForTrackMicros {
+        track_id,
+        position_micros: position.as_micros(),
+    })
 }
 
 fn connect_commands(player: &Player, commands: Sender<PlatformCommand>) {
@@ -852,7 +859,69 @@ mod tests {
         );
         assert_eq!(
             set_position_command(Some(current_id.clone()), &current_id, position),
-            Some(PlatformCommand::SetPositionMicros(12_500_000))
+            Some(PlatformCommand::SetPositionForTrackMicros {
+                track_id: crate::snapshot_track_identity(&cue_snapshot(120.0, Some(180.0), 125.0)),
+                position_micros: 12_500_000,
+            })
+        );
+    }
+
+    #[test]
+    fn queued_set_position_from_previous_cue_track_is_ignored_after_advance() {
+        let playlist = Playlist::new();
+        let track_a = cue_snapshot(60.0, Some(120.0), 75.0);
+        let track_b = cue_snapshot(120.0, Some(180.0), 125.0);
+        assert_eq!(track_a.source, track_b.source);
+        assert_eq!(track_a.title, track_b.title);
+
+        let state_a = MprisState::from_snapshot(&track_a, &playlist);
+        let track_a_id = track_id_for(&state_a);
+        assert_eq!(
+            track_identity_from_id(&track_a_id),
+            Some(crate::snapshot_track_identity(&track_a))
+        );
+        let command = set_position_command(
+            Some(track_a_id.clone()),
+            &track_a_id,
+            Time::from_micros(12_500_000),
+        )
+        .expect("request for current track A");
+        let PlatformCommand::SetPositionForTrackMicros {
+            track_id,
+            position_micros,
+        } = command
+        else {
+            panic!("expected track-scoped SetPosition command");
+        };
+
+        // Playback advances to B before the queued command is consumed.
+        assert_eq!(
+            crate::track_position_relative_secs(&track_b, track_id, position_micros),
+            None
+        );
+        assert_eq!(
+            crate::track_position_relative_secs(&track_a, track_id, position_micros),
+            Some(12.5)
+        );
+
+        let ordinary = snapshot();
+        let ordinary_id = track_id_for(&MprisState::from_snapshot(&ordinary, &playlist));
+        let ordinary_command = set_position_command(
+            Some(ordinary_id.clone()),
+            &ordinary_id,
+            Time::from_micros(5_000_000),
+        )
+        .expect("request for ordinary track");
+        let PlatformCommand::SetPositionForTrackMicros {
+            track_id,
+            position_micros,
+        } = ordinary_command
+        else {
+            panic!("expected track-scoped SetPosition command");
+        };
+        assert_eq!(
+            crate::track_position_relative_secs(&ordinary, track_id, position_micros),
+            Some(5.0)
         );
     }
 }
