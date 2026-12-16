@@ -8,9 +8,9 @@
 //! - Reserved exports pair [`reserve_export_file_path`] /
 //!   [`reserve_contact_sheet_file_path`] with
 //!   [`run_ffmpeg_export_reserved_with_progress`] or
-//!   [`run_contact_sheet_export_reserved`]. The [`ExportReservation`] owns an
-//!   atomically created placeholder and verifies its file identity before
-//!   publication or cleanup.
+//!   [`run_contact_sheet_export_reserved`]. The [`ExportReservation`] retains
+//!   the open file handle from exclusive creation, rejects symlink or modified
+//!   replacements, and verifies handle identity before publication or cleanup.
 //! - Raw exports pair caller-selected output paths with
 //!   [`run_ffmpeg_export`], [`run_ffmpeg_export_with_progress`],
 //!   [`run_contact_sheet_export`], or [`compose_contact_sheet_png`]. These use
@@ -29,6 +29,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 use image::{ImageFormat, Rgba, RgbaImage};
+use same_file::Handle as FileHandle;
 use serde::{Deserialize, Serialize};
 
 use crate::config::screenshot_timestamp;
@@ -249,86 +250,24 @@ fn unique_output_candidate(directory: &Path, stem: &str, extension: &str, suffix
     }
 }
 
-#[cfg(unix)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FileIdentity {
-    dev: u64,
-    ino: u64,
-}
-
-#[cfg(windows)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FileIdentity {
-    volume_serial: Option<u32>,
-    file_index: Option<u64>,
-}
-
-#[cfg(not(any(unix, windows)))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FileIdentity;
-
-impl FileIdentity {
-    fn from_metadata(metadata: &std::fs::Metadata) -> Option<Self> {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            Some(Self {
-                dev: metadata.dev(),
-                ino: metadata.ino(),
-            })
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            Some(Self {
-                volume_serial: metadata.volume_serial_number(),
-                file_index: metadata.file_index(),
-            })
-        }
-        #[cfg(not(any(unix, windows)))]
-        {
-            let _ = metadata;
-            None
-        }
-    }
-
-    fn is_valid(self) -> bool {
-        #[cfg(unix)]
-        {
-            true
-        }
-        #[cfg(windows)]
-        {
-            self.file_index.is_some()
-        }
-        #[cfg(not(any(unix, windows)))]
-        {
-            false
-        }
-    }
-
-    fn matches_metadata(self, metadata: &std::fs::Metadata) -> bool {
-        metadata.is_file()
-            && metadata.len() == 0
-            && self.is_valid()
-            && Self::from_metadata(metadata).is_some_and(|current| current == self)
-    }
-}
-
 /// An atomically reserved output path whose empty placeholder is removed only
 /// if it is still the same file that was created by the reservation.
+///
+/// The open handle from exclusive creation stays alive for the reservation's
+/// lifetime. On Unix this prevents inode reuse after unlink, so a directly
+/// recreated path is detectable even when it is also an empty regular file.
 #[derive(Debug)]
 pub struct ExportReservation {
     path: PathBuf,
-    identity: FileIdentity,
+    owner: FileHandle,
     armed: bool,
 }
 
 impl ExportReservation {
-    fn new(path: PathBuf, identity: FileIdentity) -> Self {
+    fn new(path: PathBuf, owner: FileHandle) -> Self {
         Self {
             path,
-            identity,
+            owner,
             armed: true,
         }
     }
@@ -342,13 +281,20 @@ impl ExportReservation {
     }
 
     fn owns_current_placeholder(&self) -> bool {
-        std::fs::symlink_metadata(&self.path)
-            .is_ok_and(|metadata| self.identity.matches_metadata(&metadata))
+        let Ok(metadata) = std::fs::symlink_metadata(&self.path) else {
+            return false;
+        };
+        if !metadata.file_type().is_file() || metadata.len() != 0 {
+            return false;
+        }
+        FileHandle::from_path(&self.path).is_ok_and(|current| current == self.owner)
     }
 }
 
 impl Drop for ExportReservation {
     fn drop(&mut self) {
+        // Ownership verification and unlink are separate filesystem
+        // operations; a replacement racing between them is not prevented.
         if self.armed && self.owns_current_placeholder() {
             let _ = std::fs::remove_file(&self.path);
         }
@@ -369,27 +315,13 @@ fn reserve_unique_output_path(
             .create_new(true)
             .open(&candidate)
         {
-            Ok(file) => {
-                let metadata = match file.metadata() {
-                    Ok(metadata) => metadata,
-                    Err(err) => {
-                        drop(file);
-                        let _ = std::fs::remove_file(&candidate);
-                        return Err(ExportError::Io(err));
-                    }
-                };
-                let Some(identity) =
-                    FileIdentity::from_metadata(&metadata).filter(|id| id.is_valid())
-                else {
-                    drop(file);
+            Ok(file) => match FileHandle::from_file(file) {
+                Ok(owner) => return Ok(ExportReservation::new(candidate, owner)),
+                Err(err) => {
                     let _ = std::fs::remove_file(&candidate);
-                    return Err(ExportError::Io(std::io::Error::new(
-                        std::io::ErrorKind::Unsupported,
-                        "file identity is unavailable for export reservation",
-                    )));
-                };
-                return Ok(ExportReservation::new(candidate, identity));
-            }
+                    return Err(ExportError::Io(err));
+                }
+            },
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
                 suffix = suffix.checked_add(1).ok_or_else(|| {
                     ExportError::InvalidRequest(format!(
@@ -807,6 +739,8 @@ fn publish_reserved_output(
     file: tempfile::NamedTempFile,
     reservation: &mut ExportReservation,
 ) -> Result<(), ExportError> {
+    // Ownership verification and persist are separate filesystem operations;
+    // a replacement racing between them is not prevented.
     if !reservation.armed || !reservation.owns_current_placeholder() {
         return Err(ExportError::Io(std::io::Error::new(
             std::io::ErrorKind::AlreadyExists,
@@ -1835,6 +1769,94 @@ mod tests {
             reserve_export_file_path(dir.path(), "Clip", ExportFormat::CopyVideo, time).unwrap();
         let output = reservation.path().to_path_buf();
         replace_with_empty_file(&output);
+        let request = ExportRequest {
+            input: dir.path().join("input.mkv"),
+            output: output.clone(),
+            start_secs: 0.0,
+            end_secs: 1.0,
+            format: ExportFormat::CopyVideo,
+        };
+        let result = run_ffmpeg_export_reserved_with_progress(
+            &script,
+            &request,
+            reservation,
+            Duration::from_secs(5),
+            &AtomicBool::new(false),
+            |_| {},
+        );
+        assert!(matches!(result, Err(ExportError::Io(_))));
+        assert!(output.is_file());
+        assert_eq!(std::fs::metadata(&output).unwrap().len(), 0);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    fn unlink_and_recreate_empty_file(path: &Path) {
+        std::fs::remove_file(path).unwrap();
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .unwrap();
+        drop(file);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_preserves_directly_unlinked_and_recreated_empty_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let reservation =
+            reserve_export_file_path(dir.path(), "Clip", ExportFormat::CopyVideo, time).unwrap();
+        let output = reservation.path().to_path_buf();
+        unlink_and_recreate_empty_file(&output);
+        drop(reservation);
+        assert!(output.is_file());
+        assert_eq!(std::fs::metadata(&output).unwrap().len(), 0);
+
+        let reservation =
+            reserve_export_file_path(dir.path(), "Clip", ExportFormat::CopyVideo, time).unwrap();
+        let output = reservation.path().to_path_buf();
+        unlink_and_recreate_empty_file(&output);
+        let request = ExportRequest {
+            input: dir.path().join("input.mkv"),
+            output: output.clone(),
+            start_secs: 0.0,
+            end_secs: 1.0,
+            format: ExportFormat::CopyVideo,
+        };
+        let result = run_ffmpeg_export_reserved_with_progress(
+            &dir.path().join("missing"),
+            &request,
+            reservation,
+            Duration::from_secs(1),
+            &AtomicBool::new(true),
+            |_| {},
+        );
+        assert!(matches!(result, Err(ExportError::Cancelled)));
+        assert!(output.is_file());
+        assert_eq!(std::fs::metadata(&output).unwrap().len(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn publication_rejects_directly_unlinked_and_recreated_empty_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-ffmpeg.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nout=\"\"\nfor last do out=\"$last\"; done\n\
+             printf 'encoded' > \"${out#file:}\"\n",
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+        let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let reservation =
+            reserve_export_file_path(dir.path(), "Clip", ExportFormat::CopyVideo, time).unwrap();
+        let output = reservation.path().to_path_buf();
+        unlink_and_recreate_empty_file(&output);
         let request = ExportRequest {
             input: dir.path().join("input.mkv"),
             output: output.clone(),

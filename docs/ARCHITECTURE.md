@@ -61,6 +61,28 @@ reuse the state machine, playlist, SQLite storage, metadata and configuration un
    generation counter and calls `cx.notify()` only when a new frame or state change arrived, so a
    paused or idle player performs zero uploads.
 
+### Export pipeline and output reservations
+
+- `lumina-core/src/export.rs` builds ffmpeg export commands with `-progress pipe:1 -nostats` and
+  parses `out_time_us`, `out_time_ms` and `progress=end` incrementally on a reader thread. Progress
+  callbacks receive clamped `0.0..=1.0` fractions; the export modal polls them into a live
+  percentage bar.
+- Output ownership uses `ExportReservation` from `reserve_export_file_path` or
+  `reserve_contact_sheet_file_path`. The reservation atomically creates an empty placeholder with
+  `create_new`, retains the open `same-file` handle for its lifetime, and compares path handles
+  after rejecting symlinks and non-empty or modified files before publication or cleanup.
+  Ownership verification and the following unlink/rename are separate filesystem operations, so a
+  concurrent replacement racing between verification and publication/cleanup remains a residual
+  check-to-rename race.
+- Migration note: the public `export_file_path` and `contact_sheet_file_path` helpers were removed
+  because they returned unowned empty placeholders that could leak and were incompatible with the
+  raw noclobber runners. Use `reserve_export_file_path` with
+  `run_ffmpeg_export_reserved_with_progress`, or `reserve_contact_sheet_file_path` with
+  `run_contact_sheet_export_reserved`. Keep `run_ffmpeg_export`,
+  `run_ffmpeg_export_with_progress`, `run_contact_sheet_export` and `compose_contact_sheet_png`
+  for caller-selected paths; they publish with noclobber semantics and must not receive a reserved
+  placeholder.
+
 ### Linux desktop integration
 
 - **MPRIS2** (`org.mpris.MediaPlayer2.lumina_player`): PlaybackStatus, Metadata (title, artist,

@@ -201,11 +201,16 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
   an Export Clip modal pre-filled from the active A-B loop or current position ±5 s. Formats:
   lossless `-c copy` MKV clip, audio-only MKA, animated GIF (`split` + `palettegen`/`paletteuse`),
   and animated WebP (`libwebp`). The optional `ffmpeg` CLI is auto-detected (with an optional
-  `[export].ffmpeg_path`), exports run on GPUI's background executor with bounded timeout,
-  cooperative cancel and OSD completion/error feedback, writing sanitized collision-free paths
-  under `[export].directory`. Clips and contact sheets are written to temporary files and never
-  replace an existing destination. Contact sheets (`3x3`, `4x4`, `5x5`) sample evenly spaced frames
-  with ffmpeg and composite a PNG with header info and per-tile timestamps via the `image` crate.
+  `[export].ffmpeg_path`), exports stream ffmpeg `-progress pipe:1` updates into a live percentage
+  progress bar and run on GPUI's background executor with bounded timeout, cooperative cancel and
+  OSD completion/error feedback, writing sanitized collision-free paths under
+  `[export].directory`. Clips and contact sheets reserve empty placeholders atomically through
+  `ExportReservation` (`reserve_export_file_path` / `reserve_contact_sheet_file_path` paired with
+  the reserved runners) and write through temporary files without replacing existing
+  destinations; the removed `export_file_path` / `contact_sheet_file_path` helpers and their
+  migration are documented in `docs/ARCHITECTURE.md`. Contact sheets (`3x3`, `4x4`, `5x5`) sample
+  evenly spaced frames with ffmpeg and composite a PNG with header info and per-tile timestamps
+  via the `image` crate.
 - **Local danmaku overlay**: parses Bilibili XML (`<d p="time,mode,size,color,...">text</d>`)
   and simple JSON arrays/objects with UTF-8/GB18030 decoding and XML entity unescaping; auto-loads
   sidecar `<video-stem>.xml` when enabled, supports a manual picker and drag-and-drop `.xml`, and

@@ -3625,6 +3625,7 @@ dependencies = [
  "libc",
  "lofty",
  "rusqlite",
+ "same-file",
  "serde",
  "serde_json",
  "tempfile",
