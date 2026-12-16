@@ -133,6 +133,7 @@ pub struct PlayerView {
     _library_tag_input_subscription: Subscription,
     pub(crate) stage_gestures: crate::gestures::StageGestures,
     pub(crate) window_hidden_in_tray: bool,
+    _window_activation_subscription: Subscription,
     last_notified_source: Option<String>,
     last_watched_folders: Vec<PathBuf>,
     pub(crate) favorites: Vec<FavoriteEntry>,
@@ -160,6 +161,7 @@ pub struct PlayerView {
     pub(crate) show_lyrics: bool,
     // --- Audiophile Engine ---
     pub(crate) lyrics_fetching: bool,
+    pub(crate) lyrics_fetch_token: u64,
     pub(crate) last_lyric_index: Option<usize>,
     lyrics_scroll_handle: ScrollHandle,
 
@@ -183,6 +185,8 @@ pub struct PlayerView {
     pub(crate) transcript_scroll_handle: ScrollHandle,
     pub(crate) last_active_transcript_cue: Option<usize>,
     pub(crate) pending_subtitle_search_modal: bool,
+    pub(crate) subtitle_search_generation: u64,
+    pub(crate) subtitle_operation_token: u64,
     // --- Video Crop, Export & Danmaku ---
     pub(crate) danmaku: crate::danmaku_overlay::DanmakuOverlayState,
     pub(crate) active_export_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
@@ -312,16 +316,28 @@ impl PlayerView {
                 if this.shut_down {
                     return true;
                 }
-                if this.controller.config().appearance.close_to_tray {
-                    this.hide_to_tray(window, cx);
-                    false
-                } else {
-                    this.shutdown(Some(window));
-                    true
+                match actions::close_request_action(
+                    this.controller.config().appearance.close_to_tray,
+                ) {
+                    actions::CloseRequest::HideToTray => {
+                        this.hide_to_tray(window, cx);
+                        false
+                    }
+                    actions::CloseRequest::Exit => {
+                        this.shutdown(Some(window));
+                        true
+                    }
                 }
             })
             .unwrap_or(true)
         });
+        let window_activation_subscription =
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() && this.window_hidden_in_tray {
+                    this.window_hidden_in_tray = false;
+                    cx.notify();
+                }
+            });
 
         // --- Profiles & Workflow ---
         let weak_hold = cx.weak_entity();
@@ -395,6 +411,7 @@ impl PlayerView {
             _library_tag_input_subscription: library_tag_input_sub,
             stage_gestures: crate::gestures::StageGestures::default(),
             window_hidden_in_tray: false,
+            _window_activation_subscription: window_activation_subscription,
             last_notified_source: None,
             last_watched_folders: Vec::new(),
             favorites: Vec::new(),
@@ -424,6 +441,7 @@ impl PlayerView {
             show_lyrics: true,
             // --- Audiophile Engine ---
             lyrics_fetching: false,
+            lyrics_fetch_token: 0,
             last_lyric_index: None,
             lyrics_scroll_handle: ScrollHandle::new(),
             last_appearance: window.appearance(),
@@ -446,6 +464,8 @@ impl PlayerView {
             transcript_scroll_handle: ScrollHandle::new(),
             last_active_transcript_cue: None,
             pending_subtitle_search_modal: false,
+            subtitle_search_generation: 0,
+            subtitle_operation_token: 0,
             // --- Video Crop, Export & Danmaku ---
             danmaku: crate::danmaku_overlay::DanmakuOverlayState::new(),
             active_export_cancel: None,

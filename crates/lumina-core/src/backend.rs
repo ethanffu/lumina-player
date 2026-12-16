@@ -1426,8 +1426,11 @@ pub enum PlaybackCommand {
     /// Configure the channel mix / night mode filter (`@lumina_mix`).
     SetAudioChannelMix(AudioChannelMix),
     /// Internal crossfade gain multiplier (`0.0..=1.0`) applied by the backend
-    /// via the `@lumina_crossfade` audio filter.
+    /// to audio output gain.
     SetCrossfadeGain(f32),
+    /// Enable or disable the auxiliary PCM decoder used by the audio
+    /// visualizer. Disabled when the visualizer is off.
+    SetVisualizerEnabled(bool),
     // --- Subtitle Study Tools ---
     /// Override the subtitle text codepage and reload external subtitles live.
     SetSubtitleCodepage(String),

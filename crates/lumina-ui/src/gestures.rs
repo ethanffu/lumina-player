@@ -215,6 +215,18 @@ impl RightDragState {
         self.pressed = false;
         self.mode = None;
     }
+
+    /// Reset a stale pressed gesture when a mouse-move reports that the right
+    /// button is no longer held (e.g. release happened outside the window).
+    /// Returns true when stale state was cleared.
+    pub fn reset_if_button_released(&mut self, right_button_pressed: bool) -> bool {
+        if self.pressed && !right_button_pressed {
+            self.cancel();
+            true
+        } else {
+            false
+        }
+    }
 }
 
 /// Seek delta in seconds for a right-drag horizontal delta.
@@ -337,5 +349,26 @@ mod tests {
         assert!(right_drag_volume_delta(-20.0) > 0.0);
         assert!(right_drag_brightness_delta(-1000.0) <= 12.0);
         assert!(right_drag_volume_delta(-1000.0) <= 15.0);
+    }
+
+    #[test]
+    fn right_drag_resets_when_button_release_is_lost() {
+        let mut drag = RightDragState::default();
+        drag.begin(100.0, 100.0, 0.0, 400.0);
+        let RightDragUpdate::Delta { mode, .. } = drag.update(130.0, 100.0) else {
+            panic!("expected active drag");
+        };
+        assert_eq!(mode, RightDragMode::Seek);
+        // While the right button is still held the gesture stays alive.
+        assert!(!drag.reset_if_button_released(true));
+        assert!(drag.is_pressed());
+        assert!(drag.is_active());
+        // A move arriving after an out-of-window release reports no right
+        // button and clears the stale gesture.
+        assert!(drag.reset_if_button_released(false));
+        assert!(!drag.is_pressed());
+        assert!(!drag.is_active());
+        assert!(!drag.reset_if_button_released(false));
+        assert_eq!(drag.update(200.0, 100.0), RightDragUpdate::None);
     }
 }

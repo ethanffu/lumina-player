@@ -209,14 +209,44 @@ pub fn build_crossfade_filter(gain: f32) -> Option<String> {
     }
 }
 
-pub(super) fn apply_crossfade_gain(mpv: &Mpv, gain: f32, event_hub: &EventHub<PlaybackEvent>) {
-    set_labeled_filter(
-        mpv,
-        "af",
-        "lumina_crossfade",
-        build_crossfade_filter(gain),
+/// Normalize a crossfade gain multiplier into `0.0..=1.0`.
+pub fn normalize_crossfade_gain(gain: f32) -> f32 {
+    if gain.is_finite() {
+        gain.clamp(0.0, 1.0)
+    } else {
+        1.0
+    }
+}
+
+/// Scale the user volume by the active crossfade gain. The gain is applied to
+/// the output volume property instead of rebuilding the audio filter graph on
+/// every ramp step, so equalizer/normalization filters keep running smoothly.
+pub fn effective_crossfade_volume(volume: f64, gain: f32) -> f64 {
+    lumina_core::clamp_volume(volume * f64::from(normalize_crossfade_gain(gain)))
+}
+
+pub(super) fn apply_effective_volume(
+    mpv: &Mpv,
+    volume: f64,
+    gain: f32,
+    event_hub: &EventHub<PlaybackEvent>,
+) {
+    let effective = effective_crossfade_volume(volume, gain);
+    report_command_result(
+        "crossfade volume",
+        mpv.set_property("volume", effective),
         event_hub,
     );
+}
+
+pub(super) fn apply_crossfade_gain(
+    mpv: &Mpv,
+    state: &mut EngineState,
+    gain: f32,
+    event_hub: &EventHub<PlaybackEvent>,
+) {
+    state.crossfade_gain = normalize_crossfade_gain(gain);
+    apply_effective_volume(mpv, state.volume, state.crossfade_gain, event_hub);
 }
 
 /// Libmpv properties for ReplayGain mode and preamp.

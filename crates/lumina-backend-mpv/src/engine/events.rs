@@ -5,11 +5,11 @@ use libmpv2::events::{Event, PropertyData};
 use libmpv2_sys as sys;
 use lumina_core::{
     AudioDeviceInfo, ChapterInfo, EofReason, MediaMetadata, MediaStats, PlaybackEvent,
-    PlaybackStatus, TrackInfo, TrackType, clamp_speed, clamp_volume,
+    PlaybackStatus, TrackInfo, TrackType, clamp_speed,
 };
 
 use super::filters::{apply_audio_eq_filter, apply_audio_norm_filter, apply_color_properties};
-use super::{EngineState, EventHub};
+use super::{EngineState, EventHub, sync_audio_analysis};
 use super::{
     OBS_AUDIO_DEVICE, OBS_CACHE_BUFFERING, OBS_CHAPTER, OBS_DURATION, OBS_EOF_REACHED, OBS_MUTE,
     OBS_PAUSE, OBS_PAUSED_FOR_CACHE, OBS_SPEED, OBS_TIME_POS, OBS_VOLUME, set_buffering,
@@ -48,7 +48,8 @@ pub(super) fn handle_mpv_event(
                         PlaybackStatus::Playing
                     }));
                     // --- Audio Visuals, Tags & Groups ---
-                    if !state.has_video
+                    if state.has_audio
+                        && !state.has_video
                         && let Some(analysis) = &state.analysis
                     {
                         analysis.set_paused(paused);
@@ -70,13 +71,10 @@ pub(super) fn handle_mpv_event(
                     state.last_duration = duration;
                 }
             }
-            (OBS_VOLUME, PropertyData::Double(volume)) => {
-                let volume = clamp_volume(volume);
-                state.volume = volume;
-                event_hub.publish(&PlaybackEvent::VolumeChanged {
-                    volume,
-                    muted: state.muted,
-                });
+            (OBS_VOLUME, PropertyData::Double(_)) => {
+                // The engine owns the mpv volume property (base volume scaled
+                // by the crossfade gain) and publishes VolumeChanged from the
+                // SetVolume command, so property echoes are ignored.
             }
             (OBS_MUTE, PropertyData::Flag(muted)) => {
                 state.muted = muted;
@@ -123,6 +121,7 @@ pub(super) fn handle_mpv_event(
                     state.eof_emitted = true;
                     state.media_loaded = false;
                     state.has_video = false;
+                    state.has_audio = false;
                     state.force_redraw = false;
                     // --- Audio Visuals, Tags & Groups ---
                     if let Some(analysis) = &state.analysis {
@@ -218,25 +217,12 @@ pub(super) fn handle_mpv_event(
                 state.force_redraw = true;
             }
             let has_audio = !tracks.audio.is_empty() || audio_codec.is_some();
+            state.has_audio = has_audio;
             // --- Audio Visuals, Tags & Groups ---
-            if !has_video && has_audio {
-                let path = state
-                    .loaded_source
-                    .as_ref()
-                    .and_then(|source| super::commands::source_to_mpv_path(source).ok());
-                if let (Some(analysis), Some(path)) = (&state.analysis, path) {
-                    let position = mpv
-                        .get_property::<f64>("time-pos")
-                        .ok()
-                        .filter(|value| value.is_finite())
-                        .unwrap_or(0.0)
-                        .max(0.0);
-                    analysis.load(&path, position, paused);
-                }
-            } else if let Some(analysis) = &state.analysis {
-                // Video playback never starts the audio visualizer decoder.
-                analysis.stop();
-            }
+            // Only local audio with the visualizer enabled starts the
+            // auxiliary decoder; network streams reuse the main playback
+            // connection instead of opening a second one.
+            sync_audio_analysis(mpv, state);
             let title = mpv
                 .get_property::<String>("media-title")
                 .unwrap_or_default();
@@ -275,6 +261,7 @@ pub(super) fn handle_mpv_event(
             set_buffering(state, false, None, event_hub);
             state.media_loaded = false;
             state.has_video = false;
+            state.has_audio = false;
             state.eof_emitted = false;
             state.force_redraw = false;
             let mapped = if reason == sys::mpv_end_file_reason_MPV_END_FILE_REASON_EOF {

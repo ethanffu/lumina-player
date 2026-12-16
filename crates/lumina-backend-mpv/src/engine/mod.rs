@@ -26,7 +26,7 @@ use lumina_core::{
     AudioNormalization, ChapterInfo, Config, CoreError, DeinterlaceMode, HwDecMode, MediaStats,
     NetworkConfig, PlaybackBackend, PlaybackCommand, PlaybackEvent, SubtitleConfig,
     ToneMappingMode, TrackInfo, VideoAdjustments, VideoConfig, VideoCropMode, VideoTransform,
-    clamp_speed, clamp_volume, sanitize_extra_mpv_options,
+    VisualizerMode, clamp_speed, clamp_volume, sanitize_extra_mpv_options,
 };
 // --- Audio Visuals, Tags & Groups ---
 use lumina_core::{AudioAnalysisExchange, MediaSource};
@@ -116,6 +116,8 @@ pub struct EngineConfig {
     pub initial_viewport: (u32, u32),
     /// Skip EGL and use the software renderer (tests / `LUMINA_RENDERER=sw`).
     pub force_software_renderer: bool,
+    /// Whether the audio-only visualizer needs the auxiliary PCM decoder.
+    pub visualizer_enabled: bool,
 }
 
 impl Default for EngineConfig {
@@ -141,6 +143,7 @@ impl EngineConfig {
             advanced: config.advanced.clone(),
             initial_viewport: (1280, 720),
             force_software_renderer: force_sw,
+            visualizer_enabled: config.appearance.visualizer_mode != VisualizerMode::Off,
         }
     }
 }
@@ -425,8 +428,11 @@ struct EngineState {
     // --- Audio Visuals, Tags & Groups ---
     loaded_source: Option<MediaSource>,
     analysis: Option<crate::analysis::AnalysisControl>,
+    visualizer_enabled: bool,
+    has_audio: bool,
     // --- Audiophile Engine ---
     audio_channel_mix: AudioChannelMix,
+    crossfade_gain: f32,
     // --- Subtitle Study Tools ---
     last_external_subtitle: Option<std::path::PathBuf>,
     // --- Video Crop, Export & Danmaku ---
@@ -464,14 +470,62 @@ impl EngineState {
             // --- Audio Visuals, Tags & Groups ---
             loaded_source: None,
             analysis: None,
+            visualizer_enabled: config.visualizer_enabled,
+            has_audio: false,
             // --- Audiophile Engine ---
             audio_channel_mix: config.audio.channel_mix,
+            crossfade_gain: 1.0,
             // --- Subtitle Study Tools ---
             last_external_subtitle: None,
             // --- Video Crop, Export & Danmaku ---
             video_crop: VideoCropMode::Off,
             auto_crop_pending: false,
         }
+    }
+}
+
+fn should_run_audio_analysis(
+    visualizer_enabled: bool,
+    media_loaded: bool,
+    has_video: bool,
+    has_audio: bool,
+    source: Option<&MediaSource>,
+) -> bool {
+    visualizer_enabled
+        && media_loaded
+        && !has_video
+        && has_audio
+        && matches!(source, Some(MediaSource::LocalPath(_)))
+}
+
+/// Start, stop or restart the auxiliary PCM analysis decoder so it only runs
+/// for local audio files while the visualizer is enabled. Network streams and
+/// video files never spawn a second decoder.
+fn sync_audio_analysis(mpv: &Mpv, state: &mut EngineState) {
+    let local_path = match &state.loaded_source {
+        Some(MediaSource::LocalPath(path)) => Some(path.to_string_lossy().into_owned()),
+        _ => None,
+    };
+    let should_run = should_run_audio_analysis(
+        state.visualizer_enabled,
+        state.media_loaded,
+        state.has_video,
+        state.has_audio,
+        state.loaded_source.as_ref(),
+    );
+    if should_run {
+        if let (Some(analysis), Some(path)) = (&state.analysis, local_path) {
+            let position = mpv
+                .get_property::<f64>("time-pos")
+                .ok()
+                .filter(|value| value.is_finite())
+                .unwrap_or(0.0)
+                .max(0.0);
+            let paused = mpv.get_property::<bool>("pause").unwrap_or(false);
+            analysis.load(&path, position, paused);
+        }
+    } else if let Some(analysis) = &state.analysis {
+        analysis.stop();
     }
 }
 

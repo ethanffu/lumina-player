@@ -566,6 +566,7 @@ impl PlayerView {
                 return false;
             }
             self.audio_loaded_key = key;
+            self.lyrics_fetch_token = self.lyrics_fetch_token.wrapping_add(1);
             if let Some(previous) = self.current_frame.take() {
                 let _ = window.drop_image(previous);
             }
@@ -630,6 +631,7 @@ impl PlayerView {
             let mut changed = false;
             if self.audio_loaded_key.take().is_some() {
                 changed = true;
+                self.lyrics_fetch_token = self.lyrics_fetch_token.wrapping_add(1);
                 self.audio_lyrics = None;
                 self.lyrics_fetching = false;
                 self.last_lyric_index = None;

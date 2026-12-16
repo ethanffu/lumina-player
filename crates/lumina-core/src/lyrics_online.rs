@@ -62,12 +62,24 @@ impl LrclibTrack {
             })
     }
 
-    /// True when the returned lyrics contain LRC timestamps.
-    pub fn has_synced_lyrics(&self) -> bool {
+    /// Return synchronized (timestamped) LRC text only, if present.
+    pub fn best_synced_lyrics(&self) -> Option<&str> {
         self.synced_lyrics
             .as_deref()
-            .is_some_and(|text| !text.trim().is_empty())
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
     }
+
+    /// True when the returned lyrics contain LRC timestamps.
+    pub fn has_synced_lyrics(&self) -> bool {
+        self.best_synced_lyrics().is_some()
+    }
+}
+
+fn synced_lyrics_for_fetch(track: &LrclibTrack) -> Result<&str, String> {
+    track
+        .best_synced_lyrics()
+        .ok_or_else(|| "LRCLIB returned only plain lyrics without timestamps".to_string())
 }
 
 /// Result of a successful online lyrics lookup.
@@ -234,16 +246,20 @@ pub fn fetch_lrclib_lyrics(
         let url = build_lrclib_get_url(track_name, artist_name, album_name, duration_secs);
         match http_get(&agent, &url) {
             Ok((200, body)) => {
-                if let Some(track) = parse_lrclib_track_response(&body)
-                    && let Some(raw_lrc) = track.best_lyrics()
-                {
-                    return Ok(FetchedLyrics {
-                        raw_lrc: raw_lrc.to_string(),
-                        track,
-                        from_search: false,
-                    });
+                if let Some(track) = parse_lrclib_track_response(&body) {
+                    match synced_lyrics_for_fetch(&track) {
+                        Ok(raw_lrc) => {
+                            return Ok(FetchedLyrics {
+                                raw_lrc: raw_lrc.to_string(),
+                                track,
+                                from_search: false,
+                            });
+                        }
+                        Err(message) => last_error = message,
+                    }
+                } else {
+                    last_error = "LRCLIB returned no lyrics for this track".to_string();
                 }
-                last_error = "LRCLIB returned no lyrics for this track".to_string();
             }
             Ok((status, _)) => {
                 last_error = format!("LRCLIB /get returned HTTP {status}");
@@ -254,16 +270,24 @@ pub fn fetch_lrclib_lyrics(
     let url = build_lrclib_search_url(track_name, artist_name, album_name, duration_secs);
     match http_get(&agent, &url) {
         Ok((200, body)) => {
-            if let Some(track) = parse_lrclib_search_response(&body, duration_secs)
-                && let Some(raw_lrc) = track.best_lyrics()
-            {
-                return Ok(FetchedLyrics {
-                    raw_lrc: raw_lrc.to_string(),
-                    track,
-                    from_search: true,
-                });
-            }
-            if last_error.is_empty() {
+            if let Some(track) = parse_lrclib_search_response(&body, duration_secs) {
+                match synced_lyrics_for_fetch(&track) {
+                    Ok(raw_lrc) => {
+                        return Ok(FetchedLyrics {
+                            raw_lrc: raw_lrc.to_string(),
+                            track,
+                            from_search: true,
+                        });
+                    }
+                    Err(message) => {
+                        if last_error.is_empty() {
+                            last_error = message;
+                        } else {
+                            last_error = format!("{last_error}; {message}");
+                        }
+                    }
+                }
+            } else if last_error.is_empty() {
                 last_error = "LRCLIB search returned no matching lyrics".to_string();
             }
         }
@@ -353,6 +377,18 @@ pub fn lyrics_cache_path_for_query(title: &str, artist: &str) -> PathBuf {
     cache_path_for_query_in(&lyrics_cache_dir(), title, artist)
 }
 
+fn validate_savable_lrc(raw_lrc: &str) -> Result<(), CoreError> {
+    match parse_lrc(raw_lrc, LyricsSource::SidecarFile) {
+        Some(lyrics) if lyrics.synced => Ok(()),
+        Some(_) => Err(CoreError::InvalidInput(
+            "online lyrics have no timestamps and cannot be saved as LRC".to_string(),
+        )),
+        None => Err(CoreError::InvalidInput(
+            "fetched lyrics could not be parsed as LRC".to_string(),
+        )),
+    }
+}
+
 fn save_fetched_lyrics_in(
     cache_dir: &Path,
     audio_path: Option<&Path>,
@@ -360,6 +396,7 @@ fn save_fetched_lyrics_in(
     artist: &str,
     raw_lrc: &str,
 ) -> Result<PathBuf, CoreError> {
+    validate_savable_lrc(raw_lrc)?;
     if let Some(audio_path) = audio_path {
         let parent = audio_path
             .parent()
@@ -496,5 +533,53 @@ mod tests {
         .unwrap();
         assert!(query.starts_with(&cache_dir));
         assert!(query.to_string_lossy().contains("Stream_Title"));
+    }
+
+    #[test]
+    fn plain_only_lrclib_results_are_rejected_without_leaving_bad_lrc_files() {
+        let plain_track: LrclibTrack = serde_json::from_str(
+            r#"{"trackName":"Song","artistName":"Artist","plainLyrics":"just plain text","syncedLyrics":null}"#,
+        )
+        .unwrap();
+        assert!(!plain_track.has_synced_lyrics());
+        let err = synced_lyrics_for_fetch(&plain_track).unwrap_err();
+        assert!(
+            err.contains("without timestamps"),
+            "unexpected error: {err}"
+        );
+
+        let synced_track: LrclibTrack = serde_json::from_str(
+            r#"{"trackName":"Song","artistName":"Artist","plainLyrics":"plain","syncedLyrics":"[00:01.00]line"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            synced_lyrics_for_fetch(&synced_track).unwrap(),
+            "[00:01.00]line"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let audio = dir.path().join("track.flac");
+        std::fs::write(&audio, b"audio").unwrap();
+        let cache_dir = dir.path().join("lyrics-cache");
+        let sidecar = dir.path().join("track.lrc");
+        let result = save_fetched_lyrics_in(
+            &cache_dir,
+            Some(&audio),
+            "Song",
+            "Artist",
+            "just plain text\nsecond line",
+        );
+        let err = result.expect_err("unsynced text must not be saved as LRC");
+        assert!(matches!(err, CoreError::InvalidInput(_)));
+        assert!(
+            !sidecar.exists(),
+            "plain lyrics must not create a sidecar .lrc"
+        );
+        assert!(
+            !cache_dir.join("track.lrc").exists(),
+            "plain lyrics must not fall back to a cache .lrc"
+        );
+        assert!(save_fetched_lyrics_in(&cache_dir, Some(&audio), "Song", "Artist", "").is_err());
+        assert!(!sidecar.exists());
     }
 }

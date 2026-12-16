@@ -3,8 +3,8 @@
 use gpui::prelude::*;
 use gpui::{
     AnyElement, ClickEvent, Context, FontWeight, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, Pixels, Size, StatefulInteractiveElement, Styled, Window, div, hsla,
-    linear_color_stop, linear_gradient, px, relative, rgb, size,
+    ParentElement, Pixels, Size, StatefulInteractiveElement, Styled, div, hsla, linear_color_stop,
+    linear_gradient, px, relative, rgb, size,
 };
 use gpui_kit_assets::IconName;
 use lumina_core::{PlaybackStatus, PlayerSnapshot, format_duration};
@@ -64,12 +64,6 @@ fn mini_icon_button(
         })
         .cursor_pointer()
         .child(icon)
-}
-
-fn close_window(this: &mut PlayerView, window: &mut Window, cx: &mut Context<PlayerView>) {
-    this.shutdown(Some(window));
-    window.remove_window();
-    cx.quit();
 }
 
 fn render_controls_header(
@@ -141,7 +135,7 @@ fn render_controls_header(
             mini_icon_button("mini-close", IconName::Close, false, palette).on_click(cx.listener(
                 |this, _, window, cx| {
                     cx.stop_propagation();
-                    close_window(this, window, cx);
+                    this.request_close_window(window, cx);
                 },
             )),
         )

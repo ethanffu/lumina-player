@@ -9,11 +9,13 @@ use lumina_core::{
 use super::events::refresh_audio_devices;
 use super::filters::{
     apply_audio_channel_mix_filter, apply_audio_eq_filter, apply_audio_norm_filter,
-    apply_color_properties, apply_crossfade_gain, apply_flip_filters, apply_glsl_shaders,
-    apply_network_options, apply_video_crop_filter, build_gapless_option, build_replaygain_options,
-    interpolation_tscale, interpolation_video_sync, take_screenshot,
+    apply_color_properties, apply_crossfade_gain, apply_effective_volume, apply_flip_filters,
+    apply_glsl_shaders, apply_network_options, apply_video_crop_filter, build_gapless_option,
+    build_replaygain_options, interpolation_tscale, interpolation_video_sync, take_screenshot,
 };
-use super::{EngineState, EventHub, Renderer, detect_subtitle_font, set_buffering};
+use super::{
+    EngineState, EventHub, Renderer, detect_subtitle_font, set_buffering, sync_audio_analysis,
+};
 use crate::frame::FrameExchange;
 
 pub(super) fn source_to_mpv_path(source: &MediaSource) -> Result<String, String> {
@@ -87,8 +89,13 @@ pub(super) fn handle_command(
             set_buffering(state, false, None, event_hub);
             state.media_loaded = false;
             state.has_video = false;
+            state.has_audio = false;
             state.eof_emitted = false;
             state.force_redraw = false;
+            if state.crossfade_gain < 0.999 {
+                state.crossfade_gain = 1.0;
+                apply_effective_volume(mpv, state.volume, 1.0, event_hub);
+            }
             state.last_position = 0.0;
             state.last_duration = 0.0;
             state.last_tracks = None;
@@ -152,6 +159,9 @@ pub(super) fn handle_command(
                 analysis.stop();
             }
             state.loaded_source = None;
+            state.has_audio = false;
+            state.crossfade_gain = 1.0;
+            apply_effective_volume(mpv, state.volume, 1.0, event_hub);
         }
         PlaybackCommand::SeekAbsolute(seconds) => {
             // Ignore seeks while no file is loaded (mpv rejects them).
@@ -185,7 +195,11 @@ pub(super) fn handle_command(
         PlaybackCommand::SetVolume(volume) => {
             let volume = clamp_volume(volume);
             state.volume = volume;
-            report_command_result("volume", mpv.set_property("volume", volume), event_hub);
+            apply_effective_volume(mpv, volume, state.crossfade_gain, event_hub);
+            event_hub.publish(&PlaybackEvent::VolumeChanged {
+                volume: state.volume,
+                muted: state.muted,
+            });
         }
         PlaybackCommand::SetMute(muted) => {
             state.muted = muted;
@@ -623,12 +637,11 @@ pub(super) fn handle_command(
             apply_audio_channel_mix_filter(mpv, mix, event_hub);
         }
         PlaybackCommand::SetCrossfadeGain(gain) => {
-            let gain = if gain.is_finite() {
-                gain.clamp(0.0, 1.0)
-            } else {
-                1.0
-            };
-            apply_crossfade_gain(mpv, gain, event_hub);
+            apply_crossfade_gain(mpv, state, gain, event_hub);
+        }
+        PlaybackCommand::SetVisualizerEnabled(enabled) => {
+            state.visualizer_enabled = enabled;
+            sync_audio_analysis(mpv, state);
         }
         // --- Video Crop, Export & Danmaku ---
         PlaybackCommand::SetVideoCrop(mode) => {

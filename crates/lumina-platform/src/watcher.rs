@@ -10,6 +10,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
+use notify::event::{CreateKind, EventKind, ModifyKind, RemoveKind};
 use notify::{Event, RecursiveMode, Watcher};
 use parking_lot::Mutex;
 
@@ -189,14 +190,12 @@ fn worker(
             }
             Some(Outcome::Event(event)) => match event {
                 Ok(event) => {
-                    for path in &event.paths {
-                        if !lumina_core::is_media_path(path) {
-                            continue;
-                        }
-                        if let Some(root) = roots
-                            .iter()
-                            .find(|root| path.starts_with(root) || path == *root)
-                        {
+                    for root in &roots {
+                        let triggered = event.paths.iter().any(|path| {
+                            (path.starts_with(root) || path == root)
+                                && path_triggers_watch_rescan(&event.kind, path, root)
+                        });
+                        if triggered {
                             debounce.record(root.clone(), Instant::now());
                         }
                     }
@@ -243,9 +242,64 @@ pub fn is_watched_media_change(path: &Path) -> bool {
     lumina_core::is_media_path(path)
 }
 
+/// Hidden files/folders relative to the watched root (`.git`, `.stfolder`,
+/// `.hidden.mp4`, …) are never meaningful library changes. Components of the
+/// root path itself (for example a temp directory named `.tmpXYZ`) are allowed.
+fn is_hidden_watch_path(path: &Path, root: &Path) -> bool {
+    let relative = if root.as_os_str().is_empty() {
+        path
+    } else {
+        path.strip_prefix(root).unwrap_or(path)
+    };
+    relative.components().any(|component| {
+        matches!(component, std::path::Component::Normal(_))
+            && component.as_os_str().as_encoded_bytes().starts_with(b".")
+    })
+}
+
+fn path_triggers_watch_rescan(kind: &EventKind, path: &Path, root: &Path) -> bool {
+    if kind.is_access() || is_hidden_watch_path(path, root) {
+        return false;
+    }
+    if lumina_core::is_media_path(path) {
+        return true;
+    }
+    matches!(
+        kind,
+        EventKind::Create(CreateKind::Folder)
+            | EventKind::Remove(RemoveKind::Folder)
+            | EventKind::Remove(RemoveKind::Any)
+            | EventKind::Modify(ModifyKind::Name(_))
+    ) || (path.is_dir()
+        && matches!(
+            kind,
+            EventKind::Create(_) | EventKind::Modify(ModifyKind::Name(_)) | EventKind::Remove(_)
+        ))
+}
+
+/// Pure predicate deciding whether a `notify` event should trigger a debounced
+/// library rescan. Directory creates/renames/removals are included because
+/// moving an album folder in or out emits no per-file media events. Access
+/// events (including reads performed by the library scanner itself) are
+/// ignored to avoid self-triggering rescan loops.
+pub fn should_trigger_watch_rescan(event: &Event) -> bool {
+    should_trigger_watch_rescan_in(event, Path::new(""))
+}
+
+fn should_trigger_watch_rescan_in(event: &Event, root: &Path) -> bool {
+    if event.kind.is_access() {
+        return false;
+    }
+    event
+        .paths
+        .iter()
+        .any(|path| path_triggers_watch_rescan(&event.kind, path, root))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use notify::event::AccessKind;
 
     #[test]
     fn debounce_resets_window_and_flushes_once_after_quiet_period() {
@@ -291,6 +345,86 @@ mod tests {
             debounce.take_due(base + Duration::from_millis(2000)),
             vec![PathBuf::from("/b")]
         );
+    }
+
+    fn event(kind: EventKind, paths: &[&str]) -> Event {
+        Event {
+            kind,
+            paths: paths.iter().map(PathBuf::from).collect(),
+            attrs: Default::default(),
+        }
+    }
+
+    #[test]
+    fn watch_rescan_predicate_covers_media_and_directory_mutations() {
+        assert!(should_trigger_watch_rescan(&event(
+            EventKind::Create(CreateKind::File),
+            &["/lib/song.flac"]
+        )));
+        assert!(should_trigger_watch_rescan(&event(
+            EventKind::Create(CreateKind::Folder),
+            &["/lib/New Album"]
+        )));
+        assert!(should_trigger_watch_rescan(&event(
+            EventKind::Remove(RemoveKind::Folder),
+            &["/lib/Old Album"]
+        )));
+        assert!(should_trigger_watch_rescan(&event(
+            EventKind::Remove(RemoveKind::Any),
+            &["/lib/Old Album"]
+        )));
+        assert!(should_trigger_watch_rescan(&event(
+            EventKind::Modify(ModifyKind::Name(notify::event::RenameMode::Both)),
+            &["/lib/old", "/lib/new"]
+        )));
+        assert!(should_trigger_watch_rescan(&event(
+            EventKind::Modify(ModifyKind::Name(notify::event::RenameMode::From)),
+            &["/lib/old"]
+        )));
+    }
+
+    #[test]
+    fn watch_rescan_predicate_ignores_access_and_hidden_paths() {
+        for kind in [
+            EventKind::Access(AccessKind::Open(notify::event::AccessMode::Any)),
+            EventKind::Access(AccessKind::Close(notify::event::AccessMode::Read)),
+            EventKind::Access(AccessKind::Any),
+        ] {
+            assert!(!should_trigger_watch_rescan(&event(
+                kind,
+                &["/lib/song.flac"]
+            )));
+            assert!(!should_trigger_watch_rescan(&event(
+                kind,
+                &["/lib/new-folder"]
+            )));
+        }
+        assert!(!should_trigger_watch_rescan(&event(
+            EventKind::Create(CreateKind::File),
+            &["/lib/.git/objects/ab"]
+        )));
+        assert!(!should_trigger_watch_rescan(&event(
+            EventKind::Modify(ModifyKind::Name(notify::event::RenameMode::Both)),
+            &["/lib/.stfolder", "/lib/.stfolder2"]
+        )));
+        // A watched root whose own path contains a hidden component still
+        // accepts normal media changes below it.
+        let rooted = event(
+            EventKind::Create(CreateKind::File),
+            &["/tmp/.cache/lib/song.flac"],
+        );
+        assert!(should_trigger_watch_rescan_in(
+            &rooted,
+            Path::new("/tmp/.cache/lib")
+        ));
+        let hidden_child = event(
+            EventKind::Create(CreateKind::File),
+            &["/tmp/.cache/lib/.trash/song.flac"],
+        );
+        assert!(!should_trigger_watch_rescan_in(
+            &hidden_child,
+            Path::new("/tmp/.cache/lib")
+        ));
     }
 
     #[test]
