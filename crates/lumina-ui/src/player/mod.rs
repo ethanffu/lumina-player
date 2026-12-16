@@ -178,7 +178,7 @@ pub struct PlayerView {
     pub(crate) audio_artwork: Option<Arc<RenderImage>>,
     pub(crate) art_url: Option<String>,
     audio_loaded_key: Option<String>,
-    audio_path: Option<PathBuf>,
+    pub(crate) audio_path: Option<PathBuf>,
     pending_drop_lyrics: Option<PendingDropLyrics>,
     pub(crate) audio_lyrics: Option<Lyrics>,
     pub(crate) audio_load_token: u64,

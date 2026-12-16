@@ -608,6 +608,9 @@ impl PlayerView {
     /// Discard a pending dropped lyric when the source changed, stopped or
     /// stopped being loaded after an open failure.
     pub(crate) fn prune_pending_drop_lyrics(&mut self) {
+        if self.pending_drop_lyrics.is_none() {
+            return;
+        }
         let snapshot = self.controller.snapshot();
         let source_key = snapshot.source.as_ref().map(MediaSource::storage_uri);
         prune_pending_drop_lyrics_state(

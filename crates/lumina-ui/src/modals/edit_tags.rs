@@ -482,7 +482,11 @@ impl PlayerView {
         let Some(path) = path else {
             return;
         };
-        let prefill = self.audio_metadata.clone();
+        let prefill = self
+            .audio_metadata
+            .as_ref()
+            .filter(|_| self.audio_path.as_ref() == Some(&path))
+            .cloned();
         self.open_edit_tags_modal(path, prefill, window, cx);
     }
 
