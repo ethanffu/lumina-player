@@ -306,6 +306,9 @@ impl PlayerView {
             hud_opacity: config.appearance.hud_opacity,
             hud_auto_hide_secs: config.appearance.hud_auto_hide_secs,
             mini_player_always_on_top: config.appearance.mini_player_always_on_top,
+            // --- Audio Visuals, Tags & Groups ---
+            visualizer_mode: config.appearance.visualizer_mode,
+            dynamic_audio_backdrop: config.appearance.dynamic_audio_backdrop,
             confirm_reset_stats: false,
             shortcut_inputs,
             _subscriptions: subscriptions,
@@ -480,6 +483,9 @@ impl PlayerView {
         settings.hud_opacity = defaults.appearance.hud_opacity;
         settings.hud_auto_hide_secs = defaults.appearance.hud_auto_hide_secs;
         settings.mini_player_always_on_top = defaults.appearance.mini_player_always_on_top;
+        // --- Audio Visuals, Tags & Groups ---
+        settings.visualizer_mode = defaults.appearance.visualizer_mode;
+        settings.dynamic_audio_backdrop = defaults.appearance.dynamic_audio_backdrop;
         // --- Profiles & Workflow ---
         settings.auto_profiles_enabled = defaults.auto_profiles_enabled;
         settings.profiles = defaults.profiles.clone();
@@ -692,6 +698,9 @@ impl PlayerView {
                 next.appearance.hud_opacity = settings.hud_opacity;
                 next.appearance.hud_auto_hide_secs = settings.hud_auto_hide_secs;
                 next.appearance.mini_player_always_on_top = settings.mini_player_always_on_top;
+                // --- Audio Visuals, Tags & Groups ---
+                next.appearance.visualizer_mode = settings.visualizer_mode;
+                next.appearance.dynamic_audio_backdrop = settings.dynamic_audio_backdrop;
                 // --- Video Crop, Export & Danmaku ---
                 next.danmaku.enabled = settings.danmaku_enabled;
                 next.danmaku.auto_discover = settings.danmaku_auto_discover;

@@ -77,6 +77,11 @@ pub(super) fn handle_command(
                     return;
                 }
             };
+            // --- Audio Visuals, Tags & Groups ---
+            if let Some(analysis) = &state.analysis {
+                analysis.stop();
+            }
+            state.loaded_source = Some(source);
             // Reset per-file state before mpv starts emitting events for the
             // next file.
             set_buffering(state, false, None, event_hub);
@@ -142,6 +147,11 @@ pub(super) fn handle_command(
         }
         PlaybackCommand::Stop => {
             report_command_result("stop", mpv.command("stop", &[]), event_hub);
+            // --- Audio Visuals, Tags & Groups ---
+            if let Some(analysis) = &state.analysis {
+                analysis.stop();
+            }
+            state.loaded_source = None;
         }
         PlaybackCommand::SeekAbsolute(seconds) => {
             // Ignore seeks while no file is loaded (mpv rejects them).
@@ -153,6 +163,10 @@ pub(super) fn handle_command(
                     mpv.command("seek", &[&format!("{target:.3}"), "absolute+exact"]),
                     event_hub,
                 );
+                // --- Audio Visuals, Tags & Groups ---
+                if let Some(analysis) = &state.analysis {
+                    analysis.seek_absolute(target);
+                }
             }
         }
         PlaybackCommand::SeekRelative(delta) => {
@@ -162,6 +176,10 @@ pub(super) fn handle_command(
                     mpv.command("seek", &[&format!("{delta:.3}"), "relative"]),
                     event_hub,
                 );
+                // --- Audio Visuals, Tags & Groups ---
+                if let Some(analysis) = &state.analysis {
+                    analysis.seek_relative(delta);
+                }
             }
         }
         PlaybackCommand::SetVolume(volume) => {
@@ -177,6 +195,10 @@ pub(super) fn handle_command(
             let speed = clamp_speed(speed);
             state.speed = speed;
             report_command_result("speed", mpv.set_property("speed", speed), event_hub);
+            // --- Audio Visuals, Tags & Groups ---
+            if let Some(analysis) = &state.analysis {
+                analysis.set_speed(speed);
+            }
         }
         PlaybackCommand::SetAudioTrack(id) => {
             let value = track_property_value(id);

@@ -41,6 +41,9 @@ const DANGER: gpui::Hsla = hsla(0.0, 0.78, 0.64, 1.0);
 const BORDER: gpui::Hsla = hsla(0.0, 0.0, 1.0, 0.14);
 
 mod dialogs;
+// --- Audio Visuals, Tags & Groups ---
+use lumina_core::VisualizerMode;
+mod edit_tags;
 // --- Video Crop, Export & Danmaku ---
 mod export_clip;
 mod global_search;
@@ -61,6 +64,8 @@ pub(crate) use dialogs::{
     render_bookmark_label, render_media_info, render_open_url, render_playlist_name,
     render_save_shader_preset,
 };
+// --- Audio Visuals, Tags & Groups ---
+pub(crate) use edit_tags::render_edit_tags;
 // --- Video Crop, Export & Danmaku ---
 pub(crate) use export_clip::{ExportClipModal, render_export_clip};
 pub(crate) use global_search::render_global_search;
@@ -172,6 +177,9 @@ pub(crate) struct SettingsModal {
     pub hud_opacity: f32,
     pub hud_auto_hide_secs: f32,
     pub mini_player_always_on_top: bool,
+    // --- Audio Visuals, Tags & Groups ---
+    pub visualizer_mode: VisualizerMode,
+    pub dynamic_audio_backdrop: bool,
     // Stats tab
     pub confirm_reset_stats: bool,
     pub shortcut_inputs: Vec<(String, String, Entity<InputState>)>,
@@ -210,6 +218,22 @@ pub(crate) struct SaveShaderPresetModal {
     pub _subscription: Subscription,
 }
 
+// --- Audio Visuals, Tags & Groups ---
+pub(crate) struct EditTagsModal {
+    pub path: PathBuf,
+    pub uri: String,
+    pub title_input: Entity<InputState>,
+    pub artist_input: Entity<InputState>,
+    pub album_input: Entity<InputState>,
+    pub year_input: Entity<InputState>,
+    pub track_input: Entity<InputState>,
+    pub artwork: Option<lumina_core::AudioArtwork>,
+    pub existing_artwork: bool,
+    pub artwork_changed: bool,
+    pub cover_name: Option<String>,
+    pub _subscriptions: Vec<Subscription>,
+}
+
 pub(crate) enum ModalKind {
     OpenUrl(OpenUrlModal),
     PlaylistName(PlaylistNameModal),
@@ -218,6 +242,8 @@ pub(crate) enum ModalKind {
     GlobalSearch(GlobalSearchModal),
     MediaInfo,
     SaveShaderPreset(SaveShaderPresetModal),
+    // --- Audio Visuals, Tags & Groups ---
+    EditAudioTags(Box<EditTagsModal>),
     // --- Subtitle Study Tools ---
     SubtitleSearch(SubtitleSearchModal),
     // --- Video Crop, Export & Danmaku ---
@@ -438,6 +464,8 @@ pub(crate) fn render_modal(view: &PlayerView, cx: &mut Context<PlayerView>) -> O
         Modal::GlobalSearch(modal) => render_global_search(view, modal, cx),
         Modal::MediaInfo => render_media_info(view, locale, palette, cx),
         Modal::SaveShaderPreset(modal) => render_save_shader_preset(view, modal, cx),
+        // --- Audio Visuals, Tags & Groups ---
+        Modal::EditAudioTags(modal) => render_edit_tags(view, modal, cx),
         // --- Subtitle Study Tools ---
         Modal::SubtitleSearch(modal) => render_subtitle_search(view, modal, cx),
         // --- Video Crop, Export & Danmaku ---

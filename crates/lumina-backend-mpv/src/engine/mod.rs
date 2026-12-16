@@ -27,6 +27,8 @@ use lumina_core::{
     PlaybackCommand, PlaybackEvent, SubtitleConfig, ToneMappingMode, TrackInfo, VideoAdjustments,
     VideoConfig, VideoCropMode, VideoTransform, clamp_speed, clamp_volume,
 };
+// --- Audio Visuals, Tags & Groups ---
+use lumina_core::{AudioAnalysisExchange, MediaSource};
 use parking_lot::Mutex;
 
 use crate::frame::FrameExchange;
@@ -200,6 +202,8 @@ pub struct MpvBackend {
     renderer_kind: RendererKind,
     thread: Mutex<Option<JoinHandle<()>>>,
     shutdown: AtomicBool,
+    // --- Audio Visuals, Tags & Groups ---
+    analysis: AudioAnalysisExchange,
 }
 
 impl MpvBackend {
@@ -208,6 +212,9 @@ impl MpvBackend {
         let event_hub = EventHub::new();
         let frame_hub = EventHub::new();
         let frames = FrameExchange::new();
+        // --- Audio Visuals, Tags & Groups ---
+        let analysis = AudioAnalysisExchange::new();
+        let thread_analysis = analysis.clone();
         let (command_tx, command_rx) = unbounded();
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<RendererKind, String>>(1);
 
@@ -223,6 +230,7 @@ impl MpvBackend {
                     thread_event_hub,
                     thread_frame_hub,
                     thread_frames,
+                    thread_analysis,
                     ready_tx,
                 );
             })
@@ -239,6 +247,8 @@ impl MpvBackend {
                 renderer_kind,
                 thread: Mutex::new(Some(thread)),
                 shutdown: AtomicBool::new(false),
+                // --- Audio Visuals, Tags & Groups ---
+                analysis,
             }),
             Ok(Err(message)) => {
                 let _ = thread.join();
@@ -256,6 +266,12 @@ impl MpvBackend {
     /// Handle to the lock-light latest-frame exchange for the GPU canvas.
     pub fn frames(&self) -> FrameExchange {
         self.frames.clone()
+    }
+
+    // --- Audio Visuals, Tags & Groups ---
+    /// Handle to the lock-light audio analysis exchange for the visualizer.
+    pub fn analysis(&self) -> AudioAnalysisExchange {
+        self.analysis.clone()
     }
 
     /// Notifications carrying the generation of every published frame.
@@ -402,6 +418,9 @@ struct EngineState {
     audio_normalization: AudioNormalization,
     last_audio_devices: Option<(Vec<AudioDeviceInfo>, String)>,
     audio_delay: f64,
+    // --- Audio Visuals, Tags & Groups ---
+    loaded_source: Option<MediaSource>,
+    analysis: Option<crate::analysis::AnalysisControl>,
     // --- Audiophile Engine ---
     audio_channel_mix: AudioChannelMix,
     // --- Subtitle Study Tools ---
@@ -438,6 +457,9 @@ impl EngineState {
             audio_normalization: config.audio.normalization,
             last_audio_devices: None,
             audio_delay: 0.0,
+            // --- Audio Visuals, Tags & Groups ---
+            loaded_source: None,
+            analysis: None,
             // --- Audiophile Engine ---
             audio_channel_mix: config.audio.channel_mix,
             // --- Subtitle Study Tools ---
@@ -750,6 +772,7 @@ fn engine_thread(
     event_hub: EventHub<PlaybackEvent>,
     frame_hub: EventHub<u64>,
     frames: FrameExchange,
+    analysis_exchange: AudioAnalysisExchange,
     ready_tx: std::sync::mpsc::SyncSender<Result<RendererKind, String>>,
 ) {
     if let Err(err) = set_numeric_locale_c() {
@@ -821,6 +844,8 @@ fn engine_thread(
     drop(ready_tx);
 
     let mut state = EngineState::new(&config);
+    // --- Audio Visuals, Tags & Groups ---
+    state.analysis = Some(crate::analysis::AnalysisControl::spawn(analysis_exchange));
     state.volume = mpv
         .get_property::<f64>("volume")
         .map(clamp_volume)

@@ -1096,6 +1096,12 @@ fn render_library_item_row(
     let favorite_uri = item.uri.clone();
     let favorite_title = title.clone();
     let favorite_kind = item.media_kind;
+    // --- Audio Visuals, Tags & Groups ---
+    let edit_tags_path = if item.media_kind == MediaKind::Audio {
+        item.source().local_path().map(|path| path.to_path_buf())
+    } else {
+        None
+    };
     div()
         .id(("library-item-row", index))
         .flex()
@@ -1179,6 +1185,21 @@ fn render_library_item_row(
                 this.apply_and_show(events, cx);
             })),
         )
+        // --- Audio Visuals, Tags & Groups ---
+        .when_some(edit_tags_path, |el, path| {
+            el.child(
+                small_action(
+                    ("library-item-edit-tags", index),
+                    IconName::PencilLine,
+                    colors.subtle,
+                    colors.muted_fg,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.open_edit_tags_modal(path.clone(), None, window, cx);
+                })),
+            )
+        })
         .into_any_element()
 }
 
@@ -1391,6 +1412,8 @@ fn render_library_tab(
                 .gap(px(4.))
                 .children(kind_filters),
         )
+        // --- Audio Visuals, Tags & Groups ---
+        .child(crate::library_groups::render_grouping_bar(view, cx))
         .child(
             div()
                 .flex()
@@ -1425,6 +1448,9 @@ fn render_library_tab(
             i18n::translate(locale, Key::LibraryNoItemsHint),
             colors,
         )
+    } else if view.library_grouping != crate::library_groups::LibraryGrouping::Items {
+        // --- Audio Visuals, Tags & Groups ---
+        crate::library_groups::render_grouped_library(view, &items, cx)
     } else {
         let rows = items
             .iter()

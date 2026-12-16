@@ -3,7 +3,15 @@ use super::*;
 impl PlayerView {
     pub(super) fn video_active(&self) -> bool {
         let snapshot = self.controller.snapshot();
-        snapshot.status == PlaybackStatus::Playing && snapshot.has_video
+        if snapshot.status == PlaybackStatus::Playing && snapshot.has_video {
+            return true;
+        }
+        // --- Audio Visuals, Tags & Groups ---
+        crate::visualizer_view::should_animate(
+            self.controller.config().appearance.visualizer_mode,
+            snapshot.status,
+            snapshot.has_video,
+        ) && self.audio_exchange.is_active()
     }
 
     /// Refresh every input placeholder after a language change.
@@ -123,6 +131,20 @@ impl PlayerView {
                     modal.input.update(cx, |state, cx| {
                         state.set_placeholder(placeholder, window, cx);
                     });
+                }
+                // --- Audio Visuals, Tags & Groups ---
+                Modal::EditAudioTags(modal) => {
+                    let fields = [
+                        (&modal.title_input, Key::TagTitle),
+                        (&modal.artist_input, Key::TagArtist),
+                        (&modal.album_input, Key::TagAlbum),
+                    ];
+                    for (input, key) in fields {
+                        let placeholder = i18n::translate(locale, key);
+                        input.update(cx, |state, cx| {
+                            state.set_placeholder(placeholder, window, cx);
+                        });
+                    }
                 }
                 // --- Video Crop, Export & Danmaku ---
                 Modal::ExportClip(modal) => {
@@ -531,6 +553,10 @@ impl PlayerView {
             self.last_lyric_index = None;
             self.lyrics_scroll_handle.set_offset(point(px(0.), px(0.)));
             self.art_url = None;
+            // --- Audio Visuals, Tags & Groups ---
+            self.audio_backdrop = None;
+            self.audio_analysis_frame = lumina_core::AnalysisFrame::default();
+            self.audio_analysis_seen = self.audio_exchange.generation();
             self.audio_path = snapshot
                 .source
                 .as_ref()
@@ -540,6 +566,7 @@ impl PlayerView {
                     Ok(metadata) => {
                         if let Some(artwork) = metadata.artwork.as_ref() {
                             self.audio_artwork = decode_artwork(artwork);
+                            self.audio_backdrop = crate::visualizer_view::artwork_colors(artwork);
                             let uri = snapshot
                                 .source
                                 .as_ref()
@@ -594,6 +621,12 @@ impl PlayerView {
             if self.audio_metadata.take().is_some() {
                 changed = true;
             }
+            // --- Audio Visuals, Tags & Groups ---
+            if self.audio_backdrop.take().is_some() {
+                changed = true;
+            }
+            self.audio_analysis_frame = lumina_core::AnalysisFrame::default();
+            self.audio_analysis_seen = self.audio_exchange.generation();
             self.audio_path = None;
             changed
         }
@@ -834,6 +867,26 @@ impl PlayerView {
         // 3. Audio metadata / artwork sync and frame release in audio mode.
         if self.sync_audio_view(window) {
             dirty = true;
+        }
+
+        // --- Audio Visuals, Tags & Groups ---
+        // 3a. Poll the lock-light analysis exchange only while an audio-only
+        //     item is actively playing with the visualizer enabled.
+        {
+            let snapshot = self.controller.snapshot();
+            let mode = self.controller.config().appearance.visualizer_mode;
+            let animate =
+                crate::visualizer_view::should_animate(mode, snapshot.status, snapshot.has_video);
+            if animate {
+                if let Some(frame) = self.audio_exchange.take_if_newer(self.audio_analysis_seen) {
+                    self.audio_analysis_seen = frame.generation;
+                    self.audio_analysis_frame = frame;
+                    dirty = true;
+                }
+            } else if self.audio_analysis_frame != lumina_core::AnalysisFrame::default() {
+                self.audio_analysis_frame = lumina_core::AnalysisFrame::default();
+                dirty = true;
+            }
         }
 
         // 3b. Follow the active lyric line, scrolling only when it changes.

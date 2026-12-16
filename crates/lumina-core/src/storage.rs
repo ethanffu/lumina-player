@@ -1509,6 +1509,153 @@ fn escape_like(value: &str) -> String {
         .replace('_', "\\_")
 }
 
+// --- Audio Visuals, Tags & Groups ---
+
+/// A grouped view of indexed audio library items (by artist or album).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AudioLibraryGroup {
+    pub name: String,
+    /// Secondary detail (albums for an artist group, artists for an album
+    /// group), or an empty string when no secondary tags are present.
+    pub subtitle: String,
+    pub item_count: usize,
+    pub total_duration_secs: f64,
+    pub items: Vec<LibraryItem>,
+}
+
+fn group_key_text<'a>(value: Option<&'a str>, unknown_label: &'a str) -> &'a str {
+    value
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .unwrap_or(unknown_label)
+}
+
+fn join_distinct_tags<'a>(values: impl Iterator<Item = Option<&'a str>>) -> String {
+    let mut tags: Vec<&str> = values
+        .filter_map(|value| value.map(str::trim).filter(|text| !text.is_empty()))
+        .collect();
+    tags.sort_by_key(|tag| tag.to_lowercase());
+    tags.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    tags.join(" · ")
+}
+
+fn group_audio_library(
+    items: &[LibraryItem],
+    unknown_label: &str,
+    by_artist: bool,
+) -> Vec<AudioLibraryGroup> {
+    let unknown = {
+        let trimmed = unknown_label.trim();
+        if trimmed.is_empty() {
+            if by_artist {
+                "Unknown Artist"
+            } else {
+                "Unknown Album"
+            }
+        } else {
+            trimmed
+        }
+    };
+    let mut groups: Vec<AudioLibraryGroup> = Vec::new();
+    let mut key_to_index: HashMap<String, usize> = HashMap::new();
+
+    for item in items
+        .iter()
+        .filter(|item| item.media_kind == MediaKind::Audio)
+    {
+        let key = if by_artist {
+            group_key_text(item.artist.as_deref(), unknown)
+        } else {
+            group_key_text(item.album.as_deref(), unknown)
+        };
+        let lookup_key = key.to_lowercase();
+        let index = if let Some(&index) = key_to_index.get(&lookup_key) {
+            index
+        } else {
+            let index = groups.len();
+            key_to_index.insert(lookup_key, index);
+            groups.push(AudioLibraryGroup {
+                name: key.to_string(),
+                subtitle: String::new(),
+                item_count: 0,
+                total_duration_secs: 0.0,
+                items: Vec::new(),
+            });
+            index
+        };
+        groups[index].items.push(item.clone());
+    }
+
+    let is_unknown = |name: &str| name.eq_ignore_ascii_case(unknown);
+    for group in &mut groups {
+        group.items.sort_by(|a, b| {
+            let a_title = a.title.to_lowercase();
+            let b_title = b.title.to_lowercase();
+            a_title.cmp(&b_title).then_with(|| a.id.cmp(&b.id))
+        });
+        group.subtitle = if by_artist {
+            join_distinct_tags(group.items.iter().map(|item| item.album.as_deref()))
+        } else {
+            join_distinct_tags(group.items.iter().map(|item| item.artist.as_deref()))
+        };
+        group.item_count = group.items.len();
+        group.total_duration_secs = group
+            .items
+            .iter()
+            .filter_map(|item| item.duration_secs)
+            .filter(|duration| duration.is_finite() && *duration > 0.0)
+            .sum();
+    }
+
+    groups.sort_by(|a, b| {
+        let a_unknown = is_unknown(&a.name);
+        let b_unknown = is_unknown(&b.name);
+        a_unknown
+            .cmp(&b_unknown)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    groups
+}
+
+/// Group indexed audio library items by artist. Missing artist tags are
+/// collected in the localized `unknown_label` group, which sorts last.
+pub fn group_audio_by_artist(items: &[LibraryItem], unknown_label: &str) -> Vec<AudioLibraryGroup> {
+    group_audio_library(items, unknown_label, true)
+}
+
+/// Group indexed audio library items by album. Missing album tags are
+/// collected in the localized `unknown_label` group, which sorts last.
+pub fn group_audio_by_album(items: &[LibraryItem], unknown_label: &str) -> Vec<AudioLibraryGroup> {
+    group_audio_library(items, unknown_label, false)
+}
+
+impl LibraryDb {
+    /// Update the cached title/artist/album of an indexed library item after
+    /// editing its embedded tags. Returns true when a matching row existed.
+    pub fn update_library_item_metadata(
+        &self,
+        uri: &str,
+        title: &str,
+        artist: Option<&str>,
+        album: Option<&str>,
+    ) -> Result<bool, CoreError> {
+        let clean = |value: Option<&str>| {
+            value
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_string)
+        };
+        let artist = clean(artist);
+        let album = clean(album);
+        let changed = self.conn.execute(
+            "UPDATE library_items SET title = ?2, artist = ?3, album = ?4 WHERE uri = ?1",
+            params![uri, title, artist, album],
+        )?;
+        Ok(changed > 0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2233,6 +2380,79 @@ mod tests {
         assert_eq!(after.bookmark_count, 2);
         assert_eq!(db.resume_position("/media/v1.mp4").unwrap(), Some(75.0));
     }
+    #[test]
+    fn audio_grouping_by_artist_and_album_handles_missing_tags_and_updates_library() {
+        let db = LibraryDb::open_in_memory().unwrap();
+        let folder = db.add_library_folder("/media/groups").unwrap();
+        let mut a1 = scanned_item("/media/groups/a1.flac", "Song A", MediaKind::Audio);
+        a1.artist = Some("Alpha".into());
+        a1.album = Some("First".into());
+        a1.duration_secs = Some(100.0);
+        let mut a2 = scanned_item("/media/groups/a2.flac", "Song B", MediaKind::Audio);
+        a2.artist = Some(" alpha ".into());
+        a2.album = Some("First".into());
+        a2.duration_secs = Some(50.5);
+        let mut b1 = scanned_item("/media/groups/b1.flac", "Song C", MediaKind::Audio);
+        b1.artist = Some("Beta".into());
+        b1.album = None;
+        b1.duration_secs = None;
+        let mut untagged = scanned_item("/media/groups/u.flac", "Song D", MediaKind::Audio);
+        untagged.artist = Some("   ".into());
+        untagged.album = None;
+        untagged.duration_secs = Some(30.0);
+        let video = scanned_item("/media/groups/v.mp4", "Video", MediaKind::Video);
+        db.sync_folder_items(folder.id, &[a1, a2, b1, untagged, video])
+            .unwrap();
+        let items = db
+            .list_library_items(Some(MediaKind::Audio), "", 10)
+            .unwrap();
+
+        let artists = group_audio_by_artist(&items, "Unknown Artist");
+        assert_eq!(artists.len(), 3);
+        assert_eq!(artists[0].name, "Alpha");
+        assert_eq!(artists[0].item_count, 2);
+        assert_eq!(artists[0].subtitle, "First");
+        assert_eq!(artists[0].total_duration_secs, 150.5);
+        assert_eq!(
+            artists[0]
+                .items
+                .iter()
+                .map(|item| item.title.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Song A", "Song B"]
+        );
+        assert_eq!(artists[1].name, "Beta");
+        assert_eq!(artists[1].subtitle, "");
+        assert_eq!(artists[2].name, "Unknown Artist");
+        assert_eq!(artists[2].total_duration_secs, 30.0);
+
+        let albums = group_audio_by_album(&items, "未知专辑");
+        let names: Vec<&str> = albums.iter().map(|group| group.name.as_str()).collect();
+        assert_eq!(names, vec!["First", "未知专辑"]);
+        assert_eq!(albums[0].item_count, 2);
+        assert_eq!(albums[0].total_duration_secs, 150.5);
+        assert_eq!(albums[0].subtitle, "Alpha");
+        assert_eq!(albums[1].item_count, 2);
+        assert_eq!(albums[1].subtitle, "Beta");
+
+        // Tag edit updates the matching library row in place.
+        let uri = "/media/groups/a1.flac";
+        assert!(
+            db.update_library_item_metadata(uri, "Renamed", Some("Alpha"), Some("New Album"))
+                .unwrap()
+        );
+        assert!(
+            !db.update_library_item_metadata("/missing.flac", "X", None, None)
+                .unwrap()
+        );
+        let refreshed = db
+            .list_library_items(Some(MediaKind::Audio), "renamed", 10)
+            .unwrap();
+        assert_eq!(refreshed.len(), 1);
+        assert_eq!(refreshed[0].title, "Renamed");
+        assert_eq!(refreshed[0].album.as_deref(), Some("New Album"));
+    }
+
     #[test]
     fn list_library_items_sorted_supports_all_five_orders() {
         let db = LibraryDb::open_in_memory().unwrap();

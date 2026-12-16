@@ -158,6 +158,13 @@ pub struct PlayerView {
     viewport_token: u64,
     last_sleep_tick: Instant,
     shut_down: bool,
+    // --- Audio Visuals, Tags & Groups ---
+    pub(crate) audio_exchange: lumina_core::AudioAnalysisExchange,
+    pub(crate) audio_analysis_seen: u64,
+    pub(crate) audio_analysis_frame: lumina_core::AnalysisFrame,
+    pub(crate) audio_backdrop: Option<lumina_core::ArtworkColors>,
+    pub(crate) library_grouping: crate::library_groups::LibraryGrouping,
+    pub(crate) expanded_library_group: Option<String>,
     // --- Subtitle Study Tools ---
     pub(crate) transcript_filter: gpui::Entity<InputState>,
     _transcript_filter_subscription: Subscription,
@@ -380,6 +387,13 @@ impl PlayerView {
             viewport_token: 0,
             last_sleep_tick: Instant::now(),
             shut_down: false,
+            // --- Audio Visuals, Tags & Groups ---
+            audio_exchange: lumina_core::AudioAnalysisExchange::new(),
+            audio_analysis_seen: 0,
+            audio_analysis_frame: lumina_core::AnalysisFrame::default(),
+            audio_backdrop: None,
+            library_grouping: crate::library_groups::LibraryGrouping::Items,
+            expanded_library_group: None,
             // --- Subtitle Study Tools ---
             transcript_filter,
             _transcript_filter_subscription: transcript_filter_sub,
@@ -420,6 +434,14 @@ impl PlayerView {
 
     pub(crate) fn snapshot(&self) -> lumina_core::PlayerSnapshot {
         self.controller.snapshot().clone()
+    }
+
+    // --- Audio Visuals, Tags & Groups ---
+    /// Attach the backend's lock-light audio analysis exchange to this view.
+    pub fn set_audio_analysis(&mut self, exchange: lumina_core::AudioAnalysisExchange) {
+        self.audio_analysis_seen = exchange.generation();
+        self.audio_analysis_frame = lumina_core::AnalysisFrame::default();
+        self.audio_exchange = exchange;
     }
 
     pub(crate) fn current_frame(&self) -> Option<Arc<RenderImage>> {
@@ -614,7 +636,20 @@ impl PlayerView {
                         });
                     });
                 let palette = theme::palette(cx, &self.controller.config().appearance);
+                let appearance = self.controller.config().appearance.clone();
                 let locale = self.locale;
+                // --- Audio Visuals, Tags & Groups ---
+                let weak_edit = cx.weak_entity();
+                let on_edit_tags: audio_view::AudioCallback = Rc::new(move |window, cx| {
+                    let _ = weak_edit.update(cx, |this, cx| {
+                        this.open_edit_tags_for_current(window, cx);
+                    });
+                });
+                let has_local_audio = snapshot
+                    .source
+                    .as_ref()
+                    .and_then(MediaSource::local_path)
+                    .is_some();
                 let audio_el = audio_view::render_audio_view(AudioViewProps {
                     metadata: self.audio_metadata.as_ref(),
                     artwork: self.audio_artwork.as_ref(),
@@ -631,6 +666,12 @@ impl PlayerView {
                     lyrics_fetching: self.lyrics_fetching,
                     palette,
                     locale,
+                    // --- Audio Visuals, Tags & Groups ---
+                    visualizer_mode: appearance.visualizer_mode,
+                    analysis: Some(&self.audio_analysis_frame),
+                    backdrop: self.audio_backdrop,
+                    dynamic_backdrop: appearance.dynamic_audio_backdrop,
+                    on_edit_tags: has_local_audio.then_some(on_edit_tags),
                 });
                 div()
                     .id("stage-audio")

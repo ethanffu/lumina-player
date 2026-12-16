@@ -239,6 +239,124 @@ pub fn write_tags_for_test(
     Ok(())
 }
 
+// --- Audio Visuals, Tags & Groups ---
+
+/// User-editable audio tag fields persisted by [`write_audio_metadata`].
+///
+/// `None` removes the corresponding tag field. When `artwork` is `Some`, all
+/// existing embedded pictures are replaced by the new cover image; `None`
+/// preserves existing artwork.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AudioTagEdit {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub year: Option<u32>,
+    pub track_number: Option<u32>,
+    pub artwork: Option<AudioArtwork>,
+}
+
+fn normalized_tag_text(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|text| !text.is_empty())
+}
+
+fn artwork_mime(artwork: &AudioArtwork) -> &str {
+    if let Some(mime) = artwork
+        .mime
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+    {
+        return mime;
+    }
+    let data = artwork.data.as_slice();
+    if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "image/png"
+    } else if data.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "image/jpeg"
+    } else if data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"WEBP" {
+        "image/webp"
+    } else if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") {
+        "image/gif"
+    } else {
+        "image/jpeg"
+    }
+}
+
+/// Write edited tags (and an optional replacement cover image) into a local
+/// audio file using `lofty`. Other tag items such as embedded lyrics, genre
+/// and comments are preserved.
+pub fn write_audio_metadata(path: &Path, edit: &AudioTagEdit) -> Result<(), CoreError> {
+    use lofty::tag::Tag;
+
+    let mut tagged = Probe::open(path)
+        .map_err(|err| CoreError::Metadata(format!("failed to open {}: {err}", path.display())))?
+        .read()
+        .map_err(|err| CoreError::Metadata(format!("failed to read {}: {err}", path.display())))?;
+
+    let tag_type = tagged.primary_tag_type();
+    if !tagged.contains_tag_type(tag_type) {
+        if !tagged.supports_tag_type(tag_type) {
+            return Err(CoreError::Metadata(format!(
+                "{} does not support {:?} tags",
+                path.display(),
+                tag_type
+            )));
+        }
+        tagged.insert_tag(Tag::new(tag_type));
+    }
+    let tag = if let Some(tag) = tagged.primary_tag_mut() {
+        tag
+    } else if let Some(tag) = tagged.first_tag_mut() {
+        tag
+    } else {
+        return Err(CoreError::Metadata(format!(
+            "no writable tag found for {}",
+            path.display()
+        )));
+    };
+
+    match normalized_tag_text(edit.title.as_deref()) {
+        Some(title) => tag.set_title(title.to_string()),
+        None => tag.remove_title(),
+    }
+    match normalized_tag_text(edit.artist.as_deref()) {
+        Some(artist) => tag.set_artist(artist.to_string()),
+        None => tag.remove_artist(),
+    }
+    match normalized_tag_text(edit.album.as_deref()) {
+        Some(album) => tag.set_album(album.to_string()),
+        None => tag.remove_album(),
+    }
+    match edit.year.filter(|year| *year > 0) {
+        Some(year) => tag.set_year(year),
+        None => tag.remove_year(),
+    }
+    match edit.track_number.filter(|track| *track > 0) {
+        Some(track) => tag.set_track(track),
+        None => tag.remove_track(),
+    }
+    if let Some(artwork) = &edit.artwork
+        && !artwork.data.is_empty()
+    {
+        while !tag.pictures().is_empty() {
+            tag.remove_picture(0);
+        }
+        let mime_type = lofty::picture::MimeType::from_str(artwork_mime(artwork));
+        tag.push_picture(lofty::picture::Picture::new_unchecked(
+            PictureType::CoverFront,
+            Some(mime_type),
+            None,
+            artwork.data.clone(),
+        ));
+    }
+
+    tagged
+        .save_to_path(path, WriteOptions::default())
+        .map_err(|err| CoreError::Metadata(format!("failed to write tags: {err}")))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -337,6 +455,60 @@ mod tests {
         assert!(badges.contains(&"44.1kHz".to_string()));
         assert!(badges.contains(&"Mono".to_string()));
         assert!(extract_artwork(&path).unwrap().is_none());
+    }
+
+    #[test]
+    fn write_audio_metadata_round_trips_and_replaces_cover() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("edit.wav");
+        silent_wav(&path, 44_100, 2, 0.25);
+        write_tags_for_test(&path, Some("Original"), Some("Old Artist"), None, None).unwrap();
+
+        let png = b"\x89PNG\r\n\x1a\n-edited-cover".to_vec();
+        let edit = AudioTagEdit {
+            title: Some("  New Title  ".into()),
+            artist: Some("New Artist".into()),
+            album: Some("New Album".into()),
+            year: Some(2026),
+            track_number: Some(7),
+            artwork: Some(AudioArtwork {
+                data: png.clone(),
+                mime: Some("image/png".into()),
+            }),
+        };
+        write_audio_metadata(&path, &edit).unwrap();
+
+        let metadata = extract_audio_metadata(&path).unwrap();
+        assert_eq!(metadata.title.as_deref(), Some("New Title"));
+        assert_eq!(metadata.artist.as_deref(), Some("New Artist"));
+        assert_eq!(metadata.album.as_deref(), Some("New Album"));
+        assert_eq!(metadata.year, Some(2026));
+        assert_eq!(metadata.track_number, Some(7));
+        let artwork = metadata.artwork.as_ref().expect("replacement artwork");
+        assert_eq!(artwork.data, png);
+        assert_eq!(artwork.mime.as_deref(), Some("image/png"));
+
+        // Clearing fields removes them; omitting artwork preserves the cover.
+        let clear = AudioTagEdit {
+            title: Some("Kept".into()),
+            album: None,
+            year: None,
+            track_number: None,
+            artwork: None,
+            ..AudioTagEdit::default()
+        };
+        write_audio_metadata(&path, &clear).unwrap();
+        let metadata = extract_audio_metadata(&path).unwrap();
+        assert_eq!(metadata.title.as_deref(), Some("Kept"));
+        assert_eq!(metadata.artist, None);
+        assert_eq!(metadata.album, None);
+        assert_eq!(metadata.year, None);
+        assert_eq!(metadata.track_number, None);
+        assert_eq!(metadata.artwork.as_ref().map(|a| a.data.clone()), Some(png));
+
+        // Missing files surface metadata errors.
+        let err = write_audio_metadata(&dir.path().join("missing.wav"), &clear).unwrap_err();
+        assert!(matches!(err, CoreError::Metadata(_)));
     }
 
     #[test]

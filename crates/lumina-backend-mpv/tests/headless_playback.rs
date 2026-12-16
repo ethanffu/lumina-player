@@ -283,6 +283,11 @@ fn auto_renderer_loads_plays_seeks_and_shuts_down() {
         unreachable!()
     };
     println!("MediaLoaded: {metadata:?}");
+    assert!(
+        backend.analysis().generation() == 0,
+        "video playback must not publish audio analysis frames"
+    );
+    assert!(!backend.analysis().is_active());
     assert!(metadata.has_video, "test clip has video");
     assert!(metadata.has_audio, "test clip has audio");
     assert!(
@@ -620,6 +625,53 @@ fn audio_only_file_reports_no_video_and_produces_no_frames() {
         backend.frames().published_count(),
         0,
         "no video frames should be rendered for an audio-only file"
+    );
+
+    // The decoupled PCM analysis worker publishes live spectrum frames.
+    let analysis = backend.analysis();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut latest_generation = 0;
+    let mut saw_spectrum = false;
+    while Instant::now() < deadline {
+        if let Some(frame) = analysis.take_if_newer(latest_generation) {
+            latest_generation = frame.generation;
+            assert!(
+                frame
+                    .spectrum
+                    .iter()
+                    .all(|value| (0.0..=1.0).contains(value)),
+                "spectrum values must be normalized"
+            );
+            assert!(
+                frame
+                    .waveform
+                    .iter()
+                    .all(|sample| (-1.0..=1.0).contains(sample))
+            );
+            if frame.spectrum.iter().any(|value| *value > 0.01) {
+                saw_spectrum = true;
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(saw_spectrum, "expected live non-silent spectrum analysis");
+    assert!(analysis.is_active());
+
+    // Paused playback must stop analysis frame churn completely.
+    backend.send_command(PlaybackCommand::Pause).unwrap();
+    let _ = wait_for_event(&events, Duration::from_secs(5), |event| {
+        matches!(event, PlaybackEvent::StateChanged(PlaybackStatus::Paused))
+    })
+    .expect("paused state");
+    std::thread::sleep(Duration::from_millis(250));
+    let paused_generation = analysis.generation();
+    assert!(!analysis.is_active());
+    std::thread::sleep(Duration::from_millis(350));
+    assert_eq!(
+        analysis.generation(),
+        paused_generation,
+        "no analysis frames should publish while paused"
     );
     backend.shutdown();
 }

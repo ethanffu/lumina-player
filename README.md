@@ -119,6 +119,20 @@ architecture is layered from day one for Windows, macOS and HarmonyOS NEXT.
   current cursor and persist to SQLite. Library tab adds `Name`, `Recent`, `Duration` sort pills
   and a matched-count badge alongside the All/Video/Audio filters, backed by allowlisted SQL
   `ORDER BY` clauses.
+- **Audio visualizer & dynamic backdrop**: a pure-Rust inline radix-2 FFT turns decoupled PCM
+  analysis into 32 smoothed logarithmic spectrum bands and 64 waveform samples for the audio-only
+  view, rendered as Spectrum Bars or Waveform on a GPUI canvas using the active accent and
+  cover-art colors; analysis and redraws idle completely when paused, stopped or playing video.
+  Cover artwork also drives a contrast-safe dominant/secondary gradient backdrop (toggle
+  `dynamic_audio_backdrop` and `visualizer_mode` under `[appearance]`).
+- **Artist & Album library groups**: the Library sidebar tab gains an `Items / Artists / Albums`
+  grouping pill bar that groups indexed audio by artist or album (with localized Unknown
+  Artist/Album buckets), inline expansion and per-group Play All / Enqueue All actions.
+- **Audio metadata editor**: Edit Tags modal reachable from the audio view, the stage context menu
+  for local audio and Library audio rows; edits title/artist/album/year/track number and replaces
+  embedded cover art via an `rfd` image picker, saves asynchronously with `lofty`, and refreshes
+  the audio view artwork/backdrop, MPRIS2 artwork cache and matching SQLite `library_items` row
+  with OSD feedback.
 - **Shortcut hardening**: Settings → Shortcuts shows all 64 actions with live chord validation,
   bounded chord interning (max 512 entries, `<= 64` printable ASCII chars) and duplicate-chord
   conflict badges; `find_duplicate_chords` reports conflicts.

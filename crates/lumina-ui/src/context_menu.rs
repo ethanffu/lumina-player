@@ -52,8 +52,8 @@ pub fn clamp_menu_position(
 /// Conservative menu-size estimate used for viewport clamping. The rendered
 /// panel is additionally capped to the viewport height and scrolls if needed.
 pub fn estimated_menu_size(audio_mode: bool) -> Size<Pixels> {
-    // --- Video Crop, Export & Danmaku / Profiles & Workflow ---
-    let rows: f32 = if audio_mode { 30.0 } else { 29.0 };
+    // --- Audio Visuals, Tags & Groups ---
+    let rows: f32 = if audio_mode { 31.0 } else { 29.0 };
     let headers: f32 = 5.0;
     let separators: f32 = 4.0;
     let height = CONTEXT_MENU_PADDING * 2.0
@@ -293,6 +293,23 @@ pub(crate) fn render_context_menu(
             cx,
             |this, _window, cx| this.load_lyrics_dialog(cx),
         ));
+        // --- Audio Visuals, Tags & Groups ---
+        if let Some(path) = snapshot
+            .source
+            .as_ref()
+            .and_then(|source| source.local_path())
+            .map(|path| path.to_path_buf())
+        {
+            rows.push(context_item(
+                "ctx-edit-tags",
+                t(Key::CtxEditTags),
+                String::new(),
+                cx,
+                move |this, window, cx| {
+                    this.open_edit_tags_modal(path.clone(), None, window, cx);
+                },
+            ));
+        }
     }
     rows.push(context_separator());
 
@@ -581,7 +598,7 @@ mod tests {
         assert_eq!(video.height, px(expected_video_height));
         assert_eq!(
             audio.height,
-            px(expected_video_height + CONTEXT_MENU_ROW_HEIGHT)
+            px(expected_video_height + 2.0 * CONTEXT_MENU_ROW_HEIGHT)
         );
     }
 

@@ -28,6 +28,8 @@ pub mod profiles;
 pub mod state;
 pub mod storage;
 pub mod stream;
+// --- Audio Visuals, Tags & Groups ---
+pub mod visualizer;
 // --- Subtitle Study Tools ---
 pub mod sub_search;
 pub mod subtitles;
@@ -96,7 +98,10 @@ pub use lyrics_online::{
     lyrics_cache_path_for_audio, lyrics_cache_path_for_query, parse_lrclib_response,
     parse_lrclib_search_response, parse_lrclib_track_response, save_fetched_lyrics,
 };
-pub use metadata::{AudioArtwork, AudioMetadata, extract_artwork, extract_audio_metadata};
+pub use metadata::{
+    AudioArtwork, AudioMetadata, AudioTagEdit, extract_artwork, extract_audio_metadata,
+    write_audio_metadata,
+};
 pub use playlist::{
     AUDIO_EXTENSIONS, MEDIA_EXTENSIONS, PLAYLIST_EXTENSIONS, Playlist, PlaylistItem, QueueSortBy,
     RepeatMode, SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS, discover_external_subtitles,
@@ -115,8 +120,9 @@ pub use state::{
     format_speed, resume_decision,
 };
 pub use storage::{
-    Bookmark, FavoriteEntry, HistoryEntry, LibraryDb, LibraryFolder, LibraryItem, LibrarySortBy,
-    PlaybackStatsSummary, PlaylistRecord, ResumeEntry, TopPlayedItem,
+    AudioLibraryGroup, Bookmark, FavoriteEntry, HistoryEntry, LibraryDb, LibraryFolder,
+    LibraryItem, LibrarySortBy, PlaybackStatsSummary, PlaylistRecord, ResumeEntry, TopPlayedItem,
+    group_audio_by_album, group_audio_by_artist,
 };
 // --- Subtitle Study Tools ---
 pub use storage::ensure_bookmark_segment_columns;
@@ -126,6 +132,12 @@ pub use stream::{
     detect_ytdl_binary, format_custom_headers, parse_custom_headers, parse_ytdl_json,
     resolve_ytdl_playlist,
 };
+// --- Audio Visuals, Tags & Groups ---
+pub use visualizer::{
+    AnalysisFrame, ArtworkColors, AudioAnalysisExchange, AudioAnalyzer, FFT_SIZE, SPECTRUM_BANDS,
+    VisualizerMode, WAVEFORM_SAMPLES, extract_dominant_colors,
+};
+// --- Subtitle Study Tools ---
 pub use sub_search::{
     OpenSubtitlesDownload, OpenSubtitlesResult, SubtitleSearchClient, SubtitleSearchRequest,
     compute_opensubtitles_hash, filename_search_query, parse_download_response,

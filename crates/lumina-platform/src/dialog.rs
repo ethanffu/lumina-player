@@ -124,6 +124,20 @@ pub async fn pick_shader_files() -> Option<Vec<PathBuf>> {
     )
 }
 
+// --- Audio Visuals, Tags & Groups ---
+
+/// Pick a replacement cover image for the audio tag editor. Returns `None`
+/// when cancelled.
+pub async fn pick_cover_image() -> Option<PathBuf> {
+    let file = rfd::AsyncFileDialog::new()
+        .set_title("Choose Cover Art")
+        .add_filter("Images", &["png", "jpg", "jpeg", "webp", "gif"])
+        .add_filter("All files", &["*"])
+        .pick_file()
+        .await?;
+    Some(file.path().to_path_buf())
+}
+
 /// Blocking convenience wrappers (used from CLI utilities and tests).
 pub fn pick_media_files_blocking() -> Option<Vec<PathBuf>> {
     let files = rfd::FileDialog::new()
