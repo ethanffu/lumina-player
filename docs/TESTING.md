@@ -13,13 +13,14 @@ workspace tests on Ubuntu 24.04 for pushes to `main` and pull requests.
 release artifacts when triggered by a `v*` tag or manual dispatch.
 
 - `lumina-core`: unit tests covering state machine, auto-advance, resume boundaries, storage
-  upserts, queue persistence, schema migrations from v1 through v8, watch-time
+  upserts, queue persistence, schema migrations from v1 through v9, watch-time
   accumulation/seek filtering, `playback_stats` / `reset_watch_stats`, library folder
   sync/cascade and nested membership, favorites CRUD, cross-table search, global search merging,
   `is_favorite` sync, appearance/network/video/audio/extended subtitle config persistence and
   clamping (including legacy config defaults), chapter classification (EN/CJK + word-boundary
   false-positive guards), Prompt/Auto-Skip/dismiss/anti-loop state tests, shader stack CRUD and
-  presets, queue sort/reverse/deduplicate cursor preservation, all five library sort orders,
+  presets, queue sort/reverse/deduplicate cursor preservation, schema v8→v9 video metadata
+  migration/backfill and missing-metadata candidate queries, all five library sort orders,
   hex color normalization, sleep timer countdown / extend / cancel / Pause vs Quit expiry / EOF
   interception, yt-dlp JSON parsing/options/headers, metadata/artwork/embedded-lyrics extraction,
   LRC parsing, playlist/discovery, config parsing including default keybindings and clamping,
@@ -122,7 +123,7 @@ release artifacts when triggered by a `v*` tag or manual dispatch.
     and search; use `H`/heart buttons to favorite/unfavorite from title bar, audio view, audio mini
     player and context menu; verify Favorites Play All and search; open Global Search (`Ctrl+F`)
     and test category chips, Up/Down selection, Enter play, Shift+Enter enqueue and Esc close; test
-    opening an existing v1–v7 `library.db` migrates to v8 without history/bookmark loss.
+    opening an existing v1–v8 `library.db` migrates to v9 without history/bookmark loss.
 20. **Advanced A/V, subtitle styling, audio devices, sleep timer & stats**: test video zoom
     (`Ctrl+=` / `Ctrl+-` / `Ctrl+0`), pan (`←`/`↑`/`↓`/`→`/Center), deinterlace (`D`), and HDR tone
     mapping in the Video menu and Settings → Playback; adjust subtitle scale (`Shift+G` / `Shift+F`)

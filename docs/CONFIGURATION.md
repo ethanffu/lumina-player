@@ -178,13 +178,14 @@ directory, falling back to `$XDG_DATA_HOME/lumina-player/screenshots`; filenames
 and collision-free (`<title>-<timestamp>.<ext>`). Embedded audio artwork is cached under
 `$XDG_DATA_HOME/lumina-player/artwork-cache/` (64 most recent files) for MPRIS2 `mpris:artUrl`.
 
-`library.db` (schema v8) stores `playback_history` (resume position, preferred tracks, play
+`library.db` (schema v9) stores `playback_history` (resume position, preferred tracks, play
 count, watched state and accumulated `total_watch_secs`), `playlists` / `playlist_items` (saved
 queue and user playlists with CUE range boundaries), `bookmarks` (per-media timestamp bookmarks
 with optional segment ranges/notes), `library_folders` (`id`, `path` unique, `added_at`,
 `last_scanned_at`), `library_items` (`folder_id`, `uri` unique, title/artist/album, `media_kind`,
-duration, file size/modified fingerprints, `scanned_at`, first-seen `added_at`, indexed by folder
-and `(media_kind, title)`), `library_folder_items` (many-to-many memberships for nested/overlapping
-roots, idempotently backfilled from older databases), `media_tags`, `favorites` (`uri` primary
-key, title, `media_kind`, `added_at`, indexed newest-first) and app state. Existing v1–v7
-databases migrate automatically to v8 without data loss.
+duration, nullable `video_width`/`video_height`, file size/modified fingerprints, `scanned_at`,
+first-seen `added_at`, indexed by folder and `(media_kind, title)`), `library_folder_items`
+(many-to-many memberships for nested/overlapping roots, idempotently backfilled from older
+databases), `media_tags`, `favorites` (`uri` primary key, title, `media_kind`, `added_at`, indexed
+newest-first) and app state. Existing v1–v8 databases migrate automatically to v9 without data
+loss.

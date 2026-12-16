@@ -46,7 +46,7 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
   `libmpv` software worker decodes compact `200×112` BGRA thumbnails with request coalescing and a
   64-entry per-file LRU cache. Network streams and audio show the timestamp/chapter pill; toggle
   `seek_thumbnails` in Settings → Playback.
-- **Timestamp bookmarks**: SQLite-persisted per-media bookmarks (current schema v8, migrated additively from v1), amber
+- **Timestamp bookmarks**: SQLite-persisted per-media bookmarks (current schema v9, migrated additively from v1), amber
   markers on the seek bar, `Ctrl+D` quick add (auto-labelled from the active chapter), a `K`
   Bookmarks menu with jump/rename/delete and scrollable list, plus a label-rename modal.
 - **Stage context menu**: right-clicking the video or audio stage opens an IINA-style floating
@@ -80,7 +80,7 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
   bar, HUD button and stage context menu entry.
 - **Enhanced diagnostics & playback insights**: the `I` overlay adds Color/HDR transfer tagging
   (`pq` / `hlg`), active Deinterlace & HDR Tone Mapping, active Audio Output Device, Stream Cache
-  duration and active Sleep Timer status. SQLite schema v8 tracks continuous watch time (filtering
+  duration and active Sleep Timer status. SQLite schema v9 tracks continuous watch time (filtering
   out seeks) and powers **Settings → Stats** with summary cards (Total Watch Time, Total Plays,
   Unique Items, Library Video/Audio counts, Favorites, Bookmarks), a clickable **Top 5 Most
   Played** list, and **Reset Watch Stats** with inline confirmation.
@@ -168,8 +168,8 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
   (`lumina-ui::i18n`) covers title bar, welcome, HUD, all eight popup menus, context menu,
   diagnostics, buffering, Mini Player, all six sidebar tabs (Playlist, Library, Favorites, Saved,
   History and Transcript), all modals and all 64 shortcut action labels.
-- **Local media library, favorites & global search**: SQLite schema v8 provides `library_folders`,
-  `library_items` and `favorites` (introduced in schema v3) with automatic v1–v7 → v8 migrations. Library tab (sidebar
+- **Local media library, favorites & global search**: SQLite schema v9 provides `library_folders`,
+  `library_items` and `favorites` (introduced in schema v3) with automatic v1–v8 → v9 migrations. Library tab (sidebar
   widened to `344px`) adds folders via the portal picker, scans recursively asynchronously
   (max depth 16, hidden files and directories skipped, canonical symlink-cycle protection,
   incremental audio fingerprints skipping unchanged `lofty` parsing, and atomic failure reporting
@@ -249,7 +249,7 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
 
 - **Searchable Transcript sidebar**: a `Transcript` sidebar tab parses the external `.srt`, `.vtt` and `.ass`/`.ssa` file actually selected in libmpv's `track-list` (`external-filename`; never guessed from sibling discovery) with automatic or manual UTF-8/UTF-16/GB18030/Big5/Shift-JIS/EUC-KR/Windows-1252 decoding; disabled or secondary-only selections clear the transcript, while selected embedded tracks use a separate read-only extracted document. Cues update with live search, auto-scroll to the active line, click-to-seek and per-line clipboard copy. **Copy all** (`复制全部` in 简体中文) copies every matching cue in subtitle order separated by newlines while preserving internal cue line breaks, shows an OSD count of copied cues, copies all cues for an empty query and leaves the clipboard untouched when there are no results. Press `Alt+R` (`toggle_sentence_repeat`) to loop the active cue's `[start, end]` as an A-B loop, applying the subtitle delay once (also for live mpv cues); transcript seek targets likewise include the delay once. A monotonic document revision invalidates cached transcript matches on every effective install, replacement or clear for both external and embedded documents (including same-size replacements and external transitions) while unchanged track syncs keep the revision stable.
 - **Embedded subtitle transcript extraction**: selecting a local embedded text subtitle track (SubRip, ASS/SSA, WebVTT or MOV text) and opening the Transcript tab auto-extracts the track's zero-based embedded subtitle stream ordinal (excluding external tracks) in the background with `ffmpeg`, using a deterministic cache key from the canonical media path, size, mtime and ordinal under `$XDG_DATA_HOME/lumina-player/subtitles/extracted/` with atomic publication, bounded process lifetime, cooperative cancellation and stale-request discard bound to the media generation so a result from a previous media item cannot attach even when the new item reuses the same track ID. The panel shows the **Extract embedded transcript** / retry action plus localized extracting, bitmap/unsupported-format and missing-`ffmpeg` states; embedded documents remain separate from writable external paths, never expose a writable subtitle path (delay write-back refuses extracted cache files), and support search, click-to-seek, copy-all and sentence repeat.
-- **Named segment bookmarks**: save the active A-B loop or current subtitle cue as a named segment bookmark (SQLite schema v8 stores `end_secs` and `note`, added in v5 through the idempotent `ensure_bookmark_segment_columns` migration). The Bookmarks menu shows `[start - end]` ranges with one-click Jump and **Load as A-B Loop**.
+- **Named segment bookmarks**: save the active A-B loop or current subtitle cue as a named segment bookmark (SQLite schema v9 stores `end_secs` and `note`, added in v5 through the idempotent `ensure_bookmark_segment_columns` migration). The Bookmarks menu shows `[start - end]` ranges with one-click Jump and **Load as A-B Loop**.
 - **Manual subtitle encoding override & `.srt`/`.vtt`/`.ass`/`.ssa` delay write-back**: quick encoding options and Settings → Subtitles (`Auto`, `UTF-8`, `GB18030`, `Big5`, `Shift-JIS`, `EUC-KR`, `Windows-1252`) reload the selected external subtitle live via `PlaybackCommand::SetSubtitleCodepage` and reparse the transcript. When the selected writable user-selected external track is an `.srt`, `.vtt`, `.ass` or `.ssa` file with a non-zero delay, **Write Delay to Subtitle File** atomically shifts its cue timestamps using the configured encoding without lossy fallback (never extracted cache files), reloads the file and resets `sub-delay` to `0.0`. SRT shifts only timing lines (preserving time-like cue body text); WebVTT preserves the `WEBVTT` header, `NOTE`/`STYLE`/`REGION` blocks and cue settings while shifting both `HH:MM:SS.mmm` and `MM:SS.mmm` timestamps (clamping negative results to `00:00.000`); ASS/SSA preserves `[Script Info]`, styles, comments, override tags and line endings while shifting `Start`/`End` columns according to the active `Format:` order at centisecond `H:MM:SS.cc` precision (clamping negative results to `0:00:00.00`).
 - **Independent secondary subtitle styling**: `secondary_color`, `secondary_pos` (default `10`, clamped `0..=100`), `secondary_scale` (`0.5..=2.5`) and `secondary_bold` configure bilingual secondary subtitles in `Settings → Subtitles`; unsupported older libmpv properties warn gracefully.
 - **Online subtitle search & download**: `Modal::SubtitleSearch` searches OpenSubtitles REST API v1 with the 64-bit movie hash or filename fallback, displays filename/language/rating/downloads, and downloads the selected subtitle to the video folder (or `$XDG_DATA_HOME/lumina-player/subtitles/`) before loading it immediately. The optional `opensubtitles_api_key` lives under `[subtitles]` and is never logged; HTTP uses pure-Rust `ureq` with rustls and bounded timeouts. Subtitle file downloads pin locally validated DNS addresses and follow at most five destination-validated redirects without automatic redirect handling; they share the metadata agent's environment proxy policy (including `NO_PROXY`, via `ureq` `Proxy::is_no_proxy`) and fail closed with an actionable error instead of silently connecting directly when an applicable proxy would be bypassed by the pinned direct connection, while direct downloads succeed when no proxy applies.
@@ -280,7 +280,7 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
   actions. Linux uses existing `zbus` calls to `org.freedesktop.login1.Manager.Suspend(false)`
   and `org.freedesktop.ScreenSaver.Lock` / `org.freedesktop.login1.Session.Lock`; unavailable
   backends surface a non-fatal OSD message. `config.toml` remains backward-compatible and the
-  SQLite schema extends additively through v8.
+  SQLite schema extends additively through v9.
 
 ## Library watching, poster grid, gestures, tray & advanced mpv
 
@@ -289,9 +289,12 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
   for watched library folders (ignoring hidden media files consistently with the scanner);
   `PlayerView` triggers the existing incremental `scan_library_folder` scan for every overlapping
   folder root automatically. Toggle `library_auto_watch` (default `true`) in Settings → Playback.
-- **Poster grid, tags & watched state**: SQLite schema v8 includes an idempotent `media_tags` table
+- **Poster grid, tags & watched state**: SQLite schema v9 includes an idempotent `media_tags` table
   (added in v6 through `ensure_media_tags_table`, parallel-migration safe) with `add_tag` / `remove_tag` / `list_tags` /
-  `tags_for_uri` / `library_items_by_tag`, plus 90%-progress watched-state lookups. The Library tab
+  `tags_for_uri` / `library_items_by_tag`, plus 90%-progress watched-state lookups. Schema v9
+  adds nullable `video_width`/`video_height` columns, live playback metadata backfill for local
+  library videos, and a missing-metadata candidate query for background duration/resolution
+  probing. The Library tab
   adds a `List / Grid` toggle, tag filter chips and `All / Unwatched / Watched` pills; Grid mode
   renders compact 2-column cards with async disk-cached thumbnails
   (`$XDG_DATA_HOME/lumina-player/thumb-cache/`), a bounded in-memory LRU of `RenderImage`s that

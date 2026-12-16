@@ -3767,6 +3767,40 @@ impl PlaybackController {
         }
     }
 
+    /// List local video library items still missing duration or dimensions
+    /// for the background metadata probe worker.
+    pub fn missing_video_metadata_items(&self, limit: usize) -> Vec<LibraryItem> {
+        match self.db.library_items_missing_video_metadata(limit) {
+            Ok(items) => items,
+            Err(err) => {
+                tracing::warn!(%err, "failed to list library items missing video metadata");
+                Vec::new()
+            }
+        }
+    }
+
+    /// Persist probed or live playback video metadata for an indexed library
+    /// item and notify the UI when a stored row actually changed.
+    pub fn update_video_metadata(
+        &mut self,
+        uri: &str,
+        duration_secs: Option<f64>,
+        video_width: Option<u32>,
+        video_height: Option<u32>,
+    ) -> Vec<ControllerEvent> {
+        match self
+            .db
+            .update_video_metadata(uri, duration_secs, video_width, video_height)
+        {
+            Ok(true) => vec![ControllerEvent::LibraryChanged],
+            Ok(false) => Vec::new(),
+            Err(err) => {
+                tracing::warn!(%err, "failed to persist library item video metadata");
+                Vec::new()
+            }
+        }
+    }
+
     /// List indexed library items filtered by kind and query.
     pub fn library_items(&self, kind: Option<MediaKind>, query: &str) -> Vec<LibraryItem> {
         match self.db.list_library_items(kind, query, usize::MAX) {
@@ -4475,6 +4509,38 @@ impl PlaybackController {
                 | PlaybackEvent::PositionChanged { .. }
         );
         let tracks_updated = matches!(&event, PlaybackEvent::TracksUpdated { .. });
+        let live_video_metadata = match &event {
+            PlaybackEvent::MediaLoaded(meta) => {
+                let duration = (meta.duration_secs.is_finite() && meta.duration_secs > 0.0)
+                    .then_some(meta.duration_secs);
+                let (width, height) = if meta.has_video {
+                    (
+                        meta.width.filter(|value| *value > 0),
+                        meta.height.filter(|value| *value > 0),
+                    )
+                } else {
+                    (None, None)
+                };
+                (duration.is_some() || width.is_some() || height.is_some())
+                    .then_some((duration, width, height))
+            }
+            PlaybackEvent::StatsUpdated(stats) => {
+                let width = (stats.video_width > 0).then_some(stats.video_width);
+                let height = (stats.video_height > 0).then_some(stats.video_height);
+                (width.is_some() || height.is_some()).then_some((None, width, height))
+            }
+            _ => None,
+        }
+        .and_then(|(duration, width, height)| {
+            let source = self.state.snapshot.source.as_ref()?;
+            let MediaSource::LocalPath(path) = source else {
+                return None;
+            };
+            if classify_media_path(path) != Some(MediaKind::Video) {
+                return None;
+            }
+            Some((source.storage_uri(), duration, width, height))
+        });
         let effects = self.state.on_event(event);
         // --- Audiophile Engine ---
         self.sync_crossfade_gain();
@@ -4582,6 +4648,17 @@ impl PlaybackController {
         }
         if chapter_event {
             events.extend(self.evaluate_chapter_transition());
+        }
+        if let Some((uri, duration, width, height)) = live_video_metadata {
+            match self.db.update_video_metadata(&uri, duration, width, height) {
+                Ok(true) if !events.contains(&ControllerEvent::LibraryChanged) => {
+                    events.push(ControllerEvent::LibraryChanged);
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    tracing::warn!(%err, "failed to backfill video metadata for library item");
+                }
+            }
         }
         events
     }

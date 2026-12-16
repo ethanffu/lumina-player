@@ -747,6 +747,8 @@ mod tests {
             album: None,
             media_kind: MediaKind::Audio,
             duration_secs: None,
+            video_width: None,
+            video_height: None,
             file_size: None,
             modified_at,
             scanned_at: 0,

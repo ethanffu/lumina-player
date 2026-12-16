@@ -1277,6 +1277,8 @@ mod tests {
             album: None,
             media_kind: kind,
             duration_secs: Some(60.0),
+            video_width: None,
+            video_height: None,
             file_size: None,
             modified_at: Some(100),
             scanned_at: 1,

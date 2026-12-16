@@ -25,9 +25,10 @@ const QUEUE_CURSOR_KEY: &str = "saved_queue.current_index";
 /// v5 adds the subtitle study bookmark segment columns; v6 adds `media_tags`;
 /// v7 adds playback-history watched state and playlist item range boundaries;
 /// v8 adds first-seen `library_items.added_at` and the many-to-many
-/// `library_folder_items` membership table for nested/overlapping root folders.
-/// All additive migrations are idempotent and preserve data from v1–v7.
-const SCHEMA_VERSION: i64 = 8;
+/// `library_folder_items` membership table for nested/overlapping root folders;
+/// v9 adds nullable `video_width`/`video_height` dimensions to `library_items`.
+/// All additive migrations are idempotent and preserve data from v1–v8.
+const SCHEMA_VERSION: i64 = 9;
 
 /// Persisted resume data for a media source.
 #[derive(Debug, Clone, PartialEq)]
@@ -117,6 +118,8 @@ pub struct LibraryItem {
     pub album: Option<String>,
     pub media_kind: MediaKind,
     pub duration_secs: Option<f64>,
+    pub video_width: Option<u32>,
+    pub video_height: Option<u32>,
     pub file_size: Option<u64>,
     pub modified_at: Option<i64>,
     pub scanned_at: i64,
@@ -305,6 +308,27 @@ pub fn ensure_playlist_item_range_columns(conn: &Connection) -> Result<(), CoreE
     }
     if !columns.iter().any(|name| name == "end_secs") {
         conn.execute_batch("ALTER TABLE playlist_items ADD COLUMN end_secs REAL;")?;
+    }
+    Ok(())
+}
+
+/// Idempotently add the nullable `video_width` / `video_height` columns to
+/// `library_items` (schema v9). Safe to call on every startup and after
+/// parallel migrations.
+pub fn ensure_library_item_video_columns(conn: &Connection) -> Result<(), CoreError> {
+    let mut stmt = conn.prepare("PRAGMA table_info(library_items)")?;
+    let columns = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt);
+    if columns.is_empty() {
+        return Ok(());
+    }
+    if !columns.iter().any(|name| name == "video_width") {
+        conn.execute_batch("ALTER TABLE library_items ADD COLUMN video_width INTEGER;")?;
+    }
+    if !columns.iter().any(|name| name == "video_height") {
+        conn.execute_batch("ALTER TABLE library_items ADD COLUMN video_height INTEGER;")?;
     }
     Ok(())
 }
@@ -542,6 +566,7 @@ impl LibraryDb {
         ensure_playlist_item_range_columns(&self.conn)?;
         ensure_library_item_added_at_column(&self.conn)?;
         ensure_library_folder_items_table(&self.conn)?;
+        ensure_library_item_video_columns(&self.conn)?;
         if version < SCHEMA_VERSION {
             self.conn
                 .execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
@@ -1383,7 +1408,7 @@ impl LibraryDb {
             r#"
             SELECT DISTINCT i.id, i.folder_id, i.uri, i.title, i.artist, i.album,
                    i.media_kind, i.duration_secs, i.file_size, i.modified_at,
-                   i.scanned_at
+                   i.scanned_at, i.video_width, i.video_height
             FROM library_items i
             INNER JOIN media_tags t ON t.uri = i.uri
             WHERE unicode_lower(t.tag) = unicode_lower(?1)
@@ -1393,6 +1418,8 @@ impl LibraryDb {
         let rows = stmt.query_map(params![tag], |row| {
             let media_kind: String = row.get(6)?;
             let file_size: Option<i64> = row.get(8)?;
+            let video_width: Option<i64> = row.get(11)?;
+            let video_height: Option<i64> = row.get(12)?;
             Ok(LibraryItem {
                 id: row.get(0)?,
                 folder_id: row.get(1)?,
@@ -1402,6 +1429,8 @@ impl LibraryDb {
                 album: row.get(5)?,
                 media_kind: MediaKind::from_db_str(&media_kind),
                 duration_secs: row.get(7)?,
+                video_width: video_width.and_then(|value| u32::try_from(value).ok()),
+                video_height: video_height.and_then(|value| u32::try_from(value).ok()),
                 file_size: file_size.and_then(|value| u64::try_from(value).ok()),
                 modified_at: row.get(9)?,
                 scanned_at: row.get(10)?,
@@ -1628,7 +1657,12 @@ impl LibraryDb {
                     title = CASE WHEN excluded.title <> '' THEN excluded.title ELSE library_items.title END,
                     artist = CASE WHEN excluded.title <> '' THEN excluded.artist ELSE library_items.artist END,
                     album = CASE WHEN excluded.title <> '' THEN excluded.album ELSE library_items.album END,
-                    duration_secs = CASE WHEN excluded.title <> '' THEN excluded.duration_secs ELSE library_items.duration_secs END,
+                    duration_secs = CASE
+                        WHEN excluded.title = '' THEN library_items.duration_secs
+                        WHEN excluded.duration_secs IS NOT NULL THEN excluded.duration_secs
+                        WHEN library_items.media_kind = 'video' THEN library_items.duration_secs
+                        ELSE excluded.duration_secs
+                    END,
                     file_size = excluded.file_size,
                     modified_at = excluded.modified_at,
                     scanned_at = excluded.scanned_at
@@ -1748,7 +1782,8 @@ impl LibraryDb {
         }
         let mut sql = String::from(
             "SELECT i.id, i.folder_id, i.uri, i.title, i.artist, i.album, i.media_kind, \
-             i.duration_secs, i.file_size, i.modified_at, i.scanned_at \
+             i.duration_secs, i.file_size, i.modified_at, i.scanned_at, \
+             i.video_width, i.video_height \
              FROM library_items i WHERE 1 = 1",
         );
         let mut values: Vec<rusqlite::types::Value> = Vec::new();
@@ -1777,6 +1812,8 @@ impl LibraryDb {
         let rows = stmt.query_map(rusqlite::params_from_iter(values.iter()), |row| {
             let media_kind: String = row.get(6)?;
             let file_size: Option<i64> = row.get(8)?;
+            let video_width: Option<i64> = row.get(11)?;
+            let video_height: Option<i64> = row.get(12)?;
             Ok(LibraryItem {
                 id: row.get(0)?,
                 folder_id: row.get(1)?,
@@ -1786,6 +1823,8 @@ impl LibraryDb {
                 album: row.get(5)?,
                 media_kind: MediaKind::from_db_str(&media_kind),
                 duration_secs: row.get(7)?,
+                video_width: video_width.and_then(|value| u32::try_from(value).ok()),
+                video_height: video_height.and_then(|value| u32::try_from(value).ok()),
                 file_size: file_size.and_then(|value| u64::try_from(value).ok()),
                 modified_at: row.get(9)?,
                 scanned_at: row.get(10)?,
@@ -2195,6 +2234,101 @@ pub fn group_audio_by_album(items: &[LibraryItem], unknown_label: &str) -> Vec<A
 }
 
 impl LibraryDb {
+    /// List local video library items whose duration or video dimensions are
+    /// still missing, ordered with missing durations first for background
+    /// metadata probing. URIs containing `://` are treated as remote and
+    /// skipped.
+    pub fn library_items_missing_video_metadata(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<LibraryItem>, CoreError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let sql_limit = if limit > i64::MAX as usize {
+            -1
+        } else {
+            limit as i64
+        };
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT i.id, i.folder_id, i.uri, i.title, i.artist, i.album, i.media_kind,
+                   i.duration_secs, i.file_size, i.modified_at, i.scanned_at,
+                   i.video_width, i.video_height
+            FROM library_items i
+            WHERE i.media_kind = 'video'
+              AND instr(i.uri, '://') = 0
+              AND (
+                  i.duration_secs IS NULL OR i.duration_secs <= 0.0
+                  OR i.video_width IS NULL OR i.video_width <= 0
+                  OR i.video_height IS NULL OR i.video_height <= 0
+              )
+            ORDER BY
+                CASE WHEN i.duration_secs IS NULL OR i.duration_secs <= 0.0 THEN 0 ELSE 1 END ASC,
+                i.scanned_at ASC,
+                i.id ASC
+            LIMIT ?1
+            "#,
+        )?;
+        let rows = stmt.query_map(params![sql_limit], |row| {
+            let media_kind: String = row.get(6)?;
+            let file_size: Option<i64> = row.get(8)?;
+            let video_width: Option<i64> = row.get(11)?;
+            let video_height: Option<i64> = row.get(12)?;
+            Ok(LibraryItem {
+                id: row.get(0)?,
+                folder_id: row.get(1)?,
+                uri: row.get(2)?,
+                title: row.get(3)?,
+                artist: row.get(4)?,
+                album: row.get(5)?,
+                media_kind: MediaKind::from_db_str(&media_kind),
+                duration_secs: row.get(7)?,
+                video_width: video_width.and_then(|value| u32::try_from(value).ok()),
+                video_height: video_height.and_then(|value| u32::try_from(value).ok()),
+                file_size: file_size.and_then(|value| u64::try_from(value).ok()),
+                modified_at: row.get(9)?,
+                scanned_at: row.get(10)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Persist probed or live-playback video duration and dimensions for an
+    /// indexed library item. `None` fields are left unchanged (preserving
+    /// previously stored values); non-positive or non-finite inputs are
+    /// ignored like `None`. Returns true when a matching row changed.
+    pub fn update_video_metadata(
+        &self,
+        uri: &str,
+        duration_secs: Option<f64>,
+        video_width: Option<u32>,
+        video_height: Option<u32>,
+    ) -> Result<bool, CoreError> {
+        let duration = duration_secs.filter(|value| value.is_finite() && *value > 0.0);
+        let width = video_width.filter(|value| *value > 0).map(i64::from);
+        let height = video_height.filter(|value| *value > 0).map(i64::from);
+        if duration.is_none() && width.is_none() && height.is_none() {
+            return Ok(false);
+        }
+        let changed = self.conn.execute(
+            r#"
+            UPDATE library_items
+            SET duration_secs = COALESCE(?2, duration_secs),
+                video_width = COALESCE(?3, video_width),
+                video_height = COALESCE(?4, video_height)
+            WHERE uri = ?1
+              AND (
+                  (?2 IS NOT NULL AND duration_secs IS NOT ?2)
+                  OR (?3 IS NOT NULL AND video_width IS NOT ?3)
+                  OR (?4 IS NOT NULL AND video_height IS NOT ?4)
+              )
+            "#,
+            params![uri, duration, width, height],
+        )?;
+        Ok(changed > 0)
+    }
+
     /// Update the cached title/artist/album of an indexed library item after
     /// editing its embedded tags. Returns true when a matching row existed.
     pub fn update_library_item_metadata(
@@ -3778,6 +3912,297 @@ mod tests {
         assert_eq!(folders[0].id, inner.id);
         assert_eq!(folders[0].item_count, 1);
         assert_eq!(db.list_library_items(None, "", 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn schema_v8_migrates_video_columns_preserving_rows_and_metadata_roundtrips() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                r#"
+                CREATE TABLE playback_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    uri TEXT NOT NULL UNIQUE,
+                    title TEXT NOT NULL DEFAULT '',
+                    duration_secs REAL NOT NULL DEFAULT 0.0,
+                    last_position_secs REAL NOT NULL DEFAULT 0.0,
+                    last_audio_track INTEGER,
+                    last_sub_track INTEGER,
+                    last_secondary_sub_track INTEGER,
+                    play_count INTEGER NOT NULL DEFAULT 1,
+                    updated_at INTEGER NOT NULL,
+                    total_watch_secs REAL NOT NULL DEFAULT 0.0,
+                    watched INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE playlists (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL UNIQUE,
+                    updated_at INTEGER NOT NULL
+                );
+                CREATE TABLE playlist_items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+                    position INTEGER NOT NULL,
+                    uri TEXT NOT NULL,
+                    title TEXT NOT NULL DEFAULT '',
+                    duration_secs REAL,
+                    start_secs REAL,
+                    end_secs REAL
+                );
+                CREATE TABLE app_state (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+                CREATE TABLE bookmarks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    uri TEXT NOT NULL,
+                    position_secs REAL NOT NULL,
+                    label TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL,
+                    end_secs REAL,
+                    note TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE library_folders (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    path TEXT NOT NULL UNIQUE,
+                    added_at INTEGER NOT NULL,
+                    last_scanned_at INTEGER
+                );
+                CREATE TABLE library_items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    folder_id INTEGER NOT NULL REFERENCES library_folders(id) ON DELETE CASCADE,
+                    uri TEXT NOT NULL UNIQUE,
+                    title TEXT NOT NULL DEFAULT '',
+                    artist TEXT,
+                    album TEXT,
+                    media_kind TEXT NOT NULL DEFAULT 'video',
+                    duration_secs REAL,
+                    file_size INTEGER,
+                    modified_at INTEGER,
+                    scanned_at INTEGER NOT NULL,
+                    added_at INTEGER
+                );
+                CREATE TABLE library_folder_items (
+                    folder_id INTEGER NOT NULL REFERENCES library_folders(id) ON DELETE CASCADE,
+                    item_id INTEGER NOT NULL REFERENCES library_items(id) ON DELETE CASCADE,
+                    PRIMARY KEY (folder_id, item_id)
+                );
+                CREATE TABLE media_tags (
+                    uri TEXT NOT NULL,
+                    tag TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    PRIMARY KEY (uri, tag)
+                );
+                CREATE TABLE favorites (
+                    uri TEXT PRIMARY KEY,
+                    title TEXT NOT NULL DEFAULT '',
+                    media_kind TEXT NOT NULL DEFAULT 'video',
+                    added_at INTEGER NOT NULL
+                );
+                INSERT INTO playback_history
+                    (uri, title, duration_secs, last_position_secs, play_count, updated_at)
+                VALUES ('/media/old.mp4', 'Old Video', 100.0, 42.0, 3, 1700000000000);
+                INSERT INTO playlists (name, updated_at) VALUES ('Watchlist', 1700000000000);
+                INSERT INTO playlist_items (playlist_id, position, uri, title, duration_secs)
+                VALUES (1, 0, '/media/old.mp4', 'Old Video', 100.0);
+                INSERT INTO bookmarks (uri, position_secs, label, created_at, note)
+                VALUES ('/media/old.mp4', 12.0, 'Scene', 1700000000000, 'keep me');
+                INSERT INTO library_folders (path, added_at, last_scanned_at)
+                VALUES ('/media', 10, 20);
+                INSERT INTO library_items
+                    (folder_id, uri, title, media_kind, duration_secs, scanned_at, added_at)
+                VALUES (1, '/media/old.mp4', 'Old Video', 'video', 100.0, 20, 10);
+                INSERT INTO library_items
+                    (folder_id, uri, title, media_kind, duration_secs, scanned_at, added_at)
+                VALUES (1, '/media/new.mkv', 'New Video', 'video', NULL, 30, 10);
+                INSERT INTO library_folder_items (folder_id, item_id) VALUES (1, 1), (1, 2);
+                INSERT INTO media_tags (uri, tag, created_at)
+                VALUES ('/media/old.mp4', 'favorite', 1700000000000);
+                INSERT INTO favorites (uri, title, media_kind, added_at)
+                VALUES ('/media/old.mp4', 'Old Video', 'video', 1700000000000);
+                PRAGMA user_version = 8;
+                "#,
+            )
+            .unwrap();
+        }
+        let db = LibraryDb::open(&path).unwrap();
+        let version: i64 = db
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        assert_eq!(version, 9);
+        let columns: Vec<String> = db
+            .conn
+            .prepare("PRAGMA table_info(library_items)")
+            .unwrap()
+            .query_map([], |row| row.get(1))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert!(columns.iter().any(|name| name == "video_width"));
+        assert!(columns.iter().any(|name| name == "video_height"));
+
+        // Existing rows and relationships survive the v8 -> v9 migration.
+        assert_eq!(db.resume_position("/media/old.mp4").unwrap(), Some(42.0));
+        assert_eq!(db.list_playlists().unwrap()[0].name, "Watchlist");
+        let bookmarks = db.list_bookmarks("/media/old.mp4").unwrap();
+        assert_eq!(bookmarks.len(), 1);
+        assert_eq!(bookmarks[0].note, "keep me");
+        assert_eq!(db.tags_for_uri("/media/old.mp4").unwrap(), vec!["favorite"]);
+        assert!(db.is_favorite("/media/old.mp4").unwrap());
+        let items = db.list_library_items(None, "", 10).unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].video_width, None);
+        assert_eq!(items[0].video_height, None);
+
+        assert!(
+            db.update_video_metadata("/media/old.mp4", Some(101.5), Some(1920), Some(1080))
+                .unwrap()
+        );
+        let old = db
+            .list_library_items(None, "old", 10)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        assert_eq!(old.duration_secs, Some(101.5));
+        assert_eq!(old.video_width, Some(1920));
+        assert_eq!(old.video_height, Some(1080));
+
+        // Partial updates preserve unspecified fields; no-op updates report false.
+        assert!(
+            db.update_video_metadata("/media/old.mp4", None, Some(3840), None)
+                .unwrap()
+        );
+        let old = db
+            .list_library_items(None, "old", 10)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        assert_eq!(old.duration_secs, Some(101.5));
+        assert_eq!(old.video_width, Some(3840));
+        assert_eq!(old.video_height, Some(1080));
+        assert!(
+            !db.update_video_metadata("/media/old.mp4", Some(101.5), Some(3840), Some(1080))
+                .unwrap()
+        );
+        assert!(
+            !db.update_video_metadata("/media/old.mp4", Some(-1.0), Some(0), None)
+                .unwrap()
+        );
+        assert!(
+            !db.update_video_metadata("/missing.mp4", Some(10.0), None, None)
+                .unwrap()
+        );
+
+        // The migration helper is idempotent and reopening preserves data.
+        ensure_library_item_video_columns(&db.conn).unwrap();
+        drop(db);
+        let reopened = LibraryDb::open(&path).unwrap();
+        let items = reopened.list_library_items(None, "old", 10).unwrap();
+        assert_eq!(items[0].video_width, Some(3840));
+        assert_eq!(items[0].video_height, Some(1080));
+        assert_eq!(items[0].duration_secs, Some(101.5));
+        assert_eq!(reopened.list_library_items(None, "", 10).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn missing_video_metadata_query_filters_local_incomplete_videos_and_rescan_preserves() {
+        let db = LibraryDb::open_in_memory().unwrap();
+        let folder = db.add_library_folder("/media/probe").unwrap();
+        let video_missing = ScannedMediaItem {
+            uri: "/media/probe/missing.mp4".into(),
+            title: "Missing".into(),
+            artist: None,
+            album: None,
+            media_kind: MediaKind::Video,
+            duration_secs: None,
+            file_size: Some(1),
+            modified_at: Some(1),
+        };
+        let mut video_duration_only = scanned_item(
+            "/media/probe/duration-only.mp4",
+            "Duration Only",
+            MediaKind::Video,
+        );
+        video_duration_only.duration_secs = Some(95.0);
+        let mut video_complete =
+            scanned_item("/media/probe/complete.mp4", "Complete", MediaKind::Video);
+        video_complete.duration_secs = None;
+        let audio_missing = scanned_item("/media/probe/song.flac", "Song", MediaKind::Audio);
+        let remote_video =
+            scanned_item("https://example.com/remote.mp4", "Remote", MediaKind::Video);
+        let scan_items = vec![
+            video_missing.clone(),
+            video_duration_only,
+            video_complete,
+            audio_missing,
+            remote_video,
+        ];
+        db.sync_folder_items(folder.id, &scan_items).unwrap();
+        assert!(
+            db.update_video_metadata(
+                "/media/probe/complete.mp4",
+                Some(60.0),
+                Some(1920),
+                Some(1080)
+            )
+            .unwrap()
+        );
+
+        let missing = db.library_items_missing_video_metadata(10).unwrap();
+        let uris: Vec<&str> = missing.iter().map(|item| item.uri.as_str()).collect();
+        assert_eq!(
+            uris,
+            vec!["/media/probe/missing.mp4", "/media/probe/duration-only.mp4"]
+        );
+        assert_eq!(missing[0].duration_secs, None);
+        assert_eq!(missing[1].duration_secs, Some(95.0));
+        assert!(
+            db.library_items_missing_video_metadata(0)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(db.library_items_missing_video_metadata(1).unwrap().len(), 1);
+
+        // Rescanning the folder must not wipe probed/backfilled video metadata.
+        assert!(
+            db.update_video_metadata(
+                "/media/probe/missing.mp4",
+                Some(42.0),
+                Some(1280),
+                Some(720)
+            )
+            .unwrap()
+        );
+        let mut rescan = scan_items;
+        rescan[0].duration_secs = None;
+        db.sync_folder_items(folder.id, &rescan).unwrap();
+        let complete = db
+            .list_library_items(None, "complete", 10)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        assert_eq!(complete.duration_secs, Some(60.0));
+        assert_eq!(complete.video_width, Some(1920));
+        assert_eq!(complete.video_height, Some(1080));
+        let probed = db
+            .list_library_items(None, "missing", 10)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        assert_eq!(probed.duration_secs, Some(42.0));
+        assert_eq!(probed.video_width, Some(1280));
+        assert_eq!(probed.video_height, Some(720));
+        let missing = db.library_items_missing_video_metadata(10).unwrap();
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].uri, "/media/probe/duration-only.mp4");
     }
 
     #[test]

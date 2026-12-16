@@ -2423,6 +2423,96 @@ fn library_controller_scan_and_global_search_merge_sources() {
 }
 
 #[test]
+fn live_playback_backfills_library_video_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = media_file(dir.path(), "clip.mp4");
+    let uri = MediaSource::LocalPath(file.clone()).storage_uri();
+    let mut h = Harness::new(config());
+    let events = h.controller.add_library_folder(dir.path());
+    assert!(events.contains(&ControllerEvent::LibraryChanged));
+    let folder = h.controller.library_folders().into_iter().next().unwrap();
+    let events = h.controller.apply_library_scan(
+        folder.id,
+        vec![ScannedMediaItem {
+            uri: uri.clone(),
+            title: "clip".into(),
+            artist: None,
+            album: None,
+            media_kind: MediaKind::Video,
+            duration_secs: None,
+            file_size: Some(5),
+            modified_at: Some(1),
+        }],
+    );
+    assert!(events.contains(&ControllerEvent::LibraryChanged));
+    let missing = h.controller.missing_video_metadata_items(10);
+    assert_eq!(missing.len(), 1);
+    assert_eq!(missing[0].uri, uri);
+    assert_eq!(missing[0].video_width, None);
+    assert_eq!(missing[0].video_height, None);
+
+    h.controller
+        .load_playlist_and_play(vec![MediaSource::LocalPath(file)], 0);
+    let _ = h.drain_commands();
+
+    let events = h
+        .controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(MediaMetadata {
+            title: "clip.mp4".into(),
+            duration_secs: 42.5,
+            has_video: true,
+            has_audio: true,
+            width: Some(1280),
+            height: Some(720),
+            ..MediaMetadata::default()
+        }));
+    assert!(events.contains(&ControllerEvent::LibraryChanged));
+    let items = h.controller.library_items(Some(MediaKind::Video), "clip");
+    assert_eq!(items[0].duration_secs, Some(42.5));
+    assert_eq!(items[0].video_width, Some(1280));
+    assert_eq!(items[0].video_height, Some(720));
+    assert!(h.controller.missing_video_metadata_items(10).is_empty());
+
+    // StatsUpdated refines dimensions without clearing the stored duration.
+    let events = h
+        .controller
+        .handle_backend_event(PlaybackEvent::StatsUpdated(MediaStats {
+            video_width: 1920,
+            video_height: 1080,
+            ..MediaStats::default()
+        }));
+    assert!(events.contains(&ControllerEvent::LibraryChanged));
+    let items = h.controller.library_items(Some(MediaKind::Video), "clip");
+    assert_eq!(items[0].duration_secs, Some(42.5));
+    assert_eq!(items[0].video_width, Some(1920));
+    assert_eq!(items[0].video_height, Some(1080));
+
+    // Repeating unchanged stats does not emit a redundant library reload.
+    let events = h
+        .controller
+        .handle_backend_event(PlaybackEvent::StatsUpdated(MediaStats {
+            video_width: 1920,
+            video_height: 1080,
+            ..MediaStats::default()
+        }));
+    assert!(!events.contains(&ControllerEvent::LibraryChanged));
+
+    // Controller-level updates use the same persistence path and notify once.
+    let events = h
+        .controller
+        .update_video_metadata(&uri, None, Some(3840), Some(2160));
+    assert_eq!(events, vec![ControllerEvent::LibraryChanged]);
+    assert!(
+        h.controller
+            .update_video_metadata(&uri, None, Some(3840), Some(2160))
+            .is_empty()
+    );
+    let items = h.controller.library_items(Some(MediaKind::Video), "clip");
+    assert_eq!(items[0].video_width, Some(3840));
+    assert_eq!(items[0].video_height, Some(2160));
+}
+
+#[test]
 fn watch_time_accumulates_while_playing_and_ignores_seeks() {
     let mut state = PlayerState::new(&config());
     let source = MediaSource::Uri("https://example.com/clip.mp4".into());
