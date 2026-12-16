@@ -38,18 +38,82 @@ struct TranscriptRow {
     is_active: bool,
 }
 
+/// Shared filtered-match cache for the Transcript tab. Pump auto-scroll and
+/// panel rendering reuse the same sorted cue-index list until the document
+/// revision or filter text changes. `matching: None` means the unfiltered
+/// transcript, where list positions map 1:1 to source cue indices.
+#[derive(Debug, Default)]
+pub(crate) struct TranscriptSearchCache {
+    document_revision: Option<u64>,
+    query: String,
+    matching: Option<Rc<Vec<usize>>>,
+}
+
+impl TranscriptSearchCache {
+    pub(crate) fn invalidate(&mut self) {
+        self.document_revision = None;
+        self.query.clear();
+        self.matching = None;
+    }
+
+    pub(crate) fn matching_for(
+        &mut self,
+        document: &SubtitleDocument,
+        document_revision: u64,
+        query: &str,
+    ) -> Option<Rc<Vec<usize>>> {
+        let query = query.trim();
+        if self.document_revision != Some(document_revision) || self.query != query {
+            self.document_revision = Some(document_revision);
+            self.query.clear();
+            self.query.push_str(query);
+            self.matching = if query.is_empty() {
+                None
+            } else {
+                Some(Rc::new(transcript_matching_indices(document, query)))
+            };
+        }
+        self.matching.clone()
+    }
+
+    pub(crate) fn active_row_index(
+        &mut self,
+        document: &SubtitleDocument,
+        document_revision: u64,
+        query: &str,
+        position_secs: f64,
+    ) -> Option<usize> {
+        let active = document.active_cue_index(position_secs);
+        if query.trim().is_empty() {
+            // Unfiltered rows map directly to source cue indices; refresh the
+            // cache key and drop any previous filter allocation without
+            // building an index list.
+            let _ = self.matching_for(document, document_revision, query);
+            return active;
+        }
+        let matching = self.matching_for(document, document_revision, query)?;
+        let active = active?;
+        // Search results are source-ordered, so map the active cue with a
+        // binary search instead of scanning the filtered list.
+        matching.binary_search(&active).ok()
+    }
+}
+
 fn transcript_matching_indices(document: &SubtitleDocument, query: &str) -> Vec<usize> {
     document.search(query.trim())
 }
 
 fn transcript_row(
     document: &SubtitleDocument,
-    matching: &[usize],
+    matching: Option<&[usize]>,
     list_index: usize,
     active_cue: Option<usize>,
     subtitle_delay: f64,
 ) -> Option<TranscriptRow> {
-    let cue_index = *matching.get(list_index)?;
+    let cue_index = match matching {
+        Some(indices) => *indices.get(list_index)?,
+        None => list_index,
+    };
     let cue = document.cues.get(cue_index)?;
     Some(TranscriptRow {
         cue_index,
@@ -62,7 +126,7 @@ fn transcript_row(
 
 fn transcript_rows_in_range(
     document: &SubtitleDocument,
-    matching: &[usize],
+    matching: Option<&[usize]>,
     range: Range<usize>,
     active_cue: Option<usize>,
     subtitle_delay: f64,
@@ -74,21 +138,41 @@ fn transcript_rows_in_range(
         .collect()
 }
 
-/// Build the clipboard payload for every cue matching `query`, in subtitle
-/// order. Cues are separated by a newline while newlines inside a cue are
-/// preserved. Returns `None` when nothing matches so callers can leave the
-/// clipboard untouched.
-fn transcript_copy_all_text(document: &SubtitleDocument, query: &str) -> Option<(String, usize)> {
-    let texts = document
-        .search(query)
-        .into_iter()
-        .filter_map(|index| document.cues.get(index))
-        .map(|cue| cue.text.as_str())
-        .collect::<Vec<_>>();
+fn transcript_copy_all_text_from_matching(
+    document: &SubtitleDocument,
+    matching: Option<&[usize]>,
+) -> Option<(String, usize)> {
+    let texts = match matching {
+        Some(indices) => indices
+            .iter()
+            .filter_map(|index| document.cues.get(*index))
+            .map(|cue| cue.text.as_str())
+            .collect::<Vec<_>>(),
+        None => document
+            .cues
+            .iter()
+            .map(|cue| cue.text.as_str())
+            .collect::<Vec<_>>(),
+    };
     if texts.is_empty() {
         return None;
     }
     Some((texts.join("\n"), texts.len()))
+}
+
+/// Build the clipboard payload for every cue matching `query`, in subtitle
+/// order. Cues are separated by a newline while newlines inside a cue are
+/// preserved. Returns `None` when nothing matches so callers can leave the
+/// clipboard untouched.
+#[cfg(test)]
+fn transcript_copy_all_text(document: &SubtitleDocument, query: &str) -> Option<(String, usize)> {
+    let query = query.trim();
+    if query.is_empty() {
+        transcript_copy_all_text_from_matching(document, None)
+    } else {
+        let matching = transcript_matching_indices(document, query);
+        transcript_copy_all_text_from_matching(document, Some(&matching))
+    }
 }
 
 fn transcript_empty(
@@ -150,6 +234,7 @@ pub(crate) fn render_transcript_tab(view: &PlayerView, cx: &mut Context<PlayerVi
     );
 
     let Some(document) = view.controller.subtitle_document() else {
+        view.transcript_search_cache.borrow_mut().invalidate();
         let load_button = div()
             .id("transcript-load-subtitle")
             .mt(px(4.))
@@ -186,8 +271,15 @@ pub(crate) fn render_transcript_tab(view: &PlayerView, cx: &mut Context<PlayerVi
             .into_any_element();
     };
 
-    let matching = Rc::new(transcript_matching_indices(document, &query));
-    let copy_all_bar = (!matching.is_empty()).then(|| {
+    let document_revision = view.controller.subtitle_document_revision();
+    let matching =
+        view.transcript_search_cache
+            .borrow_mut()
+            .matching_for(document, document_revision, &query);
+    let matching_count = matching
+        .as_ref()
+        .map_or(document.cues.len(), |indices| indices.len());
+    let copy_all_bar = (matching_count > 0).then(|| {
         div()
             .flex()
             .flex_row()
@@ -214,11 +306,23 @@ pub(crate) fn render_transcript_tab(view: &PlayerView, cx: &mut Context<PlayerVi
                     .on_click(cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
                         let query = this.transcript_filter.read(cx).value().trim().to_string();
-                        let Some((copy_text, count)) = this
-                            .controller
-                            .subtitle_document()
-                            .and_then(|document| transcript_copy_all_text(document, &query))
-                        else {
+                        let document_revision = this.controller.subtitle_document_revision();
+                        let copy_payload = {
+                            let Some(document) = this.controller.subtitle_document() else {
+                                this.transcript_search_cache.borrow_mut().invalidate();
+                                return;
+                            };
+                            let matching = this.transcript_search_cache.borrow_mut().matching_for(
+                                document,
+                                document_revision,
+                                &query,
+                            );
+                            transcript_copy_all_text_from_matching(
+                                document,
+                                matching.as_ref().map(|indices| indices.as_slice()),
+                            )
+                        };
+                        let Some((copy_text, count)) = copy_payload else {
                             return;
                         };
                         cx.write_to_clipboard(ClipboardItem::new_string(copy_text));
@@ -242,7 +346,7 @@ pub(crate) fn render_transcript_tab(view: &PlayerView, cx: &mut Context<PlayerVi
             muted,
             None,
         )
-    } else if matching.is_empty() {
+    } else if matching_count == 0 {
         transcript_empty(
             i18n::translate(locale, Key::TranscriptNoMatches),
             i18n::translate(locale, Key::TranscriptNoMatchesHint),
@@ -251,17 +355,18 @@ pub(crate) fn render_transcript_tab(view: &PlayerView, cx: &mut Context<PlayerVi
             None,
         )
     } else {
-        let render_matching = Rc::clone(&matching);
+        let render_matching = matching.clone();
         let render = cx.processor(move |this, visible_range: Range<usize>, _window, cx| {
             let active_cue = this.controller.active_subtitle_cue_index();
             let delay = this.controller.snapshot().subtitle_delay;
             let rows = {
                 let Some(document) = this.controller.subtitle_document() else {
+                    this.transcript_search_cache.borrow_mut().invalidate();
                     return Vec::new();
                 };
                 transcript_rows_in_range(
                     document,
-                    &render_matching,
+                    render_matching.as_ref().map(|indices| indices.as_slice()),
                     visible_range,
                     active_cue,
                     delay,
@@ -355,7 +460,7 @@ pub(crate) fn render_transcript_tab(view: &PlayerView, cx: &mut Context<PlayerVi
                 })
                 .collect::<Vec<_>>()
         });
-        let list = uniform_list("transcript-cue-list", matching.len(), render)
+        let list = uniform_list("transcript-cue-list", matching_count, render)
             .flex_grow_1()
             .size_full()
             .with_sizing_behavior(ListSizingBehavior::Auto)
@@ -483,17 +588,19 @@ mod tests {
         assert_eq!(filtered.first(), Some(&0));
         assert_eq!(filtered.last(), Some(&2_400));
 
-        let row = transcript_row(&document, &filtered, 15, Some(1_500), 0.25).unwrap();
+        let row = transcript_row(&document, Some(&filtered), 15, Some(1_500), 0.25).unwrap();
         assert_eq!(row.cue_index, 1_500);
         assert_eq!(row.timestamp, format_duration(1_500.0));
         assert_eq!(row.text, "marker cue 1500");
         assert_eq!(row.seek_target_secs, 1_500.25);
         assert!(row.is_active);
 
-        let detached_active = transcript_row(&document, &filtered, 15, Some(1_501), 0.0).unwrap();
+        let detached_active =
+            transcript_row(&document, Some(&filtered), 15, Some(1_501), 0.0).unwrap();
         assert!(!detached_active.is_active);
 
-        let visible = transcript_rows_in_range(&document, &filtered, 15..18, Some(1_600), 0.0);
+        let visible =
+            transcript_rows_in_range(&document, Some(&filtered), 15..18, Some(1_600), 0.0);
         assert_eq!(
             visible
                 .iter()
@@ -505,23 +612,102 @@ mod tests {
         let all = transcript_matching_indices(&document, "");
         assert_eq!(all.len(), 2_500);
         assert_eq!(
-            transcript_row(&document, &all, 2_499, None, 0.0)
+            transcript_row(&document, Some(&all), 2_499, None, 0.0)
                 .unwrap()
                 .cue_index,
             2_499
         );
-        assert!(transcript_row(&document, &all, 2_500, None, 0.0).is_none());
+        assert!(transcript_row(&document, Some(&all), 2_500, None, 0.0).is_none());
         assert_eq!(
-            transcript_row(&document, &all, 0, None, -2.0)
+            transcript_row(&document, Some(&all), 0, None, -2.0)
                 .unwrap()
                 .seek_target_secs,
             0.0
+        );
+        let unfiltered = transcript_rows_in_range(&document, None, 2_498..2_501, Some(2_499), 0.0);
+        assert_eq!(
+            unfiltered
+                .iter()
+                .map(|row| (row.cue_index, row.is_active))
+                .collect::<Vec<_>>(),
+            vec![(2_498, false), (2_499, true)]
         );
 
         let (copy_text, count) = transcript_copy_all_text(&document, "marker").unwrap();
         assert_eq!(count, 25);
         assert_eq!(copy_text.lines().count(), 25);
         assert!(copy_text.starts_with("marker cue 0\nmarker cue 100"));
+    }
+
+    #[test]
+    fn transcript_search_cache_reuses_matches_and_invalidates_on_revision_filter_and_clear() {
+        let document = large_document(2_500);
+        let mut cache = TranscriptSearchCache::default();
+
+        let first = cache.matching_for(&document, 1, "  marker ").unwrap();
+        assert_eq!(first.len(), 25);
+        assert_eq!(*first, transcript_matching_indices(&document, "marker"));
+
+        let reused = cache.matching_for(&document, 1, "marker").unwrap();
+        assert!(
+            Rc::ptr_eq(&first, &reused),
+            "unchanged revision and filter must reuse the cached matches"
+        );
+
+        // Pump active mapping and panel rendering share the same allocation.
+        assert_eq!(
+            cache.active_row_index(&document, 1, "marker", 1_500.5),
+            Some(15)
+        );
+        let rendered = cache.matching_for(&document, 1, "marker").unwrap();
+        assert!(Rc::ptr_eq(&first, &rendered));
+
+        // Unfiltered mapping is direct and releases any filtered allocation.
+        assert_eq!(
+            cache.active_row_index(&document, 1, "", 1_500.5),
+            Some(1_500)
+        );
+        assert!(cache.matching.is_none());
+        assert!(cache.query.is_empty());
+        let recomputed = cache.matching_for(&document, 1, "marker").unwrap();
+        assert!(!Rc::ptr_eq(&first, &recomputed));
+
+        // Filter changes replace the cached result.
+        assert_eq!(
+            cache.active_row_index(&document, 1, "marker cue 1500", 1_500.5),
+            Some(0)
+        );
+        assert_eq!(
+            cache.active_row_index(&document, 1, "marker", 50.5),
+            None,
+            "an active cue hidden by the filter has no transcript row"
+        );
+        let renamed = cache.matching_for(&document, 1, "marker cue 1500").unwrap();
+        assert_eq!(*renamed, vec![1_500]);
+        assert!(!Rc::ptr_eq(&recomputed, &renamed));
+
+        // A document replacement with equal length but new revision invalidates
+        // even when the query text is unchanged.
+        let mut reloaded = large_document(2_500);
+        reloaded.cues[1_500].text = "renamed cue 1500".into();
+        assert_eq!(reloaded.cues.len(), document.cues.len());
+        let replaced = cache.matching_for(&reloaded, 2, "marker").unwrap();
+        assert_ne!(*replaced, *recomputed);
+        assert_eq!(replaced.len(), 24);
+        assert!(!replaced.contains(&1_500));
+        assert_eq!(
+            cache.active_row_index(&reloaded, 2, "renamed cue 1500", 1_500.5),
+            Some(0)
+        );
+
+        // Clearing the document invalidates; reloading recomputes.
+        cache.invalidate();
+        assert!(cache.document_revision.is_none());
+        assert!(cache.query.is_empty());
+        assert!(cache.matching.is_none());
+        let after_clear = cache.matching_for(&reloaded, 3, "marker").unwrap();
+        assert_eq!(*after_clear, *replaced);
+        assert!(!Rc::ptr_eq(&replaced, &after_clear));
     }
 
     #[test]
@@ -532,12 +718,15 @@ mod tests {
         };
         let matching = transcript_matching_indices(&empty, "");
         assert!(matching.is_empty());
-        assert!(transcript_rows_in_range(&empty, &matching, 0..10, None, 0.0).is_empty());
+        assert!(transcript_rows_in_range(&empty, Some(&matching), 0..10, None, 0.0).is_empty());
+        assert!(transcript_rows_in_range(&empty, None, 0..10, None, 0.0).is_empty());
 
         let document = large_document(200);
         let no_matches = transcript_matching_indices(&document, "not present");
         assert!(no_matches.is_empty());
-        assert!(transcript_rows_in_range(&document, &no_matches, 0..10, Some(0), 0.0).is_empty());
+        assert!(
+            transcript_rows_in_range(&document, Some(&no_matches), 0..10, Some(0), 0.0).is_empty()
+        );
         assert!(transcript_copy_all_text(&document, "not present").is_none());
     }
 

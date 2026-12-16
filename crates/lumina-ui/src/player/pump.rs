@@ -1147,9 +1147,19 @@ impl PlayerView {
                 snapshot.position - snapshot.subtitle_delay
             };
             let transcript_query = self.transcript_filter.read(cx).value().to_string();
-            let active_transcript = self.controller.subtitle_document().and_then(|document| {
-                active_transcript_row_index(document, &transcript_query, transcript_position)
-            });
+            let document_revision = self.controller.subtitle_document_revision();
+            let active_transcript = match self.controller.subtitle_document() {
+                Some(document) => self.transcript_search_cache.borrow_mut().active_row_index(
+                    document,
+                    document_revision,
+                    &transcript_query,
+                    transcript_position,
+                ),
+                None => {
+                    self.transcript_search_cache.borrow_mut().invalidate();
+                    None
+                }
+            };
             if active_transcript != self.last_active_transcript_cue {
                 self.last_active_transcript_cue = active_transcript;
                 if let Some(index) = active_transcript {
@@ -1751,19 +1761,6 @@ fn transcript_tracking_enabled(sidebar_visible: bool, tab: SidebarTab) -> bool {
     sidebar_visible && tab == SidebarTab::Transcript
 }
 
-/// Map the active cue in a transcript document to its row index inside the
-/// currently filtered transcript list, or `None` when there is no active cue
-/// or the search filter hides it.
-fn active_transcript_row_index(
-    document: &lumina_core::SubtitleDocument,
-    query: &str,
-    position_secs: f64,
-) -> Option<usize> {
-    let active = document.active_cue_index(position_secs)?;
-    let visible = document.search(query);
-    visible.iter().position(|index| *index == active)
-}
-
 fn is_lyrics_path(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
@@ -1918,6 +1915,8 @@ mod tests {
 
     #[test]
     fn active_transcript_row_maps_filtered_large_lists_and_empty_states() {
+        use crate::transcript_panel::TranscriptSearchCache;
+
         let document = lumina_core::SubtitleDocument {
             format: lumina_core::SubtitleFormat::Srt,
             cues: (0..2_500)
@@ -1932,34 +1931,35 @@ mod tests {
                 })
                 .collect(),
         };
+        let mut cache = TranscriptSearchCache::default();
         assert_eq!(
-            active_transcript_row_index(&document, "", 1_500.5),
+            cache.active_row_index(&document, 1, "", 1_500.5),
             Some(1_500)
         );
         assert_eq!(
-            active_transcript_row_index(&document, "   ", 1_500.5),
+            cache.active_row_index(&document, 1, "   ", 1_500.5),
             Some(1_500)
         );
         assert_eq!(
-            active_transcript_row_index(&document, "marker", 1_500.5),
+            cache.active_row_index(&document, 1, "marker", 1_500.5),
             Some(15)
         );
         assert_eq!(
-            active_transcript_row_index(&document, "plain cue 50", 50.5),
+            cache.active_row_index(&document, 1, "plain cue 50", 50.5),
             Some(0)
         );
-        assert_eq!(active_transcript_row_index(&document, "marker", 50.5), None);
+        assert_eq!(cache.active_row_index(&document, 1, "marker", 50.5), None);
         assert_eq!(
-            active_transcript_row_index(&document, "not-present", 1_500.5),
+            cache.active_row_index(&document, 1, "not-present", 1_500.5),
             None
         );
-        assert_eq!(active_transcript_row_index(&document, "", 2_500.5), None);
+        assert_eq!(cache.active_row_index(&document, 1, "", 2_500.5), None);
 
         let empty = lumina_core::SubtitleDocument {
             format: lumina_core::SubtitleFormat::Srt,
             cues: Vec::new(),
         };
-        assert_eq!(active_transcript_row_index(&empty, "", 0.0), None);
+        assert_eq!(cache.active_row_index(&empty, 2, "", 0.0), None);
     }
 
     #[test]

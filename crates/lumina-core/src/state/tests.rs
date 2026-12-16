@@ -3628,6 +3628,67 @@ fn subtitle_study_transcript_sentence_repeat_encoding_and_delay_writeback() {
 }
 
 #[test]
+fn subtitle_document_revision_tracks_reload_clear_and_same_size_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let media = media_file(dir.path(), "revision.mp4");
+    let srt = dir.path().join("revision.srt");
+    let content_a = "1\n00:00:01,000 --> 00:00:02,000\nAlpha\n";
+    let content_b = "1\n00:00:01,000 --> 00:00:02,000\nBravo\n";
+    assert_eq!(content_a.len(), content_b.len());
+    std::fs::write(&srt, content_a).unwrap();
+
+    let mut h = Harness::new(config());
+    h.controller
+        .load_playlist_and_play(vec![MediaSource::LocalPath(media)], 0);
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "revision.mp4",
+            120.0,
+            true,
+        )));
+    let initial = h.controller.subtitle_document_revision();
+    assert!(h.controller.subtitle_document().is_none());
+    h.controller
+        .handle_backend_event(PlaybackEvent::TracksUpdated {
+            audio: Vec::new(),
+            subtitle: vec![subtitle_track_info(30, Some(&srt), true)],
+        });
+    let loaded = h.controller.subtitle_document_revision();
+    assert_ne!(loaded, initial);
+    assert_eq!(h.controller.loaded_subtitle_path(), Some(srt.as_path()));
+    assert_eq!(
+        h.controller.subtitle_document().unwrap().cues[0].text,
+        "Alpha"
+    );
+
+    // Syncing the same selected external track does not reparse or bump.
+    h.controller
+        .handle_backend_event(PlaybackEvent::TracksUpdated {
+            audio: Vec::new(),
+            subtitle: vec![subtitle_track_info(30, Some(&srt), true)],
+        });
+    assert_eq!(h.controller.subtitle_document_revision(), loaded);
+
+    // Same path, same byte length, changed cue text: explicit reload bumps.
+    std::fs::write(&srt, content_b).unwrap();
+    h.controller.set_subtitle_codepage("utf-8");
+    let reloaded = h.controller.subtitle_document_revision();
+    assert_ne!(reloaded, loaded);
+    assert_eq!(h.controller.loaded_subtitle_path(), Some(srt.as_path()));
+    assert_eq!(
+        h.controller.subtitle_document().unwrap().cues[0].text,
+        "Bravo"
+    );
+
+    // Clearing the subtitle bumps revision and removes the document.
+    h.controller.set_subtitle_track(None);
+    let cleared = h.controller.subtitle_document_revision();
+    assert_ne!(cleared, reloaded);
+    assert!(h.controller.subtitle_document().is_none());
+    assert!(h.controller.loaded_subtitle_path().is_none());
+}
+
+#[test]
 fn subtitle_transcript_and_delay_writeback_bind_to_selected_mpv_external_track() {
     let dir = tempfile::tempdir().unwrap();
     let media = media_file(dir.path(), "movie.mp4");

@@ -1,7 +1,7 @@
 //! Main player view: composes the video canvas / audio view, HUD, OSD,
 //! diagnostics overlay, sidebar, menus, keybindings and the backend event pump.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -45,6 +45,7 @@ use crate::osd::{OsdState, render_osd};
 use crate::sidebar::{self, SidebarTab};
 use crate::stats_overlay;
 use crate::theme;
+use crate::transcript_panel::TranscriptSearchCache;
 use crate::video_canvas;
 
 /// Popup menu currently open above the HUD.
@@ -222,6 +223,7 @@ pub struct PlayerView {
     pub(crate) transcript_filter: gpui::Entity<InputState>,
     _transcript_filter_subscription: Subscription,
     pub(crate) transcript_scroll_handle: UniformListScrollHandle,
+    pub(crate) transcript_search_cache: RefCell<TranscriptSearchCache>,
     pub(crate) last_active_transcript_cue: Option<usize>,
     pub(crate) pending_subtitle_search_modal: bool,
     pub(crate) subtitle_search_generation: u64,
@@ -524,6 +526,7 @@ impl PlayerView {
             transcript_filter,
             _transcript_filter_subscription: transcript_filter_sub,
             transcript_scroll_handle: UniformListScrollHandle::new(),
+            transcript_search_cache: RefCell::new(TranscriptSearchCache::default()),
             last_active_transcript_cue: None,
             pending_subtitle_search_modal: false,
             subtitle_search_generation: 0,

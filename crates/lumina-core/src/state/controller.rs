@@ -93,6 +93,7 @@ pub struct PlaybackController {
     last_crossfade_gain: f32,
     // --- Subtitle Study Tools ---
     loaded_subtitle: Option<LoadedSubtitle>,
+    subtitle_document_revision: u64,
     // --- Profiles & Workflow ---
     profile_overrides: Option<ProfileOverrides>,
     profile_manual_pin_uri: Option<String>,
@@ -195,6 +196,7 @@ impl PlaybackController {
             last_crossfade_gain: 1.0,
             // --- Subtitle Study Tools ---
             loaded_subtitle: None,
+            subtitle_document_revision: 0,
             // --- Profiles & Workflow ---
             profile_overrides: None,
             profile_manual_pin_uri: None,
@@ -397,7 +399,6 @@ impl PlaybackController {
         snapshot.live_subtitle_text = None;
         snapshot.live_subtitle_start_secs = None;
         snapshot.live_subtitle_end_secs = None;
-        self.loaded_subtitle = None;
         self.state.pending_resume = None;
         self.state.pending_resume_is_user_resume = false;
         self.state.last_persisted_position = 0.0;
@@ -416,6 +417,7 @@ impl PlaybackController {
         self.pending_external_subtitles.clear();
         // --- Profiles & Workflow ---
         snapshot.active_profile = None;
+        self.replace_loaded_subtitle(None);
         self.profile_overrides = None;
         self.profile_manual_pin_uri = None;
         self.profile_stats_evaluated = None;
@@ -530,7 +532,7 @@ impl PlaybackController {
         // the previous track before issuing the load command.
         self.sync_crossfade_gain();
         // --- Subtitle Study Tools ---
-        self.loaded_subtitle = None;
+        self.replace_loaded_subtitle(None);
         self.state.snapshot.sentence_repeat = false;
         self.reload_bookmarks_for_source(&item.source);
         self.refresh_current_favorite();
@@ -5099,6 +5101,13 @@ impl PlaybackController {
 // ------------------------------------------------------------------
 
 impl PlaybackController {
+    /// Replace or clear the loaded external subtitle document and bump its
+    /// revision so UI caches invalidate even for same-path reparses or clears.
+    fn replace_loaded_subtitle(&mut self, subtitle: Option<LoadedSubtitle>) {
+        self.loaded_subtitle = subtitle;
+        self.subtitle_document_revision = self.subtitle_document_revision.wrapping_add(1);
+    }
+
     fn load_external_subtitle_document(&mut self, path: &Path) {
         let codepage = self.config.subtitles.codepage.clone();
         let document = match SubtitleDocument::from_path(path, Some(&codepage)) {
@@ -5111,10 +5120,10 @@ impl PlaybackController {
                 }
             }
         };
-        self.loaded_subtitle = Some(LoadedSubtitle {
+        self.replace_loaded_subtitle(Some(LoadedSubtitle {
             path: path.to_path_buf(),
             document,
-        });
+        }));
     }
 
     /// Path of the external subtitle currently selected by libmpv, taken from
@@ -5140,7 +5149,7 @@ impl PlaybackController {
         match (selected, self.loaded_subtitle.as_ref()) {
             (Some(path), Some(loaded)) if loaded.path == path => {}
             (Some(path), _) => self.load_external_subtitle_document(&path),
-            (None, _) => self.loaded_subtitle = None,
+            (None, _) => self.replace_loaded_subtitle(None),
         }
     }
 
@@ -5151,8 +5160,14 @@ impl PlaybackController {
         {
             self.load_external_subtitle_document(&path);
         } else {
-            self.loaded_subtitle = None;
+            self.replace_loaded_subtitle(None);
         }
+    }
+
+    /// Monotonic revision of the loaded subtitle document. It changes on every
+    /// load, reload/reparse and clear (including same-path edits of equal size).
+    pub fn subtitle_document_revision(&self) -> u64 {
+        self.subtitle_document_revision
     }
 
     /// Parsed document of the currently loaded external subtitle, if any.
