@@ -36,6 +36,7 @@ use crate::storage::{
 use crate::subtitles::{
     SubtitleCue, SubtitleDocument, SubtitleFormat, normalize_codepage, save_shifted_srt,
 };
+use crate::visualizer::VisualizerMode;
 
 use super::{
     GlobalSearchHit, GlobalSearchKind, MAX_SUBTITLE_DELAY_SECS, PlayerSnapshot, PlayerState,
@@ -301,6 +302,7 @@ impl PlaybackController {
         self.profile_overrides = None;
         self.profile_manual_pin_uri = None;
         self.profile_stats_evaluated = false;
+        self.sync_crossfade_gain();
     }
 
     fn refresh_current_favorite(&mut self) {
@@ -366,6 +368,9 @@ impl PlaybackController {
         let command = self.state.begin_load(item.source.clone(), start);
         self.state
             .set_playback_range(item.start_secs, item.end_secs);
+        // A new load always starts at full gain; clear any fade-out left on
+        // the previous track before issuing the load command.
+        self.sync_crossfade_gain();
         // --- Subtitle Study Tools ---
         self.loaded_subtitle = None;
         self.state.snapshot.sentence_repeat = false;
@@ -420,6 +425,7 @@ impl PlaybackController {
             Some(index) => self.load_index(index, false),
             None => {
                 self.state.snapshot.status = PlaybackStatus::Stopped;
+                self.sync_crossfade_gain();
                 vec![ControllerEvent::StateChanged]
             }
         }
@@ -652,6 +658,7 @@ impl PlaybackController {
         self.state.pending_resume = None;
         self.state.last_persisted_position = 0.0;
         self.state.last_watch_position = None;
+        self.sync_crossfade_gain();
         vec![
             ControllerEvent::StateChanged,
             ControllerEvent::HistoryChanged,
@@ -2604,6 +2611,11 @@ impl PlaybackController {
             next.audio.gapless_audio_mode,
         ));
         let _ = self.send_command(PlaybackCommand::SetAudioChannelMix(next.audio.channel_mix));
+        if self.config.appearance.visualizer_mode != next.appearance.visualizer_mode {
+            let _ = self.send_command(PlaybackCommand::SetVisualizerEnabled(
+                next.appearance.visualizer_mode != VisualizerMode::Off,
+            ));
+        }
         self.state.snapshot.volume = next.volume;
         self.state.snapshot.speed = next.speed;
         self.state.snapshot.subtitle_scale = next.subtitles.scale;
@@ -2666,15 +2678,38 @@ impl PlaybackController {
         mut appearance: AppearanceConfig,
     ) -> Result<Vec<ControllerEvent>, CoreError> {
         appearance.validate();
+        let visualizer_changed =
+            self.config.appearance.visualizer_mode != appearance.visualizer_mode;
+        let visualizer_enabled = appearance.visualizer_mode != VisualizerMode::Off;
         let mut next = self.config.clone();
         next.appearance = appearance;
         if let Some(path) = &self.config_path {
             next.save_to(path)?;
         }
         self.config = next;
+        if visualizer_changed {
+            let _ = self.send_command(PlaybackCommand::SetVisualizerEnabled(visualizer_enabled));
+        }
         Ok(vec![ControllerEvent::Osd(
             "Appearance settings saved".into(),
         )])
+    }
+
+    /// Change the audio-only visualizer mode, persist it and update the
+    /// backend's auxiliary analysis decoder state immediately.
+    pub fn set_visualizer_mode(&mut self, mode: VisualizerMode) -> Vec<ControllerEvent> {
+        let changed = self.config.appearance.visualizer_mode != mode;
+        self.config.appearance.visualizer_mode = mode;
+        self.persist_config_best_effort();
+        if changed {
+            let _ = self.send_command(PlaybackCommand::SetVisualizerEnabled(
+                mode != VisualizerMode::Off,
+            ));
+        }
+        vec![
+            ControllerEvent::StateChanged,
+            ControllerEvent::Osd(format!("Visualizer: {}", mode.as_str())),
+        ]
     }
 
     // ------------------------------------------------------------------

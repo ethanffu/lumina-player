@@ -1,5 +1,29 @@
 use super::*;
 
+/// What the window close control should do for the current preference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CloseRequest {
+    HideToTray,
+    Exit,
+}
+
+pub(crate) fn close_request_action(close_to_tray: bool) -> CloseRequest {
+    if close_to_tray {
+        CloseRequest::HideToTray
+    } else {
+        CloseRequest::Exit
+    }
+}
+
+pub(crate) fn lyrics_fetch_is_current(
+    current_token: u64,
+    expected_token: u64,
+    current_key: &Option<String>,
+    expected_key: &Option<String>,
+) -> bool {
+    current_token == expected_token && current_key == expected_key
+}
+
 impl PlayerView {
     pub(crate) fn toggle_mini_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.mini_mode {
@@ -159,6 +183,14 @@ impl PlayerView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let right_pressed = event.pressed_button == Some(MouseButton::Right);
+        if self
+            .stage_gestures
+            .right_drag
+            .reset_if_button_released(right_pressed)
+        {
+            return;
+        }
         if !self.stage_gestures.right_drag.is_pressed() {
             return;
         }
@@ -212,6 +244,17 @@ impl PlayerView {
                 self.controls_visible = true;
                 self.last_mouse_activity = Instant::now();
                 cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn request_close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match close_request_action(self.controller.config().appearance.close_to_tray) {
+            CloseRequest::HideToTray => self.hide_to_tray(window, cx),
+            CloseRequest::Exit => {
+                self.shutdown(Some(window));
+                window.remove_window();
+                cx.quit();
             }
         }
     }
@@ -327,7 +370,10 @@ impl PlayerView {
                 ControllerEvent::SleepTimerTriggeredSuspend => {
                     forced = true;
                     cx.spawn(async move |this, cx| {
-                        let result = lumina_platform::power::suspend().await;
+                        let result = cx
+                            .background_executor()
+                            .spawn(async move { lumina_platform::power::suspend_blocking() })
+                            .await;
                         if let Err(err) = result {
                             let _ = this.update(cx, |this, cx| {
                                 let message = this
@@ -345,7 +391,10 @@ impl PlayerView {
                 ControllerEvent::SleepTimerTriggeredLockScreen => {
                     forced = true;
                     cx.spawn(async move |this, cx| {
-                        let result = lumina_platform::power::lock_screen().await;
+                        let result = cx
+                            .background_executor()
+                            .spawn(async move { lumina_platform::power::lock_screen_blocking() })
+                            .await;
                         if let Err(err) = result {
                             let _ = this.update(cx, |this, cx| {
                                 let message =
@@ -681,6 +730,9 @@ impl PlayerView {
             return;
         }
         self.lyrics_fetching = true;
+        self.lyrics_fetch_token = self.lyrics_fetch_token.wrapping_add(1);
+        let fetch_token = self.lyrics_fetch_token;
+        let expected_key = self.audio_loaded_key.clone();
         self.osd.show(
             i18n::translate(self.locale, Key::LyricsFetchingStarted),
             Instant::now(),
@@ -701,6 +753,11 @@ impl PlayerView {
                         duration,
                     )
                     .map_err(|err| err.to_string())?;
+                    let mut lyrics = parse_lrc(&fetched.raw_lrc, LyricsSource::SidecarFile)
+                        .filter(|lyrics| lyrics.synced)
+                        .ok_or_else(|| {
+                            "fetched lyrics did not contain synchronized timestamps".to_string()
+                        })?;
                     let saved = lumina_core::save_fetched_lyrics(
                         audio_path.as_deref(),
                         &title_for_save,
@@ -708,13 +765,19 @@ impl PlayerView {
                         &fetched.raw_lrc,
                     )
                     .map_err(|err| err.to_string())?;
-                    let mut lyrics = parse_lrc(&fetched.raw_lrc, LyricsSource::SidecarFile)
-                        .ok_or_else(|| "fetched lyrics could not be parsed".to_string())?;
                     lyrics.source_path = Some(saved.clone());
                     Ok::<_, String>((lyrics, saved))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                if !lyrics_fetch_is_current(
+                    this.lyrics_fetch_token,
+                    fetch_token,
+                    &this.audio_loaded_key,
+                    &expected_key,
+                ) {
+                    return;
+                }
                 this.lyrics_fetching = false;
                 match result {
                     Ok((lyrics, saved)) => {
@@ -928,4 +991,25 @@ impl PlayerView {
     // ------------------------------------------------------------------
     // Stage rendering
     // ------------------------------------------------------------------
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn close_request_policy_respects_close_to_tray() {
+        assert_eq!(close_request_action(true), CloseRequest::HideToTray);
+        assert_eq!(close_request_action(false), CloseRequest::Exit);
+    }
+
+    #[test]
+    fn stale_lyrics_fetch_is_rejected_after_track_or_token_change() {
+        let key_a = Some("file:///music/a.flac".to_string());
+        let key_b = Some("file:///music/b.flac".to_string());
+        assert!(lyrics_fetch_is_current(2, 2, &key_a, &key_a));
+        assert!(!lyrics_fetch_is_current(3, 2, &key_a, &key_a));
+        assert!(!lyrics_fetch_is_current(2, 2, &key_b, &key_a));
+        assert!(!lyrics_fetch_is_current(2, 2, &None, &key_a));
+    }
 }

@@ -221,11 +221,13 @@ impl TrayMenu {
         (1, layout_for(parent_id, recursion_depth))
     }
 
+    /// `com.canonical.dbusmenu` requires `a(ia{sv})` (an array of id/property
+    /// structs), not a dictionary keyed by id.
     fn get_group_properties(
         &self,
         ids: Vec<i32>,
         _property_names: Vec<String>,
-    ) -> HashMap<i32, MenuProperties> {
+    ) -> Vec<(i32, MenuProperties)> {
         let ids = if ids.is_empty() {
             tray_menu_entries()
                 .into_iter()
@@ -520,6 +522,27 @@ mod tests {
         let leaf = layout_for(MENU_ID_QUIT, -1);
         assert_eq!(leaf.0, MENU_ID_QUIT);
         assert_eq!(leaf.1.get("label"), Some(&string_variant("Quit")));
+    }
+
+    #[test]
+    fn group_properties_signature_matches_dbusmenu_spec() {
+        type GroupProperties = Vec<(i32, MenuProperties)>;
+        assert_eq!(
+            <GroupProperties as zbus::zvariant::Type>::SIGNATURE,
+            "a(ia{sv})"
+        );
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let menu = TrayMenu { commands: tx };
+        let properties = menu.get_group_properties(vec![MENU_ID_NEXT, 999], Vec::new());
+        assert_eq!(properties.len(), 2);
+        assert_eq!(properties[0].0, MENU_ID_NEXT);
+        assert_eq!(properties[0].1.get("label"), Some(&string_variant("Next")));
+        assert!(properties[1].1.is_empty());
+        let all = menu.get_group_properties(Vec::new(), Vec::new());
+        assert_eq!(
+            all.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            vec![1, 2, 3, 4, 5]
+        );
     }
 
     #[test]

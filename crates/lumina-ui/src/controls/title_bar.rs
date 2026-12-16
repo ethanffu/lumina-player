@@ -305,9 +305,8 @@ pub fn render_title_bar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyE
                 .child(
                     window_button("title-close", IconName::Close, true).on_click(cx.listener(
                         |this, _, window, cx| {
-                            this.shutdown(Some(window));
-                            window.remove_window();
-                            cx.quit();
+                            cx.stop_propagation();
+                            this.request_close_window(window, cx);
                         },
                     )),
                 ),

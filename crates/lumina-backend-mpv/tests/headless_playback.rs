@@ -677,6 +677,159 @@ fn audio_only_file_reports_no_video_and_produces_no_frames() {
 }
 
 #[test]
+fn visualizer_analysis_tracks_enabled_flag_while_playing_audio() {
+    init_tracing();
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let audio = dir.path().join("visualizer.m4a");
+    let status = Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=330:duration=4",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "96k",
+        ])
+        .arg(&audio)
+        .status()
+        .expect("failed to run ffmpeg");
+    assert!(status.success());
+
+    let mut config = Config::default();
+    config.appearance.visualizer_mode = lumina_core::VisualizerMode::Off;
+    let mut engine_config = EngineConfig::from_config(&config);
+    engine_config.initial_viewport = (160, 90);
+    engine_config.force_software_renderer = true;
+    let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
+    let events = backend.subscribe_events();
+    load(&backend, &audio, None);
+    wait_for_event(&events, Duration::from_secs(10), |event| {
+        matches!(event, PlaybackEvent::MediaLoaded(_))
+    })
+    .expect("MediaLoaded for audio file");
+
+    let analysis = backend.analysis();
+    std::thread::sleep(Duration::from_millis(350));
+    assert_eq!(
+        analysis.generation(),
+        0,
+        "visualizer off must not start auxiliary decoding"
+    );
+    assert!(!analysis.is_active());
+
+    backend
+        .send_command(PlaybackCommand::SetVisualizerEnabled(true))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut latest_generation = 0;
+    let mut saw_spectrum = false;
+    while Instant::now() < deadline {
+        if let Some(frame) = analysis.take_if_newer(latest_generation) {
+            latest_generation = frame.generation;
+            if frame.spectrum.iter().any(|value| *value > 0.01) {
+                saw_spectrum = true;
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        saw_spectrum,
+        "enabling the visualizer should publish live spectrum frames"
+    );
+
+    backend
+        .send_command(PlaybackCommand::SetVisualizerEnabled(false))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline && analysis.is_active() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        !analysis.is_active(),
+        "disabling visualizer must stop analysis"
+    );
+    std::thread::sleep(Duration::from_millis(250));
+    let stopped_generation = analysis.generation();
+    std::thread::sleep(Duration::from_millis(250));
+    assert_eq!(
+        analysis.generation(),
+        stopped_generation,
+        "stopped visualizer must not publish further frames"
+    );
+    backend.shutdown();
+}
+
+#[test]
+fn crossfade_gain_scales_volume_without_spurious_volume_events() {
+    init_tracing();
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let audio = dir.path().join("crossfade.m4a");
+    generate_test_audio(&audio);
+
+    let mut engine_config = EngineConfig::from_config(&Config::default());
+    engine_config.initial_viewport = (160, 90);
+    engine_config.force_software_renderer = true;
+    let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
+    let events = backend.subscribe_events();
+    load(&backend, &audio, None);
+    wait_for_event(&events, Duration::from_secs(10), |event| {
+        matches!(event, PlaybackEvent::MediaLoaded(_))
+    })
+    .expect("MediaLoaded for audio file");
+
+    for gain in [0.5, 0.2, 0.75, 1.0] {
+        backend
+            .send_command(PlaybackCommand::SetCrossfadeGain(gain))
+            .unwrap();
+    }
+    backend
+        .send_command(PlaybackCommand::SetVolume(55.0))
+        .unwrap();
+    backend.send_command(PlaybackCommand::Pause).unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut paused = false;
+    let mut failures = Vec::new();
+    let mut volume_events = Vec::new();
+    while Instant::now() < deadline && !paused {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match events.recv_timeout(remaining) {
+            Ok(PlaybackEvent::StateChanged(PlaybackStatus::Paused)) => paused = true,
+            Ok(PlaybackEvent::VolumeChanged { volume, .. }) => volume_events.push(volume),
+            Ok(PlaybackEvent::Error(message)) => failures.push(format!("error: {message}")),
+            Ok(PlaybackEvent::Warning(message)) => failures.push(format!("warning: {message}")),
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    assert!(paused, "Pause was not processed after crossfade commands");
+    assert!(
+        failures.is_empty(),
+        "unexpected crossfade command failures: {failures:?}"
+    );
+    assert_eq!(
+        volume_events,
+        vec![55.0],
+        "crossfade gain echoes must not leak into VolumeChanged events"
+    );
+    backend.shutdown();
+}
+
+#[test]
 fn subtitle_style_and_hwdec_switching_execute_cleanly() {
     init_tracing();
     if !ffmpeg_available() {

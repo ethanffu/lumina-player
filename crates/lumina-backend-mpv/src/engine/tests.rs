@@ -1,6 +1,7 @@
 use super::commands::source_to_mpv_path;
 use super::filters::{
-    interpolation_tscale, interpolation_video_sync, shader_append_path, startup_language_options,
+    effective_crossfade_volume, interpolation_tscale, interpolation_video_sync,
+    normalize_crossfade_gain, shader_append_path, startup_language_options,
 };
 use super::*;
 use crate::frame::VideoFrame;
@@ -130,6 +131,73 @@ fn audiophile_replaygain_gapless_mix_and_crossfade_builders() {
     let half = build_crossfade_filter(0.5).unwrap();
     assert!(half.starts_with("@lumina_crossfade:lavfi=[volume="));
     assert!(half.contains("0.500"));
+}
+
+#[test]
+fn crossfade_volume_scaling_clamps_and_handles_invalid_gain() {
+    assert_eq!(normalize_crossfade_gain(f32::NAN), 1.0);
+    assert_eq!(normalize_crossfade_gain(2.0), 1.0);
+    assert_eq!(normalize_crossfade_gain(-1.0), 0.0);
+    assert!((effective_crossfade_volume(80.0, 0.5) - 40.0).abs() < 1e-9);
+    assert_eq!(effective_crossfade_volume(150.0, 2.0), 150.0);
+    assert_eq!(effective_crossfade_volume(80.0, -1.0), 0.0);
+}
+
+#[test]
+fn visualizer_analysis_predicate_requires_local_audio_and_enabled_mode() {
+    use lumina_core::VisualizerMode;
+
+    let local = MediaSource::LocalPath(std::path::PathBuf::from("/music/song.flac"));
+    let network = MediaSource::Uri("https://example.com/stream.m3u8".into());
+    assert!(should_run_audio_analysis(
+        true,
+        true,
+        false,
+        true,
+        Some(&local)
+    ));
+    assert!(!should_run_audio_analysis(
+        false,
+        true,
+        false,
+        true,
+        Some(&local)
+    ));
+    assert!(!should_run_audio_analysis(
+        true,
+        true,
+        true,
+        true,
+        Some(&local)
+    ));
+    assert!(!should_run_audio_analysis(
+        true,
+        true,
+        false,
+        false,
+        Some(&local)
+    ));
+    assert!(!should_run_audio_analysis(
+        true,
+        true,
+        false,
+        true,
+        Some(&network)
+    ));
+    assert!(!should_run_audio_analysis(
+        true,
+        false,
+        false,
+        true,
+        Some(&local)
+    ));
+
+    let mut config = Config::default();
+    assert!(EngineConfig::from_config(&config).visualizer_enabled);
+    config.appearance.visualizer_mode = VisualizerMode::Off;
+    assert!(!EngineConfig::from_config(&config).visualizer_enabled);
+    config.appearance.visualizer_mode = VisualizerMode::Waveform;
+    assert!(EngineConfig::from_config(&config).visualizer_enabled);
 }
 
 #[test]

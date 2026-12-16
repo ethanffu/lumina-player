@@ -782,6 +782,7 @@ catalog! {
     SubtitleSearchDownloads => "{0} downloads", "{0} 次下载";
     SubtitleSearchSelectHint => "Enter to download · Up/Down to select · Esc to close", "Enter 下载 · 上下键选择 · Esc 关闭";
     SubtitleSearchReady => "Enter a movie name and press Search", "输入影片名称后点击搜索";
+    SubtitleSearchDownloaded => "Subtitle saved: {0}", "字幕已保存：{0}";
 
 
     // --- Video Crop, Export & Danmaku ---

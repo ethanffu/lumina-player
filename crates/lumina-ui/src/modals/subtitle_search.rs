@@ -5,6 +5,7 @@ use lumina_core::{
 };
 
 pub(crate) struct SubtitleSearchModal {
+    pub generation: u64,
     pub query: Entity<InputState>,
     pub language: Entity<InputState>,
     pub results: Vec<OpenSubtitlesResult>,
@@ -15,6 +16,10 @@ pub(crate) struct SubtitleSearchModal {
     pub error: Option<String>,
     pub _subscriptions: Vec<Subscription>,
     pub _keystroke_subscription: Subscription,
+}
+
+fn subtitle_source_matches(current: Option<&str>, expected: Option<&str>) -> bool {
+    current == expected
 }
 
 pub(crate) fn render_subtitle_search(
@@ -425,7 +430,10 @@ impl PlayerView {
                 cx.stop_propagation();
             }
         });
+        self.subtitle_search_generation = self.subtitle_search_generation.wrapping_add(1);
+        let generation = self.subtitle_search_generation;
         self.modal = Some(Modal::SubtitleSearch(SubtitleSearchModal {
+            generation,
             query: query.clone(),
             language,
             results: Vec::new(),
@@ -448,6 +456,7 @@ impl PlayerView {
         if modal.searching {
             return;
         }
+        let modal_generation = modal.generation;
         let query = modal.query.read(cx).value().trim().to_string();
         let language = modal.language.read(cx).value().trim().to_string();
         let Some(api_key) = self
@@ -475,6 +484,14 @@ impl PlayerView {
         if query.is_empty() && language.is_empty() && media_path.is_none() {
             return;
         }
+        let expected_source = self
+            .controller
+            .snapshot()
+            .source
+            .as_ref()
+            .map(MediaSource::storage_uri);
+        self.subtitle_operation_token = self.subtitle_operation_token.wrapping_add(1);
+        let request_token = self.subtitle_operation_token;
         if let Some(Modal::SubtitleSearch(modal)) = &mut self.modal {
             modal.searching = true;
             modal.error = None;
@@ -492,19 +509,44 @@ impl PlayerView {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                let same_modal = matches!(
+                    &this.modal,
+                    Some(Modal::SubtitleSearch(modal)) if modal.generation == modal_generation
+                );
+                if !same_modal || this.subtitle_operation_token != request_token {
+                    return;
+                }
+                let current_source = this
+                    .controller
+                    .snapshot()
+                    .source
+                    .as_ref()
+                    .map(MediaSource::storage_uri);
+                let same_source =
+                    subtitle_source_matches(current_source.as_deref(), expected_source.as_deref());
                 if let Some(Modal::SubtitleSearch(modal)) = &mut this.modal {
                     modal.searching = false;
-                    modal.has_searched = true;
-                    match result {
-                        Ok(results) => {
-                            modal.results = results;
-                            modal.selected = 0;
-                            modal.error = None;
+                    if same_source {
+                        modal.has_searched = true;
+                        match result {
+                            Ok(results) => {
+                                modal.results = results;
+                                modal.selected = 0;
+                                modal.error = None;
+                            }
+                            Err(err) => {
+                                modal.error = Some(
+                                    locale.fmt(Key::SubtitleSearchFailed, &[&err.to_string()]),
+                                );
+                            }
                         }
-                        Err(err) => {
-                            modal.error =
-                                Some(locale.fmt(Key::SubtitleSearchFailed, &[&err.to_string()]));
-                        }
+                    } else {
+                        // The user switched media while the search was in
+                        // flight; discard results tied to the previous item.
+                        modal.results.clear();
+                        modal.selected = 0;
+                        modal.has_searched = false;
+                        modal.error = None;
                     }
                 }
                 cx.notify();
@@ -524,6 +566,7 @@ impl PlayerView {
         if modal.downloading.is_some() || modal.results.is_empty() {
             return;
         }
+        let modal_generation = modal.generation;
         let selected = modal.selected.min(modal.results.len() - 1);
         let Some(result) = modal.results.get(selected).cloned() else {
             return;
@@ -551,6 +594,14 @@ impl PlayerView {
             .as_ref()
             .and_then(|source| source.local_path().map(|path| path.to_path_buf()));
         let destination_dir = subtitle_download_dir(media_path.as_deref());
+        let expected_source = self
+            .controller
+            .snapshot()
+            .source
+            .as_ref()
+            .map(MediaSource::storage_uri);
+        self.subtitle_operation_token = self.subtitle_operation_token.wrapping_add(1);
+        let request_token = self.subtitle_operation_token;
         if let Some(Modal::SubtitleSearch(modal)) = &mut self.modal {
             modal.downloading = Some(result.file_id);
             modal.error = None;
@@ -565,26 +616,82 @@ impl PlayerView {
                     client.download_to(&result, &destination_dir)
                 })
                 .await;
-            let _ = this.update_in(cx, |this, window, cx| match download_result {
-                Ok(path) => {
-                    if let Some(Modal::SubtitleSearch(modal)) = &mut this.modal {
-                        modal.downloading = None;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let same_modal = matches!(
+                    &this.modal,
+                    Some(Modal::SubtitleSearch(modal)) if modal.generation == modal_generation
+                );
+                let active_request = same_modal && this.subtitle_operation_token == request_token;
+                let current_source = this
+                    .controller
+                    .snapshot()
+                    .source
+                    .as_ref()
+                    .map(MediaSource::storage_uri);
+                let same_source =
+                    subtitle_source_matches(current_source.as_deref(), expected_source.as_deref());
+                match download_result {
+                    Ok(path) => {
+                        if active_request {
+                            if let Some(Modal::SubtitleSearch(modal)) = &mut this.modal {
+                                modal.downloading = None;
+                            }
+                            if same_source {
+                                this.close_modal(window, cx);
+                            }
+                        }
+                        if same_source {
+                            let events = this.controller.add_external_subtitle(path);
+                            this.apply_and_show(events, cx);
+                        } else {
+                            // The video changed while downloading: keep the
+                            // file but never attach it to the new item.
+                            let message = locale.fmt(
+                                Key::SubtitleSearchDownloaded,
+                                &[&path.display().to_string()],
+                            );
+                            this.osd.show(message, Instant::now());
+                            this.controls_visible = true;
+                            this.last_mouse_activity = Instant::now();
+                            cx.notify();
+                        }
                     }
-                    this.close_modal(window, cx);
-                    let events = this.controller.add_external_subtitle(path);
-                    this.apply_and_show(events, cx);
-                }
-                Err(err) => {
-                    if let Some(Modal::SubtitleSearch(modal)) = &mut this.modal {
-                        modal.downloading = None;
-                        modal.error = Some(
-                            locale.fmt(Key::SubtitleSearchDownloadFailed, &[&err.to_string()]),
-                        );
+                    Err(err) => {
+                        if active_request {
+                            if let Some(Modal::SubtitleSearch(modal)) = &mut this.modal {
+                                modal.downloading = None;
+                                if same_source {
+                                    modal.error = Some(locale.fmt(
+                                        Key::SubtitleSearchDownloadFailed,
+                                        &[&err.to_string()],
+                                    ));
+                                }
+                            }
+                            cx.notify();
+                        }
                     }
-                    cx.notify();
                 }
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::subtitle_source_matches;
+
+    #[test]
+    fn subtitle_request_is_only_current_for_same_source() {
+        assert!(subtitle_source_matches(
+            Some("file:///videos/a.mkv"),
+            Some("file:///videos/a.mkv")
+        ));
+        assert!(!subtitle_source_matches(
+            Some("file:///videos/b.mkv"),
+            Some("file:///videos/a.mkv")
+        ));
+        assert!(!subtitle_source_matches(None, Some("file:///videos/a.mkv")));
+        assert!(subtitle_source_matches(None, None));
     }
 }

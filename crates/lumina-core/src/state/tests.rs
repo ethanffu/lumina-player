@@ -3245,6 +3245,133 @@ fn crossfade_gain_ramps_and_bypasses_video_repeat_one_and_cue() {
     );
 }
 
+#[test]
+fn crossfade_gain_resets_on_stop_disable_and_track_change() {
+    let mut cfg = config();
+    cfg.audio.crossfade_secs = 4.0;
+    let mut h = Harness::new(cfg);
+    h.controller.load_playlist_and_play(
+        vec![
+            MediaSource::Uri("https://x/a.flac".into()),
+            MediaSource::Uri("https://x/b.flac".into()),
+        ],
+        0,
+    );
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("a", 100.0, false)));
+    let commands = h.drain_commands();
+    assert!(commands.iter().any(
+        |command| matches!(command, PlaybackCommand::SetCrossfadeGain(gain) if (*gain - 0.0).abs() < 1e-6)
+    ));
+
+    h.controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 98.0,
+            duration: 100.0,
+        });
+    let commands = h.drain_commands();
+    assert!(
+        commands.iter().any(
+            |command| matches!(command, PlaybackCommand::SetCrossfadeGain(gain) if (*gain - 0.5).abs() < 1e-5)
+        ),
+        "expected fade-out gain, got {commands:?}"
+    );
+
+    // Disabling crossfade mid-fade restores full gain immediately.
+    h.controller.set_crossfade_secs(0.0);
+    let commands = h.drain_commands();
+    assert!(
+        commands.contains(&PlaybackCommand::SetCrossfadeGain(1.0)),
+        "expected full-gain reset, got {commands:?}"
+    );
+
+    // Re-enabling at the end of the track applies the fade, then changing
+    // tracks resets gain before the new Load command.
+    h.controller.set_crossfade_secs(4.0);
+    let commands = h.drain_commands();
+    assert!(commands.iter().any(
+        |command| matches!(command, PlaybackCommand::SetCrossfadeGain(gain) if (*gain - 0.5).abs() < 1e-5)
+    ));
+    h.controller.next_track();
+    let commands = h.drain_commands();
+    let reset_index = commands
+        .iter()
+        .position(|command| matches!(command, PlaybackCommand::SetCrossfadeGain(gain) if (*gain - 1.0).abs() < 1e-6))
+        .expect("track change should reset crossfade gain");
+    let load_index = commands
+        .iter()
+        .position(|command| matches!(command, PlaybackCommand::Load { .. }))
+        .expect("track change should load next item");
+    assert!(
+        reset_index < load_index,
+        "gain reset must precede Load: {commands:?}"
+    );
+
+    // Stopping mid-fade restores full gain.
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("b", 100.0, false)));
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 98.0,
+            duration: 100.0,
+        });
+    let commands = h.drain_commands();
+    assert!(commands.iter().any(
+        |command| matches!(command, PlaybackCommand::SetCrossfadeGain(gain) if (*gain - 0.5).abs() < 1e-5)
+    ));
+    h.controller.stop();
+    let commands = h.drain_commands();
+    assert!(
+        commands.contains(&PlaybackCommand::SetCrossfadeGain(1.0)),
+        "stop should reset crossfade gain, got {commands:?}"
+    );
+}
+
+#[test]
+fn visualizer_mode_updates_send_backend_commands() {
+    use crate::visualizer::VisualizerMode;
+
+    let mut h = Harness::new(config());
+    let _ = h.drain_commands();
+
+    h.controller.set_visualizer_mode(VisualizerMode::Off);
+    assert_eq!(
+        h.drain_commands(),
+        vec![PlaybackCommand::SetVisualizerEnabled(false)]
+    );
+    h.controller.set_visualizer_mode(VisualizerMode::Waveform);
+    assert_eq!(
+        h.drain_commands(),
+        vec![PlaybackCommand::SetVisualizerEnabled(true)]
+    );
+    h.controller.set_visualizer_mode(VisualizerMode::Waveform);
+    assert!(h.drain_commands().is_empty());
+
+    let mut appearance = h.controller.config().appearance.clone();
+    appearance.visualizer_mode = VisualizerMode::Off;
+    h.controller.update_appearance_config(appearance).unwrap();
+    assert_eq!(
+        h.drain_commands(),
+        vec![PlaybackCommand::SetVisualizerEnabled(false)]
+    );
+
+    let mut next = h.controller.config().clone();
+    next.appearance.visualizer_mode = VisualizerMode::SpectrumBars;
+    h.controller.update_config(next).unwrap();
+    let commands = h.drain_commands();
+    assert!(commands.contains(&PlaybackCommand::SetVisualizerEnabled(true)));
+
+    let unchanged = h.controller.config().clone();
+    h.controller.update_config(unchanged).unwrap();
+    assert!(
+        !h.drain_commands()
+            .iter()
+            .any(|command| matches!(command, PlaybackCommand::SetVisualizerEnabled(_)))
+    );
+}
+
 // Subtitle Study Tools
 // ------------------------------------------------------------------
 
