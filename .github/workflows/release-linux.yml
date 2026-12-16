@@ -248,14 +248,16 @@ jobs:
         run: |
           useradd -m builder
           su -s /bin/sh -c '
+            set -eu
             export HOME=/home/builder
             export CARGO_HOME="$HOME/.cargo"
             export RUSTUP_HOME="$HOME/.rustup"
             export PATH="/usr/bin:/bin:$PATH"
             rustup toolchain install stable --profile minimal --no-self-update
             rustup default stable
-            VERSION="$(rustc --version | cut -d" " -f2)"
-            echo "rustc $VERSION"
+            RUSTC_VERSION="$(rustc --version)"
+            printf "%s\n" "$RUSTC_VERSION" | grep -E "^rustc [0-9]+[.][0-9]+[.][0-9]+( |$)"
+            VERSION="${RUSTC_VERSION#rustc }"
             MAJOR="${VERSION%%.*}"
             MINOR="${VERSION#*.}"; MINOR="${MINOR%%.*}"
             if [ "$MAJOR" -lt 1 ] || { [ "$MAJOR" -eq 1 ] && [ "$MINOR" -lt 95 ]; }; then
