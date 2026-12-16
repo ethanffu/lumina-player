@@ -726,7 +726,7 @@ impl AppearanceConfig {
 }
 
 /// Network / streaming preferences stored under `[network]` in `config.toml`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NetworkConfig {
     /// Enable yt-dlp resolution for supported streaming sites.
@@ -747,6 +747,43 @@ pub struct NetworkConfig {
     pub cache_max_mib: u32,
     /// Demuxer readahead in seconds (clamped `5..=600`).
     pub readahead_secs: u32,
+}
+
+fn redact_proxy_credentials(proxy: &str) -> String {
+    let (prefix, rest) = match proxy.split_once("://") {
+        Some((scheme, rest)) => (format!("{scheme}://"), rest),
+        None => (String::new(), proxy),
+    };
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    let Some(at) = authority.rfind('@') else {
+        return proxy.to_string();
+    };
+    format!("{prefix}[REDACTED]{}", &rest[at..])
+}
+
+impl std::fmt::Debug for NetworkConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted_headers: BTreeMap<&str, &str> = self
+            .headers
+            .keys()
+            .map(|name| (name.as_str(), "[REDACTED]"))
+            .collect();
+        f.debug_struct("NetworkConfig")
+            .field("ytdl_enabled", &self.ytdl_enabled)
+            .field("ytdl_path", &self.ytdl_path)
+            .field("ytdl_quality", &self.ytdl_quality)
+            .field(
+                "proxy",
+                &self.proxy.as_deref().map(redact_proxy_credentials),
+            )
+            .field("user_agent", &self.user_agent)
+            .field("referrer", &self.referrer)
+            .field("headers", &redacted_headers)
+            .field("cache_max_mib", &self.cache_max_mib)
+            .field("readahead_secs", &self.readahead_secs)
+            .finish()
+    }
 }
 
 impl Default for NetworkConfig {
@@ -2398,6 +2435,50 @@ mod tests {
         let empty_key =
             Config::from_toml_str("[subtitles]\nopensubtitles_api_key = \"   \"\n").unwrap();
         assert_eq!(empty_key.subtitles.opensubtitles_api_key, None);
+    }
+
+    #[test]
+    fn network_config_debug_redacts_proxy_credentials_and_header_values() {
+        let mut headers = BTreeMap::new();
+        headers.insert("Authorization".to_string(), "Bearer top-secret".to_string());
+        headers.insert("X-Api-Key".to_string(), "another-secret".to_string());
+        let network = NetworkConfig {
+            proxy: Some("http://alice:hunter2@proxy.example:8080".to_string()),
+            headers,
+            ..NetworkConfig::default()
+        };
+        let debug = format!("{network:?}");
+        assert!(!debug.contains("alice"));
+        assert!(!debug.contains("hunter2"));
+        assert!(!debug.contains("Bearer top-secret"));
+        assert!(!debug.contains("another-secret"));
+        assert!(debug.contains("http://[REDACTED]@proxy.example:8080"));
+        assert!(debug.contains("Authorization"));
+        assert!(debug.contains("X-Api-Key"));
+        assert!(debug.contains("[REDACTED]"));
+
+        let no_userinfo = NetworkConfig {
+            proxy: Some("socks5://proxy.example:1080".to_string()),
+            ..NetworkConfig::default()
+        };
+        assert!(format!("{no_userinfo:?}").contains("socks5://proxy.example:1080"));
+
+        let schemeless = NetworkConfig {
+            proxy: Some("alice:hunter2@proxy.example:8080".to_string()),
+            ..NetworkConfig::default()
+        };
+        let debug = format!("{schemeless:?}");
+        assert!(!debug.contains("hunter2"));
+        assert!(debug.contains("[REDACTED]@proxy.example:8080"));
+
+        let serialized = Config {
+            network: network.clone(),
+            ..Config::default()
+        }
+        .to_toml_string()
+        .unwrap();
+        let reparsed = Config::from_toml_str(&serialized).unwrap();
+        assert_eq!(reparsed.network, network);
     }
 
     // --- Video Crop, Export & Danmaku ---
