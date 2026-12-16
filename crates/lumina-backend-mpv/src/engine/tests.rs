@@ -4,7 +4,7 @@ use super::filters::{
 };
 use super::*;
 use crate::frame::VideoFrame;
-use lumina_core::{MediaSource, SubtitleConfig};
+use lumina_core::{MediaSource, SubtitleConfig, VideoCropMode};
 
 #[test]
 fn subtitle_font_detection_returns_installed_font() {
@@ -171,4 +171,53 @@ fn engine_config_from_config_copies_phase6_preferences() {
     assert_eq!(engine.video.active_shaders, vec!["/tmp/a.glsl"]);
     assert_eq!(engine.audio.preferred_languages, "ja,en");
     assert_eq!(engine.subtitles.preferred_languages, "zh,en");
+}
+
+// --- Video Crop, Export & Danmaku ---
+
+#[test]
+fn video_crop_filter_generation_and_composition_labels() {
+    assert_eq!(build_video_crop_filter(VideoCropMode::Off), None);
+
+    let auto = build_video_crop_filter(VideoCropMode::AutoDetect).unwrap();
+    assert!(auto.starts_with("@lumina_crop:lavfi=[cropdetect="));
+    assert!(auto.contains("limit=24"));
+    assert!(auto.contains("round=2"));
+
+    let ratio235 = build_video_crop_filter(VideoCropMode::Ratio235).unwrap();
+    assert!(ratio235.starts_with("@lumina_crop:lavfi=[crop="));
+    assert!(ratio235.contains("235/100"));
+    assert!(ratio235.contains("iw-ow"));
+    assert!(ratio235.contains("ih-oh"));
+
+    let ratio169 = build_video_crop_filter(VideoCropMode::Ratio169).unwrap();
+    assert!(ratio169.contains("16/9"));
+    assert!(ratio169.contains("9/16"));
+    let ratio43 = build_video_crop_filter(VideoCropMode::Ratio43).unwrap();
+    assert!(ratio43.contains("4/3"));
+    assert!(ratio43.contains("3/4"));
+
+    let custom = build_video_crop_filter(VideoCropMode::Custom {
+        w: 1280,
+        h: 720,
+        x: 0,
+        y: 140,
+    })
+    .unwrap();
+    assert_eq!(custom, "@lumina_crop:lavfi=[crop=w=1280:h=720:x=0:y=140]");
+    let zero = build_video_crop_filter(VideoCropMode::Custom {
+        w: 0,
+        h: 0,
+        x: 0,
+        y: 0,
+    })
+    .unwrap();
+    assert!(zero.contains("w=1:h=1"));
+
+    // Crop is a labeled vf filter alongside independent flip labels.
+    for filter in [auto, ratio235, ratio169, ratio43, custom] {
+        assert!(filter.starts_with("@lumina_crop:"));
+        assert_ne!(filter, "@lumina_hflip:hflip");
+        assert_ne!(filter, "@lumina_vflip:vflip");
+    }
 }

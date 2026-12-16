@@ -2,8 +2,8 @@
 //! 简体中文).
 
 use lumina_core::{
-    AudioNormalization, ChapterSkipKind, DeinterlaceMode, Language, RepeatMode, SkipChapterMode,
-    StreamQuality, ToneMappingMode,
+    AudioNormalization, ChapterSkipKind, DanmakuRegion, DeinterlaceMode, ExportFormat, Language,
+    RepeatMode, SkipChapterMode, StreamQuality, ToneMappingMode,
 };
 
 /// Resolved display locale.
@@ -488,7 +488,7 @@ catalog! {
     InvalidShortcut => "Invalid shortcut for {0}: '{1}'", "{0} 的快捷键无效：'{1}'";
     FailedSaveSettings => "Failed to save settings: {0}", "保存设置失败：{0}";
 
-    // Shortcut action labels (59)
+    // Shortcut action labels (61)
     ActionPlayPause => "Play / Pause", "播放 / 暂停";
     ActionSeekBackward => "Seek Backward 5s", "后退 5 秒";
     ActionSeekForward => "Seek Forward 5s", "前进 5 秒";
@@ -669,6 +669,60 @@ catalog! {
     ActionOpenMediaInfo => "Open Media Info", "打开媒体信息";
     ActionSkipChapter => "Skip Intro / Outro Chapter", "跳过片头 / 片尾章节";
 
+    // --- Video Crop, Export & Danmaku ---
+    ActionCycleVideoCrop => "Cycle Video Crop", "切换视频裁切";
+    ActionToggleDanmaku => "Toggle Danmaku", "切换弹幕";
+    VideoCrop => "Video Crop", "视频裁切";
+    CropAuto => "Auto Detect", "自动检测";
+    CropCustom => "Custom", "自定义";
+    ExportTools => "Export & Contact Sheet", "导出与缩略图拼板";
+    ExportClipTitle => "Export Clip", "导出片段";
+    ExportClipSubtitle => "Cut the current A-B range or a custom time span with ffmpeg", "使用 ffmpeg 导出 A-B 区间或自定义时间段";
+    ExportStartLabel => "Start (seconds or M:SS)", "开始（秒或 M:SS）";
+    ExportEndLabel => "End (seconds or M:SS)", "结束（秒或 M:SS）";
+    ExportTimeHint => "Supports seconds (12.5), M:SS or H:MM:SS", "支持秒数（12.5）、M:SS 或 H:MM:SS";
+    ExportFormatLabel => "Format", "格式";
+    ExportFormatCopyVideo => "Video Clip (MKV)", "视频片段（MKV）";
+    ExportFormatAudioOnly => "Audio Only (MKA)", "仅音频（MKA）";
+    ExportFormatGif => "Animated GIF", "动态 GIF";
+    ExportFormatWebP => "Animated WebP", "动态 WebP";
+    ExportButton => "Export", "导出";
+    Exporting => "Exporting…", "正在导出…";
+    ExportCancelButton => "Cancel Export", "取消导出";
+    ExportClipMenu => "Export A-B Clip…", "导出 A-B 片段…";
+    CtxExportClip => "Export Clip…", "导出片段…";
+    GenerateContactSheet => "Generate Contact Sheet", "生成缩略图拼板";
+    CtxGenerateContactSheet => "Generate Contact Sheet", "生成缩略图拼板";
+    ContactSheetGridLabel => "Contact sheet grid", "缩略图拼板网格";
+    ContactSheetGenerating => "Generating contact sheet…", "正在生成缩略图拼板…";
+    ContactSheetSaved => "Contact sheet saved: {0}", "缩略图拼板已保存：{0}";
+    ContactSheetFailed => "Contact sheet failed: {0}", "生成缩略图拼板失败：{0}";
+    ContactSheetNeedsVideo => "Contact sheet requires a local video with a known duration", "生成缩略图拼板需要本地视频且时长已知";
+    ExportFfmpegDetected => "ffmpeg: {0}", "ffmpeg：{0}";
+    ExportFfmpegNotFound => "ffmpeg not found; install ffmpeg to use export and contact sheets", "未找到 ffmpeg；请安装 ffmpeg 以使用导出和缩略图拼板";
+    ExportComplete => "Clip exported: {0}", "片段已导出：{0}";
+    ExportCancelled => "Export cancelled", "已取消导出";
+    ExportInvalidRange => "End time must be after start time", "结束时间必须晚于开始时间";
+    ExportNeedsLocalMedia => "Export requires a local media file", "导出需要本地媒体文件";
+    Danmaku => "Danmaku", "弹幕";
+    DanmakuOverlay => "Danmaku Overlay", "弹幕叠加";
+    DanmakuEnable => "Enable danmaku overlay", "启用弹幕叠加";
+    DanmakuAutoDiscover => "Auto-load sidecar XML", "自动加载同目录同名 XML";
+    DanmakuOpacity => "Opacity", "不透明度";
+    DanmakuFontScale => "Font scale", "字体缩放";
+    DanmakuRegion => "Screen region", "显示区域";
+    DanmakuRegionTopThird => "Top third", "上三分之一";
+    DanmakuRegionHalf => "Top half", "上半屏";
+    DanmakuRegionFull => "Full screen", "全屏";
+    DanmakuScrollDuration => "Scroll duration", "滚动时长";
+    DanmakuBlocklist => "Keyword blocklist", "关键词屏蔽";
+    DanmakuBlocklistHint => "Comma-separated keywords to hide", "以逗号分隔要屏蔽的关键词";
+    DanmakuBlocklistPlaceholder => "spoiler, 剧透", "spoiler, 剧透";
+    LoadDanmaku => "Load Danmaku…", "加载弹幕…";
+    DanmakuLoaded => "Danmaku loaded: {0}", "弹幕已加载：{0}";
+    DanmakuLoadFailed => "Failed to load danmaku: {0}", "加载弹幕失败：{0}";
+    OpenMediaBeforeDanmaku => "Open a media file before loading danmaku", "请先打开媒体文件再加载弹幕";
+    CtxToggleDanmaku => "Toggle Danmaku", "切换弹幕";
     // --- Profiles & Workflow ---
     Profiles => "Playback Profiles", "播放配置";
     ProfilesAuto => "Auto-match profiles", "自动匹配播放配置";
@@ -732,7 +786,7 @@ pub fn text(locale: Locale, key: Key) -> &'static str {
     translate(locale, key)
 }
 
-/// Localized shortcut action label for the 59 logical actions.
+/// Localized shortcut action label for the 61 logical actions.
 pub fn shortcut_label(locale: Locale, action: &str) -> Option<&'static str> {
     let key = match action {
         "play_pause" => Key::ActionPlayPause,
@@ -792,12 +846,34 @@ pub fn shortcut_label(locale: Locale, action: &str) -> Option<&'static str> {
         "toggle_deband" => Key::ActionToggleDeband,
         "open_media_info" => Key::ActionOpenMediaInfo,
         "skip_chapter" => Key::ActionSkipChapter,
+        // --- Video Crop, Export & Danmaku ---
+        "cycle_video_crop" => Key::ActionCycleVideoCrop,
+        "toggle_danmaku" => Key::ActionToggleDanmaku,
         // --- Profiles & Workflow ---
         "cycle_profile" => Key::ActionCycleProfile,
         "open_command_palette" => Key::ActionOpenCommandPalette,
         _ => return None,
     };
     Some(translate(locale, key))
+}
+
+/// Localized danmaku screen-region label.
+pub fn danmaku_region_label(locale: Locale, region: DanmakuRegion) -> &'static str {
+    match region {
+        DanmakuRegion::TopThird => translate(locale, Key::DanmakuRegionTopThird),
+        DanmakuRegion::Half => translate(locale, Key::DanmakuRegionHalf),
+        DanmakuRegion::Full => translate(locale, Key::DanmakuRegionFull),
+    }
+}
+
+/// Localized clip export format label.
+pub fn export_format_label(locale: Locale, format: ExportFormat) -> &'static str {
+    match format {
+        ExportFormat::CopyVideo => translate(locale, Key::ExportFormatCopyVideo),
+        ExportFormat::AudioOnly => translate(locale, Key::ExportFormatAudioOnly),
+        ExportFormat::Gif => translate(locale, Key::ExportFormatGif),
+        ExportFormat::WebP => translate(locale, Key::ExportFormatWebP),
+    }
 }
 
 /// Localized quality preset label.
@@ -917,6 +993,8 @@ mod tests {
             "toggle_deband",
             "open_media_info",
             "skip_chapter",
+            "cycle_video_crop",
+            "toggle_danmaku",
             // --- Profiles & Workflow ---
             "cycle_profile",
             "open_command_palette",
@@ -925,7 +1003,7 @@ mod tests {
             assert!(shortcut_label(Locale::ZhCn, action).is_some());
         }
         assert!(shortcut_label(Locale::En, "missing").is_none());
-        assert_eq!(crate::modals::ACTION_LABELS.len(), 59);
+        assert_eq!(crate::modals::ACTION_LABELS.len(), 61);
         for (action, _) in crate::modals::ACTION_LABELS {
             for locale in Locale::ALL {
                 let label = shortcut_label(locale, action)

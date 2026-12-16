@@ -2887,6 +2887,57 @@ fn phase_6_controller_queue_sort_reverse_and_deduplicate_persist() {
     assert_eq!(h.controller.playlist().current_index(), Some(0));
 }
 
+// --- Video Crop, Export & Danmaku ---
+#[test]
+fn phase_7_controller_crop_danmaku_and_contact_sheet_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("config.toml");
+    let mut h = Harness::with_config_path(config(), config_path.clone());
+    let events = h.controller.set_video_crop(VideoCropMode::Ratio43);
+    assert!(events.contains(&ControllerEvent::Osd("Video crop: 4:3".into())));
+    assert_eq!(h.controller.snapshot().video_crop, VideoCropMode::Ratio43);
+    assert_eq!(
+        h.drain_commands(),
+        vec![PlaybackCommand::SetVideoCrop(VideoCropMode::Ratio43)]
+    );
+    h.controller.cycle_video_crop();
+    assert_eq!(h.controller.snapshot().video_crop, VideoCropMode::Off);
+
+    h.controller.load_playlist_and_play(
+        vec![MediaSource::Uri("https://example.com/a.mp4".into())],
+        0,
+    );
+    h.drain_commands();
+    let mut danmaku = crate::danmaku::DanmakuConfig {
+        opacity: 5.0,
+        blocked_keywords: vec![" spoiler ".into(), "spoiler".into()],
+        ..crate::danmaku::DanmakuConfig::default()
+    };
+    danmaku.enabled = false;
+    let events = h.controller.update_danmaku_config(danmaku);
+    assert!(
+        h.controller
+            .config()
+            .danmaku
+            .blocked_keywords
+            .eq(&vec!["spoiler".to_string()])
+    );
+    assert!(events.iter().any(|e| matches!(e, ControllerEvent::Osd(_))));
+    let toggle = h.controller.toggle_danmaku();
+    assert!(h.controller.config().danmaku.enabled);
+    assert!(toggle.contains(&ControllerEvent::Osd("Danmaku on".into())));
+    let persisted = Config::load_from(&config_path).unwrap();
+    assert!(persisted.danmaku.enabled);
+    assert_eq!(persisted.danmaku.opacity, 1.0);
+
+    h.controller
+        .set_contact_sheet_grid(crate::export::ContactSheetGrid::FiveByFive);
+    assert_eq!(
+        h.controller.config().export.contact_sheet_grid,
+        crate::export::ContactSheetGrid::FiveByFive
+    );
+}
+
 // --- Profiles & Workflow ---
 
 #[test]

@@ -258,6 +258,8 @@ impl PlaybackController {
         snapshot.ab_loop_a = None;
         snapshot.ab_loop_b = None;
         snapshot.video_transform = VideoTransform::default();
+        // --- Video Crop, Export & Danmaku ---
+        snapshot.video_crop = crate::backend::VideoCropMode::Off;
         snapshot.audio_delay = 0.0;
         snapshot.has_video = false;
         snapshot.metadata = None;
@@ -3311,6 +3313,82 @@ impl PlaybackController {
     }
 
     // ------------------------------------------------------------------
+    // Video Crop, Export & Danmaku
+    // ------------------------------------------------------------------
+
+    /// Set the active video crop mode and persist it into the snapshot.
+    pub fn set_video_crop(&mut self, mode: crate::backend::VideoCropMode) -> Vec<ControllerEvent> {
+        let mode = mode.sanitized();
+        let _ = self.send_command(PlaybackCommand::SetVideoCrop(mode));
+        self.state.snapshot.video_crop = mode;
+        vec![
+            ControllerEvent::StateChanged,
+            ControllerEvent::Osd(format!("Video crop: {}", mode.label())),
+        ]
+    }
+
+    /// Cycle Off → Auto → 2.35:1 → 16:9 → 4:3 → Off.
+    pub fn cycle_video_crop(&mut self) -> Vec<ControllerEvent> {
+        let next = self.state.snapshot.video_crop.next();
+        self.set_video_crop(next)
+    }
+
+    /// Validate, persist and apply danmaku overlay settings.
+    pub fn update_danmaku_config(
+        &mut self,
+        mut danmaku: crate::danmaku::DanmakuConfig,
+    ) -> Vec<ControllerEvent> {
+        danmaku.validate();
+        self.config.danmaku = danmaku;
+        self.persist_config_best_effort();
+        vec![
+            ControllerEvent::StateChanged,
+            ControllerEvent::Osd(format!(
+                "Danmaku {}",
+                if self.config.danmaku.enabled {
+                    "on"
+                } else {
+                    "off"
+                }
+            )),
+        ]
+    }
+
+    pub fn set_danmaku_enabled(&mut self, enabled: bool) -> Vec<ControllerEvent> {
+        let mut danmaku = self.config.danmaku.clone();
+        danmaku.enabled = enabled;
+        self.update_danmaku_config(danmaku)
+    }
+
+    pub fn toggle_danmaku(&mut self) -> Vec<ControllerEvent> {
+        let enabled = !self.config.danmaku.enabled;
+        self.set_danmaku_enabled(enabled)
+    }
+
+    /// Persist the preferred contact-sheet grid preset.
+    pub fn set_contact_sheet_grid(
+        &mut self,
+        grid: crate::export::ContactSheetGrid,
+    ) -> Vec<ControllerEvent> {
+        self.config.export.contact_sheet_grid = grid;
+        self.persist_config_best_effort();
+        vec![ControllerEvent::Osd(format!(
+            "Contact sheet grid: {}",
+            grid.label()
+        ))]
+    }
+
+    /// Validate and persist export preferences.
+    pub fn update_export_config(
+        &mut self,
+        mut export: crate::config::ExportConfig,
+    ) -> Vec<ControllerEvent> {
+        export.validate();
+        self.config.export = export;
+        self.persist_config_best_effort();
+        vec![ControllerEvent::Osd("Export settings saved".into())]
+    }
+
     // --- Profiles & Workflow ---
     // ------------------------------------------------------------------
 

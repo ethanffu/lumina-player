@@ -156,6 +156,9 @@ pub struct PlayerView {
     viewport_token: u64,
     last_sleep_tick: Instant,
     shut_down: bool,
+    // --- Video Crop, Export & Danmaku ---
+    pub(crate) danmaku: crate::danmaku_overlay::DanmakuOverlayState,
+    pub(crate) active_export_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     // --- Profiles & Workflow ---
     pub(crate) hold_space: hold_speed::HoldSpaceState,
     _hold_interceptor: Subscription,
@@ -354,6 +357,9 @@ impl PlayerView {
             viewport_token: 0,
             last_sleep_tick: Instant::now(),
             shut_down: false,
+            // --- Video Crop, Export & Danmaku ---
+            danmaku: crate::danmaku_overlay::DanmakuOverlayState::new(),
+            active_export_cancel: None,
             // --- Profiles & Workflow ---
             hold_space: hold_speed::HoldSpaceState::default(),
             _hold_interceptor: hold_interceptor,
@@ -540,6 +546,8 @@ impl PlayerView {
                         }),
                     )
                     .child(canvas)
+                    // --- Video Crop, Export & Danmaku ---
+                    .children(self.render_danmaku_overlay())
                     .into_any_element()
             }
             Some(_) => {
@@ -818,6 +826,8 @@ impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Keep the audio view state fresh even before the pump's first tick.
         self.sync_audio_view(window);
+        // --- Video Crop, Export & Danmaku ---
+        self.sync_danmaku_overlay(window);
 
         let snapshot = self.snapshot();
         let controls_visible = self.controls_visible;
@@ -1159,6 +1169,14 @@ impl Render for PlayerView {
             .on_action(cx.listener(|this, _: &SkipChapter, _, cx| {
                 let events = this.controller.skip_active_chapter();
                 this.apply_and_show(events, cx);
+            }))
+            // --- Video Crop, Export & Danmaku ---
+            .on_action(cx.listener(|this, _: &CycleVideoCrop, _, cx| {
+                let events = this.controller.cycle_video_crop();
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleDanmaku, _, cx| {
+                this.action_toggle_danmaku(cx);
             }))
             .on_action(cx.listener(|this, _: &Quit, window, cx| {
                 this.shutdown(Some(window));

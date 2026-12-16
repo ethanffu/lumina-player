@@ -20,6 +20,8 @@
 pub mod audio_view;
 pub mod context_menu;
 pub mod controls;
+// --- Video Crop, Export & Danmaku ---
+pub mod danmaku_overlay;
 pub mod i18n;
 pub mod keymap;
 pub mod mini_player;

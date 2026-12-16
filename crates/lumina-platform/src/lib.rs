@@ -18,6 +18,8 @@ pub mod dialog;
 pub mod power;
 
 pub use dialog::pick_shader_files;
+// --- Video Crop, Export & Danmaku ---
+pub use dialog::pick_danmaku_file;
 #[cfg(target_os = "linux")]
 pub mod inhibit;
 #[cfg(unix)]

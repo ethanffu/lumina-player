@@ -68,6 +68,9 @@ actions!(
         ToggleDeband,
         OpenMediaInfo,
         SkipChapter,
+        // --- Video Crop, Export & Danmaku ---
+        CycleVideoCrop,
+        ToggleDanmaku,
         Quit,
         // --- Profiles & Workflow ---
         CycleProfile,
@@ -244,6 +247,9 @@ pub fn bindings(config: &Config) -> Vec<KeyBinding> {
         KeyBinding::new(key("toggle_deband", "shift-d"), ToggleDeband, player),
         KeyBinding::new(key("open_media_info", "ctrl-i"), OpenMediaInfo, player),
         KeyBinding::new(key("skip_chapter", "g"), SkipChapter, player),
+        // --- Video Crop, Export & Danmaku ---
+        KeyBinding::new(key("cycle_video_crop", "shift-c"), CycleVideoCrop, player),
+        KeyBinding::new(key("toggle_danmaku", "shift-n"), ToggleDanmaku, player),
         KeyBinding::new(key("quit", "ctrl-q"), Quit, None),
         // --- Profiles & Workflow ---
         KeyBinding::new(key("cycle_profile", "ctrl-p"), CycleProfile, player),
@@ -305,8 +311,8 @@ mod tests {
     fn all_default_actions_have_bindings() {
         let config = Config::default();
         let bindings = bindings(&config);
-        assert_eq!(bindings.len(), 59);
-        assert_eq!(config.resolved_keybindings().len(), 59);
+        assert_eq!(bindings.len(), 61);
+        assert_eq!(config.resolved_keybindings().len(), 61);
         assert_eq!(chord_for(&config, "open_url", "ctrl-u"), "ctrl-u");
         assert_eq!(chord_for(&config, "open_settings", "ctrl-,"), "ctrl-,");
         assert_eq!(chord_for(&config, "add_bookmark", "ctrl-d"), "ctrl-d");
@@ -389,6 +395,9 @@ mod tests {
             "toggle_deband" => "ToggleDeband",
             "open_media_info" => "OpenMediaInfo",
             "skip_chapter" => "SkipChapter",
+            // --- Video Crop, Export & Danmaku ---
+            "cycle_video_crop" => "CycleVideoCrop",
+            "toggle_danmaku" => "ToggleDanmaku",
             "quit" => "Quit",
             // --- Profiles & Workflow ---
             "cycle_profile" => "CycleProfile",
@@ -402,8 +411,8 @@ mod tests {
         let config = Config::default();
         let resolved = config.resolved_keybindings();
         let bindings = bindings(&config);
-        assert_eq!(bindings.len(), 59);
-        assert_eq!(resolved.len(), 59);
+        assert_eq!(bindings.len(), 61);
+        assert_eq!(resolved.len(), 61);
 
         let labels = crate::modals::ACTION_LABELS
             .iter()
@@ -436,13 +445,13 @@ mod tests {
             );
             seen_bindings.insert(short_name);
         }
-        assert_eq!(seen_bindings.len(), 59);
+        assert_eq!(seen_bindings.len(), 61);
     }
 
     #[test]
     fn playback_actions_are_scoped_to_player_context() {
         let bindings = bindings(&Config::default());
-        assert_eq!(bindings.len(), 59);
+        assert_eq!(bindings.len(), 61);
         let mut names = Vec::new();
         for binding in &bindings {
             let name = binding.action().name();
@@ -461,7 +470,7 @@ mod tests {
         assert!(names.contains(&"OpenUrl"));
         assert!(names.contains(&"OpenSettings"));
         let default_actions = Config::default().resolved_keybindings();
-        assert_eq!(default_actions.len(), 59);
+        assert_eq!(default_actions.len(), 61);
         assert!(default_actions.contains_key("open_url"));
         assert!(default_actions.contains_key("open_settings"));
         assert!(default_actions.contains_key("add_bookmark"));
@@ -487,6 +496,9 @@ mod tests {
         assert!(names.contains(&"SubtitleScaleUp"));
         assert!(names.contains(&"SubtitleScaleDown"));
         assert!(names.contains(&"ToggleSleepTimer"));
+        // --- Video Crop, Export & Danmaku ---
+        assert!(names.contains(&"CycleVideoCrop"));
+        assert!(names.contains(&"ToggleDanmaku"));
     }
     #[test]
     fn chord_validation_rejects_garbage_and_bounds_length() {

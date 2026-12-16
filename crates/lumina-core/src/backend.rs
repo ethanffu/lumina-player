@@ -636,6 +636,101 @@ pub fn clamp_video_pan(pan: f64) -> f64 {
     if rounded == 0.0 { 0.0 } else { rounded }
 }
 
+// --- Video Crop, Export & Danmaku ---
+
+/// How video black bars are cropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoCropMode {
+    #[default]
+    Off,
+    /// Detect black bars automatically with cropdetect and apply the result.
+    AutoDetect,
+    Ratio235,
+    Ratio169,
+    Ratio43,
+    /// Manual pixel crop (`w`, `h`, `x`, `y`).
+    Custom {
+        w: u32,
+        h: u32,
+        x: u32,
+        y: u32,
+    },
+}
+
+impl VideoCropMode {
+    /// Preset cycle used by the `cycle_video_crop` shortcut.
+    pub const CYCLE: [Self; 5] = [
+        Self::Off,
+        Self::AutoDetect,
+        Self::Ratio235,
+        Self::Ratio169,
+        Self::Ratio43,
+    ];
+
+    /// All ratio/preset modes shown in the Video menu.
+    pub const ALL: [Self; 5] = [
+        Self::Off,
+        Self::AutoDetect,
+        Self::Ratio235,
+        Self::Ratio169,
+        Self::Ratio43,
+    ];
+
+    /// Clamp custom pixel values into a safe range.
+    pub fn sanitized(self) -> Self {
+        match self {
+            Self::Custom { w, h, x, y } => Self::Custom {
+                w: w.clamp(1, 16_384),
+                h: h.clamp(1, 16_384),
+                x: x.min(16_384),
+                y: y.min(16_384),
+            },
+            other => other,
+        }
+    }
+
+    /// Next mode in the preset cycle (`Custom` resets to `Off`).
+    pub fn next(self) -> Self {
+        match self {
+            Self::Off => Self::AutoDetect,
+            Self::AutoDetect => Self::Ratio235,
+            Self::Ratio235 => Self::Ratio169,
+            Self::Ratio169 => Self::Ratio43,
+            Self::Ratio43 | Self::Custom { .. } => Self::Off,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::AutoDetect => "auto",
+            Self::Ratio235 => "2.35:1",
+            Self::Ratio169 => "16:9",
+            Self::Ratio43 => "4:3",
+            Self::Custom { .. } => "custom",
+        }
+    }
+
+    /// Human-readable label used in menus and OSD feedback.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::AutoDetect => "Auto",
+            Self::Ratio235 => "2.35:1",
+            Self::Ratio169 => "16:9",
+            Self::Ratio43 => "4:3",
+            Self::Custom { .. } => "Custom",
+        }
+    }
+}
+
+impl fmt::Display for VideoCropMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Deinterlacing mode applied via libmpv's `deinterlace` property.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1060,6 +1155,9 @@ pub enum PlaybackCommand {
         audio: String,
         subtitle: String,
     },
+    // --- Video Crop, Export & Danmaku ---
+    /// Apply or clear the labeled `@lumina_crop` video filter.
+    SetVideoCrop(VideoCropMode),
 }
 
 /// Events produced by a [`PlaybackBackend`].
@@ -1361,5 +1459,62 @@ mod tests {
             let back: AudioNormalization = serde_json::from_str(&json).unwrap();
             assert_eq!(back, mode);
         }
+    }
+
+    // --- Video Crop, Export & Danmaku ---
+    #[test]
+    fn video_crop_mode_cycle_sanitizes_and_round_trips() {
+        assert_eq!(VideoCropMode::Off.next(), VideoCropMode::AutoDetect);
+        assert_eq!(VideoCropMode::AutoDetect.next(), VideoCropMode::Ratio235);
+        assert_eq!(VideoCropMode::Ratio235.next(), VideoCropMode::Ratio169);
+        assert_eq!(VideoCropMode::Ratio169.next(), VideoCropMode::Ratio43);
+        assert_eq!(VideoCropMode::Ratio43.next(), VideoCropMode::Off);
+        assert_eq!(
+            VideoCropMode::Custom {
+                w: 160,
+                h: 90,
+                x: 0,
+                y: 0
+            }
+            .next(),
+            VideoCropMode::Off
+        );
+        assert_eq!(
+            VideoCropMode::Custom {
+                w: 0,
+                h: 99_999,
+                x: 99_999,
+                y: 0
+            }
+            .sanitized(),
+            VideoCropMode::Custom {
+                w: 1,
+                h: 16_384,
+                x: 16_384,
+                y: 0
+            }
+        );
+        for mode in VideoCropMode::ALL {
+            let json = serde_json::to_string(&mode).unwrap();
+            let back: VideoCropMode = serde_json::from_str(&json).unwrap();
+            assert_eq!(back, mode);
+        }
+        let custom = VideoCropMode::Custom {
+            w: 640,
+            h: 360,
+            x: 0,
+            y: 0,
+        };
+        let json = serde_json::to_string(&custom).unwrap();
+        assert_eq!(
+            serde_json::from_str::<VideoCropMode>(&json).unwrap(),
+            custom
+        );
+        let command = PlaybackCommand::SetVideoCrop(VideoCropMode::Ratio43);
+        let json = serde_json::to_string(&command).unwrap();
+        assert_eq!(
+            serde_json::from_str::<PlaybackCommand>(&json).unwrap(),
+            command
+        );
     }
 }
