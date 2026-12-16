@@ -7562,3 +7562,155 @@ fn seek_osd_shows_track_relative_time_for_cue_and_absolute_for_regular_files() {
         vec![PlaybackCommand::SeekAbsolute(60.0)]
     );
 }
+
+struct ToggleSeekBackend {
+    commands: crossbeam_channel::Sender<PlaybackCommand>,
+    events: Receiver<PlaybackEvent>,
+    fail_seek: Arc<AtomicBool>,
+}
+
+impl PlaybackBackend for ToggleSeekBackend {
+    fn send_command(&self, cmd: PlaybackCommand) -> Result<(), CoreError> {
+        if matches!(cmd, PlaybackCommand::SeekAbsolute(_)) && self.fail_seek.load(Ordering::SeqCst)
+        {
+            return Err(CoreError::Backend("seek rejected".into()));
+        }
+        self.commands
+            .send(cmd)
+            .map_err(|err| CoreError::Backend(err.to_string()))
+    }
+
+    fn subscribe_events(&self) -> Receiver<PlaybackEvent> {
+        self.events.clone()
+    }
+
+    fn shutdown(&self) {}
+}
+
+#[test]
+fn shuffle_previous_cue_seek_failure_preserves_navigation_history() {
+    let source = MediaSource::Uri("https://x/shuffle-prev-cue.flac".into());
+    let items = cue_items_with_ranges(
+        &source,
+        &[(0.0, Some(60.0)), (60.0, Some(120.0)), (120.0, Some(180.0))],
+    );
+    let (cmd_tx, commands) = crossbeam_channel::unbounded();
+    let (_event_tx, events_rx) = crossbeam_channel::unbounded();
+    let fail_seek = Arc::new(AtomicBool::new(false));
+    let backend = Arc::new(ToggleSeekBackend {
+        commands: cmd_tx,
+        events: events_rx,
+        fail_seek: fail_seek.clone(),
+    });
+    let mut controller =
+        PlaybackController::new(backend, LibraryDb::open_in_memory().unwrap(), config());
+    controller.open_resolved_items(items, false);
+    let _ = commands.try_recv();
+    controller.handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+        "full album",
+        180.0,
+        false,
+    )));
+    while commands.try_recv().is_ok() {}
+    controller.set_repeat_mode(RepeatMode::Shuffle);
+
+    // Select three same-source CUE entries: 0 -> 1 -> 2, leaving history [0, 1].
+    controller.play_index(1);
+    while commands.try_recv().is_ok() {}
+    controller.play_index(2);
+    while commands.try_recv().is_ok() {}
+    assert_eq!(controller.playlist().current_index(), Some(2));
+    assert_eq!(controller.history(5)[0].play_count, 3);
+
+    fail_seek.store(true, Ordering::SeqCst);
+    let events = controller.previous_track();
+    assert!(events.iter().any(
+        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("seek rejected"))
+    ));
+    assert_eq!(controller.playlist().current_index(), Some(2));
+    assert_eq!(controller.snapshot().title, "Track 3");
+    assert_eq!(controller.snapshot().track_range_start, Some(120.0));
+    assert_eq!(controller.snapshot().position, 120.0);
+    assert_eq!(controller.history(5)[0].play_count, 3);
+    assert!(commands.try_recv().is_err());
+
+    // Retrying previous reaches the original previous item (index 1), not 0.
+    fail_seek.store(false, Ordering::SeqCst);
+    let events = controller.previous_track();
+    assert!(events.iter().all(
+        |event| !matches!(event, ControllerEvent::Osd(message) if message.contains("seek rejected"))
+    ));
+    assert_eq!(
+        commands.try_recv().ok(),
+        Some(PlaybackCommand::SeekAbsolute(60.0))
+    );
+    assert!(commands.try_recv().is_err());
+    assert_eq!(controller.playlist().current_index(), Some(1));
+    assert_eq!(controller.snapshot().title, "Track 2");
+    assert_eq!(controller.snapshot().track_range_start, Some(60.0));
+    assert_eq!(controller.snapshot().position, 60.0);
+    assert_eq!(controller.history(5)[0].play_count, 4);
+}
+
+#[test]
+fn sleep_timer_cue_resume_failure_preserves_range_eof_paused_flag() {
+    let source = MediaSource::Uri("https://x/sleep-fail-cue.flac".into());
+    let items = cue_items_with_ranges(&source, &[(0.0, Some(60.0)), (70.0, Some(120.0))]);
+    let (cmd_tx, commands) = crossbeam_channel::unbounded();
+    let (_event_tx, events_rx) = crossbeam_channel::unbounded();
+    let fail_seek = Arc::new(AtomicBool::new(false));
+    let backend = Arc::new(ToggleSeekBackend {
+        commands: cmd_tx,
+        events: events_rx,
+        fail_seek: fail_seek.clone(),
+    });
+    let mut controller =
+        PlaybackController::new(backend, LibraryDb::open_in_memory().unwrap(), config());
+    controller.open_resolved_items(items, false);
+    let _ = commands.try_recv();
+    controller.handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+        "full album",
+        120.0,
+        false,
+    )));
+    while commands.try_recv().is_ok() {}
+    controller.set_sleep_timer(SleepTimerMode::EndOfFile, SleepTimerAction::Pause);
+    let _ = commands.try_recv();
+    controller.handle_backend_event(PlaybackEvent::PositionChanged {
+        position: 60.0,
+        duration: 120.0,
+    });
+    assert_eq!(commands.try_recv().ok(), Some(PlaybackCommand::Pause));
+    assert_eq!(controller.snapshot().status, PlaybackStatus::Paused);
+    assert_eq!(controller.playlist().current_index(), Some(0));
+
+    // First resume attempt fails to seek to the next track; keep the paused
+    // range-end state so a retry still advances cleanly.
+    fail_seek.store(true, Ordering::SeqCst);
+    let events = controller.play();
+    assert!(events.iter().any(
+        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("seek rejected"))
+    ));
+    assert_eq!(controller.playlist().current_index(), Some(0));
+    assert_eq!(controller.snapshot().status, PlaybackStatus::Paused);
+    assert_eq!(controller.snapshot().title, "Track 1");
+    assert_eq!(controller.snapshot().position, 60.0);
+    assert!(commands.try_recv().is_err());
+
+    fail_seek.store(false, Ordering::SeqCst);
+    let events = controller.play();
+    assert!(events.iter().all(
+        |event| !matches!(event, ControllerEvent::Osd(message) if message.contains("seek rejected"))
+    ));
+    assert_eq!(
+        commands.try_recv().ok(),
+        Some(PlaybackCommand::SeekAbsolute(70.0))
+    );
+    assert_eq!(commands.try_recv().ok(), Some(PlaybackCommand::Play));
+    assert!(commands.try_recv().is_err());
+    assert_eq!(controller.playlist().current_index(), Some(1));
+    assert_eq!(controller.snapshot().status, PlaybackStatus::Playing);
+    assert_eq!(controller.snapshot().title, "Track 2");
+    assert_eq!(controller.snapshot().track_range_start, Some(70.0));
+    assert_eq!(controller.snapshot().position, 70.0);
+}

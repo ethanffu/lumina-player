@@ -22,8 +22,8 @@ use crate::config::{
 use crate::library::{ExistingMediaFingerprint, MediaKind, ScannedMediaItem, classify_media_path};
 // --- Profiles & Workflow ---
 use crate::playlist::{
-    Playlist, PlaylistItem, QueueSortBy, RepeatMode, discover_siblings, find_media_in_dir,
-    format_m3u, is_media_path, parse_m3u, title_from_source,
+    Playlist, PlaylistItem, PlaylistNavigationCheckpoint, QueueSortBy, RepeatMode,
+    discover_siblings, find_media_in_dir, format_m3u, is_media_path, parse_m3u, title_from_source,
 };
 use crate::profiles::{
     PlaybackProfile, ProfileMatchContext, ProfileOverrides, best_matching_profile_index,
@@ -445,8 +445,7 @@ impl PlaybackController {
 
     /// Load playlist entry `index`, optionally resuming from the database.
     fn load_index(&mut self, index: usize, allow_resume: bool) -> Vec<ControllerEvent> {
-        let previous_index = self.state.playlist.current_index();
-        self.load_index_with_mode(index, allow_resume, false, previous_index)
+        self.load_index_with_mode(index, allow_resume, false, None)
     }
 
     fn load_index_with_mode(
@@ -454,13 +453,13 @@ impl PlaybackController {
         index: usize,
         allow_resume: bool,
         natural_advance: bool,
-        previous_index: Option<usize>,
+        rollback: Option<&PlaylistNavigationCheckpoint>,
     ) -> Vec<ControllerEvent> {
         let Some(item) = self.state.playlist.get(index).cloned() else {
             return Vec::new();
         };
         if self.can_switch_same_source_cue(&item) {
-            return self.switch_same_source_cue(index, item, natural_advance, previous_index);
+            return self.switch_same_source_cue(index, item, natural_advance, rollback);
         }
         self.pending_external_subtitles.clear();
         let same_as_current = self.state.snapshot.source.as_ref() == Some(&item.source)
@@ -591,7 +590,7 @@ impl PlaybackController {
         index: usize,
         item: PlaylistItem,
         natural_advance: bool,
-        previous_index: Option<usize>,
+        rollback: Option<&PlaylistNavigationCheckpoint>,
     ) -> Vec<ControllerEvent> {
         let previous_position = self.state.snapshot.position;
         let contiguous = natural_advance
@@ -621,8 +620,8 @@ impl PlaybackController {
         } else {
             let target = Self::clamp_cue_start_position(&item, duration);
             if let Err(err) = self.send_command(PlaybackCommand::SeekAbsolute(target)) {
-                if self.state.playlist.current_index() != previous_index {
-                    self.state.playlist.restore_current_index(previous_index);
+                if let Some(checkpoint) = rollback {
+                    self.state.playlist.restore_navigation(checkpoint);
                 }
                 return vec![ControllerEvent::Osd(format!("Error: {err}"))];
             }
@@ -694,9 +693,9 @@ impl PlaybackController {
     }
 
     fn advance_after_end(&mut self) -> Vec<ControllerEvent> {
-        let previous_index = self.state.playlist.current_index();
+        let checkpoint = self.state.playlist.navigation_checkpoint();
         match self.state.playlist.next_after_end() {
-            Some(index) => self.load_index_with_mode(index, false, true, previous_index),
+            Some(index) => self.load_index_with_mode(index, false, true, Some(&checkpoint)),
             None => {
                 if self.state.active_end_secs.is_some() {
                     let _ = self.send_command(PlaybackCommand::Stop);
@@ -987,10 +986,9 @@ impl PlaybackController {
     }
 
     fn resume_after_range_eof(&mut self) -> Vec<ControllerEvent> {
-        self.state.range_eof_paused = false;
-        let previous_index = self.state.playlist.current_index();
+        let checkpoint = self.state.playlist.navigation_checkpoint();
         match self.state.playlist.next_after_end() {
-            Some(index) => self.load_index_with_mode(index, false, true, previous_index),
+            Some(index) => self.load_index_with_mode(index, false, true, Some(&checkpoint)),
             None => {
                 if self.state.snapshot.source.is_none()
                     || self.state.snapshot.status == PlaybackStatus::Stopped
@@ -1555,9 +1553,10 @@ impl PlaybackController {
                     timer_events.push(ControllerEvent::Notice(notice));
                     return timer_events;
                 }
-                let previous_index = self.state.playlist.current_index();
+                let checkpoint = self.state.playlist.navigation_checkpoint();
                 if let Some(index) = self.state.playlist.next_after_end() {
-                    let mut events = self.load_index_with_mode(index, false, false, previous_index);
+                    let mut events =
+                        self.load_index_with_mode(index, false, false, Some(&checkpoint));
                     events.push(ControllerEvent::Notice(notice));
                     return events;
                 }
@@ -3889,17 +3888,17 @@ impl PlaybackController {
     }
 
     pub fn next_track(&mut self) -> Vec<ControllerEvent> {
-        let previous_index = self.state.playlist.current_index();
+        let checkpoint = self.state.playlist.navigation_checkpoint();
         match self.state.playlist.next_manual() {
-            Some(index) => self.load_index_with_mode(index, true, false, previous_index),
+            Some(index) => self.load_index_with_mode(index, true, false, Some(&checkpoint)),
             None => Vec::new(),
         }
     }
 
     pub fn previous_track(&mut self) -> Vec<ControllerEvent> {
-        let previous_index = self.state.playlist.current_index();
+        let checkpoint = self.state.playlist.navigation_checkpoint();
         match self.state.playlist.previous_manual() {
-            Some(index) => self.load_index_with_mode(index, true, false, previous_index),
+            Some(index) => self.load_index_with_mode(index, true, false, Some(&checkpoint)),
             None => {
                 // Already at the first item: restart it.
                 if self.state.snapshot.source.is_some() {
