@@ -67,6 +67,15 @@ pub(crate) struct SeekHover {
     pub position_secs: f64,
 }
 
+/// A manually dropped `.lrc` waiting to attach to the exact source being
+/// opened. Bound to the source storage key so later track switches, stops or
+/// failed opens cannot apply it to unrelated media.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingDropLyrics {
+    source_key: String,
+    path: PathBuf,
+}
+
 const VIEWPORT_DEBOUNCE: Duration = Duration::from_millis(120);
 /// Initial/step row page size for the filtered Library tab; the `Load more`
 /// action pages beyond this limit instead of hiding items past 500.
@@ -170,6 +179,7 @@ pub struct PlayerView {
     pub(crate) art_url: Option<String>,
     audio_loaded_key: Option<String>,
     audio_path: Option<PathBuf>,
+    pending_drop_lyrics: Option<PendingDropLyrics>,
     pub(crate) audio_lyrics: Option<Lyrics>,
     pub(crate) audio_load_token: u64,
     pub(crate) audio_metadata_revision: u64,
@@ -472,6 +482,7 @@ impl PlayerView {
             art_url: None,
             audio_loaded_key: None,
             audio_path: None,
+            pending_drop_lyrics: None,
             audio_lyrics: None,
             audio_load_token: 0,
             audio_metadata_revision: 0,

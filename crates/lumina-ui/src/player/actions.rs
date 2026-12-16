@@ -445,6 +445,7 @@ impl PlayerView {
         events: Vec<ControllerEvent>,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.prune_pending_drop_lyrics();
         let mut state_changed = false;
         let mut forced = false;
         for event in events {
@@ -716,6 +717,7 @@ impl PlayerView {
 
     /// Parse and apply an external `.lrc` file to the current audio view.
     pub(crate) fn load_lyrics_from_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.pending_drop_lyrics = None;
         let lyrics = std::fs::read(&path).ok().and_then(|bytes| {
             let raw = decode_lyrics_bytes(&bytes);
             parse_lrc(&raw, LyricsSource::ManualFile).map(|mut lyrics| {

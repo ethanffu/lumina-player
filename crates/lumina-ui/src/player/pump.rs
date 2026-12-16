@@ -605,11 +605,37 @@ impl PlayerView {
         }
     }
 
+    /// Discard a pending dropped lyric when the source changed, stopped or
+    /// stopped being loaded after an open failure.
+    pub(crate) fn prune_pending_drop_lyrics(&mut self) {
+        let snapshot = self.controller.snapshot();
+        let source_key = snapshot.source.as_ref().map(MediaSource::storage_uri);
+        prune_pending_drop_lyrics_state(
+            &mut self.pending_drop_lyrics,
+            source_key.as_deref(),
+            snapshot.status,
+        );
+    }
+
+    /// Consume the pending dropped lyric once the matching audio view has
+    /// finished its asynchronous metadata/lyrics initialization.
+    fn take_pending_drop_lyrics_for_audio(&mut self, initialized_key: &str) -> Option<PathBuf> {
+        let snapshot = self.controller.snapshot();
+        let source_key = snapshot.source.as_ref().map(MediaSource::storage_uri);
+        take_pending_drop_lyrics_state(
+            &mut self.pending_drop_lyrics,
+            initialized_key,
+            source_key.as_deref(),
+            snapshot.status,
+        )
+    }
+
     /// Keep the audio view metadata / artwork in sync with the loaded media.
     /// File parsing, artwork decoding/caching and lyric loading run off the UI
     /// thread; stale completions are discarded by key + token.
     /// Returns true when the displayed audio source changed.
     pub(super) fn sync_audio_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.prune_pending_drop_lyrics();
         let (audio_mode, key, source_path) = {
             let snapshot = self.controller.snapshot();
             let audio_mode = snapshot
@@ -788,6 +814,11 @@ impl PlayerView {
             self.show_lyrics = true;
             self.last_lyric_index = None;
             self.lyrics_scroll_handle.set_offset(point(px(0.), px(0.)));
+        }
+        // A manually dropped LRC binds to this exact source and overrides any
+        // sidecar/embedded lyrics once async audio initialization is done.
+        if let Some(path) = self.take_pending_drop_lyrics_for_audio(&result.key) {
+            self.load_lyrics_from_path(path, cx);
         }
         cx.notify();
     }
@@ -1417,6 +1448,11 @@ impl PlayerView {
             }
         }
 
+        // A manual LRC can only be paired when the drop unambiguously carries
+        // one local audio file and one lyric file for it.
+        let drop_lyric_pair =
+            pair_drop_lyrics(&media_files, &directories, &playlists, &lyrics_paths);
+
         let mut events = Vec::new();
         let had_source = self.controller.snapshot().source.is_some();
         let mut media_sources: Vec<MediaSource> = Vec::new();
@@ -1480,6 +1516,9 @@ impl PlayerView {
             }
             return;
         }
+        // Any new media open invalidates an older pending dropped lyric before
+        // optionally binding a new one for this exact drop.
+        self.pending_drop_lyrics = None;
         if subtitles.is_empty() {
             events.extend(self.controller.open_sources(media_sources));
         } else {
@@ -1491,7 +1530,31 @@ impl PlayerView {
         for playlist in playlists {
             events.extend(self.controller.import_m3u_file(&playlist, true));
         }
+        let opened_state = events
+            .iter()
+            .any(|event| matches!(event, ControllerEvent::StateChanged));
         self.apply_and_show(events, cx);
+        if let Some(pair) = drop_lyric_pair {
+            let expected_key = drop_lyric_target_key(&pair.media_path);
+            let source_matches = self
+                .controller
+                .snapshot()
+                .source
+                .as_ref()
+                .map(MediaSource::storage_uri)
+                .as_deref()
+                == Some(expected_key.as_str());
+            if opened_state && source_matches {
+                if self.audio_loaded_key.as_deref() == Some(expected_key.as_str()) {
+                    self.load_lyrics_from_path(pair.lyrics_path, cx);
+                } else {
+                    self.pending_drop_lyrics = Some(PendingDropLyrics {
+                        source_key: expected_key,
+                        path: pair.lyrics_path,
+                    });
+                }
+            }
+        }
         // --- Video Crop, Export & Danmaku ---
         if let Some(path) = danmaku_paths.into_iter().next() {
             self.load_danmaku_from_path(path, cx);
@@ -1508,6 +1571,7 @@ impl PlayerView {
             return;
         }
         self.shut_down = true;
+        self.pending_drop_lyrics = None;
         if let Some(window) = window.as_deref()
             && !window.is_fullscreen()
         {
@@ -1553,6 +1617,87 @@ impl PlayerView {
 /// the database (rather than only surfacing an error OSD).
 pub(crate) fn library_scan_events_succeeded(events: &[ControllerEvent]) -> bool {
     events.contains(&ControllerEvent::LibraryChanged)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DropLyricPair {
+    media_path: PathBuf,
+    lyrics_path: PathBuf,
+}
+
+/// Pair a manual LRC with a dropped media file only when the drop is an
+/// unambiguous single local audio file plus one lyric file.
+fn pair_drop_lyrics(
+    media_files: &[PathBuf],
+    directories: &[PathBuf],
+    playlists: &[PathBuf],
+    lyrics_paths: &[PathBuf],
+) -> Option<DropLyricPair> {
+    if !directories.is_empty() || !playlists.is_empty() {
+        return None;
+    }
+    let [media_path] = media_files else {
+        return None;
+    };
+    let [lyrics_path] = lyrics_paths else {
+        return None;
+    };
+    if lumina_core::classify_media_path(media_path) != Some(lumina_core::MediaKind::Audio)
+        || lumina_core::is_cue_path(media_path)
+    {
+        return None;
+    }
+    Some(DropLyricPair {
+        media_path: media_path.clone(),
+        lyrics_path: lyrics_path.clone(),
+    })
+}
+
+fn drop_lyric_target_key(media_path: &Path) -> String {
+    MediaSource::LocalPath(media_path.to_path_buf()).storage_uri()
+}
+
+fn pending_drop_lyrics_matches(
+    pending: &PendingDropLyrics,
+    current_source_key: Option<&str>,
+    status: PlaybackStatus,
+) -> bool {
+    current_source_key == Some(pending.source_key.as_str()) && status != PlaybackStatus::Stopped
+}
+
+fn prune_pending_drop_lyrics_state(
+    pending: &mut Option<PendingDropLyrics>,
+    current_source_key: Option<&str>,
+    status: PlaybackStatus,
+) {
+    if pending
+        .as_ref()
+        .is_some_and(|pending| !pending_drop_lyrics_matches(pending, current_source_key, status))
+    {
+        *pending = None;
+    }
+}
+
+fn take_pending_drop_lyrics_state(
+    pending: &mut Option<PendingDropLyrics>,
+    initialized_key: &str,
+    current_source_key: Option<&str>,
+    status: PlaybackStatus,
+) -> Option<PathBuf> {
+    if !pending
+        .as_ref()
+        .is_some_and(|pending| pending.source_key == initialized_key)
+    {
+        return None;
+    }
+    if !pending
+        .as_ref()
+        .is_some_and(|pending| pending_drop_lyrics_matches(pending, current_source_key, status))
+    {
+        *pending = None;
+        return None;
+    }
+    pending.take().map(|pending| pending.path)
 }
 
 fn transcript_tracking_enabled(sidebar_visible: bool, tab: SidebarTab) -> bool {
@@ -1683,6 +1828,128 @@ mod tests {
         assert!(is_lyrics_path(Path::new("/music/SONG.LRC")));
         assert!(!is_lyrics_path(Path::new("/music/song.flac")));
         assert!(!is_lyrics_path(Path::new("/music/lrc")));
+    }
+
+    #[test]
+    fn single_audio_and_manual_lrc_drop_binds_pending_lyric() {
+        let media = PathBuf::from("/music/track.flac");
+        let lyrics = PathBuf::from("/lyrics/custom-name.lrc");
+        let pair = pair_drop_lyrics(
+            std::slice::from_ref(&media),
+            &[],
+            &[],
+            std::slice::from_ref(&lyrics),
+        )
+        .expect("single audio + single lrc should pair");
+        assert_eq!(pair.media_path, media);
+        assert_eq!(pair.lyrics_path, lyrics);
+
+        let pending = PendingDropLyrics {
+            source_key: drop_lyric_target_key(&pair.media_path),
+            path: pair.lyrics_path.clone(),
+        };
+        assert_eq!(
+            pending.source_key,
+            MediaSource::LocalPath(media.clone()).storage_uri()
+        );
+        assert_ne!(
+            pending.source_key,
+            MediaSource::LocalPath(lyrics).storage_uri()
+        );
+    }
+
+    #[test]
+    fn ambiguous_or_non_audio_drops_do_not_bind_lyrics() {
+        let audio_a = PathBuf::from("/music/a.flac");
+        let audio_b = PathBuf::from("/music/b.mp3");
+        let video = PathBuf::from("/video/movie.mp4");
+        let cue = PathBuf::from("/music/album.cue");
+        let lrc_a = PathBuf::from("/music/manual.lrc");
+        let lrc_b = PathBuf::from("/music/other.lrc");
+        let dir = PathBuf::from("/music/folder");
+        let playlist = PathBuf::from("/music/list.m3u");
+
+        let audio_a_slice = std::slice::from_ref(&audio_a);
+        let lrc_a_slice = std::slice::from_ref(&lrc_a);
+        assert!(pair_drop_lyrics(&[audio_a.clone(), audio_b], &[], &[], lrc_a_slice).is_none());
+        assert!(pair_drop_lyrics(audio_a_slice, &[], &[], &[lrc_a.clone(), lrc_b]).is_none());
+        assert!(pair_drop_lyrics(audio_a_slice, &[dir], &[], lrc_a_slice).is_none());
+        assert!(pair_drop_lyrics(audio_a_slice, &[], &[playlist], lrc_a_slice).is_none());
+        assert!(pair_drop_lyrics(&[video], &[], &[], lrc_a_slice).is_none());
+        assert!(pair_drop_lyrics(&[cue], &[], &[], lrc_a_slice).is_none());
+        assert!(pair_drop_lyrics(audio_a_slice, &[], &[], &[]).is_none());
+    }
+
+    #[test]
+    fn pending_drop_lyric_waits_for_audio_initialization_and_invalidates() {
+        let media = PathBuf::from("/music/track.flac");
+        let lyrics = PathBuf::from("/lyrics/custom-name.lrc");
+        let pair = pair_drop_lyrics(
+            std::slice::from_ref(&media),
+            &[],
+            &[],
+            std::slice::from_ref(&lyrics),
+        )
+        .unwrap();
+        let pending = PendingDropLyrics {
+            source_key: drop_lyric_target_key(&pair.media_path),
+            path: pair.lyrics_path,
+        };
+        let key = pending.source_key.clone();
+
+        // Initialization of another source must not consume the pending lyric.
+        let mut slot = Some(pending.clone());
+        assert_eq!(
+            take_pending_drop_lyrics_state(
+                &mut slot,
+                "/music/other.flac",
+                Some(&key),
+                PlaybackStatus::Loading,
+            ),
+            None
+        );
+        assert_eq!(slot.as_ref(), Some(&pending));
+
+        // The matched audio initialization consumes it after sidecar/embedded
+        // results would have run, so the manual lyric wins.
+        assert_eq!(
+            take_pending_drop_lyrics_state(&mut slot, &key, Some(&key), PlaybackStatus::Playing,),
+            Some(pending.path.clone())
+        );
+        assert!(slot.is_none());
+
+        // Stop invalidates.
+        let mut slot = Some(pending.clone());
+        prune_pending_drop_lyrics_state(&mut slot, Some(&key), PlaybackStatus::Stopped);
+        assert!(slot.is_none());
+
+        // Track switch invalidates.
+        let mut slot = Some(pending.clone());
+        prune_pending_drop_lyrics_state(
+            &mut slot,
+            Some("/music/next.flac"),
+            PlaybackStatus::Playing,
+        );
+        assert!(slot.is_none());
+
+        // Still loading or paused on the bound source keeps it.
+        let mut slot = Some(pending.clone());
+        prune_pending_drop_lyrics_state(&mut slot, Some(&key), PlaybackStatus::Loading);
+        assert_eq!(slot.as_ref(), Some(&pending));
+        prune_pending_drop_lyrics_state(&mut slot, Some(&key), PlaybackStatus::Paused);
+        assert_eq!(slot.as_ref(), Some(&pending));
+
+        // A stale completion for the bound key but a switched source clears it.
+        assert_eq!(
+            take_pending_drop_lyrics_state(
+                &mut slot,
+                &key,
+                Some("/music/next.flac"),
+                PlaybackStatus::Playing,
+            ),
+            None
+        );
+        assert!(slot.is_none());
     }
 
     #[test]
