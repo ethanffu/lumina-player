@@ -1,0 +1,35 @@
+name: Feature request
+description: Suggest a new feature or improvement for Lumina Player.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What problem are you trying to solve or what workflow is missing?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the behavior or feature you would like to see.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Any existing workarounds or alternative approaches.
+  - type: textarea
+    id: additional
+    attributes:
+      label: Additional context
+      description: Mockups, references to similar players, or related issues.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing issues and documentation before opening this request.
+          required: true

@@ -1,0 +1,144 @@
+# Testing
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --locked
+cargo build --release --locked
+```
+
+`.github/workflows/ci.yml` installs `rustfmt` + `clippy` and runs formatting, Clippy and the
+workspace tests on Ubuntu 24.04 for pushes to `main` and pull requests.
+`.github/workflows/release-linux.yml` runs the same formatting and Clippy gates before building
+release artifacts when triggered by a `v*` tag or manual dispatch.
+
+- `lumina-core` (307 unit tests): unit tests covering state machine, auto-advance, resume
+  boundaries, storage upserts, queue persistence, v1/v2/v3 → v4 migrations, watch-time
+  accumulation/seek filtering, `playback_stats` / `reset_watch_stats`, library folder
+  sync/cascade, favorites CRUD, cross-table search, global search merging, `is_favorite` sync,
+  appearance/network/video/audio/extended subtitle config persistence and clamping (including
+  Phase 1–5 legacy config defaults), Phase 6 chapter classification (EN/CJK + word-boundary
+  false-positive guards), Prompt/Auto-Skip/dismiss/anti-loop state tests, shader stack CRUD and
+  presets, queue sort/reverse/deduplicate cursor preservation, all five library sort orders,
+  hex color normalization, sleep timer countdown / extend / cancel / Pause vs Quit expiry / EOF
+  interception, yt-dlp JSON parsing/options/headers, metadata/artwork/embedded-lyrics extraction,
+  LRC parsing, playlist/discovery, config parsing including all 64 keybindings, chapters, A-B
+  loop, bookmarks, video transforms (zoom/pan/rotate/flip/aspect), deinterlace/HDR tone mapping,
+  color adjustments, audio delay/10-band EQ/devices/normalization and screenshot paths, video crop
+  mode cycle/sanitization, export argv/filename sanitization, contact-sheet grid/timestamp math
+  and PNG composition, export collision handling, concurrent subtitle downloads, local file URI
+  encoding, danmaku XML/JSON parsing, XML entity unescaping, GB18030 decoding,
+  blocklist filtering and deterministic lane collision scheduling.
+- `lumina-backend-mpv` (39 unit tests + 18 headless `ffmpeg`-generated integration tests):
+  filter builders, crop filter generation, shader/option helpers, EGL/PBO GPU path, software
+  fallback, resize, pause quiescence, seek, speed, volume/mute, resume offset, EOF, audio-only
+  playback, invalid media, multi-chapter MKV chapter seeking, A-B loop, paused frame stepping,
+  both screenshot modes, video zoom/pan/transforms/deinterlace/tone mapping/adjustments, crop
+  filter rendering/composition with flips, async A-B clip/GIF/WebP export plus cancellation and
+  contact-sheet generation on generated media, extended subtitle styling, audio delay/EQ +
+  loudness normalization composition, `RefreshAudioDevices`, live `UpdateNetworkConfig`,
+  thumbnail worker rendering/aspect/cache/shutdown, Phase 6 deband, interpolation, GLSL shader
+  apply/clear + missing-file warning, subtitle visibility, subtitle cue seeking, preferred
+  languages, `MediaStats::{file_format, file_size}`, and clean shutdown.
+- `lumina-platform`: MPRIS mappings/metadata, IPC round-trip/conflict/stale-socket handling,
+  inhibitor lifecycle, always-on-top outcomes.
+- `lumina-ui` (63 unit tests): all 64 keybindings parse/match config and action labels, scoping,
+  keymap overrides, bounded chord validation, duplicate-chord conflict detection, i18n catalog
+  completeness in English and 简体中文, `Language::resolve_from_env`, all six accent palettes and
+  HUD opacity clamping, Mini Player window sizing across aspect ratios, OSD expiry, aspect-ratio
+  contain math, artwork decoding, context-menu clamping/size estimation and shortcut hint
+  formatting, export time parsing, Media Info plain-text formatting (including local metadata
+  file-size fallback), and transcript copy-all filtering, empty-query/all-cue output, no-match
+  clipboard guard and multiline cue preservation.
+
+### Manual verification checklist (Linux Wayland, e.g. niri/sway/GNOME)
+
+1. **Video & hardware decoding**: play a 1080p/4K H.264/HEVC file; the title bar badge shows
+   `HW NVDEC` (NVIDIA) or `HW VA-API` (Intel/AMD); press `I` and confirm codec, resolution,
+   pixel format, active hwdec, FPS, dropped frames and renderer `EGL/OpenGL (FBO + double PBO)`.
+2. **Frame orientation & subtitles**: subtitles and video are upright; a matching `.srt` / `.ass`
+   file loads automatically (including GBK/UTF-8 Chinese subtitles); `V` / `Shift+V` cycle primary
+   and secondary bilingual subtitles; `Z` / `X` adjust delay with OSD feedback.
+3. **Memory stability**: play for several minutes, resize the window, toggle fullscreen and the
+   sidebar repeatedly; process memory and GPU atlas usage stay flat (no stale `RenderImage`s).
+4. **Pause/idle**: pause playback; frames stop updating (no continuous CPU/GPU uploads) and the
+   HUD auto-hides 2.5 s after the pointer rests; any key or mouse motion brings it back.
+5. **Audio view**: open a tagged FLAC/MP3/M4A with embedded cover art; the album-art view shows
+   title/artist/album, artwork and format badges; no black video canvas is rendered.
+6. **Playlist & resume**: open files from a folder; siblings are queued; play partway, close the
+   app, relaunch and confirm the saved queue is restored and playback resumes (positions inside the
+   first 5 s or last 10 s start from 0). Check the History tab shows progress.
+7. **MPRIS2**: `busctl --user get-property org.mpris.MediaPlayer2.lumina_player /org/mpris/MediaPlayer2 org.mpris.MediaPlayer2.Player PlaybackStatus`
+   and tools such as `playerctl play-pause / next / position` control the player; metadata shows
+   title/artist/album.
+8. **Single instance**: run `lumina-player <another-video>` in a terminal while the player is open;
+   the command exits and the new file loads in the existing window.
+9. **Idle inhibition**: play video, verify the desktop's idle inhibitor is held; pause/stop and
+   verify it is released (debug logs: `idle inhibitor acquired` / `released`).
+10. **AppImage**: run `dist/Lumina_Player-*.AppImage` on Wayland and repeat a quick video playback.
+11. **Seek thumbnails**: open a local 1080p/4K video, hover/scrub along the seek bar and confirm
+    the preview card shows a decoded thumbnail, timestamp, chapter and nearest bookmark without
+    stuttering playback; disable `Seek-bar video thumbnails` in Settings → Playback and confirm it
+    switches to the compact timestamp/chapter pill; network streams skip thumbnails cleanly.
+12. **Bookmarks**: press `Ctrl+D` at multiple positions, verify amber seek-bar markers and the `K`
+    Bookmarks menu; jump, rename and delete bookmarks; restart and confirm SQLite persistence.
+13. **Stage context menu**: right-click the video and audio stages (including near a corner),
+    confirm the menu clamps inside the window, actions and shortcut hints work, and `Esc`/outside
+    click dismisses without pausing or exiting fullscreen.
+14. **Playlist DnD & History search**: drag queue rows by the grip handle (verifying the accent
+    drop-edge highlight and current-playing highlight after reorder), use up/down fallback, and
+    filter History live by title/URI.
+15. **Lyrics**: open an audio file with a sidecar `.lrc` (including Chinese UTF-8 or GBK) or an
+    embedded `USLT`/`LYRICS` tag; confirm the split album-art + lyrics layout, active-line
+    highlighting/auto-scroll, click-a-line seek, `Y` toggle, Show/Hide Lyrics button and manual
+    Load Lyrics from the audio stage context menu.
+16. **Mini Player**: press `Ctrl+M` on a video (and on an audio track); verify the window resizes to
+    the compact video/audio mini dimensions, the overlay/card controls work (pin, expand, close,
+    play/pause, prev/next, mute/favorite, clickable seek bar), `Esc`/Expand restore the normal
+    window size, sidebar and pin state, edge resize still works, and relaunching after quitting in
+    mini mode restores the normal window size. On Wayland entering mini player must not auto-open
+    the compositor window menu.
+17. **Network & yt-dlp**: in Settings → Network confirm the yt-dlp badge shows `Detected: <path>`
+    or `Not found`, change proxy/headers/cache/readahead/quality and verify `config.toml` updates
+    and live playback still works (including direct HTTP/HLS URLs with yt-dlp absent); open Open
+    URL, pick a quality preset and use Resolve Playlist (yt-dlp) on a playlist URL, confirming
+    background resolution, queue titles/durations and OSD feedback.
+18. **Language & appearance**: switch Settings → Appearance language between English and 简体中文
+    and confirm all UI copy and input placeholders update immediately; test System/Dark/Light theme
+    mode, each accent swatch, HUD opacity and auto-hide presets; verify `[appearance]` persists and
+    legacy config files without `[appearance]`/`[network]` still load.
+19. **Library, favorites & Global Search**: add a folder in the Library sidebar tab and verify
+    async recursive scanning, hidden-dir skipping, folder chip counts/removal, Rescan, kind filters
+    and search; use `H`/heart buttons to favorite/unfavorite from title bar, audio view, audio mini
+    player and context menu; verify Favorites Play All and search; open Global Search (`Ctrl+F`)
+    and test category chips, Up/Down selection, Enter play, Shift+Enter enqueue and Esc close; test
+    opening an existing v1/v2/v3 `library.db` migrates to v4 without history/bookmark loss.
+20. **Advanced A/V, subtitle styling, audio devices, sleep timer & stats**: test video zoom
+    (`Ctrl+=` / `Ctrl+-` / `Ctrl+0`), pan (`←`/`↑`/`↓`/`→`/Center), deinterlace (`D`), and HDR tone
+    mapping in the Video menu and Settings → Playback; adjust subtitle scale (`Shift+G` / `Shift+F`)
+    and vertical position live in the Subtitles menu and customize color swatches, outline size,
+    background box opacity, bold and ASS override in Settings → Subtitles; open the Audio menu to
+    refresh/switch audio output devices and toggle Loudness Normalization (`Off` / `Dynamic` /
+    `EBU R128`) alongside the 10-band EQ; arm Sleep Timer (`Ctrl+T`) with duration presets, `+15m`
+    extend, End of File and Pause vs Quit actions and confirm the amber title-bar countdown pill;
+    inspect `I` diagnostics for Color/HDR, Deinterlace, Tone Mapping, Output Device, Stream Cache
+    and Sleep Timer; open Settings → Stats to verify watch-time/play-count cards, clicking a Top 5
+    item plays it, and Reset Watch Stats clears counters after inline confirmation.
+21. **Phase 6 — shaders, smart chapter skip, subtitle tools & media info**: in the Video menu toggle
+    Debanding (`Shift+D`) and Motion Interpolation; inspect the active shader count badge; import
+    `.glsl`/`.hook` files in Settings → Playback (shaders directory path, Import, Rescan), verify
+    the discovered checklist, reorder/remove/clear the active stack, save a preset via **Save
+    Current…**, apply/delete presets and confirm the Video menu quick preset pills; on the software
+    renderer confirm the subtle OSD note when enabling shaders; open a chaptered file (or simulate
+    Intro/Ending chapters) and verify the floating **Skip Intro** / **Skip Outro** pill with `G`
+    hint and `×` dismiss, `G` seek/advance behavior, and Settings → Playback chapter skip mode
+    `Off`/`Prompt`/`Auto-Skip` plus editable Intro/Outro pattern lists (including anti-loop seek-back
+    on Auto-Skip); toggle subtitles with `U` and step cues with `Ctrl+Left`/`Ctrl+Right` from the
+    Subtitles menu; set preferred audio/subtitle languages (`alang`/`slang`) and reload to verify
+    they persist; open Media Info (`Ctrl+I`) and verify General/Video/Audio/Tracks & Structure
+    sections, local file-size fallback, and Copy Info clipboard + OSD; use the Playlist toolbar
+    (`A–Z`, `Z–A`, `Duration`, `Reverse`, `Deduplicate`) and Library sort pills (`Name`, `Recent`,
+    `Duration`) with matched-count badge; inspect Stats overlay Deband/Interpolation/GLSL rows and
+    context-menu Media Info/Toggle Subtitles/Skip Chapter entries; check Settings → Shortcuts lists
+    all 64 actions with duplicate-chord warning badges and rejects oversized/invalid chords; verify
+    a Phase 1–5 `config.toml` still loads with defaults.

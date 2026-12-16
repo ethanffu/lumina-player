@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/ethanffu/lumina-player/security/advisories/new
+    about: Report vulnerabilities privately through GitHub security advisories.
+  - name: Documentation
+    url: https://github.com/ethanffu/lumina-player/blob/main/docs
+    about: Read feature, keybinding, configuration, architecture, packaging and testing documentation.

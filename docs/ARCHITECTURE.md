@@ -1,0 +1,123 @@
+# Architecture
+
+## Workspace layout
+
+```text
+lumina-player/
+├── crates/
+│   ├── lumina-core/          # Pure-Rust platform-agnostic core (no UI/OS deps)
+│   │   ├── src/state/        # snapshot, player_state, controller, tests submodules
+│   │   ├── src/chapters.rs   # smart chapter skip classifier/config/prompt types
+│   │   ├── src/export.rs     # clip/GIF/WebP argv, ffmpeg runner, contact-sheet compositor
+│   │   ├── src/danmaku.rs    # XML/JSON parsing, sidecar discovery, deterministic layout
+│   │   └── backend, playlist, storage, metadata, lyrics, config, stream, library
+│   ├── lumina-backend-mpv/   # libmpv engine (engine/{mod,filters,commands,events,tests}),
+│   │                         # EGL/PBO renderer, SW fallback, thumbnail worker, FrameExchange
+│   ├── lumina-platform/      # MPRIS2, idle inhibit, IPC, portal dialogs, window EWMH, PlatformBridge
+│   ├── lumina-ui/            # GPUI 0.3 + gpui-component 1.0 player view
+│   │   ├── src/danmaku_overlay.rs  # cached layout + GPUI danmaku text overlay
+│   │   └── src/{controls,modals,player}/  # HUD/title_bar/menus, dialogs/settings*/export_clip, player view submodules
+│   └── lumina-app/           # `lumina-player` binary, CLI, packaging metadata
+├── assets/                   # SVG icon, .desktop entry, AppStream metainfo
+├── packaging/                # Arch PKGBUILD, AppImage script, packaging orchestrator, Docker
+├── .github/workflows/        # Cross-distribution release matrix
+└── Cargo.toml                # Workspace, pinned dependencies, release LTO/strip profile
+```
+
+### Layering & cross-platform boundary
+
+```text
+GPUI desktop shell (lumina-ui)  ──►  lumina-core (PlaybackBackend trait, state, storage, config)
+        │                                   ▲
+        └── lumina-app / lumina-platform    │
+                                             │
+lumina-backend-mpv (libmpv) ────────────────┘          Future HarmonyOS NEXT:
+                                                       ArkUI + AVPlayer bridged through
+                                                       ohos-rs (NAPI) to the same lumina-core
+```
+
+`lumina-core` has **zero dependencies** on GPUI, libmpv, D-Bus, X11 or Wayland. Media inputs are
+represented as `MediaSource` (`LocalPath` / `Uri` / `FileDescriptor`) and commands/events are plain
+serializable DTOs, so future Windows/macOS/HarmonyOS NEXT ports implement `PlaybackBackend` and
+reuse the state machine, playlist, SQLite storage, metadata and configuration unchanged.
+
+### Layering & cross-platform boundary
+
+```text
+GPUI desktop shell (lumina-ui)  ──►  lumina-core (PlaybackBackend trait, state, storage, config)
+        │                                   ▲
+        └── lumina-app / lumina-platform    │
+                                             │
+lumina-backend-mpv (libmpv) ────────────────┘          Future HarmonyOS NEXT:
+                                                       ArkUI + AVPlayer bridged through
+                                                       ohos-rs (NAPI) to the same lumina-core
+```
+
+`lumina-core` has **zero dependencies** on GPUI, libmpv, D-Bus, X11 or Wayland. Media inputs are
+represented as `MediaSource` (`LocalPath` / `Uri` / `FileDescriptor`) and commands/events are plain
+serializable DTOs, so future Windows/macOS/HarmonyOS NEXT ports implement `PlaybackBackend` and
+reuse the state machine, playlist, SQLite storage, metadata and configuration unchanged.
+
+## Architecture notes
+
+### Video presentation pipeline
+
+1. `lumina-backend-mpv` runs libmpv on a dedicated thread (setting `LC_NUMERIC=C` before init).
+2. Primary path: a headless EGL 1.5 context (`EGL_PLATFORM_SURFACELESS_MESA`, falling back to the
+   default EGL display) is created on the engine thread. libmpv's OpenGL `RenderContext` renders
+   decoded, hardware-decoded, scaled, tone-mapped and subtitle-composited frames into an offscreen
+   FBO. Frames are read back asynchronously as BGRA through two pixel-pack buffers (PBOs) and
+   published to a lock-light `FrameExchange` with buffer recycling.
+3. Fallback path: when EGL/OpenGL is unavailable or `LUMINA_RENDERER=sw` is set, the engine uses
+   `libmpv2-sys` with `MPV_RENDER_API_TYPE_SW` and forces opaque BGRA alpha.
+4. `lumina-ui`'s `VideoCanvas` (a custom GPUI canvas element) converts new generations of
+   `VideoFrame` into `Arc<RenderImage>` and paints them with `window.paint_image` using
+   aspect-preserving contain fit. The previous image is always passed to `window.drop_image` so the
+   GPUI sprite atlas never accumulates stale full-resolution textures.
+5. Frame generation is event-driven from libmpv's render update callback. The UI pump checks a
+   generation counter and calls `cx.notify()` only when a new frame or state change arrived, so a
+   paused or idle player performs zero uploads.
+
+### Linux desktop integration
+
+- **MPRIS2** (`org.mpris.MediaPlayer2.lumina_player`): PlaybackStatus, Metadata (title, artist,
+  album and cached artwork URL encoded as a valid `file://` URI from `lofty` tags for audio and
+  tag edits, length, file URL), Volume, Rate, LoopStatus, Shuffle, Seek, SetPosition, OpenUri and
+  Quit.
+- **Idle inhibit**: cookie-based `org.freedesktop.ScreenSaver` / `org.gnome.SessionManager` with
+  `org.freedesktop.portal.Inhibit` fallback; acquired while playing with a loaded source and
+  released on pause/stop/EOF.
+- **Single instance**: secondary invocations forward paths/`--enqueue` to the primary instance over
+  `$XDG_RUNTIME_DIR/lumina-player.sock` and exit.
+- **Dialogs**: `rfd` xdg-desktop-portal async file/folder/subtitle pickers (no GTK dependency).
+- **Always on top**: on X11 (Xcb/Xlib) an EWMH `_NET_WM_STATE` ClientMessage toggles
+  `_NET_WM_STATE_ABOVE` via `x11rb` + `raw-window-handle`. Wayland has no client-side
+  always-on-top request: pressing `T`/the title-bar pin opens the compositor window menu and shows
+  the hint "Wayland: use window menu or compositor rule to pin"; right-clicking the title bar also
+  opens the window menu.
+
+### Playback interaction details
+
+- **Seek thumbnails**: `lumina-backend-mpv::thumbnail::ThumbnailService` lazily spawns an isolated
+  paused libmpv software-render worker (`vo=libmpv`, `ao=null`, `aid=no`, `sid=no`, `hwdec=no`,
+  `MPV_RENDER_API_TYPE_SW`), quantizes requests into `(duration / 240).clamp(1, 5)`-second buckets,
+  coalesces rapid hover moves through a latest-request slot and caches up to 64 buckets per active
+  local URI. `PlayerView` strictly releases every hover `RenderImage` through `window.drop_image`
+  on replace/hide/shutdown.
+- **Bookmarks & context menu**: bookmarks live in `lumina-core` `LibraryDb` and are refreshed on
+  every track change; `PlayerView` renders amber seek-bar ticks, hover chapter/bookmark labels and
+  a floating stage context menu clamped to `window.viewport_size()`.
+- **Lyrics**: `lumina-core::lyrics` is pure Rust (`encoding_rs` GB18030 fallback), prefers sidecar
+  `.lrc` files over embedded tags and feeds `audio_view`'s synchronized split view; the scroll
+  handle auto-scrolls only when the active line index changes.
+
+## Multi-platform roadmap (Phase 2+)
+
+| Platform | UI layer | Playback backend | Video presentation | System integration | Package |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Windows** | reuse `lumina-ui` (GPUI DirectX 11) | reuse `lumina-backend-mpv` (`hwdec=d3d11va-copy`) | WGL/ANGLE FBO+PBO → `RenderImage` | SMTC + `SetThreadExecutionState` + named-pipe IPC | `.msi` / NSIS / winget |
+| **macOS** | reuse `lumina-ui` (GPUI Metal) | reuse `lumina-backend-mpv` (`hwdec=videotoolbox`) | `CVPixelBuffer` → `gpui::surface()` zero-copy | `MPNowPlayingInfoCenter` + `IOPMAssertion` + NSDistributedNotification | `.app` + `.dmg` (universal) |
+| **HarmonyOS NEXT** | native **ArkUI (ArkTS)** shell | system `AVPlayer` (or FFmpeg NDK) implementing `PlaybackBackend` | native `XComponent` surface zero-copy | `@ohos.multimedia.avsession` | `.hap` / `.app` (DevEco) |
+
+`lumina-core` is already free of desktop-only dependencies and ready to compile for
+`aarch64-unknown-linux-ohos`, exposing its DTO/state API through `ohos-rs` (NAPI) to ArkTS.

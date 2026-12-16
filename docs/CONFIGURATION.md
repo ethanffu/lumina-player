@@ -1,0 +1,125 @@
+# Configuration and data
+
+- Config: `$XDG_CONFIG_HOME/lumina-player/config.toml` (or `$LUMINA_CONFIG_DIR/config.toml`)
+  - Saves are atomic (same-directory temp file + rename), preserve existing file permissions and
+    follow symlinks without replacing them. If the existing config is invalid or unreadable, the
+    app runs with in-memory defaults and never overwrites that file on autosave or exit.
+- Data: `$XDG_DATA_HOME/lumina-player/library.db` (or `$LUMINA_DATA_DIR/library.db`)
+
+```toml
+hwdec = "auto-safe"         # auto-safe | vaapi | nvdec | vulkan | off
+volume = 100.0
+speed = 1.0
+resume_playback = true
+seek_thumbnails = true      # decoded preview thumbnails when hovering the seek bar
+default_repeat_mode = "off" # off | repeat_one | repeat_all | shuffle
+window_width = 1280         # last non-fullscreen logical size (optional)
+window_height = 760
+
+[subtitles]
+font = "Noto Sans CJK SC"
+font_size = 42.0
+secondary_font_size = 32.0
+codepage = "uchardet"
+delay_step = 0.1
+auto_load = true
+scale = 1.0                 # clamped 0.5..=2.5
+pos = 100                   # vertical position 0..=100
+color = "#FFFFFF"           # #RRGGBB or #AARRGGBB
+border_size = 2.5           # clamped 0.0..=6.0
+border_color = "#CC000000"
+bg_opacity = 0.0            # clamped 0.0..=0.85
+bold = false
+override_ass = false
+preferred_languages = ""    # slang preference, e.g. "zh,chs,chi,sc,en"
+
+[video]
+deinterlace = "off"         # off | auto | on
+tone_mapping = "auto"       # auto | clip | hable | reinhard | bt2390 | spline
+deband = false              # libmpv debanding filter
+interpolation = false       # video-sync=display-resample + tscale=oversample
+active_shaders = []         # ordered .glsl / .hook paths (validated & deduplicated)
+
+[[video.shader_presets]]
+name = "Anime"
+shaders = ["/home/me/.config/lumina-player/shaders/denoise.glsl"]
+
+[audio]
+# output_device = "pipewire/..."  # optional; omitted uses auto
+normalization = "off"       # off | dynamic | ebu_r128
+preferred_languages = ""    # alang preference, e.g. "ja,zh,en"
+
+[chapter_skip]
+mode = "prompt"             # off | prompt | auto_skip
+intro_patterns = ["op", "opening", "intro", "prologue", "片头", "片头曲", "主题曲"]
+outro_patterns = ["ed", "ending", "outro", "credits", "preview", "next episode", "片尾", "片尾曲", "下集预告"]
+
+[screenshots]
+format = "png"              # png | jpeg
+# directory = "/path/to/screenshots"  # optional; default ~/Pictures/Lumina Player
+
+[export]
+# directory = "/path/to/exports"      # optional; default ~/Videos/Lumina Player
+# ffmpeg_path = "/usr/bin/ffmpeg"     # optional; auto-detected on PATH
+contact_sheet_grid = "3x3"            # 3x3 | 4x4 | 5x5
+
+[danmaku]
+enabled = false
+auto_discover = true        # sidecar <video-stem>.xml
+opacity = 0.85              # clamped 0.2..=1.0
+font_scale = 1.0            # clamped 0.5..=2.5
+region = "half"             # top_third | half | full
+scroll_duration_secs = 8.0  # clamped 2.0..=20.0
+blocked_keywords = []       # case-insensitive substring blocklist
+
+[appearance]
+language = "system"         # system | en | zh_cn
+theme_mode = "system"       # system | dark | light
+accent_color = "sky"        # sky | violet | emerald | amber | rose | coral
+hud_opacity = 0.85          # clamped 0.45..=0.98
+hud_auto_hide_secs = 2.5    # clamped 1.0..=10.0
+mini_player_always_on_top = true
+
+[network]
+ytdl_enabled = true
+# ytdl_path = "/usr/bin/yt-dlp"
+ytdl_quality = "best"       # best | max1080p | max720p | max480p | audio_only
+# proxy = "http://127.0.0.1:8080"
+# user_agent = "Lumina Player"
+# referrer = "https://example.com"
+cache_max_mib = 64          # clamped 16..=1024
+readahead_secs = 30         # clamped 5..=600
+
+[network.headers]
+# Authorization = "Bearer ..."
+
+[keybindings]
+play_pause = "space"
+open_url = "ctrl-u"
+open_settings = "ctrl-,"
+# ... any action from the keybindings table
+```
+
+Existing configuration files without the new `seek_thumbnails`, `default_repeat_mode`,
+`window_width`, `window_height`, `[video]` (including `deband`, `interpolation`,
+`active_shaders`, `[[video.shader_presets]]`), `[audio]` (`preferred_languages`), `[screenshots]`,
+`[export]`, `[danmaku]`, `[appearance]`, `[network]`, `[chapter_skip]` or extended `[subtitles]`
+fields (including `preferred_languages`) load with defaults, and out-of-range numeric values are
+clamped on load. All 64 default keybindings are merged with user overrides. User GLSL shaders live in
+`$XDG_CONFIG_HOME/lumina-player/shaders` (`.glsl` / `.hook`, discovered deterministically).
+Screenshots default
+to `~/Pictures/Lumina Player` via the platform Pictures directory, falling back to
+`$XDG_DATA_HOME/lumina-player/screenshots`; filenames are sanitized and collision-free
+(`<title>-<timestamp>.<ext>`). Embedded audio artwork is cached under
+`$XDG_DATA_HOME/lumina-player/artwork-cache/` (64 most recent files) for MPRIS2 `mpris:artUrl`.
+
+`library.db` (schema v8) stores `playback_history` (resume position, preferred tracks, play
+count, watched state and accumulated `total_watch_secs`), `playlists` / `playlist_items` (saved
+queue and user playlists with CUE range boundaries), `bookmarks` (per-media timestamp bookmarks
+with optional segment ranges/notes), `library_folders` (`id`, `path` unique, `added_at`,
+`last_scanned_at`), `library_items` (`folder_id`, `uri` unique, title/artist/album, `media_kind`,
+duration, file size/modified fingerprints, `scanned_at`, first-seen `added_at`, indexed by folder
+and `(media_kind, title)`), `library_folder_items` (many-to-many memberships for nested/overlapping
+roots, idempotently backfilled from older databases), `media_tags`, `favorites` (`uri` primary
+key, title, `media_kind`, `added_at`, indexed newest-first) and app state. Existing v1–v7
+databases migrate automatically to v8 without data loss.
