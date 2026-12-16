@@ -292,7 +292,7 @@ fn run(mut cli: Cli) -> Result<()> {
                 // IINA-style title bar and drag region.
                 window_decorations: Some(WindowDecorations::Client),
                 window_background: WindowBackgroundAppearance::Opaque,
-                app_id: Some("io.github.lumina-player.LuminaPlayer".to_string()),
+                app_id: Some("io.github.ethanffu.LuminaPlayer".to_string()),
                 // Allow shrinking down to Mini Player dimensions.
                 window_min_size: Some(size(px(320.), px(120.))),
                 ..Default::default()

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>io.github.lumina-player.LuminaPlayer</id>
+  <id>io.github.ethanffu.LuminaPlayer</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>Apache-2.0</project_license>
   <name>Lumina Player</name>
@@ -23,7 +23,7 @@
     </ul>
   </description>
 
-  <developer id="io.github.lumina-player">
+  <developer id="io.github.ethanffu">
     <name>Lumina Player Contributors</name>
   </developer>
 

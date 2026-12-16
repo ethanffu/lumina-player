@@ -40,7 +40,7 @@ workspace = true
 
 [package.metadata.deb]
 name = "lumina-player"
-maintainer = "Lumina Player Contributors <lumina-player@users.noreply.github.com>"
+maintainer = "Lumina Player Contributors <279790202+ethanffu@users.noreply.github.com>"
 copyright = "2026, Lumina Player Contributors"
 section = "video"
 priority = "optional"
@@ -61,7 +61,7 @@ assets = [
     ["../../assets/linux/lumina-player.desktop", "usr/share/applications/lumina-player.desktop", "644"],
     ["../../assets/icons/lumina-player.svg", "usr/share/icons/hicolor/scalable/apps/lumina-player.svg", "644"],
     ["../../assets/icons/lumina-player.svg", "usr/share/pixmaps/lumina-player.svg", "644"],
-    ["../../assets/linux/io.github.lumina-player.LuminaPlayer.metainfo.xml", "usr/share/metainfo/io.github.lumina-player.LuminaPlayer.metainfo.xml", "644"],
+    ["../../assets/linux/io.github.ethanffu.LuminaPlayer.metainfo.xml", "usr/share/metainfo/io.github.ethanffu.LuminaPlayer.metainfo.xml", "644"],
     ["../../LICENSE", "usr/share/doc/lumina-player/copyright", "644"],
 ]
 
@@ -76,7 +76,7 @@ name = "lumina-player"
 summary = "Fast, native media player with hardware decoding"
 license = "Apache-2.0"
 category = "Applications/Multimedia"
-url = "https://github.com/lumina-player/lumina-player"
+url = "https://github.com/ethanffu/lumina-player"
 vendor = "Lumina Player Contributors"
 auto-req = "disabled"
 assets = [
@@ -84,7 +84,7 @@ assets = [
     { source = "../../assets/linux/lumina-player.desktop", dest = "/usr/share/applications/lumina-player.desktop", mode = "644" },
     { source = "../../assets/icons/lumina-player.svg", dest = "/usr/share/icons/hicolor/scalable/apps/lumina-player.svg", mode = "644" },
     { source = "../../assets/icons/lumina-player.svg", dest = "/usr/share/pixmaps/lumina-player.svg", mode = "644" },
-    { source = "../../assets/linux/io.github.lumina-player.LuminaPlayer.metainfo.xml", dest = "/usr/share/metainfo/io.github.lumina-player.LuminaPlayer.metainfo.xml", mode = "644" },
+    { source = "../../assets/linux/io.github.ethanffu.LuminaPlayer.metainfo.xml", dest = "/usr/share/metainfo/io.github.ethanffu.LuminaPlayer.metainfo.xml", mode = "644" },
     { source = "../../LICENSE", dest = "/usr/share/licenses/lumina-player/LICENSE", mode = "644", doc = true },
 ]
 

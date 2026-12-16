@@ -23,7 +23,7 @@ pub const LRCLIB_CONNECT_TIMEOUT_SECS: u64 = 4;
 pub const LRCLIB_MAX_BODY_BYTES: u64 = 2 * 1024 * 1024;
 /// User-Agent sent to LRCLIB as requested by their API guidelines.
 pub const LRCLIB_USER_AGENT: &str =
-    "Lumina Player/0.1.0 (https://github.com/lumina-player/lumina-player)";
+    "Lumina Player/0.1.0 (https://github.com/ethanffu/lumina-player)";
 
 /// A track record returned by LRCLIB (`/api/get` or `/api/search`).
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]

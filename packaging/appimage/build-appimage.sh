@@ -81,22 +81,30 @@ install -Dm644 "$ROOT/assets/linux/lumina-player.desktop" \
     "$APPDIR/usr/share/applications/lumina-player.desktop"
 install -Dm644 "$ROOT/assets/icons/lumina-player.svg" \
     "$APPDIR/usr/share/icons/hicolor/scalable/apps/lumina-player.svg"
-install -Dm644 "$ROOT/assets/linux/io.github.lumina-player.LuminaPlayer.metainfo.xml" \
-    "$APPDIR/usr/share/metainfo/io.github.lumina-player.LuminaPlayer.metainfo.xml"
+install -Dm644 "$ROOT/assets/linux/io.github.ethanffu.LuminaPlayer.metainfo.xml" \
+    "$APPDIR/usr/share/metainfo/io.github.ethanffu.LuminaPlayer.metainfo.xml"
 install -Dm644 "$ROOT/LICENSE" "$APPDIR/usr/share/doc/lumina-player/LICENSE"
 cat > "$APPDIR/usr/share/doc/lumina-player/THIRD-PARTY.md" <<EOF
 # Third-party components
 
 Lumina Player is licensed under the Apache License 2.0 (see LICENSE).
 
-This AppImage bundles \`${NEEDED_MPV}\` and its non-core codec dependencies,
-which are free software under LGPL-2.1-or-later / GPL-compatible licenses
-(mpv, FFmpeg, libass, libplacebo and related projects). The AppImage keeps
-libmpv as a separate dynamically linked shared library in
-\`usr/lib/lumina-player\` so it can be replaced by the user. Source code for
-these components is available from their respective upstream projects
-(https://mpv.io, https://ffmpeg.org, https://github.com/libass/libass,
-https://code.videolan.org/videolan/libplacebo).
+This AppImage bundles \`${NEEDED_MPV}\` and its non-core codec shared
+libraries, which are built from Ubuntu 24.04 official packages and are free
+software under their respective LGPL / GPL licenses (mpv / libmpv under
+LGPL-2.1-or-later, FFmpeg codec libraries under LGPL/GPL, libass, libplacebo
+and related projects). The AppImage keeps libmpv as a separate dynamically
+linked shared library in \`usr/lib/lumina-player\` so it can be replaced by the
+user.
+
+Corresponding source code can be obtained from the Ubuntu archive, for
+example with \`apt-get source <package>\` (enable deb-src entries in
+\`/etc/apt/sources.list.d/ubuntu.sources\`) on Ubuntu 24.04 for packages such
+as \`mpv\`, \`ffmpeg\`, \`libass9\`, \`libplacebo\` and their dependencies, or
+directly from the Ubuntu source archive at https://archive.ubuntu.com/ubuntu/pool/.
+Upstream source code is also available from the respective projects:
+https://mpv.io, https://ffmpeg.org, https://github.com/libass/libass, and
+https://code.videolan.org/videolan/libplacebo.
 
 Host-provided libraries (glibc, libGL, libEGL, libvulkan, libva, libdrm,
 Wayland/X11, PipeWire/PulseAudio, fontconfig) are intentionally NOT bundled.

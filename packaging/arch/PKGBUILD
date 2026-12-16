@@ -1,4 +1,4 @@
-# Maintainer: Lumina Player Contributors <lumina-player@users.noreply.github.com>
+# Maintainer: Lumina Player Contributors <279790202+ethanffu@users.noreply.github.com>
 #
 # Builds the native Arch Linux package (.pkg.tar.zst) from the current
 # repository checkout. `packaging/scripts/package-all-linux.sh` invokes
@@ -14,7 +14,7 @@ pkgver=0.1.0
 pkgrel=1
 pkgdesc="Fast, native media player with hardware decoding (GPUI + libmpv)"
 arch=('x86_64')
-url="https://github.com/lumina-player/lumina-player"
+url="https://github.com/ethanffu/lumina-player"
 license=('Apache-2.0')
 depends=(
     'mpv'
@@ -53,8 +53,8 @@ package() {
         "$pkgdir/usr/share/icons/hicolor/scalable/apps/lumina-player.svg"
     install -Dm644 assets/icons/lumina-player.svg \
         "$pkgdir/usr/share/pixmaps/lumina-player.svg"
-    install -Dm644 assets/linux/io.github.lumina-player.LuminaPlayer.metainfo.xml \
-        "$pkgdir/usr/share/metainfo/io.github.lumina-player.LuminaPlayer.metainfo.xml"
+    install -Dm644 assets/linux/io.github.ethanffu.LuminaPlayer.metainfo.xml \
+        "$pkgdir/usr/share/metainfo/io.github.ethanffu.LuminaPlayer.metainfo.xml"
     install -Dm644 LICENSE \
         "$pkgdir/usr/share/licenses/lumina-player/LICENSE"
 }
