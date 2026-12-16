@@ -506,7 +506,7 @@ fn should_run_audio_analysis(
 /// video files never spawn a second decoder.
 fn sync_audio_analysis(mpv: &Mpv, state: &mut EngineState) {
     let local_path = match &state.loaded_source {
-        Some(MediaSource::LocalPath(path)) => Some(path.to_string_lossy().into_owned()),
+        Some(MediaSource::LocalPath(path)) => Some(crate::local_path_mpv_url(path)),
         _ => None,
     };
     let should_run = should_run_audio_analysis(

@@ -24,6 +24,29 @@ pub(crate) fn lyrics_fetch_is_current(
     current_token == expected_token && current_key == expected_key
 }
 
+const STAGE_SINGLE_CLICK_DELAY: Duration = Duration::from_millis(400);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StageClickAction {
+    ToggleFullscreen,
+    ConsumeMenu,
+    TogglePlayback,
+}
+
+pub(crate) fn stage_click_action(
+    click_count: usize,
+    context_menu_open: bool,
+    open_menu_open: bool,
+) -> StageClickAction {
+    if click_count >= 2 {
+        StageClickAction::ToggleFullscreen
+    } else if context_menu_open || open_menu_open {
+        StageClickAction::ConsumeMenu
+    } else {
+        StageClickAction::TogglePlayback
+    }
+}
+
 impl PlayerView {
     pub(crate) fn toggle_mini_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.mini_mode {
@@ -295,6 +318,10 @@ impl PlayerView {
         }
     }
 
+    pub(super) fn cancel_pending_stage_click(&mut self) {
+        self.stage_click_token = self.stage_click_token.wrapping_add(1);
+    }
+
     pub(super) fn on_stage_click(
         &mut self,
         event: &ClickEvent,
@@ -302,28 +329,44 @@ impl PlayerView {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle, cx);
-        let double_click = matches!(
-            event,
-            ClickEvent::Mouse(mouse) if mouse.down.click_count >= 2
+        let action = stage_click_action(
+            event.click_count(),
+            self.context_menu.is_some(),
+            self.open_menu.is_some(),
         );
-        if double_click {
-            self.action_toggle_fullscreen(window, cx);
-            return;
+        match action {
+            StageClickAction::ToggleFullscreen => {
+                self.cancel_pending_stage_click();
+                self.action_toggle_fullscreen(window, cx);
+                return;
+            }
+            StageClickAction::ConsumeMenu => {
+                self.cancel_pending_stage_click();
+                if self.context_menu.take().is_some() || self.open_menu.take().is_some() {
+                    self.last_mouse_activity = Instant::now();
+                    cx.notify();
+                }
+                return;
+            }
+            StageClickAction::TogglePlayback => {}
         }
-        if self.context_menu.is_some() {
-            self.context_menu = None;
-            self.last_mouse_activity = Instant::now();
-            cx.notify();
-            return;
-        }
-        if self.open_menu.is_some() {
-            self.open_menu = None;
-            self.last_mouse_activity = Instant::now();
-            cx.notify();
-            return;
-        }
-        let events = self.controller.toggle_pause();
-        self.apply_and_show(events, cx);
+        // Defer single-click play/pause until the platform double-click
+        // interval has elapsed so a double click only toggles fullscreen.
+        self.stage_click_token = self.stage_click_token.wrapping_add(1);
+        let token = self.stage_click_token;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(STAGE_SINGLE_CLICK_DELAY)
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.stage_click_token != token {
+                    return;
+                }
+                let events = this.controller.toggle_pause();
+                this.apply_and_show(events, cx);
+            });
+        })
+        .detach();
     }
 
     // ------------------------------------------------------------------
@@ -1028,6 +1071,30 @@ mod tests {
     fn close_request_policy_respects_close_to_tray() {
         assert_eq!(close_request_action(true), CloseRequest::HideToTray);
         assert_eq!(close_request_action(false), CloseRequest::Exit);
+    }
+
+    #[test]
+    fn double_click_toggles_fullscreen_without_toggling_playback() {
+        assert_eq!(
+            stage_click_action(1, false, false),
+            StageClickAction::TogglePlayback
+        );
+        assert_eq!(
+            stage_click_action(2, false, false),
+            StageClickAction::ToggleFullscreen
+        );
+        assert_eq!(
+            stage_click_action(2, true, false),
+            StageClickAction::ToggleFullscreen
+        );
+        assert_eq!(
+            stage_click_action(1, true, false),
+            StageClickAction::ConsumeMenu
+        );
+        assert_eq!(
+            stage_click_action(1, false, true),
+            StageClickAction::ConsumeMenu
+        );
     }
 
     #[test]

@@ -2083,7 +2083,7 @@ fn screenshot_controller_and_events() {
     let _ = h.drain_commands();
     h.controller.take_screenshot(ScreenshotMode::Video);
     let command = h.take_command().unwrap();
-    match command {
+    let first_path = match command {
         PlaybackCommand::TakeScreenshot { path, mode } => {
             assert_eq!(mode, ScreenshotMode::Video);
             assert_eq!(path.parent(), Some(dir.path()));
@@ -2094,9 +2094,20 @@ fn screenshot_controller_and_events() {
                     .to_string_lossy()
                     .starts_with("movie")
             );
+            path
         }
         other => panic!("expected TakeScreenshot, got {other:?}"),
-    }
+    };
+    // A second request in the same second must reserve a distinct path even
+    // before the backend writes the first screenshot.
+    h.controller.take_screenshot(ScreenshotMode::Video);
+    let second_path = match h.take_command().unwrap() {
+        PlaybackCommand::TakeScreenshot { path, .. } => path,
+        other => panic!("expected TakeScreenshot, got {other:?}"),
+    };
+    assert_ne!(first_path, second_path);
+    assert!(first_path.is_file());
+    assert!(second_path.is_file());
 
     let events = h
         .controller

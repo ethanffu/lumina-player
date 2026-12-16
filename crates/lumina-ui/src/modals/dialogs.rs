@@ -522,6 +522,10 @@ pub(crate) fn render_save_shader_preset(
     )
 }
 
+fn open_url_resolver_is_current(active_modal_token: Option<u64>, request_token: u64) -> bool {
+    active_modal_token == Some(request_token)
+}
+
 pub(crate) fn render_open_url(
     view: &PlayerView,
     modal: &OpenUrlModal,
@@ -850,10 +854,12 @@ impl PlayerView {
             },
         );
         let quality = self.controller.config().network.ytdl_quality;
+        self.open_url_modal_token = self.open_url_modal_token.wrapping_add(1);
         self.modal = Some(Modal::OpenUrl(OpenUrlModal {
             input: input.clone(),
             quality,
             resolving: false,
+            token: self.open_url_modal_token,
             _subscription: subscription,
         }));
         input.update(cx, |state, cx| state.focus(window, cx));
@@ -976,14 +982,16 @@ impl PlayerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (url, quality) = match self.modal.as_ref() {
+        let (url, quality, modal_token, already_resolving) = match self.modal.as_ref() {
             Some(Modal::OpenUrl(modal)) => (
                 modal.input.read(cx).value().trim().to_string(),
                 modal.quality,
+                modal.token,
+                modal.resolving,
             ),
             _ => return,
         };
-        if url.is_empty() {
+        if url.is_empty() || already_resolving {
             return;
         }
         self.apply_open_url_quality(quality);
@@ -1007,6 +1015,14 @@ impl PlayerView {
                 .spawn(async move { resolve_ytdl_playlist(&binary, &url, &network) })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
+                let active_token = match &this.modal {
+                    Some(Modal::OpenUrl(modal)) => Some(modal.token),
+                    _ => None,
+                };
+                if !open_url_resolver_is_current(active_token, modal_token) {
+                    tracing::debug!(modal_token, "discarding stale yt-dlp resolver result");
+                    return;
+                }
                 if let Some(Modal::OpenUrl(modal)) = this.modal.as_mut() {
                     modal.resolving = false;
                 }
@@ -1130,6 +1146,13 @@ mod tests {
         AudioNormalization, ChapterInfo, DeinterlaceMode, MediaStats, PlayerSnapshot,
         ToneMappingMode, TrackInfo, TrackType,
     };
+
+    #[test]
+    fn stale_open_url_resolver_is_rejected_after_close_or_new_modal() {
+        assert!(open_url_resolver_is_current(Some(7), 7));
+        assert!(!open_url_resolver_is_current(None, 7));
+        assert!(!open_url_resolver_is_current(Some(8), 7));
+    }
 
     #[test]
     fn media_info_plain_text_formatter_includes_all_sections() {

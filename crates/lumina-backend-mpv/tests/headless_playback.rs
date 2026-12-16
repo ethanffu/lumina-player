@@ -1198,6 +1198,68 @@ fn thumbnail_service_renders_caches_and_shuts_down() {
     assert!(service.request(&source, 0.0, 3.0).is_none());
 }
 
+#[cfg(unix)]
+#[test]
+fn non_utf8_local_path_plays_and_renders_thumbnail() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    init_tracing();
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let name = OsString::from_vec(b"non-utf8-\xff-clip.mp4".to_vec());
+    let video = dir.path().join(name);
+    generate_test_video(&video);
+    let source = MediaSource::LocalPath(video);
+
+    let mut engine_config = EngineConfig::from_config(&Config::default());
+    engine_config.initial_viewport = (160, 90);
+    engine_config.force_software_renderer = true;
+    let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
+    let events = backend.subscribe_events();
+    let frame_rx = backend.subscribe_frames();
+    backend
+        .send_command(PlaybackCommand::Load {
+            source: source.clone(),
+            start_position_secs: None,
+        })
+        .unwrap();
+    let loaded = wait_for_event(&events, Duration::from_secs(10), |event| {
+        matches!(event, PlaybackEvent::MediaLoaded(_))
+    })
+    .expect("non-UTF-8 media should load in libmpv");
+    let PlaybackEvent::MediaLoaded(metadata) = loaded else {
+        unreachable!()
+    };
+    assert!(metadata.has_video && metadata.has_audio);
+    let frame = wait_for_frame(&backend, &frame_rx, 0, Duration::from_secs(10))
+        .expect("first frame from non-UTF-8 path");
+    assert_frame_has_content(&frame, 160, 90);
+    backend.shutdown();
+
+    let service = ThumbnailService::new();
+    assert!(service.request(&source, 1.0, 3.0).is_none());
+    let thumbnail = service
+        .recv_timeout(Duration::from_secs(10))
+        .expect("thumbnail from non-UTF-8 path");
+    assert_eq!(thumbnail.width, 200);
+    assert_eq!(thumbnail.height, 112);
+    assert!(
+        thumbnail
+            .pixels
+            .iter()
+            .step_by(101)
+            .copied()
+            .max()
+            .unwrap_or(0)
+            > 32
+    );
+    service.shutdown();
+}
+
 #[test]
 fn invalid_media_reports_error_and_engine_stays_alive() {
     init_tracing();

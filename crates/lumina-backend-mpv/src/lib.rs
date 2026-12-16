@@ -35,3 +35,13 @@ pub use thumbnail::{
     THUMBNAIL_MIN_HEIGHT, ThumbnailFrame, ThumbnailService, thumbnail_bucket_secs,
     thumbnail_bucket_width, thumbnail_dimensions,
 };
+
+/// Convert a local filesystem path into a reversible `file://` URL for libmpv.
+///
+/// Libmpv accepts UTF-8 strings only; percent-encoding the raw OS bytes keeps
+/// non-UTF-8 path components intact instead of replacing them with U+FFFD.
+pub(crate) fn local_path_mpv_url(path: &std::path::Path) -> String {
+    lumina_core::MediaSource::LocalPath(path.to_path_buf())
+        .file_uri()
+        .unwrap_or_else(|| path.to_string_lossy().into_owned())
+}
