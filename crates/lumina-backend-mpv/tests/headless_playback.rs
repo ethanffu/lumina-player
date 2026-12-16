@@ -2436,7 +2436,7 @@ fn embedded_subtitle_repeat_applies_sub_delay_once_with_headless_mpv() {
                     let events = controller.toggle_sentence_repeat();
                     assert!(events.iter().any(|event| matches!(
                         event,
-                        ControllerEvent::Osd(message) if message.contains("Sentence repeat")
+                        ControllerEvent::Osd(message) if message.to_english_string().contains("Sentence repeat")
                     )));
                     let snapshot = controller.snapshot();
                     assert!(snapshot.sentence_repeat);

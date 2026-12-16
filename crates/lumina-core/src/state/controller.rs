@@ -5607,23 +5607,17 @@ impl PlaybackController {
             .selected_external_subtitle_path()
             .map(Path::to_path_buf)
         else {
-            return vec![ControllerEvent::Osd(OsdMessage::NoExternalSrtSelected)];
+            return vec![ControllerEvent::Osd(OsdMessage::NoExternalSubtitleSelected)];
         };
         let Some(format) = SubtitleFormat::from_path(&path) else {
-            return vec![ControllerEvent::Osd(OsdMessage::Custom(
-                "Save delay is only available for .srt, .vtt, .ass, and .ssa subtitles".into(),
-            ))];
+            return vec![ControllerEvent::Osd(OsdMessage::UnsupportedSubtitleDelayFormat)];
         };
         if is_extracted_subtitle_cache_path(&path) {
-            return vec![ControllerEvent::Osd(OsdMessage::Custom(
-                "Refusing to write subtitle delay to extracted subtitle cache".into(),
-            ))];
+            return vec![ControllerEvent::Osd(OsdMessage::SubtitleCacheWriteRefused)];
         }
         let codepage = self.config.subtitles.codepage.clone();
         match shift_subtitle_file(&path, delay, Some(&codepage)) {
-            Ok(0) => vec![ControllerEvent::Osd(OsdMessage::Custom(
-                "No subtitle cues found; subtitle delay unchanged".into(),
-            ))],
+            Ok(0) => vec![ControllerEvent::Osd(OsdMessage::NoSubtitleCuesFound)],
             Ok(shifted) => {
                 self.state.snapshot.subtitle_delay = 0.0;
                 let _ = self.send_command(PlaybackCommand::SetSubtitleDelay(0.0));
@@ -5631,10 +5625,11 @@ impl PlaybackController {
                 self.reload_selected_subtitle_document();
                 vec![
                     ControllerEvent::StateChanged,
-                    ControllerEvent::Osd(OsdMessage::Custom(format!(
-                        "Subtitle delay {delay:+.1}s saved to .{} ({shifted} cues)",
-                        format.as_str()
-                    ))),
+                    ControllerEvent::Osd(OsdMessage::SubtitleDelaySavedToFile {
+                        delay,
+                        format,
+                        cues: shifted,
+                    }),
                 ]
             }
             Err(err) => vec![ControllerEvent::Osd(OsdMessage::SubtitleDelaySaveFailed(

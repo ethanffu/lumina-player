@@ -13,6 +13,7 @@ use crate::backend::{
 };
 use crate::export::ContactSheetGrid;
 use crate::playlist::{QueueSortBy, RepeatMode};
+use crate::subtitles::SubtitleFormat;
 use crate::visualizer::VisualizerMode;
 
 use super::format_speed;
@@ -71,6 +72,22 @@ pub enum OsdMessage {
     SaveDelaySrtOnly,
     SubtitleDelaySavedToSrt(f64),
     SubtitleDelaySaveFailed(String),
+    /// Future multiline subtitle write-back (`.srt`, `.vtt`, `.ass`, `.ssa`)
+    /// reporting the actual format and number of shifted cue timestamps.
+    SubtitleDelaySavedToFile {
+        delay: f64,
+        format: SubtitleFormat,
+        cues: usize,
+    },
+    /// Multiline subtitle write-back found no shiftable cue timestamps.
+    NoSubtitleCuesFound,
+    /// The selected external subtitle format does not support delay write-back.
+    UnsupportedSubtitleDelayFormat,
+    /// Generic no-external-subtitle selection message used by multiline
+    /// write-back (the SRT-only branch keeps `NoExternalSrtSelected`).
+    NoExternalSubtitleSelected,
+    /// Extracted subtitle cache files are never writable.
+    SubtitleCacheWriteRefused,
     OpenMediaBeforeSubtitles,
 
     // Chapters & skip
@@ -354,6 +371,27 @@ impl OsdMessage {
             Self::SubtitleDelaySaveFailed(error) => {
                 format!("Failed to save subtitle delay: {error}")
             }
+            Self::SubtitleDelaySavedToFile {
+                delay,
+                format,
+                cues,
+            } => {
+                let noun = if *cues == 1 { "cue" } else { "cues" };
+                format!(
+                    "Subtitle delay {delay:+.1}s saved to .{} ({cues} {noun})",
+                    format.as_str()
+                )
+            }
+            Self::NoSubtitleCuesFound => {
+                "No subtitle cues found; subtitle delay unchanged".to_string()
+            }
+            Self::UnsupportedSubtitleDelayFormat => {
+                "Save delay is only available for .srt, .vtt, .ass, and .ssa subtitles".to_string()
+            }
+            Self::NoExternalSubtitleSelected => "No external subtitle selected".to_string(),
+            Self::SubtitleCacheWriteRefused => {
+                "Refusing to write subtitle delay to extracted subtitle cache".to_string()
+            }
             Self::OpenMediaBeforeSubtitles => {
                 "Open a media file before loading subtitles".to_string()
             }
@@ -628,5 +666,52 @@ mod tests {
             "Bookmark added: Chorus (0:45)"
         );
         assert_eq!(OsdMessage::Custom("custom".into()).to_string(), "custom");
+    }
+
+    #[test]
+    fn subtitle_writeback_messages_cover_formats_counts_and_rejections() {
+        assert_eq!(
+            OsdMessage::SubtitleDelaySavedToFile {
+                delay: 0.5,
+                format: SubtitleFormat::Vtt,
+                cues: 3,
+            }
+            .to_english_string(),
+            "Subtitle delay +0.5s saved to .vtt (3 cues)"
+        );
+        assert_eq!(
+            OsdMessage::SubtitleDelaySavedToFile {
+                delay: -0.5,
+                format: SubtitleFormat::Ass,
+                cues: 1,
+            }
+            .to_string(),
+            "Subtitle delay -0.5s saved to .ass (1 cue)"
+        );
+        assert_eq!(
+            OsdMessage::SubtitleDelaySavedToFile {
+                delay: 0.5,
+                format: SubtitleFormat::Ssa,
+                cues: 2,
+            }
+            .to_english_string(),
+            "Subtitle delay +0.5s saved to .ssa (2 cues)"
+        );
+        assert_eq!(
+            OsdMessage::NoSubtitleCuesFound.to_string(),
+            "No subtitle cues found; subtitle delay unchanged"
+        );
+        assert_eq!(
+            OsdMessage::UnsupportedSubtitleDelayFormat.to_string(),
+            "Save delay is only available for .srt, .vtt, .ass, and .ssa subtitles"
+        );
+        assert_eq!(
+            OsdMessage::NoExternalSubtitleSelected.to_string(),
+            "No external subtitle selected"
+        );
+        assert_eq!(
+            OsdMessage::SubtitleCacheWriteRefused.to_string(),
+            "Refusing to write subtitle delay to extracted subtitle cache"
+        );
     }
 }

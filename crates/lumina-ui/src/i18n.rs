@@ -972,6 +972,12 @@ catalog! {
     OsdSaveDelaySrtOnly => "Save delay is only available for .srt subtitles", "仅 .srt 字幕支持保存延迟";
     OsdSubtitleDelaySavedToSrt => "Subtitle delay {0}s saved to .srt", "字幕延迟 {0}s 已保存到 .srt";
     OsdSubtitleDelaySaveFailed => "Failed to save subtitle delay: {0}", "保存字幕延迟失败：{0}";
+    OsdSubtitleDelaySavedToFileOne => "Subtitle delay {0}s saved to .{1} ({2} cue)", "字幕延迟 {0}s 已保存到 .{1}（{2} 条字幕）";
+    OsdSubtitleDelaySavedToFileMany => "Subtitle delay {0}s saved to .{1} ({2} cues)", "字幕延迟 {0}s 已保存到 .{1}（{2} 条字幕）";
+    OsdNoSubtitleCuesFound => "No subtitle cues found; subtitle delay unchanged", "未找到字幕台词；字幕延迟保持不变";
+    OsdUnsupportedSubtitleDelayFormat => "Save delay is only available for .srt, .vtt, .ass, and .ssa subtitles", "仅 .srt、.vtt、.ass 和 .ssa 字幕支持保存延迟";
+    OsdNoExternalSubtitleSelected => "No external subtitle selected", "未选择外部字幕";
+    OsdSubtitleCacheWriteRefused => "Refusing to write subtitle delay to extracted subtitle cache", "拒绝将字幕延迟写入提取的字幕缓存";
     OsdNoChapters => "No chapters", "没有章节";
     OsdChapterNotFound => "Chapter not found", "未找到章节";
     OsdChapter => "Chapter {0}: {1} ({2})", "章节 {0}：{1}（{2}）";
@@ -1456,6 +1462,31 @@ pub fn format_osd(locale: Locale, message: &OsdMessage) -> String {
             locale.fmt(Key::OsdSubtitleDelaySavedToSrt, &[&format!("{delay:+.1}")])
         }
         SubtitleDelaySaveFailed(error) => locale.fmt(Key::OsdSubtitleDelaySaveFailed, &[error]),
+        SubtitleDelaySavedToFile {
+            delay,
+            format,
+            cues,
+        } => {
+            let delay = format!("{delay:+.1}");
+            let cue_count = *cues;
+            let cues = cue_count.to_string();
+            let key = if cue_count == 1 {
+                Key::OsdSubtitleDelaySavedToFileOne
+            } else {
+                Key::OsdSubtitleDelaySavedToFileMany
+            };
+            locale.fmt(key, &[&delay, format.as_str(), &cues])
+        }
+        NoSubtitleCuesFound => translate(locale, Key::OsdNoSubtitleCuesFound).to_string(),
+        UnsupportedSubtitleDelayFormat => {
+            translate(locale, Key::OsdUnsupportedSubtitleDelayFormat).to_string()
+        }
+        NoExternalSubtitleSelected => {
+            translate(locale, Key::OsdNoExternalSubtitleSelected).to_string()
+        }
+        SubtitleCacheWriteRefused => {
+            translate(locale, Key::OsdSubtitleCacheWriteRefused).to_string()
+        }
         OpenMediaBeforeSubtitles => translate(locale, Key::OpenMediaBeforeSubtitles).to_string(),
         NoChapters => translate(locale, Key::OsdNoChapters).to_string(),
         ChapterNotFound => translate(locale, Key::OsdChapterNotFound).to_string(),
@@ -1801,6 +1832,20 @@ mod tests {
             },
             OsdMessage::SubtitleDelaySavedToSrt(0.5),
             OsdMessage::SubtitleDelaySaveFailed("read-only".into()),
+            OsdMessage::SubtitleDelaySavedToFile {
+                delay: 0.5,
+                format: lumina_core::SubtitleFormat::Vtt,
+                cues: 3,
+            },
+            OsdMessage::SubtitleDelaySavedToFile {
+                delay: -0.5,
+                format: lumina_core::SubtitleFormat::Ass,
+                cues: 1,
+            },
+            OsdMessage::NoSubtitleCuesFound,
+            OsdMessage::UnsupportedSubtitleDelayFormat,
+            OsdMessage::NoExternalSubtitleSelected,
+            OsdMessage::SubtitleCacheWriteRefused,
             OsdMessage::OpenMediaBeforeSubtitles,
             OsdMessage::NoChapters,
             OsdMessage::Chapter {
@@ -1929,6 +1974,82 @@ mod tests {
         assert_eq!(
             format_osd(Locale::ZhCn, &OsdMessage::SubtitleDelay(60.0)),
             "字幕延迟 +60.0s"
+        );
+        assert_eq!(
+            format_osd(
+                Locale::En,
+                &OsdMessage::SubtitleDelaySavedToFile {
+                    delay: 0.5,
+                    format: lumina_core::SubtitleFormat::Vtt,
+                    cues: 3,
+                }
+            ),
+            "Subtitle delay +0.5s saved to .vtt (3 cues)"
+        );
+        assert_eq!(
+            format_osd(
+                Locale::ZhCn,
+                &OsdMessage::SubtitleDelaySavedToFile {
+                    delay: 0.5,
+                    format: lumina_core::SubtitleFormat::Vtt,
+                    cues: 3,
+                }
+            ),
+            "字幕延迟 +0.5s 已保存到 .vtt（3 条字幕）"
+        );
+        assert_eq!(
+            format_osd(
+                Locale::En,
+                &OsdMessage::SubtitleDelaySavedToFile {
+                    delay: -0.5,
+                    format: lumina_core::SubtitleFormat::Ass,
+                    cues: 1,
+                }
+            ),
+            "Subtitle delay -0.5s saved to .ass (1 cue)"
+        );
+        assert_eq!(
+            format_osd(
+                Locale::ZhCn,
+                &OsdMessage::SubtitleDelaySavedToFile {
+                    delay: -0.5,
+                    format: lumina_core::SubtitleFormat::Ass,
+                    cues: 1,
+                }
+            ),
+            "字幕延迟 -0.5s 已保存到 .ass（1 条字幕）"
+        );
+        assert_eq!(
+            format_osd(Locale::En, &OsdMessage::NoSubtitleCuesFound),
+            "No subtitle cues found; subtitle delay unchanged"
+        );
+        assert_eq!(
+            format_osd(Locale::ZhCn, &OsdMessage::NoSubtitleCuesFound),
+            "未找到字幕台词；字幕延迟保持不变"
+        );
+        assert_eq!(
+            format_osd(Locale::En, &OsdMessage::UnsupportedSubtitleDelayFormat),
+            "Save delay is only available for .srt, .vtt, .ass, and .ssa subtitles"
+        );
+        assert_eq!(
+            format_osd(Locale::ZhCn, &OsdMessage::UnsupportedSubtitleDelayFormat),
+            "仅 .srt、.vtt、.ass 和 .ssa 字幕支持保存延迟"
+        );
+        assert_eq!(
+            format_osd(Locale::En, &OsdMessage::NoExternalSubtitleSelected),
+            "No external subtitle selected"
+        );
+        assert_eq!(
+            format_osd(Locale::ZhCn, &OsdMessage::NoExternalSubtitleSelected),
+            "未选择外部字幕"
+        );
+        assert_eq!(
+            format_osd(Locale::En, &OsdMessage::SubtitleCacheWriteRefused),
+            "Refusing to write subtitle delay to extracted subtitle cache"
+        );
+        assert_eq!(
+            format_osd(Locale::ZhCn, &OsdMessage::SubtitleCacheWriteRefused),
+            "拒绝将字幕延迟写入提取的字幕缓存"
         );
         assert_eq!(
             format_osd(Locale::En, &OsdMessage::VideoCrop(VideoCropMode::Ratio43)),

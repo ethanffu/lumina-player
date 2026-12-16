@@ -3989,7 +3989,7 @@ fn subtitle_delay_writeback_supports_vtt_ass_ssa_and_rejects_extracted_cache() {
     assert!(h.controller.can_save_subtitle_delay());
     let events = h.controller.save_subtitle_delay_to_file();
     assert!(events.iter().any(
-        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("saved to .vtt"))
+        |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("saved to .vtt"))
     ));
     assert_eq!(h.controller.snapshot().subtitle_delay, 0.0);
     assert_eq!(
@@ -4014,7 +4014,7 @@ fn subtitle_delay_writeback_supports_vtt_ass_ssa_and_rejects_extracted_cache() {
     assert!(h.controller.can_save_subtitle_delay());
     let events = h.controller.save_subtitle_delay_to_file();
     assert!(events.iter().any(
-        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("saved to .ass"))
+        |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("saved to .ass"))
     ));
     let saved_ass = std::fs::read_to_string(&ass).unwrap();
     assert!(saved_ass.contains(
@@ -4041,7 +4041,7 @@ fn subtitle_delay_writeback_supports_vtt_ass_ssa_and_rejects_extracted_cache() {
     let _ = h.drain_commands();
     let events = h.controller.save_subtitle_delay_to_file();
     assert!(events.iter().any(
-        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("saved to .ssa"))
+        |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("saved to .ssa"))
     ));
     assert_eq!(
         std::fs::read_to_string(&ssa).unwrap(),
@@ -4064,7 +4064,7 @@ fn subtitle_delay_writeback_supports_vtt_ass_ssa_and_rejects_extracted_cache() {
     assert!(!h.controller.can_save_subtitle_delay());
     let events = h.controller.save_subtitle_delay_to_file();
     assert!(events.iter().any(
-        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("extracted subtitle cache"))
+        |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("extracted subtitle cache"))
     ));
     assert!(!cache_path.exists());
 }
@@ -4101,7 +4101,7 @@ fn subtitle_delay_writeback_rejects_zero_cues_and_unwritable_targets_without_res
     assert!(events.iter().any(|event| matches!(
         event,
         ControllerEvent::Osd(message)
-            if message.contains("No subtitle cues") && message.contains("unchanged")
+            if message.to_english_string().contains("No subtitle cues") && message.to_english_string().contains("unchanged")
     )));
     assert_eq!(h.controller.snapshot().subtitle_delay, 0.5);
     assert!(h.drain_commands().is_empty());
@@ -4133,7 +4133,7 @@ fn subtitle_delay_writeback_rejects_zero_cues_and_unwritable_targets_without_res
     assert!(events.iter().any(|event| matches!(
         event,
         ControllerEvent::Osd(message)
-            if message.contains("Failed") && message.contains("read-only")
+            if message.to_english_string().contains("Failed") && message.to_english_string().contains("read-only")
     )));
     assert_eq!(h.controller.snapshot().subtitle_delay, 0.5);
     assert!(h.drain_commands().is_empty());
@@ -4172,7 +4172,7 @@ fn subtitle_delay_writeback_rejects_zero_cues_and_unwritable_targets_without_res
         assert!(events.iter().any(|event| matches!(
             event,
             ControllerEvent::Osd(message)
-                if message.contains("Failed") && message.contains("symlink")
+                if message.to_english_string().contains("Failed") && message.to_english_string().contains("symlink")
         )));
         assert_eq!(h.controller.snapshot().subtitle_delay, 0.5);
         assert!(h.drain_commands().is_empty());
@@ -4355,7 +4355,7 @@ fn embedded_subtitle_document_populates_transcript_and_sentence_repeat_only() {
     assert_eq!(h.controller.active_subtitle_cue_index(), Some(0));
     let events = h.controller.toggle_sentence_repeat();
     assert!(events.iter().any(
-        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("Sentence repeat"))
+        |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("Sentence repeat"))
     ));
     assert!(h.controller.snapshot().sentence_repeat);
     let commands = h.drain_commands();
@@ -8681,7 +8681,7 @@ fn embedded_live_subtitle_cue_sentence_repeat_fallback_priority_and_delay() {
     let events = h.controller.toggle_sentence_repeat();
     assert!(h.controller.snapshot().sentence_repeat);
     assert!(events.iter().any(
-        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("Sentence repeat"))
+        |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("Sentence repeat"))
     ));
     assert_eq!(
         h.drain_commands(),
@@ -8741,7 +8741,7 @@ fn embedded_live_subtitle_cue_sentence_repeat_fallback_priority_and_delay() {
     let events = h.controller.toggle_sentence_repeat();
     assert!(h.controller.snapshot().sentence_repeat);
     assert!(events.iter().any(
-        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("Sentence repeat"))
+        |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("Sentence repeat"))
     ));
     assert_eq!(
         h.drain_commands(),
@@ -8780,7 +8780,7 @@ fn live_subtitle_cue_clears_on_load_stop_track_changes_and_eof() {
     let events = h.controller.toggle_sentence_repeat();
     assert!(!h.controller.snapshot().sentence_repeat);
     assert!(events.iter().any(
-        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("No active subtitle cue"))
+        |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("No active subtitle cue"))
     ));
     assert!(
         !h.drain_commands()
@@ -8811,7 +8811,7 @@ fn live_subtitle_cue_clears_on_load_stop_track_changes_and_eof() {
     let events = h.controller.toggle_sentence_repeat();
     assert!(!h.controller.snapshot().sentence_repeat);
     assert!(events.iter().any(
-        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("No active subtitle cue"))
+        |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("No active subtitle cue"))
     ));
     assert!(
         !h.drain_commands()
@@ -8838,7 +8838,7 @@ fn live_subtitle_cue_clears_on_load_stop_track_changes_and_eof() {
     let events = h.controller.toggle_sentence_repeat();
     assert!(!h.controller.snapshot().sentence_repeat);
     assert!(events.iter().any(
-        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("No active subtitle cue"))
+        |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("No active subtitle cue"))
     ));
     assert!(
         !h.drain_commands()
@@ -8907,7 +8907,7 @@ fn live_subtitle_cue_rejects_invalid_timings_and_handles_delay_once() {
         let events = h.controller.toggle_sentence_repeat();
         assert!(!h.controller.snapshot().sentence_repeat);
         assert!(events.iter().any(
-            |event| matches!(event, ControllerEvent::Osd(message) if message.contains("No active subtitle cue"))
+            |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("No active subtitle cue"))
         ));
         assert!(
             !h.drain_commands()
@@ -8927,7 +8927,7 @@ fn live_subtitle_cue_rejects_invalid_timings_and_handles_delay_once() {
     let events = h.controller.toggle_sentence_repeat();
     assert!(h.controller.snapshot().sentence_repeat);
     assert!(events.iter().any(
-        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("Sentence repeat"))
+        |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("Sentence repeat"))
     ));
     assert_eq!(
         h.drain_commands(),
@@ -8950,7 +8950,7 @@ fn live_subtitle_cue_rejects_invalid_timings_and_handles_delay_once() {
     let events = h.controller.toggle_sentence_repeat();
     assert!(!h.controller.snapshot().sentence_repeat);
     assert!(events.iter().any(
-        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("No active subtitle cue"))
+        |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("No active subtitle cue"))
     ));
     assert!(
         !h.drain_commands()
