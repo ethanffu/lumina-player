@@ -213,10 +213,10 @@ fn decode_subtitle_bytes_with_encoding(
     let label = encoding_override
         .map(normalize_codepage)
         .unwrap_or_else(|| SUBTITLE_CODEPAGE_AUTO.to_string());
-    if label != SUBTITLE_CODEPAGE_AUTO {
-        if let Some(encoding) = encoding_for_label(&label) {
-            return (encoding, decode_with(bytes, encoding));
-        }
+    if label != SUBTITLE_CODEPAGE_AUTO
+        && let Some(encoding) = encoding_for_label(&label)
+    {
+        return (encoding, decode_with(bytes, encoding));
     }
 
     if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
@@ -259,16 +259,16 @@ fn decode_subtitle_bytes_checked(
     let label = encoding_override
         .map(normalize_codepage)
         .unwrap_or_else(|| SUBTITLE_CODEPAGE_AUTO.to_string());
-    if label != SUBTITLE_CODEPAGE_AUTO {
-        if let Some(encoding) = encoding_for_label(&label) {
-            let (decoded, had_errors) = encoding.decode_without_bom_handling(bytes);
-            if had_errors {
-                return Err(CoreError::InvalidInput(format!(
-                    "subtitle is not valid {label} text"
-                )));
-            }
-            return Ok((encoding, strip_bom_char(&decoded).to_string()));
+    if label != SUBTITLE_CODEPAGE_AUTO
+        && let Some(encoding) = encoding_for_label(&label)
+    {
+        let (decoded, had_errors) = encoding.decode_without_bom_handling(bytes);
+        if had_errors {
+            return Err(CoreError::InvalidInput(format!(
+                "subtitle is not valid {label} text"
+            )));
         }
+        return Ok((encoding, strip_bom_char(&decoded).to_string()));
     }
     if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
         let (decoded, had_errors) = UTF_8.decode_without_bom_handling(rest);

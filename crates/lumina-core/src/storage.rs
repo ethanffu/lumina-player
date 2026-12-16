@@ -1715,7 +1715,7 @@ impl LibraryDb {
         sort_by: LibrarySortBy,
         limit: usize,
     ) -> Result<Vec<LibraryItem>, CoreError> {
-        self.list_library_items_filtered(kind_filter, query, sort_by, None, None, limit, 0)
+        self.list_library_items_filtered(kind_filter, query, sort_by, None, None, 0..limit)
     }
 
     /// List indexed library items with watched-state and tag filters applied
@@ -1723,9 +1723,7 @@ impl LibraryDb {
     /// UI page size without losing rows hidden behind the first page.
     ///
     /// `watched_filter`: `None` = all, `Some(true)` = watched, `Some(false)` =
-    /// unwatched. A `limit` of `usize::MAX` (or any value above `i64::MAX`)
-    /// disables the row cap.
-    #[allow(clippy::too_many_arguments)]
+    /// unwatched. The page is a zero-based, half-open range of matching rows.
     pub fn list_library_items_filtered(
         &self,
         kind_filter: Option<MediaKind>,
@@ -1733,9 +1731,10 @@ impl LibraryDb {
         sort_by: LibrarySortBy,
         watched_filter: Option<bool>,
         tag: Option<&str>,
-        limit: usize,
-        offset: usize,
+        page: std::ops::Range<usize>,
     ) -> Result<Vec<LibraryItem>, CoreError> {
+        let offset = page.start;
+        let limit = page.len();
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -3733,8 +3732,7 @@ mod tests {
                 LibrarySortBy::TitleAsc,
                 Some(true),
                 Some("#late"),
-                500,
-                0,
+                0..500,
             )
             .unwrap();
         assert_eq!(matched.len(), 1);
@@ -3756,17 +3754,23 @@ mod tests {
                 LibrarySortBy::TitleAsc,
                 Some(false),
                 Some("late"),
-                500,
-                0,
+                0..500,
             )
             .unwrap();
         assert!(unwatched.is_empty());
 
         let first_page = db
-            .list_library_items_filtered(None, "", LibrarySortBy::DurationAsc, None, None, 500, 0)
+            .list_library_items_filtered(None, "", LibrarySortBy::DurationAsc, None, None, 0..500)
             .unwrap();
         let second_page = db
-            .list_library_items_filtered(None, "", LibrarySortBy::DurationAsc, None, None, 500, 500)
+            .list_library_items_filtered(
+                None,
+                "",
+                LibrarySortBy::DurationAsc,
+                None,
+                None,
+                500..1000,
+            )
             .unwrap();
         assert_eq!(first_page.len(), 500);
         assert_eq!(second_page.len(), 10);

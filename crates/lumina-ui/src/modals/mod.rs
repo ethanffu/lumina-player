@@ -516,12 +516,12 @@ impl PlayerView {
     pub(crate) fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let was_settings = matches!(self.modal, Some(Modal::Settings(_)));
         // --- Video Crop, Export & Danmaku ---
-        if let Some(Modal::ExportClip(modal)) = self.modal.as_ref() {
-            if modal.exporting {
-                modal
-                    .cancel
-                    .store(true, std::sync::atomic::Ordering::SeqCst);
-            }
+        if let Some(Modal::ExportClip(modal)) = self.modal.as_ref()
+            && modal.exporting
+        {
+            modal
+                .cancel
+                .store(true, std::sync::atomic::Ordering::SeqCst);
         }
         if self.modal.take().is_some() {
             if was_settings {

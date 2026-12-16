@@ -405,6 +405,7 @@ struct EngineState {
     /// True once the loaded file is known to have a video track. Audio-only
     /// files never publish frames (the UI shows the album-art view instead).
     has_video: bool,
+    loaded_video_size: Option<(u32, u32)>,
     /// Whether the EOF of the current file was already reported through the
     /// `eof-reached` property (so a deferred END_FILE is not reported twice).
     eof_emitted: bool,
@@ -458,6 +459,7 @@ impl EngineState {
         Self {
             media_loaded: false,
             has_video: false,
+            loaded_video_size: None,
             eof_emitted: false,
             last_position: 0.0,
             last_duration: 0.0,

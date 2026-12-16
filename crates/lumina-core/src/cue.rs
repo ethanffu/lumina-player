@@ -112,10 +112,20 @@ pub fn decode_cue_bytes(bytes: &[u8]) -> String {
             .into_owned();
     }
     // Heuristic BOM-less UTF-16 detection for sheets exported by older tools.
-    if bytes.len() >= 4 && bytes.len() % 2 == 0 {
+    if bytes.len() >= 4 && bytes.len().is_multiple_of(2) {
         let pairs = bytes.len() / 2;
-        let even_zeroes = bytes.chunks_exact(2).filter(|pair| pair[0] == 0).count();
-        let odd_zeroes = bytes.chunks_exact(2).filter(|pair| pair[1] == 0).count();
+        let even_zeroes = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .filter(|pair| pair[0] == 0)
+            .count();
+        let odd_zeroes = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .filter(|pair| pair[1] == 0)
+            .count();
         if odd_zeroes > pairs / 4 && even_zeroes < pairs / 16 {
             return encoding_rs::UTF_16LE
                 .decode_without_bom_handling(bytes)

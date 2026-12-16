@@ -558,6 +558,11 @@ cargo install cargo-deb cargo-generate-rpm
 
 Artifacts land in `dist/` together with `SHA256SUMS`:
 
+On Arch Linux, install `dpkg` for package verification. The script selects
+`cargo deb --variant arch` with explicit dependencies for `libmpv.so.2` because
+Arch lacks Debian package ownership records. It verifies the packaged dependency
+against the executable's SONAME. For Ubuntu builds use the default variant.
+
 | Format | Tool / metadata | Artifact | Dependency strategy |
 | :--- | :--- | :--- | :--- |
 | `.pacman` | `packaging/arch/PKGBUILD` + `makepkg` | `lumina-player-<ver>-1-x86_64.pkg.tar.zst` | `mpv`, `vulkan-icd-loader`, `wayland`, `libxcb`, `libxkbcommon`, `fontconfig`, `freetype2`, `expat` |
@@ -633,7 +638,7 @@ cargo build --release --locked
 The Ubuntu 24.04 CI job installs `rustfmt` + `clippy` and runs the same formatting and clippy
 gates before building release artifacts.
 
-- `lumina-core` (280 unit tests): unit tests covering state machine, auto-advance, resume
+- `lumina-core` (307 unit tests): unit tests covering state machine, auto-advance, resume
   boundaries, storage upserts, queue persistence, v1/v2/v3 → v4 migrations, watch-time
   accumulation/seek filtering, `playback_stats` / `reset_watch_stats`, library folder
   sync/cascade, favorites CRUD, cross-table search, global search merging, `is_favorite` sync,
@@ -650,7 +655,7 @@ gates before building release artifacts.
   and PNG composition, export collision handling, concurrent subtitle downloads, local file URI
   encoding, danmaku XML/JSON parsing, XML entity unescaping, GB18030 decoding,
   blocklist filtering and deterministic lane collision scheduling.
-- `lumina-backend-mpv` (34 unit tests + 16 headless `ffmpeg`-generated integration tests):
+- `lumina-backend-mpv` (36 unit tests + 18 headless `ffmpeg`-generated integration tests):
   filter builders, crop filter generation, shader/option helpers, EGL/PBO GPU path, software
   fallback, resize, pause quiescence, seek, speed, volume/mute, resume offset, EOF, audio-only
   playback, invalid media, multi-chapter MKV chapter seeking, A-B loop, paused frame stepping,
@@ -663,7 +668,7 @@ gates before building release artifacts.
   languages, `MediaStats::{file_format, file_size}`, and clean shutdown.
 - `lumina-platform`: MPRIS mappings/metadata, IPC round-trip/conflict/stale-socket handling,
   inhibitor lifecycle, always-on-top outcomes.
-- `lumina-ui` (57 unit tests): all 64 keybindings parse/match config and action labels, scoping,
+- `lumina-ui` (63 unit tests): all 64 keybindings parse/match config and action labels, scoping,
   keymap overrides, bounded chord validation, duplicate-chord conflict detection, i18n catalog
   completeness in English and 简体中文, `Language::resolve_from_env`, all six accent palettes and
   HUD opacity clamping, Mini Player window sizing across aspect ratios, OSD expiry, aspect-ratio

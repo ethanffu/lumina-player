@@ -520,7 +520,12 @@ fn software_fallback_renders_bgra_frames_and_resizes() {
     assert_frame_has_content(&first, 160, 90);
     // Software output must be opaque BGRA (alpha forced to 255).
     assert!(
-        first.pixels.chunks_exact(4).all(|pixel| pixel[3] == 255),
+        first
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| pixel[3] == 255),
         "software frames must have opaque alpha"
     );
     println!(
@@ -561,7 +566,14 @@ fn software_fallback_renders_bgra_frames_and_resizes() {
     })
     .expect("frame after resize");
     assert_frame_has_content(&resized, 240, 136);
-    assert!(resized.pixels.chunks_exact(4).all(|pixel| pixel[3] == 255));
+    assert!(
+        resized
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| pixel[3] == 255)
+    );
 
     // Stats report the software renderer name.
     let stats = wait_for_event(&events, Duration::from_secs(5), |event| {
@@ -1148,7 +1160,14 @@ fn thumbnail_service_renders_caches_and_shuts_down() {
     assert_eq!(frame.height, 112);
     assert_eq!(frame.pixels.len(), (200 * 112 * 4) as usize);
     // Opaque BGRA and non-uniform test pattern content.
-    assert!(frame.pixels.chunks_exact(4).all(|px| px[3] == 255));
+    assert!(
+        frame
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|px| px[3] == 255)
+    );
     let first = frame.pixels[0];
     assert!(
         frame.pixels.iter().step_by(257).any(|&byte| byte != first),

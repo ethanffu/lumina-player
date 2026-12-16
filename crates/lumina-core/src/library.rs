@@ -124,26 +124,26 @@ fn scan_audio_item(
         };
     }
     // --- Audiophile Engine: CUE sheets index as audio albums ---
-    if crate::cue::is_cue_path(path) {
-        if let Ok(sheet) = crate::cue::load_cue_sheet(path) {
-            let title = sheet
-                .title
-                .clone()
-                .filter(|value| !value.trim().is_empty())
-                .unwrap_or_else(|| fallback_title(path));
-            let artist = clean_tag(sheet.performer.clone());
-            let duration_secs = sheet.total_duration_secs();
-            return ScannedMediaItem {
-                uri,
-                title,
-                artist,
-                album: None,
-                media_kind: MediaKind::Audio,
-                duration_secs,
-                file_size,
-                modified_at,
-            };
-        }
+    if crate::cue::is_cue_path(path)
+        && let Ok(sheet) = crate::cue::load_cue_sheet(path)
+    {
+        let title = sheet
+            .title
+            .clone()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| fallback_title(path));
+        let artist = clean_tag(sheet.performer.clone());
+        let duration_secs = sheet.total_duration_secs();
+        return ScannedMediaItem {
+            uri,
+            title,
+            artist,
+            album: None,
+            media_kind: MediaKind::Audio,
+            duration_secs,
+            file_size,
+            modified_at,
+        };
     }
     let metadata = extract_audio_metadata(path).ok();
     let title = metadata

@@ -379,10 +379,10 @@ impl PlayerView {
                                 }
                                 _ => Vec::new(),
                             };
-                            if let Some(Modal::GlobalSearch(modal)) = &mut this.modal {
-                                if !hits.is_empty() {
-                                    modal.selected = (modal.selected + 1).min(hits.len() - 1);
-                                }
+                            if let Some(Modal::GlobalSearch(modal)) = &mut this.modal
+                                && !hits.is_empty()
+                            {
+                                modal.selected = (modal.selected + 1).min(hits.len() - 1);
                             }
                             cx.notify();
                             true

@@ -585,7 +585,12 @@ pub fn encode_bgra_frame(frame: &VideoFrame, path: &Path) -> Result<(), String> 
         let dst_start = row * row_bytes;
         let src = &frame.pixels[src_start..src_start + row_bytes];
         let dst = &mut rgba[dst_start..dst_start + row_bytes];
-        for (src_px, dst_px) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+        for (src_px, dst_px) in src
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(dst.as_chunks_mut::<4>().0)
+        {
             dst_px[0] = src_px[2];
             dst_px[1] = src_px[1];
             dst_px[2] = src_px[0];
@@ -609,7 +614,7 @@ pub fn encode_bgra_frame(frame: &VideoFrame, path: &Path) -> Result<(), String> 
         .is_some_and(|ext| ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg"));
     if is_jpeg {
         let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
-        for pixel in rgba.chunks_exact(4) {
+        for pixel in rgba.as_chunks::<4>().0 {
             rgb.extend_from_slice(&pixel[..3]);
         }
         let image = image::RgbImage::from_raw(width, height, rgb)

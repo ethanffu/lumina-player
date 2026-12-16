@@ -31,12 +31,10 @@ pub(crate) fn save_fetched_lyrics_if_current(
     title: &str,
     artist: &str,
     raw_lrc: &str,
-    current_token: u64,
-    expected_token: u64,
-    current_key: &Option<String>,
-    expected_key: &Option<String>,
+    current: (u64, &Option<String>),
+    expected: (u64, &Option<String>),
 ) -> Option<Result<std::path::PathBuf, lumina_core::CoreError>> {
-    if !lyrics_fetch_is_current(current_token, expected_token, current_key, expected_key) {
+    if !lyrics_fetch_is_current(current.0, expected.0, current.1, expected.1) {
         return None;
     }
     Some(lumina_core::save_fetched_lyrics(
@@ -880,10 +878,8 @@ impl PlayerView {
                             &title_for_save,
                             &artist_for_save,
                             &raw_lrc,
-                            this.lyrics_fetch_token,
-                            fetch_token,
-                            &current_key,
-                            &expected_key,
+                            (this.lyrics_fetch_token, &current_key),
+                            (fetch_token, &expected_key),
                         ) {
                             Some(Ok(saved)) => {
                                 lyrics.source_path = Some(saved.clone());
@@ -1162,10 +1158,8 @@ mod tests {
                 "Song",
                 "Artist",
                 lrc,
-                3,
-                2,
-                &key_a,
-                &key_a,
+                (3, &key_a),
+                (2, &key_a),
             )
             .is_none()
         );
@@ -1175,10 +1169,8 @@ mod tests {
                 "Song",
                 "Artist",
                 lrc,
-                2,
-                2,
-                &key_b,
-                &key_a,
+                (2, &key_b),
+                (2, &key_a),
             )
             .is_none()
         );
@@ -1188,10 +1180,8 @@ mod tests {
             "Song",
             "Artist",
             lrc,
-            2,
-            2,
-            &key_a,
-            &key_a,
+            (2, &key_a),
+            (2, &key_a),
         )
         .unwrap()
         .unwrap();

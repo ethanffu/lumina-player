@@ -383,13 +383,13 @@ impl PlayerView {
             },
         ));
         subscriptions.push(cx.subscribe(&language, |this, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                if let Some(Modal::SubtitleSearch(modal)) = &mut this.modal {
-                    modal.results.clear();
-                    modal.selected = 0;
-                    modal.has_searched = false;
-                    modal.error = None;
-                }
+            if matches!(event, InputEvent::Change)
+                && let Some(Modal::SubtitleSearch(modal)) = &mut this.modal
+            {
+                modal.results.clear();
+                modal.selected = 0;
+                modal.has_searched = false;
+                modal.error = None;
             }
             cx.notify();
         }));

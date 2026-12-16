@@ -105,6 +105,7 @@ pub(super) fn handle_command(
             state.last_position = 0.0;
             state.last_duration = 0.0;
             state.last_tracks = None;
+            state.loaded_video_size = None;
             state.last_stats = None;
             state.last_stats_at = None;
             state.chapters.clear();

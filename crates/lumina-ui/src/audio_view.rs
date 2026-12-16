@@ -47,7 +47,7 @@ pub(crate) fn decode_artwork_pixels(artwork: &AudioArtwork) -> Option<DecodedArt
     }
     let mut pixels = decoded.into_raw();
     // GPUI `RenderImage` expects BGRA byte order.
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     Some(DecodedArtwork {

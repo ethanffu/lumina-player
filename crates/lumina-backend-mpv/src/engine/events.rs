@@ -413,6 +413,7 @@ fn handle_file_loaded(mpv: &Mpv, state: &mut EngineState, event_hub: &EventHub<P
     });
     let has_video = !tracks.video.is_empty() || width.is_some();
     state.has_video = has_video;
+    state.loaded_video_size = width.zip(height);
     if has_video {
         // Draw the first frame even if the update callback raced
         // ahead of FileLoaded.
@@ -993,7 +994,16 @@ pub(super) fn refresh_tracks(
 // Diagnostics
 // ---------------------------------------------------------------------------
 
-pub(super) fn build_stats(mpv: &Mpv, renderer_name: &str) -> MediaStats {
+// During decoder startup the display dimensions can lag behind FILE_LOADED.
+// Keep the pair together so a partial update cannot distort the aspect ratio.
+pub(super) fn stats_video_size(display: (u32, u32), loaded: Option<(u32, u32)>) -> (u32, u32) {
+    match display {
+        (0, _) | (_, 0) => loaded.unwrap_or_default(),
+        size => size,
+    }
+}
+
+fn build_stats(mpv: &Mpv, renderer_name: &str, loaded: Option<(u32, u32)>) -> MediaStats {
     let video_codec = mpv
         .get_property::<String>("video-codec")
         .unwrap_or_default();
@@ -1009,6 +1019,7 @@ pub(super) fn build_stats(mpv: &Mpv, renderer_name: &str) -> MediaStats {
         .filter(|h| *h > 0)
         .map(|h| h as u32)
         .unwrap_or(0);
+    let (video_width, video_height) = stats_video_size((video_width, video_height), loaded);
     let pixel_format = mpv
         .get_property::<String>("video-params/pixelformat")
         .unwrap_or_default();
@@ -1117,7 +1128,7 @@ pub(super) fn publish_stats(
     event_hub: &EventHub<PlaybackEvent>,
     renderer_name: &str,
 ) {
-    let stats = build_stats(mpv, renderer_name);
+    let stats = build_stats(mpv, renderer_name, state.loaded_video_size);
     if state.last_stats.as_ref() != Some(&stats) {
         state.last_stats = Some(stats.clone());
         event_hub.publish(&PlaybackEvent::StatsUpdated(stats));

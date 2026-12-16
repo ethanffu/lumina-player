@@ -219,12 +219,12 @@ pub(crate) fn render_export_clip(
     let mut cancel_button = modal_button("export-clip-cancel", cancel_label, false, palette);
     cancel_button = cancel_button.on_click(cx.listener(|this, _, window, cx| {
         cx.stop_propagation();
-        if let Some(Modal::ExportClip(modal)) = &mut this.modal {
-            if modal.exporting {
-                modal.cancel.store(true, Ordering::SeqCst);
-                cx.notify();
-                return;
-            }
+        if let Some(Modal::ExportClip(modal)) = &mut this.modal
+            && modal.exporting
+        {
+            modal.cancel.store(true, Ordering::SeqCst);
+            cx.notify();
+            return;
         }
         this.close_modal(window, cx);
     }));

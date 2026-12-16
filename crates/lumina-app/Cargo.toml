@@ -54,7 +54,7 @@ idle inhibition and single-instance file handling.
 # Resolve runtime dependencies from the built binary with dpkg-shlibdeps so
 # the libmpv package matches the linked SONAME (libmpv1 on Ubuntu 22.04,
 # libmpv2 on Ubuntu 24.04 and newer) instead of guessing across ABIs.
-depends = "$auto"
+depends = "$auto, libvulkan1, libwayland-client0, libwayland-cursor0, libfontconfig1, libfreetype6, libexpat1"
 maintainer-scripts = "debian"
 assets = [
     ["target/release/lumina-player", "usr/bin/lumina-player", "755"],
@@ -64,6 +64,12 @@ assets = [
     ["../../assets/linux/io.github.lumina-player.LuminaPlayer.metainfo.xml", "usr/share/metainfo/io.github.lumina-player.LuminaPlayer.metainfo.xml", "644"],
     ["../../LICENSE", "usr/share/doc/lumina-player/copyright", "644"],
 ]
+
+# Arch has no Debian package ownership database for dpkg-shlibdeps.
+# The all-formats script checks the executable's SONAME before using this variant.
+[package.metadata.deb.variants.arch]
+name = "lumina-player"
+depends = "libc6, libgcc-s1, libmpv2, libvulkan1, libwayland-client0, libwayland-cursor0, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libfontconfig1, libfreetype6, libexpat1, libstdc++6"
 
 [package.metadata.generate-rpm]
 name = "lumina-player"

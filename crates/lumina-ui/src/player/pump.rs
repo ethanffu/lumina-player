@@ -243,8 +243,7 @@ impl PlayerView {
             self.library_sort,
             watched_filter,
             selected_tag.as_deref(),
-            page_limit,
-            0,
+            0..page_limit,
         );
         let total_count = self.controller.library_items_filtered_count(
             self.library_kind_filter,

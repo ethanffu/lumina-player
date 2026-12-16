@@ -152,7 +152,7 @@ impl SwRenderer {
         // mpv's software renderer leaves the fourth byte (alpha / "0" dummy)
         // undefined for BGRA/BGR0 output; force opaque alpha so the frame can
         // be composited by GPUI without transparency artifacts.
-        for pixel in buffer.chunks_exact_mut(4) {
+        for pixel in buffer.as_chunks_mut::<4>().0 {
             pixel[3] = 255;
         }
         // SAFETY: context is valid until `Drop`.

@@ -1808,9 +1808,8 @@ impl PlaybackController {
     }
 
     /// List indexed library items with searched/watched/tag filters applied in
-    /// SQL before the page `limit`/`offset`, so filtered results and rows past
+    /// SQL before the page range, so filtered results and rows past
     /// the first 500 remain reachable.
-    #[allow(clippy::too_many_arguments)]
     pub fn library_items_filtered_sorted(
         &self,
         kind: Option<MediaKind>,
@@ -1818,18 +1817,12 @@ impl PlaybackController {
         sort_by: LibrarySortBy,
         watched_filter: Option<bool>,
         tag: Option<&str>,
-        limit: usize,
-        offset: usize,
+        page: std::ops::Range<usize>,
     ) -> Vec<LibraryItem> {
-        match self.db.list_library_items_filtered(
-            kind,
-            query,
-            sort_by,
-            watched_filter,
-            tag,
-            limit,
-            offset,
-        ) {
+        match self
+            .db
+            .list_library_items_filtered(kind, query, sort_by, watched_filter, tag, page)
+        {
             Ok(items) => items,
             Err(err) => {
                 tracing::warn!(%err, "failed to list filtered library items");

@@ -10,6 +10,15 @@ use libmpv2::Mpv;
 use lumina_core::{EofReason, MediaSource, NetworkConfig, SubtitleConfig, VideoCropMode};
 
 #[test]
+fn stats_use_track_size_until_both_display_dimensions_are_ready() {
+    let track = Some((640, 360));
+    assert_eq!(events::stats_video_size((0, 0), track), (640, 360));
+    assert_eq!(events::stats_video_size((360, 0), track), (640, 360));
+    assert_eq!(events::stats_video_size((360, 640), track), (360, 640));
+    assert_eq!(events::stats_video_size((0, 0), None), (0, 0));
+}
+
+#[test]
 fn subtitle_font_detection_returns_installed_font() {
     let font = detect_subtitle_font("Noto Sans CJK SC");
     assert!(!font.is_empty());
