@@ -236,6 +236,7 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
   without reloading the backing file, while the HUD, Mini Player, synchronized audio lyrics and MPRIS
   expose track-relative position/duration and map relative seeks back to absolute file time; backend
   seeks, video thumbnails, subtitles and bookmarks keep absolute file coordinates.
+  Online lyrics for CUE tracks are cached separately for each track, leaving the album sidecar intact.
 - **Live LRC offset & online lyrics**: `Lyrics` tracks `source_path` with `adjust_offset`,
   `reset_offset`, `update_lrc_offset_tag` and atomic `save_lrc_offset`; the audio view toolbar
   (`crates/lumina-ui/src/lyrics_bar.rs`) renders `-0.5s`, click-to-reset offset pill, `+0.5s`,

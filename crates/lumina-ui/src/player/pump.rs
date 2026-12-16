@@ -685,11 +685,7 @@ impl PlayerView {
                 .as_ref()
                 .is_some_and(|meta| !meta.has_video);
             if audio_mode {
-                let key = snapshot
-                    .source
-                    .as_ref()
-                    .map(MediaSource::storage_uri)
-                    .or_else(|| Some(snapshot.title.clone()));
+                let key = Some(actions::audio_track_key(snapshot));
                 let path = snapshot
                     .source
                     .as_ref()
@@ -731,7 +727,8 @@ impl PlayerView {
             self.audio_analysis_seen = self.audio_exchange.generation();
             self.audio_path = source_path;
             if let Some(path) = self.audio_path.clone() {
-                let uri = key_string.clone();
+                let uri = MediaSource::LocalPath(path.clone()).storage_uri();
+                let ranged = self.controller.snapshot().has_track_range();
                 let load_path = path.clone();
                 cx.spawn_in(window, async move |this, cx| {
                     let loaded = cx
@@ -769,7 +766,19 @@ impl PlayerView {
                             let embedded_lyrics = metadata
                                 .as_ref()
                                 .and_then(|metadata| metadata.lyrics.as_deref());
-                            let lyrics = load_lyrics_for_audio(&load_path, embedded_lyrics);
+                            let cached_track = ranged
+                                .then(|| lumina_core::lyrics_cache_path_for_query(&key_string, ""));
+                            let lyrics = cached_track
+                                .and_then(|path| {
+                                    let bytes = std::fs::read(&path).ok()?;
+                                    let mut lyrics = parse_lrc(
+                                        &decode_lyrics_bytes(&bytes),
+                                        LyricsSource::SidecarFile,
+                                    )?;
+                                    lyrics.source_path = Some(path);
+                                    Some(lyrics)
+                                })
+                                .or_else(|| load_lyrics_for_audio(&load_path, embedded_lyrics));
                             AudioViewLoadResult {
                                 token: load_token,
                                 key: key_string,

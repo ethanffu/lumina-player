@@ -15,6 +15,21 @@ pub(crate) fn close_request_action(close_to_tray: bool) -> CloseRequest {
     }
 }
 
+pub(super) fn audio_track_key(snapshot: &lumina_core::PlayerSnapshot) -> String {
+    if snapshot.has_track_range() {
+        format!(
+            "cue:{:016x}",
+            lumina_platform::snapshot_track_identity(snapshot)
+        )
+    } else {
+        snapshot
+            .source
+            .as_ref()
+            .map(MediaSource::storage_uri)
+            .unwrap_or_else(|| snapshot.title.clone())
+    }
+}
+
 pub(crate) fn lyrics_fetch_is_current(
     current_token: u64,
     expected_token: u64,
@@ -898,8 +913,12 @@ impl PlayerView {
         self.controls_visible = true;
         self.last_mouse_activity = Instant::now();
         cx.notify();
-        let title_for_save = title.clone();
-        let artist_for_save = artist.clone();
+        // A CUE track must never write a sidecar shared by the entire album.
+        let (audio_path, title_for_save, artist_for_save) = if snapshot.has_track_range() {
+            (None, audio_track_key(&snapshot), String::new())
+        } else {
+            (audio_path, title.clone(), artist.clone())
+        };
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
@@ -925,13 +944,7 @@ impl PlayerView {
                 // stale lyrics beside the new or old file. Check both the
                 // displayed audio key and the controller's live source so a
                 // just-issued switch is rejected before the pump catches up.
-                let current_key = this
-                    .controller
-                    .snapshot()
-                    .source
-                    .as_ref()
-                    .map(MediaSource::storage_uri)
-                    .or_else(|| Some(this.controller.snapshot().title.clone()));
+                let current_key = Some(audio_track_key(this.controller.snapshot()));
                 if !lyrics_fetch_is_current(
                     this.lyrics_fetch_token,
                     fetch_token,
@@ -1244,6 +1257,30 @@ mod tests {
             exit_target(false, false, false, false, false, false, false),
             ExitTarget::None
         );
+    }
+
+    #[test]
+    fn cue_lyrics_are_scoped_to_the_track_before_the_next_pump() {
+        let mut snapshot = lumina_core::PlayerSnapshot {
+            source: Some(MediaSource::LocalPath("album.flac".into())),
+            title: "Same title".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            audio_track_key(&snapshot),
+            snapshot.source.as_ref().unwrap().storage_uri()
+        );
+        snapshot.track_range_start = Some(0.0);
+        snapshot.track_range_end = Some(60.0);
+        let first = audio_track_key(&snapshot);
+        snapshot.track_range_start = Some(60.0);
+        snapshot.track_range_end = None;
+        let second = audio_track_key(&snapshot);
+        assert_ne!(
+            lumina_core::lyrics_cache_path_for_query(&first, ""),
+            lumina_core::lyrics_cache_path_for_query(&second, "")
+        );
+        assert!(!lyrics_fetch_is_current(1, 1, &Some(second), &Some(first)));
     }
 
     #[test]
