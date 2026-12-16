@@ -87,6 +87,8 @@ pub struct PlayerView {
     pub(crate) controls_visible: bool,
     pub(crate) last_mouse_activity: Instant,
     pub(crate) hud_hovered: bool,
+    pub(crate) title_bar_hovered: bool,
+    pub(crate) mini_player_hovered: bool,
     pub(crate) open_menu: Option<MenuKind>,
 
     pub(crate) seek_slider: gpui::Entity<SliderState>,
@@ -109,6 +111,7 @@ pub struct PlayerView {
     pub(crate) sidebar_tab: SidebarTab,
     pub(crate) history: Vec<HistoryEntry>,
     history_dirty: bool,
+    pub(crate) continue_watching: Vec<HistoryEntry>,
     pub(crate) history_filter: gpui::Entity<InputState>,
     _history_filter_subscription: Subscription,
     pub(crate) saved_playlists: Vec<PlaylistRecord>,
@@ -366,6 +369,7 @@ impl PlayerView {
             }
         });
 
+        let continue_watching = controller.recent_in_progress(4);
         let mut view = Self {
             controller,
             frames,
@@ -377,6 +381,8 @@ impl PlayerView {
             controls_visible: true,
             last_mouse_activity: Instant::now(),
             hud_hovered: false,
+            title_bar_hovered: false,
+            mini_player_hovered: false,
             open_menu: None,
             seek_slider,
             volume_slider,
@@ -399,6 +405,7 @@ impl PlayerView {
             sidebar_tab: SidebarTab::Playlist,
             history: Vec::new(),
             history_dirty: true,
+            continue_watching,
             history_filter,
             _history_filter_subscription: history_filter_sub,
             saved_playlists: Vec::new(),
@@ -997,8 +1004,10 @@ impl PlayerView {
                     .child(open_url),
             );
         if let Some(title) = restored_title {
+            let label = self.locale.fmt(Key::WelcomeLastSession, &[&title]);
             column = column.child(
                 div()
+                    .id("welcome-last-session")
                     .mt(px(4.))
                     .px(px(14.))
                     .py(px(8.))
@@ -1008,7 +1017,13 @@ impl PlayerView {
                     .border_color(hsla(0.0, 0.0, 1.0, 0.10))
                     .text_size(px(12.))
                     .text_color(hsla(0.0, 0.0, 1.0, 0.7))
-                    .child(self.locale.fmt(Key::WelcomeLastSession, &[&title])),
+                    .cursor_pointer()
+                    .hover(|style| style.bg(hsla(0.0, 0.0, 1.0, 0.12)))
+                    .child(label)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.action_toggle_playback(cx);
+                    })),
             );
         }
         // --- Profiles & Workflow ---

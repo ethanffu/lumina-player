@@ -301,7 +301,9 @@ impl PlayerView {
         self.context_menu = None;
         self.show_stats = false;
         self.hud_hovered = false;
-        self.modal = None;
+        self.title_bar_hovered = false;
+        self.mini_player_hovered = false;
+        self.close_modal(window, cx);
         self.clear_seek_hover(window, cx);
         let snapshot = self.controller.snapshot().clone();
         let has_video = snapshot.has_video
@@ -390,6 +392,8 @@ impl PlayerView {
         }
         self.controls_visible = true;
         self.last_mouse_activity = Instant::now();
+        self.title_bar_hovered = false;
+        self.mini_player_hovered = false;
         window.focus(&self.focus_handle, cx);
         self.osd.show(
             i18n::translate(self.locale, Key::MiniPlayerExited),
@@ -630,17 +634,28 @@ impl PlayerView {
     /// thread; stale completions are discarded by key + token.
     /// Returns true when the displayed audio source changed.
     pub(super) fn sync_audio_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let snapshot = self.controller.snapshot().clone();
-        let audio_mode = snapshot
-            .metadata
-            .as_ref()
-            .is_some_and(|meta| !meta.has_video);
-        if audio_mode {
-            let key = snapshot
-                .source
+        let (audio_mode, key, source_path) = {
+            let snapshot = self.controller.snapshot();
+            let audio_mode = snapshot
+                .metadata
                 .as_ref()
-                .map(MediaSource::storage_uri)
-                .or_else(|| Some(snapshot.title.clone()));
+                .is_some_and(|meta| !meta.has_video);
+            if audio_mode {
+                let key = snapshot
+                    .source
+                    .as_ref()
+                    .map(MediaSource::storage_uri)
+                    .or_else(|| Some(snapshot.title.clone()));
+                let path = snapshot
+                    .source
+                    .as_ref()
+                    .and_then(|source| source.local_path().map(Path::to_path_buf));
+                (true, key, path)
+            } else {
+                (false, None, None)
+            }
+        };
+        if audio_mode {
             if self.audio_loaded_key == key && key.is_some() {
                 return false;
             }
@@ -670,16 +685,9 @@ impl PlayerView {
             self.audio_backdrop = None;
             self.audio_analysis_frame = lumina_core::AnalysisFrame::default();
             self.audio_analysis_seen = self.audio_exchange.generation();
-            self.audio_path = snapshot
-                .source
-                .as_ref()
-                .and_then(|source| source.local_path().map(Path::to_path_buf));
+            self.audio_path = source_path;
             if let Some(path) = self.audio_path.clone() {
-                let uri = snapshot
-                    .source
-                    .as_ref()
-                    .map(MediaSource::storage_uri)
-                    .unwrap_or_else(|| path.to_string_lossy().into_owned());
+                let uri = key_string.clone();
                 let load_path = path.clone();
                 cx.spawn_in(window, async move |this, cx| {
                     let loaded = cx
@@ -1076,24 +1084,27 @@ impl PlayerView {
             dirty = true;
         }
         // --- Subtitle Study Tools ---
-        // Auto-scroll the Transcript tab to the active cue.
-        let transcript_position =
-            self.controller.snapshot().position - self.controller.snapshot().subtitle_delay;
-        let transcript_query = self.transcript_filter.read(cx).value().to_string();
-        let active_transcript = self.controller.subtitle_document().and_then(|document| {
-            let active = document.active_cue_index(transcript_position)?;
-            let visible = document.search(&transcript_query);
-            visible.iter().position(|index| *index == active)
-        });
-        if active_transcript != self.last_active_transcript_cue {
-            self.last_active_transcript_cue = active_transcript;
-            if let Some(index) = active_transcript
-                && self.sidebar_visible
-                && self.sidebar_tab == SidebarTab::Transcript
-            {
-                self.transcript_scroll_handle.scroll_to_item(index);
+        // Auto-scroll the Transcript tab to the active cue only while the
+        // Transcript tab is actually visible; leaving the tab resets the
+        // cached cue so switching back re-syncs once.
+        if transcript_tracking_enabled(self.sidebar_visible, self.sidebar_tab) {
+            let transcript_position = {
+                let snapshot = self.controller.snapshot();
+                snapshot.position - snapshot.subtitle_delay
+            };
+            let transcript_query = self.transcript_filter.read(cx).value().to_string();
+            let active_transcript = self.controller.subtitle_document().and_then(|document| {
+                let active = document.active_cue_index(transcript_position)?;
+                let visible = document.search(&transcript_query);
+                visible.iter().position(|index| *index == active)
+            });
+            if active_transcript != self.last_active_transcript_cue {
+                self.last_active_transcript_cue = active_transcript;
+                if let Some(index) = active_transcript {
+                    self.transcript_scroll_handle.scroll_to_item(index);
+                }
+                dirty = true;
             }
-            dirty = true;
         }
 
         // --- Video Crop, Export & Danmaku ---
@@ -1115,9 +1126,15 @@ impl PlayerView {
         // 5. Auto-hide the HUD after the configured pointer inactivity.
         let hud_auto_hide =
             Duration::from_secs_f32(self.controller.config().appearance.hud_auto_hide_secs);
+        let has_source = self.controller.snapshot().source.is_some();
         if self.controls_visible
+            && has_source
             && !self.hud_hovered
+            && !self.title_bar_hovered
+            && !self.mini_player_hovered
             && self.open_menu.is_none()
+            && self.modal.is_none()
+            && self.context_menu.is_none()
             && !self.seek_dragging
             && !self.volume_dragging
             && now.duration_since(self.last_mouse_activity) >= hud_auto_hide
@@ -1180,35 +1197,47 @@ impl PlayerView {
                 .as_ref()
                 .and_then(|meta| meta.album.as_deref());
             let art_url = self.art_url.as_deref();
-            let snapshot = self.controller.snapshot().clone();
+            let snapshot = self.controller.snapshot();
             if self.controller.config().desktop_notifications {
-                let current_key = snapshot
-                    .source
+                let audio_only = snapshot
+                    .metadata
                     .as_ref()
-                    .map(|source| format!("{}\0{}", source.storage_uri(), snapshot.title.trim()));
-                if current_key.is_some() && current_key != self.last_notified_source {
-                    self.last_notified_source = current_key;
-                    let title = if snapshot.title.trim().is_empty() {
-                        snapshot
-                            .source
-                            .as_ref()
-                            .map(MediaSource::display_name)
-                            .unwrap_or_default()
-                    } else {
-                        snapshot.title.clone()
-                    };
-                    platform.notify_track_change(&title, artist, album);
+                    .is_some_and(|meta| !meta.has_video);
+                // Wait for local audio metadata/artwork loading so the first
+                // notification carries the artist/album instead of firing a
+                // filename-only notification and duplicating on load.
+                let ready = notification_is_ready(
+                    snapshot.status,
+                    audio_only,
+                    self.audio_path.is_some(),
+                    self.audio_metadata.is_some(),
+                );
+                if ready {
+                    let metadata_title = self
+                        .audio_metadata
+                        .as_ref()
+                        .and_then(|meta| meta.title.as_deref())
+                        .map(str::trim)
+                        .filter(|title| !title.is_empty());
+                    let snapshot_title = snapshot.title.trim();
+                    let title = metadata_title
+                        .or_else(|| (!snapshot_title.is_empty()).then_some(snapshot_title))
+                        .map(str::to_string)
+                        .or_else(|| snapshot.source.as_ref().map(MediaSource::display_name))
+                        .unwrap_or_default();
+                    let current_key = snapshot
+                        .source
+                        .as_ref()
+                        .map(|source| format!("{}\0{}", source.storage_uri(), title));
+                    if current_key.is_some() && current_key != self.last_notified_source {
+                        self.last_notified_source = current_key;
+                        platform.notify_track_change(&title, artist, album);
+                    }
                 }
             } else {
                 self.last_notified_source = None;
             }
-            platform.update(
-                &snapshot,
-                self.controller.playlist(),
-                artist,
-                album,
-                art_url,
-            );
+            platform.update(snapshot, self.controller.playlist(), artist, album, art_url);
         }
 
         if dirty {
@@ -1311,19 +1340,10 @@ impl PlayerView {
                 };
                 self.controller.set_repeat_mode(mode)
             }
-            PlatformCommand::SetShuffle(shuffle) => {
-                if shuffle {
-                    if repeat != RepeatMode::Shuffle {
-                        self.controller.set_repeat_mode(RepeatMode::Shuffle)
-                    } else {
-                        Vec::new()
-                    }
-                } else if repeat == RepeatMode::Shuffle {
-                    self.controller.set_repeat_mode(RepeatMode::RepeatAll)
-                } else {
-                    Vec::new()
-                }
-            }
+            PlatformCommand::SetShuffle(shuffle) => match shuffle_repeat_target(repeat, shuffle) {
+                Some(mode) => self.controller.set_repeat_mode(mode),
+                None => Vec::new(),
+            },
             PlatformCommand::OpenUri(uri) => {
                 let source = source_from_arg(&uri);
                 self.controller.open_source(source)
@@ -1404,6 +1424,7 @@ impl PlayerView {
         let mut playlists = Vec::new();
         // --- Video Crop, Export & Danmaku ---
         let mut danmaku_paths = Vec::new();
+        let mut lyrics_paths = Vec::new();
         for path in paths {
             if lumina_core::is_danmaku_path(&path) && path.is_file() {
                 danmaku_paths.push(path);
@@ -1413,6 +1434,8 @@ impl PlayerView {
                 directories.push(path);
             } else if is_subtitle_path(&path) {
                 subtitles.push(path);
+            } else if is_lyrics_path(&path) && path.is_file() {
+                lyrics_paths.push(path);
             } else {
                 media_files.push(path);
             }
@@ -1456,6 +1479,9 @@ impl PlayerView {
                         }
                     }
                 }
+                if let Some(path) = lyrics_paths.into_iter().next() {
+                    self.load_lyrics_from_path(path, cx);
+                }
                 return;
             }
             if had_source {
@@ -1472,6 +1498,9 @@ impl PlayerView {
                 for path in danmaku_paths {
                     self.load_danmaku_from_path(path, cx);
                 }
+            }
+            if let Some(path) = lyrics_paths.into_iter().next() {
+                self.load_lyrics_from_path(path, cx);
             }
             return;
         }
@@ -1548,6 +1577,38 @@ impl PlayerView {
 /// the database (rather than only surfacing an error OSD).
 pub(crate) fn library_scan_events_succeeded(events: &[ControllerEvent]) -> bool {
     events.contains(&ControllerEvent::LibraryChanged)
+}
+
+fn transcript_tracking_enabled(sidebar_visible: bool, tab: SidebarTab) -> bool {
+    sidebar_visible && tab == SidebarTab::Transcript
+}
+
+fn is_lyrics_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("lrc"))
+}
+
+/// Target repeat mode for MPRIS `SetShuffle`. Turning shuffle off returns to
+/// `RepeatMode::Off` rather than `RepeatAll`.
+fn shuffle_repeat_target(current: RepeatMode, shuffle: bool) -> Option<RepeatMode> {
+    if shuffle {
+        (current != RepeatMode::Shuffle).then_some(RepeatMode::Shuffle)
+    } else {
+        (current == RepeatMode::Shuffle).then_some(RepeatMode::Off)
+    }
+}
+
+/// Track-change notifications wait until media loading finished (stable title)
+/// and, for local audio, until metadata extraction finished so artist/album
+/// are available and no filename-only duplicate notification is sent.
+fn notification_is_ready(
+    status: PlaybackStatus,
+    audio_only: bool,
+    has_local_audio: bool,
+    metadata_loaded: bool,
+) -> bool {
+    status != PlaybackStatus::Loading && (!(audio_only && has_local_audio) || metadata_loaded)
 }
 
 fn paths_overlap(a: &Path, b: &Path) -> bool {
@@ -1631,6 +1692,69 @@ mod tests {
             Path::new("/media/movies/album"),
         );
         assert_eq!(inner_child, vec![1, 2]);
+    }
+
+    #[test]
+    fn transcript_tracking_requires_visible_transcript_tab() {
+        assert!(transcript_tracking_enabled(true, SidebarTab::Transcript));
+        assert!(!transcript_tracking_enabled(false, SidebarTab::Transcript));
+        assert!(!transcript_tracking_enabled(true, SidebarTab::History));
+    }
+
+    #[test]
+    fn dropped_lrc_files_are_classified_as_lyrics_not_media() {
+        assert!(is_lyrics_path(Path::new("/music/song.lrc")));
+        assert!(is_lyrics_path(Path::new("/music/SONG.LRC")));
+        assert!(!is_lyrics_path(Path::new("/music/song.flac")));
+        assert!(!is_lyrics_path(Path::new("/music/lrc")));
+    }
+
+    #[test]
+    fn mpris_set_shuffle_false_turns_shuffle_off_to_repeat_off() {
+        assert_eq!(
+            shuffle_repeat_target(RepeatMode::Shuffle, false),
+            Some(RepeatMode::Off)
+        );
+        assert_eq!(shuffle_repeat_target(RepeatMode::Off, false), None);
+        assert_eq!(
+            shuffle_repeat_target(RepeatMode::RepeatAll, true),
+            Some(RepeatMode::Shuffle)
+        );
+        assert_eq!(shuffle_repeat_target(RepeatMode::Shuffle, true), None);
+    }
+
+    #[test]
+    fn notifications_wait_for_stable_title_and_local_audio_metadata() {
+        assert!(!notification_is_ready(
+            PlaybackStatus::Loading,
+            false,
+            false,
+            true
+        ));
+        assert!(!notification_is_ready(
+            PlaybackStatus::Playing,
+            true,
+            true,
+            false
+        ));
+        assert!(notification_is_ready(
+            PlaybackStatus::Playing,
+            true,
+            true,
+            true
+        ));
+        assert!(notification_is_ready(
+            PlaybackStatus::Playing,
+            false,
+            false,
+            false
+        ));
+        assert!(notification_is_ready(
+            PlaybackStatus::Playing,
+            true,
+            false,
+            false
+        ));
     }
 
     #[test]

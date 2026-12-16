@@ -132,39 +132,43 @@ pub fn render_lyrics_bar(props: LyricsBarProps<'_>) -> AnyElement {
         i18n::translate(locale, Key::FetchOnlineLyrics)
     };
 
-    div()
+    let mut toolbar = div()
         .id("lyrics-toolbar")
         .flex()
         .flex_row()
         .flex_wrap()
         .items_center()
         .justify_center()
-        .gap(px(4.))
-        .child(lyrics_button(
-            "lyrics-offset-down",
-            i18n::translate(locale, Key::LyricsOffsetDownLabel),
-            false,
-            palette,
-            on_action.clone(),
-            LyricsBarAction::Offset(-0.5),
-        ))
-        .child(pill)
-        .child(lyrics_button(
-            "lyrics-offset-up",
-            i18n::translate(locale, Key::LyricsOffsetUpLabel),
-            false,
-            palette,
-            on_action.clone(),
-            LyricsBarAction::Offset(0.5),
-        ))
-        .child(lyrics_button(
-            "lyrics-save-offset",
-            i18n::translate(locale, Key::Save),
-            false,
-            palette,
-            on_action.clone(),
-            LyricsBarAction::Save,
-        ))
+        .gap(px(4.));
+    if show_offset_controls(props.lyrics) {
+        toolbar = toolbar
+            .child(lyrics_button(
+                "lyrics-offset-down",
+                i18n::translate(locale, Key::LyricsOffsetDownLabel),
+                false,
+                palette,
+                on_action.clone(),
+                LyricsBarAction::Offset(-0.5),
+            ))
+            .child(pill)
+            .child(lyrics_button(
+                "lyrics-offset-up",
+                i18n::translate(locale, Key::LyricsOffsetUpLabel),
+                false,
+                palette,
+                on_action.clone(),
+                LyricsBarAction::Offset(0.5),
+            ))
+            .child(lyrics_button(
+                "lyrics-save-offset",
+                i18n::translate(locale, Key::Save),
+                false,
+                palette,
+                on_action.clone(),
+                LyricsBarAction::Save,
+            ));
+    }
+    toolbar
         .child(lyrics_button(
             "lyrics-fetch-online",
             fetch_label,
@@ -174,6 +178,10 @@ pub fn render_lyrics_bar(props: LyricsBarProps<'_>) -> AnyElement {
             LyricsBarAction::FetchOnline,
         ))
         .into_any_element()
+}
+
+fn show_offset_controls(lyrics: Option<&Lyrics>) -> bool {
+    lyrics.is_some()
 }
 
 #[cfg(test)]
@@ -187,5 +195,18 @@ mod tests {
         assert_eq!(format_offset_label(0.5), "+0.5s");
         assert_eq!(format_offset_label(-1.5), "-1.5s");
         assert_eq!(format_offset_label(f64::NAN), "0.0s");
+    }
+
+    #[test]
+    fn offset_controls_require_loaded_lyrics() {
+        assert!(!show_offset_controls(None));
+        let lyrics = Lyrics {
+            lines: Vec::new(),
+            offset_secs: 0.0,
+            synced: false,
+            source: lumina_core::LyricsSource::ManualFile,
+            source_path: None,
+        };
+        assert!(show_offset_controls(Some(&lyrics)));
     }
 }

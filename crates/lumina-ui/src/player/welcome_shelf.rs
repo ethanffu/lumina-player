@@ -8,18 +8,23 @@ use super::*;
 use crate::theme::palette;
 
 impl PlayerView {
+    /// Refresh the cached Welcome shelf entries from SQLite.
+    pub(crate) fn reload_continue_watching(&mut self) {
+        self.continue_watching = self.controller.recent_in_progress(4);
+    }
+
     pub(super) fn render_continue_watching_shelf(
         &self,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let entries = self.controller.recent_in_progress(4);
+        let entries = &self.continue_watching;
         if entries.is_empty() {
             return None;
         }
         let locale = self.locale;
         let palette = palette(cx, &self.controller.config().appearance);
         let cards = entries
-            .into_iter()
+            .iter()
             .enumerate()
             .map(|(index, entry)| {
                 let source = entry.source();

@@ -44,6 +44,50 @@ pub(crate) fn save_fetched_lyrics_if_current(
 
 const STAGE_SINGLE_CLICK_DELAY: Duration = Duration::from_millis(400);
 
+/// Overlay/layer dismissed by Escape (highest priority first). Popup menus
+/// always close before leaving fullscreen, matching the command palette's
+/// `exit_fullscreen` shortcut behavior.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExitTarget {
+    ContextMenu,
+    OpenMenu,
+    Fullscreen,
+    Modal,
+    MiniPlayer,
+    Sidebar,
+    Stats,
+    None,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exit_target(
+    context_menu_open: bool,
+    open_menu_open: bool,
+    fullscreen: bool,
+    modal_open: bool,
+    mini_mode: bool,
+    sidebar_visible: bool,
+    show_stats: bool,
+) -> ExitTarget {
+    if context_menu_open {
+        ExitTarget::ContextMenu
+    } else if open_menu_open {
+        ExitTarget::OpenMenu
+    } else if fullscreen {
+        ExitTarget::Fullscreen
+    } else if modal_open {
+        ExitTarget::Modal
+    } else if mini_mode {
+        ExitTarget::MiniPlayer
+    } else if sidebar_visible {
+        ExitTarget::Sidebar
+    } else if show_stats {
+        ExitTarget::Stats
+    } else {
+        ExitTarget::None
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StageClickAction {
     ToggleFullscreen,
@@ -316,6 +360,8 @@ impl PlayerView {
     pub(crate) fn hide_to_tray(&mut self, window: &mut Window, _cx: &mut Context<Self>) {
         self.window_hidden_in_tray = true;
         self.controls_visible = false;
+        self.title_bar_hovered = false;
+        self.mini_player_hovered = false;
         window.minimize_window();
     }
 
@@ -407,6 +453,7 @@ impl PlayerView {
                 ControllerEvent::PlaylistChanged => forced = true,
                 ControllerEvent::HistoryChanged => {
                     self.history_dirty = true;
+                    self.reload_continue_watching();
                     if self.sidebar_visible && self.sidebar_tab == SidebarTab::History {
                         self.reload_history(cx);
                         forced = true;
@@ -659,39 +706,44 @@ impl PlayerView {
             let Some(path) = lumina_platform::dialog::pick_lyrics_file().await else {
                 return;
             };
-            let lyrics = std::fs::read(&path).ok().and_then(|bytes| {
-                let raw = decode_lyrics_bytes(&bytes);
-                parse_lrc(&raw, LyricsSource::ManualFile).map(|mut lyrics| {
-                    lyrics.source_path = Some(path.clone());
-                    lyrics
-                })
-            });
             let _ = this.update(cx, |this, cx| {
-                if let Some(lyrics) = lyrics {
-                    this.audio_lyrics = Some(lyrics);
-                    this.audio_lyrics_revision = this.audio_lyrics_revision.wrapping_add(1);
-                    this.show_lyrics = true;
-                    this.last_lyric_index = None;
-                    this.lyrics_scroll_handle.set_offset(point(px(0.), px(0.)));
-                    let name = path
-                        .file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| path.to_string_lossy().into_owned());
-                    this.osd
-                        .show(this.locale.fmt(Key::LyricsLoaded, &[&name]), Instant::now());
-                } else {
-                    this.osd.show(
-                        this.locale
-                            .fmt(Key::NoLyricsIn, &[&path.display().to_string()]),
-                        Instant::now(),
-                    );
-                }
-                this.controls_visible = true;
-                this.last_mouse_activity = Instant::now();
-                cx.notify();
+                this.load_lyrics_from_path(path, cx);
             });
         })
         .detach();
+    }
+
+    /// Parse and apply an external `.lrc` file to the current audio view.
+    pub(crate) fn load_lyrics_from_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let lyrics = std::fs::read(&path).ok().and_then(|bytes| {
+            let raw = decode_lyrics_bytes(&bytes);
+            parse_lrc(&raw, LyricsSource::ManualFile).map(|mut lyrics| {
+                lyrics.source_path = Some(path.clone());
+                lyrics
+            })
+        });
+        if let Some(lyrics) = lyrics {
+            self.audio_lyrics = Some(lyrics);
+            self.audio_lyrics_revision = self.audio_lyrics_revision.wrapping_add(1);
+            self.show_lyrics = true;
+            self.last_lyric_index = None;
+            self.lyrics_scroll_handle.set_offset(point(px(0.), px(0.)));
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.to_string_lossy().into_owned());
+            self.osd
+                .show(self.locale.fmt(Key::LyricsLoaded, &[&name]), Instant::now());
+        } else {
+            self.osd.show(
+                self.locale
+                    .fmt(Key::NoLyricsIn, &[&path.display().to_string()]),
+                Instant::now(),
+            );
+        }
+        self.controls_visible = true;
+        self.last_mouse_activity = Instant::now();
+        cx.notify();
     }
 
     // ------------------------------------------------------------------
@@ -1064,24 +1116,39 @@ impl PlayerView {
     }
 
     pub(super) fn action_exit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.context_menu.take().is_some() {
-            cx.notify();
-        } else if window.is_fullscreen() {
-            window.toggle_fullscreen();
-            self.show_controls(cx);
-        } else if self.open_menu.take().is_some() {
-            cx.notify();
-        } else if self.modal.is_some() {
-            self.close_modal(window, cx);
-        } else if self.mini_mode {
-            self.exit_mini_player(window, cx);
-        } else if self.sidebar_visible {
-            self.sidebar_visible = false;
-            self.clear_library_thumbnails(window);
-            cx.notify();
-        } else if self.show_stats {
-            self.show_stats = false;
-            cx.notify();
+        match exit_target(
+            self.context_menu.is_some(),
+            self.open_menu.is_some(),
+            window.is_fullscreen(),
+            self.modal.is_some(),
+            self.mini_mode,
+            self.sidebar_visible,
+            self.show_stats,
+        ) {
+            ExitTarget::ContextMenu => {
+                self.context_menu = None;
+                cx.notify();
+            }
+            ExitTarget::OpenMenu => {
+                self.open_menu = None;
+                cx.notify();
+            }
+            ExitTarget::Fullscreen => {
+                window.toggle_fullscreen();
+                self.show_controls(cx);
+            }
+            ExitTarget::Modal => self.close_modal(window, cx),
+            ExitTarget::MiniPlayer => self.exit_mini_player(window, cx),
+            ExitTarget::Sidebar => {
+                self.sidebar_visible = false;
+                self.clear_library_thumbnails(window);
+                cx.notify();
+            }
+            ExitTarget::Stats => {
+                self.show_stats = false;
+                cx.notify();
+            }
+            ExitTarget::None => {}
         }
     }
 
@@ -1130,6 +1197,34 @@ mod tests {
         assert_eq!(
             stage_click_action(1, false, true),
             StageClickAction::ConsumeMenu
+        );
+    }
+
+    #[test]
+    fn escape_closes_popup_menus_before_exiting_fullscreen() {
+        assert_eq!(
+            exit_target(false, true, true, false, false, false, false),
+            ExitTarget::OpenMenu
+        );
+        assert_eq!(
+            exit_target(true, true, true, false, false, false, false),
+            ExitTarget::ContextMenu
+        );
+        assert_eq!(
+            exit_target(false, false, true, false, false, false, false),
+            ExitTarget::Fullscreen
+        );
+        assert_eq!(
+            exit_target(false, false, false, false, false, true, true),
+            ExitTarget::Sidebar
+        );
+        assert_eq!(
+            exit_target(false, false, false, false, false, false, true),
+            ExitTarget::Stats
+        );
+        assert_eq!(
+            exit_target(false, false, false, false, false, false, false),
+            ExitTarget::None
         );
     }
 

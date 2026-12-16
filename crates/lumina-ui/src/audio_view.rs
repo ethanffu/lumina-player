@@ -209,6 +209,11 @@ fn status_row(snapshot: &PlayerSnapshot, locale: Locale) -> AnyElement {
         .into_any_element()
 }
 
+/// Hide the lyrics toggle when the track has no lyrics to show or hide.
+fn show_lyrics_toggle(lyrics: Option<&Lyrics>) -> bool {
+    lyrics.is_some()
+}
+
 fn toggle_lyrics_button(
     show_lyrics: bool,
     callback: Option<AudioCallback>,
@@ -463,12 +468,16 @@ pub fn render_audio_view(props: AudioViewProps<'_>) -> AnyElement {
     let lyrics_visible = props.lyrics.is_some() && props.show_lyrics;
     let art_size = if lyrics_visible { 220.0 } else { 280.0 };
     let artwork_el = artwork_element(props.artwork, metadata, art_size, props.palette);
-    let toggle = toggle_lyrics_button(
-        props.show_lyrics,
-        props.on_toggle_lyrics.clone(),
-        props.palette,
-        props.locale,
-    );
+    let toggle = show_lyrics_toggle(props.lyrics)
+        .then(|| {
+            toggle_lyrics_button(
+                props.show_lyrics,
+                props.on_toggle_lyrics.clone(),
+                props.palette,
+                props.locale,
+            )
+        })
+        .flatten();
     let favorite = favorite_button(
         snapshot.is_favorite,
         props.on_toggle_favorite.clone(),
@@ -721,6 +730,19 @@ mod tests {
             mime: None,
         };
         assert!(decode_artwork(&artwork).is_none());
+    }
+
+    #[test]
+    fn lyrics_toggle_is_hidden_without_loaded_lyrics() {
+        assert!(!show_lyrics_toggle(None));
+        let lyrics = Lyrics {
+            lines: Vec::new(),
+            offset_secs: 0.0,
+            synced: false,
+            source: lumina_core::LyricsSource::ManualFile,
+            source_path: None,
+        };
+        assert!(show_lyrics_toggle(Some(&lyrics)));
     }
 
     #[test]

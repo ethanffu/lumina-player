@@ -81,6 +81,25 @@ trait Notifications {
     ) -> zbus::Result<u32>;
 }
 
+/// Tracks the daemon's notification ID so subsequent track changes replace the
+/// previous bubble instead of stacking.
+#[derive(Debug, Default)]
+struct ReplacementId(u32);
+
+impl ReplacementId {
+    fn current(&self) -> u32 {
+        self.0
+    }
+
+    fn record_sent(&mut self, id: u32) {
+        self.0 = id;
+    }
+
+    fn record_failed(&mut self) {
+        self.0 = 0;
+    }
+}
+
 /// Background desktop notification worker. Never fails at startup.
 pub struct DesktopNotifier {
     tx: Option<UnboundedSender<TrackNotification>>,
@@ -151,11 +170,12 @@ fn worker(mut rx: UnboundedReceiver<TrackNotification>) {
                 return;
             }
         };
+        let mut replaces_id = ReplacementId::default();
         while let Some(notification) = rx.recv().await {
             let result = proxy
                 .notify(
                     &notification.app_name,
-                    0,
+                    replaces_id.current(),
                     &notification.icon,
                     &notification.summary,
                     &notification.body,
@@ -165,8 +185,14 @@ fn worker(mut rx: UnboundedReceiver<TrackNotification>) {
                 )
                 .await;
             match result {
-                Ok(id) => tracing::debug!(id, summary = %notification.summary, "desktop notification sent"),
-                Err(err) => tracing::debug!(%err, "desktop notification unavailable"),
+                Ok(id) => {
+                    replaces_id.record_sent(id);
+                    tracing::debug!(id, summary = %notification.summary, "desktop notification sent");
+                }
+                Err(err) => {
+                    replaces_id.record_failed();
+                    tracing::debug!(%err, "desktop notification unavailable");
+                }
             }
         }
     });
@@ -192,6 +218,18 @@ mod tests {
         let fallback = format_track_notification("   ", None, None);
         assert_eq!(fallback.summary, "Lumina Player");
         assert_eq!(fallback.body, "Now playing");
+    }
+
+    #[test]
+    fn replacement_id_tracks_daemon_ids_and_resets_after_failure() {
+        let mut state = ReplacementId::default();
+        assert_eq!(state.current(), 0);
+        state.record_sent(42);
+        assert_eq!(state.current(), 42);
+        state.record_sent(7);
+        assert_eq!(state.current(), 7);
+        state.record_failed();
+        assert_eq!(state.current(), 0);
     }
 
     #[test]

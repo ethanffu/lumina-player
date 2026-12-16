@@ -5,6 +5,7 @@ use gpui::{
 };
 use gpui_kit_assets::IconName;
 use lumina_core::{SleepTimerMode, format_duration};
+use std::time::Instant;
 
 use super::{BOOKMARK_COLOR, rgb, window_button};
 use crate::i18n::{self, Key};
@@ -134,6 +135,7 @@ pub fn render_title_bar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyE
     };
 
     div()
+        .id("title-bar")
         .absolute()
         .top_0()
         .left_0()
@@ -150,6 +152,12 @@ pub fn render_title_bar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyE
             linear_color_stop(hsla(0.0, 0.0, 0.0, 0.72), 0.0),
             linear_color_stop(hsla(0.0, 0.0, 0.0, 0.0), 1.0),
         ))
+        .on_hover(cx.listener(|this, hovered: &bool, _, _cx| {
+            this.title_bar_hovered = *hovered;
+            if *hovered {
+                this.last_mouse_activity = Instant::now();
+            }
+        }))
         .child(
             div()
                 .id("title-drag-region")

@@ -7,12 +7,37 @@ use gpui::{
     linear_gradient, px, relative, rgb, size,
 };
 use gpui_kit_assets::IconName;
-use lumina_core::{PlaybackStatus, PlayerSnapshot, format_duration};
+use lumina_core::{MediaSource, PlaybackStatus, PlayerSnapshot, format_duration};
+use std::time::Instant;
 
 use crate::i18n::Key;
 use crate::player::PlayerView;
 use crate::theme::{UiPalette, palette};
 use crate::video_canvas;
+
+/// Prefer embedded metadata title, then the controller snapshot title, and
+/// only fall back to the raw source display name when both are empty.
+fn preferred_audio_title(
+    metadata_title: Option<&str>,
+    snapshot_title: &str,
+    source_name: Option<&str>,
+) -> String {
+    if let Some(title) = metadata_title
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+    {
+        return title.to_string();
+    }
+    let snapshot_title = snapshot_title.trim();
+    if !snapshot_title.is_empty() {
+        return snapshot_title.to_string();
+    }
+    source_name
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .unwrap_or_default()
+}
 
 /// Width of the mini player video window.
 pub const MINI_VIDEO_WIDTH: f32 = 420.0;
@@ -294,6 +319,12 @@ fn render_video_mini(
         .on_mouse_move(cx.listener(|this, _: &gpui::MouseMoveEvent, _, cx| {
             this.on_mouse_activity(cx);
         }))
+        .on_hover(cx.listener(|this, hovered: &bool, _, _cx| {
+            this.mini_player_hovered = *hovered;
+            if *hovered {
+                this.last_mouse_activity = Instant::now();
+            }
+        }))
         .child(
             div()
                 .id("mini-video-stage")
@@ -309,6 +340,7 @@ fn render_video_mini(
 
     if controls {
         let top_bar = div()
+            .id("mini-video-top-bar")
             .absolute()
             .top_0()
             .left_0()
@@ -330,6 +362,7 @@ fn render_video_mini(
             )
             .child(render_controls_header(view, palette, Some(title), cx));
         let bottom = div()
+            .id("mini-video-bottom-bar")
             .absolute()
             .bottom_0()
             .left_0()
@@ -397,11 +430,12 @@ fn render_audio_mini(
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
     let metadata = view.audio_metadata.as_ref();
-    let title = metadata
-        .and_then(|meta| meta.title.clone())
-        .filter(|text| !text.trim().is_empty())
-        .or_else(|| snapshot.source.as_ref().map(|source| source.display_name()))
-        .unwrap_or_else(|| snapshot.title.clone());
+    let source_name = snapshot.source.as_ref().map(MediaSource::display_name);
+    let title = preferred_audio_title(
+        metadata.and_then(|meta| meta.title.as_deref()),
+        &snapshot.title,
+        source_name.as_deref(),
+    );
     let title = if title.trim().is_empty() {
         view.locale.fmt(Key::Unknown, &[])
     } else {
@@ -464,6 +498,12 @@ fn render_audio_mini(
         .border_1()
         .border_color(palette.accent_border)
         .text_color(rgb(0xffffff))
+        .on_hover(cx.listener(|this, hovered: &bool, _, _cx| {
+            this.mini_player_hovered = *hovered;
+            if *hovered {
+                this.last_mouse_activity = Instant::now();
+            }
+        }))
         .child(header)
         .child(
             div()
@@ -591,5 +631,22 @@ mod tests {
             size(px(400.), px(124.))
         );
         assert_eq!(mini_window_size(false, None), size(px(400.), px(124.)));
+    }
+
+    #[test]
+    fn audio_mini_title_prefers_snapshot_over_raw_source_name() {
+        assert_eq!(
+            preferred_audio_title(Some("Tagged"), "Snapshot", Some("raw.flac")),
+            "Tagged"
+        );
+        assert_eq!(
+            preferred_audio_title(None, "Snapshot Title", Some("raw.flac")),
+            "Snapshot Title"
+        );
+        assert_eq!(
+            preferred_audio_title(Some("   "), "  ", Some("raw.flac")),
+            "raw.flac"
+        );
+        assert_eq!(preferred_audio_title(None, "", None), "");
     }
 }
