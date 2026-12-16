@@ -93,6 +93,12 @@ impl PlayerView {
                     modal.opensubtitles_api_key_input.update(cx, |state, cx| {
                         state.set_placeholder(placeholder, window, cx);
                     });
+                    // --- Video Crop, Export & Danmaku ---
+                    let placeholder =
+                        i18n::translate(locale, Key::DanmakuBlocklistPlaceholder).to_string();
+                    modal.danmaku_blocklist_input.update(cx, |state, cx| {
+                        state.set_placeholder(placeholder, window, cx);
+                    });
                 }
                 Modal::GlobalSearch(modal) => {
                     let placeholder = i18n::translate(locale, Key::GlobalSearchPlaceholder);
@@ -114,6 +120,28 @@ impl PlayerView {
                 Modal::MediaInfo => {}
                 Modal::SaveShaderPreset(modal) => {
                     let placeholder = i18n::translate(locale, Key::SaveShaderPresetPlaceholder);
+                    modal.input.update(cx, |state, cx| {
+                        state.set_placeholder(placeholder, window, cx);
+                    });
+                }
+                // --- Video Crop, Export & Danmaku ---
+                Modal::ExportClip(modal) => {
+                    let placeholder = "0.00";
+                    for input in [&modal.start_input, &modal.end_input] {
+                        input.update(cx, |state, cx| {
+                            state.set_placeholder(placeholder, window, cx);
+                        });
+                    }
+                }
+                // --- Profiles & Workflow ---
+                Modal::CommandPalette(modal) => {
+                    let placeholder = i18n::translate(locale, Key::CommandPalettePlaceholder);
+                    modal.input.update(cx, |state, cx| {
+                        state.set_placeholder(placeholder, window, cx);
+                    });
+                }
+                Modal::SaveProfile(modal) => {
+                    let placeholder = i18n::translate(locale, Key::SaveProfilePlaceholder);
                     modal.input.update(cx, |state, cx| {
                         state.set_placeholder(placeholder, window, cx);
                     });
@@ -839,6 +867,17 @@ impl PlayerView {
             dirty = true;
         }
 
+        // --- Video Crop, Export & Danmaku ---
+        if self.pump_danmaku(cx) {
+            dirty = true;
+        }
+
+        // --- Profiles & Workflow ---
+        // 3c. Hold-to-2x temporary speed activation/restore.
+        if self.tick_hold_space(now, window, cx) {
+            dirty = true;
+        }
+
         // 4. OSD expiry.
         if self.osd.tick(now) {
             dirty = true;
@@ -1054,8 +1093,12 @@ impl PlayerView {
         let mut directories = Vec::new();
         let mut subtitles = Vec::new();
         let mut playlists = Vec::new();
+        // --- Video Crop, Export & Danmaku ---
+        let mut danmaku_paths = Vec::new();
         for path in paths {
-            if is_playlist_path(&path) && path.is_file() {
+            if lumina_core::is_danmaku_path(&path) && path.is_file() {
+                danmaku_paths.push(path);
+            } else if is_playlist_path(&path) && path.is_file() {
                 playlists.push(path);
             } else if path.is_dir() {
                 directories.push(path);
@@ -1087,6 +1130,23 @@ impl PlayerView {
         }
 
         if media_sources.is_empty() {
+            // --- Video Crop, Export & Danmaku ---
+            if !danmaku_paths.is_empty() {
+                self.apply_and_show(events, cx);
+                if had_source {
+                    for path in danmaku_paths {
+                        self.load_danmaku_from_path(path, cx);
+                    }
+                } else {
+                    self.osd.show(
+                        i18n::translate(self.locale, Key::OpenMediaBeforeDanmaku),
+                        Instant::now(),
+                    );
+                    self.controls_visible = true;
+                    cx.notify();
+                }
+                return;
+            }
             if subtitles.is_empty() {
                 return;
             }
@@ -1116,6 +1176,10 @@ impl PlayerView {
             }
         }
         self.apply_and_show(events, cx);
+        // --- Video Crop, Export & Danmaku ---
+        if let Some(path) = danmaku_paths.into_iter().next() {
+            self.load_danmaku_from_path(path, cx);
+        }
     }
 
     // ------------------------------------------------------------------
@@ -1156,6 +1220,10 @@ impl PlayerView {
             if let Some(previous) = self.audio_artwork.take() {
                 let _ = window.drop_image(previous);
             }
+        }
+        // --- Video Crop, Export & Danmaku ---
+        if let Some(cancel) = self.active_export_cancel.take() {
+            cancel.store(true, std::sync::atomic::Ordering::SeqCst);
         }
         self.thumbnail_service.shutdown();
         self.controller.shutdown();

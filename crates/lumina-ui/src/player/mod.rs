@@ -162,10 +162,19 @@ pub struct PlayerView {
     pub(crate) transcript_scroll_handle: ScrollHandle,
     pub(crate) last_active_transcript_cue: Option<usize>,
     pub(crate) pending_subtitle_search_modal: bool,
+    // --- Video Crop, Export & Danmaku ---
+    pub(crate) danmaku: crate::danmaku_overlay::DanmakuOverlayState,
+    pub(crate) active_export_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    // --- Profiles & Workflow ---
+    pub(crate) hold_space: hold_speed::HoldSpaceState,
+    _hold_interceptor: Subscription,
 }
 
 mod actions;
 mod pump;
+// --- Profiles & Workflow ---
+mod hold_speed;
+mod welcome_shelf;
 
 impl PlayerView {
     pub fn new(
@@ -271,6 +280,19 @@ impl PlayerView {
             true
         });
 
+        // --- Profiles & Workflow ---
+        let weak_hold = cx.weak_entity();
+        let hold_interceptor = cx.intercept_keystrokes(move |event, window, cx| {
+            let handled = weak_hold
+                .update(cx, |this, cx| {
+                    this.handle_hold_space_key_down(&event.keystroke, window, cx)
+                })
+                .unwrap_or(false);
+            if handled {
+                cx.stop_propagation();
+            }
+        });
+
         let view = Self {
             controller,
             frames,
@@ -360,6 +382,12 @@ impl PlayerView {
             transcript_scroll_handle: ScrollHandle::new(),
             last_active_transcript_cue: None,
             pending_subtitle_search_modal: false,
+            // --- Video Crop, Export & Danmaku ---
+            danmaku: crate::danmaku_overlay::DanmakuOverlayState::new(),
+            active_export_cancel: None,
+            // --- Profiles & Workflow ---
+            hold_space: hold_speed::HoldSpaceState::default(),
+            _hold_interceptor: hold_interceptor,
         };
 
         focus_handle.focus(window, cx);
@@ -543,6 +571,8 @@ impl PlayerView {
                         }),
                     )
                     .child(canvas)
+                    // --- Video Crop, Export & Danmaku ---
+                    .children(self.render_danmaku_overlay())
                     .into_any_element()
             }
             Some(_) => {
@@ -787,6 +817,10 @@ impl PlayerView {
                     .child(self.locale.fmt(Key::WelcomeLastSession, &[&title])),
             );
         }
+        // --- Profiles & Workflow ---
+        if let Some(shelf) = self.render_continue_watching_shelf(cx) {
+            column = column.child(shelf);
+        }
 
         div()
             .size_full()
@@ -817,6 +851,8 @@ impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Keep the audio view state fresh even before the pump's first tick.
         self.sync_audio_view(window);
+        // --- Video Crop, Export & Danmaku ---
+        self.sync_danmaku_overlay(window);
 
         let snapshot = self.snapshot();
         let controls_visible = self.controls_visible;
@@ -846,6 +882,8 @@ impl Render for PlayerView {
             controls::render_menu(self, cx)
         };
         let skip_pill = self.render_skip_pill(palette, cx);
+        // --- Profiles & Workflow ---
+        let hold_pill = self.render_hold_speed_pill(palette);
         let mono_font = cx.theme().mono_font_family.to_string();
         let ui_font = cx.theme().font_family.to_string();
         let stats = if self.show_stats && !mini_mode {
@@ -928,6 +966,10 @@ impl Render for PlayerView {
                     this.close_modal(window, cx);
                     cx.stop_propagation();
                 }
+            }))
+            // --- Profiles & Workflow ---
+            .on_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _window, cx| {
+                this.handle_hold_space_key_up(event, cx);
             }))
             .on_drop(
                 cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
@@ -1158,10 +1200,26 @@ impl Render for PlayerView {
                 let events = this.controller.toggle_sentence_repeat();
                 this.apply_and_show(events, cx);
             }))
+            // --- Video Crop, Export & Danmaku ---
+            .on_action(cx.listener(|this, _: &CycleVideoCrop, _, cx| {
+                let events = this.controller.cycle_video_crop();
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleDanmaku, _, cx| {
+                this.action_toggle_danmaku(cx);
+            }))
             .on_action(cx.listener(|this, _: &Quit, window, cx| {
                 this.shutdown(Some(window));
                 window.remove_window();
                 cx.quit();
+            }))
+            // --- Profiles & Workflow ---
+            .on_action(cx.listener(|this, _: &CycleProfile, _, cx| {
+                let events = this.controller.cycle_profile();
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenCommandPalette, window, cx| {
+                this.open_command_palette_modal(window, cx);
             }))
             .child(if mini_mode {
                 div()
@@ -1172,6 +1230,8 @@ impl Render for PlayerView {
                     .overflow_hidden()
                     .children(mini_el)
                     .children(osd_el)
+                    // --- Profiles & Workflow ---
+                    .children(hold_pill)
                     .children(buffering)
                     .into_any_element()
             } else {
@@ -1193,6 +1253,8 @@ impl Render for PlayerView {
                             .children(title_bar)
                             .children(hud)
                             .children(menu)
+                            // --- Profiles & Workflow ---
+                            .children(hold_pill)
                             .children(skip_pill)
                             .children(stats)
                             .children(osd_el)

@@ -3619,6 +3619,7 @@ dependencies = [
  "crossbeam-channel",
  "directories",
  "encoding_rs",
+ "image",
  "lofty",
  "rusqlite",
  "serde",

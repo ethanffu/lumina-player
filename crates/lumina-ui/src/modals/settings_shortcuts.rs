@@ -61,6 +61,12 @@ pub(crate) const ACTION_LABELS: &[(&str, &str)] = &[
     ("skip_chapter", "Skip Intro / Outro Chapter"),
     // --- Subtitle Study Tools ---
     ("toggle_sentence_repeat", "Toggle Sentence Repeat"),
+    // --- Video Crop, Export & Danmaku ---
+    ("cycle_video_crop", "Cycle Video Crop"),
+    ("toggle_danmaku", "Toggle Danmaku"),
+    // --- Profiles & Workflow ---
+    ("cycle_profile", "Cycle Playback Profile"),
+    ("open_command_palette", "Command Palette"),
 ];
 
 pub(crate) fn render_shortcuts_tab(

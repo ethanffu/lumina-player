@@ -25,7 +25,7 @@ use lumina_core::{
     AudioConfig, AudioDeviceInfo, AudioEqualizer, AudioNormalization, ChapterInfo, Config,
     CoreError, DeinterlaceMode, HwDecMode, MediaStats, NetworkConfig, PlaybackBackend,
     PlaybackCommand, PlaybackEvent, SubtitleConfig, ToneMappingMode, TrackInfo, VideoAdjustments,
-    VideoConfig, VideoTransform, clamp_speed, clamp_volume,
+    VideoConfig, VideoCropMode, VideoTransform, clamp_speed, clamp_volume,
 };
 use parking_lot::Mutex;
 
@@ -39,7 +39,9 @@ use filters::{
     apply_audio_norm_filter, apply_glsl_shaders, interpolation_tscale, interpolation_video_sync,
     network_options, startup_language_options,
 };
-pub use filters::{build_audio_eq_filter, build_audio_norm_filter, encode_bgra_frame};
+pub use filters::{
+    build_audio_eq_filter, build_audio_norm_filter, build_video_crop_filter, encode_bgra_frame,
+};
 
 const OBS_PAUSE: u64 = 1;
 const OBS_TIME_POS: u64 = 2;
@@ -400,6 +402,9 @@ struct EngineState {
     audio_delay: f64,
     // --- Subtitle Study Tools ---
     last_external_subtitle: Option<std::path::PathBuf>,
+    // --- Video Crop, Export & Danmaku ---
+    video_crop: VideoCropMode,
+    auto_crop_pending: bool,
 }
 
 impl EngineState {
@@ -431,6 +436,9 @@ impl EngineState {
             audio_delay: 0.0,
             // --- Subtitle Study Tools ---
             last_external_subtitle: None,
+            // --- Video Crop, Export & Danmaku ---
+            video_crop: VideoCropMode::Off,
+            auto_crop_pending: false,
         }
     }
 }
@@ -861,6 +869,18 @@ fn engine_thread(
                 }
                 None => break,
             }
+        }
+
+        // 2b. Resolve auto-crop metadata into a concrete numeric crop filter.
+        // --- Video Crop, Export & Danmaku ---
+        if state.media_loaded
+            && state.has_video
+            && state.video_crop == VideoCropMode::AutoDetect
+            && state.auto_crop_pending
+            && filters::resolve_auto_crop(&mpv, &event_hub)
+        {
+            state.auto_crop_pending = false;
+            state.force_redraw = true;
         }
 
         // 3. Publish the in-flight PBO frame once its DMA grace period elapsed.

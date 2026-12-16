@@ -73,6 +73,18 @@ pub async fn pick_lyrics_file() -> Option<PathBuf> {
     Some(file.path().to_path_buf())
 }
 
+// --- Video Crop, Export & Danmaku ---
+/// Pick a local danmaku file (`.xml` / `.json`). Returns `None` when cancelled.
+pub async fn pick_danmaku_file() -> Option<PathBuf> {
+    let file = rfd::AsyncFileDialog::new()
+        .set_title("Load Danmaku")
+        .add_filter("Danmaku files", &["xml", "json"])
+        .add_filter("All files", &["*"])
+        .pick_file()
+        .await?;
+    Some(file.path().to_path_buf())
+}
+
 /// Pick an M3U/M3U8 playlist file. Returns `None` when cancelled.
 pub async fn pick_playlist_file() -> Option<PathBuf> {
     let file = rfd::AsyncFileDialog::new()

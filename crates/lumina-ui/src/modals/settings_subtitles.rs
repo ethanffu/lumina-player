@@ -592,5 +592,180 @@ pub(crate) fn render_subtitles_tab(
                 .text_color(TEXT_MUTED)
                 .child(i18n::translate(locale, Key::SettingsOpenSubtitlesHint)),
         )
+        // --- Video Crop, Export & Danmaku ---
+        .child(section_label(i18n::translate(locale, Key::DanmakuOverlay)))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .py(px(2.))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(TEXT)
+                        .child(i18n::translate(locale, Key::DanmakuEnable)),
+                )
+                .child(
+                    Switch::new("settings-danmaku-enabled")
+                        .checked(settings.danmaku_enabled)
+                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                            if let Some(Modal::Settings(settings)) = &mut this.modal {
+                                settings.danmaku_enabled = *checked;
+                            }
+                            cx.notify();
+                        })),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .py(px(2.))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(TEXT)
+                        .child(i18n::translate(locale, Key::DanmakuAutoDiscover)),
+                )
+                .child(
+                    Switch::new("settings-danmaku-auto-discover")
+                        .checked(settings.danmaku_auto_discover)
+                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                            if let Some(Modal::Settings(settings)) = &mut this.modal {
+                                settings.danmaku_auto_discover = *checked;
+                            }
+                            cx.notify();
+                        })),
+                ),
+        )
+        .child(section_label(i18n::translate(locale, Key::DanmakuOpacity)))
+        .child(
+            div().flex().flex_row().flex_wrap().gap(px(6.)).children(
+                [0.35_f32, 0.6, 0.85, 1.0]
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .map(|(index, opacity)| {
+                        let selected = (settings.danmaku_opacity - opacity).abs() < 0.02;
+                        choice_button(
+                            ("settings-danmaku-opacity", index),
+                            format!("{:.0}%", opacity * 100.0),
+                            selected,
+                            palette,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(Modal::Settings(settings)) = &mut this.modal {
+                                settings.danmaku_opacity = opacity;
+                            }
+                            cx.notify();
+                        }))
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+        )
+        .child(section_label(i18n::translate(
+            locale,
+            Key::DanmakuFontScale,
+        )))
+        .child(
+            div().flex().flex_row().flex_wrap().gap(px(6.)).children(
+                [0.75_f32, 1.0, 1.25, 1.5, 2.0]
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .map(|(index, scale)| {
+                        let selected = (settings.danmaku_font_scale - scale).abs() < 0.02;
+                        choice_button(
+                            ("settings-danmaku-scale", index),
+                            format!("{:.0}%", scale * 100.0),
+                            selected,
+                            palette,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(Modal::Settings(settings)) = &mut this.modal {
+                                settings.danmaku_font_scale = scale;
+                            }
+                            cx.notify();
+                        }))
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+        )
+        .child(section_label(i18n::translate(locale, Key::DanmakuRegion)))
+        .child(
+            div().flex().flex_row().flex_wrap().gap(px(6.)).children(
+                lumina_core::DanmakuRegion::ALL
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .map(|(index, region)| {
+                        let selected = settings.danmaku_region == region;
+                        choice_button(
+                            ("settings-danmaku-region", index),
+                            i18n::danmaku_region_label(locale, region),
+                            selected,
+                            palette,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(Modal::Settings(settings)) = &mut this.modal {
+                                settings.danmaku_region = region;
+                            }
+                            cx.notify();
+                        }))
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+        )
+        .child(section_label(i18n::translate(
+            locale,
+            Key::DanmakuScrollDuration,
+        )))
+        .child(
+            div().flex().flex_row().flex_wrap().gap(px(6.)).children(
+                [4.0_f64, 6.0, 8.0, 10.0, 12.0]
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .map(|(index, duration)| {
+                        let selected = (settings.danmaku_scroll_duration - duration).abs() < 0.1;
+                        choice_button(
+                            ("settings-danmaku-scroll", index),
+                            format!("{duration:.0}s"),
+                            selected,
+                            palette,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(Modal::Settings(settings)) = &mut this.modal {
+                                settings.danmaku_scroll_duration = duration;
+                            }
+                            cx.notify();
+                        }))
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+        )
+        .child(section_label(i18n::translate(
+            locale,
+            Key::DanmakuBlocklist,
+        )))
+        .child(
+            div().w_full().child(
+                Input::new(&settings.danmaku_blocklist_input)
+                    .w_full()
+                    .cleanable(true),
+            ),
+        )
+        .child(
+            div()
+                .text_size(px(10.5))
+                .text_color(TEXT_MUTED)
+                .child(i18n::translate(locale, Key::DanmakuBlocklistHint)),
+        )
         .into_any_element()
 }

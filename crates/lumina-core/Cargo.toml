@@ -24,6 +24,7 @@ crossbeam-channel.workspace = true
 encoding_rs.workspace = true
 # --- Subtitle Study Tools ---
 ureq.workspace = true
+image.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

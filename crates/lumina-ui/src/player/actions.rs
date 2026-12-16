@@ -151,6 +151,42 @@ impl PlayerView {
                 ControllerEvent::SleepTimerTriggeredQuit => {
                     forced = true;
                 }
+                // --- Profiles & Workflow ---
+                ControllerEvent::SleepTimerTriggeredSuspend => {
+                    forced = true;
+                    cx.spawn(async move |this, cx| {
+                        let result = lumina_platform::power::suspend().await;
+                        if let Err(err) = result {
+                            let _ = this.update(cx, |this, cx| {
+                                let message = this
+                                    .locale
+                                    .fmt(Key::PowerSuspendFailed, &[&err.to_string()]);
+                                this.osd.show(message, Instant::now());
+                                this.controls_visible = true;
+                                this.last_mouse_activity = Instant::now();
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .detach();
+                }
+                ControllerEvent::SleepTimerTriggeredLockScreen => {
+                    forced = true;
+                    cx.spawn(async move |this, cx| {
+                        let result = lumina_platform::power::lock_screen().await;
+                        if let Err(err) = result {
+                            let _ = this.update(cx, |this, cx| {
+                                let message =
+                                    this.locale.fmt(Key::PowerLockFailed, &[&err.to_string()]);
+                                this.osd.show(message, Instant::now());
+                                this.controls_visible = true;
+                                this.last_mouse_activity = Instant::now();
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .detach();
+                }
             }
         }
         if state_changed {
