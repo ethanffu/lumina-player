@@ -8,17 +8,19 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError};
 use lumina_backend_mpv::{EngineConfig, MpvBackend, RendererKind, ThumbnailService, VideoFrame};
 use lumina_core::{
     AspectRatio, AudioChannelMix, AudioEqPreset, AudioEqualizer, AudioNormalization, Config,
-    ContactSheetGrid, DeinterlaceMode, EofReason, ExportFormat, ExportRequest, GaplessAudioMode,
-    HwDecMode, MediaSource, NetworkConfig, PlaybackBackend, PlaybackCommand, PlaybackEvent,
-    PlaybackStatus, ReplayGainMode, ScreenshotMode, StreamQuality, SubtitleConfig, ToneMappingMode,
-    TrackType, VideoAdjustments, VideoCropMode, VideoRotation, VideoTransform,
-    contact_sheet_dimensions, detect_ffmpeg_binary, run_contact_sheet_export, run_ffmpeg_export,
+    ContactSheetGrid, ControllerEvent, DeinterlaceMode, EofReason, ExportFormat, ExportRequest,
+    GaplessAudioMode, HwDecMode, LibraryDb, MediaSource, NetworkConfig, PlaybackBackend,
+    PlaybackCommand, PlaybackController, PlaybackEvent, PlaybackStatus, ReplayGainMode,
+    ScreenshotMode, StreamQuality, SubtitleConfig, ToneMappingMode, TrackType, VideoAdjustments,
+    VideoCropMode, VideoRotation, VideoTransform, contact_sheet_dimensions, detect_ffmpeg_binary,
+    run_contact_sheet_export, run_ffmpeg_export,
 };
 
 fn init_tracing() {
@@ -134,7 +136,6 @@ fn generate_subtitle_video(path: &Path, subtitle: &Path) {
             "srt",
             "-disposition:s:0",
             "default",
-            "-shortest",
         ])
         .arg(path)
         .status()
@@ -2326,5 +2327,84 @@ fn embedded_subtitle_emits_live_cue_events_from_muxed_mkv() {
         )
     })
     .expect("ActiveSubtitleCueChanged clear after cue end");
+    backend.shutdown();
+}
+
+#[test]
+fn embedded_subtitle_repeat_applies_sub_delay_once_with_headless_mpv() {
+    init_tracing();
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let subtitle = dir.path().join("delay_source.srt");
+    std::fs::write(&subtitle, "1\n00:00:00,400 --> 00:00:02,400\nDelayed cue\n").unwrap();
+    let video = dir.path().join("delayed.mkv");
+    generate_subtitle_video(&video, &subtitle);
+    std::fs::remove_file(&subtitle).unwrap();
+
+    let mut engine_config = headless_engine_config(&Config::default());
+    engine_config.initial_viewport = (160, 90);
+    engine_config.force_software_renderer = true;
+    let backend = Arc::new(MpvBackend::spawn(engine_config).expect("spawn mpv backend"));
+    let events = backend.subscribe_events();
+    let db = LibraryDb::open_in_memory().unwrap();
+    let mut controller = PlaybackController::new(backend.clone(), db, Config::default());
+    controller.load_playlist_and_play(vec![MediaSource::LocalPath(video)], 0);
+
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let mut delay_set = false;
+    let mut toggled = false;
+    while Instant::now() < deadline && !toggled {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match events.recv_timeout(remaining) {
+            Ok(event) => {
+                let is_media_loaded = matches!(event, PlaybackEvent::MediaLoaded(_));
+                let _ = controller.handle_backend_event(event);
+                if is_media_loaded && !delay_set {
+                    controller.set_subtitle_delay(0.5);
+                    delay_set = true;
+                }
+                let snapshot = controller.snapshot();
+                if snapshot.live_subtitle_text.as_deref() == Some("Delayed cue")
+                    && let (Some(start), Some(end)) = (
+                        snapshot.live_subtitle_start_secs,
+                        snapshot.live_subtitle_end_secs,
+                    )
+                {
+                    assert!(
+                        (start - 0.4).abs() < 0.2,
+                        "raw live cue start must not include sub-delay: {start}"
+                    );
+                    assert!(
+                        (end - 2.4).abs() < 0.2,
+                        "raw live cue end must not include sub-delay: {end}"
+                    );
+                    let events = controller.toggle_sentence_repeat();
+                    assert!(events.iter().any(|event| matches!(
+                        event,
+                        ControllerEvent::Osd(message) if message.contains("Sentence repeat")
+                    )));
+                    let snapshot = controller.snapshot();
+                    assert!(snapshot.sentence_repeat);
+                    let a = snapshot.ab_loop_a.expect("A-B loop A");
+                    let b = snapshot.ab_loop_b.expect("A-B loop B");
+                    assert!(
+                        (a - (start + 0.5)).abs() < 1e-6,
+                        "delay must be applied exactly once to loop start: {a}"
+                    );
+                    assert!(
+                        (b - (end + 0.5)).abs() < 1e-6,
+                        "delay must be applied exactly once to loop end: {b}"
+                    );
+                    toggled = true;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    assert!(delay_set, "MediaLoaded should set the subtitle delay");
+    assert!(toggled, "live embedded subtitle cue was not observed");
     backend.shutdown();
 }

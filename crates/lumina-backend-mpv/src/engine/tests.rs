@@ -1039,27 +1039,37 @@ fn stale_mpv_events_are_dropped_until_expected_start_file() {
 }
 
 #[test]
-fn live_subtitle_cue_updates_sanitize_timings_and_clear_only_on_change() {
+fn live_subtitle_cue_updates_defer_until_flush_and_sanitize_timings() {
     let hub = EventHub::new();
     let events = hub.subscribe();
     let mut state = EngineState::new(&EngineConfig::default());
+    assert!(!state.live_subtitle_dirty);
     state.media_loaded = true;
 
-    state.set_live_subtitle_text(Some("Hello".into()), &hub);
-    state.set_live_subtitle_start(Some(1.0), &hub);
-    state.set_live_subtitle_end(Some(2.5), &hub);
+    state.set_live_subtitle_text(Some("Hello".into()));
+    state.set_live_subtitle_start(Some(1.0));
+    state.set_live_subtitle_end(Some(2.5));
+    assert!(
+        events.try_iter().next().is_none(),
+        "subtitle property setters must not publish before drain flush"
+    );
+    state.flush_live_subtitle_cue(&hub);
     let published: Vec<_> = events.try_iter().collect();
     assert_eq!(
-        published.last(),
-        Some(&PlaybackEvent::ActiveSubtitleCueChanged {
+        published,
+        vec![PlaybackEvent::ActiveSubtitleCueChanged {
             text: Some("Hello".into()),
             start_secs: Some(1.0),
             end_secs: Some(2.5),
-        })
+        }]
     );
+    // A clean flush is a no-op.
+    state.flush_live_subtitle_cue(&hub);
+    assert!(events.try_iter().next().is_none());
 
     // Invalid timings are normalized away instead of being emitted.
-    state.set_live_subtitle_end(Some(f64::NAN), &hub);
+    state.set_live_subtitle_end(Some(f64::NAN));
+    state.flush_live_subtitle_cue(&hub);
     let last = events.try_iter().last().expect("invalid timing change");
     assert_eq!(
         last,
@@ -1070,12 +1080,13 @@ fn live_subtitle_cue_updates_sanitize_timings_and_clear_only_on_change() {
         }
     );
     // end <= start and non-finite values never produce a valid interval.
-    state.set_live_subtitle_end(Some(1.0), &hub);
+    state.set_live_subtitle_end(Some(1.0));
+    state.set_live_subtitle_start(Some(f64::INFINITY));
+    state.flush_live_subtitle_cue(&hub);
     assert!(events.try_iter().last().is_none());
-    state.set_live_subtitle_start(Some(f64::INFINITY), &hub);
-    assert!(events.try_iter().last().is_none());
-    state.set_live_subtitle_start(Some(2.0), &hub);
-    state.set_live_subtitle_end(Some(2.0), &hub);
+    state.set_live_subtitle_start(Some(2.0));
+    state.set_live_subtitle_end(Some(2.0));
+    state.flush_live_subtitle_cue(&hub);
     assert!(events.try_iter().all(|event| !matches!(
         event,
         PlaybackEvent::ActiveSubtitleCueChanged {
@@ -1085,10 +1096,40 @@ fn live_subtitle_cue_updates_sanitize_timings_and_clear_only_on_change() {
         }
     )));
 
-    // Clearing emits a single empty cue event.
-    state.set_live_subtitle_start(Some(1.0), &hub);
-    state.set_live_subtitle_end(Some(2.0), &hub);
+    // Timing-only support: no text but a valid cue interval is still emitted.
+    state.set_live_subtitle_text(None);
+    state.set_live_subtitle_start(Some(2.0));
+    state.set_live_subtitle_end(Some(3.0));
+    state.flush_live_subtitle_cue(&hub);
+    assert_eq!(
+        events.try_iter().collect::<Vec<_>>(),
+        vec![PlaybackEvent::ActiveSubtitleCueChanged {
+            text: None,
+            start_secs: Some(2.0),
+            end_secs: Some(3.0),
+        }]
+    );
+
+    // Repeated identical text with changed timestamps still publishes.
+    state.set_live_subtitle_text(Some("Hello".into()));
+    state.set_live_subtitle_start(Some(1.0));
+    state.set_live_subtitle_end(Some(2.0));
+    state.flush_live_subtitle_cue(&hub);
     let _: Vec<_> = events.try_iter().collect();
+    state.set_live_subtitle_text(Some("Hello".into()));
+    state.set_live_subtitle_end(Some(4.0));
+    state.set_live_subtitle_start(Some(2.0));
+    state.flush_live_subtitle_cue(&hub);
+    assert_eq!(
+        events.try_iter().collect::<Vec<_>>(),
+        vec![PlaybackEvent::ActiveSubtitleCueChanged {
+            text: Some("Hello".into()),
+            start_secs: Some(2.0),
+            end_secs: Some(4.0),
+        }]
+    );
+
+    // Clearing emits a single empty cue event.
     state.clear_live_subtitle_cue(&hub);
     let last = events.try_iter().last().expect("clear event");
     assert_eq!(
@@ -1104,14 +1145,118 @@ fn live_subtitle_cue_updates_sanitize_timings_and_clear_only_on_change() {
 }
 
 #[test]
+fn reordered_adjacent_live_subtitle_updates_publish_only_coherent_cue() {
+    let hub = EventHub::new();
+    let events = hub.subscribe();
+    let mut state = EngineState::new(&EngineConfig::default());
+    state.media_loaded = true;
+
+    // Cue A=[1,2] published.
+    state.set_live_subtitle_text(Some("A".into()));
+    state.set_live_subtitle_start(Some(1.0));
+    state.set_live_subtitle_end(Some(2.0));
+    state.flush_live_subtitle_cue(&hub);
+    assert_eq!(
+        events.try_iter().collect::<Vec<_>>(),
+        vec![PlaybackEvent::ActiveSubtitleCueChanged {
+            text: Some("A".into()),
+            start_secs: Some(1.0),
+            end_secs: Some(2.0),
+        }]
+    );
+
+    // Adjacent cue B=[2,4] arrives with end first: no [1,4] snapshot leaks.
+    state.set_live_subtitle_end(Some(4.0));
+    assert!(events.try_iter().next().is_none());
+    state.set_live_subtitle_text(Some("B".into()));
+    assert!(events.try_iter().next().is_none());
+    state.set_live_subtitle_start(Some(2.0));
+    assert!(events.try_iter().next().is_none());
+    state.flush_live_subtitle_cue(&hub);
+    assert_eq!(
+        events.try_iter().collect::<Vec<_>>(),
+        vec![PlaybackEvent::ActiveSubtitleCueChanged {
+            text: Some("B".into()),
+            start_secs: Some(2.0),
+            end_secs: Some(4.0),
+        }]
+    );
+
+    // Next adjacent cue C=[4,6] arrives text first: no B text with C timing
+    // or C text with B timing leaks.
+    state.set_live_subtitle_text(Some("C".into()));
+    assert!(events.try_iter().next().is_none());
+    state.set_live_subtitle_end(Some(6.0));
+    assert!(events.try_iter().next().is_none());
+    state.set_live_subtitle_start(Some(4.0));
+    assert!(events.try_iter().next().is_none());
+    state.flush_live_subtitle_cue(&hub);
+    assert_eq!(
+        events.try_iter().collect::<Vec<_>>(),
+        vec![PlaybackEvent::ActiveSubtitleCueChanged {
+            text: Some("C".into()),
+            start_secs: Some(4.0),
+            end_secs: Some(6.0),
+        }]
+    );
+}
+
+#[test]
+fn gap_clear_and_recovery_live_subtitle_updates_coalesce() {
+    let hub = EventHub::new();
+    let events = hub.subscribe();
+    let mut state = EngineState::new(&EngineConfig::default());
+    state.media_loaded = true;
+
+    state.set_live_subtitle_text(Some("Gap".into()));
+    state.set_live_subtitle_start(Some(1.0));
+    state.set_live_subtitle_end(Some(2.0));
+    state.flush_live_subtitle_cue(&hub);
+    let _: Vec<_> = events.try_iter().collect();
+
+    // Gap clear arrives reordered: only one empty cue event on flush.
+    state.set_live_subtitle_end(None);
+    state.set_live_subtitle_text(None);
+    state.set_live_subtitle_start(None);
+    assert!(events.try_iter().next().is_none());
+    state.flush_live_subtitle_cue(&hub);
+    assert_eq!(
+        events.try_iter().collect::<Vec<_>>(),
+        vec![PlaybackEvent::ActiveSubtitleCueChanged {
+            text: None,
+            start_secs: None,
+            end_secs: None,
+        }]
+    );
+    state.flush_live_subtitle_cue(&hub);
+    assert!(events.try_iter().next().is_none());
+
+    // Recovery cue arrives in another order and publishes one coherent cue.
+    state.set_live_subtitle_start(Some(5.0));
+    state.set_live_subtitle_text(Some("Back".into()));
+    state.set_live_subtitle_end(Some(7.0));
+    assert!(events.try_iter().next().is_none());
+    state.flush_live_subtitle_cue(&hub);
+    assert_eq!(
+        events.try_iter().collect::<Vec<_>>(),
+        vec![PlaybackEvent::ActiveSubtitleCueChanged {
+            text: Some("Back".into()),
+            start_secs: Some(5.0),
+            end_secs: Some(7.0),
+        }]
+    );
+}
+
+#[test]
 fn end_file_clears_live_subtitle_cue_before_end_event() {
     let hub = EventHub::new();
     let events = hub.subscribe();
     let mut state = EngineState::new(&EngineConfig::default());
     state.media_loaded = true;
-    state.set_live_subtitle_text(Some("Line".into()), &hub);
-    state.set_live_subtitle_start(Some(1.0), &hub);
-    state.set_live_subtitle_end(Some(2.0), &hub);
+    state.set_live_subtitle_text(Some("Line".into()));
+    state.set_live_subtitle_start(Some(1.0));
+    state.set_live_subtitle_end(Some(2.0));
+    state.flush_live_subtitle_cue(&hub);
     let _: Vec<_> = events.try_iter().collect();
 
     handle_end_file(

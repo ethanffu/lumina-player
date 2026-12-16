@@ -56,6 +56,27 @@ pub(super) fn drain_mpv_events(
         }
         handle_raw_mpv_event(mpv, state, event, event_hub);
     }
+    // Coalesce subtitle property changes from this drain and read all cue
+    // fields from mpv together so reordered adjacent updates never expose a
+    // mixed text/timing snapshot.
+    refresh_live_subtitle_cue(mpv, state, event_hub);
+}
+
+fn refresh_live_subtitle_cue(
+    mpv: &Mpv,
+    state: &mut EngineState,
+    event_hub: &EventHub<PlaybackEvent>,
+) {
+    if !state.live_subtitle_dirty {
+        return;
+    }
+    let text = mpv.get_property::<String>("sub-text").ok();
+    let start = mpv.get_property::<f64>("sub-start").ok();
+    let end = mpv.get_property::<f64>("sub-end").ok();
+    state.set_live_subtitle_text(text);
+    state.set_live_subtitle_start(start);
+    state.set_live_subtitle_end(end);
+    state.flush_live_subtitle_cue(event_hub);
 }
 
 /// Decide whether a raw libmpv event belongs to the current load generation.
@@ -343,7 +364,7 @@ fn handle_property_change(
             } else {
                 None
             };
-            state.set_live_subtitle_text(text, event_hub);
+            state.set_live_subtitle_text(text);
         }
         OBS_SUB_START
             if matches!(
@@ -359,7 +380,7 @@ fn handle_property_change(
             } else {
                 None
             };
-            state.set_live_subtitle_start(start, event_hub);
+            state.set_live_subtitle_start(start);
         }
         OBS_SUB_END
             if matches!(
@@ -375,7 +396,7 @@ fn handle_property_change(
             } else {
                 None
             };
-            state.set_live_subtitle_end(end, event_hub);
+            state.set_live_subtitle_end(end);
         }
         OBS_EOF_REACHED if property.format == sys::mpv_format_MPV_FORMAT_FLAG => {
             // With keep-open=yes mpv keeps the last frame on screen and

@@ -478,6 +478,7 @@ struct EngineState {
     live_subtitle_text: Option<String>,
     live_subtitle_start: Option<f64>,
     live_subtitle_end: Option<f64>,
+    live_subtitle_dirty: bool,
     published_subtitle_cue: ActiveSubtitleCue,
     // --- Video Crop, Export & Danmaku ---
     video_crop: VideoCropMode,
@@ -535,6 +536,7 @@ impl EngineState {
             live_subtitle_text: None,
             live_subtitle_start: None,
             live_subtitle_end: None,
+            live_subtitle_dirty: false,
             published_subtitle_cue: ActiveSubtitleCue::default(),
             // --- Video Crop, Export & Danmaku ---
             video_crop: VideoCropMode::Off,
@@ -576,22 +578,27 @@ impl EngineState {
         }
     }
 
-    fn set_live_subtitle_text(
-        &mut self,
-        text: Option<String>,
-        event_hub: &EventHub<PlaybackEvent>,
-    ) {
+    fn set_live_subtitle_text(&mut self, text: Option<String>) {
         self.live_subtitle_text = text.filter(|text| !text.is_empty());
-        self.publish_live_subtitle_cue(event_hub);
+        self.live_subtitle_dirty = true;
     }
 
-    fn set_live_subtitle_start(&mut self, start: Option<f64>, event_hub: &EventHub<PlaybackEvent>) {
+    fn set_live_subtitle_start(&mut self, start: Option<f64>) {
         self.live_subtitle_start = sanitize_subtitle_time(start);
-        self.publish_live_subtitle_cue(event_hub);
+        self.live_subtitle_dirty = true;
     }
 
-    fn set_live_subtitle_end(&mut self, end: Option<f64>, event_hub: &EventHub<PlaybackEvent>) {
+    fn set_live_subtitle_end(&mut self, end: Option<f64>) {
         self.live_subtitle_end = sanitize_subtitle_time(end);
+        self.live_subtitle_dirty = true;
+    }
+
+    /// Publish at most one coherent cue snapshot per mpv event drain.
+    fn flush_live_subtitle_cue(&mut self, event_hub: &EventHub<PlaybackEvent>) {
+        if !self.live_subtitle_dirty {
+            return;
+        }
+        self.live_subtitle_dirty = false;
         self.publish_live_subtitle_cue(event_hub);
     }
 
@@ -599,6 +606,7 @@ impl EngineState {
         self.live_subtitle_text = None;
         self.live_subtitle_start = None;
         self.live_subtitle_end = None;
+        self.live_subtitle_dirty = false;
         self.publish_live_subtitle_cue(event_hub);
     }
 }
