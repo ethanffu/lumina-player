@@ -475,6 +475,7 @@ impl PlayerView {
                     }
                 }
                 ControllerEvent::FavoritesChanged => {
+                    self.sync_favorite_uris();
                     self.favorites_dirty = true;
                     if self.sidebar_visible && self.sidebar_tab == SidebarTab::Favorites {
                         self.reload_favorites(cx);

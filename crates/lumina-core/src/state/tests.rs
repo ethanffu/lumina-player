@@ -1384,6 +1384,35 @@ fn saved_playlist_workflow() {
 }
 
 #[test]
+fn saved_playlist_track_starts_at_selected_index() {
+    let mut h = Harness::new(config());
+    let sources = vec![
+        MediaSource::Uri("https://x/one.mp4".into()),
+        MediaSource::Uri("https://x/two.mp4".into()),
+    ];
+    h.controller.load_playlist_and_play(sources, 0);
+    let events = h.controller.save_queue_as_playlist("Mix");
+    assert!(events.contains(&ControllerEvent::SavedPlaylistsChanged));
+    let id = h.controller.saved_playlists()[0].id;
+    let _ = h.drain_commands();
+
+    let events = h.controller.load_saved_playlist_track(id, 1);
+    assert!(events.contains(&ControllerEvent::PlaylistChanged));
+    assert_eq!(h.controller.playlist().len(), 2);
+    assert_eq!(h.controller.playlist().current_index(), Some(1));
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::Load {
+            source: MediaSource::Uri("https://x/two.mp4".into()),
+            start_position_secs: None,
+        })
+    );
+
+    let events = h.controller.load_saved_playlist_track(id, 9);
+    assert!(events.iter().any(|e| matches!(e, ControllerEvent::Osd(_))));
+}
+
+#[test]
 fn m3u_import_and_export_through_controller() {
     let dir = tempfile::tempdir().unwrap();
     let a = media_file(dir.path(), "a.mp4");

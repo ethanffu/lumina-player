@@ -15,6 +15,15 @@ use lumina_core::{
 use crate::i18n::{self, Key};
 use crate::player::PlayerView;
 
+fn danmaku_load_result_is_current(
+    current_token: u64,
+    expected_token: u64,
+    current_key: Option<&str>,
+    expected_key: &str,
+) -> bool {
+    current_token == expected_token && current_key == Some(expected_key)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct LayoutKey {
     width_bits: u32,
@@ -195,6 +204,7 @@ impl PlayerView {
                     snapshot.source.as_ref().map(MediaSource::storage_uri),
                 )
             };
+            self.danmaku_load_token = self.danmaku_load_token.wrapping_add(1);
             self.danmaku.clear();
             self.danmaku.media_source = source.clone();
             self.danmaku.media_key = key.clone();
@@ -260,6 +270,9 @@ impl PlayerView {
         manual: bool,
         cx: &mut Context<Self>,
     ) {
+        let load_token = self.danmaku_load_token.wrapping_add(1);
+        self.danmaku_load_token = load_token;
+        let expected_key = media_key.clone();
         cx.spawn(async move |this, cx| {
             let load_path = path.clone();
             let result = cx
@@ -273,7 +286,12 @@ impl PlayerView {
                     .source
                     .as_ref()
                     .map(MediaSource::storage_uri);
-                if current_key.as_deref() != Some(media_key.as_str()) {
+                if !danmaku_load_result_is_current(
+                    this.danmaku_load_token,
+                    load_token,
+                    current_key.as_deref(),
+                    expected_key.as_str(),
+                ) {
                     return;
                 }
                 match result {
@@ -370,5 +388,33 @@ impl PlayerView {
             self.danmaku.invalidate_layout();
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_or_old_source_danmaku_loads_are_rejected() {
+        assert!(danmaku_load_result_is_current(
+            2,
+            2,
+            Some("file:///a.mp4"),
+            "file:///a.mp4"
+        ));
+        assert!(!danmaku_load_result_is_current(
+            1,
+            2,
+            Some("file:///a.mp4"),
+            "file:///a.mp4"
+        ));
+        assert!(!danmaku_load_result_is_current(
+            2,
+            2,
+            Some("file:///b.mp4"),
+            "file:///a.mp4"
+        ));
+        assert!(!danmaku_load_result_is_current(2, 2, None, "file:///a.mp4"));
     }
 }

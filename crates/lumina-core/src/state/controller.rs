@@ -3927,6 +3927,15 @@ impl PlaybackController {
     }
 
     pub fn load_saved_playlist(&mut self, playlist_id: i64) -> Vec<ControllerEvent> {
+        self.load_saved_playlist_track(playlist_id, 0)
+    }
+
+    /// Load a saved playlist into the queue and start at `position`.
+    pub fn load_saved_playlist_track(
+        &mut self,
+        playlist_id: i64,
+        position: usize,
+    ) -> Vec<ControllerEvent> {
         let items = match self.db.playlist_items(playlist_id) {
             Ok(items) => items,
             Err(err) => {
@@ -3938,8 +3947,11 @@ impl PlaybackController {
         if items.is_empty() {
             return vec![ControllerEvent::Osd("Playlist is empty".into())];
         }
+        if position >= items.len() {
+            return vec![ControllerEvent::Osd("Playlist item not found".into())];
+        }
         self.state.playlist.set_items(items);
-        let mut events = self.load_index(0, true);
+        let mut events = self.load_index(position, true);
         events.push(ControllerEvent::Osd("Loaded playlist".into()));
         events
     }

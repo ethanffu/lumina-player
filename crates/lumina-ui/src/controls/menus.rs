@@ -2,8 +2,8 @@ use std::time::Instant;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, FontWeight, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, hsla, px,
+    AnyElement, ClickEvent, Context, Div, FontWeight, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, StatefulInteractiveElement, Styled, Window, div, hsla, px,
 };
 use gpui_component::switch::Switch;
 use gpui_kit_assets::IconName;
@@ -97,6 +97,10 @@ fn small_pill(id: impl Into<gpui::ElementId>, label: &'static str) -> gpui::Stat
 
 fn eq_preset_label(locale: crate::i18n::Locale, preset: AudioEqPreset) -> &'static str {
     i18n::eq_preset_label(locale, preset)
+}
+
+fn sleep_timer_can_extend(mode: SleepTimerMode) -> bool {
+    matches!(mode, SleepTimerMode::Duration { .. })
 }
 
 /// Render the currently open popup menu (speed / audio / subtitles), anchored
@@ -2520,22 +2524,24 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                                 .flex()
                                 .flex_row()
                                 .gap(px(6.))
-                                .child(
-                                    chip_button(
-                                        "sleep-extend-15",
-                                        i18n::translate(locale, Key::SleepTimerExtend15),
-                                        false,
-                                        palette,
+                                .when(sleep_timer_can_extend(timer.mode), |el| {
+                                    el.child(
+                                        chip_button(
+                                            "sleep-extend-15",
+                                            i18n::translate(locale, Key::SleepTimerExtend15),
+                                            false,
+                                            palette,
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                let events =
+                                                    this.controller.extend_sleep_timer(15 * 60);
+                                                this.apply_and_show(events, cx);
+                                            }),
+                                        ),
                                     )
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            let events =
-                                                this.controller.extend_sleep_timer(15 * 60);
-                                            this.apply_and_show(events, cx);
-                                        },
-                                    )),
-                                )
+                                })
                                 .child(
                                     chip_button(
                                         "sleep-cancel",
@@ -2658,6 +2664,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
     }
 
     let panel = div()
+        .id("hud-menu-panel")
         .absolute()
         .bottom(px(104.))
         .right(px(14.))
@@ -2672,6 +2679,15 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
         .border_color(hsla(0.0, 0.0, 1.0, 0.14))
         .shadow_2xl()
         .on_scroll(|_, _, cx| cx.stop_propagation())
+        .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.stop_propagation()))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
+        )
         .child(
             div()
                 .id("menu-scroll")
@@ -2684,4 +2700,18 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                 .children(rows),
         );
     Some(panel.into_any_element())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sleep_timer_extension_only_applies_to_duration_timers() {
+        assert!(sleep_timer_can_extend(SleepTimerMode::Duration {
+            remaining_secs: 60
+        }));
+        assert!(!sleep_timer_can_extend(SleepTimerMode::EndOfFile));
+        assert!(!sleep_timer_can_extend(SleepTimerMode::Off));
+    }
 }

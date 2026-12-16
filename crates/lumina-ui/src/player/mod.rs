@@ -147,6 +147,7 @@ pub struct PlayerView {
     last_notified_source: Option<String>,
     last_watched_folders: Vec<PathBuf>,
     pub(crate) favorites: Vec<FavoriteEntry>,
+    pub(crate) favorite_uris: std::collections::HashSet<String>,
     pub(crate) favorites_filter: gpui::Entity<InputState>,
     _favorites_filter_subscription: Subscription,
     favorites_dirty: bool,
@@ -204,6 +205,7 @@ pub struct PlayerView {
     pub(crate) subtitle_operation_token: u64,
     // --- Video Crop, Export & Danmaku ---
     pub(crate) danmaku: crate::danmaku_overlay::DanmakuOverlayState,
+    pub(crate) danmaku_load_token: u64,
     pub(crate) active_export_cancels: Vec<Arc<std::sync::atomic::AtomicBool>>,
     // --- Profiles & Workflow ---
     pub(crate) hold_space: hold_speed::HoldSpaceState,
@@ -320,10 +322,13 @@ impl PlayerView {
             InputState::new(window, cx)
                 .placeholder(i18n::translate(initial_locale, Key::LibraryTagPlaceholder))
         });
-        let library_tag_input_sub = cx.subscribe(
+        let library_tag_input_sub = cx.subscribe_in(
             &library_tag_input,
-            |_this, _, _: &gpui_component::input::InputEvent, cx| {
-                cx.notify();
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.submit_library_tag(window, cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
             },
         );
 
@@ -370,6 +375,7 @@ impl PlayerView {
         });
 
         let continue_watching = controller.recent_in_progress(4);
+        let favorite_uris = sidebar::favorite_uri_set(controller.favorites(""));
         let mut view = Self {
             controller,
             frames,
@@ -441,6 +447,7 @@ impl PlayerView {
             last_notified_source: None,
             last_watched_folders: Vec::new(),
             favorites: Vec::new(),
+            favorite_uris,
             favorites_filter,
             _favorites_filter_subscription: favorites_filter_sub,
             favorites_dirty: true,
@@ -499,6 +506,7 @@ impl PlayerView {
             subtitle_operation_token: 0,
             // --- Video Crop, Export & Danmaku ---
             danmaku: crate::danmaku_overlay::DanmakuOverlayState::new(),
+            danmaku_load_token: 0,
             active_export_cancels: Vec::new(),
             // --- Profiles & Workflow ---
             hold_space: hold_speed::HoldSpaceState::default(),
@@ -1119,7 +1127,13 @@ impl Render for PlayerView {
             None
         } else {
             self.context_menu.as_ref().map(|menu| {
-                context_menu::render_context_menu(self, menu, window.viewport_size(), cx)
+                context_menu::render_context_menu(
+                    self,
+                    menu,
+                    window.viewport_size(),
+                    window.is_fullscreen(),
+                    cx,
+                )
             })
         };
         let buffering = snapshot.buffering.then(|| {

@@ -3,6 +3,8 @@
 //! Colours come from the gpui-component theme so the drawer follows the
 //! system light/dark appearance while the video HUD stays dark.
 
+use std::collections::HashSet;
+
 use gpui::prelude::*;
 use gpui::{
     AnyElement, ClickEvent, Context, Div, FontWeight, Hsla, IntoElement, ParentElement, Pixels,
@@ -12,7 +14,7 @@ use gpui_component::input::Input;
 use gpui_component::{ActiveTheme, Sizable};
 use gpui_kit_assets::IconName;
 use lumina_core::{
-    FavoriteEntry, HistoryEntry, LibraryItem, LibrarySortBy, MediaKind, PlaylistItem,
+    FavoriteEntry, HistoryEntry, LibraryItem, LibrarySortBy, MediaKind, MediaSource, PlaylistItem,
     PlaylistRecord, QueueSortBy, RepeatMode, format_duration,
 };
 
@@ -52,6 +54,57 @@ impl Render for DragGhost {
 /// Width of the slide-out drawer in logical pixels.
 pub fn sidebar_width() -> Pixels {
     px(344.)
+}
+
+/// Build the set of currently favorited URIs from stored entries.
+pub(crate) fn favorite_uri_set(
+    entries: impl IntoIterator<Item = FavoriteEntry>,
+) -> HashSet<String> {
+    entries.into_iter().map(|favorite| favorite.uri).collect()
+}
+
+/// Resolve a Library sort-pill click, toggling the active Name / Duration
+/// direction between ascending and descending.
+pub(crate) fn next_library_sort(current: LibrarySortBy, clicked: LibrarySortBy) -> LibrarySortBy {
+    match clicked {
+        LibrarySortBy::TitleAsc => {
+            if current == LibrarySortBy::TitleAsc {
+                LibrarySortBy::TitleDesc
+            } else {
+                LibrarySortBy::TitleAsc
+            }
+        }
+        LibrarySortBy::DurationDesc => {
+            if current == LibrarySortBy::DurationDesc {
+                LibrarySortBy::DurationAsc
+            } else {
+                LibrarySortBy::DurationDesc
+            }
+        }
+        other => other,
+    }
+}
+
+/// Sources to queue for Favorites Play All (the currently filtered list).
+pub(crate) fn favorite_play_all_sources(favorites: &[FavoriteEntry]) -> Vec<MediaSource> {
+    favorites
+        .iter()
+        .map(FavoriteEntry::source)
+        .collect::<Vec<_>>()
+}
+
+pub(crate) fn favorite_heart_icon(is_favorite: bool) -> IconName {
+    if is_favorite {
+        IconName::Heart
+    } else {
+        IconName::HeartOff
+    }
+}
+
+impl PlayerView {
+    pub(crate) fn sync_favorite_uris(&mut self) {
+        self.favorite_uris = favorite_uri_set(self.controller.favorites(""));
+    }
 }
 
 /// Active tab in the sidebar.
@@ -793,6 +846,7 @@ fn render_saved_tab(
                         .pb(px(6.))
                         .children(items.into_iter().enumerate().map(|(position, item)| {
                             div()
+                                .id(("saved-item-row", position))
                                 .flex()
                                 .flex_row()
                                 .items_center()
@@ -800,6 +854,14 @@ fn render_saved_tab(
                                 .px(px(4.))
                                 .py(px(2.))
                                 .rounded_md()
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(colors.hover))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                    cx.stop_propagation();
+                                    let events =
+                                        this.controller.load_saved_playlist_track(id, position);
+                                    this.apply_and_show(events, cx);
+                                }))
                                 .child(
                                     div()
                                         .flex_1()
@@ -1079,6 +1141,7 @@ fn render_library_item_row(
     index: usize,
     colors: &SidebarPalette,
     locale: Locale,
+    is_favorite: bool,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
     let title = if item.title.trim().is_empty() {
@@ -1174,9 +1237,13 @@ fn render_library_item_row(
         .child(
             small_action(
                 ("library-item-favorite", index),
-                IconName::Heart,
+                favorite_heart_icon(is_favorite),
                 colors.subtle,
-                colors.accent,
+                if is_favorite {
+                    colors.accent
+                } else {
+                    colors.muted_fg
+                },
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
                 cx.stop_propagation();
@@ -1380,7 +1447,7 @@ fn render_library_tab(
             .child(i18n::translate(locale, key))
             .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
                 cx.stop_propagation();
-                this.library_sort = sort;
+                this.library_sort = next_library_sort(this.library_sort, sort);
                 this.reload_library(cx);
                 cx.notify();
             }))
@@ -1464,7 +1531,16 @@ fn render_library_tab(
         let rows = items
             .iter()
             .enumerate()
-            .map(|(index, item)| render_library_item_row(item, index, colors, locale, cx))
+            .map(|(index, item)| {
+                render_library_item_row(
+                    item,
+                    index,
+                    colors,
+                    locale,
+                    view.favorite_uris.contains(&item.uri),
+                    cx,
+                )
+            })
             .collect::<Vec<_>>();
         div()
             .id("library-scroll")
@@ -1626,12 +1702,7 @@ fn render_favorites_tab(
             colors,
             cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
-                let sources = this
-                    .controller
-                    .favorites("")
-                    .into_iter()
-                    .map(|favorite| favorite.source())
-                    .collect::<Vec<_>>();
+                let sources = favorite_play_all_sources(&this.favorites);
                 if sources.is_empty() {
                     return;
                 }
@@ -1816,4 +1887,76 @@ pub fn render_sidebar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyEle
         )
         .child(body)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn favorite(uri: &str, title: &str) -> FavoriteEntry {
+        FavoriteEntry {
+            uri: uri.to_string(),
+            title: title.to_string(),
+            media_kind: MediaKind::Audio,
+            added_at: 0,
+        }
+    }
+
+    #[test]
+    fn sort_pills_toggle_active_name_and_duration_directions() {
+        assert_eq!(
+            next_library_sort(LibrarySortBy::TitleAsc, LibrarySortBy::TitleAsc),
+            LibrarySortBy::TitleDesc
+        );
+        assert_eq!(
+            next_library_sort(LibrarySortBy::TitleDesc, LibrarySortBy::TitleAsc),
+            LibrarySortBy::TitleAsc
+        );
+        assert_eq!(
+            next_library_sort(LibrarySortBy::RecentlyAdded, LibrarySortBy::TitleAsc),
+            LibrarySortBy::TitleAsc
+        );
+        assert_eq!(
+            next_library_sort(LibrarySortBy::DurationDesc, LibrarySortBy::DurationDesc),
+            LibrarySortBy::DurationAsc
+        );
+        assert_eq!(
+            next_library_sort(LibrarySortBy::DurationAsc, LibrarySortBy::DurationDesc),
+            LibrarySortBy::DurationDesc
+        );
+        assert_eq!(
+            next_library_sort(LibrarySortBy::TitleAsc, LibrarySortBy::RecentlyAdded),
+            LibrarySortBy::RecentlyAdded
+        );
+    }
+
+    #[test]
+    fn favorite_uri_set_only_contains_stored_favorites() {
+        let uris = favorite_uri_set(vec![
+            favorite("file:///a.flac", "A"),
+            favorite("file:///b.flac", "B"),
+        ]);
+        assert!(uris.contains("file:///a.flac"));
+        assert!(uris.contains("file:///b.flac"));
+        assert!(!uris.contains("file:///c.flac"));
+        assert_eq!(uris.len(), 2);
+    }
+
+    #[test]
+    fn favorite_play_all_uses_only_the_provided_filtered_entries() {
+        let filtered = vec![
+            favorite("file:///a.flac", "A"),
+            favorite("file:///b.flac", "B"),
+        ];
+        let sources = favorite_play_all_sources(&filtered);
+        assert_eq!(sources.len(), 2);
+        assert_eq!(sources[0].display_name(), "a.flac");
+        assert_eq!(sources[1].display_name(), "b.flac");
+    }
+
+    #[test]
+    fn favorite_heart_reflects_membership() {
+        assert_eq!(favorite_heart_icon(true), IconName::Heart);
+        assert_eq!(favorite_heart_icon(false), IconName::HeartOff);
+    }
 }

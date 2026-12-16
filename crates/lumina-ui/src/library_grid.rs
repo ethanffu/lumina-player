@@ -751,7 +751,10 @@ pub(crate) fn render_library_filter_controls(
                 cx.stop_propagation();
                 if this.library_grid.mode != target {
                     this.library_grid.mode = target;
-                    if target == LibraryViewMode::List {
+                    if target == LibraryViewMode::Grid {
+                        this.library_grouping = crate::library_groups::LibraryGrouping::Items;
+                        this.expanded_library_group = None;
+                    } else {
                         this.clear_library_thumbnails(window);
                     }
                     cx.notify();
@@ -906,7 +909,6 @@ fn render_tag_popover(
                 .into_any_element()
         })
         .collect::<Vec<_>>();
-    let add_uri = uri.clone();
     div()
         .id(("library-tag-popover", item.id as usize))
         .flex()
@@ -943,20 +945,9 @@ fn render_tag_popover(
                         .text_color(colors.accent)
                         .cursor_pointer()
                         .child(IconName::Plus)
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             cx.stop_propagation();
-                            let tag = this.library_tag_input.read(cx).value().trim().to_string();
-                            if !tag.is_empty()
-                                && let Err(err) = this.controller.db().add_tag(&add_uri, &tag)
-                            {
-                                tracing::warn!(%err, "failed to add media tag");
-                            }
-                            this.library_tag_input.update(cx, |state, cx| {
-                                state.set_value(String::new(), window, cx);
-                            });
-                            this.library_dirty = true;
-                            this.reload_library(cx);
-                            cx.notify();
+                            this.submit_library_tag(window, cx);
                         })),
                 ),
         )
@@ -964,6 +955,34 @@ fn render_tag_popover(
             el.child(div().flex().flex_col().gap(px(2.)).children(tag_rows))
         })
         .into_any_element()
+}
+
+fn normalized_tag_input(raw: &str) -> Option<String> {
+    let tag = raw.trim();
+    (!tag.is_empty()).then(|| tag.to_string())
+}
+
+impl PlayerView {
+    /// Submit the Library tag popover input (Enter or the add button).
+    pub(crate) fn submit_library_tag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.library_tag_input.read(cx).value().to_string();
+        let submission = self
+            .library_grid
+            .tag_popover_uri
+            .clone()
+            .zip(normalized_tag_input(&raw));
+        if let Some((uri, tag)) = submission {
+            if let Err(err) = self.controller.db().add_tag(&uri, &tag) {
+                tracing::warn!(%err, "failed to add media tag");
+            }
+            self.library_dirty = true;
+            self.reload_library(cx);
+        }
+        self.library_tag_input.update(cx, |state, cx| {
+            state.set_value(String::new(), window, cx);
+        });
+        cx.notify();
+    }
 }
 
 fn render_grid_card(
@@ -1168,6 +1187,10 @@ fn render_grid_card(
     card.into_any_element()
 }
 
+fn grid_row_spacer_needed(row_len: usize) -> bool {
+    row_len == 1
+}
+
 /// Render the 2-column poster grid content for the Library tab.
 pub(crate) fn render_library_grid(
     view: &PlayerView,
@@ -1180,19 +1203,27 @@ pub(crate) fn render_library_grid(
         .chunks(2)
         .enumerate()
         .map(|(row_index, chunk)| {
-            div()
-                .flex()
-                .flex_row()
-                .items_start()
-                .gap(px(6.))
-                .children(chunk.iter().enumerate().map(|(column, item)| {
+            let mut cells = chunk
+                .iter()
+                .enumerate()
+                .map(|(column, item)| {
                     let index = row_index * 2 + column;
                     div()
                         .flex_1()
                         .min_w(px(0.))
                         .child(render_grid_card(view, item, index, colors, locale, cx))
                         .into_any_element()
-                }))
+                })
+                .collect::<Vec<_>>();
+            if grid_row_spacer_needed(chunk.len()) {
+                cells.push(div().flex_1().min_w(px(0.)).into_any_element());
+            }
+            div()
+                .flex()
+                .flex_row()
+                .items_start()
+                .gap(px(6.))
+                .children(cells)
                 .into_any_element()
         })
         .collect::<Vec<_>>();
@@ -1282,6 +1313,20 @@ mod tests {
         );
         assert_eq!(unwatched.len(), 1);
         assert_eq!(unwatched[0].uri, "/c.mp4");
+    }
+
+    #[test]
+    fn tag_input_submission_trims_and_rejects_blank() {
+        assert_eq!(normalized_tag_input("  action "), Some("action".into()));
+        assert_eq!(normalized_tag_input("   "), None);
+        assert_eq!(normalized_tag_input(""), None);
+    }
+
+    #[test]
+    fn only_odd_grid_rows_get_a_flexible_spacer() {
+        assert!(grid_row_spacer_needed(1));
+        assert!(!grid_row_spacer_needed(2));
+        assert!(!grid_row_spacer_needed(0));
     }
 
     #[test]

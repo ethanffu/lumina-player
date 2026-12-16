@@ -10,6 +10,7 @@ use gpui::{
     ParentElement, Pixels, Point, Size, StatefulInteractiveElement, Styled, Window, div, hsla,
     point, px, size,
 };
+use gpui_kit_assets::IconName;
 use lumina_core::{PlaybackStatus, ScreenshotMode};
 
 use crate::i18n::{self, Key};
@@ -52,8 +53,9 @@ pub fn clamp_menu_position(
 /// Conservative menu-size estimate used for viewport clamping. The rendered
 /// panel is additionally capped to the viewport height and scrolls if needed.
 pub fn estimated_menu_size(audio_mode: bool) -> Size<Pixels> {
-    // --- Audio Visuals, Tags & Groups ---
-    let rows: f32 = if audio_mode { 31.0 } else { 29.0 };
+    // Audio-only playback hides video/subtitle/capture actions and adds
+    // Load Lyrics + Edit Tags, leaving fewer rows than the video menu.
+    let rows: f32 = if audio_mode { 24.0 } else { 30.0 };
     let headers: f32 = 5.0;
     let separators: f32 = 4.0;
     let height = CONTEXT_MENU_PADDING * 2.0
@@ -127,10 +129,11 @@ fn context_separator() -> AnyElement {
         .into_any_element()
 }
 
-fn context_item(
+fn context_item_state(
     id: &'static str,
     label: impl Into<String>,
     hint: String,
+    active: bool,
     cx: &mut Context<PlayerView>,
     handler: impl Fn(&mut PlayerView, &mut Window, &mut Context<PlayerView>) + 'static,
 ) -> AnyElement {
@@ -140,15 +143,24 @@ fn context_item(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(8.))
+        .gap(px(6.))
         .mx(px(4.))
-        .px(px(10.))
+        .px(px(8.))
         .h(px(CONTEXT_MENU_ROW_HEIGHT - 1.0))
         .rounded_md()
         .cursor_pointer()
         .text_size(px(12.5))
         .text_color(TEXT)
+        .when(active, |el| el.bg(hsla(0.0, 0.0, 1.0, 0.10)))
         .hover(|style| style.bg(hsla(0.0, 0.0, 1.0, 0.12)))
+        .child(
+            div()
+                .w(px(12.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(active, |el| el.child(IconName::Check)),
+        )
         .child(div().flex_1().min_w(px(0.)).truncate().child(label));
     if !hint.is_empty() {
         row = row.child(
@@ -167,11 +179,22 @@ fn context_item(
     .into_any_element()
 }
 
+fn context_item(
+    id: &'static str,
+    label: impl Into<String>,
+    hint: String,
+    cx: &mut Context<PlayerView>,
+    handler: impl Fn(&mut PlayerView, &mut Window, &mut Context<PlayerView>) + 'static,
+) -> AnyElement {
+    context_item_state(id, label, hint, false, cx, handler)
+}
+
 /// Render the active stage context menu overlay (backdrop + panel).
 pub(crate) fn render_context_menu(
     view: &PlayerView,
     menu: &ContextMenuState,
     viewport: Size<Pixels>,
+    fullscreen: bool,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
     let snapshot = view.controller.snapshot();
@@ -331,65 +354,81 @@ pub(crate) fn render_context_menu(
         cx,
         |this, _window, cx| this.toggle_menu(MenuKind::Bookmarks, cx),
     ));
-    rows.push(context_item(
-        "ctx-screenshot",
-        t(Key::CtxScreenshotSubs),
-        shortcut_hint(view, "screenshot"),
-        cx,
-        |this, _window, cx| {
-            let events = this.controller.take_screenshot(ScreenshotMode::Subtitles);
-            this.apply_and_show(events, cx);
-        },
-    ));
-    rows.push(context_item(
-        "ctx-screenshot-video",
-        t(Key::CtxScreenshotVideo),
-        shortcut_hint(view, "screenshot_video"),
-        cx,
-        |this, _window, cx| {
-            let events = this.controller.take_screenshot(ScreenshotMode::Video);
-            this.apply_and_show(events, cx);
-        },
-    ));
-    // --- Video Crop, Export & Danmaku ---
-    rows.push(context_item(
-        "ctx-export-clip",
-        t(Key::CtxExportClip),
-        String::new(),
-        cx,
-        |this, window, cx| this.open_export_clip_modal(window, cx),
-    ));
-    rows.push(context_item(
-        "ctx-contact-sheet",
-        t(Key::CtxGenerateContactSheet),
-        String::new(),
-        cx,
-        |this, _window, cx| this.generate_contact_sheet(cx),
-    ));
+    if !audio_mode {
+        rows.push(context_item(
+            "ctx-screenshot",
+            t(Key::CtxScreenshotSubs),
+            shortcut_hint(view, "screenshot"),
+            cx,
+            |this, _window, cx| {
+                let events = this.controller.take_screenshot(ScreenshotMode::Subtitles);
+                this.apply_and_show(events, cx);
+            },
+        ));
+        rows.push(context_item(
+            "ctx-screenshot-video",
+            t(Key::CtxScreenshotVideo),
+            shortcut_hint(view, "screenshot_video"),
+            cx,
+            |this, _window, cx| {
+                let events = this.controller.take_screenshot(ScreenshotMode::Video);
+                this.apply_and_show(events, cx);
+            },
+        ));
+        // --- Video Crop, Export & Danmaku ---
+        rows.push(context_item(
+            "ctx-export-clip",
+            t(Key::CtxExportClip),
+            String::new(),
+            cx,
+            |this, window, cx| this.open_export_clip_modal(window, cx),
+        ));
+        rows.push(context_item(
+            "ctx-contact-sheet",
+            t(Key::CtxGenerateContactSheet),
+            String::new(),
+            cx,
+            |this, _window, cx| this.generate_contact_sheet(cx),
+        ));
+    }
     rows.push(context_separator());
 
     rows.push(context_header(t(Key::CtxMenus)));
-    rows.push(context_item(
-        "ctx-toggle-subtitles",
-        t(Key::CtxToggleSubtitles),
-        shortcut_hint(view, "toggle_sub_visibility"),
-        cx,
-        |this, _window, cx| {
-            let events = this.controller.toggle_subtitle_visibility();
-            this.apply_and_show(events, cx);
-        },
-    ));
-    for (id, label, kind) in [
+    if !audio_mode {
+        rows.push(context_item(
+            "ctx-toggle-subtitles",
+            t(Key::CtxToggleSubtitles),
+            shortcut_hint(view, "toggle_sub_visibility"),
+            cx,
+            |this, _window, cx| {
+                let events = this.controller.toggle_subtitle_visibility();
+                this.apply_and_show(events, cx);
+            },
+        ));
+        rows.push(context_item(
+            "ctx-toggle-danmaku",
+            t(Key::CtxToggleDanmaku),
+            shortcut_hint(view, "toggle_danmaku"),
+            cx,
+            |this, _window, cx| this.action_toggle_danmaku(cx),
+        ));
+    }
+    let mut menu_links = vec![
         ("ctx-menu-speed", t(Key::CtxSpeed), MenuKind::Speed),
         ("ctx-menu-audio", t(Key::CtxAudio), MenuKind::Audio),
-        ("ctx-menu-video", t(Key::CtxVideo), MenuKind::Video),
-        (
-            "ctx-menu-subtitles",
-            t(Key::CtxSubtitles),
-            MenuKind::Subtitles,
-        ),
-        ("ctx-menu-chapters", t(Key::CtxChapters), MenuKind::Chapters),
-    ] {
+    ];
+    if !audio_mode {
+        menu_links.extend([
+            ("ctx-menu-video", t(Key::CtxVideo), MenuKind::Video),
+            (
+                "ctx-menu-subtitles",
+                t(Key::CtxSubtitles),
+                MenuKind::Subtitles,
+            ),
+        ]);
+    }
+    menu_links.push(("ctx-menu-chapters", t(Key::CtxChapters), MenuKind::Chapters));
+    for (id, label, kind) in menu_links {
         rows.push(context_item(
             id,
             label,
@@ -419,17 +458,19 @@ pub(crate) fn render_context_menu(
         cx,
         |this, window, cx| this.toggle_mini_player(window, cx),
     ));
-    rows.push(context_item(
+    rows.push(context_item_state(
         "ctx-always-on-top",
         t(Key::CtxAlwaysOnTop),
         shortcut_hint(view, "toggle_always_on_top"),
+        view.always_on_top,
         cx,
         |this, window, cx| this.toggle_always_on_top(window, cx),
     ));
-    rows.push(context_item(
+    rows.push(context_item_state(
         "ctx-fullscreen",
         t(Key::CtxFullscreen),
         shortcut_hint(view, "fullscreen"),
+        fullscreen,
         cx,
         |this, window, cx| {
             this.action_toggle_fullscreen(window, cx);
@@ -475,6 +516,7 @@ pub(crate) fn render_context_menu(
         .shadow_2xl()
         .occlude()
         .on_scroll(|_, _, cx| cx.stop_propagation())
+        .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.stop_propagation()))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
@@ -584,23 +626,22 @@ mod tests {
     }
 
     #[test]
-    fn estimated_menu_size_includes_audio_lyrics_row_and_is_tall_enough() {
+    fn estimated_menu_size_hides_video_only_rows_for_audio() {
         let video = estimated_menu_size(false);
         let audio = estimated_menu_size(true);
         assert_eq!(video.width, px(CONTEXT_MENU_WIDTH));
-        assert!(audio.height > video.height);
+        assert!(audio.height < video.height);
         assert!(video.height > px(600.));
-        // Phase 6 adds Toggle Subtitles and an optional Skip Chapter row.
-        // Video crop/export and Profiles & Workflow add rows.
         let expected_video_height = CONTEXT_MENU_PADDING * 2.0
-            + 29.0 * CONTEXT_MENU_ROW_HEIGHT
+            + 30.0 * CONTEXT_MENU_ROW_HEIGHT
+            + 5.0 * CONTEXT_MENU_HEADER_HEIGHT
+            + 4.0 * CONTEXT_MENU_SEPARATOR_HEIGHT;
+        let expected_audio_height = CONTEXT_MENU_PADDING * 2.0
+            + 24.0 * CONTEXT_MENU_ROW_HEIGHT
             + 5.0 * CONTEXT_MENU_HEADER_HEIGHT
             + 4.0 * CONTEXT_MENU_SEPARATOR_HEIGHT;
         assert_eq!(video.height, px(expected_video_height));
-        assert_eq!(
-            audio.height,
-            px(expected_video_height + 2.0 * CONTEXT_MENU_ROW_HEIGHT)
-        );
+        assert_eq!(audio.height, px(expected_audio_height));
     }
 
     #[test]
