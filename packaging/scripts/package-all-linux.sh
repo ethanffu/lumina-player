@@ -7,7 +7,7 @@
 # and write dist/SHA256SUMS.
 #
 # Requirements: cargo, cargo-deb, cargo-generate-rpm, makepkg, patchelf,
-# appimagetool, binutils/ldd, dpkg-deb. On Arch with a rustup toolchain, makepkg is
+# appimagetool, rsvg-convert, binutils/ldd, dpkg-deb. On Arch with a rustup toolchain, makepkg is
 # invoked with --nodeps because rustup's cargo/rust are not registered in the
 # pacman database; the PKGBUILD still declares all runtime/build dependencies.
 
@@ -21,7 +21,7 @@ VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -n1)"
 ARCH="x86_64"
 
 missing=()
-for tool in cargo makepkg patchelf appimagetool sha256sum readelf dpkg-deb; do
+for tool in cargo makepkg patchelf appimagetool rsvg-convert sha256sum readelf dpkg-deb; do
     command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
 done
 if [ "${#missing[@]}" -gt 0 ]; then

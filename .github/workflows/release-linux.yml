@@ -93,10 +93,16 @@ jobs:
         run: |
           APPIMAGE="$(ls dist/Lumina_Player-*.AppImage | head -n1)"
           "$APPIMAGE" --appimage-extract-and-run --version
+          NEEDED_MPV="$(readelf -d target/release/lumina-player | sed -n 's/.*Shared library: \[\(libmpv\.so\.[0-9]*\)\].*/\1/p' | head -n1)"
+          case "$NEEDED_MPV" in
+            libmpv.so.1|libmpv.so.2) ;;
+            *) echo "error: unexpected libmpv SONAME: $NEEDED_MPV" >&2; exit 1 ;;
+          esac
           WORK="$(mktemp -d)"
           (cd "$WORK" && "$APPIMAGE" --appimage-extract >/dev/null)
           LIBS="$WORK/squashfs-root/usr/lib/lumina-player"
-          ls "$LIBS" | grep -q '^libmpv\.so\.2$'
+          test -f "$LIBS/$NEEDED_MPV"
+          test -f "$WORK/squashfs-root/lumina-player.png"
           if ls "$LIBS" | grep -Eq '^(libc\.so|libm\.so|libGL\.so|libGLX.*\.so|libEGL.*\.so|libOpenGL\.so|libvulkan.*\.so|libva.*\.so|libdrm.*\.so|ld-linux.*\.so)$'; then
             echo "error: AppImage bundles forbidden host/driver libraries" >&2
             exit 1
