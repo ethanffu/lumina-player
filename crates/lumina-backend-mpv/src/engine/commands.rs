@@ -756,6 +756,12 @@ pub(super) fn handle_command(
             state.video_crop = mode;
             state.auto_crop_pending = matches!(mode, VideoCropMode::AutoDetect);
             apply_video_crop_filter(mpv, mode, event_hub);
+            if renderer.kind() == RendererKind::Software {
+                // Keep crop before software rotation so coordinates stay in
+                // decoded source space, matching the hardware video-rotate
+                // property applied after the vf chain.
+                apply_software_rotate_filter(mpv, state.video_transform.rotation, event_hub);
+            }
             if state.media_loaded && state.has_video {
                 state.force_redraw = true;
             }

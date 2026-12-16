@@ -471,11 +471,14 @@ fn escape_subtitles_filter_path(path: &Path) -> String {
 
 fn build_effect_filters(request: &ExportRequest) -> Result<Vec<String>, ExportError> {
     let mut filters = Vec::new();
-    if let Some(rotation) = rotation_filter(request.rotation) {
-        filters.push(rotation.to_string());
-    }
+    // The player applies its vf chain (including @lumina_crop) before the
+    // video-rotate property, so crop coordinates live in decoded source space
+    // and rotation happens after cropping.
     if let Some(crop) = request.video_crop.as_deref() {
         filters.push(format!("crop={}", normalize_crop_geometry(crop)?));
+    }
+    if let Some(rotation) = rotation_filter(request.rotation) {
+        filters.push(rotation.to_string());
     }
     if let Some(subtitle) = request.burn_subtitle.as_deref() {
         if subtitle.as_os_str().is_empty() {
@@ -1667,7 +1670,7 @@ mod tests {
     }
 
     #[test]
-    fn configured_filters_compose_rotation_crop_subtitle_and_scaling() {
+    fn configured_filters_compose_crop_rotation_subtitle_and_scaling() {
         let mut req = request(ExportFormat::EncodeMp4);
         req.video_crop = Some("640:360:0:40".to_string());
         req.rotation = VideoRotation::Deg90;
@@ -1680,7 +1683,7 @@ mod tests {
             .expect("-vf");
         assert_eq!(
             vf,
-            r"transpose=1,crop=640:360:0:40,subtitles=/tmp/a\\:b/subs.srt"
+            r"crop=640:360:0:40,transpose=1,subtitles=/tmp/a\\:b/subs.srt"
         );
 
         req.rotation = VideoRotation::Deg180;
@@ -1689,7 +1692,7 @@ mod tests {
             .find(|w| w[0] == "-vf")
             .map(|w| w[1].clone())
             .unwrap();
-        assert!(vf.starts_with("transpose=1,transpose=1,crop=640:360:0:40,"));
+        assert!(vf.starts_with("crop=640:360:0:40,transpose=1,transpose=1,"));
 
         req.rotation = VideoRotation::Deg270;
         let vf = arg_strings(&build_ffmpeg_args(&req).unwrap())
@@ -1697,7 +1700,7 @@ mod tests {
             .find(|w| w[0] == "-vf")
             .map(|w| w[1].clone())
             .unwrap();
-        assert!(vf.starts_with("transpose=2,crop=640:360:0:40,"));
+        assert!(vf.starts_with("crop=640:360:0:40,transpose=2,"));
 
         let gif = arg_strings(
             &build_ffmpeg_args(&ExportRequest {
@@ -1712,7 +1715,7 @@ mod tests {
             .map(|w| w[1].clone())
             .unwrap();
         assert!(graph.starts_with(
-            r"[0:v]transpose=2,crop=640:360:0:40,subtitles=/tmp/a\\:b/subs.srt,fps=15,scale='min(480,iw)':-1:flags=lanczos,split[s0][s1]"
+            r"[0:v]crop=640:360:0:40,transpose=2,subtitles=/tmp/a\\:b/subs.srt,fps=15,scale='min(480,iw)':-1:flags=lanczos,split[s0][s1]"
         ));
         assert!(graph.contains("palettegen"));
         assert!(graph.contains("[s1][p]paletteuse"));
@@ -1731,7 +1734,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             vf,
-            r"transpose=2,crop=640:360:0:40,subtitles=/tmp/a\\:b/subs.srt,fps=15,scale='min(640,iw)':-1:flags=lanczos"
+            r"crop=640:360:0:40,transpose=2,subtitles=/tmp/a\\:b/subs.srt,fps=15,scale='min(640,iw)':-1:flags=lanczos"
         );
     }
 
@@ -2382,6 +2385,61 @@ mod tests {
         output.stdout
     }
 
+    fn extract_rgb_frame(ffmpeg: &Path, video: &Path) -> Vec<u8> {
+        let output = Command::new(ffmpeg)
+            .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-i"])
+            .arg(video)
+            .args([
+                "-frames:v",
+                "1",
+                "-an",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgb24",
+                "-",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "failed to decode {}: {}",
+            video.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    }
+
+    fn generate_real_quadrant_source(ffmpeg: &Path, output: &Path) {
+        let status = Command::new(ffmpeg)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-nostdin",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=320x180:r=15:d=2",
+                "-vf",
+                "drawbox=x=0:y=0:w=160:h=90:color=red:t=fill,\
+                 drawbox=x=160:y=0:w=160:h=90:color=green:t=fill,\
+                 drawbox=x=0:y=90:w=160:h=90:color=blue:t=fill,\
+                 drawbox=x=160:y=90:w=160:h=90:color=yellow:t=fill",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(output)
+            .status()
+            .unwrap();
+        assert!(status.success(), "failed to generate quadrant source");
+    }
+
     #[test]
     fn real_ffmpeg_encode_mp4_burns_special_subtitle_paths_with_correct_timing() {
         let Some(ffmpeg) = detect_ffmpeg_binary(None) else {
@@ -2467,7 +2525,7 @@ mod tests {
             end_secs: 1.5,
             format: ExportFormat::EncodeMp4,
             burn_subtitle: Some(subtitle),
-            video_crop: Some("150:200:0:0".to_string()),
+            video_crop: Some("160:120:80:30".to_string()),
             rotation: VideoRotation::Deg90,
         };
         run_ffmpeg_export(
@@ -2478,9 +2536,61 @@ mod tests {
         )
         .unwrap();
         let frame = extract_gray_frame(&ffmpeg, &output);
-        assert_eq!(frame.len(), 150 * 200);
+        assert_eq!(frame.len(), 120 * 160);
         let bright = frame.iter().filter(|&&pixel| pixel > 100).count();
         assert!(bright > 10, "expected composed subtitle burn-in");
+    }
+
+    #[test]
+    fn real_ffmpeg_asymmetric_rotation_crops_in_source_coordinate_space() {
+        let Some(ffmpeg) = detect_ffmpeg_binary(None) else {
+            eprintln!("skipping: ffmpeg is not installed");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("quadrants.mp4");
+        generate_real_quadrant_source(&ffmpeg, &input);
+        let sample = |frame: &[u8], width: u32, x: u32, y: u32| -> (u8, u8, u8) {
+            let offset = ((y * width + x) * 3) as usize;
+            (frame[offset], frame[offset + 1], frame[offset + 2])
+        };
+        let is_red = |(r, g, b): (u8, u8, u8)| r > 150 && g < 90 && b < 90;
+        let is_blue = |(r, g, b): (u8, u8, u8)| b > 150 && r < 90 && g < 90;
+
+        // Source crop x=40..160, y=60..160 covers red rows above blue rows.
+        // Cropping before rotation matches the player's vf-before-video-rotate
+        // order; after 90/270 rotation the red and blue bands swap sides.
+        for (rotation, left_is_red) in
+            [(VideoRotation::Deg90, false), (VideoRotation::Deg270, true)]
+        {
+            let output = dir.path().join(format!("crop-{}.mp4", rotation.degrees()));
+            let request = ExportRequest {
+                input: input.clone(),
+                output: output.clone(),
+                start_secs: 0.2,
+                end_secs: 1.2,
+                format: ExportFormat::EncodeMp4,
+                burn_subtitle: None,
+                video_crop: Some("120:100:40:60".to_string()),
+                rotation,
+            };
+            run_ffmpeg_export(
+                &ffmpeg,
+                &request,
+                Duration::from_secs(60),
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+            let frame = extract_rgb_frame(&ffmpeg, &output);
+            assert_eq!(frame.len(), 100 * 120 * 3, "rotated crop dimensions");
+            let left = sample(&frame, 100, 15, 60);
+            let right = sample(&frame, 100, 85, 60);
+            assert!(
+                left_is_red && is_red(left) && is_blue(right)
+                    || !left_is_red && is_blue(left) && is_red(right),
+                "unexpected crop/rotation bands for {rotation:?}: left={left:?} right={right:?}"
+            );
+        }
     }
 
     #[test]

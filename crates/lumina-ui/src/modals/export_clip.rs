@@ -104,7 +104,11 @@ fn active_crop_geometry(snapshot: &PlayerSnapshot) -> Option<String> {
 
 fn active_export_geometry(snapshot: &PlayerSnapshot) -> bool {
     snapshot.video_transform.rotation != VideoRotation::Deg0
-        || !matches!(snapshot.video_crop, VideoCropMode::Off)
+        || active_crop_geometry(snapshot).is_some()
+}
+
+fn active_crop_unresolved(snapshot: &PlayerSnapshot) -> bool {
+    !matches!(snapshot.video_crop, VideoCropMode::Off) && active_crop_geometry(snapshot).is_none()
 }
 
 fn burn_subtitle_toggle_enabled(format: ExportFormat, snapshot: &PlayerSnapshot) -> bool {
@@ -113,6 +117,17 @@ fn burn_subtitle_toggle_enabled(format: ExportFormat, snapshot: &PlayerSnapshot)
 
 fn crop_rotation_toggle_enabled(format: ExportFormat, snapshot: &PlayerSnapshot) -> bool {
     format.reencodes_video() && active_export_geometry(snapshot)
+}
+
+fn crop_rotation_hint_key(format: ExportFormat, snapshot: &PlayerSnapshot) -> Option<Key> {
+    if !format.reencodes_video() || !active_crop_unresolved(snapshot) {
+        return None;
+    }
+    if snapshot.video_transform.rotation != VideoRotation::Deg0 {
+        Some(Key::ExportCropUnresolvedRotationOnly)
+    } else {
+        Some(Key::ExportCropUnresolvedNoRotation)
+    }
 }
 
 fn export_progress_percent(progress: f32) -> u32 {
@@ -215,6 +230,8 @@ pub(crate) fn render_export_clip(
     let snapshot = view.controller.snapshot();
     let burn_subtitle_enabled = burn_subtitle_toggle_enabled(modal.format, snapshot);
     let crop_rotation_enabled = crop_rotation_toggle_enabled(modal.format, snapshot);
+    let crop_rotation_hint =
+        crop_rotation_hint_key(modal.format, snapshot).map(|key| i18n::translate(locale, key));
     let progress = if modal.progress.is_finite() {
         modal.progress.clamp(0.0, 1.0)
     } else {
@@ -349,7 +366,15 @@ pub(crate) fn render_export_clip(
                                     cx.notify();
                                 })),
                         ),
-                ),
+                )
+                .when(crop_rotation_hint.is_some(), |el| {
+                    el.child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(TEXT_MUTED)
+                            .child(crop_rotation_hint.unwrap_or_default()),
+                    )
+                }),
         )
         .child(
             div()
@@ -646,14 +671,15 @@ impl PlayerView {
         } else {
             None
         };
-        let (video_crop, rotation) = if crop_rotation_checked && format.reencodes_video() {
-            (
-                active_crop_geometry(&snapshot),
-                snapshot.video_transform.rotation,
-            )
-        } else {
-            (None, VideoRotation::Deg0)
-        };
+        let (video_crop, rotation) =
+            if crop_rotation_checked && crop_rotation_toggle_enabled(format, &snapshot) {
+                (
+                    active_crop_geometry(&snapshot),
+                    snapshot.video_transform.rotation,
+                )
+            } else {
+                (None, VideoRotation::Deg0)
+            };
         let output = reservation.path().to_path_buf();
         let request = ExportRequest {
             input: input_path,
@@ -1063,11 +1089,64 @@ mod tests {
         );
         snapshot.video_crop = VideoCropMode::AutoDetect;
         assert_eq!(active_crop_geometry(&snapshot), None);
+        assert!(!active_export_geometry(&snapshot));
+        assert!(active_crop_unresolved(&snapshot));
+        assert!(!crop_rotation_toggle_enabled(
+            ExportFormat::EncodeMp4,
+            &snapshot
+        ));
+        assert_eq!(
+            crop_rotation_hint_key(ExportFormat::EncodeMp4, &snapshot),
+            Some(Key::ExportCropUnresolvedNoRotation)
+        );
+        snapshot.video_transform.rotation = VideoRotation::Deg90;
         assert!(active_export_geometry(&snapshot));
+        assert!(crop_rotation_toggle_enabled(
+            ExportFormat::EncodeMp4,
+            &snapshot
+        ));
+        assert_eq!(
+            crop_rotation_hint_key(ExportFormat::EncodeMp4, &snapshot),
+            Some(Key::ExportCropUnresolvedRotationOnly)
+        );
+        assert_eq!(
+            crop_rotation_hint_key(ExportFormat::CopyVideo, &snapshot),
+            None
+        );
+
+        snapshot.video_transform.rotation = VideoRotation::Deg0;
+        snapshot.video_crop = VideoCropMode::Ratio169;
+        snapshot.stats.video_width = 0;
+        snapshot.stats.video_height = 0;
+        assert_eq!(active_crop_geometry(&snapshot), None);
+        assert!(!active_export_geometry(&snapshot));
+        assert!(!crop_rotation_toggle_enabled(
+            ExportFormat::EncodeMp4,
+            &snapshot
+        ));
+        assert_eq!(
+            crop_rotation_hint_key(ExportFormat::EncodeMp4, &snapshot),
+            Some(Key::ExportCropUnresolvedNoRotation)
+        );
+        snapshot.video_transform.rotation = VideoRotation::Deg270;
+        assert!(active_export_geometry(&snapshot));
+        assert!(crop_rotation_toggle_enabled(
+            ExportFormat::EncodeMp4,
+            &snapshot
+        ));
+        assert_eq!(
+            crop_rotation_hint_key(ExportFormat::EncodeMp4, &snapshot),
+            Some(Key::ExportCropUnresolvedRotationOnly)
+        );
 
         snapshot.video_crop = VideoCropMode::Off;
         snapshot.video_transform.rotation = VideoRotation::Deg90;
         assert!(active_export_geometry(&snapshot));
+        assert!(!active_crop_unresolved(&snapshot));
+        assert_eq!(
+            crop_rotation_hint_key(ExportFormat::EncodeMp4, &snapshot),
+            None
+        );
         assert!(crop_rotation_toggle_enabled(ExportFormat::WebP, &snapshot));
         assert!(!crop_rotation_toggle_enabled(
             ExportFormat::AudioOnly,

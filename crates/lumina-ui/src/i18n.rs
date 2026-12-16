@@ -830,6 +830,8 @@ catalog! {
     ExportFormatWebP => "Animated WebP", "动态 WebP";
     ExportBurnSubtitleToggle => "Burn active external subtitle", "烧录当前外挂字幕";
     ExportApplyCropRotationToggle => "Apply active crop & rotation", "应用当前裁切与旋转";
+    ExportCropUnresolvedNoRotation => "Active crop can't be carried into this export (auto-detect or unknown video dimensions); set a rotation or use a numeric crop", "当前裁切无法带入导出（自动检测或未知视频尺寸）；请设置旋转或改用数值裁切";
+    ExportCropUnresolvedRotationOnly => "Active crop can't be carried into this export (auto-detect or unknown video dimensions); only rotation will be applied", "当前裁切无法带入导出（自动检测或未知视频尺寸）；将仅应用旋转";
     ExportButton => "Export", "导出";
     Exporting => "Exporting…", "正在导出…";
     ExportCancelButton => "Cancel Export", "取消导出";

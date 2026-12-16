@@ -1220,6 +1220,15 @@ fn engine_thread(
             && filters::resolve_auto_crop(&mpv, &event_hub)
         {
             state.auto_crop_pending = false;
+            if renderer.kind() == RendererKind::Software {
+                // The resolved crop filter is appended by the resolver; keep it
+                // ahead of software rotation in decoded source coordinates.
+                filters::apply_software_rotate_filter(
+                    &mpv,
+                    state.video_transform.rotation,
+                    &event_hub,
+                );
+            }
             state.force_redraw = true;
         }
 

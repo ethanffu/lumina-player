@@ -150,6 +150,39 @@ fn generate_subtitle_video(path: &Path, subtitle: &Path) {
     );
 }
 
+fn generate_quadrant_video(path: &Path) {
+    let status = ffmpeg_command()
+        .args([
+            "-nostdin",
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=320x180:r=5:d=2",
+            "-vf",
+            "drawbox=x=0:y=0:w=160:h=90:color=red:t=fill,\
+             drawbox=x=160:y=0:w=160:h=90:color=green:t=fill,\
+             drawbox=x=0:y=90:w=160:h=90:color=blue:t=fill,\
+             drawbox=x=160:y=90:w=160:h=90:color=yellow:t=fill",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+        ])
+        .arg(path)
+        .status()
+        .expect("failed to run ffmpeg");
+    assert!(
+        status.success(),
+        "ffmpeg failed to generate {}",
+        path.display()
+    );
+}
+
 fn generate_chaptered_video(path: &Path) {
     let metadata_path = path.with_extension("ffmetadata");
     std::fs::write(
@@ -2089,6 +2122,98 @@ fn video_crop_filters_render_and_compose_with_flips() {
         failures.is_empty(),
         "unexpected crop command failures: {failures:?}"
     );
+    backend.shutdown();
+}
+
+#[test]
+fn software_rotation_applies_after_crop_in_source_coordinates() {
+    init_tracing();
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("quadrants.mp4");
+    generate_quadrant_video(&video);
+
+    let mut engine_config = headless_engine_config(&Config::default());
+    engine_config.initial_viewport = (160, 120);
+    engine_config.force_software_renderer = true;
+    engine_config.hwdec = HwDecMode::Off;
+    let backend = MpvBackend::spawn(engine_config).expect("spawn software backend");
+    let events = backend.subscribe_events();
+    let frame_rx = backend.subscribe_frames();
+    load(&backend, &video, None);
+    let _ = wait_for_event(&events, Duration::from_secs(10), |event| {
+        matches!(event, PlaybackEvent::MediaLoaded(_))
+    })
+    .expect("MediaLoaded");
+    let _ = wait_for_frame(&backend, &frame_rx, 0, Duration::from_secs(10))
+        .expect("initial quadrant frame");
+    backend.send_command(PlaybackCommand::Pause).unwrap();
+    let _ = wait_for_event(&events, Duration::from_secs(5), |event| {
+        matches!(event, PlaybackEvent::StateChanged(PlaybackStatus::Paused))
+    })
+    .expect("paused");
+    std::thread::sleep(Duration::from_millis(200));
+
+    for rotation in [VideoRotation::Deg90, VideoRotation::Deg270] {
+        backend
+            .send_command(PlaybackCommand::SetVideoCrop(VideoCropMode::Off))
+            .unwrap();
+        let generation = backend.frames().latest_generation();
+        backend
+            .send_command(PlaybackCommand::SetVideoTransform(VideoTransform {
+                rotation,
+                ..VideoTransform::default()
+            }))
+            .unwrap();
+        let _ = wait_for_frame(&backend, &frame_rx, generation, Duration::from_secs(5))
+            .expect("frame after rotation");
+        std::thread::sleep(Duration::from_millis(200));
+        let generation = backend.frames().latest_generation();
+        backend
+            .send_command(PlaybackCommand::SetVideoCrop(VideoCropMode::Custom {
+                w: 80,
+                h: 60,
+                x: 0,
+                y: 0,
+            }))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut frame = wait_for_frame(&backend, &frame_rx, generation, Duration::from_secs(5))
+            .expect("frame after rotation then crop");
+        let mut saw_red = false;
+        loop {
+            let x = frame.width / 2;
+            let y = frame.height / 2;
+            let offset = (y * frame.stride + x * 4) as usize;
+            let blue = frame.pixels[offset];
+            let green = frame.pixels[offset + 1];
+            let red = frame.pixels[offset + 2];
+            if red > 150 && green < 90 && blue < 90 {
+                saw_red = true;
+                break;
+            }
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            let next_generation = backend.frames().latest_generation();
+            match wait_for_frame(
+                &backend,
+                &frame_rx,
+                next_generation,
+                remaining.min(Duration::from_millis(250)),
+            ) {
+                Some(next) => frame = next,
+                None => break,
+            }
+        }
+        assert!(
+            saw_red,
+            "{rotation:?} should crop source top-left red before rotating"
+        );
+    }
     backend.shutdown();
 }
 
