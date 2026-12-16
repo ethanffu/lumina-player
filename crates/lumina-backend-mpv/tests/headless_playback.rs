@@ -2106,6 +2106,7 @@ fn clip_export_runs_on_generated_media_and_honors_cancellation() {
 
     for format in [
         ExportFormat::CopyVideo,
+        ExportFormat::EncodeMp4,
         ExportFormat::AudioOnly,
         ExportFormat::Gif,
         ExportFormat::WebP,
@@ -2117,6 +2118,9 @@ fn clip_export_runs_on_generated_media_and_honors_cancellation() {
             start_secs: 0.5,
             end_secs: 1.5,
             format,
+            burn_subtitle: None,
+            video_crop: None,
+            rotation: VideoRotation::Deg0,
         };
         let cancel = std::sync::atomic::AtomicBool::new(false);
         run_ffmpeg_export(&ffmpeg, &request, Duration::from_secs(90), &cancel)
@@ -2126,6 +2130,9 @@ fn clip_export_runs_on_generated_media_and_honors_cancellation() {
         match format {
             ExportFormat::CopyVideo | ExportFormat::AudioOnly => {
                 assert_eq!(&bytes[..4], &[0x1A, 0x45, 0xDF, 0xA3], "{format} EBML");
+            }
+            ExportFormat::EncodeMp4 => {
+                assert_eq!(&bytes[4..8], b"ftyp", "MP4 ftyp box");
             }
             ExportFormat::Gif => assert!(&bytes.starts_with(b"GIF8"), "GIF header"),
             ExportFormat::WebP => {
@@ -2143,6 +2150,9 @@ fn clip_export_runs_on_generated_media_and_honors_cancellation() {
         start_secs: 0.0,
         end_secs: 1.0,
         format: ExportFormat::CopyVideo,
+        burn_subtitle: None,
+        video_crop: None,
+        rotation: VideoRotation::Deg0,
     };
     let cancel = std::sync::atomic::AtomicBool::new(true);
     let err = run_ffmpeg_export(&ffmpeg, &request, Duration::from_secs(10), &cancel).unwrap_err();

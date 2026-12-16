@@ -824,9 +824,12 @@ catalog! {
     ExportTimeHint => "Supports seconds (12.5), M:SS or H:MM:SS", "支持秒数（12.5）、M:SS 或 H:MM:SS";
     ExportFormatLabel => "Format", "格式";
     ExportFormatCopyVideo => "Video Clip (MKV)", "视频片段（MKV）";
+    ExportFormatEncodeMp4 => "Video Clip (H.264 MP4)", "视频片段（H.264 MP4）";
     ExportFormatAudioOnly => "Audio Only (MKA)", "仅音频（MKA）";
     ExportFormatGif => "Animated GIF", "动态 GIF";
     ExportFormatWebP => "Animated WebP", "动态 WebP";
+    ExportBurnSubtitleToggle => "Burn active external subtitle", "烧录当前外挂字幕";
+    ExportApplyCropRotationToggle => "Apply active crop & rotation", "应用当前裁切与旋转";
     ExportButton => "Export", "导出";
     Exporting => "Exporting…", "正在导出…";
     ExportCancelButton => "Cancel Export", "取消导出";
@@ -1270,6 +1273,7 @@ pub fn danmaku_region_label(locale: Locale, region: DanmakuRegion) -> &'static s
 pub fn export_format_label(locale: Locale, format: ExportFormat) -> &'static str {
     match format {
         ExportFormat::CopyVideo => translate(locale, Key::ExportFormatCopyVideo),
+        ExportFormat::EncodeMp4 => translate(locale, Key::ExportFormatEncodeMp4),
         ExportFormat::AudioOnly => translate(locale, Key::ExportFormatAudioOnly),
         ExportFormat::Gif => translate(locale, Key::ExportFormatGif),
         ExportFormat::WebP => translate(locale, Key::ExportFormatWebP),

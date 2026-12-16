@@ -6,11 +6,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{AnyElement, Context, StatefulInteractiveElement, Window, div, px, relative};
+use gpui_component::Disableable;
 use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::switch::Switch;
 use lumina_core::{
     CONTACT_SHEET_TIMEOUT_SECS, ContactSheetGrid, EXPORT_TIMEOUT_SECS, ExportFormat, ExportRequest,
-    detect_ffmpeg_binary, export_dir, reserve_contact_sheet_file_path, reserve_export_file_path,
-    run_contact_sheet_export_reserved, run_ffmpeg_export_reserved_with_progress,
+    PlayerSnapshot, TrackType, VideoCropMode, VideoRotation, detect_ffmpeg_binary, export_dir,
+    reserve_contact_sheet_file_path, reserve_export_file_path, run_contact_sheet_export_reserved,
+    run_ffmpeg_export_reserved_with_progress,
 };
 
 use super::*;
@@ -23,6 +26,8 @@ pub(crate) struct ExportClipModal {
     pub start_input: Entity<InputState>,
     pub end_input: Entity<InputState>,
     pub format: ExportFormat,
+    pub burn_subtitle: bool,
+    pub apply_crop_rotation: bool,
     pub exporting: bool,
     pub progress: f32,
     pub cancel: Arc<AtomicBool>,
@@ -31,6 +36,84 @@ pub(crate) struct ExportClipModal {
 }
 
 const EXPORT_TIME_PLACEHOLDER: &str = "0.00";
+
+fn active_external_subtitle_path(snapshot: &PlayerSnapshot) -> Option<PathBuf> {
+    let id = snapshot.active_subtitle_track?;
+    snapshot
+        .subtitle_tracks
+        .iter()
+        .find(|track| track.id == id && track.track_type == TrackType::Subtitle && track.external)
+        .and_then(|track| track.external_filename.as_deref())
+        .filter(|path| !path.as_os_str().is_empty())
+        .map(PathBuf::from)
+}
+
+fn snapshot_video_dimensions(snapshot: &PlayerSnapshot) -> Option<(u32, u32)> {
+    snapshot
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata.width.zip(metadata.height))
+        .filter(|(width, height)| *width > 0 && *height > 0)
+        .or_else(|| {
+            let width = snapshot.stats.video_width;
+            let height = snapshot.stats.video_height;
+            (width > 0 && height > 0).then_some((width, height))
+        })
+}
+
+fn ratio_crop_geometry(mode: VideoCropMode, width: u32, height: u32) -> Option<String> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let (numerator, denominator) = match mode {
+        VideoCropMode::Ratio235 => (235.0_f64, 100.0_f64),
+        VideoCropMode::Ratio169 => (16.0, 9.0),
+        VideoCropMode::Ratio43 => (4.0, 3.0),
+        _ => return None,
+    };
+    let mut crop_width =
+        (f64::from(width).min((f64::from(height) * numerator / denominator).floor())) as u32;
+    let mut crop_height =
+        (f64::from(height).min((f64::from(width) * denominator / numerator).floor())) as u32;
+    if crop_width >= 2 {
+        crop_width &= !1;
+    }
+    if crop_height >= 2 {
+        crop_height &= !1;
+    }
+    if crop_width == 0 || crop_height == 0 {
+        return None;
+    }
+    let x = (width - crop_width) / 2;
+    let y = (height - crop_height) / 2;
+    Some(format!("{crop_width}:{crop_height}:{x}:{y}"))
+}
+
+fn active_crop_geometry(snapshot: &PlayerSnapshot) -> Option<String> {
+    match snapshot.video_crop.sanitized() {
+        VideoCropMode::Off | VideoCropMode::AutoDetect => None,
+        VideoCropMode::Custom { w, h, x, y } => {
+            (w > 0 && h > 0).then(|| format!("{w}:{h}:{x}:{y}"))
+        }
+        mode => {
+            let (width, height) = snapshot_video_dimensions(snapshot)?;
+            ratio_crop_geometry(mode, width, height)
+        }
+    }
+}
+
+fn active_export_geometry(snapshot: &PlayerSnapshot) -> bool {
+    snapshot.video_transform.rotation != VideoRotation::Deg0
+        || !matches!(snapshot.video_crop, VideoCropMode::Off)
+}
+
+fn burn_subtitle_toggle_enabled(format: ExportFormat, snapshot: &PlayerSnapshot) -> bool {
+    format.reencodes_video() && active_external_subtitle_path(snapshot).is_some()
+}
+
+fn crop_rotation_toggle_enabled(format: ExportFormat, snapshot: &PlayerSnapshot) -> bool {
+    format.reencodes_video() && active_export_geometry(snapshot)
+}
 
 fn export_progress_percent(progress: f32) -> u32 {
     if !progress.is_finite() {
@@ -129,6 +212,9 @@ pub(crate) fn render_export_clip(
         })
         .collect::<Vec<_>>();
 
+    let snapshot = view.controller.snapshot();
+    let burn_subtitle_enabled = burn_subtitle_toggle_enabled(modal.format, snapshot);
+    let crop_rotation_enabled = crop_rotation_toggle_enabled(modal.format, snapshot);
     let progress = if modal.progress.is_finite() {
         modal.progress.clamp(0.0, 1.0)
     } else {
@@ -200,6 +286,70 @@ pub(crate) fn render_export_clip(
                 .flex_wrap()
                 .gap(px(6.))
                 .children(format_buttons),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(if burn_subtitle_enabled {
+                                    TEXT
+                                } else {
+                                    TEXT_MUTED
+                                })
+                                .child(i18n::translate(locale, Key::ExportBurnSubtitleToggle)),
+                        )
+                        .child(
+                            Switch::new("export-burn-subtitle")
+                                .checked(modal.burn_subtitle && burn_subtitle_enabled)
+                                .disabled(!burn_subtitle_enabled || modal.exporting)
+                                .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                    if let Some(Modal::ExportClip(modal)) = &mut this.modal {
+                                        modal.burn_subtitle = *checked;
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(if crop_rotation_enabled {
+                                    TEXT
+                                } else {
+                                    TEXT_MUTED
+                                })
+                                .child(i18n::translate(locale, Key::ExportApplyCropRotationToggle)),
+                        )
+                        .child(
+                            Switch::new("export-apply-crop-rotation")
+                                .checked(modal.apply_crop_rotation && crop_rotation_enabled)
+                                .disabled(!crop_rotation_enabled || modal.exporting)
+                                .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                    if let Some(Modal::ExportClip(modal)) = &mut this.modal {
+                                        modal.apply_crop_rotation = *checked;
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                ),
         )
         .child(
             div()
@@ -406,6 +556,8 @@ impl PlayerView {
             start_input: start_input.clone(),
             end_input: end_input.clone(),
             format: ExportFormat::CopyVideo,
+            burn_subtitle: false,
+            apply_crop_rotation: false,
             exporting: false,
             progress: 0.0,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -423,23 +575,33 @@ impl PlayerView {
     }
 
     pub(crate) fn submit_export_clip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (input_path, title, start_text, end_text, format, ffmpeg_binary) =
-            match self.modal.as_ref() {
-                Some(Modal::ExportClip(modal)) => {
-                    if modal.exporting {
-                        return;
-                    }
-                    (
-                        modal.input_path.clone(),
-                        modal.title.clone(),
-                        modal.start_input.read(cx).value().to_string(),
-                        modal.end_input.read(cx).value().to_string(),
-                        modal.format,
-                        modal.ffmpeg_binary.clone(),
-                    )
+        let (
+            input_path,
+            title,
+            start_text,
+            end_text,
+            format,
+            burn_subtitle_checked,
+            crop_rotation_checked,
+            ffmpeg_binary,
+        ) = match self.modal.as_ref() {
+            Some(Modal::ExportClip(modal)) => {
+                if modal.exporting {
+                    return;
                 }
-                _ => return,
-            };
+                (
+                    modal.input_path.clone(),
+                    modal.title.clone(),
+                    modal.start_input.read(cx).value().to_string(),
+                    modal.end_input.read(cx).value().to_string(),
+                    modal.format,
+                    modal.burn_subtitle,
+                    modal.apply_crop_rotation,
+                    modal.ffmpeg_binary.clone(),
+                )
+            }
+            _ => return,
+        };
         let (Some(start), Some(end)) =
             (parse_export_time(&start_text), parse_export_time(&end_text))
         else {
@@ -478,6 +640,20 @@ impl PlayerView {
                     return;
                 }
             };
+        let snapshot = self.controller.snapshot().clone();
+        let burn_subtitle = if burn_subtitle_checked && format.reencodes_video() {
+            active_external_subtitle_path(&snapshot)
+        } else {
+            None
+        };
+        let (video_crop, rotation) = if crop_rotation_checked && format.reencodes_video() {
+            (
+                active_crop_geometry(&snapshot),
+                snapshot.video_transform.rotation,
+            )
+        } else {
+            (None, VideoRotation::Deg0)
+        };
         let output = reservation.path().to_path_buf();
         let request = ExportRequest {
             input: input_path,
@@ -485,6 +661,9 @@ impl PlayerView {
             start_secs: start,
             end_secs: end,
             format,
+            burn_subtitle,
+            video_crop,
+            rotation,
         };
         if let Err(err) = request.timing() {
             let message = self.locale.fmt(Key::ExportFailed, &[&err.to_string()]);
@@ -790,5 +969,109 @@ mod tests {
         }
         assert!(second.load(Ordering::SeqCst));
         assert!(!unrelated.load(Ordering::SeqCst));
+    }
+
+    fn subtitle_track(
+        id: i64,
+        external: bool,
+        external_filename: Option<&str>,
+    ) -> lumina_core::TrackInfo {
+        lumina_core::TrackInfo {
+            id,
+            track_type: TrackType::Subtitle,
+            title: None,
+            lang: None,
+            codec: None,
+            selected: true,
+            external,
+            external_filename: external_filename.map(PathBuf::from),
+            default: false,
+        }
+    }
+
+    #[test]
+    fn active_external_subtitle_path_requires_selected_external_file() {
+        let mut snapshot = PlayerSnapshot {
+            subtitle_tracks: vec![
+                subtitle_track(1, false, None),
+                subtitle_track(2, true, Some("/tmp/subs: 'a' [b].srt")),
+                subtitle_track(3, true, Some("")),
+            ],
+            ..PlayerSnapshot::default()
+        };
+
+        assert_eq!(active_external_subtitle_path(&snapshot), None);
+        snapshot.active_subtitle_track = Some(1);
+        assert_eq!(active_external_subtitle_path(&snapshot), None);
+        snapshot.active_subtitle_track = Some(3);
+        assert_eq!(active_external_subtitle_path(&snapshot), None);
+        snapshot.active_subtitle_track = Some(2);
+        assert_eq!(
+            active_external_subtitle_path(&snapshot),
+            Some(PathBuf::from("/tmp/subs: 'a' [b].srt"))
+        );
+
+        for format in [ExportFormat::CopyVideo, ExportFormat::AudioOnly] {
+            assert!(!burn_subtitle_toggle_enabled(format, &snapshot));
+        }
+        for format in [
+            ExportFormat::EncodeMp4,
+            ExportFormat::Gif,
+            ExportFormat::WebP,
+        ] {
+            assert!(burn_subtitle_toggle_enabled(format, &snapshot));
+        }
+    }
+
+    #[test]
+    fn active_crop_and_rotation_derive_numeric_export_filters() {
+        let mut snapshot = PlayerSnapshot::default();
+        assert!(!active_export_geometry(&snapshot));
+        assert_eq!(active_crop_geometry(&snapshot), None);
+
+        snapshot.video_crop = VideoCropMode::Custom {
+            w: 320,
+            h: 180,
+            x: 10,
+            y: 20,
+        };
+        assert_eq!(
+            active_crop_geometry(&snapshot),
+            Some("320:180:10:20".to_string())
+        );
+        assert!(active_export_geometry(&snapshot));
+        assert!(crop_rotation_toggle_enabled(
+            ExportFormat::EncodeMp4,
+            &snapshot
+        ));
+        assert!(!crop_rotation_toggle_enabled(
+            ExportFormat::CopyVideo,
+            &snapshot
+        ));
+
+        snapshot.stats.video_width = 640;
+        snapshot.stats.video_height = 360;
+        snapshot.video_crop = VideoCropMode::Ratio43;
+        assert_eq!(
+            active_crop_geometry(&snapshot),
+            Some("480:360:80:0".to_string())
+        );
+        snapshot.video_crop = VideoCropMode::Ratio235;
+        assert_eq!(
+            active_crop_geometry(&snapshot),
+            Some("640:272:0:44".to_string())
+        );
+        snapshot.video_crop = VideoCropMode::AutoDetect;
+        assert_eq!(active_crop_geometry(&snapshot), None);
+        assert!(active_export_geometry(&snapshot));
+
+        snapshot.video_crop = VideoCropMode::Off;
+        snapshot.video_transform.rotation = VideoRotation::Deg90;
+        assert!(active_export_geometry(&snapshot));
+        assert!(crop_rotation_toggle_enabled(ExportFormat::WebP, &snapshot));
+        assert!(!crop_rotation_toggle_enabled(
+            ExportFormat::AudioOnly,
+            &snapshot
+        ));
     }
 }

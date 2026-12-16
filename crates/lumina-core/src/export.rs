@@ -32,6 +32,7 @@ use image::{ImageFormat, Rgba, RgbaImage};
 use same_file::Handle as FileHandle;
 use serde::{Deserialize, Serialize};
 
+use crate::backend::VideoRotation;
 use crate::config::screenshot_timestamp;
 use crate::process::{
     PIPE_DRAIN_TIMEOUT, PIPE_KILLED_DRAIN_TIMEOUT, STDERR_CAPTURE_LIMIT, isolate_process_group,
@@ -54,6 +55,8 @@ pub const CONTACT_SHEET_TIMEOUT_SECS: u64 = 180;
 pub enum ExportFormat {
     /// Lossless stream copy (`-c copy`) of the selected A-B range.
     CopyVideo,
+    /// Frame-accurate H.264/AAC MP4 re-encode (`libx264` + `aac`).
+    EncodeMp4,
     /// Audio-only extraction.
     AudioOnly,
     /// Animated GIF with a split palettegen / paletteuse graph.
@@ -63,11 +66,18 @@ pub enum ExportFormat {
 }
 
 impl ExportFormat {
-    pub const ALL: [Self; 4] = [Self::CopyVideo, Self::AudioOnly, Self::Gif, Self::WebP];
+    pub const ALL: [Self; 5] = [
+        Self::CopyVideo,
+        Self::EncodeMp4,
+        Self::AudioOnly,
+        Self::Gif,
+        Self::WebP,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::CopyVideo => "copy_video",
+            Self::EncodeMp4 => "encode_mp4",
             Self::AudioOnly => "audio_only",
             Self::Gif => "gif",
             Self::WebP => "webp",
@@ -77,6 +87,7 @@ impl ExportFormat {
     pub fn extension(self) -> &'static str {
         match self {
             Self::CopyVideo => "mkv",
+            Self::EncodeMp4 => "mp4",
             Self::AudioOnly => "mka",
             Self::Gif => "gif",
             Self::WebP => "webp",
@@ -86,10 +97,17 @@ impl ExportFormat {
     pub fn label(self) -> &'static str {
         match self {
             Self::CopyVideo => "Video Clip (MKV)",
+            Self::EncodeMp4 => "Video Clip (H.264 MP4)",
             Self::AudioOnly => "Audio Only (MKA)",
             Self::Gif => "Animated GIF",
             Self::WebP => "Animated WebP",
         }
+    }
+
+    /// True when the format re-encodes video and can therefore apply video
+    /// filters such as crop, rotation and subtitle burn-in.
+    pub fn reencodes_video(self) -> bool {
+        !matches!(self, Self::CopyVideo | Self::AudioOnly)
     }
 }
 
@@ -104,12 +122,13 @@ impl FromStr for ExportFormat {
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value.trim().to_ascii_lowercase().as_str() {
-            "copy_video" | "copy" | "video" | "mkv" | "mp4" => Ok(Self::CopyVideo),
+            "copy_video" | "copy" | "video" | "mkv" => Ok(Self::CopyVideo),
+            "encode_mp4" | "mp4" | "h264" | "h264_mp4" => Ok(Self::EncodeMp4),
             "audio_only" | "audio" | "mka" | "m4a" | "mp3" => Ok(Self::AudioOnly),
             "gif" => Ok(Self::Gif),
             "webp" => Ok(Self::WebP),
             other => Err(format!(
-                "unknown export format '{other}' (expected copy_video, audio_only, gif or webp)"
+                "unknown export format '{other}' (expected copy_video, encode_mp4, audio_only, gif or webp)"
             )),
         }
     }
@@ -123,6 +142,12 @@ pub struct ExportRequest {
     pub start_secs: f64,
     pub end_secs: f64,
     pub format: ExportFormat,
+    /// Optional external subtitle file to burn into re-encoded formats.
+    pub burn_subtitle: Option<PathBuf>,
+    /// Optional active numeric crop geometry (`w:h:x:y`) for re-encoded formats.
+    pub video_crop: Option<String>,
+    /// Active playback rotation carried into re-encoded formats.
+    pub rotation: VideoRotation,
 }
 
 impl ExportRequest {
@@ -381,11 +406,97 @@ fn local_file_arg(path: &Path) -> OsString {
     arg
 }
 
+fn rotation_filter(rotation: VideoRotation) -> Option<&'static str> {
+    match rotation {
+        VideoRotation::Deg0 => None,
+        VideoRotation::Deg90 => Some("transpose=1"),
+        VideoRotation::Deg180 => Some("transpose=1,transpose=1"),
+        VideoRotation::Deg270 => Some("transpose=2"),
+    }
+}
+
+fn normalize_crop_geometry(crop: &str) -> Result<String, ExportError> {
+    let parts: Vec<&str> = crop.trim().split(':').collect();
+    if parts.len() != 4 {
+        return Err(ExportError::InvalidRequest(
+            "video crop must be numeric w:h:x:y".to_string(),
+        ));
+    }
+    let mut values = [0u32; 4];
+    for (index, part) in parts.into_iter().enumerate() {
+        if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(ExportError::InvalidRequest(
+                "video crop must be numeric w:h:x:y".to_string(),
+            ));
+        }
+        values[index] = part.parse::<u32>().map_err(|_| {
+            ExportError::InvalidRequest("video crop values are out of range".to_string())
+        })?;
+    }
+    if values[0] == 0 || values[1] == 0 {
+        return Err(ExportError::InvalidRequest(
+            "video crop width and height must be greater than zero".to_string(),
+        ));
+    }
+    Ok(format!(
+        "{}:{}:{}:{}",
+        values[0], values[1], values[2], values[3]
+    ))
+}
+
+/// Escape a subtitle path for the `subtitles=` ffmpeg filter option.
+///
+/// The filter option is parsed twice: first as a filtergraph token, then as a
+/// filter option value. Escaping must therefore be applied at both levels,
+/// with backslashes introduced by the option-level pass escaped again for the
+/// filtergraph parser.
+fn escape_subtitles_filter_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let mut option_escaped = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if matches!(ch, '\\' | '\'' | ':') {
+            option_escaped.push('\\');
+        }
+        option_escaped.push(ch);
+    }
+    let mut graph_escaped = String::with_capacity(option_escaped.len());
+    for ch in option_escaped.chars() {
+        if matches!(ch, '\\' | '\'' | '[' | ']' | ',' | ';') {
+            graph_escaped.push('\\');
+        }
+        graph_escaped.push(ch);
+    }
+    graph_escaped
+}
+
+fn build_effect_filters(request: &ExportRequest) -> Result<Vec<String>, ExportError> {
+    let mut filters = Vec::new();
+    if let Some(rotation) = rotation_filter(request.rotation) {
+        filters.push(rotation.to_string());
+    }
+    if let Some(crop) = request.video_crop.as_deref() {
+        filters.push(format!("crop={}", normalize_crop_geometry(crop)?));
+    }
+    if let Some(subtitle) = request.burn_subtitle.as_deref() {
+        if subtitle.as_os_str().is_empty() {
+            return Err(ExportError::InvalidRequest(
+                "subtitle path is required for burn-in".to_string(),
+            ));
+        }
+        filters.push(format!(
+            "subtitles={}",
+            escape_subtitles_filter_path(subtitle)
+        ));
+    }
+    Ok(filters)
+}
+
 /// Build the pure `ffmpeg` argv (excluding the binary itself) for a request.
 pub fn build_ffmpeg_args(request: &ExportRequest) -> Result<Vec<OsString>, ExportError> {
     let (start, duration) = request.timing()?;
     let input = local_file_arg(&request.input);
     let output = local_file_arg(&request.output);
+    let reencodes_video = request.format.reencodes_video();
     let mut args: Vec<OsString> = vec![
         "-hide_banner".into(),
         "-loglevel".into(),
@@ -395,15 +506,33 @@ pub fn build_ffmpeg_args(request: &ExportRequest) -> Result<Vec<OsString>, Expor
         "-progress".into(),
         "pipe:1".into(),
         "-y".into(),
-        "-ss".into(),
-        format!("{start:.3}").into(),
-        "-protocol_whitelist".into(),
-        "file".into(),
-        "-i".into(),
-        input,
-        "-t".into(),
-        format!("{duration:.3}").into(),
     ];
+    if reencodes_video {
+        // Output-side seeking keeps the original timeline visible to the
+        // subtitles filter so burn-in stays aligned after a nonzero start.
+        args.extend([
+            "-protocol_whitelist".into(),
+            "file".into(),
+            "-i".into(),
+            input,
+            "-ss".into(),
+            format!("{start:.3}").into(),
+            "-t".into(),
+            format!("{duration:.3}").into(),
+        ]);
+    } else {
+        // Stream-copy formats seek at the input and do not support filters.
+        args.extend([
+            "-ss".into(),
+            format!("{start:.3}").into(),
+            "-protocol_whitelist".into(),
+            "file".into(),
+            "-i".into(),
+            input,
+            "-t".into(),
+            format!("{duration:.3}").into(),
+        ]);
+    }
     match request.format {
         ExportFormat::CopyVideo => {
             args.extend([
@@ -424,24 +553,52 @@ pub fn build_ffmpeg_args(request: &ExportRequest) -> Result<Vec<OsString>, Expor
                 "make_zero".into(),
             ]);
         }
+        ExportFormat::EncodeMp4 => {
+            let filters = build_effect_filters(request)?;
+            args.extend([
+                "-map".into(),
+                "0:v:0?".into(),
+                "-map".into(),
+                "0:a:0?".into(),
+                "-c:v".into(),
+                "libx264".into(),
+                "-pix_fmt".into(),
+                "yuv420p".into(),
+                "-c:a".into(),
+                "aac".into(),
+                "-movflags".into(),
+                "+faststart".into(),
+            ]);
+            if !filters.is_empty() {
+                args.extend(["-vf".into(), filters.join(",").into()]);
+            }
+        }
         ExportFormat::Gif => {
-            let graph = "[0:v]fps=15,scale='min(480,iw)':-1:flags=lanczos,split[s0][s1];\
-                         [s0]palettegen=stats_mode=diff[p];\
-                         [s1][p]paletteuse=dither=bayer:bayer_scale=3";
+            let mut filters = build_effect_filters(request)?;
+            filters.push("fps=15".into());
+            filters.push("scale='min(480,iw)':-1:flags=lanczos".into());
+            let graph = format!(
+                "[0:v]{},split[s0][s1];[s0]palettegen=stats_mode=diff[p];\
+                 [s1][p]paletteuse=dither=bayer:bayer_scale=3",
+                filters.join(",")
+            );
             args.extend([
                 "-filter_complex".into(),
-                graph.replace('\n', "").into(),
+                graph.into(),
                 "-an".into(),
                 "-loop".into(),
                 "0".into(),
             ]);
         }
         ExportFormat::WebP => {
+            let mut filters = build_effect_filters(request)?;
+            filters.push("fps=15".into());
+            filters.push("scale='min(640,iw)':-1:flags=lanczos".into());
             args.extend([
                 "-c:v".into(),
                 "libwebp".into(),
                 "-filter:v".into(),
-                "fps=15,scale='min(640,iw)':-1:flags=lanczos".into(),
+                filters.join(",").into(),
                 "-lossless".into(),
                 "0".into(),
                 "-compression_level".into(),
@@ -1384,6 +1541,9 @@ mod tests {
             start_secs: 12.5,
             end_secs: 22.0,
             format,
+            burn_subtitle: None,
+            video_crop: None,
+            rotation: VideoRotation::Deg0,
         }
     }
 
@@ -1447,10 +1607,169 @@ mod tests {
             assert_eq!(back, format);
         }
         assert_eq!(ExportFormat::CopyVideo.extension(), "mkv");
+        assert_eq!(ExportFormat::EncodeMp4.extension(), "mp4");
         assert_eq!(ExportFormat::AudioOnly.extension(), "mka");
         assert_eq!(ExportFormat::Gif.extension(), "gif");
         assert_eq!(ExportFormat::WebP.extension(), "webp");
+        assert_eq!(
+            "encode_mp4".parse::<ExportFormat>().unwrap(),
+            ExportFormat::EncodeMp4
+        );
+        assert_eq!(
+            "mp4".parse::<ExportFormat>().unwrap(),
+            ExportFormat::EncodeMp4
+        );
+        assert_eq!(ExportFormat::EncodeMp4.label(), "Video Clip (H.264 MP4)");
+        assert!(ExportFormat::EncodeMp4.reencodes_video());
+        assert!(!ExportFormat::CopyVideo.reencodes_video());
+        assert!(!ExportFormat::AudioOnly.reencodes_video());
+        assert!(ExportFormat::Gif.reencodes_video());
+        assert!(ExportFormat::WebP.reencodes_video());
         assert!("bogus".parse::<ExportFormat>().is_err());
+    }
+
+    #[test]
+    fn encode_mp4_argv_uses_x264_aac_faststart_and_output_seek() {
+        let args = arg_strings(&build_ffmpeg_args(&request(ExportFormat::EncodeMp4)).unwrap());
+        assert!(args.windows(2).any(|w| w == ["-c:v", "libx264"]));
+        assert!(args.windows(2).any(|w| w == ["-c:a", "aac"]));
+        assert!(args.windows(2).any(|w| w == ["-movflags", "+faststart"]));
+        assert!(args.windows(2).any(|w| w == ["-ss", "12.500"]));
+        assert!(args.windows(2).any(|w| w == ["-t", "9.500"]));
+        let input_index = args.iter().position(|arg| arg == "-i").unwrap();
+        let seek_index = args.iter().position(|arg| arg == "-ss").unwrap();
+        assert!(
+            seek_index > input_index,
+            "re-encoded cuts must seek after input for subtitle timing"
+        );
+        assert!(!args.contains(&"-vf".to_string()));
+    }
+
+    #[test]
+    fn subtitle_burn_in_escapes_special_path_characters() {
+        let path = Path::new("/tmp/burn: 'quote' [brackets], semi; space/sub.srt");
+        assert_eq!(
+            escape_subtitles_filter_path(path),
+            r"/tmp/burn\\: \\\'quote\\\' \[brackets\]\, semi\; space/sub.srt"
+        );
+        let mut req = request(ExportFormat::EncodeMp4);
+        req.burn_subtitle = Some(path.to_path_buf());
+        let args = arg_strings(&build_ffmpeg_args(&req).unwrap());
+        let vf = args
+            .windows(2)
+            .find(|w| w[0] == "-vf")
+            .map(|w| w[1].clone())
+            .expect("-vf");
+        assert_eq!(
+            vf,
+            r"subtitles=/tmp/burn\\: \\\'quote\\\' \[brackets\]\, semi\; space/sub.srt"
+        );
+    }
+
+    #[test]
+    fn configured_filters_compose_rotation_crop_subtitle_and_scaling() {
+        let mut req = request(ExportFormat::EncodeMp4);
+        req.video_crop = Some("640:360:0:40".to_string());
+        req.rotation = VideoRotation::Deg90;
+        req.burn_subtitle = Some(PathBuf::from("/tmp/a:b/subs.srt"));
+        let args = arg_strings(&build_ffmpeg_args(&req).unwrap());
+        let vf = args
+            .windows(2)
+            .find(|w| w[0] == "-vf")
+            .map(|w| w[1].clone())
+            .expect("-vf");
+        assert_eq!(
+            vf,
+            r"transpose=1,crop=640:360:0:40,subtitles=/tmp/a\\:b/subs.srt"
+        );
+
+        req.rotation = VideoRotation::Deg180;
+        let vf = arg_strings(&build_ffmpeg_args(&req).unwrap())
+            .windows(2)
+            .find(|w| w[0] == "-vf")
+            .map(|w| w[1].clone())
+            .unwrap();
+        assert!(vf.starts_with("transpose=1,transpose=1,crop=640:360:0:40,"));
+
+        req.rotation = VideoRotation::Deg270;
+        let vf = arg_strings(&build_ffmpeg_args(&req).unwrap())
+            .windows(2)
+            .find(|w| w[0] == "-vf")
+            .map(|w| w[1].clone())
+            .unwrap();
+        assert!(vf.starts_with("transpose=2,crop=640:360:0:40,"));
+
+        let gif = arg_strings(
+            &build_ffmpeg_args(&ExportRequest {
+                format: ExportFormat::Gif,
+                ..req.clone()
+            })
+            .unwrap(),
+        );
+        let graph = gif
+            .windows(2)
+            .find(|w| w[0] == "-filter_complex")
+            .map(|w| w[1].clone())
+            .unwrap();
+        assert!(graph.starts_with(
+            r"[0:v]transpose=2,crop=640:360:0:40,subtitles=/tmp/a\\:b/subs.srt,fps=15,scale='min(480,iw)':-1:flags=lanczos,split[s0][s1]"
+        ));
+        assert!(graph.contains("palettegen"));
+        assert!(graph.contains("[s1][p]paletteuse"));
+
+        let webp = arg_strings(
+            &build_ffmpeg_args(&ExportRequest {
+                format: ExportFormat::WebP,
+                ..req
+            })
+            .unwrap(),
+        );
+        let vf = webp
+            .windows(2)
+            .find(|w| w[0] == "-filter:v")
+            .map(|w| w[1].clone())
+            .unwrap();
+        assert_eq!(
+            vf,
+            r"transpose=2,crop=640:360:0:40,subtitles=/tmp/a\\:b/subs.srt,fps=15,scale='min(640,iw)':-1:flags=lanczos"
+        );
+    }
+
+    #[test]
+    fn copy_formats_ignore_reencode_filters_and_reject_bad_crop_geometry() {
+        let mut req = request(ExportFormat::CopyVideo);
+        req.video_crop = Some("320:180:0:0".to_string());
+        req.rotation = VideoRotation::Deg90;
+        req.burn_subtitle = Some(PathBuf::from("/tmp/subs.srt"));
+        let args = arg_strings(&build_ffmpeg_args(&req).unwrap());
+        assert!(args.windows(2).any(|w| w == ["-c", "copy"]));
+        assert!(!args.contains(&"-vf".to_string()));
+        assert!(!args.contains(&"-filter_complex".to_string()));
+        assert!(!args.contains(&"libx264".to_string()));
+        assert!(!args.iter().any(|arg| arg.contains("subtitles=")));
+        let input_index = args.iter().position(|arg| arg == "-i").unwrap();
+        let seek_index = args.iter().position(|arg| arg == "-ss").unwrap();
+        assert!(seek_index < input_index, "stream copy keeps input seeking");
+
+        let audio = arg_strings(
+            &build_ffmpeg_args(&ExportRequest {
+                format: ExportFormat::AudioOnly,
+                ..req.clone()
+            })
+            .unwrap(),
+        );
+        assert!(audio.contains(&"-vn".to_string()));
+        assert!(!audio.iter().any(|arg| arg.contains("subtitles=")));
+        assert!(!audio.contains(&"-vf".to_string()));
+
+        for bad in ["", "320:180", "320:0:0:0", "320:180:0:x", "-1:180:0:0"] {
+            let mut req = request(ExportFormat::EncodeMp4);
+            req.video_crop = Some(bad.to_string());
+            assert!(
+                matches!(build_ffmpeg_args(&req), Err(ExportError::InvalidRequest(_))),
+                "crop {bad:?} should be rejected"
+            );
+        }
     }
 
     #[test]
@@ -1637,6 +1956,9 @@ mod tests {
             start_secs: 0.0,
             end_secs: 1.0,
             format: ExportFormat::CopyVideo,
+            burn_subtitle: None,
+            video_crop: None,
+            rotation: VideoRotation::Deg0,
         };
         let raw_result = run_ffmpeg_export(
             &dir.path().join("missing"),
@@ -1673,6 +1995,9 @@ mod tests {
             start_secs: 0.0,
             end_secs: 1.0,
             format: ExportFormat::CopyVideo,
+            burn_subtitle: None,
+            video_crop: None,
+            rotation: VideoRotation::Deg0,
         };
         let result = run_ffmpeg_export_reserved_with_progress(
             &dir.path().join("missing"),
@@ -1905,6 +2230,9 @@ mod tests {
             start_secs: 0.0,
             end_secs: 2.0,
             format: ExportFormat::CopyVideo,
+            burn_subtitle: None,
+            video_crop: None,
+            rotation: VideoRotation::Deg0,
         };
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let seen_callback = seen.clone();
@@ -1970,6 +2298,9 @@ mod tests {
             start_secs: 0.0,
             end_secs: 1.0,
             format: ExportFormat::CopyVideo,
+            burn_subtitle: None,
+            video_crop: None,
+            rotation: VideoRotation::Deg0,
         };
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let seen_callback = seen.clone();
@@ -1994,6 +2325,218 @@ mod tests {
         assert!(seen.iter().any(|p| (*p - 1.0).abs() < 1e-6));
     }
 
+    fn generate_real_export_source(ffmpeg: &Path, output: &Path) {
+        let status = Command::new(ffmpeg)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-nostdin",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=320x180:r=15:d=3",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=3",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-shortest",
+            ])
+            .arg(output)
+            .status()
+            .unwrap();
+        assert!(status.success(), "failed to generate source video");
+    }
+
+    fn extract_gray_frame(ffmpeg: &Path, video: &Path) -> Vec<u8> {
+        let output = Command::new(ffmpeg)
+            .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-i"])
+            .arg(video)
+            .args([
+                "-frames:v",
+                "1",
+                "-an",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "gray",
+                "-",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "failed to decode {}: {}",
+            video.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    }
+
+    #[test]
+    fn real_ffmpeg_encode_mp4_burns_special_subtitle_paths_with_correct_timing() {
+        let Some(ffmpeg) = detect_ffmpeg_binary(None) else {
+            eprintln!("skipping: ffmpeg is not installed");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("source.mp4");
+        generate_real_export_source(&ffmpeg, &input);
+        let subtitle_dir = dir.path().join("burn: 'quote' [brackets], semi; space");
+        std::fs::create_dir_all(&subtitle_dir).unwrap();
+        let subtitle = subtitle_dir.join("sub: 'cap' [v],1;.srt");
+        std::fs::write(
+            &subtitle,
+            "1\n00:00:00,000 --> 00:00:00,500\nEARLY\n\n\
+             2\n00:00:01,500 --> 00:00:02,500\nLATE\n",
+        )
+        .unwrap();
+
+        let burned = dir.path().join("burned.mp4");
+        let request = ExportRequest {
+            input: input.clone(),
+            output: burned.clone(),
+            start_secs: 1.5,
+            end_secs: 2.5,
+            format: ExportFormat::EncodeMp4,
+            burn_subtitle: Some(subtitle.clone()),
+            video_crop: None,
+            rotation: VideoRotation::Deg0,
+        };
+        run_ffmpeg_export(
+            &ffmpeg,
+            &request,
+            Duration::from_secs(60),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let frame = extract_gray_frame(&ffmpeg, &burned);
+        assert_eq!(frame.len(), 320 * 180);
+        let bright = frame.iter().filter(|&&pixel| pixel > 100).count();
+        assert!(
+            bright > 20,
+            "expected LATE subtitle after nonzero start, got {bright} bright pixels"
+        );
+
+        let gap = dir.path().join("gap.mp4");
+        let request = ExportRequest {
+            output: gap.clone(),
+            start_secs: 0.7,
+            end_secs: 1.2,
+            ..request
+        };
+        run_ffmpeg_export(
+            &ffmpeg,
+            &request,
+            Duration::from_secs(60),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let frame = extract_gray_frame(&ffmpeg, &gap);
+        assert!(
+            frame.iter().all(|&pixel| pixel <= 60),
+            "subtitle should not be burned into the cue gap after seeking"
+        );
+    }
+
+    #[test]
+    fn real_ffmpeg_encode_mp4_composes_rotation_crop_and_subtitle_filters() {
+        let Some(ffmpeg) = detect_ffmpeg_binary(None) else {
+            eprintln!("skipping: ffmpeg is not installed");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("source.mp4");
+        generate_real_export_source(&ffmpeg, &input);
+        let subtitle = dir.path().join("composed.srt");
+        std::fs::write(&subtitle, "1\n00:00:00,000 --> 00:00:03,000\nOK\n").unwrap();
+        let output = dir.path().join("composed.mp4");
+        let request = ExportRequest {
+            input,
+            output: output.clone(),
+            start_secs: 0.5,
+            end_secs: 1.5,
+            format: ExportFormat::EncodeMp4,
+            burn_subtitle: Some(subtitle),
+            video_crop: Some("150:200:0:0".to_string()),
+            rotation: VideoRotation::Deg90,
+        };
+        run_ffmpeg_export(
+            &ffmpeg,
+            &request,
+            Duration::from_secs(60),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let frame = extract_gray_frame(&ffmpeg, &output);
+        assert_eq!(frame.len(), 150 * 200);
+        let bright = frame.iter().filter(|&&pixel| pixel > 100).count();
+        assert!(bright > 10, "expected composed subtitle burn-in");
+    }
+
+    #[test]
+    fn real_ffmpeg_copy_formats_ignore_reencode_filters() {
+        let Some(ffmpeg) = detect_ffmpeg_binary(None) else {
+            eprintln!("skipping: ffmpeg is not installed");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("source.mp4");
+        generate_real_export_source(&ffmpeg, &input);
+        let subtitle = dir.path().join("ignored.srt");
+        std::fs::write(&subtitle, "1\n00:00:00,000 --> 00:00:03,000\nIGNORED\n").unwrap();
+
+        let video = dir.path().join("copy.mkv");
+        let request = ExportRequest {
+            input: input.clone(),
+            output: video.clone(),
+            start_secs: 0.5,
+            end_secs: 1.5,
+            format: ExportFormat::CopyVideo,
+            burn_subtitle: Some(subtitle.clone()),
+            video_crop: Some("150:200:0:0".to_string()),
+            rotation: VideoRotation::Deg90,
+        };
+        run_ffmpeg_export(
+            &ffmpeg,
+            &request,
+            Duration::from_secs(60),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let bytes = std::fs::read(&video).unwrap();
+        assert_eq!(&bytes[..4], &[0x1A, 0x45, 0xDF, 0xA3]);
+        let frame = extract_gray_frame(&ffmpeg, &video);
+        assert_eq!(frame.len(), 320 * 180);
+        assert!(frame.iter().all(|&pixel| pixel <= 60));
+
+        let audio = dir.path().join("copy.mka");
+        let request = ExportRequest {
+            output: audio.clone(),
+            format: ExportFormat::AudioOnly,
+            ..request
+        };
+        run_ffmpeg_export(
+            &ffmpeg,
+            &request,
+            Duration::from_secs(60),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let bytes = std::fs::read(&audio).unwrap();
+        assert_eq!(&bytes[..4], &[0x1A, 0x45, 0xDF, 0xA3]);
+        assert!(bytes.len() > 100);
+    }
+
     #[cfg(unix)]
     #[test]
     fn in_flight_cancellation_cleans_reserved_placeholder_and_temp_files() {
@@ -2014,6 +2557,9 @@ mod tests {
             start_secs: 0.0,
             end_secs: 1.0,
             format: ExportFormat::CopyVideo,
+            burn_subtitle: None,
+            video_crop: None,
+            rotation: VideoRotation::Deg0,
         };
         let cancel = std::sync::Arc::new(AtomicBool::new(false));
         let cancel_worker = cancel.clone();
@@ -2196,6 +2742,9 @@ mod tests {
             start_secs: 0.0,
             end_secs: 1.0,
             format: ExportFormat::CopyVideo,
+            burn_subtitle: None,
+            video_crop: None,
+            rotation: VideoRotation::Deg0,
         };
         let args = arg_strings(&build_ffmpeg_args(&request).unwrap());
         assert!(
