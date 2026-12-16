@@ -5,6 +5,7 @@
 //! audio files resolved safely next to the `.cue` sheet, with `INDEX 01`
 //! timestamps converted from `MM:SS:FF` (75 frames per second) to seconds.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::backend::{CoreError, MediaSource};
@@ -44,6 +45,46 @@ pub struct CueSheet {
     pub title: Option<String>,
     pub performer: Option<String>,
     pub tracks: Vec<CueTrack>,
+}
+
+impl CueSheet {
+    /// Total album duration across every track, including multi-file sheets.
+    ///
+    /// Tracks followed by another track in the same file use the explicit
+    /// `end_secs` boundary. The final track of each referenced file is
+    /// measured against that file's probed duration (subtracting its start
+    /// offset), so multi-file CUE albums sum every backing file once.
+    pub fn total_duration_secs(&self) -> Option<f64> {
+        cue_sheet_total_duration(self)
+    }
+}
+
+/// Compute total album duration across every track of `sheet`.
+pub fn cue_sheet_total_duration(sheet: &CueSheet) -> Option<f64> {
+    if sheet.tracks.is_empty() {
+        return None;
+    }
+    let mut file_durations: HashMap<PathBuf, Option<f64>> = HashMap::new();
+    let mut total = 0.0;
+    let mut any_duration = false;
+    for track in &sheet.tracks {
+        let duration = if let Some(end_secs) = track.end_secs {
+            Some((end_secs - track.start_secs).max(0.0))
+        } else {
+            let file_duration = *file_durations.entry(track.file.clone()).or_insert_with(|| {
+                crate::metadata::extract_audio_metadata(&track.file)
+                    .ok()
+                    .map(|metadata| metadata.duration_secs)
+                    .filter(|secs| secs.is_finite() && *secs > 0.0)
+            });
+            file_duration.map(|duration| (duration - track.start_secs).max(0.0))
+        };
+        if let Some(duration) = duration.filter(|secs| secs.is_finite() && *secs > 0.0) {
+            total += duration;
+            any_duration = true;
+        }
+    }
+    (any_duration && total > 0.0).then_some(total)
 }
 
 /// True when `path` has a `.cue` extension (case-insensitive).

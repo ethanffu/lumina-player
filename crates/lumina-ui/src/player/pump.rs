@@ -180,6 +180,18 @@ impl PlayerView {
     pub(crate) fn reload_library(&mut self, cx: &mut Context<Self>) {
         let folders = self.controller.library_folders();
         let query = self.library_filter.read(cx).value().trim().to_string();
+        let signature = format!(
+            "{:?}|{:?}|{:?}|{}|{:?}",
+            self.library_kind_filter,
+            self.library_sort,
+            self.library_grid.watched_filter,
+            query,
+            self.library_grid.selected_tag
+        );
+        if self.library_query_signature.as_deref() != Some(signature.as_str()) {
+            self.library_query_signature = Some(signature);
+            self.library_page_limit = LIBRARY_PAGE_SIZE;
+        }
         let (tags, watched_uris, progress, item_tags) = {
             let db = self.controller.db();
             (
@@ -189,15 +201,32 @@ impl PlayerView {
                 db.all_media_tags().unwrap_or_default(),
             )
         };
-        let items = self.controller.library_items_sorted(
+        let watched_filter = match self.library_grid.watched_filter {
+            crate::library_grid::LibraryWatchedFilter::All => None,
+            crate::library_grid::LibraryWatchedFilter::Unwatched => Some(false),
+            crate::library_grid::LibraryWatchedFilter::Watched => Some(true),
+        };
+        let selected_tag = self.library_grid.selected_tag.clone();
+        let page_limit = self.library_page_limit.max(LIBRARY_PAGE_SIZE);
+        let items = self.controller.library_items_filtered_sorted(
             self.library_kind_filter,
             &query,
             self.library_sort,
+            watched_filter,
+            selected_tag.as_deref(),
+            page_limit,
+            0,
+        );
+        let total_count = self.controller.library_items_filtered_count(
+            self.library_kind_filter,
+            &query,
+            watched_filter,
+            selected_tag.as_deref(),
         );
         let filtered = crate::library_grid::filter_library_items(
             &items,
             self.library_grid.watched_filter,
-            self.library_grid.selected_tag.as_deref(),
+            selected_tag.as_deref(),
             &item_tags,
             &watched_uris,
         );
@@ -206,8 +235,19 @@ impl PlayerView {
         self.library_watched_uris = watched_uris;
         self.library_progress = progress;
         self.library_item_tags = item_tags;
+        self.library_total_count = total_count.max(filtered.len());
+        self.library_has_more = self.library_total_count > filtered.len();
         self.library_items = filtered;
         self.library_dirty = false;
+    }
+
+    /// Increase the Library tab page size and reload the next rows.
+    pub(crate) fn load_more_library(&mut self, cx: &mut Context<Self>) {
+        if !self.library_has_more {
+            return;
+        }
+        self.library_page_limit = self.library_page_limit.saturating_add(LIBRARY_PAGE_SIZE);
+        self.reload_library(cx);
     }
 
     pub(crate) fn reload_favorites(&mut self, cx: &mut Context<Self>) {
@@ -396,13 +436,15 @@ impl PlayerView {
                     Ok(items) => {
                         let count = items.len();
                         let events = this.controller.apply_library_scan(folder_id, items);
-                        this.library_dirty = true;
+                        let synced = library_scan_events_succeeded(&events);
                         let _ = this.apply_controller_events(events, cx);
-                        this.reload_library(cx);
-                        this.osd.show(
-                            locale.fmt(Key::FolderScanFinished, &[&count.to_string()]),
-                            Instant::now(),
-                        );
+                        if synced {
+                            this.reload_library(cx);
+                            this.osd.show(
+                                locale.fmt(Key::FolderScanFinished, &[&count.to_string()]),
+                                Instant::now(),
+                            );
+                        }
                     }
                     Err(err) => {
                         this.osd.show(
@@ -1125,22 +1167,15 @@ impl PlayerView {
                     return;
                 }
                 let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-                let target = self
-                    .controller
-                    .library_folders()
-                    .into_iter()
-                    .find(|folder| {
-                        let folder_path = PathBuf::from(&folder.path);
-                        folder_path == path
-                            || folder_path == canonical
-                            || canonical.starts_with(&folder_path)
-                            || path.starts_with(&folder_path)
-                    });
-                if let Some(folder) = target {
-                    if self.library_scan_count > 0 {
-                        self.library_pending_rescans.insert(folder.id);
-                    } else {
-                        self.rescan_library_folder(folder.id, cx);
+                let folders = self.controller.library_folders();
+                let matching = matching_library_folder_ids(&folders, &path, &canonical);
+                if !matching.is_empty() {
+                    for folder_id in matching {
+                        if self.library_scan_count > 0 {
+                            self.library_pending_rescans.insert(folder_id);
+                        } else {
+                            self.rescan_library_folder(folder_id, cx);
+                        }
                     }
                     self.library_dirty = true;
                     cx.notify();
@@ -1419,5 +1454,82 @@ impl PlayerView {
         }
         self.thumbnail_service.shutdown();
         self.controller.shutdown();
+    }
+}
+
+/// True when controller events report that a library scan actually synced to
+/// the database (rather than only surfacing an error OSD).
+pub(crate) fn library_scan_events_succeeded(events: &[ControllerEvent]) -> bool {
+    events.contains(&ControllerEvent::LibraryChanged)
+}
+
+fn paths_overlap(a: &Path, b: &Path) -> bool {
+    a == b || a.starts_with(b) || b.starts_with(a)
+}
+
+/// Return every monitored folder whose root equals or overlaps the changed
+/// path, so nested/overlapping roots rescan together after watcher events.
+pub(crate) fn matching_library_folder_ids(
+    folders: &[LibraryFolder],
+    changed: &Path,
+    canonical: &Path,
+) -> Vec<i64> {
+    folders
+        .iter()
+        .filter(|folder| {
+            let folder_path = Path::new(&folder.path);
+            paths_overlap(folder_path, changed) || paths_overlap(folder_path, canonical)
+        })
+        .map(|folder| folder.id)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(id: i64, path: &str) -> LibraryFolder {
+        LibraryFolder {
+            id,
+            path: path.to_string(),
+            added_at: 0,
+            last_scanned_at: None,
+            item_count: 0,
+        }
+    }
+
+    #[test]
+    fn matching_library_folder_ids_include_nested_and_parent_roots() {
+        let folders = vec![
+            folder(1, "/media"),
+            folder(2, "/media/movies"),
+            folder(3, "/music"),
+        ];
+        let ids = matching_library_folder_ids(
+            &folders,
+            Path::new("/media/movies"),
+            Path::new("/media/movies"),
+        );
+        assert_eq!(ids, vec![1, 2]);
+        let outer_event =
+            matching_library_folder_ids(&folders, Path::new("/media"), Path::new("/media"));
+        assert_eq!(outer_event, vec![1, 2]);
+        let inner_child = matching_library_folder_ids(
+            &folders,
+            Path::new("/media/movies/album"),
+            Path::new("/media/movies/album"),
+        );
+        assert_eq!(inner_child, vec![1, 2]);
+    }
+
+    #[test]
+    fn scan_result_success_is_only_reported_when_library_changed() {
+        assert!(library_scan_events_succeeded(&[
+            ControllerEvent::LibraryChanged,
+            ControllerEvent::Osd("Library scan complete: 1 items".into()),
+        ]));
+        assert!(!library_scan_events_succeeded(&[ControllerEvent::Osd(
+            "Failed to update library: boom".into()
+        ),]));
     }
 }

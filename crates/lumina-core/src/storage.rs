@@ -23,9 +23,11 @@ const QUEUE_CURSOR_KEY: &str = "saved_queue.current_index";
 /// Current schema version stored in `PRAGMA user_version`.
 ///
 /// v5 adds the subtitle study bookmark segment columns; v6 adds `media_tags`;
-/// v7 adds playback-history watched state and playlist item range boundaries.
-/// All additive migrations are idempotent and preserve data from v1–v4.
-const SCHEMA_VERSION: i64 = 7;
+/// v7 adds playback-history watched state and playlist item range boundaries;
+/// v8 adds first-seen `library_items.added_at` and the many-to-many
+/// `library_folder_items` membership table for nested/overlapping root folders.
+/// All additive migrations are idempotent and preserve data from v1–v7.
+const SCHEMA_VERSION: i64 = 8;
 
 /// Persisted resume data for a media source.
 #[derive(Debug, Clone, PartialEq)]
@@ -156,7 +158,7 @@ impl LibrarySortBy {
         match self {
             Self::TitleAsc => "unicode_lower(title) ASC, id ASC",
             Self::TitleDesc => "unicode_lower(title) DESC, id DESC",
-            Self::RecentlyAdded => "scanned_at DESC, id DESC",
+            Self::RecentlyAdded => "COALESCE(added_at, scanned_at) DESC, id DESC",
             Self::DurationDesc => {
                 "CASE WHEN duration_secs IS NULL THEN 1 ELSE 0 END ASC, duration_secs DESC, unicode_lower(title) ASC, id ASC"
             }
@@ -304,6 +306,58 @@ pub fn ensure_playlist_item_range_columns(conn: &Connection) -> Result<(), CoreE
     if !columns.iter().any(|name| name == "end_secs") {
         conn.execute_batch("ALTER TABLE playlist_items ADD COLUMN end_secs REAL;")?;
     }
+    Ok(())
+}
+
+/// Idempotently add the first-seen `added_at` column to `library_items` and
+/// backfill existing rows from `scanned_at`. Safe to call on every startup.
+pub fn ensure_library_item_added_at_column(conn: &Connection) -> Result<(), CoreError> {
+    let mut stmt = conn.prepare("PRAGMA table_info(library_items)")?;
+    let columns = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt);
+    if columns.is_empty() {
+        return Ok(());
+    }
+    if !columns.iter().any(|name| name == "added_at") {
+        conn.execute_batch("ALTER TABLE library_items ADD COLUMN added_at INTEGER;")?;
+    }
+    conn.execute_batch("UPDATE library_items SET added_at = scanned_at WHERE added_at IS NULL;")?;
+    Ok(())
+}
+
+/// Idempotently create the `library_folder_items` membership table mapping
+/// each indexed item to every monitored folder that covers it, backfilling
+/// existing rows from `library_items.folder_id`.
+pub fn ensure_library_folder_items_table(conn: &Connection) -> Result<(), CoreError> {
+    let table_exists = |name: &str| -> Result<bool, CoreError> {
+        let exists: i64 = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+            params![name],
+            |row| row.get(0),
+        )?;
+        Ok(exists != 0)
+    };
+    if !table_exists("library_folders")? || !table_exists("library_items")? {
+        return Ok(());
+    }
+    conn.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS library_folder_items (
+            folder_id INTEGER NOT NULL REFERENCES library_folders(id) ON DELETE CASCADE,
+            item_id INTEGER NOT NULL REFERENCES library_items(id) ON DELETE CASCADE,
+            PRIMARY KEY (folder_id, item_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_library_folder_items_item
+            ON library_folder_items(item_id);
+        INSERT OR IGNORE INTO library_folder_items (folder_id, item_id)
+        SELECT folder_id, id FROM library_items
+        WHERE EXISTS (
+            SELECT 1 FROM library_folders WHERE id = library_items.folder_id
+        );
+        "#,
+    )?;
     Ok(())
 }
 
@@ -478,6 +532,8 @@ impl LibraryDb {
         ensure_media_tags_table(&self.conn)?;
         ensure_playback_history_watched_column(&self.conn)?;
         ensure_playlist_item_range_columns(&self.conn)?;
+        ensure_library_item_added_at_column(&self.conn)?;
+        ensure_library_folder_items_table(&self.conn)?;
         if version < SCHEMA_VERSION {
             self.conn
                 .execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
@@ -914,12 +970,14 @@ impl LibraryDb {
     // User playlists
     // ------------------------------------------------------------------
 
-    /// Create (or fetch) a named playlist.
+    /// Create (or fetch) a named playlist without touching an existing row's
+    /// timestamp. Callers that need duplicate detection should query
+    /// [`LibraryDb::playlist_by_name`] first.
     pub fn create_playlist(&self, name: &str) -> Result<i64, CoreError> {
         let now = now_millis();
         self.conn.execute(
             "INSERT INTO playlists (name, updated_at) VALUES (?1, ?2)
-             ON CONFLICT(name) DO UPDATE SET updated_at = excluded.updated_at",
+             ON CONFLICT(name) DO NOTHING",
             params![name, now],
         )?;
         let id = self.conn.query_row(
@@ -928,6 +986,31 @@ impl LibraryDb {
             |row| row.get(0),
         )?;
         Ok(id)
+    }
+
+    /// Look up a playlist by exact name (including the internal saved queue).
+    pub fn playlist_by_name(&self, name: &str) -> Result<Option<PlaylistRecord>, CoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                r#"
+                SELECT p.id, p.name, p.updated_at, COUNT(i.id)
+                FROM playlists p
+                LEFT JOIN playlist_items i ON i.playlist_id = p.id
+                WHERE p.name = ?1
+                GROUP BY p.id
+                "#,
+                params![name],
+                |row| {
+                    Ok(PlaylistRecord {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                        updated_at: row.get(2)?,
+                        item_count: row.get::<_, i64>(3)?.max(0) as u32,
+                    })
+                },
+            )
+            .optional()?)
     }
 
     /// List user playlists (excluding the internal saved queue).
@@ -1382,7 +1465,10 @@ impl LibraryDb {
 
     const FOLDER_SELECT: &'static str = r#"
         SELECT f.id, f.path, f.added_at, f.last_scanned_at,
-               (SELECT COUNT(*) FROM library_items i WHERE i.folder_id = f.id)
+               (SELECT COUNT(*)
+                FROM library_folder_items fi
+                INNER JOIN library_items i ON i.id = fi.item_id
+                WHERE fi.folder_id = f.id)
         FROM library_folders f
     "#;
 
@@ -1408,11 +1494,52 @@ impl LibraryDb {
         Ok(folder)
     }
 
-    /// Remove a monitored folder (its indexed items cascade-delete).
+    /// Remove a monitored folder and its memberships. Items still covered by
+    /// another monitored folder remain indexed (reassigned to a remaining
+    /// owner); items covered only by this folder are deleted.
     pub fn remove_library_folder(&self, id: i64) -> Result<bool, CoreError> {
-        let changed = self
-            .conn
-            .execute("DELETE FROM library_folders WHERE id = ?1", params![id])?;
+        let tx = self.conn.unchecked_transaction()?;
+        let exists: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM library_folders WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Ok(false);
+        }
+        let item_ids: Vec<i64> = {
+            let mut stmt =
+                tx.prepare("SELECT item_id FROM library_folder_items WHERE folder_id = ?1")?;
+            let rows = stmt.query_map(params![id], |row| row.get(0))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        for item_id in item_ids {
+            tx.execute(
+                "DELETE FROM library_folder_items WHERE folder_id = ?1 AND item_id = ?2",
+                params![id, item_id],
+            )?;
+            let next_owner: Option<i64> = tx.query_row(
+                "SELECT MIN(folder_id) FROM library_folder_items WHERE item_id = ?1",
+                params![item_id],
+                |row| row.get(0),
+            )?;
+            match next_owner {
+                Some(owner) => {
+                    tx.execute(
+                        "UPDATE library_items SET folder_id = ?1
+                         WHERE id = ?2 AND folder_id = ?3",
+                        params![owner, item_id, id],
+                    )?;
+                }
+                None => {
+                    tx.execute("DELETE FROM library_items WHERE id = ?1", params![item_id])?;
+                }
+            }
+        }
+        let changed = tx.execute("DELETE FROM library_folders WHERE id = ?1", params![id])?;
+        tx.commit()?;
         Ok(changed > 0)
     }
 
@@ -1426,13 +1553,17 @@ impl LibraryDb {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
-    /// Fetch the stored size/modified fingerprints for a folder's items.
+    /// Fetch the stored size/modified fingerprints for a folder's items
+    /// (including items shared with nested or overlapping roots).
     pub fn folder_fingerprints(
         &self,
         folder_id: i64,
     ) -> Result<HashMap<String, ExistingMediaFingerprint>, CoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT uri, file_size, modified_at FROM library_items WHERE folder_id = ?1",
+            "SELECT i.uri, i.file_size, i.modified_at
+             FROM library_items i
+             INNER JOIN library_folder_items fi ON fi.item_id = i.id
+             WHERE fi.folder_id = ?1",
         )?;
         let rows = stmt.query_map(params![folder_id], |row| {
             let uri: String = row.get(0)?;
@@ -1454,8 +1585,10 @@ impl LibraryDb {
         Ok(map)
     }
 
-    /// Transactionally upsert scanned items for a folder, remove entries that
-    /// disappeared from disk and update `last_scanned_at`.
+    /// Transactionally upsert scanned items for a folder, add its folder
+    /// membership, remove entries that disappeared from this folder (deleting
+    /// only items no longer covered by any root) and update
+    /// `last_scanned_at`.
     pub fn sync_folder_items(
         &self,
         folder_id: i64,
@@ -1480,11 +1613,10 @@ impl LibraryDb {
                 r#"
                 INSERT INTO library_items (
                     folder_id, uri, title, artist, album, media_kind,
-                    duration_secs, file_size, modified_at, scanned_at
+                    duration_secs, file_size, modified_at, scanned_at, added_at
                 )
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                 ON CONFLICT(uri) DO UPDATE SET
-                    folder_id = excluded.folder_id,
                     title = CASE WHEN excluded.title <> '' THEN excluded.title ELSE library_items.title END,
                     artist = CASE WHEN excluded.title <> '' THEN excluded.artist ELSE library_items.artist END,
                     album = CASE WHEN excluded.title <> '' THEN excluded.album ELSE library_items.album END,
@@ -1493,6 +1625,11 @@ impl LibraryDb {
                     modified_at = excluded.modified_at,
                     scanned_at = excluded.scanned_at
                 "#,
+            )?;
+            let mut select_id = tx.prepare("SELECT id FROM library_items WHERE uri = ?1")?;
+            let mut add_membership = tx.prepare(
+                "INSERT OR IGNORE INTO library_folder_items (folder_id, item_id)
+                 VALUES (?1, ?2)",
             )?;
             for item in items {
                 upsert.execute(params![
@@ -1505,21 +1642,50 @@ impl LibraryDb {
                     item.duration_secs,
                     item.file_size.map(|value| value as i64),
                     item.modified_at,
+                    now,
                     now
                 ])?;
+                let item_id: i64 = select_id.query_row(params![item.uri], |row| row.get(0))?;
+                add_membership.execute(params![folder_id, item_id])?;
             }
         }
         let incoming: HashSet<&str> = items.iter().map(|item| item.uri.as_str()).collect();
         let existing: Vec<(i64, String)> = {
-            let mut stmt = tx.prepare("SELECT id, uri FROM library_items WHERE folder_id = ?1")?;
+            let mut stmt = tx.prepare(
+                "SELECT i.id, i.uri
+                 FROM library_items i
+                 INNER JOIN library_folder_items fi ON fi.item_id = i.id
+                 WHERE fi.folder_id = ?1",
+            )?;
             let rows = stmt.query_map(params![folder_id], |row| {
                 Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
             })?;
             rows.collect::<Result<Vec<_>, _>>()?
         };
-        for (id, uri) in existing {
-            if !incoming.contains(uri.as_str()) {
-                tx.execute("DELETE FROM library_items WHERE id = ?1", params![id])?;
+        for (item_id, uri) in existing {
+            if incoming.contains(uri.as_str()) {
+                continue;
+            }
+            tx.execute(
+                "DELETE FROM library_folder_items WHERE folder_id = ?1 AND item_id = ?2",
+                params![folder_id, item_id],
+            )?;
+            let next_owner: Option<i64> = tx.query_row(
+                "SELECT MIN(folder_id) FROM library_folder_items WHERE item_id = ?1",
+                params![item_id],
+                |row| row.get(0),
+            )?;
+            match next_owner {
+                Some(owner) => {
+                    tx.execute(
+                        "UPDATE library_items SET folder_id = ?1
+                         WHERE id = ?2 AND folder_id = ?3",
+                        params![owner, item_id, folder_id],
+                    )?;
+                }
+                None => {
+                    tx.execute("DELETE FROM library_items WHERE id = ?1", params![item_id])?;
+                }
             }
         }
         tx.execute(
@@ -1549,36 +1715,57 @@ impl LibraryDb {
         sort_by: LibrarySortBy,
         limit: usize,
     ) -> Result<Vec<LibraryItem>, CoreError> {
+        self.list_library_items_filtered(kind_filter, query, sort_by, None, None, limit, 0)
+    }
+
+    /// List indexed library items with watched-state and tag filters applied
+    /// in SQL before `LIMIT`/`OFFSET`, allowing callers to page past any fixed
+    /// UI page size without losing rows hidden behind the first page.
+    ///
+    /// `watched_filter`: `None` = all, `Some(true)` = watched, `Some(false)` =
+    /// unwatched. A `limit` of `usize::MAX` (or any value above `i64::MAX`)
+    /// disables the row cap.
+    #[allow(clippy::too_many_arguments)]
+    pub fn list_library_items_filtered(
+        &self,
+        kind_filter: Option<MediaKind>,
+        query: &str,
+        sort_by: LibrarySortBy,
+        watched_filter: Option<bool>,
+        tag: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<LibraryItem>, CoreError> {
         if limit == 0 {
             return Ok(Vec::new());
         }
         let mut sql = String::from(
-            "SELECT id, folder_id, uri, title, artist, album, media_kind, \
-             duration_secs, file_size, modified_at, scanned_at \
-             FROM library_items WHERE 1 = 1",
+            "SELECT i.id, i.folder_id, i.uri, i.title, i.artist, i.album, i.media_kind, \
+             i.duration_secs, i.file_size, i.modified_at, i.scanned_at \
+             FROM library_items i WHERE 1 = 1",
         );
         let mut values: Vec<rusqlite::types::Value> = Vec::new();
-        if let Some(kind) = kind_filter {
-            sql.push_str(" AND media_kind = ?");
-            values.push(rusqlite::types::Value::Text(kind.as_str().to_string()));
-        }
-        let query = query.trim();
-        if !query.is_empty() {
-            let pattern = format!("%{}%", escape_like(&query.to_lowercase()));
-            sql.push_str(
-                " AND (unicode_lower(title) LIKE ? ESCAPE '\\' \
-                OR unicode_lower(COALESCE(artist, '')) LIKE ? ESCAPE '\\' \
-                OR unicode_lower(COALESCE(album, '')) LIKE ? ESCAPE '\\' \
-                OR unicode_lower(uri) LIKE ? ESCAPE '\\')",
-            );
-            for _ in 0..4 {
-                values.push(rusqlite::types::Value::Text(pattern.clone()));
-            }
+        if !push_library_item_filters(
+            &mut sql,
+            &mut values,
+            kind_filter,
+            query,
+            watched_filter,
+            tag,
+        ) {
+            return Ok(Vec::new());
         }
         sql.push_str(" ORDER BY ");
         sql.push_str(sort_by.order_by_clause());
-        sql.push_str(" LIMIT ?");
-        values.push(rusqlite::types::Value::Integer(limit as i64));
+        sql.push_str(" LIMIT ? OFFSET ?");
+        let sql_limit = if limit > i64::MAX as usize {
+            -1
+        } else {
+            limit as i64
+        };
+        let sql_offset = i64::try_from(offset).unwrap_or(i64::MAX);
+        values.push(rusqlite::types::Value::Integer(sql_limit));
+        values.push(rusqlite::types::Value::Integer(sql_offset));
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(values.iter()), |row| {
             let media_kind: String = row.get(6)?;
@@ -1598,6 +1785,34 @@ impl LibraryDb {
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Count indexed library items matching kind/query/watched/tag filters.
+    pub fn count_library_items_filtered(
+        &self,
+        kind_filter: Option<MediaKind>,
+        query: &str,
+        watched_filter: Option<bool>,
+        tag: Option<&str>,
+    ) -> Result<usize, CoreError> {
+        let mut sql = String::from("SELECT COUNT(*) FROM library_items i WHERE 1 = 1");
+        let mut values: Vec<rusqlite::types::Value> = Vec::new();
+        if !push_library_item_filters(
+            &mut sql,
+            &mut values,
+            kind_filter,
+            query,
+            watched_filter,
+            tag,
+        ) {
+            return Ok(0);
+        }
+        let count: i64 =
+            self.conn
+                .query_row(&sql, rusqlite::params_from_iter(values.iter()), |row| {
+                    row.get(0)
+                })?;
+        Ok(count.max(0) as usize)
     }
 
     // ------------------------------------------------------------------
@@ -1675,7 +1890,12 @@ impl LibraryDb {
             values.push(rusqlite::types::Value::Text(pattern));
         }
         sql.push_str(" ORDER BY added_at DESC, rowid DESC LIMIT ?");
-        values.push(rusqlite::types::Value::Integer(limit as i64));
+        let sql_limit = if limit > i64::MAX as usize {
+            -1
+        } else {
+            limit as i64
+        };
+        values.push(rusqlite::types::Value::Integer(sql_limit));
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(values.iter()), |row| {
             let media_kind: String = row.get(2)?;
@@ -1773,6 +1993,59 @@ impl LibraryDb {
         }
         Ok(entries)
     }
+}
+
+fn push_library_item_filters(
+    sql: &mut String,
+    values: &mut Vec<rusqlite::types::Value>,
+    kind_filter: Option<MediaKind>,
+    query: &str,
+    watched_filter: Option<bool>,
+    tag: Option<&str>,
+) -> bool {
+    if let Some(tag) = tag {
+        let tag = normalize_media_tag(tag);
+        if tag.is_empty() {
+            return false;
+        }
+        sql.push_str(
+            " AND EXISTS (SELECT 1 FROM media_tags t WHERE t.uri = i.uri \
+             AND unicode_lower(t.tag) = unicode_lower(?))",
+        );
+        values.push(rusqlite::types::Value::Text(tag));
+    }
+    if let Some(kind) = kind_filter {
+        sql.push_str(" AND i.media_kind = ?");
+        values.push(rusqlite::types::Value::Text(kind.as_str().to_string()));
+    }
+    let query = query.trim();
+    if !query.is_empty() {
+        let pattern = format!("%{}%", escape_like(&query.to_lowercase()));
+        sql.push_str(
+            " AND (unicode_lower(i.title) LIKE ? ESCAPE '\\' \
+            OR unicode_lower(COALESCE(i.artist, '')) LIKE ? ESCAPE '\\' \
+            OR unicode_lower(COALESCE(i.album, '')) LIKE ? ESCAPE '\\' \
+            OR unicode_lower(i.uri) LIKE ? ESCAPE '\\')",
+        );
+        for _ in 0..4 {
+            values.push(rusqlite::types::Value::Text(pattern.clone()));
+        }
+    }
+    const WATCHED_EXISTS: &str = "EXISTS (SELECT 1 FROM playback_history h \
+        WHERE h.uri = i.uri AND (h.watched <> 0 OR (h.duration_secs > 0.0 \
+        AND h.last_position_secs > 0.0 AND (h.last_position_secs / h.duration_secs) >= 0.9)))";
+    match watched_filter {
+        Some(true) => {
+            sql.push_str(" AND ");
+            sql.push_str(WATCHED_EXISTS);
+        }
+        Some(false) => {
+            sql.push_str(" AND NOT ");
+            sql.push_str(WATCHED_EXISTS);
+        }
+        None => {}
+    }
+    true
 }
 
 fn escape_like(value: &str) -> String {
@@ -2740,19 +3013,19 @@ mod tests {
             .unwrap();
         db.conn
             .execute(
-                "UPDATE library_items SET scanned_at = 200 WHERE title = 'Charlie'",
+                "UPDATE library_items SET added_at = 200 WHERE title = 'Charlie'",
                 [],
             )
             .unwrap();
         db.conn
             .execute(
-                "UPDATE library_items SET scanned_at = 100 WHERE title = 'alpha'",
+                "UPDATE library_items SET added_at = 100 WHERE title = 'alpha'",
                 [],
             )
             .unwrap();
         db.conn
             .execute(
-                "UPDATE library_items SET scanned_at = 300 WHERE title = 'Bravo'",
+                "UPDATE library_items SET added_at = 300 WHERE title = 'Bravo'",
                 [],
             )
             .unwrap();
@@ -3282,5 +3555,227 @@ mod tests {
         let items = db.library_items_by_tag("Anime").unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].uri, "/media/tags-dedupe/a.mp4");
+    }
+
+    #[test]
+    fn recently_added_order_is_stable_across_rescans() {
+        let db = LibraryDb::open_in_memory().unwrap();
+        let first_folder = db.add_library_folder("/media/first").unwrap();
+        let first = scanned_item("/media/first/one.mp4", "One", MediaKind::Video);
+        db.sync_folder_items(first_folder.id, std::slice::from_ref(&first))
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        let second_folder = db.add_library_folder("/media/second").unwrap();
+        let second = scanned_item("/media/second/two.mp4", "Two", MediaKind::Video);
+        db.sync_folder_items(second_folder.id, std::slice::from_ref(&second))
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        // Rescanning the older folder updates scanned_at but not added_at.
+        db.sync_folder_items(first_folder.id, &[first]).unwrap();
+        let titles: Vec<String> = db
+            .list_library_items_sorted(None, "", LibrarySortBy::RecentlyAdded, 10)
+            .unwrap()
+            .into_iter()
+            .map(|item| item.title)
+            .collect();
+        assert_eq!(titles, vec!["Two", "One"]);
+    }
+
+    #[test]
+    fn nested_overlapping_roots_keep_items_and_counts_on_sync_and_remove() {
+        let db = LibraryDb::open_in_memory().unwrap();
+        let outer = db.add_library_folder("/media").unwrap();
+        let inner = db.add_library_folder("/media/movies").unwrap();
+        let shared = scanned_item("/media/movies/clip.mkv", "Clip", MediaKind::Video);
+
+        db.sync_folder_items(outer.id, std::slice::from_ref(&shared))
+            .unwrap();
+        assert_eq!(db.list_library_folders().unwrap()[0].item_count, 1);
+        assert_eq!(db.list_library_folders().unwrap()[1].item_count, 0);
+
+        db.sync_folder_items(inner.id, std::slice::from_ref(&shared))
+            .unwrap();
+        let folders = db.list_library_folders().unwrap();
+        assert_eq!(folders[0].item_count, 1);
+        assert_eq!(folders[1].item_count, 1);
+        assert_eq!(db.list_library_items(None, "", 10).unwrap().len(), 1);
+
+        // Rescanning either root preserves both memberships and counts.
+        db.sync_folder_items(outer.id, std::slice::from_ref(&shared))
+            .unwrap();
+        db.sync_folder_items(inner.id, std::slice::from_ref(&shared))
+            .unwrap();
+        let folders = db.list_library_folders().unwrap();
+        assert_eq!(folders[0].item_count, 1);
+        assert_eq!(folders[1].item_count, 1);
+
+        // Removing the inner root keeps the item covered by the outer root.
+        assert!(db.remove_library_folder(inner.id).unwrap());
+        let folders = db.list_library_folders().unwrap();
+        assert_eq!(folders.len(), 1);
+        assert_eq!(folders[0].id, outer.id);
+        assert_eq!(folders[0].item_count, 1);
+        assert_eq!(
+            db.list_library_items(None, "", 10).unwrap()[0].uri,
+            shared.uri
+        );
+
+        // Re-add the inner root, then remove the outer root: the item survives
+        // via the inner membership.
+        let inner = db.add_library_folder("/media/movies").unwrap();
+        db.sync_folder_items(inner.id, std::slice::from_ref(&shared))
+            .unwrap();
+        assert!(db.remove_library_folder(outer.id).unwrap());
+        let folders = db.list_library_folders().unwrap();
+        assert_eq!(folders.len(), 1);
+        assert_eq!(folders[0].id, inner.id);
+        assert_eq!(folders[0].item_count, 1);
+        assert_eq!(db.list_library_items(None, "", 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn schema_v7_migrates_membership_and_added_at_preserving_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                r#"
+                CREATE TABLE library_folders (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    path TEXT NOT NULL UNIQUE,
+                    added_at INTEGER NOT NULL,
+                    last_scanned_at INTEGER
+                );
+                CREATE TABLE library_items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    folder_id INTEGER NOT NULL REFERENCES library_folders(id) ON DELETE CASCADE,
+                    uri TEXT NOT NULL UNIQUE,
+                    title TEXT NOT NULL DEFAULT '',
+                    artist TEXT,
+                    album TEXT,
+                    media_kind TEXT NOT NULL DEFAULT 'video',
+                    duration_secs REAL,
+                    file_size INTEGER,
+                    modified_at INTEGER,
+                    scanned_at INTEGER NOT NULL
+                );
+                INSERT INTO library_folders (path, added_at) VALUES ('/media', 10);
+                INSERT INTO library_items (folder_id, uri, title, media_kind, scanned_at)
+                VALUES (1, '/media/old.mp4', 'Older', 'video', 100);
+                INSERT INTO library_items (folder_id, uri, title, media_kind, scanned_at)
+                VALUES (1, '/media/new.mp4', 'Newer', 'video', 300);
+                PRAGMA user_version = 7;
+                "#,
+            )
+            .unwrap();
+        }
+        let db = LibraryDb::open(&path).unwrap();
+        let version: i64 = db
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let folders = db.list_library_folders().unwrap();
+        assert_eq!(folders.len(), 1);
+        assert_eq!(folders[0].item_count, 2);
+        assert_eq!(db.folder_fingerprints(1).unwrap().len(), 2);
+        let recent: Vec<String> = db
+            .list_library_items_sorted(None, "", LibrarySortBy::RecentlyAdded, 10)
+            .unwrap()
+            .into_iter()
+            .map(|item| item.title)
+            .collect();
+        assert_eq!(recent, vec!["Newer", "Older"]);
+
+        ensure_library_item_added_at_column(&db.conn).unwrap();
+        ensure_library_folder_items_table(&db.conn).unwrap();
+        drop(db);
+        let reopened = LibraryDb::open(&path).unwrap();
+        assert_eq!(reopened.list_library_folders().unwrap()[0].item_count, 2);
+        let added: Vec<Option<i64>> = reopened
+            .conn
+            .prepare("SELECT added_at FROM library_items ORDER BY id ASC")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(added, vec![Some(100), Some(300)]);
+    }
+
+    #[test]
+    fn filtered_library_queries_apply_watched_and_tag_before_limit_and_page_beyond_500() {
+        let db = LibraryDb::open_in_memory().unwrap();
+        let folder = db.add_library_folder("/media/filter").unwrap();
+        let items: Vec<ScannedMediaItem> = (0..510)
+            .map(|index| {
+                let title = format!("Item {index:03}");
+                let mut item = scanned_item(
+                    &format!("/media/filter/item-{index:03}.mp4"),
+                    &title,
+                    MediaKind::Video,
+                );
+                item.duration_secs = Some(index as f64);
+                item
+            })
+            .collect();
+        db.sync_folder_items(folder.id, &items).unwrap();
+        let late_uri = "/media/filter/item-509.mp4";
+        assert!(db.add_tag(late_uri, "#late").unwrap());
+        db.save_position(late_uri, "Item 509", 95.0, 100.0, None, None, None)
+            .unwrap();
+
+        let matched = db
+            .list_library_items_filtered(
+                Some(MediaKind::Video),
+                "Item",
+                LibrarySortBy::TitleAsc,
+                Some(true),
+                Some("#late"),
+                500,
+                0,
+            )
+            .unwrap();
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].uri, late_uri);
+        assert_eq!(
+            db.count_library_items_filtered(
+                Some(MediaKind::Video),
+                "Item",
+                Some(true),
+                Some("#late")
+            )
+            .unwrap(),
+            1
+        );
+        let unwatched = db
+            .list_library_items_filtered(
+                None,
+                "",
+                LibrarySortBy::TitleAsc,
+                Some(false),
+                Some("late"),
+                500,
+                0,
+            )
+            .unwrap();
+        assert!(unwatched.is_empty());
+
+        let first_page = db
+            .list_library_items_filtered(None, "", LibrarySortBy::DurationAsc, None, None, 500, 0)
+            .unwrap();
+        let second_page = db
+            .list_library_items_filtered(None, "", LibrarySortBy::DurationAsc, None, None, 500, 500)
+            .unwrap();
+        assert_eq!(first_page.len(), 500);
+        assert_eq!(second_page.len(), 10);
+        assert_eq!(first_page[0].title, "Item 000");
+        assert_eq!(second_page.last().unwrap().title, "Item 509");
+        assert_eq!(
+            db.count_library_items_filtered(None, "", None, None)
+                .unwrap(),
+            510
+        );
     }
 }

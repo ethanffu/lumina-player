@@ -1432,7 +1432,10 @@ fn render_library_tab(
                         .bg(colors.subtle)
                         .text_size(px(10.))
                         .text_color(colors.muted_fg)
-                        .child(locale.fmt(Key::LibraryMatchedCount, &[&items.len().to_string()])),
+                        .child(locale.fmt(
+                            Key::LibraryMatchedCount,
+                            &[&view.library_total_count.max(items.len()).to_string()],
+                        )),
                 ),
         )
         .child(library_grid::render_library_filter_controls(
@@ -1477,6 +1480,7 @@ fn render_library_tab(
             .into_any_element()
     };
 
+    let has_more = view.library_has_more;
     div()
         .flex()
         .flex_col()
@@ -1485,6 +1489,19 @@ fn render_library_tab(
         .child(header)
         .child(controls)
         .child(content)
+        .when(has_more, |el| {
+            el.child(div().px(px(12.)).pb(px(10.)).child(pill_button(
+                "library-load-more",
+                i18n::translate(locale, Key::LibraryLoadMore),
+                Some(IconName::ChevronDown),
+                colors,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.load_more_library(cx);
+                    cx.notify();
+                }),
+            )))
+        })
         .into_any_element()
 }
 
