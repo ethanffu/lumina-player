@@ -258,9 +258,10 @@ pub(crate) fn render_context_menu(
         },
     ));
     if let Some(prompt) = snapshot.active_skip_prompt.as_ref() {
+        let kind_label = i18n::skip_chapter_kind_label(locale, prompt.kind);
         rows.push(context_item(
             "ctx-skip-chapter",
-            i18n::skip_chapter_kind_label(locale, prompt.kind).to_string(),
+            format!("{}: {}", t(Key::CtxSkipChapter), kind_label),
             shortcut_hint(view, "skip_chapter"),
             cx,
             |this, _window, cx| {

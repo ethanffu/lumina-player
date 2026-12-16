@@ -528,6 +528,73 @@ pub(crate) fn render_save_shader_preset(
     )
 }
 
+pub(crate) fn render_save_eq_preset(
+    _view: &PlayerView,
+    modal: &SaveEqPresetModal,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    let locale = _view.locale;
+    let palette = palette(cx, &_view.controller.config().appearance);
+    let body = div()
+        .px(px(18.))
+        .pb(px(10.))
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(
+            div()
+                .text_size(px(11.5))
+                .text_color(TEXT_MUTED)
+                .child(i18n::translate(locale, Key::SaveEqPresetNameLabel)),
+        )
+        .child(
+            div()
+                .w_full()
+                .child(Input::new(&modal.input).w_full().cleanable(true)),
+        )
+        .into_any_element();
+    let footer = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.))
+        .child(div().ml_auto())
+        .child(
+            modal_button(
+                "eq-preset-cancel",
+                i18n::translate(locale, Key::Cancel),
+                false,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.close_modal(window, cx);
+            })),
+        )
+        .child(
+            modal_button(
+                "eq-preset-save",
+                i18n::translate(locale, Key::Save),
+                true,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.submit_save_eq_preset(window, cx);
+            })),
+        )
+        .into_any_element();
+    modal_shell(
+        i18n::translate(locale, Key::SaveEqPresetTitle),
+        Some(i18n::translate(locale, Key::SaveEqPresetSubtitle)),
+        460.0,
+        None,
+        body,
+        footer,
+        palette,
+    )
+}
+
 fn open_url_resolver_is_current(active_modal_token: Option<u64>, request_token: u64) -> bool {
     active_modal_token == Some(request_token)
 }
@@ -1181,6 +1248,80 @@ impl PlayerView {
         cx.notify();
     }
 
+    pub(crate) fn open_save_eq_preset_modal(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_menu = None;
+        self.context_menu = None;
+        let return_to_settings = match self.modal.take() {
+            Some(Modal::Settings(settings)) => Some(settings),
+            other => {
+                self.modal = other;
+                None
+            }
+        };
+        let locale = self.locale;
+        let placeholder = i18n::translate(locale, Key::SaveEqPresetPlaceholder);
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    this.submit_save_eq_preset(window, cx);
+                }
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            },
+        );
+        let bands = self.controller.snapshot().audio_eq.bands;
+        self.modal = Some(Modal::SaveEqPreset(SaveEqPresetModal {
+            input: input.clone(),
+            bands,
+            return_to_settings,
+            _subscription: subscription,
+        }));
+        input.update(cx, |state, cx| state.focus(window, cx));
+        cx.notify();
+    }
+
+    pub(crate) fn submit_save_eq_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (name, bands, return_to_settings) = match self.modal.as_mut() {
+            Some(Modal::SaveEqPreset(modal)) => (
+                modal.input.read(cx).value().trim().to_string(),
+                modal.bands,
+                modal.return_to_settings.take(),
+            ),
+            _ => return,
+        };
+        if name.is_empty() {
+            if let Some(Modal::SaveEqPreset(modal)) = &mut self.modal
+                && return_to_settings.is_some()
+            {
+                modal.return_to_settings = return_to_settings;
+            }
+            self.osd.show(
+                i18n::translate(self.locale, Key::SaveEqPresetNameEmpty),
+                Instant::now(),
+            );
+            self.controls_visible = true;
+            cx.notify();
+            return;
+        }
+        if let Some(mut settings) = return_to_settings {
+            upsert_custom_eq_preset(&mut settings.eq_presets, &name, bands);
+            self.modal = Some(Modal::Settings(settings));
+            window.focus(&self.modal_focus_handle, cx);
+            cx.notify();
+            return;
+        }
+        self.close_modal(window, cx);
+        let events = self.controller.save_custom_eq_preset(&name);
+        self.apply_and_show(events, cx);
+    }
+
     pub(crate) fn submit_save_shader_preset(
         &mut self,
         window: &mut Window,
@@ -1228,6 +1369,26 @@ impl PlayerView {
         self.close_modal(window, cx);
         let events = self.controller.save_shader_preset(name);
         self.apply_and_show(events, cx);
+    }
+}
+
+pub(crate) fn upsert_custom_eq_preset(
+    presets: &mut Vec<CustomEqPreset>,
+    name: &str,
+    bands: [f32; 10],
+) {
+    let preset = CustomEqPreset {
+        name: name.trim().to_string(),
+        bands,
+    }
+    .clamped();
+    if let Some(existing) = presets
+        .iter_mut()
+        .find(|candidate| candidate.name.eq_ignore_ascii_case(&preset.name))
+    {
+        *existing = preset;
+    } else {
+        presets.push(preset);
     }
 }
 
@@ -1415,5 +1576,25 @@ mod tests {
         upsert_shader_preset(&mut presets, "Cinema", vec!["/tmp/draft-c.glsl".into()]);
         assert_eq!(presets.len(), 2);
         assert_eq!(presets[1].name, "Cinema");
+    }
+
+    #[test]
+    fn eq_preset_upsert_preserves_draft_and_replaces_case_insensitively() {
+        let mut presets = vec![CustomEqPreset {
+            name: "Warm".into(),
+            bands: [1.0; 10],
+        }];
+        let mut replacement = [0.0; 10];
+        replacement[0] = -30.0;
+        replacement[9] = 30.0;
+        upsert_custom_eq_preset(&mut presets, "warm", replacement);
+        assert_eq!(presets.len(), 1);
+        assert_eq!(presets[0].name, "warm");
+        assert_eq!(presets[0].bands[0], -12.0);
+        assert_eq!(presets[0].bands[9], 12.0);
+        upsert_custom_eq_preset(&mut presets, "  Bright  ", [2.5; 10]);
+        assert_eq!(presets.len(), 2);
+        assert_eq!(presets[1].name, "Bright");
+        assert_eq!(presets[1].bands, [2.5; 10]);
     }
 }

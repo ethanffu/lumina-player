@@ -357,7 +357,7 @@ fn render_playlist_tab(
         ))
         .child(pill_button(
             "playlist-clear",
-            i18n::translate(locale, Key::Clear),
+            i18n::translate(locale, Key::PlaylistClear),
             Some(IconName::Trash),
             colors,
             cx.listener(|this, _, _, cx| {

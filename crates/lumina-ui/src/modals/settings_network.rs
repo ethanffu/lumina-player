@@ -138,14 +138,27 @@ pub(crate) fn render_network_tab(
                         ),
                 )
                 .child(
-                    Switch::new("settings-ytdl-enabled")
-                        .checked(settings.ytdl_enabled)
-                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                            if let Some(Modal::Settings(settings)) = &mut this.modal {
-                                settings.ytdl_enabled = *checked;
-                            }
-                            cx.notify();
-                        })),
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(TEXT_MUTED)
+                                .child(i18n::translate(locale, Key::SettingsYtdlEnable)),
+                        )
+                        .child(
+                            Switch::new("settings-ytdl-enabled")
+                                .checked(settings.ytdl_enabled)
+                                .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                    if let Some(Modal::Settings(settings)) = &mut this.modal {
+                                        settings.ytdl_enabled = *checked;
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
                 ),
         )
         .child(input_row(

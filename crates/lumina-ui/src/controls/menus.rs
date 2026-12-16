@@ -408,7 +408,11 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                         .rounded_md()
                         .text_size(px(11.5))
                         .text_color(TEXT)
-                        .child(div().flex_1().child(format!("{} Hz", freq as u32)))
+                        .child(
+                            div().flex_1().child(
+                                locale.fmt(Key::AudioDelayUnit, &[&(freq as u32).to_string()]),
+                            ),
+                        )
                         .child(small_pill(("audio-eq-band-minus", band), "−").on_click(
                             cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
@@ -547,10 +551,10 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                             false,
                             palette,
                         )
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
-                            let events = this.controller.save_custom_eq_preset("");
-                            this.apply_and_show(events, cx);
+                            this.open_menu = None;
+                            this.open_save_eq_preset_modal(window, cx);
                         })),
                     )
                     .into_any_element(),
@@ -1055,14 +1059,14 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
             // --- Subtitle Study Tools ---
             rows.push(menu_header(i18n::translate(locale, Key::SubtitleEncoding)));
             let current_codepage = lumina_core::normalize_codepage(&config.subtitles.codepage);
-            for (index, (label, value)) in lumina_core::SUBTITLE_CODEPAGE_OPTIONS
+            for (index, (_, value)) in lumina_core::SUBTITLE_CODEPAGE_OPTIONS
                 .iter()
                 .copied()
                 .enumerate()
             {
                 rows.push(menu_row(
                     ("sub-codepage-option", index),
-                    label.to_string(),
+                    i18n::subtitle_codepage_label(locale, value),
                     current_codepage == value,
                     cx,
                     move |this, _window, cx| {
@@ -1581,13 +1585,17 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                 .enumerate()
                 .map(|(index, aspect)| {
                     let active = transform.aspect == aspect;
-                    chip_button(("video-aspect", index), aspect.label(), active, palette).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            let events = this.controller.set_aspect_ratio(aspect);
-                            this.apply_and_show(events, cx);
-                        }),
+                    chip_button(
+                        ("video-aspect", index),
+                        i18n::aspect_ratio_label(locale, aspect),
+                        active,
+                        palette,
                     )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        let events = this.controller.set_aspect_ratio(aspect);
+                        this.apply_and_show(events, cx);
+                    }))
                 })
                 .collect::<Vec<_>>();
             rows.push(
@@ -1981,7 +1989,11 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                         .on_click(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
                             this.open_menu = None;
-                            this.open_settings_modal(window, cx);
+                            this.open_settings_modal_at(
+                                window,
+                                cx,
+                                crate::modals::manage_shaders_settings_tab(),
+                            );
                         })),
                     )
                     .into_any_element(),
@@ -2086,7 +2098,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     format!("{} – {}", format_duration(a), format_duration(b))
                 }
                 (Some(a), None) => format!("A {}", format_duration(a)),
-                _ => i18n::translate(locale, Key::Off).to_string(),
+                _ => i18n::translate(locale, Key::AbStateOff).to_string(),
             };
             rows.push(
                 div()
@@ -2345,7 +2357,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     .into_any_element(),
             );
 
-            rows.push(menu_header(i18n::translate(locale, Key::DanmakuOverlay)));
+            rows.push(menu_header(i18n::translate(locale, Key::Danmaku)));
             rows.push(
                 div()
                     .mx(px(4.))
@@ -2401,7 +2413,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                 profile_chips.push(
                     chip_button(
                         ("video-profile", index),
-                        profile.name.clone(),
+                        i18n::profile_name_label(locale, &profile.name),
                         selected,
                         palette,
                     )
@@ -2424,6 +2436,17 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     .children(profile_chips)
                     .into_any_element(),
             );
+            if config.profiles.is_empty() {
+                rows.push(
+                    div()
+                        .px(px(12.))
+                        .py(px(3.))
+                        .text_size(px(11.))
+                        .text_color(TEXT_MUTED)
+                        .child(i18n::translate(locale, Key::ProfileNoProfiles))
+                        .into_any_element(),
+                );
+            }
             let cycle_hint = config
                 .keybinding("cycle_profile")
                 .unwrap_or("ctrl-p")

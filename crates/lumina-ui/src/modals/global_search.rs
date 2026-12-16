@@ -22,7 +22,7 @@ fn kind_label(locale: Locale, kind: GlobalSearchKind) -> &'static str {
         GlobalSearchKind::Library => i18n::translate(locale, Key::GlobalSearchLibrary),
         GlobalSearchKind::Favorite => i18n::translate(locale, Key::GlobalSearchFavorites),
         GlobalSearchKind::History => i18n::translate(locale, Key::GlobalSearchHistory),
-        GlobalSearchKind::SavedPlaylist => i18n::translate(locale, Key::GlobalSearchSaved),
+        GlobalSearchKind::SavedPlaylist => i18n::translate(locale, Key::GlobalSearchPlaylistKind),
     }
 }
 

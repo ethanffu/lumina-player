@@ -142,6 +142,12 @@ pub fn render_lyrics_bar(props: LyricsBarProps<'_>) -> AnyElement {
         .gap(px(4.));
     if show_offset_controls(props.lyrics) {
         toolbar = toolbar
+            .child(
+                div()
+                    .text_size(px(10.))
+                    .text_color(hsla(0.0, 0.0, 1.0, 0.55))
+                    .child(i18n::translate(locale, Key::LyricsOffset)),
+            )
             .child(lyrics_button(
                 "lyrics-offset-down",
                 i18n::translate(locale, Key::LyricsOffsetDownLabel),
@@ -159,6 +165,12 @@ pub fn render_lyrics_bar(props: LyricsBarProps<'_>) -> AnyElement {
                 on_action.clone(),
                 LyricsBarAction::Offset(0.5),
             ))
+            .child(
+                div()
+                    .text_size(px(9.5))
+                    .text_color(hsla(0.0, 0.0, 1.0, 0.45))
+                    .child(i18n::translate(locale, Key::LyricsOffsetResetHint)),
+            )
             .child(lyrics_button(
                 "lyrics-save-offset",
                 i18n::translate(locale, Key::Save),

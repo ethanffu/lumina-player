@@ -110,7 +110,8 @@ pub fn render_title_bar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyE
     });
     // --- Profiles & Workflow ---
     let profile_badge = snapshot.active_profile.as_ref().map(|name| {
-        let label = locale.fmt(Key::ProfileBadge, &[name]);
+        let display_name = i18n::profile_name_label(locale, name);
+        let label = locale.fmt(Key::ProfileBadge, &[&display_name]);
         div()
             .id("title-profile-badge")
             .flex_shrink_0()

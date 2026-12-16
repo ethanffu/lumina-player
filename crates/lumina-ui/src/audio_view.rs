@@ -17,7 +17,7 @@ use lumina_core::{
 };
 use smallvec::SmallVec;
 
-use crate::i18n::{Key, Locale, translate};
+use crate::i18n::{self, Key, Locale, translate};
 use crate::lyrics_bar;
 use crate::theme::UiPalette;
 // --- Audio Visuals, Tags & Groups ---
@@ -102,15 +102,13 @@ pub struct AudioViewProps<'a> {
 }
 
 // --- Audiophile Engine ---
-fn replaygain_badge(snapshot: &PlayerSnapshot) -> Option<String> {
+fn replaygain_badge(snapshot: &PlayerSnapshot, locale: Locale) -> Option<String> {
     if snapshot.replaygain_mode == lumina_core::ReplayGainMode::Off {
         return None;
     }
-    Some(format!(
-        "RG {} ({:+.1} dB)",
-        snapshot.replaygain_mode.label(),
-        snapshot.replaygain_preamp_db
-    ))
+    let mode = i18n::replaygain_label(locale, snapshot.replaygain_mode);
+    let preamp = format!("{:+.1} dB", snapshot.replaygain_preamp_db);
+    Some(locale.fmt(Key::ReplayGainBadge, &[mode, &preamp]))
 }
 
 fn badge(label: impl Into<SharedString>) -> AnyElement {
@@ -475,7 +473,7 @@ pub fn render_audio_view(props: AudioViewProps<'_>) -> AnyElement {
     {
         badges.push(translate(props.locale, Key::Audio).to_string());
     }
-    if let Some(replaygain) = replaygain_badge(snapshot) {
+    if let Some(replaygain) = replaygain_badge(snapshot, props.locale) {
         badges.push(replaygain);
     }
     if snapshot.display_duration() > 0.0 {
@@ -848,6 +846,32 @@ mod tests {
             preferred_audio_view_title(&PlayerSnapshot::default(), None),
             None
         );
+    }
+
+    #[test]
+    fn replaygain_badge_uses_localized_mode_label() {
+        let snapshot = PlayerSnapshot {
+            replaygain_mode: lumina_core::ReplayGainMode::Track,
+            replaygain_preamp_db: 3.5,
+            ..PlayerSnapshot::default()
+        };
+        assert_eq!(
+            replaygain_badge(&snapshot, Locale::En),
+            Some("RG Track (+3.5 dB)".to_string())
+        );
+        let zh = replaygain_badge(&snapshot, Locale::ZhCn).unwrap();
+        assert!(zh.contains("单曲"), "{zh}");
+        let album = PlayerSnapshot {
+            replaygain_mode: lumina_core::ReplayGainMode::Album,
+            ..PlayerSnapshot::default()
+        };
+        assert!(
+            replaygain_badge(&album, Locale::ZhCn)
+                .unwrap()
+                .contains("专辑")
+        );
+        let off = PlayerSnapshot::default();
+        assert_eq!(replaygain_badge(&off, Locale::En), None);
     }
 
     #[test]

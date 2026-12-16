@@ -232,7 +232,7 @@ pub(crate) fn build_command_palette_entries(
         };
         entries.push(CommandPaletteEntry {
             category: profile_category,
-            title: profile.name.clone(),
+            title: i18n::profile_name_label(locale, &profile.name),
             subtitle: format!("{profile_subtitle} · {detail}"),
             shortcut: resolved
                 .get("cycle_profile")
@@ -312,15 +312,8 @@ pub(crate) fn build_command_palette_entries(
 
     let settings_category = PaletteCategory::Settings;
     let settings_subtitle = settings_category.label(locale).to_string();
-    for (tab, key) in [
-        (SettingsTab::Playback, Key::TabPlayback),
-        (SettingsTab::Subtitles, Key::TabSubtitles),
-        (SettingsTab::Network, Key::TabNetwork),
-        (SettingsTab::Appearance, Key::TabAppearance),
-        (SettingsTab::Shortcuts, Key::TabShortcuts),
-        (SettingsTab::Stats, Key::TabStats),
-    ] {
-        let title = i18n::translate(locale, key).to_string();
+    for (tab, _) in SETTINGS_TABS {
+        let title = i18n::translate(locale, tab.label_key()).to_string();
         entries.push(CommandPaletteEntry {
             category: settings_category,
             title: title.clone(),
@@ -907,14 +900,7 @@ impl PlayerView {
                 self.apply_and_show(events, cx);
             }
             PaletteAction::SettingsTab(tab) => {
-                self.open_settings_modal(window, cx);
-                if let Some(Modal::Settings(settings)) = &mut self.modal {
-                    settings.tab = tab;
-                    if tab != SettingsTab::Stats {
-                        settings.confirm_reset_stats = false;
-                    }
-                }
-                cx.notify();
+                self.open_settings_modal_at(window, cx, tab);
             }
             PaletteAction::SaveProfile => {
                 self.open_save_profile_modal(window, cx);
@@ -1208,6 +1194,24 @@ mod tests {
             Some(PaletteShortcut::ToggleDanmaku)
         );
         assert_eq!(palette_shortcut_for_action("not_an_action"), None);
+    }
+
+    #[test]
+    fn palette_lists_every_settings_tab_in_both_locales() {
+        let config = Config::default();
+        let snapshot = PlayerSnapshot::default();
+        for locale in Locale::ALL {
+            let entries = build_command_palette_entries(&config, &snapshot, locale);
+            for (tab, _) in SETTINGS_TABS {
+                let expected = i18n::translate(locale, tab.label_key());
+                assert!(
+                    entries.iter().any(|entry| {
+                        entry.action == PaletteAction::SettingsTab(tab) && entry.title == expected
+                    }),
+                    "missing settings tab {tab:?} in {locale:?}"
+                );
+            }
+        }
     }
 
     #[test]

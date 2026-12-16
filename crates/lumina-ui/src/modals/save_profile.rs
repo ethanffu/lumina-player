@@ -20,6 +20,7 @@ pub(crate) fn render_save_profile(
         .snapshot()
         .active_profile
         .clone()
+        .map(|name| i18n::profile_name_label(locale, &name))
         .unwrap_or_else(|| i18n::translate(locale, Key::ProfileOff).to_string());
     let body = div()
         .px(px(18.))
@@ -151,15 +152,7 @@ impl PlayerView {
                 .find(|profile| profile.name.eq_ignore_ascii_case(&profile_name))
                 .cloned()
             {
-                if let Some(existing) = settings
-                    .profiles
-                    .iter_mut()
-                    .find(|candidate| candidate.name.eq_ignore_ascii_case(&profile.name))
-                {
-                    *existing = profile;
-                } else {
-                    settings.profiles.push(profile);
-                }
+                upsert_profile(&mut settings.profiles, profile);
             }
             self.modal = Some(Modal::Settings(settings));
             window.focus(&self.modal_focus_handle, cx);
@@ -169,5 +162,45 @@ impl PlayerView {
         self.close_modal(window, cx);
         let events = self.controller.capture_current_as_profile(name);
         self.apply_and_show(events, cx);
+    }
+}
+
+pub(crate) fn upsert_profile(
+    profiles: &mut Vec<lumina_core::PlaybackProfile>,
+    profile: lumina_core::PlaybackProfile,
+) {
+    if let Some(existing) = profiles
+        .iter_mut()
+        .find(|candidate| candidate.name.eq_ignore_ascii_case(&profile.name))
+    {
+        *existing = profile;
+    } else {
+        profiles.push(profile);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profile_draft_upsert_replaces_case_insensitively_without_dropping_others() {
+        let mut profiles = vec![lumina_core::PlaybackProfile::new(
+            "Anime",
+            Default::default(),
+            Default::default(),
+        )];
+        upsert_profile(
+            &mut profiles,
+            lumina_core::PlaybackProfile::new("anime", Default::default(), Default::default()),
+        );
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0].name, "anime");
+        upsert_profile(
+            &mut profiles,
+            lumina_core::PlaybackProfile::new("Custom", Default::default(), Default::default()),
+        );
+        assert_eq!(profiles.len(), 2);
+        assert!(profiles.iter().any(|profile| profile.name == "Custom"));
     }
 }

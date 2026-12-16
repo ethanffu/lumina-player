@@ -402,6 +402,8 @@ catalog! {
     SettingsTitle => "Settings", "设置";
     SettingsSubtitle => "Preferences are saved to config.toml", "首选项会保存到 config.toml";
     TabPlayback => "Playback", "播放";
+    TabVideo => "Video", "视频";
+    TabAudio => "Audio", "音频";
     TabSubtitles => "Subtitles", "字幕";
     TabNetwork => "Network", "网络";
     TabAppearance => "Appearance", "外观";
@@ -430,6 +432,8 @@ catalog! {
     SubColorSky => "Sky", "天蓝";
     SubColorMint => "Mint", "薄荷绿";
     SettingsSubtitleBorderSize => "Outline size", "描边粗细";
+    SettingsSubtitleBorderColor => "Outline color", "描边颜色";
+    SettingsColorHexPlaceholder => "#RRGGBB or #AARRGGBB", "#RRGGBB 或 #AARRGGBB";
     SettingsSubtitleBgOpacity => "Background box opacity", "背景框不透明度";
     SettingsSubtitleScale => "Subtitle scale", "字幕缩放";
     SettingsSubtitlePosition => "Vertical position", "垂直位置";
@@ -1156,6 +1160,20 @@ catalog! {
     DialogM3uPlaylistFilter => "M3U playlist", "M3U 播放列表";
     DialogGlslShadersFilter => "GLSL shaders", "GLSL 着色器";
     DialogImagesFilter => "Images", "图片";
+    SettingsExtraMpvOptionsRestartHint => "Restart required: extra libmpv options take effect after restarting playback.", "需要重启：额外 libmpv 选项将在重新启动播放后生效。";
+    SettingsExport => "Export", "导出";
+    SettingsExportDirectory => "Export folder", "导出文件夹";
+    SettingsFfmpegPath => "ffmpeg binary path", "ffmpeg 可执行文件路径";
+    SettingsFfmpegPathPlaceholder => "Auto-detect (leave empty)", "自动检测（留空）";
+    SettingsAudioOutputDeviceHint => "Choose a detected device or enter a custom libmpv audio device name; leave empty for the system default.", "选择检测到的设备或输入自定义 libmpv 音频设备名称；留空使用系统默认。";
+    CodepageAuto => "Auto", "自动";
+    AspectRatioAuto => "Auto", "自动";
+    ReplayGainBadge => "RG {0} ({1})", "RG {0}（{1}）";
+    SaveEqPresetTitle => "Save EQ Preset", "保存均衡器预设";
+    SaveEqPresetSubtitle => "Save the current equalizer curve as a named preset", "将当前均衡器曲线保存为命名预设";
+    SaveEqPresetNameLabel => "Preset name", "预设名称";
+    SaveEqPresetPlaceholder => "My EQ preset", "我的均衡器预设";
+    SaveEqPresetNameEmpty => "Preset name cannot be empty", "预设名称不能为空";
 }
 
 /// Convenience alias for [`translate`].
@@ -1306,6 +1324,48 @@ pub fn audio_norm_label(locale: Locale, mode: AudioNormalization) -> &'static st
         AudioNormalization::Off => translate(locale, Key::Off),
         AudioNormalization::Dynamic => translate(locale, Key::AudioNormDynamic),
         AudioNormalization::EbuR128 => translate(locale, Key::AudioNormEbuR128),
+    }
+}
+
+/// Localized display label for a subtitle codepage value.
+pub fn subtitle_codepage_label(locale: Locale, codepage: &str) -> String {
+    match lumina_core::normalize_codepage(codepage).as_str() {
+        lumina_core::SUBTITLE_CODEPAGE_AUTO => translate(locale, Key::CodepageAuto).to_string(),
+        "utf-8" => "UTF-8".to_string(),
+        "gb18030" => "GB18030".to_string(),
+        "big5" => "Big5".to_string(),
+        "shift_jis" => "Shift-JIS".to_string(),
+        "euc-kr" => "EUC-KR".to_string(),
+        "windows-1252" => "Windows-1252".to_string(),
+        "utf-16le" => "UTF-16LE".to_string(),
+        "utf-16be" => "UTF-16BE".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Localized aspect ratio label (`Auto` is translated, ratios are literal).
+pub fn aspect_ratio_label(locale: Locale, aspect: AspectRatio) -> &'static str {
+    match aspect {
+        AspectRatio::Auto => translate(locale, Key::AspectRatioAuto),
+        other => other.label(),
+    }
+}
+
+/// Localized display name for built-in starter profiles, preserving custom
+/// profile names verbatim.
+pub fn profile_name_label(locale: Locale, name: &str) -> String {
+    let key = if name.eq_ignore_ascii_case("Anime") {
+        Some(Key::ProfileAnime)
+    } else if name.eq_ignore_ascii_case("HDR Cinema") {
+        Some(Key::ProfileHdrCinema)
+    } else if name.eq_ignore_ascii_case("Music") {
+        Some(Key::ProfileMusic)
+    } else {
+        None
+    };
+    match key {
+        Some(key) => translate(locale, key).to_string(),
+        None => name.to_string(),
     }
 }
 
@@ -2205,6 +2265,28 @@ mod tests {
         assert_eq!(
             format_osd(Locale::En, &OsdMessage::Custom("raw".into())),
             "raw"
+        );
+    }
+
+    #[test]
+    fn localization_helpers_cover_codepage_aspect_and_starter_profiles() {
+        assert_eq!(subtitle_codepage_label(Locale::En, "uchardet"), "Auto");
+        assert_eq!(subtitle_codepage_label(Locale::ZhCn, "auto"), "自动");
+        assert_eq!(subtitle_codepage_label(Locale::En, "gb18030"), "GB18030");
+        assert_eq!(subtitle_codepage_label(Locale::En, "utf-8"), "UTF-8");
+        assert_eq!(aspect_ratio_label(Locale::En, AspectRatio::Auto), "Auto");
+        assert_eq!(aspect_ratio_label(Locale::ZhCn, AspectRatio::Auto), "自动");
+        assert_eq!(
+            aspect_ratio_label(Locale::En, AspectRatio::Ratio16x9),
+            "16:9"
+        );
+        assert_eq!(profile_name_label(Locale::En, "Anime"), "Anime");
+        assert_eq!(profile_name_label(Locale::ZhCn, "Anime"), "动漫");
+        assert_eq!(profile_name_label(Locale::ZhCn, "HDR Cinema"), "HDR 影院");
+        assert_eq!(profile_name_label(Locale::ZhCn, "Music"), "音乐");
+        assert_eq!(
+            profile_name_label(Locale::ZhCn, "Custom Profile"),
+            "Custom Profile"
         );
     }
 }

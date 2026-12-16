@@ -7,43 +7,35 @@ pub(crate) fn render_settings(
 ) -> AnyElement {
     let locale = view.locale;
     let palette = palette(cx, &view.controller.config().appearance);
-    let tabs = [
-        (SettingsTab::Playback, Key::TabPlayback),
-        (SettingsTab::Subtitles, Key::TabSubtitles),
-        (SettingsTab::Network, Key::TabNetwork),
-        (SettingsTab::Appearance, Key::TabAppearance),
-        (SettingsTab::Shortcuts, Key::TabShortcuts),
-        (SettingsTab::Stats, Key::TabStats),
-    ]
-    .into_iter()
-    .enumerate()
-    .map(|(index, (tab, key))| {
-        let active = modal.tab == tab;
-        choice_button(
-            ("settings-tab", index),
-            i18n::translate(locale, key),
-            active,
-            palette,
-        )
-        .on_click(cx.listener(move |this, _, _, cx| {
-            let refreshed_stats =
-                (tab == SettingsTab::Stats).then(|| this.controller.playback_stats());
-            if let Some(Modal::Settings(settings)) = &mut this.modal {
-                settings.tab = tab;
-                if let Some(stats) = refreshed_stats {
-                    settings.cached_stats = stats;
+    let tabs = SETTINGS_TABS
+        .into_iter()
+        .enumerate()
+        .map(|(index, (tab, key))| {
+            let active = modal.tab == tab;
+            choice_button(
+                ("settings-tab", index),
+                i18n::translate(locale, key),
+                active,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let refreshed_stats =
+                    (tab == SettingsTab::Stats).then(|| this.controller.playback_stats());
+                if let Some(Modal::Settings(settings)) = &mut this.modal {
+                    switch_settings_tab(&mut settings.tab, &mut settings.confirm_reset_stats, tab);
+                    if let Some(stats) = refreshed_stats {
+                        settings.cached_stats = stats;
+                    }
                 }
-                if tab != SettingsTab::Stats {
-                    settings.confirm_reset_stats = false;
-                }
-            }
-            cx.notify();
-        }))
-    })
-    .collect::<Vec<_>>();
+                cx.notify();
+            }))
+        })
+        .collect::<Vec<_>>();
 
     let tab_content = match modal.tab {
         SettingsTab::Playback => render_playback_tab(modal, locale, palette, cx),
+        SettingsTab::Video => render_video_tab(modal, locale, palette, cx),
+        SettingsTab::Audio => render_audio_tab(view, modal, locale, palette, cx),
         SettingsTab::Subtitles => render_subtitles_tab(modal, locale, palette, cx),
         SettingsTab::Network => render_network_tab(modal, locale, palette, cx),
         SettingsTab::Appearance => render_appearance_tab(modal, locale, palette, cx),
@@ -128,8 +120,20 @@ pub(crate) fn render_settings(
 
 impl PlayerView {
     pub(crate) fn open_settings_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings_modal_at(window, cx, SettingsTab::Playback);
+    }
+
+    pub(crate) fn open_settings_modal_at(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        tab: SettingsTab,
+    ) {
         self.open_menu = None;
         self.context_menu = None;
+        if tab == SettingsTab::Audio {
+            let _ = self.controller.refresh_audio_devices();
+        }
         let locale = self.locale;
         let config = self.controller.config().clone();
         let cached_stats = self.controller.playback_stats();
@@ -258,7 +262,7 @@ impl PlayerView {
         // --- Video Crop, Export & Danmaku ---
         let danmaku_blocklist_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("spoiler, 剧透")
+                .placeholder(i18n::translate(locale, Key::DanmakuBlocklistPlaceholder))
                 .default_value(config.danmaku.blocked_keywords.join(", "))
         });
         subscriptions.push(
@@ -266,6 +270,41 @@ impl PlayerView {
                 cx.notify()
             }),
         );
+        let subtitle_border_color_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(i18n::translate(locale, Key::SettingsColorHexPlaceholder))
+                .default_value(config.subtitles.border_color.clone())
+        });
+        subscriptions.push(cx.subscribe(
+            &subtitle_border_color_input,
+            |_this, _, _: &InputEvent, cx| cx.notify(),
+        ));
+        let export_ffmpeg_path_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(i18n::translate(locale, Key::SettingsFfmpegPathPlaceholder))
+                .default_value(
+                    config
+                        .export
+                        .ffmpeg_path
+                        .as_ref()
+                        .map(|path| path.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                )
+        });
+        subscriptions.push(
+            cx.subscribe(&export_ffmpeg_path_input, |_this, _, _: &InputEvent, cx| {
+                cx.notify()
+            }),
+        );
+        let audio_output_device_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(i18n::translate(locale, Key::AudioDeviceAuto))
+                .default_value(config.audio.output_device.clone().unwrap_or_default())
+        });
+        subscriptions.push(cx.subscribe(
+            &audio_output_device_input,
+            |_this, _, _: &InputEvent, cx| cx.notify(),
+        ));
 
         let resolved = config.resolved_keybindings();
         let shortcut_inputs = ACTION_LABELS
@@ -279,7 +318,7 @@ impl PlayerView {
             })
             .collect();
         self.modal = Some(Modal::Settings(Box::new(SettingsModal {
-            tab: SettingsTab::Playback,
+            tab,
             hwdec: config.hwdec,
             deinterlace: config.video.deinterlace,
             tone_mapping: config.video.tone_mapping,
@@ -315,11 +354,16 @@ impl PlayerView {
             subtitle_pos: config.subtitles.pos,
             subtitle_color: config.subtitles.color.clone(),
             subtitle_border_size: config.subtitles.border_size,
+            subtitle_border_color_input,
             subtitle_bg_opacity: config.subtitles.bg_opacity,
             subtitle_bold: config.subtitles.bold,
             subtitle_override_ass: config.subtitles.override_ass,
             screenshot_directory: config.screenshots.directory.clone(),
             screenshot_format: config.screenshots.format,
+            export_directory: config.export.directory.clone(),
+            export_ffmpeg_path_input,
+            audio_output_device_input,
+            eq_presets: config.audio.eq_presets.clone(),
             ytdl_enabled: config.network.ytdl_enabled,
             ytdl_path_input,
             ytdl_quality: config.network.ytdl_quality,
@@ -468,6 +512,21 @@ impl PlayerView {
         .detach();
     }
 
+    pub(crate) fn pick_export_folder(&mut self, cx: &mut Context<Self>) {
+        let labels = i18n::dialog_labels(self.locale);
+        cx.spawn(async move |this, cx| {
+            if let Some(folder) = lumina_platform::dialog::pick_folder(&labels).await {
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(Modal::Settings(settings)) = &mut this.modal {
+                        settings.export_directory = Some(folder);
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     pub(crate) fn reset_settings_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let defaults = Config::default();
         let locale = self.locale;
@@ -514,6 +573,8 @@ impl PlayerView {
         settings.subtitle_secondary_bold = defaults.subtitles.secondary_bold;
         settings.screenshot_directory = defaults.screenshots.directory.clone();
         settings.screenshot_format = defaults.screenshots.format;
+        settings.export_directory = defaults.export.directory.clone();
+        settings.eq_presets = defaults.audio.eq_presets.clone();
         settings.ytdl_enabled = defaults.network.ytdl_enabled;
         settings.ytdl_quality = defaults.network.ytdl_quality;
         settings.cache_max_mib = defaults.network.cache_max_mib;
@@ -619,6 +680,30 @@ impl PlayerView {
         settings.danmaku_blocklist_input.update(cx, |state, cx| {
             state.set_value(defaults.danmaku.blocked_keywords.join(", "), window, cx);
         });
+        settings
+            .subtitle_border_color_input
+            .update(cx, |state, cx| {
+                state.set_value(defaults.subtitles.border_color.clone(), window, cx);
+            });
+        settings.export_ffmpeg_path_input.update(cx, |state, cx| {
+            state.set_value(
+                defaults
+                    .export
+                    .ffmpeg_path
+                    .as_ref()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                window,
+                cx,
+            );
+        });
+        settings.audio_output_device_input.update(cx, |state, cx| {
+            state.set_value(
+                defaults.audio.output_device.clone().unwrap_or_default(),
+                window,
+                cx,
+            );
+        });
         let next_locale = Locale::from_language(settings.language);
         if next_locale != locale {
             self.locale = next_locale;
@@ -693,6 +778,8 @@ impl PlayerView {
         };
         next.audio.preferred_languages =
             settings.preferred_audio_input.read(cx).value().to_string();
+        next.audio.output_device =
+            parse_audio_output_device_draft(&settings.audio_output_device_input.read(cx).value());
         next.subtitles.preferred_languages = settings
             .preferred_subtitle_input
             .read(cx)
@@ -705,6 +792,7 @@ impl PlayerView {
         next.audio.gapless_audio_mode = settings.gapless_audio_mode;
         next.audio.channel_mix = settings.channel_mix;
         next.audio.crossfade_secs = settings.crossfade_secs;
+        next.audio.eq_presets = settings.eq_presets.clone();
         next.resume_playback = settings.resume_playback;
         next.seek_thumbnails = settings.seek_thumbnails;
         next.default_repeat_mode = settings.repeat_mode;
@@ -720,6 +808,12 @@ impl PlayerView {
         next.subtitles.pos = settings.subtitle_pos;
         next.subtitles.color = settings.subtitle_color.clone();
         next.subtitles.border_size = settings.subtitle_border_size;
+        next.subtitles.border_color = settings
+            .subtitle_border_color_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
         next.subtitles.bg_opacity = settings.subtitle_bg_opacity;
         next.subtitles.bold = settings.subtitle_bold;
         next.subtitles.override_ass = settings.subtitle_override_ass;
@@ -738,6 +832,9 @@ impl PlayerView {
             (!opensubtitles_key.is_empty()).then_some(opensubtitles_key);
         next.screenshots.directory = settings.screenshot_directory.clone();
         next.screenshots.format = settings.screenshot_format;
+        next.export.directory = settings.export_directory.clone();
+        next.export.ffmpeg_path =
+            parse_optional_path_draft(&settings.export_ffmpeg_path_input.read(cx).value());
         next.keybindings = keybindings;
 
         let ytdl_path = settings.ytdl_path_input.read(cx).value().trim().to_string();
@@ -838,6 +935,34 @@ impl PlayerView {
             }
         }
     }
+}
+
+/// Switch the active Settings tab without disturbing unsaved draft fields.
+pub(crate) fn switch_settings_tab(
+    current: &mut SettingsTab,
+    confirm_reset_stats: &mut bool,
+    target: SettingsTab,
+) {
+    *current = target;
+    if target != SettingsTab::Stats {
+        *confirm_reset_stats = false;
+    }
+}
+
+/// Normalize an audio output device draft; empty or `auto` selects system default.
+pub(crate) fn parse_audio_output_device_draft(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+/// Normalize an optional filesystem path draft.
+pub(crate) fn parse_optional_path_draft(value: &str) -> Option<PathBuf> {
+    let trimmed = value.trim();
+    (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -985,5 +1110,47 @@ mod tests {
             Some("ctrl-space")
         );
         assert!(!bindings.contains_key("mute"));
+    }
+
+    #[test]
+    fn settings_tab_switch_preserves_stats_confirmation_only_on_stats() {
+        let mut tab = SettingsTab::Playback;
+        let mut confirm_reset_stats = true;
+        switch_settings_tab(&mut tab, &mut confirm_reset_stats, SettingsTab::Video);
+        assert_eq!(tab, SettingsTab::Video);
+        assert!(!confirm_reset_stats);
+        confirm_reset_stats = true;
+        switch_settings_tab(&mut tab, &mut confirm_reset_stats, SettingsTab::Audio);
+        assert_eq!(tab, SettingsTab::Audio);
+        assert!(!confirm_reset_stats);
+        confirm_reset_stats = true;
+        switch_settings_tab(&mut tab, &mut confirm_reset_stats, SettingsTab::Stats);
+        assert_eq!(tab, SettingsTab::Stats);
+        assert!(confirm_reset_stats);
+    }
+
+    #[test]
+    fn settings_draft_normalizers_trim_and_drop_empty_or_auto_values() {
+        assert_eq!(parse_audio_output_device_draft("   "), None);
+        assert_eq!(parse_audio_output_device_draft("auto"), None);
+        assert_eq!(parse_audio_output_device_draft("AUTO"), None);
+        assert_eq!(
+            parse_audio_output_device_draft(" pipewire/hdmi "),
+            Some("pipewire/hdmi".to_string())
+        );
+        assert_eq!(parse_optional_path_draft("  "), None);
+        assert_eq!(
+            parse_optional_path_draft(" /usr/bin/ffmpeg "),
+            Some(PathBuf::from("/usr/bin/ffmpeg"))
+        );
+    }
+
+    #[test]
+    fn settings_tab_routes_shader_management_to_video_tab() {
+        assert_eq!(manage_shaders_settings_tab(), SettingsTab::Video);
+        let mut tab = SettingsTab::Playback;
+        let mut confirm = true;
+        switch_settings_tab(&mut tab, &mut confirm, manage_shaders_settings_tab());
+        assert_eq!(tab, SettingsTab::Video);
     }
 }

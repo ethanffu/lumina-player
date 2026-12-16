@@ -177,6 +177,18 @@ impl PlayerView {
                             &modal.extra_mpv_options_input,
                             i18n::translate(locale, Key::SettingsExtraMpvOptionsPlaceholder),
                         ),
+                        (
+                            &modal.subtitle_border_color_input,
+                            i18n::translate(locale, Key::SettingsColorHexPlaceholder),
+                        ),
+                        (
+                            &modal.export_ffmpeg_path_input,
+                            i18n::translate(locale, Key::SettingsFfmpegPathPlaceholder),
+                        ),
+                        (
+                            &modal.audio_output_device_input,
+                            i18n::translate(locale, Key::AudioDeviceAuto),
+                        ),
                     ];
                     for (input, placeholder) in updates {
                         let placeholder = placeholder.to_string();
@@ -217,6 +229,12 @@ impl PlayerView {
                 Modal::MediaInfo(_) => {}
                 Modal::SaveShaderPreset(modal) => {
                     let placeholder = i18n::translate(locale, Key::SaveShaderPresetPlaceholder);
+                    modal.input.update(cx, |state, cx| {
+                        state.set_placeholder(placeholder, window, cx);
+                    });
+                }
+                Modal::SaveEqPreset(modal) => {
+                    let placeholder = i18n::translate(locale, Key::SaveEqPresetPlaceholder);
                     modal.input.update(cx, |state, cx| {
                         state.set_placeholder(placeholder, window, cx);
                     });

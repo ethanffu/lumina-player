@@ -23,11 +23,12 @@ use lumina_core::config::{ScreenshotConfig, default_keybindings, screenshot_dir}
 use lumina_core::PlaybackProfile;
 use lumina_core::{
     AccentColor, AppThemeMode, AudioChannelMix, AudioNormalization, ChapterSkipConfig, Config,
-    DeinterlaceMode, GaplessAudioMode, GlobalSearchHit, GlobalSearchKind, HwDecMode, Language,
-    MediaSource, NetworkConfig, PlaybackStatsSummary, RepeatMode, ReplayGainMode, ScreenshotFormat,
-    ShaderPreset, SkipChapterMode, StreamQuality, ToneMappingMode, detect_ytdl_binary,
-    discover_shader_files, format_duration, format_extra_mpv_options, format_speed, is_shader_path,
-    parse_custom_headers, parse_extra_mpv_options, resolve_ytdl_playlist, shaders_dir,
+    CustomEqPreset, DeinterlaceMode, GaplessAudioMode, GlobalSearchHit, GlobalSearchKind,
+    HwDecMode, Language, MediaSource, NetworkConfig, PlaybackStatsSummary, RepeatMode,
+    ReplayGainMode, ScreenshotFormat, ShaderPreset, SkipChapterMode, StreamQuality,
+    ToneMappingMode, detect_ytdl_binary, discover_shader_files, format_duration,
+    format_extra_mpv_options, format_speed, is_shader_path, parse_custom_headers,
+    parse_extra_mpv_options, resolve_ytdl_playlist, shaders_dir,
 };
 
 use crate::i18n::{self, Key, Locale, quality_label, shortcut_label};
@@ -49,11 +50,13 @@ mod export_clip;
 mod global_search;
 mod settings;
 mod settings_appearance;
+mod settings_audio;
 mod settings_network;
 mod settings_playback;
 mod settings_shortcuts;
 mod settings_stats;
 mod settings_subtitles;
+mod settings_video;
 // --- Subtitle Study Tools ---
 mod subtitle_search;
 // --- Profiles & Workflow ---
@@ -62,7 +65,7 @@ mod save_profile;
 
 pub(crate) use dialogs::{
     render_bookmark_label, render_media_info, render_open_url, render_playlist_name,
-    render_save_shader_preset,
+    render_save_eq_preset, render_save_shader_preset,
 };
 // --- Audio Visuals, Tags & Groups ---
 pub(crate) use edit_tags::render_edit_tags;
@@ -71,11 +74,13 @@ pub(crate) use export_clip::{ExportClipModal, render_export_clip};
 pub(crate) use global_search::render_global_search;
 pub(crate) use settings::render_settings;
 pub(crate) use settings_appearance::render_appearance_tab;
+pub(crate) use settings_audio::render_audio_tab;
 pub(crate) use settings_network::render_network_tab;
 pub(crate) use settings_playback::render_playback_tab;
 pub(crate) use settings_shortcuts::{ACTION_LABELS, render_shortcuts_tab};
 pub(crate) use settings_stats::render_stats_tab;
 pub(crate) use settings_subtitles::render_subtitles_tab;
+pub(crate) use settings_video::render_video_tab;
 // --- Subtitle Study Tools ---
 pub(crate) use subtitle_search::{SubtitleSearchModal, render_subtitle_search};
 // --- Profiles & Workflow ---
@@ -92,11 +97,44 @@ pub(crate) enum PlaylistNamePurpose {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SettingsTab {
     Playback,
+    Video,
+    Audio,
     Subtitles,
     Network,
     Appearance,
     Shortcuts,
     Stats,
+}
+
+pub(crate) const SETTINGS_TABS: [(SettingsTab, Key); 8] = [
+    (SettingsTab::Playback, Key::TabPlayback),
+    (SettingsTab::Video, Key::TabVideo),
+    (SettingsTab::Audio, Key::TabAudio),
+    (SettingsTab::Subtitles, Key::TabSubtitles),
+    (SettingsTab::Network, Key::TabNetwork),
+    (SettingsTab::Appearance, Key::TabAppearance),
+    (SettingsTab::Shortcuts, Key::TabShortcuts),
+    (SettingsTab::Stats, Key::TabStats),
+];
+
+impl SettingsTab {
+    pub(crate) const fn label_key(self) -> Key {
+        match self {
+            Self::Playback => Key::TabPlayback,
+            Self::Video => Key::TabVideo,
+            Self::Audio => Key::TabAudio,
+            Self::Subtitles => Key::TabSubtitles,
+            Self::Network => Key::TabNetwork,
+            Self::Appearance => Key::TabAppearance,
+            Self::Shortcuts => Key::TabShortcuts,
+            Self::Stats => Key::TabStats,
+        }
+    }
+}
+
+/// The Video HUD "Manage Shaders..." entry routes directly to the Video tab.
+pub(crate) const fn manage_shaders_settings_tab() -> SettingsTab {
+    SettingsTab::Video
 }
 
 pub(crate) struct OpenUrlModal {
@@ -159,11 +197,16 @@ pub(crate) struct SettingsModal {
     pub subtitle_pos: u8,
     pub subtitle_color: String,
     pub subtitle_border_size: f32,
+    pub subtitle_border_color_input: Entity<InputState>,
     pub subtitle_bg_opacity: f32,
     pub subtitle_bold: bool,
     pub subtitle_override_ass: bool,
     pub screenshot_directory: Option<PathBuf>,
     pub screenshot_format: ScreenshotFormat,
+    pub export_directory: Option<PathBuf>,
+    pub export_ffmpeg_path_input: Entity<InputState>,
+    pub audio_output_device_input: Entity<InputState>,
+    pub eq_presets: Vec<CustomEqPreset>,
     // Network tab
     pub ytdl_enabled: bool,
     pub ytdl_path_input: Entity<InputState>,
@@ -246,6 +289,13 @@ pub(crate) struct SaveShaderPresetModal {
     pub _subscription: Subscription,
 }
 
+pub(crate) struct SaveEqPresetModal {
+    pub input: Entity<InputState>,
+    pub bands: [f32; 10],
+    pub return_to_settings: Option<Box<SettingsModal>>,
+    pub _subscription: Subscription,
+}
+
 // --- Audio Visuals, Tags & Groups ---
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum EditTagsLoadState {
@@ -280,6 +330,7 @@ pub(crate) enum ModalKind {
     GlobalSearch(GlobalSearchModal),
     MediaInfo(MediaInfoModal),
     SaveShaderPreset(SaveShaderPresetModal),
+    SaveEqPreset(SaveEqPresetModal),
     // --- Audio Visuals, Tags & Groups ---
     EditAudioTags(Box<EditTagsModal>),
     // --- Subtitle Study Tools ---
@@ -292,6 +343,76 @@ pub(crate) enum ModalKind {
 }
 
 pub(crate) type Modal = ModalKind;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ModalDismissKind {
+    OpenUrl,
+    PlaylistName,
+    BookmarkLabel,
+    Settings,
+    GlobalSearch,
+    MediaInfo,
+    SaveShaderPreset,
+    SaveEqPreset,
+    EditAudioTags,
+    SubtitleSearch,
+    ExportClip,
+    CommandPalette,
+    SaveProfile,
+}
+
+impl ModalDismissKind {
+    #[cfg(test)]
+    pub(crate) const ALL: [Self; 13] = [
+        Self::OpenUrl,
+        Self::PlaylistName,
+        Self::BookmarkLabel,
+        Self::Settings,
+        Self::GlobalSearch,
+        Self::MediaInfo,
+        Self::SaveShaderPreset,
+        Self::SaveEqPreset,
+        Self::EditAudioTags,
+        Self::SubtitleSearch,
+        Self::ExportClip,
+        Self::CommandPalette,
+        Self::SaveProfile,
+    ];
+
+    /// Only non-destructive inspection/launcher modals dismiss on a dimmed
+    /// backdrop click. Input forms and save/export flows require explicit
+    /// Cancel/Escape actions.
+    pub(crate) const fn allows_backdrop_dismiss(self) -> bool {
+        matches!(
+            self,
+            Self::MediaInfo | Self::CommandPalette | Self::GlobalSearch | Self::OpenUrl
+        )
+    }
+}
+
+impl ModalKind {
+    pub(crate) const fn dismiss_kind(&self) -> ModalDismissKind {
+        match self {
+            Self::OpenUrl(_) => ModalDismissKind::OpenUrl,
+            Self::PlaylistName(_) => ModalDismissKind::PlaylistName,
+            Self::BookmarkLabel(_) => ModalDismissKind::BookmarkLabel,
+            Self::Settings(_) => ModalDismissKind::Settings,
+            Self::GlobalSearch(_) => ModalDismissKind::GlobalSearch,
+            Self::MediaInfo(_) => ModalDismissKind::MediaInfo,
+            Self::SaveShaderPreset(_) => ModalDismissKind::SaveShaderPreset,
+            Self::SaveEqPreset(_) => ModalDismissKind::SaveEqPreset,
+            Self::EditAudioTags(_) => ModalDismissKind::EditAudioTags,
+            Self::SubtitleSearch(_) => ModalDismissKind::SubtitleSearch,
+            Self::ExportClip(_) => ModalDismissKind::ExportClip,
+            Self::CommandPalette(_) => ModalDismissKind::CommandPalette,
+            Self::SaveProfile(_) => ModalDismissKind::SaveProfile,
+        }
+    }
+
+    pub(crate) fn allows_backdrop_dismiss(&self) -> bool {
+        self.dismiss_kind().allows_backdrop_dismiss()
+    }
+}
 
 fn modal_button(
     id: impl Into<ElementId>,
@@ -502,6 +623,7 @@ pub(crate) fn render_modal(view: &PlayerView, cx: &mut Context<PlayerView>) -> O
         Modal::GlobalSearch(modal) => render_global_search(view, modal, cx),
         Modal::MediaInfo(modal) => render_media_info(view, modal, locale, palette, cx),
         Modal::SaveShaderPreset(modal) => render_save_shader_preset(view, modal, cx),
+        Modal::SaveEqPreset(modal) => render_save_eq_preset(view, modal, cx),
         // --- Audio Visuals, Tags & Groups ---
         Modal::EditAudioTags(modal) => render_edit_tags(view, modal, cx),
         // --- Subtitle Study Tools ---
@@ -512,6 +634,13 @@ pub(crate) fn render_modal(view: &PlayerView, cx: &mut Context<PlayerView>) -> O
         Modal::CommandPalette(modal) => render_command_palette(view, modal, cx),
         Modal::SaveProfile(modal) => render_save_profile(view, modal, cx),
     };
+    let panel = div()
+        .id("lumina-modal-panel")
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|_, _, _, cx| cx.stop_propagation()),
+        )
+        .child(panel);
     let overlay = div()
         .id("lumina-modal-overlay")
         .track_focus(&view.modal_focus_handle)
@@ -527,7 +656,16 @@ pub(crate) fn render_modal(view: &PlayerView, cx: &mut Context<PlayerView>) -> O
         .bg(rgba(0x000000b8))
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(|_, _, _, cx| cx.stop_propagation()),
+            cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                if this
+                    .modal
+                    .as_ref()
+                    .is_some_and(Modal::allows_backdrop_dismiss)
+                {
+                    this.close_modal(window, cx);
+                }
+            }),
         )
         .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
             if matches!(event.keystroke.key.as_str(), "escape" | "esc") {
@@ -553,12 +691,14 @@ impl PlayerView {
         let return_to_settings = match self.modal.as_ref() {
             Some(Modal::SaveShaderPreset(modal)) if modal.return_to_settings.is_some() => true,
             Some(Modal::SaveProfile(modal)) if modal.return_to_settings.is_some() => true,
+            Some(Modal::SaveEqPreset(modal)) if modal.return_to_settings.is_some() => true,
             _ => false,
         };
         if return_to_settings {
             let parent = match self.modal.take() {
                 Some(Modal::SaveShaderPreset(modal)) => modal.return_to_settings,
                 Some(Modal::SaveProfile(modal)) => modal.return_to_settings,
+                Some(Modal::SaveEqPreset(modal)) => modal.return_to_settings,
                 _ => None,
             };
             if let Some(parent) = parent {
@@ -580,5 +720,51 @@ impl PlayerView {
             window.focus(&self.focus_handle, cx);
             cx.notify();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_non_destructive_modals_dismiss_on_backdrop_click() {
+        for kind in ModalDismissKind::ALL {
+            let expected = matches!(
+                kind,
+                ModalDismissKind::MediaInfo
+                    | ModalDismissKind::CommandPalette
+                    | ModalDismissKind::GlobalSearch
+                    | ModalDismissKind::OpenUrl
+            );
+            assert_eq!(
+                kind.allows_backdrop_dismiss(),
+                expected,
+                "unexpected backdrop policy for {kind:?}"
+            );
+        }
+        assert!(!ModalDismissKind::Settings.allows_backdrop_dismiss());
+        assert!(!ModalDismissKind::ExportClip.allows_backdrop_dismiss());
+        assert!(!ModalDismissKind::SaveEqPreset.allows_backdrop_dismiss());
+    }
+
+    #[test]
+    fn settings_tab_catalog_includes_all_tabs_and_routes_shaders_to_video() {
+        assert_eq!(SETTINGS_TABS.len(), 8);
+        assert_eq!(manage_shaders_settings_tab(), SettingsTab::Video);
+        let mut unique = Vec::new();
+        for (tab, key) in SETTINGS_TABS {
+            assert!(!unique.contains(&tab));
+            unique.push(tab);
+            assert_eq!(tab.label_key(), key);
+            for locale in Locale::ALL {
+                assert!(!i18n::translate(locale, key).trim().is_empty());
+            }
+        }
+        assert!(unique.contains(&SettingsTab::Playback));
+        assert!(unique.contains(&SettingsTab::Video));
+        assert!(unique.contains(&SettingsTab::Audio));
+        assert_eq!(i18n::translate(Locale::ZhCn, Key::TabVideo), "视频");
+        assert_eq!(i18n::translate(Locale::En, Key::TabAudio), "Audio");
     }
 }

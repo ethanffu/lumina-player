@@ -805,13 +805,14 @@ impl PlayerView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(24.))
+                    .h(px(24.))
+                    .px(px(8.))
                     .rounded_md()
                     .cursor_pointer()
-                    .text_size(px(14.))
+                    .text_size(px(11.))
                     .text_color(controls::TEXT)
                     .hover(|style| style.bg(hsla(0.0, 0.0, 1.0, 0.16)))
-                    .child("×")
+                    .child(i18n::translate(locale, Key::Dismiss))
                     .on_click(cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
                         let events = this.controller.dismiss_skip_prompt();
