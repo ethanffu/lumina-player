@@ -247,12 +247,21 @@ fn bgra_frame_encodes_to_png_and_jpeg() {
 fn mpv_source_paths() {
     assert_eq!(
         source_to_mpv_path(&MediaSource::LocalPath("/tmp/a b.mp4".into())).unwrap(),
-        "/tmp/a b.mp4"
+        "file:///tmp/a%20b.mp4"
     );
     assert_eq!(
         source_to_mpv_path(&MediaSource::Uri("https://example.com/a.m3u8".into())).unwrap(),
         "https://example.com/a.m3u8"
     );
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::ffi::OsStr::from_bytes(b"/tmp/clip-\xff-? #.mkv");
+        assert_eq!(
+            source_to_mpv_path(&MediaSource::LocalPath(path.into())).unwrap(),
+            "file:///tmp/clip-%FF-%3F%20%23.mkv"
+        );
+    }
     assert!(
         source_to_mpv_path(&MediaSource::FileDescriptor {
             fd: 999_999,

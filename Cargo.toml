@@ -14,7 +14,7 @@ edition = "2024"
 license = "Apache-2.0"
 authors = ["Lumina Player Contributors"]
 repository = "https://github.com/lumina-player/lumina-player"
-rust-version = "1.85"
+rust-version = "1.95"
 description = "A fast, native cross-platform media player with a GPUI interface and libmpv backend"
 
 [workspace.dependencies]

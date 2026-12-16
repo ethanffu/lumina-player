@@ -626,6 +626,12 @@ pub fn encode_bgra_frame(frame: &VideoFrame, path: &Path) -> Result<(), String> 
     }
 }
 
+fn remove_empty_screenshot_placeholder(path: &Path) {
+    if std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() == 0) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 fn wait_for_screenshot_file(path: &Path, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     loop {
@@ -656,6 +662,7 @@ pub(super) fn take_screenshot(
         .filter(|parent| !parent.as_os_str().is_empty())
         && let Err(err) = std::fs::create_dir_all(parent)
     {
+        remove_empty_screenshot_placeholder(path);
         event_hub.publish(&PlaybackEvent::ScreenshotFailed(format!(
             "failed to create screenshot directory {}: {err}",
             parent.display()
@@ -696,10 +703,12 @@ pub(super) fn take_screenshot(
                 event_hub.publish(&PlaybackEvent::ScreenshotSaved(path.to_path_buf()));
             }
             Err(message) => {
+                remove_empty_screenshot_placeholder(path);
                 event_hub.publish(&PlaybackEvent::ScreenshotFailed(message));
             }
         },
         _ => {
+            remove_empty_screenshot_placeholder(path);
             event_hub.publish(&PlaybackEvent::ScreenshotFailed(
                 "libmpv screenshot failed and no rendered frame is available".to_string(),
             ));

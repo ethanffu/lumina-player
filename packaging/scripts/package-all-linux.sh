@@ -7,7 +7,7 @@
 # and write dist/SHA256SUMS.
 #
 # Requirements: cargo, cargo-deb, cargo-generate-rpm, makepkg, patchelf,
-# appimagetool, binutils/ldd. On Arch with a rustup toolchain, makepkg is
+# appimagetool, binutils/ldd, dpkg-shlibdeps (dpkg-dev). On Arch with a rustup toolchain, makepkg is
 # invoked with --nodeps because rustup's cargo/rust are not registered in the
 # pacman database; the PKGBUILD still declares all runtime/build dependencies.
 

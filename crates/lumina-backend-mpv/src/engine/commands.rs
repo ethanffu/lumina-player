@@ -20,7 +20,7 @@ use crate::frame::FrameExchange;
 
 pub(super) fn source_to_mpv_path(source: &MediaSource) -> Result<String, String> {
     match source {
-        MediaSource::LocalPath(path) => Ok(path.to_string_lossy().into_owned()),
+        MediaSource::LocalPath(path) => Ok(crate::local_path_mpv_url(path)),
         MediaSource::Uri(uri) => Ok(uri.clone()),
         MediaSource::FileDescriptor { fd, .. } => {
             let proc_path = format!("/proc/self/fd/{fd}");

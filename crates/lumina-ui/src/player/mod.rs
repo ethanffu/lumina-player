@@ -148,6 +148,8 @@ pub struct PlayerView {
     _favorites_filter_subscription: Subscription,
     favorites_dirty: bool,
     pub(crate) modal: Option<Modal>,
+    pub(crate) open_url_modal_token: u64,
+    pub(crate) stage_click_token: u64,
     pub(crate) show_stats: bool,
     pub(crate) always_on_top: bool,
     pub(crate) mini_mode: bool,
@@ -436,6 +438,8 @@ impl PlayerView {
             _favorites_filter_subscription: favorites_filter_sub,
             favorites_dirty: true,
             modal: None,
+            open_url_modal_token: 0,
+            stage_click_token: 0,
             show_stats: false,
             always_on_top: false,
             mini_mode: false,
@@ -673,6 +677,14 @@ impl PlayerView {
                     .size_full()
                     .relative()
                     .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, _window, _cx| {
+                            if event.click_count >= 2 {
+                                this.cancel_pending_stage_click();
+                            }
+                        }),
+                    )
                     .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                         this.on_stage_click(event, window, cx);
                     }))
@@ -780,6 +792,14 @@ impl PlayerView {
                     .id("stage-audio")
                     .size_full()
                     .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, _window, _cx| {
+                            if event.click_count >= 2 {
+                                this.cancel_pending_stage_click();
+                            }
+                        }),
+                    )
                     .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                         this.on_stage_click(event, window, cx);
                     }))

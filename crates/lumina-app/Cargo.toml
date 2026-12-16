@@ -51,10 +51,10 @@ subtitles with CJK codepage detection and dual subtitles, pitch-preserving
 playback speed, an audio-only album-art view, resume playback, MPRIS2 controls,
 idle inhibition and single-instance file handling.
 """
-# The binary dynamically links the system libmpv (LGPL-2.1) and desktop
-# libraries. When built on LTS distributions (see .github/workflows) these
-# dependencies resolve against the distribution packages.
-depends = "libc6, libgcc-s1, libmpv2 | libmpv1, libvulkan1, libwayland-client0, libwayland-cursor0, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libfontconfig1, libfreetype6, libexpat1, libstdc++6"
+# Resolve runtime dependencies from the built binary with dpkg-shlibdeps so
+# the libmpv package matches the linked SONAME (libmpv1 on Ubuntu 22.04,
+# libmpv2 on Ubuntu 24.04 and newer) instead of guessing across ABIs.
+depends = "$auto"
 maintainer-scripts = "debian"
 assets = [
     ["target/release/lumina-player", "usr/bin/lumina-player", "755"],

@@ -17,7 +17,7 @@ use crate::chapters::{
     ActiveSkipPrompt, ChapterSkipConfig, ChapterSkipKind, SkipChapterMode, classify_chapter,
 };
 use crate::config::{
-    AppearanceConfig, Config, NetworkConfig, next_screenshot_path, normalize_language_codes,
+    AppearanceConfig, Config, NetworkConfig, normalize_language_codes, reserve_next_screenshot_path,
 };
 use crate::library::{ExistingMediaFingerprint, MediaKind, ScannedMediaItem, classify_media_path};
 // --- Profiles & Workflow ---
@@ -2070,7 +2070,12 @@ impl PlaybackController {
         } else {
             self.state.snapshot.title.clone()
         };
-        let path = next_screenshot_path(&self.config.screenshots, &title);
+        let path = match reserve_next_screenshot_path(&self.config.screenshots, &title) {
+            Ok(path) => path,
+            Err(err) => {
+                return vec![ControllerEvent::Osd(format!("Screenshot failed: {err}"))];
+            }
+        };
         let _ = self.send_command(PlaybackCommand::TakeScreenshot { path, mode });
         vec![ControllerEvent::StateChanged]
     }

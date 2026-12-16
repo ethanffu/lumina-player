@@ -103,6 +103,7 @@ pub(crate) struct OpenUrlModal {
     pub input: Entity<InputState>,
     pub quality: StreamQuality,
     pub resolving: bool,
+    pub token: u64,
     pub _subscription: Subscription,
 }
 
