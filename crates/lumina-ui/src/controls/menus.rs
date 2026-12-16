@@ -1967,6 +1967,89 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     )
                     .into_any_element(),
             );
+            // --- Profiles & Workflow ---
+            rows.push(menu_header(i18n::translate(locale, Key::Profiles)));
+            let active_profile = snapshot.active_profile.clone();
+            let mut profile_chips = vec![
+                chip_button(
+                    "video-profile-off",
+                    i18n::translate(locale, Key::ProfileOff),
+                    active_profile.is_none(),
+                    palette,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    let events = this.controller.clear_active_profile();
+                    this.apply_and_show(events, cx);
+                })),
+            ];
+            for (index, profile) in config.profiles.iter().enumerate() {
+                let name = profile.name.clone();
+                let selected = active_profile
+                    .as_deref()
+                    .is_some_and(|active| active.eq_ignore_ascii_case(&profile.name));
+                profile_chips.push(
+                    chip_button(
+                        ("video-profile", index),
+                        profile.name.clone(),
+                        selected,
+                        palette,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        let events = this.controller.apply_profile(&name);
+                        this.apply_and_show(events, cx);
+                    })),
+                );
+            }
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .pb(px(4.))
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(4.))
+                    .children(profile_chips)
+                    .into_any_element(),
+            );
+            let cycle_hint = config
+                .keybinding("cycle_profile")
+                .unwrap_or("ctrl-p")
+                .to_uppercase();
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .py(px(3.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        text_button(
+                            "video-profile-save",
+                            i18n::translate(locale, Key::ProfileSaveCurrent).into(),
+                            false,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.open_menu = None;
+                            this.open_save_profile_modal(window, cx);
+                        })),
+                    )
+                    .child(
+                        div()
+                            .ml_auto()
+                            .pr(px(6.))
+                            .text_size(px(10.))
+                            .text_color(TEXT_MUTED)
+                            .child(locale.fmt(Key::ProfileCycleHint, &[&cycle_hint])),
+                    )
+                    .into_any_element(),
+            );
         }
         MenuKind::HwDec => {
             rows.push(menu_header(i18n::translate(locale, Key::HardwareDecoding)));
@@ -2132,6 +2215,9 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
             let action_chips = [
                 (SleepTimerAction::Pause, Key::SleepTimerPause),
                 (SleepTimerAction::Quit, Key::SleepTimerQuit),
+                // --- Profiles & Workflow ---
+                (SleepTimerAction::Suspend, Key::SleepTimerSuspend),
+                (SleepTimerAction::LockScreen, Key::SleepTimerLockScreen),
             ]
             .into_iter()
             .enumerate()

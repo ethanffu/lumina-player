@@ -118,7 +118,7 @@ architecture is layered from day one for Windows, macOS and HarmonyOS NEXT.
   current cursor and persist to SQLite. Library tab adds `Name`, `Recent`, `Duration` sort pills
   and a matched-count badge alongside the All/Video/Audio filters, backed by allowlisted SQL
   `ORDER BY` clauses.
-- **Shortcut hardening**: Settings → Shortcuts shows all 59 actions with live chord validation,
+- **Shortcut hardening**: Settings → Shortcuts shows all 61 actions with live chord validation,
   bounded chord interning (max 512 entries, `<= 64` printable ASCII chars) and duplicate-chord
   conflict badges; `find_duplicate_chords` reports conflicts.
 - **Always on top**: EWMH `_NET_WM_STATE_ABOVE` pin toggle on X11 (`T` or the title-bar pin);
@@ -156,7 +156,7 @@ architecture is layered from day one for Windows, macOS and HarmonyOS NEXT.
   `Amber`, `Rose`, `Coral`), HUD opacity presets (`60/75/85/95%`), HUD auto-hide presets
   (`1.5/2.5/4.0/6.0s`) and Mini Player always-on-top switch. A compile-time-checked typed catalog
   (`lumina-ui::i18n`) covers title bar, welcome, HUD, all eight popup menus, context menu,
-  diagnostics, buffering, Mini Player, all five sidebar tabs, all modals and all 59 shortcut
+  diagnostics, buffering, Mini Player, all five sidebar tabs, all modals and all 61 shortcut
   action labels.
 - **Local media library, favorites & global search**: SQLite schema v3 adds `library_folders`,
   `library_items` and `favorites` with automatic v1/v2 → v3 migrations. Library tab (sidebar
@@ -443,7 +443,7 @@ Existing configuration files without the new `seek_thumbnails`, `default_repeat_
 `active_shaders`, `[[video.shader_presets]]`), `[audio]` (`preferred_languages`), `[screenshots]`,
 `[export]`, `[danmaku]`, `[appearance]`, `[network]`, `[chapter_skip]` or extended `[subtitles]`
 fields (including `preferred_languages`) load with defaults, and out-of-range numeric values are
-clamped on load. All 59 default keybindings are merged with user overrides. User GLSL shaders live in
+clamped on load. All 61 default keybindings are merged with user overrides. User GLSL shaders live in
 `$XDG_CONFIG_HOME/lumina-player/shaders` (`.glsl` / `.hook`, discovered deterministically).
 Screenshots default
 to `~/Pictures/Lumina Player` via the platform Pictures directory, falling back to
@@ -608,7 +608,7 @@ gates before building release artifacts.
   presets, queue sort/reverse/deduplicate cursor preservation, all five library sort orders,
   hex color normalization, sleep timer countdown / extend / cancel / Pause vs Quit expiry / EOF
   interception, yt-dlp JSON parsing/options/headers, metadata/artwork/embedded-lyrics extraction,
-  LRC parsing, playlist/discovery, config parsing including all 59 keybindings, chapters, A-B
+  LRC parsing, playlist/discovery, config parsing including all 61 keybindings, chapters, A-B
   loop, bookmarks, video transforms (zoom/pan/rotate/flip/aspect), deinterlace/HDR tone mapping,
   color adjustments, audio delay/5-band EQ/devices/normalization and screenshot paths, video crop
   mode cycle/sanitization, export argv/filename sanitization, contact-sheet grid/timestamp math
@@ -627,7 +627,7 @@ gates before building release artifacts.
   languages, `MediaStats::{file_format, file_size}`, and clean shutdown.
 - `lumina-platform`: MPRIS mappings/metadata, IPC round-trip/conflict/stale-socket handling,
   inhibitor lifecycle, always-on-top outcomes.
-- `lumina-ui` (25 unit tests): all 59 keybindings parse/match config and action labels, scoping,
+- `lumina-ui` (25 unit tests): all 61 keybindings parse/match config and action labels, scoping,
   keymap overrides, bounded chord validation, duplicate-chord conflict detection, i18n catalog
   completeness in English and 简体中文, `Language::resolve_from_env`, all six accent palettes and
   HUD opacity clamping, Mini Player window sizing across aspect ratios, OSD expiry, aspect-ratio
@@ -724,8 +724,35 @@ gates before building release artifacts.
     (`A–Z`, `Z–A`, `Duration`, `Reverse`, `Deduplicate`) and Library sort pills (`Name`, `Recent`,
     `Duration`) with matched-count badge; inspect Stats overlay Deband/Interpolation/GLSL rows and
     context-menu Media Info/Toggle Subtitles/Skip Chapter entries; check Settings → Shortcuts lists
-    all 59 actions with duplicate-chord warning badges and rejects oversized/invalid chords; verify
+    all 61 actions with duplicate-chord warning badges and rejects oversized/invalid chords; verify
     a Phase 1–5 `config.toml` still loads with defaults.
+
+## Playback Profiles & Workflow
+
+- **Playback profiles**: create named profiles with AND-matched conditions (`media_kind`,
+  case-insensitive `path_patterns` with `*`/`?` wildcards, `min_height`, `hdr_only`,
+  `network_only`) and deterministic specificity scoring (highest active-condition count wins,
+  config order breaks ties; empty conditions are manual-only). Starter templates (Anime,
+  HDR Cinema, Music) are opt-in from Settings → Playback and are never added to existing configs.
+  Overrides layer over the base config without changing saved defaults and restore cleanly when
+  cleared. Auto-matching runs on media load and on the first stats update carrying height/HDR
+  transfer unless manually pinned for the current file. Use the clickable title-bar badge, Video
+  menu quick-switch chips, `Ctrl+P` (`cycle_profile`), or **Save Current…** (`Modal::SaveProfile`).
+- **Command palette** (`Ctrl+Shift+P`, action `open_command_palette`; also in the title bar and
+  stage context menu): fuzzy/substring search over all shortcuts/actions, profiles, shader
+  presets, audio/subtitle tracks and settings tabs with live shortcut hints and
+  `Up`/`Down`/`Enter`/`Esc` navigation.
+- **Hold-to-2x speed** (`hold_space_2x = true`, `hold_speed = 2.0`, clamped `1.25..=4.0`):
+  holding `Space` past ~280 ms during playback temporarily boosts speed and shows a top-center
+  `2.0x >>` pill; releasing restores the prior speed without toggling pause. Short taps still
+  toggle playback; key repeat is ignored and the feature is disabled in modals/inputs.
+- **Continue Watching shelf**: the Welcome screen shows up to four clickable resume cards from
+  `LibraryDb::recent_in_progress(4)` with title, progress bar and remaining duration.
+- **Post-playback system actions**: Sleep Timer gains **Suspend System** and **Lock Screen**
+  actions. Linux uses existing `zbus` calls to `org.freedesktop.login1.Manager.Suspend(false)`
+  and `org.freedesktop.ScreenSaver.Lock` / `org.freedesktop.login1.Session.Lock`; unavailable
+  backends surface a non-fatal OSD message. `config.toml` remains backward-compatible and the
+  SQLite schema stays at v4.
 
 ## License
 

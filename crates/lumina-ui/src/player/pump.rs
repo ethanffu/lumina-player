@@ -114,6 +114,19 @@ impl PlayerView {
                         });
                     }
                 }
+                // --- Profiles & Workflow ---
+                Modal::CommandPalette(modal) => {
+                    let placeholder = i18n::translate(locale, Key::CommandPalettePlaceholder);
+                    modal.input.update(cx, |state, cx| {
+                        state.set_placeholder(placeholder, window, cx);
+                    });
+                }
+                Modal::SaveProfile(modal) => {
+                    let placeholder = i18n::translate(locale, Key::SaveProfilePlaceholder);
+                    modal.input.update(cx, |state, cx| {
+                        state.set_placeholder(placeholder, window, cx);
+                    });
+                }
             }
         }
     }
@@ -808,6 +821,12 @@ impl PlayerView {
 
         // --- Video Crop, Export & Danmaku ---
         if self.pump_danmaku(cx) {
+            dirty = true;
+        }
+
+        // --- Profiles & Workflow ---
+        // 3c. Hold-to-2x temporary speed activation/restore.
+        if self.tick_hold_space(now, window, cx) {
             dirty = true;
         }
 

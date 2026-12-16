@@ -295,6 +295,11 @@ impl PlayerView {
             danmaku_region: config.danmaku.region,
             danmaku_scroll_duration: config.danmaku.scroll_duration_secs,
             danmaku_blocklist_input,
+            // --- Profiles & Workflow ---
+            auto_profiles_enabled: config.auto_profiles_enabled,
+            profiles: config.profiles.clone(),
+            hold_space_2x: config.hold_space_2x,
+            hold_speed: config.hold_speed,
         })));
         window.focus(&self.modal_focus_handle, cx);
         cx.notify();
@@ -436,6 +441,11 @@ impl PlayerView {
         settings.hud_opacity = defaults.appearance.hud_opacity;
         settings.hud_auto_hide_secs = defaults.appearance.hud_auto_hide_secs;
         settings.mini_player_always_on_top = defaults.appearance.mini_player_always_on_top;
+        // --- Profiles & Workflow ---
+        settings.auto_profiles_enabled = defaults.auto_profiles_enabled;
+        settings.profiles = defaults.profiles.clone();
+        settings.hold_space_2x = defaults.hold_space_2x;
+        settings.hold_speed = defaults.hold_speed;
         settings.subtitle_font.update(cx, |state, cx| {
             state.set_value(defaults.subtitles.font.clone(), window, cx);
         });
@@ -633,6 +643,11 @@ impl PlayerView {
                     .map(|part| part.trim().to_string())
                     .filter(|part| !part.is_empty())
                     .collect();
+                // --- Profiles & Workflow ---
+                next.auto_profiles_enabled = settings.auto_profiles_enabled;
+                next.profiles = settings.profiles.clone();
+                next.hold_space_2x = settings.hold_space_2x;
+                next.hold_speed = settings.hold_speed;
             }
             error
         };

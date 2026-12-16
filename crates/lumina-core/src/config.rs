@@ -18,6 +18,8 @@ use crate::export::ContactSheetGrid;
 use crate::metadata::AudioArtwork;
 use crate::playlist::RepeatMode;
 use crate::stream::StreamQuality;
+// --- Profiles & Workflow ---
+use crate::profiles::PlaybackProfile;
 
 /// Application directory name under the user's config/data directories.
 pub const APP_DIR_NAME: &str = "lumina-player";
@@ -860,6 +862,27 @@ pub fn export_dir(config: &ExportConfig) -> PathBuf {
         .unwrap_or_else(default_export_dir)
 }
 
+// --- Profiles & Workflow ---
+/// Minimum allowed temporary hold-to-fast-forward speed.
+pub const MIN_HOLD_SPEED: f64 = 1.25;
+/// Maximum allowed temporary hold-to-fast-forward speed.
+pub const MAX_HOLD_SPEED: f64 = 4.0;
+/// Default temporary hold-to-fast-forward speed.
+pub const DEFAULT_HOLD_SPEED: f64 = 2.0;
+
+fn default_hold_speed() -> f64 {
+    DEFAULT_HOLD_SPEED
+}
+
+/// Clamp and sanitize the temporary hold speed into `1.25..=4.0`.
+pub fn clamp_hold_speed(speed: f64) -> f64 {
+    if !speed.is_finite() {
+        return DEFAULT_HOLD_SPEED;
+    }
+    let clamped = speed.clamp(MIN_HOLD_SPEED, MAX_HOLD_SPEED);
+    (clamped * 100.0).round() / 100.0
+}
+
 /// User configuration loaded from `config.toml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -910,6 +933,19 @@ pub struct Config {
     /// Local danmaku overlay preferences.
     #[serde(default)]
     pub danmaku: DanmakuConfig,
+    // --- Profiles & Workflow ---
+    /// Automatically match playback profiles when media loads/stats arrive.
+    #[serde(default = "default_true")]
+    pub auto_profiles_enabled: bool,
+    /// Named playback profiles (empty by default; starter templates are opt-in).
+    #[serde(default)]
+    pub profiles: Vec<PlaybackProfile>,
+    /// Hold Space during playback to temporarily boost speed.
+    #[serde(default = "default_true")]
+    pub hold_space_2x: bool,
+    /// Temporary speed applied while Space is held (`1.25..=4.0`).
+    #[serde(default = "default_hold_speed")]
+    pub hold_speed: f64,
 }
 
 impl Default for Config {
@@ -934,6 +970,11 @@ impl Default for Config {
             // --- Video Crop, Export & Danmaku ---
             export: ExportConfig::default(),
             danmaku: DanmakuConfig::default(),
+            // --- Profiles & Workflow ---
+            auto_profiles_enabled: true,
+            profiles: Vec::new(),
+            hold_space_2x: true,
+            hold_speed: DEFAULT_HOLD_SPEED,
         }
     }
 }
@@ -1001,6 +1042,9 @@ pub fn default_keybindings() -> BTreeMap<String, String> {
         // --- Video Crop, Export & Danmaku ---
         ("cycle_video_crop", "shift-c"),
         ("toggle_danmaku", "shift-n"),
+        // --- Profiles & Workflow ---
+        ("cycle_profile", "ctrl-p"),
+        ("open_command_palette", "ctrl-shift-p"),
     ]
     .into_iter()
     .map(|(action, chord)| (action.to_string(), chord.to_string()))
@@ -1082,8 +1126,18 @@ impl Config {
         // --- Video Crop, Export & Danmaku ---
         self.export.validate();
         self.danmaku.validate();
+        // --- Profiles & Workflow ---
+        self.hold_speed = clamp_hold_speed(self.hold_speed);
+        for profile in &mut self.profiles {
+            profile.validate();
+        }
+        let mut seen_names = std::collections::HashSet::new();
+        self.profiles.retain(|profile| {
+            !profile.name.is_empty() && seen_names.insert(profile.name.to_lowercase())
+        });
         debug_assert!((MIN_SPEED..=MAX_SPEED).contains(&self.speed));
         debug_assert!((MIN_VOLUME..=MAX_VOLUME).contains(&self.volume));
+        debug_assert!((MIN_HOLD_SPEED..=MAX_HOLD_SPEED).contains(&self.hold_speed));
     }
 
     /// Look up the configured chord for a logical action.
@@ -1290,7 +1344,7 @@ mod tests {
         assert_eq!(defaults.keybinding("subtitle_scale_up"), Some("shift-g"));
         assert_eq!(defaults.keybinding("subtitle_scale_down"), Some("shift-f"));
         assert_eq!(defaults.keybinding("toggle_sleep_timer"), Some("ctrl-t"));
-        assert_eq!(defaults.resolved_keybindings().len(), 59);
+        assert_eq!(defaults.resolved_keybindings().len(), 61);
 
         let mut config = Config::default();
         config.keybindings.clear();
@@ -1307,7 +1361,7 @@ mod tests {
             resolved.get("add_bookmark").map(String::as_str),
             Some("ctrl-d")
         );
-        assert_eq!(resolved.len(), 59);
+        assert_eq!(resolved.len(), 61);
     }
 
     #[test]
@@ -1462,7 +1516,7 @@ mod tests {
         assert_eq!(config.keybinding("toggle_mini_player"), Some("ctrl-m"));
         assert_eq!(config.keybinding("global_search"), Some("ctrl-f"));
         assert_eq!(config.keybinding("toggle_favorite"), Some("h"));
-        assert_eq!(config.resolved_keybindings().len(), 59);
+        assert_eq!(config.resolved_keybindings().len(), 61);
     }
 
     #[test]
@@ -1657,7 +1711,7 @@ mod tests {
         assert_eq!(legacy.chapter_skip, ChapterSkipConfig::default());
         assert_eq!(legacy.chapter_skip.mode, SkipChapterMode::Prompt);
         let resolved = legacy.resolved_keybindings();
-        assert_eq!(resolved.len(), 59);
+        assert_eq!(resolved.len(), 61);
         assert_eq!(
             resolved.get("toggle_sub_visibility").map(String::as_str),
             Some("u")
@@ -1826,5 +1880,65 @@ mod tests {
         assert_eq!(export_dir(&explicit), PathBuf::from("/tmp/explicit"));
         let fallback = export_dir(&ExportConfig::default());
         assert!(!fallback.as_os_str().is_empty());
+    }
+
+    // --- Profiles & Workflow ---
+    #[test]
+    fn profiles_workflow_defaults_legacy_compat_and_clamping() {
+        let legacy = Config::from_toml_str("volume = 75.0\n").unwrap();
+        assert!(legacy.auto_profiles_enabled);
+        assert!(legacy.profiles.is_empty());
+        assert!(legacy.hold_space_2x);
+        assert_eq!(legacy.hold_speed, 2.0);
+        assert_eq!(legacy.keybinding("cycle_profile"), Some("ctrl-p"));
+        assert_eq!(
+            legacy.keybinding("open_command_palette"),
+            Some("ctrl-shift-p")
+        );
+        assert!(legacy.profiles.is_empty(), "templates must be opt-in");
+
+        let mut low_hold = Config {
+            hold_speed: 0.1,
+            ..Config::default()
+        };
+        low_hold.validate();
+        assert_eq!(low_hold.hold_speed, MIN_HOLD_SPEED);
+        let mut high_hold = Config {
+            hold_speed: 99.0,
+            ..Config::default()
+        };
+        high_hold.validate();
+        assert_eq!(high_hold.hold_speed, MAX_HOLD_SPEED);
+        let mut nan_hold = Config {
+            hold_speed: f64::NAN,
+            ..Config::default()
+        };
+        nan_hold.validate();
+        assert_eq!(nan_hold.hold_speed, DEFAULT_HOLD_SPEED);
+        assert_eq!(clamp_hold_speed(1.5), 1.5);
+        assert_eq!(clamp_hold_speed(1.25), 1.25);
+    }
+
+    #[test]
+    fn profiles_round_trip_through_toml_and_validate() {
+        let mut config = Config {
+            auto_profiles_enabled: false,
+            hold_speed: 2.5,
+            profiles: crate::profiles::starter_templates(),
+            ..Config::default()
+        };
+        config.profiles.push(crate::profiles::PlaybackProfile::new(
+            "  ",
+            crate::profiles::ProfileConditions::default(),
+            crate::profiles::ProfileOverrides::default(),
+        ));
+        config.validate();
+        assert_eq!(config.profiles.len(), 3);
+        let serialized = config.to_toml_string().unwrap();
+        let reparsed = Config::from_toml_str(&serialized).unwrap();
+        assert_eq!(config, reparsed);
+        assert!(!reparsed.auto_profiles_enabled);
+        assert_eq!(reparsed.hold_speed, 2.5);
+        assert_eq!(reparsed.profiles.len(), 3);
     }
 }

@@ -2937,3 +2937,411 @@ fn phase_7_controller_crop_danmaku_and_contact_sheet_settings() {
         crate::export::ContactSheetGrid::FiveByFive
     );
 }
+
+// --- Profiles & Workflow ---
+
+#[test]
+fn profile_apply_overrides_without_mutating_base_and_clears_cleanly() {
+    use crate::profiles::{PlaybackProfile, ProfileConditions, ProfileOverrides};
+
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("config.toml");
+    let mut base = config();
+    base.video.deband = false;
+    base.video.interpolation = false;
+    base.video.deinterlace = DeinterlaceMode::Off;
+    base.video.tone_mapping = ToneMappingMode::Auto;
+    base.speed = 1.0;
+    base.subtitles.scale = 1.0;
+    base.audio.normalization = AudioNormalization::Off;
+    base.audio.preferred_languages = "en".into();
+    base.subtitles.preferred_languages = "en".into();
+    base.chapter_skip.mode = SkipChapterMode::Prompt;
+    base.profiles = vec![PlaybackProfile::new(
+        "Cinema",
+        ProfileConditions {
+            media_kind: Some(MediaKind::Video),
+            hdr_only: true,
+            ..ProfileConditions::default()
+        },
+        ProfileOverrides {
+            hwdec: Some(HwDecMode::VaApi),
+            deinterlace: Some(DeinterlaceMode::Auto),
+            tone_mapping: Some(ToneMappingMode::Bt2390),
+            deband: Some(true),
+            interpolation: Some(true),
+            shaders: Some(vec!["/tmp/cinema.glsl".into()]),
+            audio_normalization: Some(AudioNormalization::EbuR128),
+            eq_preset: Some(AudioEqPreset::Cinema),
+            speed: Some(1.5),
+            chapter_skip_mode: Some(SkipChapterMode::AutoSkip),
+            subtitle_scale: Some(1.5),
+            preferred_audio_langs: Some("ja,zh".into()),
+            preferred_subtitle_langs: Some("zh,en".into()),
+        },
+    )];
+    let base_snapshot = base.clone();
+    let mut h = Harness::with_config_path(base, config_path.clone());
+    h.controller.load_playlist_and_play(
+        vec![MediaSource::Uri("https://example.com/movie.mkv".into())],
+        0,
+    );
+    let _ = h.drain_commands();
+
+    let events = h.controller.apply_profile("cinema");
+    assert!(events.contains(&ControllerEvent::StateChanged));
+    assert_eq!(
+        h.controller.snapshot().active_profile.as_deref(),
+        Some("Cinema")
+    );
+    // Base config remains untouched (including saved user defaults).
+    assert_eq!(h.controller.config(), &base_snapshot);
+    assert!(!config_path.exists());
+    let snapshot = h.controller.snapshot();
+    assert_eq!(snapshot.hwdec_requested, HwDecMode::VaApi);
+    assert_eq!(snapshot.deinterlace, DeinterlaceMode::Auto);
+    assert_eq!(snapshot.tone_mapping, ToneMappingMode::Bt2390);
+    assert!(snapshot.deband);
+    assert!(snapshot.interpolation);
+    assert_eq!(snapshot.active_shaders, vec!["/tmp/cinema.glsl"]);
+    assert_eq!(snapshot.audio_normalization, AudioNormalization::EbuR128);
+    assert_eq!(snapshot.audio_eq.preset, AudioEqPreset::Cinema);
+    assert!(snapshot.audio_eq.enabled);
+    assert_eq!(snapshot.speed, 1.5);
+    assert_eq!(snapshot.subtitle_scale, 1.5);
+    let commands = h.drain_commands();
+    for expected in [
+        PlaybackCommand::SetHwDecMode(HwDecMode::VaApi),
+        PlaybackCommand::SetDeinterlace(DeinterlaceMode::Auto),
+        PlaybackCommand::SetToneMapping(ToneMappingMode::Bt2390),
+        PlaybackCommand::SetDeband(true),
+        PlaybackCommand::SetInterpolation(true),
+        PlaybackCommand::SetGlslShaders(vec![PathBuf::from("/tmp/cinema.glsl")]),
+        PlaybackCommand::SetAudioNormalization(AudioNormalization::EbuR128),
+        PlaybackCommand::SetSpeed(1.5),
+        PlaybackCommand::SetPreferredLanguages {
+            audio: "ja,zh".into(),
+            subtitle: "zh,en".into(),
+        },
+    ] {
+        assert!(commands.contains(&expected), "missing command {expected:?}");
+    }
+    assert!(matches!(
+        commands.iter().find(|cmd| matches!(cmd, PlaybackCommand::UpdateSubtitleStyle(_))),
+        Some(PlaybackCommand::UpdateSubtitleStyle(style)) if (style.scale - 1.5).abs() < 1e-6
+    ));
+    assert!(commands.iter().any(
+        |cmd| matches!(cmd, PlaybackCommand::SetAudioEqualizer(eq) if eq.enabled && eq.preset == AudioEqPreset::Cinema)
+    ));
+
+    h.drain_commands();
+    let events = h.controller.clear_active_profile();
+    assert!(events.iter().any(
+        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("cleared"))
+    ));
+    assert_eq!(h.controller.snapshot().active_profile, None);
+    assert_eq!(h.controller.config(), &base_snapshot);
+    let snapshot = h.controller.snapshot();
+    assert_eq!(snapshot.hwdec_requested, HwDecMode::AutoSafe);
+    assert_eq!(snapshot.deinterlace, DeinterlaceMode::Off);
+    assert_eq!(snapshot.tone_mapping, ToneMappingMode::Auto);
+    assert!(!snapshot.deband);
+    assert!(!snapshot.interpolation);
+    assert!(snapshot.active_shaders.is_empty());
+    assert_eq!(snapshot.audio_normalization, AudioNormalization::Off);
+    assert_eq!(snapshot.audio_eq, AudioEqualizer::default());
+    assert_eq!(snapshot.speed, 1.0);
+    assert_eq!(snapshot.subtitle_scale, 1.0);
+    let restored = h.drain_commands();
+    for expected in [
+        PlaybackCommand::SetHwDecMode(HwDecMode::AutoSafe),
+        PlaybackCommand::SetDeinterlace(DeinterlaceMode::Off),
+        PlaybackCommand::SetToneMapping(ToneMappingMode::Auto),
+        PlaybackCommand::SetDeband(false),
+        PlaybackCommand::SetInterpolation(false),
+        PlaybackCommand::SetGlslShaders(Vec::new()),
+        PlaybackCommand::SetAudioNormalization(AudioNormalization::Off),
+        PlaybackCommand::SetSpeed(1.0),
+        PlaybackCommand::SetPreferredLanguages {
+            audio: "en".into(),
+            subtitle: "en".into(),
+        },
+    ] {
+        assert!(
+            restored.contains(&expected),
+            "missing restore command {expected:?}"
+        );
+    }
+}
+
+#[test]
+fn auto_profile_matching_uses_media_loaded_then_hdr_stats_and_manual_pin() {
+    use crate::profiles::{PlaybackProfile, ProfileConditions, ProfileOverrides};
+
+    let mut config = config();
+    config.profiles = vec![
+        PlaybackProfile::new(
+            "Path Match",
+            ProfileConditions {
+                path_patterns: vec!["anime".into()],
+                ..ProfileConditions::default()
+            },
+            ProfileOverrides {
+                deband: Some(true),
+                ..ProfileOverrides::default()
+            },
+        ),
+        PlaybackProfile::new(
+            "HDR 4K",
+            ProfileConditions {
+                media_kind: Some(MediaKind::Video),
+                min_height: Some(1080),
+                hdr_only: true,
+                ..ProfileConditions::default()
+            },
+            ProfileOverrides {
+                tone_mapping: Some(ToneMappingMode::Spline),
+                ..ProfileOverrides::default()
+            },
+        ),
+        PlaybackProfile::new(
+            "Manual",
+            ProfileConditions::default(),
+            ProfileOverrides {
+                speed: Some(1.75),
+                ..ProfileOverrides::default()
+            },
+        ),
+    ];
+    let mut h = Harness::new(config);
+    let source = MediaSource::Uri("https://example.com/Anime/Episode.mkv".into());
+    h.controller.load_playlist_and_play(vec![source.clone()], 0);
+    let _ = h.drain_commands();
+
+    // MediaLoaded matches the case-insensitive path profile.
+    let events = h
+        .controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(MediaMetadata {
+            title: "Episode".into(),
+            duration_secs: 120.0,
+            has_video: true,
+            has_audio: true,
+            height: Some(1080),
+            ..MediaMetadata::default()
+        }));
+    assert!(events.iter().any(
+        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("Path Match"))
+    ));
+    assert_eq!(
+        h.controller.snapshot().active_profile.as_deref(),
+        Some("Path Match")
+    );
+    assert!(h.controller.snapshot().deband);
+    let _ = h.drain_commands();
+
+    // First StatsUpdated carrying height/HDR transfer re-evaluates and picks the
+    // more specific HDR 4K profile.
+    let events = h
+        .controller
+        .handle_backend_event(PlaybackEvent::StatsUpdated(MediaStats {
+            video_width: 3840,
+            video_height: 2160,
+            color_transfer: "pq".into(),
+            ..MediaStats::default()
+        }));
+    assert!(
+        events.iter().any(
+            |event| matches!(event, ControllerEvent::Osd(message) if message.contains("HDR 4K"))
+        )
+    );
+    assert_eq!(
+        h.controller.snapshot().active_profile.as_deref(),
+        Some("HDR 4K")
+    );
+    assert_eq!(
+        h.controller.snapshot().tone_mapping,
+        ToneMappingMode::Spline
+    );
+    let _ = h.drain_commands();
+
+    // Further stats updates do not re-run auto matching for the current file.
+    h.controller
+        .handle_backend_event(PlaybackEvent::StatsUpdated(MediaStats {
+            video_width: 3840,
+            video_height: 2160,
+            color_transfer: "bt709".into(),
+            ..MediaStats::default()
+        }));
+    assert_eq!(
+        h.controller.snapshot().active_profile.as_deref(),
+        Some("HDR 4K")
+    );
+    let _ = h.drain_commands();
+
+    // Manual application pins the choice for the current file.
+    h.controller.apply_profile("Manual");
+    assert_eq!(
+        h.controller.snapshot().active_profile.as_deref(),
+        Some("Manual")
+    );
+    assert_eq!(h.controller.snapshot().speed, 1.75);
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(MediaMetadata {
+            title: "Episode".into(),
+            duration_secs: 120.0,
+            has_video: true,
+            has_audio: true,
+            height: Some(1080),
+            ..MediaMetadata::default()
+        }));
+    h.controller
+        .handle_backend_event(PlaybackEvent::StatsUpdated(MediaStats {
+            video_width: 3840,
+            video_height: 2160,
+            color_transfer: "pq".into(),
+            ..MediaStats::default()
+        }));
+    assert_eq!(
+        h.controller.snapshot().active_profile.as_deref(),
+        Some("Manual"),
+        "manual pin must survive reload stats for the same file"
+    );
+}
+
+#[test]
+fn profile_cycle_capture_and_chapter_skip_override() {
+    use crate::profiles::{PlaybackProfile, ProfileConditions, ProfileOverrides};
+
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("config.toml");
+    let mut base = config();
+    base.chapter_skip.mode = SkipChapterMode::Prompt;
+    base.profiles = vec![PlaybackProfile::new(
+        "Skip Intros",
+        ProfileConditions {
+            media_kind: Some(MediaKind::Video),
+            ..ProfileConditions::default()
+        },
+        ProfileOverrides {
+            chapter_skip_mode: Some(SkipChapterMode::AutoSkip),
+            ..ProfileOverrides::default()
+        },
+    )];
+    let mut h = Harness::with_config_path(base, config_path.clone());
+    h.controller.load_playlist_and_play(
+        vec![MediaSource::Uri("https://example.com/ep1.mkv".into())],
+        0,
+    );
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("ep1", 100.0, true)));
+    let _ = h.drain_commands();
+
+    // MediaLoaded auto-applied the matching profile; with AutoSkip override an
+    // intro chapter is skipped automatically instead of prompting.
+    assert_eq!(
+        h.controller.snapshot().active_profile.as_deref(),
+        Some("Skip Intros")
+    );
+    h.controller
+        .handle_backend_event(PlaybackEvent::ChaptersUpdated(vec![
+            ChapterInfo {
+                index: 0,
+                title: "Intro".into(),
+                start_secs: 0.0,
+            },
+            ChapterInfo {
+                index: 1,
+                title: "Episode".into(),
+                start_secs: 90.0,
+            },
+        ]));
+    h.controller
+        .handle_backend_event(PlaybackEvent::CurrentChapterChanged(Some(0)));
+    assert!(h.controller.snapshot().active_skip_prompt.is_none());
+    assert!(
+        h.drain_commands()
+            .contains(&PlaybackCommand::SeekAbsolute(90.0)),
+        "profile chapter skip mode should auto-skip intro chapters"
+    );
+
+    // Manual capture stores snapshot settings as a manual-only profile and
+    // persists to the configured path without touching existing profiles.
+    h.controller.set_speed(1.25);
+    let events = h.controller.capture_current_as_profile("  Saved  ");
+    assert!(
+        events.iter().any(
+            |event| matches!(event, ControllerEvent::Osd(message) if message.contains("Saved"))
+        )
+    );
+    let saved = h
+        .controller
+        .config()
+        .profiles
+        .iter()
+        .find(|profile| profile.name == "Saved")
+        .expect("captured profile");
+    assert!(saved.is_manual_only());
+    assert_eq!(saved.overrides.speed, Some(1.25));
+    assert_eq!(
+        saved.overrides.chapter_skip_mode,
+        Some(SkipChapterMode::AutoSkip)
+    );
+    let persisted = Config::load_from(&config_path).unwrap();
+    assert_eq!(persisted.profiles.len(), 2);
+
+    // cycle_profile moves through configured profiles then back to base.
+    h.controller.clear_active_profile();
+    let events = h.controller.cycle_profile();
+    assert!(events.contains(&ControllerEvent::StateChanged));
+    assert_eq!(
+        h.controller.snapshot().active_profile.as_deref(),
+        Some("Skip Intros")
+    );
+    h.controller.cycle_profile();
+    assert_eq!(
+        h.controller.snapshot().active_profile.as_deref(),
+        Some("Saved")
+    );
+    h.controller.cycle_profile();
+    assert_eq!(h.controller.snapshot().active_profile, None);
+}
+
+#[test]
+fn sleep_timer_suspend_and_lock_screen_actions_trigger_events() {
+    let mut h = Harness::new(config());
+    h.controller.load_playlist_and_play(
+        vec![MediaSource::Uri("https://example.com/a.mp4".into())],
+        0,
+    );
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("a", 120.0, true)));
+    let _ = h.drain_commands();
+
+    h.controller.set_sleep_timer(
+        SleepTimerMode::Duration { remaining_secs: 5 },
+        SleepTimerAction::Suspend,
+    );
+    let (events, should_quit) = h.controller.tick_sleep_timer(5);
+    assert!(!should_quit);
+    assert!(events.contains(&ControllerEvent::SleepTimerTriggeredSuspend));
+    assert!(!events.contains(&ControllerEvent::SleepTimerTriggeredQuit));
+    assert!(!h.controller.snapshot().sleep_timer.is_active());
+    assert_eq!(h.controller.snapshot().status, PlaybackStatus::Paused);
+
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("a", 120.0, true)));
+    let _ = h.drain_commands();
+    h.controller
+        .set_sleep_timer(SleepTimerMode::EndOfFile, SleepTimerAction::LockScreen);
+    let events = h.controller.handle_backend_event(PlaybackEvent::EndOfFile {
+        reason: EofReason::Eof,
+    });
+    assert!(events.contains(&ControllerEvent::SleepTimerTriggeredLockScreen));
+    assert!(
+        !h.drain_commands()
+            .iter()
+            .any(|cmd| matches!(cmd, PlaybackCommand::Load { .. })),
+        "EOF lock-screen action must suppress auto-advance"
+    );
+}

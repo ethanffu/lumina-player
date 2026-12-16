@@ -1409,11 +1409,23 @@ fn video_crop_filters_render_and_compose_with_flips() {
             y: 0,
         }))
         .unwrap();
-    let cropped = wait_for_frame(&backend, &frame_rx, before_crop, Duration::from_secs(5))
+    let mut cropped = wait_for_frame(&backend, &frame_rx, before_crop, Duration::from_secs(5))
         .expect("frame after custom crop");
+    let crop_deadline = Instant::now() + Duration::from_secs(5);
+    while cropped.pixels == baseline.pixels && Instant::now() < crop_deadline {
+        let Some(next) = wait_for_frame(
+            &backend,
+            &frame_rx,
+            cropped.pts_generation,
+            Duration::from_millis(500),
+        ) else {
+            continue;
+        };
+        cropped = next;
+    }
     assert_frame_has_content(&cropped, 160, 90);
-    assert_ne!(
-        baseline.pixels, cropped.pixels,
+    assert!(
+        cropped.pixels != baseline.pixels,
         "custom crop should change the rendered content"
     );
 

@@ -52,8 +52,8 @@ pub fn clamp_menu_position(
 /// Conservative menu-size estimate used for viewport clamping. The rendered
 /// panel is additionally capped to the viewport height and scrolls if needed.
 pub fn estimated_menu_size(audio_mode: bool) -> Size<Pixels> {
-    // --- Video Crop, Export & Danmaku ---
-    let rows: f32 = if audio_mode { 29.0 } else { 28.0 };
+    // --- Video Crop, Export & Danmaku / Profiles & Workflow ---
+    let rows: f32 = if audio_mode { 30.0 } else { 29.0 };
     let headers: f32 = 5.0;
     let separators: f32 = 4.0;
     let height = CONTEXT_MENU_PADDING * 2.0
@@ -262,6 +262,14 @@ pub(crate) fn render_context_menu(
         shortcut_hint(view, "open_file"),
         cx,
         |this, _window, cx| this.open_file_dialog(cx),
+    ));
+    // --- Profiles & Workflow ---
+    rows.push(context_item(
+        "ctx-command-palette",
+        t(Key::CtxCommandPalette),
+        shortcut_hint(view, "open_command_palette"),
+        cx,
+        |this, window, cx| this.open_command_palette_modal(window, cx),
     ));
     rows.push(context_item(
         "ctx-open-folder",
@@ -565,9 +573,9 @@ mod tests {
         assert!(audio.height > video.height);
         assert!(video.height > px(600.));
         // Phase 6 adds Toggle Subtitles and an optional Skip Chapter row.
-        // --- Video Crop, Export & Danmaku ---
+        // Video crop/export and Profiles & Workflow add rows.
         let expected_video_height = CONTEXT_MENU_PADDING * 2.0
-            + 28.0 * CONTEXT_MENU_ROW_HEIGHT
+            + 29.0 * CONTEXT_MENU_ROW_HEIGHT
             + 5.0 * CONTEXT_MENU_HEADER_HEIGHT
             + 4.0 * CONTEXT_MENU_SEPARATOR_HEIGHT;
         assert_eq!(video.height, px(expected_video_height));

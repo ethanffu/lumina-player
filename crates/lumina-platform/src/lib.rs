@@ -14,6 +14,8 @@
 //! without touching `lumina-core`, `lumina-backend-mpv` or `lumina-ui`.
 
 pub mod dialog;
+// --- Profiles & Workflow ---
+pub mod power;
 
 pub use dialog::pick_shader_files;
 // --- Video Crop, Export & Danmaku ---
