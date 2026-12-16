@@ -2513,6 +2513,79 @@ fn live_playback_backfills_library_video_metadata() {
 }
 
 #[test]
+fn probed_metadata_controller_pages_and_rejects_stale_replaced_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = media_file(dir.path(), "probed.mp4");
+    let uri = MediaSource::LocalPath(file.clone()).storage_uri();
+    let mut h = Harness::new(config());
+    let events = h.controller.add_library_folder(dir.path());
+    assert!(events.contains(&ControllerEvent::LibraryChanged));
+    let folder = h.controller.library_folders().into_iter().next().unwrap();
+    h.controller.apply_library_scan(
+        folder.id,
+        vec![ScannedMediaItem {
+            uri: uri.clone(),
+            title: "probed".into(),
+            artist: None,
+            album: None,
+            media_kind: MediaKind::Video,
+            duration_secs: None,
+            file_size: Some(5),
+            modified_at: Some(42),
+        }],
+    );
+
+    let first = h.controller.missing_video_metadata_items_after(1, None);
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].uri, uri);
+    assert_eq!(first[0].modified_at, Some(42));
+    let cursor = VideoMetadataProbeCursor::after(&first[0]);
+    assert!(
+        h.controller
+            .missing_video_metadata_items_after(1, Some(cursor))
+            .is_empty()
+    );
+    assert!(
+        h.controller
+            .missing_video_metadata_items_after(0, None)
+            .is_empty()
+    );
+
+    let (events, outcome) = h
+        .controller
+        .update_probed_video_metadata(&uri, Some(41), Some(42.0), Some(1280), Some(720))
+        .unwrap();
+    assert_eq!(outcome, VideoMetadataUpdateOutcome::Stale);
+    assert!(events.is_empty());
+    assert_eq!(
+        h.controller.missing_video_metadata_items_after(1, None)[0].duration_secs,
+        None
+    );
+
+    let (events, outcome) = h
+        .controller
+        .update_probed_video_metadata(&uri, Some(42), Some(42.0), Some(1280), Some(720))
+        .unwrap();
+    assert_eq!(outcome, VideoMetadataUpdateOutcome::Updated);
+    assert!(events.contains(&ControllerEvent::LibraryChanged));
+    let (events, outcome) = h
+        .controller
+        .update_probed_video_metadata(&uri, Some(42), Some(42.0), Some(1280), Some(720))
+        .unwrap();
+    assert_eq!(outcome, VideoMetadataUpdateOutcome::Unchanged);
+    assert!(events.is_empty());
+    assert!(
+        h.controller
+            .missing_video_metadata_items_after(1, None)
+            .is_empty()
+    );
+    let items = h.controller.library_items(Some(MediaKind::Video), "probed");
+    assert_eq!(items[0].duration_secs, Some(42.0));
+    assert_eq!(items[0].video_width, Some(1280));
+    assert_eq!(items[0].video_height, Some(720));
+}
+
+#[test]
 fn watch_time_accumulates_while_playing_and_ignores_seeks() {
     let mut state = PlayerState::new(&config());
     let source = MediaSource::Uri("https://example.com/clip.mp4".into());

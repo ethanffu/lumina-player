@@ -1137,12 +1137,46 @@ fn media_kind_label(locale: Locale, kind: MediaKind) -> &'static str {
     }
 }
 
+/// Compact resolution badge label for a known video height (`4K`, `1080p`, ...).
+pub(crate) fn resolution_badge(video_height: Option<u32>) -> Option<String> {
+    let height = video_height?;
+    if height == 0 {
+        return None;
+    }
+    if height >= 4320 {
+        Some("8K".to_string())
+    } else if height >= 2160 {
+        Some("4K".to_string())
+    } else {
+        Some(format!("{height}p"))
+    }
+}
+
+/// Up to `max_pills` inline tag labels plus the number of overflow tags.
+pub(crate) fn tag_pill_summary(tags: &[String], max_pills: usize) -> (Vec<&str>, usize) {
+    let max_pills = max_pills.max(1);
+    if tags.len() <= max_pills {
+        (tags.iter().map(String::as_str).collect(), 0)
+    } else {
+        (
+            tags.iter().take(max_pills).map(String::as_str).collect(),
+            tags.len() - max_pills,
+        )
+    }
+}
+
+struct LibraryRowBadges<'a> {
+    favorite: bool,
+    watched: bool,
+    tags: &'a [String],
+}
+
 fn render_library_item_row(
     item: &LibraryItem,
     index: usize,
     colors: &SidebarPalette,
     locale: Locale,
-    is_favorite: bool,
+    badges: LibraryRowBadges<'_>,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
     let title = if item.title.trim().is_empty() {
@@ -1156,6 +1190,10 @@ fn render_library_item_row(
         (None, Some(album)) => album.clone(),
         (None, None) => media_kind_label(locale, item.media_kind).to_string(),
     };
+    let resolution = resolution_badge(item.video_height);
+    let (tag_labels, tag_overflow) = tag_pill_summary(badges.tags, 3);
+    let watched = badges.watched;
+    let is_favorite = badges.favorite;
     let source = item.source();
     let source_enqueue = source.clone();
     let favorite_uri = item.uri.clone();
@@ -1190,14 +1228,54 @@ fn render_library_item_row(
                 .flex_col()
                 .flex_1()
                 .min_w(px(0.))
-                .gap(px(1.))
+                .gap(px(2.))
                 .child(
                     div()
-                        .truncate()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(colors.fg)
-                        .child(title.clone()),
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(colors.fg)
+                                .child(title.clone()),
+                        )
+                        .when(watched, |el| {
+                            el.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(14.))
+                                    .rounded_full()
+                                    .bg(colors.accent)
+                                    .text_size(px(9.))
+                                    .text_color(colors.accent_fg)
+                                    .child("✓"),
+                            )
+                        })
+                        .when_some(resolution, |el, label| {
+                            el.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .px(px(4.))
+                                    .py(px(1.))
+                                    .rounded_sm()
+                                    .border_1()
+                                    .border_color(colors.border)
+                                    .bg(colors.subtle)
+                                    .text_size(px(8.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(colors.muted_fg)
+                                    .child(label),
+                            )
+                        }),
                 )
                 .child(
                     div()
@@ -1205,7 +1283,38 @@ fn render_library_item_row(
                         .text_size(px(10.5))
                         .text_color(colors.muted_fg)
                         .child(subtitle),
-                ),
+                )
+                .when(!tag_labels.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(2.))
+                            .children(tag_labels.into_iter().map(|tag| {
+                                div()
+                                    .px(px(3.))
+                                    .rounded_sm()
+                                    .bg(colors.accent_soft)
+                                    .text_size(px(8.5))
+                                    .text_color(colors.accent)
+                                    .child(format!("#{tag}"))
+                                    .into_any_element()
+                            }))
+                            .when(tag_overflow > 0, |el| {
+                                el.child(
+                                    div()
+                                        .px(px(3.))
+                                        .rounded_sm()
+                                        .bg(colors.subtle)
+                                        .text_size(px(8.5))
+                                        .text_color(colors.muted_fg)
+                                        .child(format!("+{tag_overflow}")),
+                                )
+                            }),
+                    )
+                }),
         )
         .child(
             small_action(
@@ -1533,14 +1642,18 @@ fn render_library_tab(
             .iter()
             .enumerate()
             .map(|(index, item)| {
-                render_library_item_row(
-                    item,
-                    index,
-                    colors,
-                    locale,
-                    view.favorite_uris.contains(&item.uri),
-                    cx,
-                )
+                let watched = view.library_watched_uris.contains(&item.uri);
+                let tags = view
+                    .library_item_tags
+                    .get(&item.uri)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                let badges = LibraryRowBadges {
+                    favorite: view.favorite_uris.contains(&item.uri),
+                    watched,
+                    tags,
+                };
+                render_library_item_row(item, index, colors, locale, badges, cx)
             })
             .collect::<Vec<_>>();
         div()
@@ -1959,5 +2072,36 @@ mod tests {
     fn favorite_heart_reflects_membership() {
         assert_eq!(favorite_heart_icon(true), IconName::Heart);
         assert_eq!(favorite_heart_icon(false), IconName::HeartOff);
+    }
+
+    #[test]
+    fn resolution_badges_map_known_heights_and_skip_unknown() {
+        assert_eq!(resolution_badge(Some(4320)).as_deref(), Some("8K"));
+        assert_eq!(resolution_badge(Some(2160)).as_deref(), Some("4K"));
+        assert_eq!(resolution_badge(Some(1440)).as_deref(), Some("1440p"));
+        assert_eq!(resolution_badge(Some(1080)).as_deref(), Some("1080p"));
+        assert_eq!(resolution_badge(Some(720)).as_deref(), Some("720p"));
+        assert_eq!(resolution_badge(Some(480)).as_deref(), Some("480p"));
+        assert_eq!(resolution_badge(Some(0)), None);
+        assert_eq!(resolution_badge(None), None);
+    }
+
+    #[test]
+    fn tag_pill_summary_caps_inline_pills_and_reports_overflow() {
+        let tags: Vec<String> = ["action", "scifi", "favorite", "rewatch", "hd"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let (labels, overflow) = tag_pill_summary(&tags, 3);
+        assert_eq!(labels, vec!["action", "scifi", "favorite"]);
+        assert_eq!(overflow, 2);
+
+        let (labels, overflow) = tag_pill_summary(&tags[..3], 3);
+        assert_eq!(labels.len(), 3);
+        assert_eq!(overflow, 0);
+
+        let (labels, overflow) = tag_pill_summary(&[], 3);
+        assert!(labels.is_empty());
+        assert_eq!(overflow, 0);
     }
 }

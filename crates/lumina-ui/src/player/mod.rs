@@ -20,7 +20,8 @@ use gpui_component::input::{InputEvent, InputState};
 use gpui_component::slider::{SliderEvent, SliderState, SliderValue};
 use gpui_kit_assets::IconName;
 use lumina_backend_mpv::{
-    FrameExchange, ThumbnailFrame, ThumbnailService, VideoFrame, thumbnail_bucket_secs,
+    FrameExchange, ThumbnailFrame, ThumbnailService, VideoFrame, VideoProbeWorker,
+    thumbnail_bucket_secs,
 };
 use lumina_core::{
     AppThemeMode, AudioMetadata, ControllerEvent, FavoriteEntry, HistoryEntry, LibraryFolder,
@@ -257,6 +258,9 @@ pub struct PlayerView {
     pub(crate) library_item_tags: std::collections::HashMap<String, Vec<String>>,
     pub(crate) library_tag_input: gpui::Entity<InputState>,
     _library_tag_input_subscription: Subscription,
+    // --- Background video metadata probe worker ---
+    video_probe_worker: VideoProbeWorker,
+    video_probe_queue: probe_queue::VideoProbeQueue,
     pub(crate) stage_gestures: crate::gestures::StageGestures,
     pub(crate) window_hidden_in_tray: bool,
     _window_activation_subscription: Subscription,
@@ -337,6 +341,7 @@ pub struct PlayerView {
 }
 
 mod actions;
+mod probe_queue;
 mod pump;
 // --- Profiles & Workflow ---
 mod hold_speed;
@@ -500,6 +505,8 @@ impl PlayerView {
 
         let continue_watching = controller.recent_in_progress(4);
         let favorite_uris = sidebar::favorite_uri_set(controller.favorites(""));
+        let video_probe_worker =
+            VideoProbeWorker::start(controller.config().export.ffmpeg_path.clone());
         let mut view = Self {
             controller,
             frames,
@@ -565,6 +572,9 @@ impl PlayerView {
             library_item_tags: std::collections::HashMap::new(),
             library_tag_input,
             _library_tag_input_subscription: library_tag_input_sub,
+            // --- Background video metadata probe worker ---
+            video_probe_worker,
+            video_probe_queue: probe_queue::VideoProbeQueue::new(),
             stage_gestures: crate::gestures::StageGestures::default(),
             window_hidden_in_tray: false,
             _window_activation_subscription: window_activation_subscription,

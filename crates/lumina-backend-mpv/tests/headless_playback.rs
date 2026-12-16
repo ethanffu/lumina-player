@@ -12,7 +12,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError};
-use lumina_backend_mpv::{EngineConfig, MpvBackend, RendererKind, ThumbnailService, VideoFrame};
+use lumina_backend_mpv::{
+    EngineConfig, MpvBackend, RendererKind, ThumbnailService, VideoFrame, VideoProbeRequest,
+    VideoProbeWorker,
+};
 use lumina_core::{
     AspectRatio, AudioChannelMix, AudioEqPreset, AudioEqualizer, AudioNormalization, Config,
     ContactSheetGrid, ControllerEvent, DeinterlaceMode, EofReason, ExportFormat, ExportRequest,
@@ -1201,6 +1204,55 @@ fn audio_devices_event_is_retained_for_late_subscribers() {
     assert!(!active.is_empty());
     assert!(!devices.is_empty());
     backend.shutdown();
+}
+
+#[test]
+fn video_probe_worker_extracts_duration_and_resolution() {
+    init_tracing();
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let video: PathBuf = dir.path().join("probe.mp4");
+    generate_test_video(&video);
+    let uri = MediaSource::LocalPath(video.clone()).storage_uri();
+
+    for (label, ffmpeg_path) in [
+        ("ffmpeg", None),
+        ("libmpv-fallback", Some(dir.path().join("missing-ffmpeg"))),
+    ] {
+        let worker = VideoProbeWorker::start(ffmpeg_path);
+        worker.request(VideoProbeRequest {
+            uri: uri.clone(),
+            path: video.clone(),
+        });
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let result = loop {
+            if let Some(result) = worker.try_recv() {
+                break result;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{label} probe timed out waiting for result"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let metadata = result.metadata.unwrap_or_else(|| {
+            panic!(
+                "{label} probe failed: {}",
+                result.error.unwrap_or_else(|| "no error".to_string())
+            )
+        });
+        let duration = metadata.duration_secs.expect("duration");
+        assert!(
+            (duration - 3.0).abs() < 0.25,
+            "{label} duration {duration} not near 3s"
+        );
+        assert_eq!(metadata.video_width, Some(640), "{label} width");
+        assert_eq!(metadata.video_height, Some(360), "{label} height");
+        worker.shutdown();
+    }
 }
 
 #[test]

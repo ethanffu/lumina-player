@@ -2233,6 +2233,39 @@ pub fn group_audio_by_album(items: &[LibraryItem], unknown_label: &str) -> Vec<A
     group_audio_library(items, unknown_label, false)
 }
 
+/// Keyset cursor for bounded traversal of missing video metadata rows in the
+/// same order as [`LibraryDb::library_items_missing_video_metadata_after`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VideoMetadataProbeCursor {
+    /// `0` when duration is missing/non-positive, `1` otherwise.
+    pub duration_priority: u8,
+    pub scanned_at: i64,
+    pub id: i64,
+}
+
+impl VideoMetadataProbeCursor {
+    /// Cursor positioned immediately after `item` in metadata-probe order.
+    pub fn after(item: &LibraryItem) -> Self {
+        let duration_priority = u8::from(item.duration_secs.is_some_and(|duration| duration > 0.0));
+        Self {
+            duration_priority,
+            scanned_at: item.scanned_at,
+            id: item.id,
+        }
+    }
+}
+
+/// Result of persisting probed video metadata with a freshness guard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VideoMetadataUpdateOutcome {
+    /// The matching row matched `expected_modified_at` and was updated.
+    Updated,
+    /// The matching row is still current but already held the same values.
+    Unchanged,
+    /// The row was removed or its `modified_at` changed while probing.
+    Stale,
+}
+
 impl LibraryDb {
     /// List local video library items whose duration or video dimensions are
     /// still missing, ordered with missing durations first for background
@@ -2242,6 +2275,18 @@ impl LibraryDb {
         &self,
         limit: usize,
     ) -> Result<Vec<LibraryItem>, CoreError> {
+        self.library_items_missing_video_metadata_after(limit, None)
+    }
+
+    /// Bounded keyset page of missing-metadata local videos after `cursor`.
+    /// Traversing with [`VideoMetadataProbeCursor::after`] advances past an
+    /// arbitrarily large first batch of corrupt/unsupported files without
+    /// increasing the per-query limit.
+    pub fn library_items_missing_video_metadata_after(
+        &self,
+        limit: usize,
+        cursor: Option<VideoMetadataProbeCursor>,
+    ) -> Result<Vec<LibraryItem>, CoreError> {
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -2250,6 +2295,9 @@ impl LibraryDb {
         } else {
             limit as i64
         };
+        let cursor_priority: Option<i64> = cursor.map(|value| i64::from(value.duration_priority));
+        let cursor_scanned_at: Option<i64> = cursor.map(|value| value.scanned_at);
+        let cursor_id: Option<i64> = cursor.map(|value| value.id);
         let mut stmt = self.conn.prepare(
             r#"
             SELECT i.id, i.folder_id, i.uri, i.title, i.artist, i.album, i.media_kind,
@@ -2263,6 +2311,17 @@ impl LibraryDb {
                   OR i.video_width IS NULL OR i.video_width <= 0
                   OR i.video_height IS NULL OR i.video_height <= 0
               )
+              AND (
+                  ?2 IS NULL
+                  OR CASE WHEN i.duration_secs IS NULL OR i.duration_secs <= 0.0 THEN 0 ELSE 1 END > ?2
+                  OR (
+                      CASE WHEN i.duration_secs IS NULL OR i.duration_secs <= 0.0 THEN 0 ELSE 1 END = ?2
+                      AND (
+                          i.scanned_at > ?3
+                          OR (i.scanned_at = ?3 AND i.id > ?4)
+                      )
+                  )
+              )
             ORDER BY
                 CASE WHEN i.duration_secs IS NULL OR i.duration_secs <= 0.0 THEN 0 ELSE 1 END ASC,
                 i.scanned_at ASC,
@@ -2270,27 +2329,30 @@ impl LibraryDb {
             LIMIT ?1
             "#,
         )?;
-        let rows = stmt.query_map(params![sql_limit], |row| {
-            let media_kind: String = row.get(6)?;
-            let file_size: Option<i64> = row.get(8)?;
-            let video_width: Option<i64> = row.get(11)?;
-            let video_height: Option<i64> = row.get(12)?;
-            Ok(LibraryItem {
-                id: row.get(0)?,
-                folder_id: row.get(1)?,
-                uri: row.get(2)?,
-                title: row.get(3)?,
-                artist: row.get(4)?,
-                album: row.get(5)?,
-                media_kind: MediaKind::from_db_str(&media_kind),
-                duration_secs: row.get(7)?,
-                video_width: video_width.and_then(|value| u32::try_from(value).ok()),
-                video_height: video_height.and_then(|value| u32::try_from(value).ok()),
-                file_size: file_size.and_then(|value| u64::try_from(value).ok()),
-                modified_at: row.get(9)?,
-                scanned_at: row.get(10)?,
-            })
-        })?;
+        let rows = stmt.query_map(
+            params![sql_limit, cursor_priority, cursor_scanned_at, cursor_id],
+            |row| {
+                let media_kind: String = row.get(6)?;
+                let file_size: Option<i64> = row.get(8)?;
+                let video_width: Option<i64> = row.get(11)?;
+                let video_height: Option<i64> = row.get(12)?;
+                Ok(LibraryItem {
+                    id: row.get(0)?,
+                    folder_id: row.get(1)?,
+                    uri: row.get(2)?,
+                    title: row.get(3)?,
+                    artist: row.get(4)?,
+                    album: row.get(5)?,
+                    media_kind: MediaKind::from_db_str(&media_kind),
+                    duration_secs: row.get(7)?,
+                    video_width: video_width.and_then(|value| u32::try_from(value).ok()),
+                    video_height: video_height.and_then(|value| u32::try_from(value).ok()),
+                    file_size: file_size.and_then(|value| u64::try_from(value).ok()),
+                    modified_at: row.get(9)?,
+                    scanned_at: row.get(10)?,
+                })
+            },
+        )?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
@@ -2327,6 +2389,58 @@ impl LibraryDb {
             params![uri, duration, width, height],
         )?;
         Ok(changed > 0)
+    }
+
+    /// Persist probed video metadata only while the row still matches the
+    /// `modified_at` observed when the probe was queued, preventing a probe of
+    /// a replaced file from overwriting the new file's metadata.
+    pub fn update_video_metadata_if_modified(
+        &self,
+        uri: &str,
+        expected_modified_at: Option<i64>,
+        duration_secs: Option<f64>,
+        video_width: Option<u32>,
+        video_height: Option<u32>,
+    ) -> Result<VideoMetadataUpdateOutcome, CoreError> {
+        let duration = duration_secs.filter(|value| value.is_finite() && *value > 0.0);
+        let width = video_width.filter(|value| *value > 0).map(i64::from);
+        let height = video_height.filter(|value| *value > 0).map(i64::from);
+        if duration.is_none() && width.is_none() && height.is_none() {
+            return Ok(VideoMetadataUpdateOutcome::Unchanged);
+        }
+        let changed = self.conn.execute(
+            r#"
+            UPDATE library_items
+            SET duration_secs = COALESCE(?2, duration_secs),
+                video_width = COALESCE(?3, video_width),
+                video_height = COALESCE(?4, video_height)
+            WHERE uri = ?1
+              AND modified_at IS ?5
+              AND (
+                  (?2 IS NOT NULL AND duration_secs IS NOT ?2)
+                  OR (?3 IS NOT NULL AND video_width IS NOT ?3)
+                  OR (?4 IS NOT NULL AND video_height IS NOT ?4)
+              )
+            "#,
+            params![uri, duration, width, height, expected_modified_at],
+        )?;
+        if changed > 0 {
+            return Ok(VideoMetadataUpdateOutcome::Updated);
+        }
+        let current: Option<Option<i64>> = self
+            .conn
+            .query_row(
+                "SELECT modified_at FROM library_items WHERE uri = ?1",
+                params![uri],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match current {
+            Some(modified_at) if modified_at == expected_modified_at => {
+                Ok(VideoMetadataUpdateOutcome::Unchanged)
+            }
+            _ => Ok(VideoMetadataUpdateOutcome::Stale),
+        }
     }
 
     /// Update the cached title/artist/album of an indexed library item after
@@ -4203,6 +4317,139 @@ mod tests {
         let missing = db.library_items_missing_video_metadata(10).unwrap();
         assert_eq!(missing.len(), 1);
         assert_eq!(missing[0].uri, "/media/probe/duration-only.mp4");
+    }
+
+    #[test]
+    fn missing_video_metadata_cursor_pages_without_starving_later_candidates() {
+        let db = LibraryDb::open_in_memory().unwrap();
+        let folder = db.add_library_folder("/media/cursor").unwrap();
+        let mut items = Vec::new();
+        for index in 0..5 {
+            let mut item = scanned_item(
+                &format!("/media/cursor/clip{index}.mp4"),
+                &format!("Clip {index}"),
+                MediaKind::Video,
+            );
+            item.duration_secs = None;
+            item.modified_at = Some(100 + index);
+            items.push(item);
+        }
+        // Duration-present rows sort after duration-missing rows.
+        let mut dimensions_only = scanned_item(
+            "/media/cursor/dimensions-only.mp4",
+            "Dimensions Only",
+            MediaKind::Video,
+        );
+        dimensions_only.duration_secs = Some(95.0);
+        dimensions_only.modified_at = Some(200);
+        items.push(dimensions_only);
+        db.sync_folder_items(folder.id, &items).unwrap();
+
+        let mut seen = Vec::new();
+        let mut page_sizes = Vec::new();
+        let mut cursor = None;
+        loop {
+            let page = db
+                .library_items_missing_video_metadata_after(2, cursor)
+                .unwrap();
+            assert!(page.len() <= 2, "page must respect the fixed limit");
+            if page.is_empty() {
+                break;
+            }
+            page_sizes.push(page.len());
+            seen.extend(page.iter().map(|item| item.uri.clone()));
+            cursor = Some(VideoMetadataProbeCursor::after(page.last().unwrap()));
+        }
+
+        assert_eq!(page_sizes, vec![2, 2, 2]);
+        assert_eq!(seen.len(), 6);
+        assert_eq!(seen[0], "/media/cursor/clip0.mp4");
+        assert_eq!(seen[5], "/media/cursor/dimensions-only.mp4");
+        assert!(
+            db.library_items_missing_video_metadata_after(2, None)
+                .unwrap()
+                .len()
+                == 2
+        );
+    }
+
+    #[test]
+    fn stale_probe_write_after_file_replacement_is_rejected() {
+        let db = LibraryDb::open_in_memory().unwrap();
+        let folder = db.add_library_folder("/media/replace").unwrap();
+        let uri = "/media/replace/clip.mp4";
+        let mut original = scanned_item(uri, "Original", MediaKind::Video);
+        original.duration_secs = None;
+        original.modified_at = Some(100);
+        db.sync_folder_items(folder.id, &[original]).unwrap();
+
+        assert_eq!(
+            db.update_video_metadata_if_modified(uri, Some(100), Some(10.0), Some(640), Some(360))
+                .unwrap(),
+            VideoMetadataUpdateOutcome::Updated
+        );
+        assert_eq!(
+            db.update_video_metadata_if_modified(uri, Some(100), Some(10.0), Some(640), Some(360))
+                .unwrap(),
+            VideoMetadataUpdateOutcome::Unchanged
+        );
+        // A probe queued for an older file version cannot overwrite it.
+        assert_eq!(
+            db.update_video_metadata_if_modified(uri, Some(99), Some(20.0), Some(1280), Some(720))
+                .unwrap(),
+            VideoMetadataUpdateOutcome::Stale
+        );
+        let stored = db.list_library_items(None, "clip", 10).unwrap();
+        assert_eq!(stored[0].duration_secs, Some(10.0));
+        assert_eq!(stored[0].video_width, Some(640));
+        assert_eq!(stored[0].video_height, Some(360));
+
+        let mut replacement = scanned_item(uri, "Replacement", MediaKind::Video);
+        replacement.duration_secs = None;
+        replacement.modified_at = Some(200);
+        db.sync_folder_items(folder.id, &[replacement]).unwrap();
+        assert_eq!(
+            db.update_video_metadata_if_modified(
+                uri,
+                Some(100),
+                Some(30.0),
+                Some(1920),
+                Some(1080)
+            )
+            .unwrap(),
+            VideoMetadataUpdateOutcome::Stale
+        );
+        let stored = db.list_library_items(None, "clip", 10).unwrap();
+        assert_eq!(stored[0].modified_at, Some(200));
+        assert_eq!(stored[0].duration_secs, Some(10.0));
+        assert_eq!(stored[0].video_width, Some(640));
+
+        assert_eq!(
+            db.update_video_metadata_if_modified(
+                uri,
+                Some(200),
+                Some(30.0),
+                Some(1920),
+                Some(1080)
+            )
+            .unwrap(),
+            VideoMetadataUpdateOutcome::Updated
+        );
+        assert_eq!(
+            db.update_video_metadata_if_modified(
+                "/media/replace/missing.mp4",
+                None,
+                Some(30.0),
+                None,
+                None
+            )
+            .unwrap(),
+            VideoMetadataUpdateOutcome::Stale
+        );
+        let stored = db.list_library_items(None, "clip", 10).unwrap();
+        assert_eq!(stored[0].duration_secs, Some(30.0));
+        assert_eq!(stored[0].video_width, Some(1920));
+        assert_eq!(stored[0].video_height, Some(1080));
     }
 
     #[test]

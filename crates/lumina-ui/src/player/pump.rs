@@ -1,6 +1,15 @@
 use super::*;
 use gpui::ScrollStrategy;
 
+use lumina_core::VideoMetadataUpdateOutcome;
+
+/// Maximum probe results persisted/notified per foreground pump tick.
+const VIDEO_PROBE_APPLY_BATCH: usize = 8;
+/// Refill the probe queue once fewer than this many requests remain in flight.
+const VIDEO_PROBE_REFILL_THRESHOLD: usize = 8;
+/// Maximum newly discovered candidate videos queued per background refill.
+const VIDEO_PROBE_SCAN_LIMIT: usize = 64;
+
 struct AudioViewLoadResult {
     token: u64,
     key: String,
@@ -314,6 +323,95 @@ impl PlayerView {
         self.library_has_more = self.library_total_count > filtered.len();
         self.library_items = filtered;
         self.library_dirty = false;
+    }
+
+    /// Drain background video metadata probe results in small batches,
+    /// persist them through the controller and refill the worker queue with
+    /// one bounded page of local library videos still missing metadata.
+    pub(crate) fn pump_video_metadata_probe(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.shut_down {
+            return false;
+        }
+        let mut dirty = false;
+        for result in self
+            .video_probe_worker
+            .try_recv_batch(VIDEO_PROBE_APPLY_BATCH)
+        {
+            let expected_modified_at = self.video_probe_queue.take_in_flight(&result.uri);
+            let metadata = match result.metadata {
+                Some(metadata) if !metadata.is_empty() => metadata,
+                _ => {
+                    if let Some(error) = result.error {
+                        tracing::debug!(uri = %result.uri, %error, "video metadata probe skipped");
+                    }
+                    self.video_probe_queue.mark_failed(&result.uri);
+                    continue;
+                }
+            };
+            let Some(expected_modified_at) = expected_modified_at else {
+                continue;
+            };
+            let partial = metadata.duration_secs.is_none()
+                || metadata.video_width.is_none()
+                || metadata.video_height.is_none();
+            match self.controller.update_probed_video_metadata(
+                &result.uri,
+                expected_modified_at,
+                metadata.duration_secs,
+                metadata.video_width,
+                metadata.video_height,
+            ) {
+                Ok((events, VideoMetadataUpdateOutcome::Updated)) => {
+                    if partial {
+                        self.video_probe_queue.mark_partial_completed(&result.uri);
+                    }
+                    if events.contains(&ControllerEvent::LibraryChanged) {
+                        dirty = true;
+                        self.library_dirty = true;
+                    }
+                }
+                Ok((_, VideoMetadataUpdateOutcome::Unchanged)) => {
+                    if partial {
+                        self.video_probe_queue.mark_partial_completed(&result.uri);
+                    }
+                }
+                Ok((_, VideoMetadataUpdateOutcome::Stale)) => {
+                    tracing::debug!(
+                        uri = %result.uri,
+                        "discarding stale video metadata probe for replaced file"
+                    );
+                    self.video_probe_queue.mark_stale();
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        %err,
+                        uri = %result.uri,
+                        "failed to persist probed video metadata"
+                    );
+                    self.video_probe_queue.mark_failed(&result.uri);
+                }
+            }
+        }
+        if dirty && self.sidebar_visible && self.sidebar_tab == SidebarTab::Library {
+            self.reload_library(cx);
+        }
+
+        if self
+            .video_probe_queue
+            .should_fetch_candidates(VIDEO_PROBE_REFILL_THRESHOLD)
+        {
+            let page = self.controller.missing_video_metadata_items_after(
+                VIDEO_PROBE_SCAN_LIMIT,
+                self.video_probe_queue.cursor(),
+            );
+            for request in self
+                .video_probe_queue
+                .enqueue_page(&page, VIDEO_PROBE_SCAN_LIMIT)
+            {
+                self.video_probe_worker.request(request);
+            }
+        }
+        dirty
     }
 
     /// Increase the Library tab page size and reload the next rows.
@@ -1255,6 +1353,11 @@ impl PlayerView {
         // 8b. Library poster grid thumbnails and eviction.
         self.pump_library_grid(window, cx);
 
+        // 8c. Background video duration/resolution probe updates in batches.
+        if self.pump_video_metadata_probe(cx) {
+            dirty = true;
+        }
+
         // 9. Mirror state to OS integrations (MPRIS2 / idle inhibitor).
         if let Some(platform) = &mut self.platform {
             let artist = self
@@ -1672,6 +1775,7 @@ impl PlayerView {
         for cancel in self.active_export_cancels.drain(..) {
             cancel.store(true, std::sync::atomic::Ordering::SeqCst);
         }
+        self.video_probe_worker.shutdown();
         self.thumbnail_service.shutdown();
         self.controller.shutdown();
     }

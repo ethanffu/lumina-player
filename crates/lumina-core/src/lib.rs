@@ -125,7 +125,8 @@ pub use state::{
 pub use storage::{
     AudioLibraryGroup, Bookmark, FavoriteEntry, HistoryEntry, LibraryDb, LibraryFolder,
     LibraryItem, LibrarySortBy, PlaybackStatsSummary, PlaylistRecord, ResumeEntry, TopPlayedItem,
-    ensure_media_tags_table, group_audio_by_album, group_audio_by_artist,
+    VideoMetadataProbeCursor, VideoMetadataUpdateOutcome, ensure_media_tags_table,
+    group_audio_by_album, group_audio_by_artist,
 };
 // --- Subtitle Study Tools ---
 pub use storage::ensure_bookmark_segment_columns;

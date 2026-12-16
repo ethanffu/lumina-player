@@ -31,7 +31,8 @@ use crate::profiles::{
 };
 use crate::storage::{
     Bookmark, FavoriteEntry, HistoryEntry, LibraryDb, LibraryFolder, LibraryItem, LibrarySortBy,
-    PlaybackStatsSummary, PlaylistRecord, ResumeEntry, SAVED_QUEUE_NAME,
+    PlaybackStatsSummary, PlaylistRecord, ResumeEntry, SAVED_QUEUE_NAME, VideoMetadataProbeCursor,
+    VideoMetadataUpdateOutcome,
 };
 // --- Subtitle Study Tools ---
 use crate::subtitles::{
@@ -3770,13 +3771,49 @@ impl PlaybackController {
     /// List local video library items still missing duration or dimensions
     /// for the background metadata probe worker.
     pub fn missing_video_metadata_items(&self, limit: usize) -> Vec<LibraryItem> {
-        match self.db.library_items_missing_video_metadata(limit) {
+        self.missing_video_metadata_items_after(limit, None)
+    }
+
+    /// Bounded keyset page of missing-metadata local videos after `cursor`.
+    pub fn missing_video_metadata_items_after(
+        &self,
+        limit: usize,
+        cursor: Option<VideoMetadataProbeCursor>,
+    ) -> Vec<LibraryItem> {
+        match self
+            .db
+            .library_items_missing_video_metadata_after(limit, cursor)
+        {
             Ok(items) => items,
             Err(err) => {
                 tracing::warn!(%err, "failed to list library items missing video metadata");
                 Vec::new()
             }
         }
+    }
+
+    /// Persist probed video metadata only when the row still matches the
+    /// `modified_at` observed when the probe was queued.
+    pub fn update_probed_video_metadata(
+        &mut self,
+        uri: &str,
+        expected_modified_at: Option<i64>,
+        duration_secs: Option<f64>,
+        video_width: Option<u32>,
+        video_height: Option<u32>,
+    ) -> Result<(Vec<ControllerEvent>, VideoMetadataUpdateOutcome), CoreError> {
+        let outcome = self.db.update_video_metadata_if_modified(
+            uri,
+            expected_modified_at,
+            duration_secs,
+            video_width,
+            video_height,
+        )?;
+        let events = match outcome {
+            VideoMetadataUpdateOutcome::Updated => vec![ControllerEvent::LibraryChanged],
+            VideoMetadataUpdateOutcome::Unchanged | VideoMetadataUpdateOutcome::Stale => Vec::new(),
+        };
+        Ok((events, outcome))
     }
 
     /// Persist probed or live playback video metadata for an indexed library

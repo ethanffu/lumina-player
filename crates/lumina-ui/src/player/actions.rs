@@ -686,6 +686,10 @@ impl PlayerView {
                 ControllerEvent::LibraryChanged => {
                     self.library_dirty = true;
                     self.sync_library_watcher();
+                    // Newly scanned/backfilled rows may need metadata probes;
+                    // restart bounded traversal and retry previously failed
+                    // files while keeping completed probes deduplicated.
+                    self.video_probe_queue.reset_for_library_change();
                     if self.sidebar_visible && self.sidebar_tab == SidebarTab::Library {
                         self.reload_library(cx);
                         forced = true;

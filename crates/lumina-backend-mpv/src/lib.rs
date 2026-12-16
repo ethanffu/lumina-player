@@ -24,6 +24,7 @@ pub mod frame;
 pub mod renderer_egl;
 pub mod renderer_sw;
 pub mod thumbnail;
+pub mod video_probe;
 
 pub use engine::{
     EngineConfig, MpvBackend, RendererKind, build_audio_eq_filter, build_audio_norm_filter,
@@ -35,6 +36,7 @@ pub use thumbnail::{
     THUMBNAIL_MIN_HEIGHT, ThumbnailFrame, ThumbnailService, thumbnail_bucket_secs,
     thumbnail_bucket_width, thumbnail_dimensions,
 };
+pub use video_probe::{VideoProbeMetadata, VideoProbeRequest, VideoProbeResult, VideoProbeWorker};
 
 /// Convert a local filesystem path into a reversible `file://` URL for libmpv.
 ///
