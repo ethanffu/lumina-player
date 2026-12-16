@@ -4170,6 +4170,7 @@ fn embedded_subtitle_document_populates_transcript_and_sentence_repeat_only() {
         });
     let _ = h.drain_commands();
     assert!(h.controller.subtitle_document().is_none());
+    let generation = h.controller.embedded_subtitle_media_generation();
 
     // Only the active embedded track can accept an extracted document.
     let document = SubtitleDocument::parse(
@@ -4178,12 +4179,12 @@ fn embedded_subtitle_document_populates_transcript_and_sentence_repeat_only() {
     );
     assert!(
         h.controller
-            .set_embedded_subtitle_document(11, document.clone())
+            .set_embedded_subtitle_document(11, generation, document.clone())
             .is_empty()
     );
     assert!(
         h.controller
-            .set_embedded_subtitle_document(10, document.clone())
+            .set_embedded_subtitle_document(10, generation, document.clone())
             .contains(&ControllerEvent::StateChanged)
     );
     assert!(h.controller.embedded_subtitle_document_loaded());
@@ -4257,7 +4258,7 @@ fn embedded_subtitle_document_populates_transcript_and_sentence_repeat_only() {
     assert!(h.controller.subtitle_document().is_none());
     assert!(
         h.controller
-            .set_embedded_subtitle_document(10, document)
+            .set_embedded_subtitle_document(10, generation, document)
             .contains(&ControllerEvent::StateChanged)
     );
     // Switching away again clears it and keeps stale results out.
@@ -4268,12 +4269,281 @@ fn embedded_subtitle_document_populates_transcript_and_sentence_repeat_only() {
         h.controller
             .set_embedded_subtitle_document(
                 10,
+                generation,
                 SubtitleDocument::parse(
                     SubtitleFormat::Srt,
                     "1\n00:00:00,000 --> 00:00:01,000\nStale\n",
                 )
             )
             .is_empty()
+    );
+}
+
+#[test]
+fn embedded_subtitle_revision_tracks_same_size_replacement_clear_and_external_transitions() {
+    let dir = tempfile::tempdir().unwrap();
+    let media = media_file(dir.path(), "revision-embedded.mkv");
+    let external = dir.path().join("revision-external.srt");
+    std::fs::write(&external, "1\n00:00:00,000 --> 00:00:01,000\nExt\n").unwrap();
+    let mut h = Harness::new(config());
+    h.controller
+        .load_playlist_and_play(vec![MediaSource::LocalPath(media)], 0);
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "revision-embedded.mkv",
+            120.0,
+            true,
+        )));
+    let _ = h.drain_commands();
+    let embedded = TrackInfo {
+        id: 10,
+        track_type: TrackType::Subtitle,
+        title: Some("English".into()),
+        lang: Some("eng".into()),
+        codec: Some("subrip".into()),
+        selected: true,
+        external: false,
+        external_filename: None,
+        default: false,
+    };
+    let external_track = subtitle_track_info(11, Some(&external), false);
+    let embedded_only = PlaybackEvent::TracksUpdated {
+        audio: Vec::new(),
+        subtitle: vec![embedded.clone(), external_track.clone()],
+    };
+    h.controller.handle_backend_event(embedded_only.clone());
+    let _ = h.drain_commands();
+    let initial = h.controller.subtitle_document_revision();
+    let generation = h.controller.embedded_subtitle_media_generation();
+
+    let content_a = "1\n00:00:01,000 --> 00:00:02,000\nAlpha\n";
+    let content_b = "1\n00:00:01,000 --> 00:00:02,000\nBravo\n";
+    assert_eq!(content_a.len(), content_b.len());
+    let document_a = SubtitleDocument::parse(SubtitleFormat::Srt, content_a);
+    let document_b = SubtitleDocument::parse(SubtitleFormat::Srt, content_b);
+
+    // Installing an embedded document bumps the revision once; an unchanged
+    // sync must not invalidate the document cache.
+    assert!(
+        h.controller
+            .set_embedded_subtitle_document(10, generation, document_a.clone())
+            .contains(&ControllerEvent::StateChanged)
+    );
+    let installed_a = h.controller.subtitle_document_revision();
+    assert_ne!(installed_a, initial);
+    assert!(h.controller.embedded_subtitle_document_loaded());
+    assert_eq!(
+        h.controller.subtitle_document().unwrap().cues[0].text,
+        "Alpha"
+    );
+    h.controller.handle_backend_event(embedded_only.clone());
+    assert_eq!(h.controller.subtitle_document_revision(), installed_a);
+    assert_eq!(
+        h.controller.subtitle_document().unwrap().cues[0].text,
+        "Alpha"
+    );
+
+    // Replacing with a same-size embedded document bumps under an identical
+    // query so cached matches cannot remain stale.
+    assert!(
+        h.controller
+            .set_embedded_subtitle_document(10, generation, document_b)
+            .contains(&ControllerEvent::StateChanged)
+    );
+    let installed_b = h.controller.subtitle_document_revision();
+    assert_ne!(installed_b, installed_a);
+    assert!(
+        h.controller
+            .subtitle_document()
+            .unwrap()
+            .search("Alpha")
+            .is_empty()
+    );
+    assert_eq!(
+        h.controller.subtitle_document().unwrap().cues[0].text,
+        "Bravo"
+    );
+
+    // Clearing an embedded document bumps once; repeated unchanged syncs do not.
+    h.controller.set_subtitle_track(None);
+    let _ = h.drain_commands();
+    let cleared = h.controller.subtitle_document_revision();
+    assert_ne!(cleared, installed_b);
+    assert!(!h.controller.embedded_subtitle_document_loaded());
+    assert!(h.controller.subtitle_document().is_none());
+    h.controller.set_subtitle_track(None);
+    let _ = h.drain_commands();
+    assert_eq!(h.controller.subtitle_document_revision(), cleared);
+    h.controller
+        .handle_backend_event(PlaybackEvent::TracksUpdated {
+            audio: Vec::new(),
+            subtitle: vec![TrackInfo {
+                selected: false,
+                ..embedded.clone()
+            }],
+        });
+    assert_eq!(h.controller.subtitle_document_revision(), cleared);
+
+    // Selecting the embedded track again does not install a document yet, then
+    // installing one bumps and switching to external clears it with one bump.
+    h.controller
+        .handle_backend_event(PlaybackEvent::TracksUpdated {
+            audio: Vec::new(),
+            subtitle: vec![embedded.clone(), external_track.clone()],
+        });
+    assert_eq!(h.controller.subtitle_document_revision(), cleared);
+    assert!(
+        h.controller
+            .set_embedded_subtitle_document(10, generation, document_a)
+            .contains(&ControllerEvent::StateChanged)
+    );
+    let reinstalled = h.controller.subtitle_document_revision();
+    assert_ne!(reinstalled, cleared);
+    h.controller
+        .handle_backend_event(PlaybackEvent::TracksUpdated {
+            audio: Vec::new(),
+            subtitle: vec![
+                TrackInfo {
+                    selected: false,
+                    ..embedded.clone()
+                },
+                TrackInfo {
+                    selected: true,
+                    ..external_track.clone()
+                },
+            ],
+        });
+    let external_loaded = h.controller.subtitle_document_revision();
+    assert_ne!(external_loaded, reinstalled);
+    assert!(!h.controller.embedded_subtitle_document_loaded());
+    assert_eq!(
+        h.controller.loaded_subtitle_path(),
+        Some(external.as_path())
+    );
+    assert_eq!(
+        h.controller.subtitle_document().unwrap().cues[0].text,
+        "Ext"
+    );
+    // Repeated identical external sync stays stable.
+    h.controller
+        .handle_backend_event(PlaybackEvent::TracksUpdated {
+            audio: Vec::new(),
+            subtitle: vec![
+                TrackInfo {
+                    selected: false,
+                    ..embedded.clone()
+                },
+                TrackInfo {
+                    selected: true,
+                    ..external_track.clone()
+                },
+            ],
+        });
+    assert_eq!(h.controller.subtitle_document_revision(), external_loaded);
+
+    // Returning to embedded clears the external document with one bump.
+    h.controller
+        .handle_backend_event(PlaybackEvent::TracksUpdated {
+            audio: Vec::new(),
+            subtitle: vec![embedded, external_track],
+        });
+    let external_cleared = h.controller.subtitle_document_revision();
+    assert_ne!(external_cleared, external_loaded);
+    assert!(!h.controller.embedded_subtitle_document_loaded());
+    assert!(h.controller.loaded_subtitle_path().is_none());
+    assert!(h.controller.subtitle_document().is_none());
+    // Re-syncing the same empty embedded selection must not bump again.
+    h.controller.handle_backend_event(embedded_only);
+    assert_eq!(h.controller.subtitle_document_revision(), external_cleared);
+}
+
+#[test]
+fn stale_embedded_extraction_with_same_track_id_is_rejected_after_media_switch() {
+    let dir = tempfile::tempdir().unwrap();
+    let media_a = media_file(dir.path(), "first.mkv");
+    let media_b = media_file(dir.path(), "second.mkv");
+    let mut h = Harness::new(config());
+    let embedded_track = TrackInfo {
+        id: 10,
+        track_type: TrackType::Subtitle,
+        title: Some("English".into()),
+        lang: Some("eng".into()),
+        codec: Some("subrip".into()),
+        selected: true,
+        external: false,
+        external_filename: None,
+        default: false,
+    };
+    let tracks_event = PlaybackEvent::TracksUpdated {
+        audio: Vec::new(),
+        subtitle: vec![embedded_track],
+    };
+
+    h.controller
+        .load_playlist_and_play(vec![MediaSource::LocalPath(media_a)], 0);
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "first.mkv",
+            120.0,
+            true,
+        )));
+    h.controller.handle_backend_event(tracks_event.clone());
+    let _ = h.drain_commands();
+    let generation_a = h.controller.embedded_subtitle_media_generation();
+    let stale_document = SubtitleDocument::parse(
+        SubtitleFormat::Srt,
+        "1\n00:00:01,000 --> 00:00:02,000\nFirst media\n",
+    );
+    assert!(
+        h.controller
+            .set_embedded_subtitle_document(10, generation_a, stale_document.clone())
+            .contains(&ControllerEvent::StateChanged)
+    );
+
+    // Switching media clears the embedded document and rotates the generation
+    // even though the new media also selects an embedded track with id 10.
+    h.controller
+        .load_playlist_and_play(vec![MediaSource::LocalPath(media_b)], 0);
+    let _ = h.drain_commands();
+    let generation_b = h.controller.embedded_subtitle_media_generation();
+    assert_ne!(generation_b, generation_a);
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "second.mkv",
+            120.0,
+            true,
+        )));
+    h.controller.handle_backend_event(tracks_event);
+    let _ = h.drain_commands();
+    assert!(h.controller.subtitle_document().is_none());
+    let revision_after_switch = h.controller.subtitle_document_revision();
+    assert!(
+        h.controller
+            .set_embedded_subtitle_document(10, generation_a, stale_document)
+            .is_empty()
+    );
+    assert!(h.controller.subtitle_document().is_none());
+    assert_eq!(
+        h.controller.subtitle_document_revision(),
+        revision_after_switch
+    );
+
+    let fresh_document = SubtitleDocument::parse(
+        SubtitleFormat::Srt,
+        "1\n00:00:01,000 --> 00:00:02,000\nSecond media\n",
+    );
+    assert!(
+        h.controller
+            .set_embedded_subtitle_document(10, generation_b, fresh_document)
+            .contains(&ControllerEvent::StateChanged)
+    );
+    assert_eq!(
+        h.controller.subtitle_document().unwrap().cues[0].text,
+        "Second media"
+    );
+    assert_ne!(
+        h.controller.subtitle_document_revision(),
+        revision_after_switch
     );
 }
 

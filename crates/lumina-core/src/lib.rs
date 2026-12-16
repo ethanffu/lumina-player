@@ -153,7 +153,7 @@ pub use subtitles::{
     SubtitleCue, SubtitleDocument, SubtitleFormat, active_cue_index, decode_subtitle_bytes,
     extract_embedded_subtitle_to_cache, format_ass_timestamp, format_srt_timestamp,
     format_vtt_timestamp, is_extractable_text_subtitle_codec, load_subtitle_file,
-    normalize_codepage, parse_ass, parse_srt, parse_subtitle_timestamp, parse_vtt, save_shifted_srt,
-    save_shifted_srt_with_encoding, search_cues, shift_ass_timestamps, shift_srt_timestamps,
-    shift_subtitle_file, shift_vtt_timestamps, strip_ass_tags,
+    normalize_codepage, parse_ass, parse_srt, parse_subtitle_timestamp, parse_vtt,
+    save_shifted_srt, save_shifted_srt_with_encoding, search_cues, shift_ass_timestamps,
+    shift_srt_timestamps, shift_subtitle_file, shift_vtt_timestamps, strip_ass_tags,
 };

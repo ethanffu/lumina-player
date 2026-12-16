@@ -54,8 +54,12 @@ release artifacts when triggered by a `v*` tag or manual dispatch.
   copy-all filtering, empty-query/all-cue output, no-match clipboard guard and multiline cue
   preservation. Embedded subtitle extraction tests cover text-codec detection, local `ffmpeg`
   muxed-MKV extraction/ordinal selection and cache hits, cancellation/timeout process cleanup,
-  controller zero-based ordinal/read-only embedded document lifecycle, and localized Transcript
-  extraction states.
+  controller zero-based ordinal/read-only embedded document lifecycle, monotonic subtitle
+  document revisions across same-size embedded replacements under identical queries, clears and
+  embedded/external transitions, rejection of stale extraction results that reuse the same track
+  ID after a media switch, single application of subtitle delay to cue/live timing, refusal to
+  write delay back into extracted subtitle cache files, and localized Transcript extraction
+  states.
 
 ### Manual verification checklist (Linux Wayland, e.g. niri/sway/GNOME)
 

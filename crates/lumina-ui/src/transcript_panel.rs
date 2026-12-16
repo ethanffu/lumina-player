@@ -816,6 +816,29 @@ mod tests {
     }
 
     #[test]
+    fn transcript_search_cache_invalidates_same_size_embedded_documents_for_identical_query() {
+        let content_a = "1\n00:00:01,000 --> 00:00:02,000\nAlpha\n";
+        let content_b = "1\n00:00:01,000 --> 00:00:02,000\nBravo\n";
+        assert_eq!(content_a.len(), content_b.len());
+        let document_a = SubtitleDocument::parse(SubtitleFormat::Srt, content_a);
+        let document_b = SubtitleDocument::parse(SubtitleFormat::Srt, content_b);
+
+        let mut cache = TranscriptSearchCache::default();
+        let matches_a = cache.matching_for(&document_a, 10, "Alpha").unwrap();
+        assert_eq!(*matches_a, vec![0]);
+        let reused = cache.matching_for(&document_a, 10, "Alpha").unwrap();
+        assert!(Rc::ptr_eq(&matches_a, &reused));
+
+        // Replacing the embedded document bumps the revision; the identical
+        // query must recompute instead of reusing stale matches.
+        let matches_b = cache.matching_for(&document_b, 11, "Alpha").unwrap();
+        assert!(matches_b.is_empty());
+        assert!(!Rc::ptr_eq(&matches_a, &matches_b));
+        let reused_empty = cache.matching_for(&document_b, 11, "Alpha").unwrap();
+        assert!(Rc::ptr_eq(&matches_b, &reused_empty));
+    }
+
+    #[test]
     fn empty_transcript_states_materialize_no_rows() {
         let empty = SubtitleDocument {
             format: SubtitleFormat::Srt,

@@ -95,6 +95,7 @@ pub struct PlaybackController {
     loaded_subtitle: Option<LoadedSubtitle>,
     subtitle_document_revision: u64,
     embedded_subtitle: Option<EmbeddedSubtitle>,
+    embedded_subtitle_media_generation: u64,
     // --- Profiles & Workflow ---
     profile_overrides: Option<ProfileOverrides>,
     profile_manual_pin_uri: Option<String>,
@@ -214,6 +215,7 @@ impl PlaybackController {
             loaded_subtitle: None,
             subtitle_document_revision: 0,
             embedded_subtitle: None,
+            embedded_subtitle_media_generation: 0,
             // --- Profiles & Workflow ---
             profile_overrides: None,
             profile_manual_pin_uri: None,
@@ -416,7 +418,6 @@ impl PlaybackController {
         snapshot.live_subtitle_text = None;
         snapshot.live_subtitle_start_secs = None;
         snapshot.live_subtitle_end_secs = None;
-        self.embedded_subtitle = None;
         self.state.pending_resume = None;
         self.state.pending_resume_is_user_resume = false;
         self.state.last_persisted_position = 0.0;
@@ -435,7 +436,9 @@ impl PlaybackController {
         self.pending_external_subtitles.clear();
         // --- Profiles & Workflow ---
         snapshot.active_profile = None;
-        self.replace_loaded_subtitle(None);
+        self.embedded_subtitle_media_generation =
+            self.embedded_subtitle_media_generation.wrapping_add(1);
+        self.clear_subtitle_document();
         self.profile_overrides = None;
         self.profile_manual_pin_uri = None;
         self.profile_stats_evaluated = None;
@@ -550,8 +553,9 @@ impl PlaybackController {
         // the previous track before issuing the load command.
         self.sync_crossfade_gain();
         // --- Subtitle Study Tools ---
-        self.replace_loaded_subtitle(None);
-        self.embedded_subtitle = None;
+        self.embedded_subtitle_media_generation =
+            self.embedded_subtitle_media_generation.wrapping_add(1);
+        self.clear_subtitle_document();
         self.state.snapshot.sentence_repeat = false;
         self.reload_bookmarks_for_source(&item.source);
         self.refresh_current_favorite();
@@ -5120,11 +5124,48 @@ impl PlaybackController {
 // ------------------------------------------------------------------
 
 impl PlaybackController {
-    /// Replace or clear the loaded external subtitle document and bump its
-    /// revision so UI caches invalidate even for same-path reparses or clears.
-    fn replace_loaded_subtitle(&mut self, subtitle: Option<LoadedSubtitle>) {
-        self.loaded_subtitle = subtitle;
+    fn bump_subtitle_document_revision(&mut self) {
         self.subtitle_document_revision = self.subtitle_document_revision.wrapping_add(1);
+    }
+
+    /// Install or replace the loaded external subtitle document, clear any
+    /// embedded document and invalidate transcript caches exactly once.
+    fn install_external_subtitle_document(&mut self, subtitle: LoadedSubtitle) {
+        self.loaded_subtitle = Some(subtitle);
+        self.embedded_subtitle = None;
+        self.bump_subtitle_document_revision();
+    }
+
+    /// Clear the loaded external subtitle document only when one is present.
+    fn clear_external_subtitle_document(&mut self) {
+        if self.loaded_subtitle.take().is_some() {
+            self.bump_subtitle_document_revision();
+        }
+    }
+
+    /// Install or replace the extracted embedded subtitle document, clear any
+    /// external document and invalidate transcript caches exactly once.
+    fn install_embedded_subtitle_document(&mut self, track_id: i64, document: SubtitleDocument) {
+        self.loaded_subtitle = None;
+        self.embedded_subtitle = Some(EmbeddedSubtitle { track_id, document });
+        self.bump_subtitle_document_revision();
+    }
+
+    /// Clear the extracted embedded subtitle document only when one is present.
+    fn clear_embedded_subtitle_document(&mut self) {
+        if self.embedded_subtitle.take().is_some() {
+            self.bump_subtitle_document_revision();
+        }
+    }
+
+    /// Clear both subtitle document variants, bumping the revision once only
+    /// when something was actually loaded.
+    fn clear_subtitle_document(&mut self) {
+        if self.loaded_subtitle.is_some() || self.embedded_subtitle.is_some() {
+            self.loaded_subtitle = None;
+            self.embedded_subtitle = None;
+            self.bump_subtitle_document_revision();
+        }
     }
 
     fn load_external_subtitle_document(&mut self, path: &Path) {
@@ -5139,11 +5180,10 @@ impl PlaybackController {
                 }
             }
         };
-        self.replace_loaded_subtitle(Some(LoadedSubtitle {
+        self.install_external_subtitle_document(LoadedSubtitle {
             path: path.to_path_buf(),
             document,
-        }));
-        self.embedded_subtitle = None;
+        });
     }
 
     /// Path of the external subtitle currently selected by libmpv, taken from
@@ -5175,21 +5215,29 @@ impl PlaybackController {
     }
 
     fn sync_loaded_subtitle_with_track(&mut self) {
-        let selected = self
+        let selected_external = self
             .selected_external_subtitle_path()
             .map(Path::to_path_buf);
-        match (selected, self.loaded_subtitle.as_ref()) {
-            (Some(path), Some(loaded)) if loaded.path == path => {}
-            (Some(path), _) => self.load_external_subtitle_document(&path),
-            (None, _) => self.replace_loaded_subtitle(None),
+        let external_matches = matches!(
+            (selected_external.as_deref(), self.loaded_subtitle.as_ref()),
+            (Some(path), Some(loaded)) if loaded.path == path
+        );
+        if !external_matches {
+            if let Some(path) = selected_external {
+                // Installing the external document also clears any embedded
+                // document and bumps the revision once.
+                self.load_external_subtitle_document(&path);
+                return;
+            }
+            self.clear_external_subtitle_document();
         }
         let active_embedded = self.selected_embedded_subtitle_track_id();
         if self
             .embedded_subtitle
             .as_ref()
-            .is_none_or(|embedded| Some(embedded.track_id) != active_embedded)
+            .is_some_and(|embedded| Some(embedded.track_id) != active_embedded)
         {
-            self.embedded_subtitle = None;
+            self.clear_embedded_subtitle_document();
         }
     }
 
@@ -5200,22 +5248,31 @@ impl PlaybackController {
         {
             self.load_external_subtitle_document(&path);
         } else {
-            self.replace_loaded_subtitle(None);
+            self.clear_external_subtitle_document();
             let active_embedded = self.selected_embedded_subtitle_track_id();
             if self
                 .embedded_subtitle
                 .as_ref()
-                .is_none_or(|embedded| Some(embedded.track_id) != active_embedded)
+                .is_some_and(|embedded| Some(embedded.track_id) != active_embedded)
             {
-                self.embedded_subtitle = None;
+                self.clear_embedded_subtitle_document();
             }
         }
     }
 
     /// Monotonic revision of the loaded subtitle document. It changes on every
-    /// load, reload/reparse and clear (including same-path edits of equal size).
+    /// effective load, reload/reparse, document switch and clear for both
+    /// external and embedded documents, and stays stable for unchanged syncs.
     pub fn subtitle_document_revision(&self) -> u64 {
         self.subtitle_document_revision
+    }
+
+    /// Generation incremented for every new media load. Extraction requests
+    /// capture this value and must present it when installing a document so
+    /// stale results from a previous media item cannot attach, even when the
+    /// new item reuses the same track ID.
+    pub fn embedded_subtitle_media_generation(&self) -> u64 {
+        self.embedded_subtitle_media_generation
     }
 
     /// Zero-based embedded subtitle stream ordinal for `track_id`, excluding
@@ -5224,24 +5281,26 @@ impl PlaybackController {
         embedded_stream_ordinal(&self.state.snapshot.subtitle_tracks, track_id)
     }
 
-    /// Attach a parsed embedded subtitle transcript for `track_id`. Returns an
-    /// empty event list when the track is no longer the active embedded
-    /// subtitle so stale extraction results are rejected.
+    /// Attach a parsed embedded subtitle transcript for `track_id` that was
+    /// extracted from the media generation `media_generation`. Returns an
+    /// empty event list when the requested media generation is stale or the
+    /// track is no longer the active embedded subtitle.
     pub fn set_embedded_subtitle_document(
         &mut self,
         track_id: i64,
+        media_generation: u64,
         document: SubtitleDocument,
     ) -> Vec<ControllerEvent> {
+        let is_current_media = media_generation == self.embedded_subtitle_media_generation;
         let is_active_embedded = self.state.snapshot.active_subtitle_track == Some(track_id)
             && self.state.snapshot.subtitle_tracks.iter().any(|track| {
                 track.id == track_id && track.track_type == TrackType::Subtitle && !track.external
             })
             && self.selected_external_subtitle_path().is_none();
-        if !is_active_embedded {
+        if !is_current_media || !is_active_embedded {
             return Vec::new();
         }
-        self.loaded_subtitle = None;
-        self.embedded_subtitle = Some(EmbeddedSubtitle { track_id, document });
+        self.install_embedded_subtitle_document(track_id, document);
         vec![ControllerEvent::StateChanged]
     }
 

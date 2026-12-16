@@ -94,6 +94,7 @@ struct PendingDropLyrics {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EmbeddedTranscriptKey {
     pub(crate) media_path: PathBuf,
+    pub(crate) media_generation: u64,
     pub(crate) track_id: i64,
     pub(crate) stream_ordinal: usize,
 }
@@ -171,6 +172,7 @@ pub(crate) fn current_embedded_transcript_target(
     Some(EmbeddedTranscriptTarget {
         key: EmbeddedTranscriptKey {
             media_path: media_path.clone(),
+            media_generation: controller.embedded_subtitle_media_generation(),
             track_id,
             stream_ordinal,
         },

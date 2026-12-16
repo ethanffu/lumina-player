@@ -589,6 +589,7 @@ impl PlayerView {
         self.embedded_transcript_status = EmbeddedTranscriptStatus::Extracting;
         let key = target.key;
         let media_path = target.media_path;
+        let media_generation = key.media_generation;
         let stream_ordinal = target.stream_ordinal;
         let track_id = target.track_id;
         let cache_dir = lumina_core::extracted_subtitle_cache_dir();
@@ -621,9 +622,11 @@ impl PlayerView {
                 this.embedded_transcript_cancel = None;
                 match result {
                     Ok(document) => {
-                        let events = this
-                            .controller
-                            .set_embedded_subtitle_document(track_id, document);
+                        let events = this.controller.set_embedded_subtitle_document(
+                            track_id,
+                            media_generation,
+                            document,
+                        );
                         this.embedded_transcript_status = EmbeddedTranscriptStatus::Idle;
                         if !events.is_empty() {
                             this.last_active_transcript_cue = None;
@@ -1555,11 +1558,20 @@ mod tests {
     fn embedded_transcript_request_identity_rejects_stale_tokens_and_tracks() {
         let key = EmbeddedTranscriptKey {
             media_path: PathBuf::from("/video/movie.mkv"),
+            media_generation: 1,
             track_id: 10,
             stream_ordinal: 0,
         };
         let other_track = EmbeddedTranscriptKey {
             stream_ordinal: 1,
+            ..key.clone()
+        };
+        let other_media_same_track = EmbeddedTranscriptKey {
+            media_path: PathBuf::from("/video/other.mkv"),
+            ..key.clone()
+        };
+        let reloaded_media_same_path = EmbeddedTranscriptKey {
+            media_generation: 2,
             ..key.clone()
         };
         assert!(embedded_transcript_request_is_current(
@@ -1581,6 +1593,18 @@ mod tests {
             &key
         ));
         assert!(!embedded_transcript_request_is_current(3, 3, None, &key));
+        assert!(!embedded_transcript_request_is_current(
+            3,
+            3,
+            Some(&other_media_same_track),
+            &key
+        ));
+        assert!(!embedded_transcript_request_is_current(
+            3,
+            3,
+            Some(&reloaded_media_same_path),
+            &key
+        ));
     }
 
     #[test]
@@ -1588,6 +1612,7 @@ mod tests {
         let target = EmbeddedTranscriptTarget {
             key: EmbeddedTranscriptKey {
                 media_path: PathBuf::from("/video/movie.mkv"),
+                media_generation: 1,
                 track_id: 10,
                 stream_ordinal: 0,
             },
