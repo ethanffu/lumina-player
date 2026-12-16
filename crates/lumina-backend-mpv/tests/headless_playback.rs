@@ -702,9 +702,13 @@ fn audio_only_file_reports_no_video_and_produces_no_frames() {
         matches!(event, PlaybackEvent::StateChanged(PlaybackStatus::Paused))
     })
     .expect("paused state");
+    let pause_deadline = Instant::now() + Duration::from_secs(5);
+    while analysis.is_active() && Instant::now() < pause_deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!analysis.is_active(), "analysis did not stop after pause");
     std::thread::sleep(Duration::from_millis(250));
     let paused_generation = analysis.generation();
-    assert!(!analysis.is_active());
     std::thread::sleep(Duration::from_millis(350));
     assert_eq!(
         analysis.generation(),
