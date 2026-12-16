@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
 
-use super::commands::source_to_mpv_path;
-use super::events::{accept_mpv_event, get_flag_property, handle_end_file};
+use super::commands::{apply_hwdec_mode, source_to_mpv_path};
+use super::events::{accept_mpv_event, get_flag_property, handle_end_file, refresh_audio_devices};
 use super::filters::{
     YtdlHeadersConfig, effective_crossfade_volume, interpolation_tscale, interpolation_video_sync,
     network_options, normalize_crossfade_gain, set_http_header_fields, shader_append_path,
@@ -649,6 +649,134 @@ fn multiple_ytdl_headers_survive_via_config_file_without_key_collision() {
         !config_path.exists(),
         "temp headers config should be removed"
     );
+}
+
+#[test]
+fn unchanged_hwdec_mode_skips_reseek_and_only_updates_stats_on_change() {
+    use lumina_core::HwDecMode;
+
+    let mpv = test_mpv();
+    let mut state = EngineState::new(&EngineConfig::default());
+    state.media_loaded = true;
+    state.hwdec_mode = HwDecMode::VaApi;
+    state.last_stats_at = Some(Instant::now());
+    let (result, reseeked) = apply_hwdec_mode(&mpv, &mut state, HwDecMode::VaApi);
+    assert!(result.is_ok());
+    assert!(!reseeked, "unchanged hwdec must not issue seek 0 relative");
+    assert!(state.last_stats_at.is_some());
+
+    let (result, reseeked) = apply_hwdec_mode(&mpv, &mut state, HwDecMode::NvDec);
+    assert!(result.is_ok());
+    assert!(reseeked, "changed hwdec must reseek to recreate decoder");
+    assert!(state.last_stats_at.is_none());
+    assert_eq!(state.hwdec_mode, HwDecMode::NvDec);
+}
+
+#[test]
+fn engine_wake_drain_coalesces_tokens_and_late_callbacks_force_zero_timeout() {
+    let (wake_tx, wake_rx) = bounded::<()>(1);
+    wake_tx.try_send(()).expect("first wake token");
+    assert!(
+        wake_tx.try_send(()).is_err(),
+        "wake channel coalesces extra tokens"
+    );
+    drain_wake_tokens(&wake_rx);
+    assert!(wake_rx.try_recv().is_err(), "drain empties queued tokens");
+
+    let update_flag = AtomicBool::new(true);
+    // The render step swaps the flag before a late render callback fires.
+    assert!(update_flag.swap(false, Ordering::SeqCst));
+    assert_eq!(
+        compute_engine_timeout(false, &update_flag, false, None),
+        IDLE_HEARTBEAT
+    );
+    update_flag.store(true, Ordering::SeqCst);
+    wake_tx.try_send(()).expect("late callback token");
+    assert_eq!(
+        compute_engine_timeout(false, &update_flag, false, None),
+        Duration::ZERO,
+        "a late callback after the flag swap must force a zero timeout"
+    );
+
+    // Even if the next loop start drains the late wake token, the flag stays
+    // set so the render step still observes it.
+    drain_wake_tokens(&wake_rx);
+    assert!(update_flag.swap(false, Ordering::SeqCst));
+    assert_eq!(
+        compute_engine_timeout(false, &update_flag, false, None),
+        IDLE_HEARTBEAT
+    );
+    assert_eq!(
+        compute_engine_timeout(true, &update_flag, false, None),
+        Duration::ZERO
+    );
+    assert!(
+        compute_engine_timeout(
+            false,
+            &update_flag,
+            true,
+            Some(Instant::now() - PBO_FLUSH_TIMEOUT)
+        )
+        .is_zero()
+    );
+}
+
+#[test]
+fn audio_device_events_replay_latest_only_without_duplicates() {
+    let mpv = test_mpv();
+    let mut state = EngineState::new(&EngineConfig::default());
+    let hub = EventHub::<PlaybackEvent>::new();
+    let early = hub.subscribe();
+    refresh_audio_devices(&mpv, &mut state, &hub, true);
+    let early_events: Vec<_> = early.try_iter().collect();
+    assert_eq!(
+        early_events
+            .iter()
+            .filter(|event| matches!(event, PlaybackEvent::AudioDevicesUpdated { .. }))
+            .count(),
+        1
+    );
+    let late = hub.subscribe();
+    let late_events: Vec<_> = late.try_iter().collect();
+    assert_eq!(
+        late_events
+            .iter()
+            .filter(|event| matches!(event, PlaybackEvent::AudioDevicesUpdated { .. }))
+            .count(),
+        1,
+        "unrelated subscribe-before-refresh ordering must replay the latest device event once"
+    );
+    refresh_audio_devices(&mpv, &mut state, &hub, false);
+    assert!(
+        late.try_recv().is_err(),
+        "unchanged devices must not publish duplicates"
+    );
+
+    let event_a = PlaybackEvent::AudioDevicesUpdated {
+        devices: Vec::new(),
+        active: "device-a".into(),
+    };
+    let event_b = PlaybackEvent::AudioDevicesUpdated {
+        devices: Vec::new(),
+        active: "device-b".into(),
+    };
+    let latest_hub = EventHub::<PlaybackEvent>::new();
+    latest_hub.publish_retained(&event_a);
+    latest_hub.publish_retained(&event_b);
+    let latest_rx = latest_hub.subscribe();
+    let latest_events: Vec<_> = latest_rx.try_iter().collect();
+    assert_eq!(latest_events.len(), 1);
+    assert!(matches!(
+        &latest_events[0],
+        PlaybackEvent::AudioDevicesUpdated { active, .. } if active == "device-b"
+    ));
+
+    let before_hub = EventHub::<PlaybackEvent>::new();
+    let before_rx = before_hub.subscribe();
+    before_hub.publish_retained(&event_a);
+    let before_events: Vec<_> = before_rx.try_iter().collect();
+    assert_eq!(before_events.len(), 1);
+    assert!(before_rx.try_recv().is_err());
 }
 
 #[test]

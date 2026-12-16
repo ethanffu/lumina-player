@@ -4557,6 +4557,7 @@ impl PlaybackController {
             && let Some(languages) = self.pending_audio_languages.take()
             && let Some(id) =
                 first_track_for_languages(&self.state.snapshot.audio_tracks, &languages)
+            && self.state.snapshot.active_audio_track != Some(id)
         {
             self.set_audio_track(Some(id));
         }
@@ -4564,6 +4565,7 @@ impl PlaybackController {
             && let Some(languages) = self.pending_subtitle_languages.take()
             && let Some(id) =
                 first_track_for_languages(&self.state.snapshot.subtitle_tracks, &languages)
+            && self.state.snapshot.active_subtitle_track != Some(id)
         {
             self.set_subtitle_track(Some(id));
         }

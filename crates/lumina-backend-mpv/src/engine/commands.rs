@@ -3,8 +3,9 @@ use std::path::Path;
 use libmpv2::Mpv;
 use libmpv2_sys as sys;
 use lumina_core::{
-    DeinterlaceMode, EofReason, MediaSource, PlaybackCommand, PlaybackEvent, VideoCropMode,
-    VideoTransform, clamp_audio_delay, clamp_replaygain_preamp_db, clamp_speed, clamp_volume,
+    DeinterlaceMode, EofReason, HwDecMode, MediaSource, PlaybackCommand, PlaybackEvent,
+    VideoCropMode, VideoTransform, clamp_audio_delay, clamp_replaygain_preamp_db, clamp_speed,
+    clamp_volume,
 };
 
 use super::events::refresh_audio_devices;
@@ -43,6 +44,24 @@ pub(super) fn track_property_value(id: Option<i64>) -> String {
         Some(id) => id.to_string(),
         None => "no".to_string(),
     }
+}
+
+pub(super) fn apply_hwdec_mode(
+    mpv: &Mpv,
+    state: &mut EngineState,
+    mode: HwDecMode,
+) -> (Result<(), libmpv2::Error>, bool) {
+    let changed = state.hwdec_mode != mode;
+    state.hwdec_mode = mode;
+    let result = mpv.set_property("hwdec", mode.as_mpv_value());
+    if changed {
+        state.last_stats_at = None;
+        if state.media_loaded {
+            // Force the video decoder to be re-created with the new mode.
+            let _ = mpv.command("seek", &["0", "relative"]);
+        }
+    }
+    (result, changed && state.media_loaded)
 }
 
 pub(super) fn report_command_result(
@@ -404,17 +423,8 @@ pub(super) fn handle_command(
             }
         }
         PlaybackCommand::SetHwDecMode(mode) => {
-            let changed = state.hwdec_mode != mode;
-            state.hwdec_mode = mode;
-            let result = mpv.set_property("hwdec", mode.as_mpv_value());
+            let (result, _reseeked) = apply_hwdec_mode(mpv, state, mode);
             report_command_result("hwdec", result, event_hub);
-            if changed {
-                state.last_stats_at = None;
-                if state.media_loaded {
-                    // Force the video decoder to be re-created with the new mode.
-                    let _ = mpv.command("seek", &["0", "relative"]);
-                }
-            }
         }
         PlaybackCommand::ResizeViewport { width, height } => {
             if width == 0 || height == 0 {

@@ -876,6 +876,26 @@ fn configure_mpv(
     Ok(())
 }
 
+fn drain_wake_tokens(wake_rx: &Receiver<()>) {
+    while wake_rx.try_recv().is_ok() {}
+}
+
+fn compute_engine_timeout(
+    force_redraw: bool,
+    update_flag: &AtomicBool,
+    renderer_pending: bool,
+    pending_since: Option<Instant>,
+) -> Duration {
+    if force_redraw || update_flag.load(Ordering::SeqCst) {
+        Duration::ZERO
+    } else if renderer_pending {
+        let elapsed = pending_since.map(|at| at.elapsed()).unwrap_or_default();
+        PBO_FLUSH_TIMEOUT.saturating_sub(elapsed)
+    } else {
+        IDLE_HEARTBEAT
+    }
+}
+
 fn make_render_notifier(
     update_flag: Arc<AtomicBool>,
     wake_tx: Sender<()>,
@@ -1080,7 +1100,7 @@ fn engine_thread(
         // Drain frame wake-up tokens at the start of the iteration (before
         // draining mpv events and swapping the update flag) so a render
         // callback cannot be lost in the race window before `select!`.
-        while wake_rx.try_recv().is_ok() {}
+        drain_wake_tokens(&wake_rx);
         // 1. Commands from the UI/core thread.
         loop {
             match command_rx.try_recv() {
@@ -1169,14 +1189,12 @@ fn engine_thread(
         // 6. Sleep until an mpv event, frame update or command wakes us.
         // A render callback that lands after the swap above keeps
         // `update_flag` set and must not let the loop sleep.
-        let timeout = if state.force_redraw || update_flag.load(Ordering::SeqCst) {
-            Duration::ZERO
-        } else if renderer.has_pending() {
-            let elapsed = pending_since.map(|at| at.elapsed()).unwrap_or_default();
-            PBO_FLUSH_TIMEOUT.saturating_sub(elapsed)
-        } else {
-            IDLE_HEARTBEAT
-        };
+        let timeout = compute_engine_timeout(
+            state.force_redraw,
+            &update_flag,
+            renderer.has_pending(),
+            pending_since,
+        );
         crossbeam_channel::select! {
             recv(command_rx) -> message => {
                 // Handle the received message directly: a `select!` arm that
