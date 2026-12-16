@@ -1,5 +1,5 @@
 use super::commands::source_to_mpv_path;
-use super::events::{get_flag_property, handle_end_file};
+use super::events::{accept_mpv_event, get_flag_property, handle_end_file};
 use super::filters::{
     effective_crossfade_volume, interpolation_tscale, interpolation_video_sync, network_options,
     normalize_crossfade_gain, set_http_header_fields, shader_append_path, startup_language_options,
@@ -502,4 +502,62 @@ fn end_file_stop_cleans_state_without_error_event() {
             .iter()
             .any(|event| matches!(event, PlaybackEvent::Error(_)))
     );
+}
+
+#[test]
+fn stale_mpv_events_are_dropped_until_expected_start_file() {
+    use std::os::raw::c_void;
+
+    let mut state = EngineState::new(&EngineConfig::default());
+    state.awaiting_start_entry_id = Some(2);
+    let mut start_old = sys::mpv_event_start_file {
+        playlist_entry_id: 1,
+    };
+    let mut event = sys::mpv_event {
+        event_id: sys::mpv_event_id_MPV_EVENT_START_FILE,
+        error: 0,
+        reply_userdata: 0,
+        data: (&mut start_old as *mut sys::mpv_event_start_file).cast::<c_void>(),
+    };
+    assert!(!accept_mpv_event(&mut state, &event));
+    assert_eq!(state.awaiting_start_entry_id, Some(2));
+
+    let mut end_old = sys::mpv_event_end_file {
+        reason: sys::mpv_end_file_reason_MPV_END_FILE_REASON_STOP,
+        error: 0,
+        playlist_entry_id: 1,
+        playlist_insert_id: 0,
+        playlist_insert_num_entries: 0,
+    };
+    event.event_id = sys::mpv_event_id_MPV_EVENT_END_FILE;
+    event.data = (&mut end_old as *mut sys::mpv_event_end_file).cast::<c_void>();
+    assert!(!accept_mpv_event(&mut state, &event));
+    assert_eq!(state.awaiting_start_entry_id, Some(2));
+
+    // A redirect from the expected entry follows the inserted entry id.
+    let mut redirect = sys::mpv_event_end_file {
+        reason: sys::mpv_end_file_reason_MPV_END_FILE_REASON_REDIRECT,
+        error: 0,
+        playlist_entry_id: 2,
+        playlist_insert_id: 5,
+        playlist_insert_num_entries: 1,
+    };
+    event.data = (&mut redirect as *mut sys::mpv_event_end_file).cast::<c_void>();
+    assert!(!accept_mpv_event(&mut state, &event));
+    assert_eq!(state.awaiting_start_entry_id, Some(5));
+
+    let mut start_new = sys::mpv_event_start_file {
+        playlist_entry_id: 5,
+    };
+    event.event_id = sys::mpv_event_id_MPV_EVENT_START_FILE;
+    event.data = (&mut start_new as *mut sys::mpv_event_start_file).cast::<c_void>();
+    assert!(!accept_mpv_event(&mut state, &event));
+    assert_eq!(state.awaiting_start_entry_id, None);
+
+    event.event_id = sys::mpv_event_id_MPV_EVENT_FILE_LOADED;
+    event.data = std::ptr::null_mut();
+    assert!(accept_mpv_event(&mut state, &event));
+
+    state.discard_events_until_load = true;
+    assert!(!accept_mpv_event(&mut state, &event));
 }

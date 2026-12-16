@@ -333,6 +333,10 @@ impl PlaybackBackend for MpvBackend {
     fn shutdown(&self) {
         self.shutdown_engine();
     }
+
+    fn sequences_events(&self) -> bool {
+        true
+    }
 }
 
 impl Drop for MpvBackend {
@@ -441,6 +445,12 @@ struct EngineState {
     // --- Video Crop, Export & Danmaku ---
     video_crop: VideoCropMode,
     auto_crop_pending: bool,
+    /// Playlist entry id expected for the most recent `Load` command while
+    /// stale mpv events from the previous file are being discarded.
+    awaiting_start_entry_id: Option<i64>,
+    /// After a `Stop` (or a failed `Load` command), ignore mpv events until the
+    /// next load command installs a new expected entry id.
+    discard_events_until_load: bool,
 }
 
 impl EngineState {
@@ -483,6 +493,8 @@ impl EngineState {
             // --- Video Crop, Export & Danmaku ---
             video_crop: VideoCropMode::Off,
             auto_crop_pending: false,
+            awaiting_start_entry_id: None,
+            discard_events_until_load: false,
         }
     }
 }

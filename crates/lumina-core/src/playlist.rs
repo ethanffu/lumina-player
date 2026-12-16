@@ -158,6 +158,8 @@ pub fn parse_m3u(content: &str, base_dir: Option<&Path>) -> Vec<PlaylistItem> {
     let mut items = Vec::new();
     let mut pending_duration: Option<f64> = None;
     let mut pending_title: Option<String> = None;
+    let mut pending_start_secs: Option<f64> = None;
+    let mut pending_end_secs: Option<f64> = None;
 
     for raw_line in content.lines() {
         let line = raw_line.trim();
@@ -176,6 +178,20 @@ pub fn parse_m3u(content: &str, base_dir: Option<&Path>) -> Vec<PlaylistItem> {
             pending_title = title_part
                 .map(str::to_string)
                 .filter(|title| !title.is_empty());
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("#EXTVLCOPT:") {
+            if let Some((key, value)) = rest.trim().split_once('=')
+                && let Ok(seconds) = value.trim().parse::<f64>()
+                && seconds.is_finite()
+                && seconds >= 0.0
+            {
+                match key.trim().to_ascii_lowercase().as_str() {
+                    "start-time" => pending_start_secs = Some(seconds),
+                    "stop-time" => pending_end_secs = Some(seconds),
+                    _ => {}
+                }
+            }
             continue;
         }
         if line.starts_with('#') {
@@ -207,8 +223,8 @@ pub fn parse_m3u(content: &str, base_dir: Option<&Path>) -> Vec<PlaylistItem> {
             source,
             title,
             duration_secs: pending_duration.take(),
-            start_secs: None,
-            end_secs: None,
+            start_secs: pending_start_secs.take(),
+            end_secs: pending_end_secs.take(),
         });
     }
     items
@@ -328,6 +344,14 @@ fn format_local_path(path: &Path) -> String {
     }
 }
 
+fn format_m3u_time(seconds: f64) -> String {
+    if seconds == 0.0 {
+        "0".to_string()
+    } else {
+        format!("{seconds}")
+    }
+}
+
 /// Serialize queue entries as an extended M3U playlist.
 pub fn format_m3u(items: &[PlaylistItem]) -> String {
     let mut output = String::from("#EXTM3U\n");
@@ -338,6 +362,23 @@ pub fn format_m3u(items: &[PlaylistItem]) -> String {
         };
         let title = item.title.replace(['\r', '\n'], " ");
         output.push_str(&format!("#EXTINF:{duration},{title}\n"));
+        // VLC-compatible input options preserve CUE playback ranges without
+        // breaking standard M3U readers, which ignore unknown comments.
+        if let Some(start) = item
+            .start_secs
+            .filter(|value| value.is_finite() && *value >= 0.0)
+        {
+            output.push_str(&format!(
+                "#EXTVLCOPT:start-time={}\n",
+                format_m3u_time(start)
+            ));
+        }
+        if let Some(end) = item
+            .end_secs
+            .filter(|value| value.is_finite() && *value >= 0.0)
+        {
+            output.push_str(&format!("#EXTVLCOPT:stop-time={}\n", format_m3u_time(end)));
+        }
         match &item.source {
             MediaSource::LocalPath(path) => {
                 output.push_str(&format_local_path(path));
@@ -519,6 +560,10 @@ fn seed_from_clock() -> u64 {
         .unwrap_or(0xA5A5_5A5A_1234_5678)
 }
 
+/// Upper bound for shuffle history so normal playback cannot grow memory
+/// without limit. Older entries are dropped first.
+const MAX_SHUFFLE_HISTORY: usize = 100;
+
 /// Ordered playback queue with cursor, repeat/shuffle behavior and shuffle
 /// history for "previous".
 #[derive(Debug, Clone)]
@@ -616,6 +661,14 @@ impl Playlist {
         self.history.clear();
     }
 
+    fn record_history(&mut self, index: usize) {
+        if self.history.len() >= MAX_SHUFFLE_HISTORY {
+            self.history
+                .drain(..=self.history.len() - MAX_SHUFFLE_HISTORY);
+        }
+        self.history.push(index);
+    }
+
     /// Select an index as the current entry, recording shuffle history.
     pub fn select(&mut self, index: usize) -> Option<usize> {
         if index >= self.items.len() {
@@ -624,7 +677,7 @@ impl Playlist {
         if self.current_index != Some(index)
             && let Some(previous) = self.current_index
         {
-            self.history.push(previous);
+            self.record_history(previous);
         }
         self.current_index = Some(index);
         Some(index)
@@ -798,7 +851,7 @@ impl Playlist {
         if let Some(previous) = current
             && previous != chosen
         {
-            self.history.push(previous);
+            self.record_history(previous);
         }
         self.current_index = Some(chosen);
         Some(chosen)
@@ -1605,5 +1658,62 @@ https://example.com/live%20stream.m3u8?x=a+b\n",
         let _ = std::fs::remove_file(media);
         let _ = std::fs::remove_file(other);
         let _ = std::fs::remove_file(sub);
+    }
+
+    #[test]
+    fn format_m3u_round_trips_cue_ranges_compatibly() {
+        let items = vec![
+            PlaylistItem {
+                source: MediaSource::LocalPath(PathBuf::from("/music/album.flac")),
+                title: "Track One".into(),
+                duration_secs: Some(60.0),
+                start_secs: Some(0.0),
+                end_secs: Some(60.0),
+            },
+            PlaylistItem {
+                source: MediaSource::LocalPath(PathBuf::from("/music/album.flac")),
+                title: "Track Two".into(),
+                duration_secs: Some(60.5),
+                start_secs: Some(60.0),
+                end_secs: Some(120.5),
+            },
+            PlaylistItem {
+                source: MediaSource::Uri("https://example.com/live.m3u8".into()),
+                title: "Live".into(),
+                duration_secs: None,
+                start_secs: None,
+                end_secs: None,
+            },
+        ];
+        let text = format_m3u(&items);
+        assert!(text.starts_with("#EXTM3U\n"));
+        assert!(text.contains("#EXTVLCOPT:start-time=0\n"));
+        assert!(text.contains("#EXTVLCOPT:stop-time=60\n"));
+        assert!(text.contains("#EXTVLCOPT:start-time=60\n"));
+        assert!(text.contains("#EXTVLCOPT:stop-time=120.5\n"));
+        let parsed = parse_m3u(&text, None);
+        assert_eq!(parsed.len(), items.len());
+        for (parsed_item, original) in parsed.iter().zip(&items) {
+            assert_eq!(parsed_item.source, original.source);
+            assert_eq!(parsed_item.title, original.title);
+            assert_eq!(parsed_item.start_secs, original.start_secs);
+            assert_eq!(parsed_item.end_secs, original.end_secs);
+        }
+        // Entries without ranges keep the plain EXTINF + location layout.
+        assert_eq!(text.lines().last(), Some("https://example.com/live.m3u8"));
+        assert_eq!(text.matches("#EXTVLCOPT:").count(), 4);
+    }
+
+    #[test]
+    fn shuffle_history_is_bounded_for_long_sessions() {
+        let mut playlist = playlist(&["a", "b", "c", "d"], RepeatMode::Shuffle);
+        playlist.select(0);
+        for _ in 0..(MAX_SHUFFLE_HISTORY * 5) {
+            assert!(playlist.next_after_end().is_some());
+            assert!(playlist.history.len() <= MAX_SHUFFLE_HISTORY);
+        }
+        assert_eq!(playlist.history.len(), MAX_SHUFFLE_HISTORY);
+        assert!(playlist.previous_manual().is_some());
+        assert!(playlist.history.len() < MAX_SHUFFLE_HISTORY);
     }
 }

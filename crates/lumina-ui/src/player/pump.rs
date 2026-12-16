@@ -1199,14 +1199,8 @@ impl PlayerView {
                     paths.iter().map(|raw| source_from_arg(raw)).collect();
                 if enqueue {
                     self.controller.enqueue_sources(sources)
-                } else if let Some((first, rest)) = sources.split_first() {
-                    let mut events = self.controller.open_source(first.clone());
-                    if !rest.is_empty() {
-                        events.extend(self.controller.enqueue_sources(rest.to_vec()));
-                    }
-                    events
                 } else {
-                    Vec::new()
+                    self.controller.open_sources(sources)
                 }
             }
             PlatformCommand::Raise => {
@@ -1294,9 +1288,7 @@ impl PlayerView {
         let had_source = self.controller.snapshot().source.is_some();
         let mut media_sources: Vec<MediaSource> = Vec::new();
         for dir in directories {
-            for path in find_media_in_dir(&dir) {
-                media_sources.push(MediaSource::LocalPath(path));
-            }
+            media_sources.push(MediaSource::LocalPath(dir));
         }
         for path in media_files {
             media_sources.push(MediaSource::LocalPath(path));
@@ -1348,21 +1340,17 @@ impl PlayerView {
                 }
             }
             return;
-        } else if let Some((first, rest)) = media_sources.split_first() {
-            if subtitles.is_empty() {
-                events.extend(self.controller.open_source(first.clone()));
-            } else {
-                events.extend(
-                    self.controller
-                        .open_source_with_subtitles(first.clone(), subtitles),
-                );
-            }
-            if !rest.is_empty() {
-                events.extend(self.controller.enqueue_sources(rest.to_vec()));
-            }
-            for playlist in playlists {
-                events.extend(self.controller.import_m3u_file(&playlist, true));
-            }
+        }
+        if subtitles.is_empty() {
+            events.extend(self.controller.open_sources(media_sources));
+        } else {
+            events.extend(
+                self.controller
+                    .open_sources_with_subtitles(media_sources, subtitles),
+            );
+        }
+        for playlist in playlists {
+            events.extend(self.controller.import_m3u_file(&playlist, true));
         }
         self.apply_and_show(events, cx);
         // --- Video Crop, Export & Danmaku ---

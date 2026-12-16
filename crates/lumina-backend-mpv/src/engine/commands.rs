@@ -2,8 +2,8 @@ use std::path::Path;
 
 use libmpv2::Mpv;
 use lumina_core::{
-    MediaSource, PlaybackCommand, PlaybackEvent, VideoCropMode, VideoTransform, clamp_audio_delay,
-    clamp_replaygain_preamp_db, clamp_speed, clamp_volume,
+    EofReason, MediaSource, PlaybackCommand, PlaybackEvent, VideoCropMode, VideoTransform,
+    clamp_audio_delay, clamp_replaygain_preamp_db, clamp_speed, clamp_volume,
 };
 
 use super::events::refresh_audio_devices;
@@ -72,6 +72,12 @@ pub(super) fn handle_command(
             source,
             start_position_secs,
         } => {
+            // Fence stale events from the previous file before anything else.
+            state.awaiting_start_entry_id = None;
+            state.discard_events_until_load = true;
+            event_hub.publish(&PlaybackEvent::LoadStarted {
+                source: source.clone(),
+            });
             let path = match source_to_mpv_path(&source) {
                 Ok(path) => path,
                 Err(message) => {
@@ -137,10 +143,29 @@ pub(super) fn handle_command(
                 ),
                 None => mpv.command("loadfile", &[&path, "replace"]),
             };
-            if let Err(err) = result {
-                event_hub.publish(&PlaybackEvent::Error(format!(
-                    "failed to load {path}: {err}"
-                )));
+            match result {
+                Ok(()) => {
+                    // libmpv replaces the playlist entry immediately; remember
+                    // its id so events from the old entry can be dropped until
+                    // the new entry's START_FILE arrives.
+                    if let Ok(entry_id) = mpv.get_property::<i64>("playlist/0/id") {
+                        state.awaiting_start_entry_id = Some(entry_id);
+                        state.discard_events_until_load = false;
+                    } else {
+                        tracing::warn!(
+                            "could not read playlist/0/id after loadfile; event fencing disabled for this load"
+                        );
+                        state.awaiting_start_entry_id = None;
+                        state.discard_events_until_load = false;
+                    }
+                }
+                Err(err) => {
+                    state.awaiting_start_entry_id = None;
+                    state.discard_events_until_load = true;
+                    event_hub.publish(&PlaybackEvent::Error(format!(
+                        "failed to load {path}: {err}"
+                    )));
+                }
             }
         }
         PlaybackCommand::Play => {
@@ -153,6 +178,7 @@ pub(super) fn handle_command(
             report_command_result("toggle pause", mpv.command("cycle", &["pause"]), event_hub);
         }
         PlaybackCommand::Stop => {
+            let was_loaded = state.media_loaded;
             report_command_result("stop", mpv.command("stop", &[]), event_hub);
             // --- Audio Visuals, Tags & Groups ---
             if let Some(analysis) = &state.analysis {
@@ -162,6 +188,19 @@ pub(super) fn handle_command(
             state.has_audio = false;
             state.crossfade_gain = 1.0;
             apply_effective_volume(mpv, state.volume, 1.0, event_hub);
+            state.awaiting_start_entry_id = None;
+            state.discard_events_until_load = true;
+            state.media_loaded = false;
+            state.has_video = false;
+            state.eof_emitted = false;
+            state.force_redraw = false;
+            set_buffering(state, false, None, event_hub);
+            if was_loaded {
+                event_hub.publish(&PlaybackEvent::EndOfFile {
+                    reason: EofReason::Stopped,
+                });
+            }
+            event_hub.publish(&PlaybackEvent::StopApplied);
         }
         PlaybackCommand::SeekAbsolute(seconds) => {
             // Ignore seeks while no file is loaded (mpv rejects them).

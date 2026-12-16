@@ -56,12 +56,64 @@ pub(super) fn drain_mpv_events(
     }
 }
 
+/// Decide whether a raw libmpv event belongs to the current load generation.
+///
+/// `handle_command` stores the playlist entry id of each new `loadfile` in
+/// `awaiting_start_entry_id`; queued events from older entries (including
+/// already-observed FileLoaded/EndFile events) are dropped until that entry's
+/// `START_FILE` arrives. After Stop, all events are discarded until the next
+/// Load installs a fresh entry id.
+pub(super) fn accept_mpv_event(state: &mut EngineState, event: &sys::mpv_event) -> bool {
+    if state.discard_events_until_load {
+        return false;
+    }
+    let Some(expected) = state.awaiting_start_entry_id else {
+        return true;
+    };
+    match event.event_id {
+        sys::mpv_event_id_MPV_EVENT_START_FILE => {
+            if !event.data.is_null() {
+                // SAFETY: START_FILE event data is mpv_event_start_file.
+                let start = unsafe { &*(event.data as *const sys::mpv_event_start_file) };
+                if start.playlist_entry_id == expected {
+                    state.awaiting_start_entry_id = None;
+                }
+            }
+            false
+        }
+        sys::mpv_event_id_MPV_EVENT_END_FILE => {
+            if !event.data.is_null() {
+                // SAFETY: END_FILE event data is mpv_event_end_file.
+                let end = unsafe { &*(event.data as *const sys::mpv_event_end_file) };
+                if end.playlist_entry_id == expected {
+                    if end.reason == sys::mpv_end_file_reason_MPV_END_FILE_REASON_REDIRECT
+                        && end.playlist_insert_id > 0
+                    {
+                        // Playlist replacement inserted a new entry id; follow it.
+                        state.awaiting_start_entry_id = Some(end.playlist_insert_id);
+                    } else {
+                        // The new entry failed before START_FILE; let the normal
+                        // END_FILE error path report it.
+                        state.awaiting_start_entry_id = None;
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
 fn handle_raw_mpv_event(
     mpv: &Mpv,
     state: &mut EngineState,
     event: &sys::mpv_event,
     event_hub: &EventHub<PlaybackEvent>,
 ) {
+    if !accept_mpv_event(state, event) {
+        return;
+    }
     if event.event_id != sys::mpv_event_id_MPV_EVENT_END_FILE && event.error < 0 {
         tracing::warn!(
             event_id = event.event_id,
