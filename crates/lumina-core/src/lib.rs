@@ -15,6 +15,7 @@
 pub mod backend;
 pub mod chapters;
 pub mod config;
+mod contact_sheet_text;
 pub mod cue;
 pub mod danmaku;
 pub mod export;
