@@ -753,6 +753,9 @@ catalog! {
     TranscriptLoadSubtitle => "Load Subtitle…", "加载字幕…";
     TranscriptCopyLine => "Copy line", "复制此行";
     TranscriptCopied => "Subtitle line copied", "已复制字幕行";
+    TranscriptCopyAll => "Copy all", "复制全部";
+    TranscriptCopiedOne => "Copied 1 subtitle line", "已复制 1 条字幕";
+    TranscriptCopiedCount => "Copied {0} subtitle lines", "已复制 {0} 条字幕";
     SubtitleEncoding => "Subtitle Encoding", "字幕编码";
     SaveDelayToSrt => "Save Delay to .srt ({0})", "将延迟写入 .srt（{0}）";
     OnlineSubtitleSearch => "Online Subtitle Search…", "在线搜索字幕…";
