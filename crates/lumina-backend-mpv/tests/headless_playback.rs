@@ -7,7 +7,7 @@
 //! clean shutdown.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError};
@@ -31,8 +31,27 @@ fn init_tracing() {
         .try_init();
 }
 
+fn ffmpeg_command() -> Command {
+    let mut cmd = Command::new("ffmpeg");
+    cmd.stdin(Stdio::null());
+    cmd
+}
+
+fn headless_engine_config(config: &Config) -> EngineConfig {
+    let mut engine_config = EngineConfig::from_config(config);
+    // Headless CI and container environments may lack ALSA/PipeWire/PulseAudio
+    // devices; force the null audio output so audio pipelines initialize cleanly
+    // and never fall through to thread-unsafe ao/sdl probing.
+    engine_config
+        .advanced
+        .extra_mpv_options
+        .entry("ao".to_string())
+        .or_insert_with(|| "null".to_string());
+    engine_config
+}
+
 fn ffmpeg_available() -> bool {
-    Command::new("ffmpeg")
+    ffmpeg_command()
         .arg("-version")
         .output()
         .map(|out| out.status.success())
@@ -40,8 +59,9 @@ fn ffmpeg_available() -> bool {
 }
 
 fn generate_test_video(path: &Path) {
-    let status = Command::new("ffmpeg")
+    let status = ffmpeg_command()
         .args([
+            "-nostdin",
             "-y",
             "-loglevel",
             "error",
@@ -85,8 +105,9 @@ fn generate_chaptered_video(path: &Path) {
          [CHAPTER]\nTIMEBASE=1/1000\nSTART=4000\nEND=6000\ntitle=Outro\n",
     )
     .unwrap();
-    let status = Command::new("ffmpeg")
+    let status = ffmpeg_command()
         .args([
+            "-nostdin",
             "-y",
             "-loglevel",
             "error",
@@ -134,8 +155,9 @@ fn generate_chaptered_video(path: &Path) {
 }
 
 fn generate_test_audio_with_duration(path: &Path, duration_secs: &str) {
-    let status = Command::new("ffmpeg")
+    let status = ffmpeg_command()
         .args([
+            "-nostdin",
             "-y",
             "-loglevel",
             "error",
@@ -246,7 +268,7 @@ fn auto_renderer_loads_plays_seeks_and_shuts_down() {
     generate_test_video(&video);
 
     let config = Config::default();
-    let mut engine_config = EngineConfig::from_config(&config);
+    let mut engine_config = headless_engine_config(&config);
     engine_config.initial_viewport = (320, 180);
     engine_config.volume = 80.0;
     engine_config.speed = 1.0;
@@ -497,7 +519,7 @@ fn software_fallback_renders_bgra_frames_and_resizes() {
     let video = dir.path().join("smoke.mp4");
     generate_test_video(&video);
 
-    let mut engine_config = EngineConfig::from_config(&Config::default());
+    let mut engine_config = headless_engine_config(&Config::default());
     engine_config.initial_viewport = (160, 90);
     engine_config.force_software_renderer = true;
     engine_config.hwdec = lumina_core::HwDecMode::Off;
@@ -599,7 +621,7 @@ fn audio_only_file_reports_no_video_and_produces_no_frames() {
     let audio = dir.path().join("tone.m4a");
     generate_test_audio(&audio);
 
-    let mut engine_config = EngineConfig::from_config(&Config::default());
+    let mut engine_config = headless_engine_config(&Config::default());
     engine_config.initial_viewport = (160, 90);
     engine_config.force_software_renderer = true;
     let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
@@ -701,28 +723,11 @@ fn visualizer_analysis_tracks_enabled_flag_while_playing_audio() {
     }
     let dir = tempfile::tempdir().unwrap();
     let audio = dir.path().join("visualizer.m4a");
-    let status = Command::new("ffmpeg")
-        .args([
-            "-y",
-            "-loglevel",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=frequency=330:duration=4",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "96k",
-        ])
-        .arg(&audio)
-        .status()
-        .expect("failed to run ffmpeg");
-    assert!(status.success());
+    generate_test_audio_with_duration(&audio, "4");
 
     let mut config = Config::default();
     config.appearance.visualizer_mode = lumina_core::VisualizerMode::Off;
-    let mut engine_config = EngineConfig::from_config(&config);
+    let mut engine_config = headless_engine_config(&config);
     engine_config.initial_viewport = (160, 90);
     engine_config.force_software_renderer = true;
     let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
@@ -796,7 +801,7 @@ fn crossfade_gain_scales_volume_without_spurious_volume_events() {
     let audio = dir.path().join("crossfade.m4a");
     generate_test_audio(&audio);
 
-    let mut engine_config = EngineConfig::from_config(&Config::default());
+    let mut engine_config = headless_engine_config(&Config::default());
     engine_config.initial_viewport = (160, 90);
     engine_config.force_software_renderer = true;
     let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
@@ -856,7 +861,7 @@ fn subtitle_style_and_hwdec_switching_execute_cleanly() {
     let video = dir.path().join("style.mp4");
     generate_test_video(&video);
 
-    let mut engine_config = EngineConfig::from_config(&Config::default());
+    let mut engine_config = headless_engine_config(&Config::default());
     engine_config.initial_viewport = (160, 90);
     engine_config.force_software_renderer = true;
     let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
@@ -931,7 +936,7 @@ fn chapters_ab_loop_frame_step_screenshots_and_video_audio_controls() {
     let video = dir.path().join("chapters.mkv");
     generate_chaptered_video(&video);
 
-    let mut engine_config = EngineConfig::from_config(&Config::default());
+    let mut engine_config = headless_engine_config(&Config::default());
     engine_config.initial_viewport = (160, 90);
     engine_config.force_software_renderer = true;
     let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
@@ -1238,7 +1243,7 @@ fn non_utf8_local_path_plays_and_renders_thumbnail() {
     generate_test_video(&video);
     let source = MediaSource::LocalPath(video);
 
-    let mut engine_config = EngineConfig::from_config(&Config::default());
+    let mut engine_config = headless_engine_config(&Config::default());
     engine_config.initial_viewport = (160, 90);
     engine_config.force_software_renderer = true;
     let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
@@ -1290,7 +1295,7 @@ fn invalid_media_reports_error_and_engine_stays_alive() {
     let bogus = dir.path().join("not-a-video.mp4");
     std::fs::write(&bogus, b"definitely not an mp4 file").unwrap();
 
-    let mut engine_config = EngineConfig::from_config(&Config::default());
+    let mut engine_config = headless_engine_config(&Config::default());
     engine_config.force_software_renderer = true;
     let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
     let events = backend.subscribe_events();
@@ -1326,7 +1331,7 @@ fn live_network_config_update_is_applied_and_playback_continues() {
     let video = dir.path().join("network.mp4");
     generate_test_video(&video);
 
-    let mut engine_config = EngineConfig::from_config(&Config::default());
+    let mut engine_config = headless_engine_config(&Config::default());
     engine_config.initial_viewport = (160, 90);
     engine_config.force_software_renderer = true;
     let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
@@ -1376,7 +1381,7 @@ fn phase5_av_controls_subtitle_styling_normalization_and_audio_devices() {
     let video = dir.path().join("phase5.mp4");
     generate_test_video(&video);
 
-    let mut engine_config = EngineConfig::from_config(&Config::default());
+    let mut engine_config = headless_engine_config(&Config::default());
     engine_config.initial_viewport = (160, 90);
     engine_config.force_software_renderer = true;
     let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
@@ -1539,7 +1544,7 @@ fn extra_mpv_options_apply_and_blocklist_protects_core_options() {
             .insert(name.into(), value.into());
     }
 
-    let mut engine_config = EngineConfig::from_config(&config);
+    let mut engine_config = headless_engine_config(&config);
     engine_config.initial_viewport = (160, 90);
     engine_config.force_software_renderer = true;
     let backend = MpvBackend::spawn(engine_config).expect("spawn with extra mpv options");
@@ -1603,7 +1608,7 @@ fn phase6_shaders_enhancements_visibility_sub_seek_languages_and_stats() {
     config.video.deband = true;
     config.audio.preferred_languages = "ja,en".into();
     config.subtitles.preferred_languages = "zh,en".into();
-    let mut engine_config = EngineConfig::from_config(&config);
+    let mut engine_config = headless_engine_config(&config);
     engine_config.initial_viewport = (160, 90);
     engine_config.force_software_renderer = true;
 
@@ -1737,7 +1742,7 @@ fn audiophile_replaygain_gapless_eq_and_channel_mix_apply_cleanly() {
     config.audio.replaygain_preamp_db = 3.0;
     config.audio.gapless_audio_mode = GaplessAudioMode::On;
     config.audio.channel_mix = AudioChannelMix::StereoDownmix;
-    let mut engine_config = EngineConfig::from_config(&config);
+    let mut engine_config = headless_engine_config(&config);
     engine_config.initial_viewport = (160, 90);
     engine_config.force_software_renderer = true;
     let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
@@ -1854,7 +1859,7 @@ fn video_crop_filters_render_and_compose_with_flips() {
     let video = dir.path().join("crop.mp4");
     generate_test_video(&video);
 
-    let mut engine_config = EngineConfig::from_config(&Config::default());
+    let mut engine_config = headless_engine_config(&Config::default());
     engine_config.initial_viewport = (160, 90);
     engine_config.force_software_renderer = true;
     engine_config.hwdec = lumina_core::HwDecMode::Off;
@@ -2052,7 +2057,7 @@ fn rapid_media_switch_suppresses_stale_backend_events() {
     generate_test_audio_with_duration(&first, "2.5");
     generate_test_audio_with_duration(&second, "4.5");
 
-    let mut engine_config = EngineConfig::from_config(&Config::default());
+    let mut engine_config = headless_engine_config(&Config::default());
     engine_config.initial_viewport = (160, 90);
     engine_config.force_software_renderer = true;
     let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");

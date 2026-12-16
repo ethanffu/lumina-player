@@ -8,8 +8,8 @@ use libmpv2_sys as sys;
 use lumina_core::{
     AudioChannelMix, AudioEqualizer, AudioNormalization, EQ_BAND_FREQS, GaplessAudioMode,
     NetworkConfig, PlaybackEvent, ReplayGainMode, ScreenshotMode, VideoAdjustments, VideoCropMode,
-    VideoTransform, build_mpv_http_headers, build_ytdl_raw_options, clamp_replaygain_preamp_db,
-    detect_ytdl_binary,
+    VideoRotation, VideoTransform, build_mpv_http_headers, build_ytdl_raw_options,
+    clamp_replaygain_preamp_db, detect_ytdl_binary,
 };
 
 use super::commands::report_command_result;
@@ -402,6 +402,36 @@ pub(super) fn apply_glsl_shaders<P: AsRef<Path>>(
             }
         }
     }
+}
+
+/// Build the labeled `@lumina_rotate` video filter for the software renderer.
+///
+/// `libmpv`'s `MPV_RENDER_API_TYPE_SW` backend does not rotate frames via the
+/// `video-rotate` property (and in libmpv 0.37.0 setting `video-rotate=90|270`
+/// triggers an assertion abort in `mp_image_crop`). Rotating through FFmpeg's
+/// `lavfi` filter chain keeps `video-rotate=0` and rotates the pixels before
+/// software presentation.
+pub fn build_software_rotate_filter(rotation: VideoRotation) -> Option<&'static str> {
+    match rotation {
+        VideoRotation::Deg0 => None,
+        VideoRotation::Deg90 => Some("@lumina_rotate:lavfi=[transpose=1]"),
+        VideoRotation::Deg180 => Some("@lumina_rotate:lavfi=[hflip,vflip]"),
+        VideoRotation::Deg270 => Some("@lumina_rotate:lavfi=[transpose=2]"),
+    }
+}
+
+pub(super) fn apply_software_rotate_filter(
+    mpv: &Mpv,
+    rotation: VideoRotation,
+    event_hub: &EventHub<PlaybackEvent>,
+) {
+    set_labeled_filter(
+        mpv,
+        "vf",
+        "lumina_rotate",
+        build_software_rotate_filter(rotation).map(str::to_string),
+        event_hub,
+    );
 }
 
 pub(super) fn apply_flip_filters(

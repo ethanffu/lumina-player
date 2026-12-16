@@ -1,20 +1,23 @@
 use std::path::Path;
 
 use libmpv2::Mpv;
+use libmpv2_sys as sys;
 use lumina_core::{
-    EofReason, MediaSource, PlaybackCommand, PlaybackEvent, VideoCropMode, VideoTransform,
-    clamp_audio_delay, clamp_replaygain_preamp_db, clamp_speed, clamp_volume,
+    DeinterlaceMode, EofReason, MediaSource, PlaybackCommand, PlaybackEvent, VideoCropMode,
+    VideoTransform, clamp_audio_delay, clamp_replaygain_preamp_db, clamp_speed, clamp_volume,
 };
 
 use super::events::refresh_audio_devices;
 use super::filters::{
     apply_audio_channel_mix_filter, apply_audio_eq_filter, apply_audio_norm_filter,
     apply_color_properties, apply_crossfade_gain, apply_effective_volume, apply_flip_filters,
-    apply_glsl_shaders, apply_network_options, apply_video_crop_filter, build_gapless_option,
-    build_replaygain_options, interpolation_tscale, interpolation_video_sync, take_screenshot,
+    apply_glsl_shaders, apply_network_options, apply_software_rotate_filter,
+    apply_video_crop_filter, build_gapless_option, build_replaygain_options, interpolation_tscale,
+    interpolation_video_sync, take_screenshot,
 };
 use super::{
-    EngineState, EventHub, Renderer, detect_subtitle_font, set_buffering, sync_audio_analysis,
+    EngineState, EventHub, Renderer, RendererKind, detect_subtitle_font, set_buffering,
+    sync_audio_analysis,
 };
 use crate::frame::FrameExchange;
 
@@ -127,6 +130,7 @@ pub(super) fn handle_command(
             let _ = mpv.set_property("video-pan-y", 0.0f64);
             let _ = mpv.set_property("ab-loop-a", "no");
             let _ = mpv.set_property("ab-loop-b", "no");
+            let _ = mpv.command("vf", &["remove", "@lumina_rotate"]);
             let _ = mpv.command("vf", &["remove", "@lumina_hflip"]);
             let _ = mpv.command("vf", &["remove", "@lumina_vflip"]);
             // --- Video Crop, Export & Danmaku ---
@@ -137,13 +141,10 @@ pub(super) fn handle_command(
             // Session-scoped color adjustments remain active across files.
             apply_color_properties(mpv, state.video_adjustments, None);
 
-            let result = match start_position_secs.filter(|p| p.is_finite() && *p > 0.0) {
-                Some(position) => mpv.command(
-                    "loadfile",
-                    &[&path, "replace", "-1", &format!("start=+{position:.3}")],
-                ),
-                None => mpv.command("loadfile", &[&path, "replace"]),
-            };
+            let start_arg = start_position_secs
+                .filter(|p| p.is_finite() && *p > 0.0)
+                .map(|position| format!("start=+{position:.3}"));
+            let result = crate::loadfile_replace(mpv, &path, start_arg.as_deref());
             match result {
                 Ok(()) => {
                     // libmpv replaces the playlist entry immediately; remember
@@ -298,14 +299,24 @@ pub(super) fn handle_command(
                 mpv.set_property("sub-font-size", style.font_size as f64),
                 event_hub,
             );
-            report_command_result(
-                "secondary-sub-scale",
-                mpv.set_property("secondary-sub-scale", scale as f64),
-                event_hub,
-            );
             // --- Subtitle Study Tools ---
-            // Unknown properties on older libmpv warn in the log instead of
-            // surfacing a playback error or warning event.
+            // Unknown properties on older libmpv (e.g. libmpv 0.37) warn in the
+            // log instead of surfacing a playback error or warning event.
+            if let Err(err) = mpv.set_property("secondary-sub-scale", scale as f64) {
+                if matches!(
+                    err,
+                    libmpv2::Error::Raw(code)
+                        if code == sys::mpv_error_MPV_ERROR_PROPERTY_NOT_FOUND
+                ) {
+                    tracing::warn!(
+                        %err,
+                        property = "secondary-sub-scale",
+                        "libmpv does not support secondary subtitle property"
+                    );
+                } else {
+                    report_command_result("secondary-sub-scale", Err(err), event_hub);
+                }
+            }
             if let Err(err) =
                 mpv.set_property("secondary-sub-color", style.secondary_color.as_str())
             {
@@ -491,11 +502,20 @@ pub(super) fn handle_command(
         PlaybackCommand::SetVideoTransform(transform) => {
             let transform = transform.clamped();
             state.video_transform = transform;
-            report_command_result(
-                "video-rotate",
-                mpv.set_property("video-rotate", transform.rotation.degrees() as i64),
-                event_hub,
-            );
+            if renderer.kind() == RendererKind::Software {
+                report_command_result(
+                    "video-rotate",
+                    mpv.set_property("video-rotate", 0i64),
+                    event_hub,
+                );
+                apply_software_rotate_filter(mpv, transform.rotation, event_hub);
+            } else {
+                report_command_result(
+                    "video-rotate",
+                    mpv.set_property("video-rotate", transform.rotation.degrees() as i64),
+                    event_hub,
+                );
+            }
             report_command_result(
                 "video-aspect-override",
                 mpv.set_property("video-aspect-override", transform.aspect.mpv_value()),
@@ -531,11 +551,20 @@ pub(super) fn handle_command(
         }
         PlaybackCommand::SetDeinterlace(mode) => {
             state.video_deinterlace = mode;
-            report_command_result(
-                "deinterlace",
-                mpv.set_property("deinterlace", mode.as_mpv_value()),
-                event_hub,
-            );
+            let result = match mpv.set_property("deinterlace", mode.as_mpv_value()) {
+                Err(libmpv2::Error::Raw(code))
+                    if mode == DeinterlaceMode::Auto
+                        && (code == sys::mpv_error_MPV_ERROR_PROPERTY_FORMAT
+                            || code == sys::mpv_error_MPV_ERROR_INVALID_PARAMETER) =>
+                {
+                    // libmpv < 0.38 only supports boolean `deinterlace` ("yes"/"no");
+                    // fall back to "no" so progressive playback is unaffected.
+                    tracing::debug!("libmpv does not support deinterlace=auto; falling back to no");
+                    mpv.set_property("deinterlace", "no")
+                }
+                other => other,
+            };
+            report_command_result("deinterlace", result, event_hub);
             if state.media_loaded && state.has_video {
                 state.force_redraw = true;
             }

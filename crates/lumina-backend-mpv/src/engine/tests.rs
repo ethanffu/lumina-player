@@ -29,6 +29,69 @@ fn subtitle_font_detection_returns_installed_font() {
 }
 
 #[test]
+fn subtitle_font_resolution_falls_back_through_cjk_and_system_fonts() {
+    // Installed preferred font is preserved verbatim (trimmed).
+    assert_eq!(
+        resolve_subtitle_font(
+            "  Maple Mono NF CN  ",
+            |name| name == "Maple Mono NF CN",
+            || Some("Noto Sans CJK SC".to_string()),
+            || Some("DejaVu Sans".to_string()),
+        ),
+        "Maple Mono NF CN"
+    );
+
+    // Missing preferred font uses an installed CJK font when available.
+    assert_eq!(
+        resolve_subtitle_font(
+            "Definitely Not A Real Font 12345",
+            |_| false,
+            || Some("Source Han Sans CN".to_string()),
+            || Some("DejaVu Sans".to_string()),
+        ),
+        "Source Han Sans CN"
+    );
+
+    // Missing preferred font with empty :lang=zh falls back to known CJK names.
+    assert_eq!(
+        resolve_subtitle_font(
+            "Definitely Not A Real Font 12345",
+            |name| name == "WenQuanYi Micro Hei",
+            || None,
+            || Some("DejaVu Sans".to_string()),
+        ),
+        "WenQuanYi Micro Hei"
+    );
+
+    // Minimal Linux environment without CJK fonts falls back to a real system font.
+    assert_eq!(
+        resolve_subtitle_font(
+            "Definitely Not A Real Font 12345",
+            |_| false,
+            || None,
+            || Some("DejaVu Sans".to_string()),
+        ),
+        "DejaVu Sans"
+    );
+
+    // Last resort when fontconfig has zero fonts installed.
+    assert_eq!(
+        resolve_subtitle_font("Custom Missing Font", |_| false, || None, || None),
+        "Custom Missing Font"
+    );
+    assert_eq!(
+        resolve_subtitle_font("   ", |_| false, || None, || None),
+        "Noto Sans CJK SC"
+    );
+
+    assert_eq!(
+        first_font_family(b"\n, DejaVu Sans , DejaVu Sans Condensed\nLiberation Sans\n"),
+        Some("DejaVu Sans".to_string())
+    );
+    assert_eq!(first_font_family(b"  ,  \n"), None);
+}
+
+#[test]
 fn engine_config_from_config_copies_preferences() {
     let config = Config {
         hwdec: HwDecMode::VaApi,
@@ -364,12 +427,38 @@ fn video_crop_filter_generation_and_composition_labels() {
     .unwrap();
     assert!(zero.contains("w=1:h=1"));
 
-    // Crop is a labeled vf filter alongside independent flip labels.
+    // Crop is a labeled vf filter alongside independent flip and rotate labels.
     for filter in [auto, ratio235, ratio169, ratio43, custom] {
         assert!(filter.starts_with("@lumina_crop:"));
         assert_ne!(filter, "@lumina_hflip:hflip");
         assert_ne!(filter, "@lumina_vflip:vflip");
     }
+}
+
+#[test]
+fn software_rotate_filter_uses_independent_lavfi_label() {
+    use lumina_core::VideoRotation;
+
+    assert_eq!(build_software_rotate_filter(VideoRotation::Deg0), None);
+    assert_eq!(
+        build_software_rotate_filter(VideoRotation::Deg90),
+        Some("@lumina_rotate:lavfi=[transpose=1]")
+    );
+    assert_eq!(
+        build_software_rotate_filter(VideoRotation::Deg180),
+        Some("@lumina_rotate:lavfi=[hflip,vflip]")
+    );
+    assert_eq!(
+        build_software_rotate_filter(VideoRotation::Deg270),
+        Some("@lumina_rotate:lavfi=[transpose=2]")
+    );
+}
+
+#[test]
+fn loadfile_index_arg_matches_mpv_api_version() {
+    assert!(!crate::loadfile_uses_index_arg((2 << 16) | 2));
+    assert!(crate::loadfile_uses_index_arg((2 << 16) | 3));
+    assert!(crate::loadfile_uses_index_arg((2 << 16) | 6));
 }
 
 #[test]
