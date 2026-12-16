@@ -116,6 +116,11 @@ pub struct PlayerSnapshot {
     pub title: String,
     pub position: f64,
     pub duration: f64,
+    /// Optional track range start within the underlying media file (CUE sheets).
+    pub track_range_start: Option<f64>,
+    /// Optional track range end within the underlying media file. `None` means
+    /// the track runs to the end of the file.
+    pub track_range_end: Option<f64>,
     pub volume: f64,
     pub muted: bool,
     pub speed: f64,
@@ -190,6 +195,8 @@ impl Default for PlayerSnapshot {
             title: String::new(),
             position: 0.0,
             duration: 0.0,
+            track_range_start: None,
+            track_range_end: None,
             volume: 100.0,
             muted: false,
             speed: 1.0,
@@ -248,6 +255,65 @@ impl Default for PlayerSnapshot {
 }
 
 impl PlayerSnapshot {
+    /// Track-relative playback position for display.
+    ///
+    /// Returns [`Self::position`] unchanged for ordinary files. For ranged
+    /// tracks the position is offset by the range start and clamped to the
+    /// active range (or to the file duration when the range is open-ended).
+    pub fn display_position(&self) -> f64 {
+        let Some(start) = self.track_range_start else {
+            return self.position;
+        };
+        let relative = (self.position - start).max(0.0);
+        if let Some(end) = self.track_range_end {
+            relative.min((end - start).max(0.0))
+        } else if self.duration.is_finite() && self.duration > 0.0 {
+            relative.min((self.duration - start).max(0.0))
+        } else {
+            relative
+        }
+    }
+
+    /// Track-relative duration for display.
+    ///
+    /// Returns [`Self::duration`] unchanged for ordinary files. For ranged
+    /// tracks the duration is measured from the range start to the range end
+    /// (falling back to the backing file duration for open-ended tracks).
+    pub fn display_duration(&self) -> f64 {
+        let Some(start) = self.track_range_start else {
+            return self.duration;
+        };
+        let end = self.track_range_end.unwrap_or(self.duration);
+        (end - start).max(0.0)
+    }
+
+    /// Map a track-relative seek position to an absolute position within the
+    /// underlying media file, clamped to the active range and file duration.
+    pub fn display_to_absolute_position(&self, rel_secs: f64) -> f64 {
+        let Some(start) = self.track_range_start else {
+            if !rel_secs.is_finite() {
+                return 0.0;
+            }
+            let mut target = rel_secs.max(0.0);
+            if self.duration.is_finite() && self.duration > 0.0 {
+                target = target.min(self.duration);
+            }
+            return target;
+        };
+        let lower = start.max(0.0);
+        if !rel_secs.is_finite() {
+            return lower;
+        }
+        let mut target = (start + rel_secs.max(0.0)).max(lower);
+        if let Some(end) = self.track_range_end.filter(|end| end.is_finite()) {
+            target = target.min(end);
+        }
+        if self.duration.is_finite() && self.duration > 0.0 {
+            target = target.min(self.duration);
+        }
+        target.max(lower)
+    }
+
     /// Progress fraction in `0.0..=1.0`.
     pub fn progress(&self) -> f32 {
         if self.duration > 0.0 {

@@ -146,8 +146,12 @@ impl PlayerState {
 
     /// Configure the active CUE track range for the currently loading item.
     pub fn set_playback_range(&mut self, start_secs: Option<f64>, end_secs: Option<f64>) {
-        self.active_start_secs = start_secs.filter(|value| value.is_finite());
-        self.active_end_secs = end_secs.filter(|value| value.is_finite() && *value > 0.0);
+        let start = start_secs.filter(|value| value.is_finite());
+        let end = end_secs.filter(|value| value.is_finite() && *value > 0.0);
+        self.active_start_secs = start;
+        self.active_end_secs = end;
+        self.snapshot.track_range_start = start;
+        self.snapshot.track_range_end = end;
         self.range_end_reached = false;
     }
 
@@ -186,17 +190,30 @@ impl PlayerState {
         start_position: Option<f64>,
     ) -> PlaybackCommand {
         let start = start_position.filter(|p| p.is_finite() && *p > 0.0);
-        let ranged_title = self
+        let ranged_item = self
             .playlist
             .current()
             .filter(|item| item.has_playback_range())
+            .cloned();
+        let ranged_title = ranged_item
+            .as_ref()
             .map(|item| item.title.clone())
             .filter(|title| !title.trim().is_empty());
+        let track_range_start = ranged_item
+            .as_ref()
+            .and_then(|item| item.start_secs)
+            .filter(|value| value.is_finite());
+        let track_range_end = ranged_item
+            .as_ref()
+            .and_then(|item| item.end_secs)
+            .filter(|value| value.is_finite() && *value > 0.0);
         self.snapshot.status = PlaybackStatus::Loading;
         self.snapshot.title = ranged_title.unwrap_or_else(|| title_from_source(&source));
         self.snapshot.source = Some(source.clone());
         self.snapshot.position = start.unwrap_or(0.0);
         self.snapshot.duration = 0.0;
+        self.snapshot.track_range_start = track_range_start;
+        self.snapshot.track_range_end = track_range_end;
         self.snapshot.buffering = false;
         self.snapshot.buffering_percent = None;
         self.snapshot.audio_tracks.clear();

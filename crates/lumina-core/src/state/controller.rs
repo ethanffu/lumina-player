@@ -368,6 +368,8 @@ impl PlaybackController {
         snapshot.title = String::new();
         snapshot.position = 0.0;
         snapshot.duration = 0.0;
+        snapshot.track_range_start = None;
+        snapshot.track_range_end = None;
         snapshot.buffering = false;
         snapshot.buffering_percent = None;
         snapshot.audio_tracks.clear();
@@ -904,6 +906,14 @@ impl PlaybackController {
             ControllerEvent::StateChanged,
             ControllerEvent::Osd(format!("Seek {}", format_duration(target))),
         ]
+    }
+
+    pub fn seek_track_relative(&mut self, seconds: f64) -> Vec<ControllerEvent> {
+        if self.state.snapshot.source.is_none() || !seconds.is_finite() {
+            return Vec::new();
+        }
+        let target = self.state.snapshot.display_to_absolute_position(seconds);
+        self.seek_absolute(target)
     }
 
     pub fn seek_relative(&mut self, delta_secs: f64) -> Vec<ControllerEvent> {

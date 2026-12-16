@@ -233,6 +233,93 @@ fn snapshot_badges() {
     assert_eq!(snapshot.hwdec_badge(), "VULKAN");
 }
 
+#[test]
+fn snapshot_display_helpers_clamp_bounded_track_boundaries() {
+    let mut snapshot = PlayerSnapshot {
+        position: 90.0,
+        duration: 240.0,
+        track_range_start: Some(60.0),
+        track_range_end: Some(120.0),
+        ..PlayerSnapshot::default()
+    };
+    assert_eq!(snapshot.display_position(), 30.0);
+    assert_eq!(snapshot.display_duration(), 60.0);
+    assert_eq!(snapshot.display_to_absolute_position(0.0), 60.0);
+    assert_eq!(snapshot.display_to_absolute_position(30.0), 90.0);
+    assert_eq!(snapshot.display_to_absolute_position(60.0), 120.0);
+
+    snapshot.position = 40.0;
+    assert_eq!(snapshot.display_position(), 0.0);
+    snapshot.position = 60.0;
+    assert_eq!(snapshot.display_position(), 0.0);
+    snapshot.position = 120.0;
+    assert_eq!(snapshot.display_position(), 60.0);
+    snapshot.position = 150.0;
+    assert_eq!(snapshot.display_position(), 60.0);
+    assert_eq!(snapshot.display_to_absolute_position(-15.0), 60.0);
+    assert_eq!(snapshot.display_to_absolute_position(150.0), 120.0);
+    assert_eq!(snapshot.display_to_absolute_position(f64::NAN), 60.0);
+}
+
+#[test]
+fn snapshot_display_helpers_handle_open_ended_final_track() {
+    let mut snapshot = PlayerSnapshot {
+        position: 170.0,
+        duration: 240.0,
+        track_range_start: Some(150.0),
+        track_range_end: None,
+        ..PlayerSnapshot::default()
+    };
+    assert_eq!(snapshot.display_position(), 20.0);
+    assert_eq!(snapshot.display_duration(), 90.0);
+    assert_eq!(snapshot.display_to_absolute_position(30.0), 180.0);
+    assert_eq!(snapshot.display_to_absolute_position(100.0), 240.0);
+    snapshot.position = 140.0;
+    assert_eq!(snapshot.display_position(), 0.0);
+    snapshot.position = 260.0;
+    assert_eq!(snapshot.display_position(), 90.0);
+}
+
+#[test]
+fn snapshot_display_helpers_handle_unknown_duration() {
+    let mut snapshot = PlayerSnapshot {
+        position: 100.0,
+        duration: 0.0,
+        track_range_start: Some(60.0),
+        track_range_end: Some(120.0),
+        ..PlayerSnapshot::default()
+    };
+    assert_eq!(snapshot.display_position(), 40.0);
+    assert_eq!(snapshot.display_duration(), 60.0);
+    assert_eq!(snapshot.display_to_absolute_position(10.0), 70.0);
+    assert_eq!(snapshot.display_to_absolute_position(100.0), 120.0);
+    snapshot.position = 150.0;
+    assert_eq!(snapshot.display_position(), 60.0);
+
+    snapshot.track_range_start = Some(150.0);
+    snapshot.track_range_end = None;
+    snapshot.position = 170.0;
+    assert_eq!(snapshot.display_duration(), 0.0);
+    assert_eq!(snapshot.display_position(), 20.0);
+    assert_eq!(snapshot.display_to_absolute_position(30.0), 180.0);
+}
+
+#[test]
+fn snapshot_display_helpers_preserve_ordinary_file_parity() {
+    let snapshot = PlayerSnapshot {
+        position: 42.5,
+        duration: 120.0,
+        ..PlayerSnapshot::default()
+    };
+    assert_eq!(snapshot.track_range_start, None);
+    assert_eq!(snapshot.track_range_end, None);
+    assert_eq!(snapshot.display_position(), 42.5);
+    assert_eq!(snapshot.display_duration(), 120.0);
+    assert_eq!(snapshot.display_to_absolute_position(30.0), 30.0);
+    assert_eq!(snapshot.display_to_absolute_position(-5.0), 0.0);
+    assert_eq!(snapshot.display_to_absolute_position(999.0), 120.0);
+}
+
 // ------------------------------------------------------------------
 // State machine (pure)
 // ------------------------------------------------------------------
@@ -5128,6 +5215,220 @@ fn cue_seek_and_restart_are_constrained_to_active_range() {
     h.controller.previous_track();
     assert_eq!(h.take_command(), Some(PlaybackCommand::SeekAbsolute(60.0)));
     assert_eq!(h.controller.snapshot().position, 60.0);
+}
+
+#[test]
+fn cue_track_range_snapshot_populates_on_load_switch_and_clears_on_reset() {
+    let source = MediaSource::Uri("https://x/album.flac".into());
+    let items = vec![
+        PlaylistItem {
+            source: source.clone(),
+            title: "Track One".into(),
+            duration_secs: Some(20.0),
+            start_secs: Some(10.0),
+            end_secs: Some(30.0),
+        },
+        PlaylistItem {
+            source,
+            title: "Track Two".into(),
+            duration_secs: None,
+            start_secs: Some(40.0),
+            end_secs: None,
+        },
+    ];
+    let mut h = Harness::new(config());
+    h.controller.open_resolved_items(items, false);
+    let _ = h.drain_commands();
+    assert_eq!(h.controller.snapshot().track_range_start, Some(10.0));
+    assert_eq!(h.controller.snapshot().track_range_end, Some(30.0));
+    assert_eq!(h.controller.snapshot().display_duration(), 20.0);
+
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("album", 120.0, false)));
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 25.0,
+            duration: 120.0,
+        });
+    assert_eq!(h.controller.snapshot().display_position(), 15.0);
+
+    h.controller.play_index(1);
+    let _ = h.drain_commands();
+    assert_eq!(h.controller.snapshot().track_range_start, Some(40.0));
+    assert_eq!(h.controller.snapshot().track_range_end, None);
+
+    h.controller.clear_playlist();
+    assert_eq!(h.controller.snapshot().track_range_start, None);
+    assert_eq!(h.controller.snapshot().track_range_end, None);
+    assert_eq!(h.controller.snapshot().display_position(), 0.0);
+    assert_eq!(h.controller.snapshot().display_duration(), 0.0);
+}
+
+#[test]
+fn begin_load_populates_track_range_from_active_playlist_item() {
+    let mut state = PlayerState::new(&config());
+    state.playlist_mut().set_items(vec![PlaylistItem {
+        source: MediaSource::Uri("https://x/track".into()),
+        title: "Track".into(),
+        duration_secs: Some(60.0),
+        start_secs: Some(60.0),
+        end_secs: Some(120.0),
+    }]);
+    let _ = state.playlist_mut().select(0);
+    state.begin_load(MediaSource::Uri("https://x/track".into()), Some(60.0));
+    assert_eq!(state.snapshot().track_range_start, Some(60.0));
+    assert_eq!(state.snapshot().track_range_end, Some(120.0));
+    state.set_playback_range(Some(30.0), None);
+    assert_eq!(state.snapshot().track_range_start, Some(30.0));
+    assert_eq!(state.snapshot().track_range_end, None);
+}
+
+#[test]
+fn seek_track_relative_maps_bounded_range_to_absolute_seek() {
+    let mut h = Harness::new(config());
+    h.controller.open_resolved_items(
+        vec![PlaylistItem {
+            source: MediaSource::Uri("https://x/album.flac".into()),
+            title: "Track Two".into(),
+            duration_secs: Some(60.0),
+            start_secs: Some(60.0),
+            end_secs: Some(120.0),
+        }],
+        false,
+    );
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "full album",
+            240.0,
+            false,
+        )));
+    let _ = h.drain_commands();
+
+    let events = h.controller.seek_track_relative(-10.0);
+    assert!(events.contains(&ControllerEvent::StateChanged));
+    assert_eq!(h.take_command(), Some(PlaybackCommand::SeekAbsolute(60.0)));
+    assert_eq!(h.controller.snapshot().position, 60.0);
+
+    h.controller.seek_track_relative(40.0);
+    assert_eq!(h.take_command(), Some(PlaybackCommand::SeekAbsolute(100.0)));
+    assert_eq!(h.controller.snapshot().position, 100.0);
+
+    h.controller.seek_track_relative(999.0);
+    assert_eq!(h.take_command(), Some(PlaybackCommand::SeekAbsolute(120.0)));
+    assert_eq!(h.controller.snapshot().position, 120.0);
+
+    assert!(h.controller.seek_track_relative(f64::NAN).is_empty());
+    assert!(h.controller.seek_track_relative(f64::INFINITY).is_empty());
+    assert_eq!(h.take_command(), None);
+}
+
+#[test]
+fn seek_track_relative_handles_open_ended_and_unknown_duration_tracks() {
+    let mut open = Harness::new(config());
+    open.controller.open_resolved_items(
+        vec![PlaylistItem {
+            source: MediaSource::Uri("https://x/album.flac".into()),
+            title: "Final Track".into(),
+            duration_secs: None,
+            start_secs: Some(150.0),
+            end_secs: None,
+        }],
+        false,
+    );
+    let _ = open.drain_commands();
+    open.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("album", 240.0, false)));
+    let _ = open.drain_commands();
+
+    open.controller.seek_track_relative(30.0);
+    assert_eq!(
+        open.take_command(),
+        Some(PlaybackCommand::SeekAbsolute(180.0))
+    );
+    assert_eq!(open.controller.snapshot().position, 180.0);
+    open.controller.seek_track_relative(999.0);
+    assert_eq!(
+        open.take_command(),
+        Some(PlaybackCommand::SeekAbsolute(240.0))
+    );
+
+    let mut unknown = Harness::new(config());
+    unknown.controller.open_resolved_items(
+        vec![PlaylistItem {
+            source: MediaSource::Uri("https://x/unknown.flac".into()),
+            title: "Bounded Unknown".into(),
+            duration_secs: None,
+            start_secs: Some(60.0),
+            end_secs: Some(120.0),
+        }],
+        false,
+    );
+    let _ = unknown.drain_commands();
+    unknown
+        .controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("album", 0.0, false)));
+    let _ = unknown.drain_commands();
+    assert_eq!(unknown.controller.snapshot().duration, 0.0);
+    unknown.controller.seek_track_relative(30.0);
+    assert_eq!(
+        unknown.take_command(),
+        Some(PlaybackCommand::SeekAbsolute(90.0))
+    );
+    unknown.controller.seek_track_relative(999.0);
+    assert_eq!(
+        unknown.take_command(),
+        Some(PlaybackCommand::SeekAbsolute(120.0))
+    );
+
+    let mut open_unknown = Harness::new(config());
+    open_unknown.controller.open_resolved_items(
+        vec![PlaylistItem {
+            source: MediaSource::Uri("https://x/open-unknown.flac".into()),
+            title: "Open Unknown".into(),
+            duration_secs: None,
+            start_secs: Some(60.0),
+            end_secs: None,
+        }],
+        false,
+    );
+    let _ = open_unknown.drain_commands();
+    open_unknown
+        .controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("album", 0.0, false)));
+    let _ = open_unknown.drain_commands();
+    assert_eq!(open_unknown.controller.snapshot().display_duration(), 0.0);
+    open_unknown.controller.seek_track_relative(30.0);
+    assert_eq!(
+        open_unknown.take_command(),
+        Some(PlaybackCommand::SeekAbsolute(90.0))
+    );
+    assert_eq!(open_unknown.controller.snapshot().position, 90.0);
+}
+
+#[test]
+fn seek_track_relative_matches_absolute_seek_for_ordinary_files() {
+    let mut h = Harness::new(config());
+    assert!(h.controller.seek_track_relative(10.0).is_empty());
+    assert_eq!(h.take_command(), None);
+
+    h.controller
+        .load_playlist_and_play(vec![MediaSource::Uri("https://x/movie.mp4".into())], 0);
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("movie", 120.0, true)));
+    let _ = h.drain_commands();
+    assert_eq!(h.controller.snapshot().track_range_start, None);
+    assert_eq!(h.controller.snapshot().track_range_end, None);
+
+    let events = h.controller.seek_track_relative(42.0);
+    assert!(events.contains(&ControllerEvent::StateChanged));
+    assert_eq!(h.take_command(), Some(PlaybackCommand::SeekAbsolute(42.0)));
+    assert_eq!(h.controller.snapshot().position, 42.0);
+    h.controller.seek_track_relative(999.0);
+    assert_eq!(h.take_command(), Some(PlaybackCommand::SeekAbsolute(120.0)));
+    assert_eq!(h.controller.snapshot().position, 120.0);
 }
 
 #[test]
