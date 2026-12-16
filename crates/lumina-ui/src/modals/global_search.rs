@@ -16,13 +16,33 @@ impl GlobalSearchResults {
     }
 }
 
-fn kind_label(locale: Locale, kind: GlobalSearchKind) -> &'static str {
+fn kind_key(kind: GlobalSearchKind) -> Key {
     match kind {
-        GlobalSearchKind::Queue => i18n::translate(locale, Key::GlobalSearchQueue),
-        GlobalSearchKind::Library => i18n::translate(locale, Key::GlobalSearchLibrary),
-        GlobalSearchKind::Favorite => i18n::translate(locale, Key::GlobalSearchFavorites),
-        GlobalSearchKind::History => i18n::translate(locale, Key::GlobalSearchHistory),
-        GlobalSearchKind::SavedPlaylist => i18n::translate(locale, Key::GlobalSearchPlaylistKind),
+        GlobalSearchKind::Queue => Key::GlobalSearchQueue,
+        GlobalSearchKind::Library => Key::GlobalSearchLibrary,
+        GlobalSearchKind::Favorite => Key::GlobalSearchFavorites,
+        GlobalSearchKind::History => Key::GlobalSearchHistory,
+        GlobalSearchKind::SavedPlaylist => Key::GlobalSearchPlaylistKind,
+    }
+}
+
+fn kind_label(locale: Locale, kind: GlobalSearchKind) -> &'static str {
+    i18n::translate(locale, kind_key(kind))
+}
+
+const GLOBAL_SEARCH_FILTERS: [Option<GlobalSearchKind>; 6] = [
+    None,
+    Some(GlobalSearchKind::Queue),
+    Some(GlobalSearchKind::Library),
+    Some(GlobalSearchKind::Favorite),
+    Some(GlobalSearchKind::History),
+    Some(GlobalSearchKind::SavedPlaylist),
+];
+
+fn filter_label(locale: Locale, filter: Option<GlobalSearchKind>) -> &'static str {
+    match filter {
+        None => i18n::translate(locale, Key::All),
+        Some(kind) => kind_label(locale, kind),
     }
 }
 
@@ -36,37 +56,27 @@ pub(crate) fn render_global_search(
     let hits = modal.results.filtered_hits(modal.filter);
     let selected = modal.selected.min(hits.len().saturating_sub(1));
 
-    let filters = [
-        (None, Key::All),
-        (Some(GlobalSearchKind::Queue), Key::GlobalSearchQueue),
-        (Some(GlobalSearchKind::Library), Key::GlobalSearchLibrary),
-        (Some(GlobalSearchKind::Favorite), Key::GlobalSearchFavorites),
-        (Some(GlobalSearchKind::History), Key::GlobalSearchHistory),
-        (
-            Some(GlobalSearchKind::SavedPlaylist),
-            Key::GlobalSearchSaved,
-        ),
-    ]
-    .into_iter()
-    .enumerate()
-    .map(|(index, (kind, key))| {
-        let active = modal.filter == kind;
-        choice_button(
-            ("global-search-filter", index),
-            i18n::translate(locale, key),
-            active,
-            palette,
-        )
-        .on_click(cx.listener(move |this, _, _, cx| {
-            if let Some(Modal::GlobalSearch(modal)) = &mut this.modal {
-                modal.filter = kind;
-                modal.selected = 0;
-                modal.scroll_handle.scroll_to_item(0);
-            }
-            cx.notify();
-        }))
-    })
-    .collect::<Vec<_>>();
+    let filters = GLOBAL_SEARCH_FILTERS
+        .into_iter()
+        .enumerate()
+        .map(|(index, kind)| {
+            let active = modal.filter == kind;
+            choice_button(
+                ("global-search-filter", index),
+                filter_label(locale, kind),
+                active,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(Modal::GlobalSearch(modal)) = &mut this.modal {
+                    modal.filter = kind;
+                    modal.selected = 0;
+                    modal.scroll_handle.scroll_to_item(0);
+                }
+                cx.notify();
+            }))
+        })
+        .collect::<Vec<_>>();
 
     let rows = if hits.is_empty() {
         div()
@@ -436,6 +446,33 @@ mod tests {
             media_kind: None,
             duration_secs: None,
         }
+    }
+
+    #[test]
+    fn all_search_kind_labels_are_localized_and_match_filter_labels() {
+        let expected = [
+            (GlobalSearchKind::Queue, "Queue", "队列"),
+            (GlobalSearchKind::Library, "Library", "媒体库"),
+            (GlobalSearchKind::Favorite, "Favorites", "收藏"),
+            (GlobalSearchKind::History, "History", "历史"),
+            (GlobalSearchKind::SavedPlaylist, "Playlist", "播放列表"),
+        ];
+        for (kind, en, zh) in expected {
+            assert_eq!(kind_label(Locale::En, kind), en);
+            assert_eq!(kind_label(Locale::ZhCn, kind), zh);
+            for locale in Locale::ALL {
+                let label = kind_label(locale, kind);
+                assert!(!label.trim().is_empty());
+                assert_eq!(filter_label(locale, Some(kind)), label);
+            }
+        }
+        for locale in Locale::ALL {
+            assert_eq!(
+                filter_label(locale, None),
+                i18n::translate(locale, Key::All)
+            );
+        }
+        assert!(GLOBAL_SEARCH_FILTERS.contains(&Some(GlobalSearchKind::SavedPlaylist)));
     }
 
     #[test]

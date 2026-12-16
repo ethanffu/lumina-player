@@ -21,11 +21,21 @@ pub(crate) fn render_settings(
             .on_click(cx.listener(move |this, _, _, cx| {
                 let refreshed_stats =
                     (tab == SettingsTab::Stats).then(|| this.controller.playback_stats());
-                if let Some(Modal::Settings(settings)) = &mut this.modal {
-                    switch_settings_tab(&mut settings.tab, &mut settings.confirm_reset_stats, tab);
+                let refresh_audio = if let Some(Modal::Settings(settings)) = &mut this.modal {
+                    let refresh_audio = switch_settings_tab(
+                        &mut settings.tab,
+                        &mut settings.confirm_reset_stats,
+                        tab,
+                    );
                     if let Some(stats) = refreshed_stats {
                         settings.cached_stats = stats;
                     }
+                    refresh_audio
+                } else {
+                    false
+                };
+                if refresh_audio {
+                    let _ = this.controller.refresh_audio_devices();
                 }
                 cx.notify();
             }))
@@ -938,15 +948,19 @@ impl PlayerView {
 }
 
 /// Switch the active Settings tab without disturbing unsaved draft fields.
+/// Returns true when the transition enters the Audio tab and should refresh
+/// the audio output device list.
 pub(crate) fn switch_settings_tab(
     current: &mut SettingsTab,
     confirm_reset_stats: &mut bool,
     target: SettingsTab,
-) {
+) -> bool {
+    let entered_audio = *current != SettingsTab::Audio && target == SettingsTab::Audio;
     *current = target;
     if target != SettingsTab::Stats {
         *confirm_reset_stats = false;
     }
+    entered_audio
 }
 
 /// Normalize an audio output device draft; empty or `auto` selects system default.
@@ -1116,17 +1130,28 @@ mod tests {
     fn settings_tab_switch_preserves_stats_confirmation_only_on_stats() {
         let mut tab = SettingsTab::Playback;
         let mut confirm_reset_stats = true;
-        switch_settings_tab(&mut tab, &mut confirm_reset_stats, SettingsTab::Video);
+        let entered_audio =
+            switch_settings_tab(&mut tab, &mut confirm_reset_stats, SettingsTab::Video);
         assert_eq!(tab, SettingsTab::Video);
         assert!(!confirm_reset_stats);
+        assert!(!entered_audio);
         confirm_reset_stats = true;
-        switch_settings_tab(&mut tab, &mut confirm_reset_stats, SettingsTab::Audio);
+        let entered_audio =
+            switch_settings_tab(&mut tab, &mut confirm_reset_stats, SettingsTab::Audio);
         assert_eq!(tab, SettingsTab::Audio);
         assert!(!confirm_reset_stats);
+        assert!(entered_audio);
         confirm_reset_stats = true;
-        switch_settings_tab(&mut tab, &mut confirm_reset_stats, SettingsTab::Stats);
+        let entered_audio =
+            switch_settings_tab(&mut tab, &mut confirm_reset_stats, SettingsTab::Audio);
+        assert_eq!(tab, SettingsTab::Audio);
+        assert!(!entered_audio);
+        confirm_reset_stats = true;
+        let entered_audio =
+            switch_settings_tab(&mut tab, &mut confirm_reset_stats, SettingsTab::Stats);
         assert_eq!(tab, SettingsTab::Stats);
         assert!(confirm_reset_stats);
+        assert!(!entered_audio);
     }
 
     #[test]
@@ -1150,7 +1175,9 @@ mod tests {
         assert_eq!(manage_shaders_settings_tab(), SettingsTab::Video);
         let mut tab = SettingsTab::Playback;
         let mut confirm = true;
-        switch_settings_tab(&mut tab, &mut confirm, manage_shaders_settings_tab());
+        let entered_audio =
+            switch_settings_tab(&mut tab, &mut confirm, manage_shaders_settings_tab());
         assert_eq!(tab, SettingsTab::Video);
+        assert!(!entered_audio);
     }
 }

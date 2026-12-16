@@ -99,6 +99,8 @@ fn eq_preset_label(locale: crate::i18n::Locale, preset: AudioEqPreset) -> &'stat
     i18n::eq_preset_label(locale, preset)
 }
 
+const DANMAKU_MENU_HEADER: Key = Key::Danmaku;
+
 fn sleep_timer_can_extend(mode: SleepTimerMode) -> bool {
     matches!(mode, SleepTimerMode::Duration { .. })
 }
@@ -1120,7 +1122,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
             ));
 
             // --- Video Crop, Export & Danmaku ---
-            rows.push(menu_header(i18n::translate(locale, Key::DanmakuOverlay)));
+            rows.push(menu_header(i18n::translate(locale, DANMAKU_MENU_HEADER)));
             rows.push(
                 div()
                     .mx(px(4.))
@@ -2357,7 +2359,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     .into_any_element(),
             );
 
-            rows.push(menu_header(i18n::translate(locale, Key::Danmaku)));
+            rows.push(menu_header(i18n::translate(locale, DANMAKU_MENU_HEADER)));
             rows.push(
                 div()
                     .mx(px(4.))
@@ -2736,5 +2738,20 @@ mod tests {
         }));
         assert!(!sleep_timer_can_extend(SleepTimerMode::EndOfFile));
         assert!(!sleep_timer_can_extend(SleepTimerMode::Off));
+    }
+
+    #[test]
+    fn danmaku_menu_header_and_settings_label_are_localized() {
+        assert_eq!(DANMAKU_MENU_HEADER, Key::Danmaku);
+        for locale in crate::i18n::Locale::ALL {
+            let menu = i18n::translate(locale, DANMAKU_MENU_HEADER);
+            let overlay = i18n::translate(locale, Key::DanmakuOverlay);
+            assert!(!menu.trim().is_empty());
+            assert!(!overlay.trim().is_empty());
+        }
+        assert_eq!(
+            i18n::translate(crate::i18n::Locale::ZhCn, DANMAKU_MENU_HEADER),
+            "弹幕"
+        );
     }
 }
