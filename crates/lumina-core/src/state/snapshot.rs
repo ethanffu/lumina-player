@@ -179,6 +179,12 @@ pub struct PlayerSnapshot {
     // --- Subtitle Study Tools ---
     /// Sentence Repeat (`Alt+R`) is looping the active subtitle cue.
     pub sentence_repeat: bool,
+    /// Latest live subtitle text reported by the backend (`sub-text`).
+    pub live_subtitle_text: Option<String>,
+    /// Latest live subtitle cue start in media seconds (`sub-start`).
+    pub live_subtitle_start_secs: Option<f64>,
+    /// Latest live subtitle cue end in media seconds (`sub-end`).
+    pub live_subtitle_end_secs: Option<f64>,
     // --- Video Crop, Export & Danmaku ---
     /// Active video crop mode (`@lumina_crop` filter).
     pub video_crop: crate::backend::VideoCropMode,
@@ -246,6 +252,9 @@ impl Default for PlayerSnapshot {
             is_favorite: false,
             // --- Subtitle Study Tools ---
             sentence_repeat: false,
+            live_subtitle_text: None,
+            live_subtitle_start_secs: None,
+            live_subtitle_end_secs: None,
             // --- Video Crop, Export & Danmaku ---
             video_crop: crate::backend::VideoCropMode::Off,
             // --- Profiles & Workflow ---

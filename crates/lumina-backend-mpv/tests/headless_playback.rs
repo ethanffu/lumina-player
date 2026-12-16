@@ -95,6 +95,57 @@ fn generate_test_video(path: &Path) {
     );
 }
 
+fn generate_subtitle_video(path: &Path, subtitle: &Path) {
+    let status = ffmpeg_command()
+        .args([
+            "-nostdin",
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=4:size=160x90:rate=10",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=4",
+            "-i",
+        ])
+        .arg(subtitle)
+        .args([
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a:0",
+            "-map",
+            "2:0",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "64k",
+            "-c:s",
+            "srt",
+            "-disposition:s:0",
+            "default",
+            "-shortest",
+        ])
+        .arg(path)
+        .status()
+        .expect("failed to run ffmpeg");
+    assert!(
+        status.success(),
+        "ffmpeg failed to generate {}",
+        path.display()
+    );
+}
+
 fn generate_chaptered_video(path: &Path) {
     let metadata_path = path.with_extension("ffmetadata");
     std::fs::write(
@@ -2209,5 +2260,71 @@ fn same_file_cue_style_seeks_resume_without_reloading() {
     .expect("playing state after resume");
     wait_for_seek_without_reload(3.8, 5.8, "paused resume jump");
 
+    backend.shutdown();
+}
+
+#[test]
+fn embedded_subtitle_emits_live_cue_events_from_muxed_mkv() {
+    init_tracing();
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let subtitle = dir.path().join("cue_source.srt");
+    std::fs::write(
+        &subtitle,
+        "1\n00:00:00,400 --> 00:00:02,400\nEmbedded live cue\n",
+    )
+    .unwrap();
+    let video = dir.path().join("muxed.mkv");
+    generate_subtitle_video(&video, &subtitle);
+    std::fs::remove_file(&subtitle).unwrap();
+
+    let mut engine_config = headless_engine_config(&Config::default());
+    engine_config.initial_viewport = (160, 90);
+    engine_config.force_software_renderer = true;
+    let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
+    let events = backend.subscribe_events();
+    load(&backend, &video, None);
+
+    let cue = wait_for_event(&events, Duration::from_secs(10), |event| {
+        matches!(
+            event,
+            PlaybackEvent::ActiveSubtitleCueChanged {
+                text: Some(text),
+                start_secs: Some(start),
+                end_secs: Some(end),
+            } if text.contains("Embedded live cue")
+                && (*start - 0.4).abs() < 0.2
+                && (*end - 2.4).abs() < 0.2
+        )
+    })
+    .expect("ActiveSubtitleCueChanged for embedded MKV subtitle");
+    match cue {
+        PlaybackEvent::ActiveSubtitleCueChanged {
+            text,
+            start_secs,
+            end_secs,
+        } => {
+            assert_eq!(text.as_deref(), Some("Embedded live cue"));
+            assert!((start_secs.unwrap() - 0.4).abs() < 0.2);
+            assert!((end_secs.unwrap() - 2.4).abs() < 0.2);
+        }
+        other => panic!("unexpected cue event: {other:?}"),
+    }
+
+    // When the cue leaves the screen the backend clears all cue fields.
+    wait_for_event(&events, Duration::from_secs(8), |event| {
+        matches!(
+            event,
+            PlaybackEvent::ActiveSubtitleCueChanged {
+                text: None,
+                start_secs: None,
+                end_secs: None,
+            }
+        )
+    })
+    .expect("ActiveSubtitleCueChanged clear after cue end");
     backend.shutdown();
 }

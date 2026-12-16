@@ -13,7 +13,8 @@ use super::filters::{apply_audio_eq_filter, apply_audio_norm_filter, apply_color
 use super::{EngineState, EventHub, sync_audio_analysis};
 use super::{
     OBS_AUDIO_DEVICE, OBS_CACHE_BUFFERING, OBS_CHAPTER, OBS_DURATION, OBS_EOF_REACHED, OBS_MUTE,
-    OBS_PAUSE, OBS_PAUSED_FOR_CACHE, OBS_SPEED, OBS_TIME_POS, OBS_VOLUME, set_buffering,
+    OBS_PAUSE, OBS_PAUSED_FOR_CACHE, OBS_SPEED, OBS_SUB_END, OBS_SUB_START, OBS_SUB_TEXT,
+    OBS_TIME_POS, OBS_VOLUME, set_buffering,
 };
 
 /// Read an `MPV_FORMAT_FLAG` property into a 4-byte `c_int`. libmpv's
@@ -196,6 +197,24 @@ fn property_f64(data: *mut c_void) -> Option<f64> {
     Some(unsafe { *(data as *const f64) })
 }
 
+fn property_string(data: *mut c_void) -> Option<String> {
+    if data.is_null() {
+        return None;
+    }
+    // SAFETY: for MPV_FORMAT_STRING event data points to an event-owned
+    // `char*` holding a NUL-terminated C string.
+    let ptr = unsafe { *(data as *const *const c_char) };
+    if ptr.is_null() {
+        return None;
+    }
+    // SAFETY: non-null C string from the current mpv event.
+    Some(
+        unsafe { CStr::from_ptr(ptr) }
+            .to_string_lossy()
+            .into_owned(),
+    )
+}
+
 fn property_i64(data: *mut c_void) -> Option<i64> {
     if data.is_null() {
         return None;
@@ -310,6 +329,54 @@ fn handle_property_change(
         OBS_AUDIO_DEVICE if property.format == sys::mpv_format_MPV_FORMAT_STRING => {
             refresh_audio_devices(mpv, state, event_hub, false);
         }
+        OBS_SUB_TEXT
+            if matches!(
+                property.format,
+                sys::mpv_format_MPV_FORMAT_STRING | sys::mpv_format_MPV_FORMAT_NONE
+            ) =>
+        {
+            if !state.media_loaded {
+                return;
+            }
+            let text = if property.format == sys::mpv_format_MPV_FORMAT_STRING {
+                property_string(property.data)
+            } else {
+                None
+            };
+            state.set_live_subtitle_text(text, event_hub);
+        }
+        OBS_SUB_START
+            if matches!(
+                property.format,
+                sys::mpv_format_MPV_FORMAT_DOUBLE | sys::mpv_format_MPV_FORMAT_NONE
+            ) =>
+        {
+            if !state.media_loaded {
+                return;
+            }
+            let start = if property.format == sys::mpv_format_MPV_FORMAT_DOUBLE {
+                property_f64(property.data)
+            } else {
+                None
+            };
+            state.set_live_subtitle_start(start, event_hub);
+        }
+        OBS_SUB_END
+            if matches!(
+                property.format,
+                sys::mpv_format_MPV_FORMAT_DOUBLE | sys::mpv_format_MPV_FORMAT_NONE
+            ) =>
+        {
+            if !state.media_loaded {
+                return;
+            }
+            let end = if property.format == sys::mpv_format_MPV_FORMAT_DOUBLE {
+                property_f64(property.data)
+            } else {
+                None
+            };
+            state.set_live_subtitle_end(end, event_hub);
+        }
         OBS_EOF_REACHED if property.format == sys::mpv_format_MPV_FORMAT_FLAG => {
             // With keep-open=yes mpv keeps the last frame on screen and
             // defers MPV_EVENT_END_FILE; report EOF as soon as the
@@ -320,6 +387,7 @@ fn handle_property_change(
             {
                 state.eof_emitted = true;
                 state.media_loaded = false;
+                state.clear_live_subtitle_cue(event_hub);
                 state.has_video = false;
                 state.has_audio = false;
                 state.force_redraw = false;
@@ -340,6 +408,7 @@ fn handle_property_change(
 }
 
 fn handle_file_loaded(mpv: &Mpv, state: &mut EngineState, event_hub: &EventHub<PlaybackEvent>) {
+    state.clear_live_subtitle_cue(event_hub);
     state.media_loaded = true;
     state.eof_emitted = false;
     state.last_position = 0.0;
@@ -467,6 +536,7 @@ pub(super) fn handle_end_file(
     state.has_audio = false;
     state.eof_emitted = false;
     state.force_redraw = false;
+    state.clear_live_subtitle_cue(event_hub);
     let is_error = error < 0 || reason == sys::mpv_end_file_reason_MPV_END_FILE_REASON_ERROR;
     let mapped = if is_error {
         EofReason::Error
@@ -968,11 +1038,25 @@ fn refresh_tracks_from_snapshot(
 ) {
     let audio = snapshot.audio.clone();
     let subtitle = snapshot.subtitle.clone();
+    let previous_subtitle = state.last_tracks.as_ref().and_then(|(_, subtitle)| {
+        subtitle
+            .iter()
+            .find(|track| track.selected)
+            .map(|track| track.id)
+    });
+    let current_subtitle = subtitle
+        .iter()
+        .find(|track| track.selected)
+        .map(|track| track.id);
+    let subtitle_selection_changed = previous_subtitle != current_subtitle;
     let changed = state
         .last_tracks
         .as_ref()
         .map(|(last_audio, last_subtitle)| *last_audio != audio || *last_subtitle != subtitle)
         .unwrap_or(true);
+    if subtitle_selection_changed {
+        state.clear_live_subtitle_cue(event_hub);
+    }
     if changed {
         state.last_tracks = Some((audio.clone(), subtitle.clone()));
         event_hub.publish(&PlaybackEvent::TracksUpdated { audio, subtitle });

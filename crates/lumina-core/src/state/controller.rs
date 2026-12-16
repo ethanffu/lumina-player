@@ -395,6 +395,9 @@ impl PlaybackController {
         snapshot.is_favorite = false;
         // --- Subtitle Study Tools ---
         snapshot.sentence_repeat = false;
+        snapshot.live_subtitle_text = None;
+        snapshot.live_subtitle_start_secs = None;
+        snapshot.live_subtitle_end_secs = None;
         self.loaded_subtitle = None;
         self.state.pending_resume = None;
         self.state.pending_resume_is_user_resume = false;
@@ -645,6 +648,7 @@ impl PlaybackController {
             metadata.title = title.clone();
         }
         self.state.snapshot.sentence_repeat = false;
+        self.state.clear_live_subtitle_cue();
         self.state.pending_resume = None;
         self.state.pending_resume_is_user_resume = false;
         self.pending_track_restore = None;
@@ -705,6 +709,7 @@ impl PlaybackController {
                 self.state.snapshot.status = PlaybackStatus::Stopped;
                 self.state.range_eof_paused = false;
                 self.state.last_watch_position = None;
+                self.state.clear_live_subtitle_cue();
                 self.sync_crossfade_gain();
                 vec![ControllerEvent::StateChanged]
             }
@@ -1006,6 +1011,7 @@ impl PlaybackController {
                 self.state.last_watch_position = None;
                 self.state.pending_resume = None;
                 self.state.pending_resume_is_user_resume = false;
+                self.state.clear_live_subtitle_cue();
                 self.sync_crossfade_gain();
                 vec![ControllerEvent::StateChanged]
             }
@@ -1073,6 +1079,7 @@ impl PlaybackController {
         self.pending_subtitle_languages = None;
         self.state.snapshot.status = PlaybackStatus::Stopped;
         self.state.snapshot.position = 0.0;
+        self.state.clear_live_subtitle_cue();
         self.state.pending_resume = None;
         self.state.pending_resume_is_user_resume = false;
         self.state.range_eof_paused = false;
@@ -1244,8 +1251,12 @@ impl PlaybackController {
             let _ = self.send_command(PlaybackCommand::SetSecondarySubtitleTrack(None));
             self.state.snapshot.active_secondary_subtitle_track = None;
         }
+        let previous = self.state.snapshot.active_subtitle_track;
         let _ = self.send_command(PlaybackCommand::SetSubtitleTrack(id));
         self.state.snapshot.active_subtitle_track = id;
+        if previous != id {
+            self.state.clear_live_subtitle_cue();
+        }
         self.sync_loaded_subtitle_with_track();
         let label = Self::track_label(&self.state.snapshot.subtitle_tracks, id);
         vec![
@@ -1271,6 +1282,7 @@ impl PlaybackController {
     }
 
     pub fn set_secondary_subtitle_track(&mut self, id: Option<i64>) -> Vec<ControllerEvent> {
+        let primary_before = self.state.snapshot.active_subtitle_track;
         if let Some(id) = id
             && self.state.snapshot.active_subtitle_track == Some(id)
         {
@@ -1279,6 +1291,9 @@ impl PlaybackController {
         }
         let _ = self.send_command(PlaybackCommand::SetSecondarySubtitleTrack(id));
         self.state.snapshot.active_secondary_subtitle_track = id;
+        if primary_before != self.state.snapshot.active_subtitle_track {
+            self.state.clear_live_subtitle_cue();
+        }
         self.sync_loaded_subtitle_with_track();
         let label = Self::track_label(&self.state.snapshot.subtitle_tracks, id);
         vec![
@@ -1311,6 +1326,7 @@ impl PlaybackController {
         // --- Subtitle Study Tools ---
         // Selection is bound once libmpv reports the chosen external track in
         // `TracksUpdated` (`external-filename`), never by guessing here.
+        self.state.clear_live_subtitle_cue();
         let _ = self.send_command(PlaybackCommand::AddExternalSubtitle(path));
         vec![
             ControllerEvent::StateChanged,
@@ -5177,6 +5193,32 @@ impl PlaybackController {
         Some((start, end, cue.text.clone()))
     }
 
+    /// Live backend subtitle cue timing adjusted once by the current subtitle
+    /// delay, or `None` when no valid timing is available.
+    fn live_subtitle_cue_range(&self) -> Option<(f64, f64)> {
+        let start = self.state.snapshot.live_subtitle_start_secs?;
+        let end = self.state.snapshot.live_subtitle_end_secs?;
+        if !start.is_finite() || !end.is_finite() || start < 0.0 || end <= start {
+            return None;
+        }
+        let delay = self.state.snapshot.subtitle_delay;
+        if !delay.is_finite() {
+            return None;
+        }
+        let start = (start + delay).max(0.0);
+        let raw_end = (end + delay).max(0.0);
+        let duration = self.state.snapshot.duration;
+        let end = if duration.is_finite() && duration > 0.0 {
+            raw_end.min(duration)
+        } else {
+            raw_end
+        };
+        if end <= start {
+            return None;
+        }
+        Some((start, end))
+    }
+
     /// Current manual subtitle codepage selection (`Auto` or explicit label).
     pub fn subtitle_codepage(&self) -> &str {
         &self.config.subtitles.codepage
@@ -5208,7 +5250,11 @@ impl PlaybackController {
                 ControllerEvent::Osd("Sentence repeat off".into()),
             ];
         }
-        let Some((start, end, _)) = self.active_subtitle_cue_range() else {
+        let cue_range = self
+            .active_subtitle_cue_range()
+            .map(|(start, end, _)| (start, end))
+            .or_else(|| self.live_subtitle_cue_range());
+        let Some((start, end)) = cue_range else {
             return vec![
                 ControllerEvent::StateChanged,
                 ControllerEvent::Osd("No active subtitle cue".into()),

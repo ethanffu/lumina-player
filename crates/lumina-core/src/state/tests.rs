@@ -184,6 +184,18 @@ fn subtitle_track_info(id: i64, external_filename: Option<&Path>, selected: bool
     }
 }
 
+fn live_subtitle_cue_event(
+    text: Option<&str>,
+    start_secs: Option<f64>,
+    end_secs: Option<f64>,
+) -> PlaybackEvent {
+    PlaybackEvent::ActiveSubtitleCueChanged {
+        text: text.map(str::to_string),
+        start_secs,
+        end_secs,
+    }
+}
+
 // ------------------------------------------------------------------
 // Resume policy
 // ------------------------------------------------------------------
@@ -7713,4 +7725,395 @@ fn sleep_timer_cue_resume_failure_preserves_range_eof_paused_flag() {
     assert_eq!(controller.snapshot().title, "Track 2");
     assert_eq!(controller.snapshot().track_range_start, Some(70.0));
     assert_eq!(controller.snapshot().position, 70.0);
+}
+
+#[test]
+fn embedded_live_subtitle_cue_sentence_repeat_fallback_priority_and_delay() {
+    let mut h = Harness::new(config());
+    h.controller
+        .load_playlist_and_play(vec![MediaSource::Uri("https://x/embedded.mkv".into())], 0);
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "embedded.mkv",
+            120.0,
+            true,
+        )));
+    h.controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 1.2,
+            duration: 120.0,
+        });
+    let _ = h.drain_commands();
+
+    // Live backend cue with subtitle delay: loop uses raw cue timing shifted
+    // once by the current delay.
+    h.controller.set_subtitle_delay(0.5);
+    let _ = h.drain_commands();
+    h.controller.handle_backend_event(live_subtitle_cue_event(
+        Some("Live line"),
+        Some(1.0),
+        Some(2.5),
+    ));
+    assert_eq!(
+        h.controller.snapshot().live_subtitle_text.as_deref(),
+        Some("Live line")
+    );
+    assert_eq!(h.controller.snapshot().live_subtitle_start_secs, Some(1.0));
+    assert_eq!(h.controller.snapshot().live_subtitle_end_secs, Some(2.5));
+    let events = h.controller.toggle_sentence_repeat();
+    assert!(h.controller.snapshot().sentence_repeat);
+    assert!(events.iter().any(
+        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("Sentence repeat"))
+    ));
+    assert_eq!(
+        h.drain_commands(),
+        vec![PlaybackCommand::SetAbLoop {
+            a: Some(1.5),
+            b: Some(3.0)
+        }]
+    );
+    let _ = h.controller.toggle_sentence_repeat();
+    let _ = h.drain_commands();
+
+    // External subtitle document has priority when its cue matches.
+    let dir = tempfile::tempdir().unwrap();
+    let srt = dir.path().join("priority.srt");
+    std::fs::write(&srt, "1\n00:00:01,000 --> 00:00:02,000\nExternal\n").unwrap();
+    h.controller.add_external_subtitle(srt.clone());
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::TracksUpdated {
+            audio: Vec::new(),
+            subtitle: vec![subtitle_track_info(20, Some(&srt), true)],
+        });
+    // Track selection clears the stale live cue; report a fresh live cue that
+    // differs from the external cue to verify priority.
+    assert!(h.controller.snapshot().live_subtitle_start_secs.is_none());
+    h.controller.handle_backend_event(live_subtitle_cue_event(
+        Some("Live line"),
+        Some(1.0),
+        Some(2.5),
+    ));
+    h.controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 1.7,
+            duration: 120.0,
+        });
+    let _ = h.drain_commands();
+    let _ = h.controller.toggle_sentence_repeat();
+    assert!(h.controller.snapshot().sentence_repeat);
+    assert_eq!(
+        h.drain_commands(),
+        vec![PlaybackCommand::SetAbLoop {
+            a: Some(1.5),
+            b: Some(2.5)
+        }]
+    );
+    let _ = h.controller.toggle_sentence_repeat();
+    let _ = h.drain_commands();
+
+    // External document loaded without a matching cue falls back to the live
+    // cue timing (still shifted once by the delay).
+    h.controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 6.0,
+            duration: 120.0,
+        });
+    let _ = h.drain_commands();
+    let events = h.controller.toggle_sentence_repeat();
+    assert!(h.controller.snapshot().sentence_repeat);
+    assert!(events.iter().any(
+        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("Sentence repeat"))
+    ));
+    assert_eq!(
+        h.drain_commands(),
+        vec![PlaybackCommand::SetAbLoop {
+            a: Some(1.5),
+            b: Some(3.0)
+        }]
+    );
+}
+
+#[test]
+fn live_subtitle_cue_clears_on_load_stop_track_changes_and_eof() {
+    // Load / track switch clears the live cue.
+    let mut h = Harness::new(config());
+    h.controller.load_playlist_and_play(
+        vec![
+            MediaSource::Uri("https://x/one.mkv".into()),
+            MediaSource::Uri("https://x/two.mkv".into()),
+        ],
+        0,
+    );
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("one", 120.0, true)));
+    h.controller.handle_backend_event(live_subtitle_cue_event(
+        Some("Track 1 line"),
+        Some(1.0),
+        Some(2.0),
+    ));
+    assert_eq!(h.controller.snapshot().live_subtitle_start_secs, Some(1.0));
+    h.controller.next_track();
+    let _ = h.drain_commands();
+    assert!(h.controller.snapshot().live_subtitle_text.is_none());
+    assert_eq!(h.controller.snapshot().live_subtitle_start_secs, None);
+    assert_eq!(h.controller.snapshot().live_subtitle_end_secs, None);
+    let events = h.controller.toggle_sentence_repeat();
+    assert!(!h.controller.snapshot().sentence_repeat);
+    assert!(events.iter().any(
+        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("No active subtitle cue"))
+    ));
+    assert!(
+        !h.drain_commands()
+            .iter()
+            .any(|command| matches!(command, PlaybackCommand::SetAbLoop { .. }))
+    );
+
+    // MediaLoaded and stop clear the live cue.
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("two", 120.0, true)));
+    h.controller.handle_backend_event(live_subtitle_cue_event(
+        Some("Track 2 line"),
+        Some(3.0),
+        Some(4.0),
+    ));
+    assert_eq!(h.controller.snapshot().live_subtitle_start_secs, Some(3.0));
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("two", 120.0, true)));
+    assert_eq!(h.controller.snapshot().live_subtitle_start_secs, None);
+    h.controller.handle_backend_event(live_subtitle_cue_event(
+        Some("Track 2 line"),
+        Some(3.0),
+        Some(4.0),
+    ));
+    h.controller.stop();
+    assert_eq!(h.controller.snapshot().live_subtitle_start_secs, None);
+    let _ = h.drain_commands();
+    let events = h.controller.toggle_sentence_repeat();
+    assert!(!h.controller.snapshot().sentence_repeat);
+    assert!(events.iter().any(
+        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("No active subtitle cue"))
+    ));
+    assert!(
+        !h.drain_commands()
+            .iter()
+            .any(|command| matches!(command, PlaybackCommand::SetAbLoop { .. }))
+    );
+
+    // Subtitle track selection changes clear the live cue.
+    let mut h = Harness::new(config());
+    h.controller
+        .load_playlist_and_play(vec![MediaSource::Uri("https://x/tracks.mkv".into())], 0);
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("tracks", 120.0, true)));
+    h.controller.handle_backend_event(live_subtitle_cue_event(
+        Some("Embedded line"),
+        Some(1.0),
+        Some(2.0),
+    ));
+    h.controller.set_subtitle_track(Some(2));
+    assert_eq!(h.controller.snapshot().live_subtitle_start_secs, None);
+    assert_eq!(h.controller.snapshot().active_subtitle_track, Some(2));
+    let _ = h.drain_commands();
+    let events = h.controller.toggle_sentence_repeat();
+    assert!(!h.controller.snapshot().sentence_repeat);
+    assert!(events.iter().any(
+        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("No active subtitle cue"))
+    ));
+    assert!(
+        !h.drain_commands()
+            .iter()
+            .any(|command| matches!(command, PlaybackCommand::SetAbLoop { .. }))
+    );
+
+    // TracksUpdated selecting a different subtitle track clears the cue;
+    // end-of-file clears it too.
+    h.controller.handle_backend_event(live_subtitle_cue_event(
+        Some("Embedded line"),
+        Some(1.0),
+        Some(2.0),
+    ));
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::TracksUpdated {
+            audio: Vec::new(),
+            subtitle: vec![
+                subtitle_track_info(2, None, false),
+                subtitle_track_info(3, None, true),
+            ],
+        });
+    assert_eq!(h.controller.snapshot().live_subtitle_start_secs, None);
+    h.controller.handle_backend_event(live_subtitle_cue_event(
+        Some("Embedded line"),
+        Some(1.0),
+        Some(2.0),
+    ));
+    h.controller.handle_backend_event(PlaybackEvent::EndOfFile {
+        reason: EofReason::Eof,
+    });
+    assert_eq!(h.controller.snapshot().live_subtitle_start_secs, None);
+}
+
+#[test]
+fn live_subtitle_cue_rejects_invalid_timings_and_handles_delay_once() {
+    let mut h = Harness::new(config());
+    h.controller
+        .load_playlist_and_play(vec![MediaSource::Uri("https://x/invalid.mkv".into())], 0);
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("invalid", 120.0, true)));
+    let _ = h.drain_commands();
+
+    // A previously valid cue must not survive an invalid timing update.
+    h.controller
+        .handle_backend_event(live_subtitle_cue_event(Some("Valid"), Some(1.0), Some(2.0)));
+    assert_eq!(h.controller.snapshot().live_subtitle_start_secs, Some(1.0));
+
+    let invalid_cases = [
+        (Some(f64::NAN), Some(2.0)),
+        (Some(1.0), Some(f64::INFINITY)),
+        (Some(-0.5), Some(2.0)),
+        (Some(2.0), Some(1.0)),
+        (Some(1.0), Some(1.0)),
+        (Some(1.0), None),
+        (None, Some(2.0)),
+        (None, None),
+    ];
+    for (start, end) in invalid_cases {
+        h.controller
+            .handle_backend_event(live_subtitle_cue_event(Some("Invalid"), start, end));
+        assert_eq!(h.controller.snapshot().live_subtitle_start_secs, None);
+        assert_eq!(h.controller.snapshot().live_subtitle_end_secs, None);
+        let events = h.controller.toggle_sentence_repeat();
+        assert!(!h.controller.snapshot().sentence_repeat);
+        assert!(events.iter().any(
+            |event| matches!(event, ControllerEvent::Osd(message) if message.contains("No active subtitle cue"))
+        ));
+        assert!(
+            !h.drain_commands()
+                .iter()
+                .any(|command| matches!(command, PlaybackCommand::SetAbLoop { .. }))
+        );
+    }
+
+    // Negative delay clamps the shifted start to zero and shifts end once.
+    h.controller.set_subtitle_delay(-1.0);
+    let _ = h.drain_commands();
+    h.controller.handle_backend_event(live_subtitle_cue_event(
+        Some("Clamped"),
+        Some(0.2),
+        Some(2.5),
+    ));
+    let events = h.controller.toggle_sentence_repeat();
+    assert!(h.controller.snapshot().sentence_repeat);
+    assert!(events.iter().any(
+        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("Sentence repeat"))
+    ));
+    assert_eq!(
+        h.drain_commands(),
+        vec![PlaybackCommand::SetAbLoop {
+            a: Some(0.0),
+            b: Some(1.5)
+        }]
+    );
+    let _ = h.controller.toggle_sentence_repeat();
+    let _ = h.drain_commands();
+
+    // A delay that shifts the whole cue before zero leaves no valid interval.
+    h.controller.set_subtitle_delay(-2.0);
+    let _ = h.drain_commands();
+    h.controller.handle_backend_event(live_subtitle_cue_event(
+        Some("Before zero"),
+        Some(0.2),
+        Some(1.0),
+    ));
+    let events = h.controller.toggle_sentence_repeat();
+    assert!(!h.controller.snapshot().sentence_repeat);
+    assert!(events.iter().any(
+        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("No active subtitle cue"))
+    ));
+    assert!(
+        !h.drain_commands()
+            .iter()
+            .any(|command| matches!(command, PlaybackCommand::SetAbLoop { .. }))
+    );
+}
+
+#[test]
+fn stale_live_subtitle_cue_events_are_dropped_during_backend_markers() {
+    struct SequencedBackend {
+        commands: crossbeam_channel::Sender<PlaybackCommand>,
+        events: Receiver<PlaybackEvent>,
+    }
+    impl PlaybackBackend for SequencedBackend {
+        fn send_command(&self, command: PlaybackCommand) -> Result<(), CoreError> {
+            self.commands
+                .send(command)
+                .map_err(|err| CoreError::Backend(err.to_string()))
+        }
+        fn subscribe_events(&self) -> Receiver<PlaybackEvent> {
+            self.events.clone()
+        }
+        fn shutdown(&self) {}
+        fn sequences_events(&self) -> bool {
+            true
+        }
+    }
+
+    let (cmd_tx, commands) = crossbeam_channel::unbounded();
+    let (_event_tx, events) = crossbeam_channel::unbounded();
+    let backend = Arc::new(SequencedBackend {
+        commands: cmd_tx,
+        events,
+    });
+    let mut controller =
+        PlaybackController::new(backend, LibraryDb::open_in_memory().unwrap(), config());
+    let source = MediaSource::Uri("https://x/stale-cue.mkv".into());
+    controller.load_playlist_and_play(vec![source.clone()], 0);
+    let mut sent_load = false;
+    while let Ok(command) = commands.try_recv() {
+        if matches!(&command, PlaybackCommand::Load { source: loaded, .. } if *loaded == source) {
+            sent_load = true;
+        }
+    }
+    assert!(sent_load, "load should send a Load command");
+
+    // Load marker is still pending: an old cue event must be ignored.
+    controller.handle_backend_event(live_subtitle_cue_event(Some("Stale"), Some(1.0), Some(2.0)));
+    assert_eq!(controller.snapshot().live_subtitle_text, None);
+    assert_eq!(controller.snapshot().live_subtitle_start_secs, None);
+
+    // Once the backend accepts the load, live cue events belong to the new file.
+    controller.handle_backend_event(PlaybackEvent::LoadStarted {
+        source: source.clone(),
+    });
+    controller.handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+        "stale-cue.mkv",
+        120.0,
+        true,
+    )));
+    controller.handle_backend_event(live_subtitle_cue_event(Some("Fresh"), Some(1.0), Some(2.0)));
+    assert_eq!(
+        controller.snapshot().live_subtitle_text.as_deref(),
+        Some("Fresh")
+    );
+    assert_eq!(controller.snapshot().live_subtitle_start_secs, Some(1.0));
+    assert_eq!(controller.snapshot().live_subtitle_end_secs, Some(2.0));
+
+    // Stop clears immediately and fences stale cue events until StopApplied.
+    controller.stop();
+    assert_eq!(controller.snapshot().live_subtitle_text, None);
+    assert_eq!(controller.snapshot().live_subtitle_start_secs, None);
+    controller.handle_backend_event(live_subtitle_cue_event(
+        Some("Stale after stop"),
+        Some(3.0),
+        Some(4.0),
+    ));
+    assert_eq!(controller.snapshot().live_subtitle_text, None);
+    assert_eq!(controller.snapshot().live_subtitle_start_secs, None);
+    controller.handle_backend_event(PlaybackEvent::StopApplied);
+    assert_eq!(controller.snapshot().live_subtitle_start_secs, None);
 }

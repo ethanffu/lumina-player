@@ -99,6 +99,7 @@ pub(super) fn handle_command(
             frames.clear();
             state.awaiting_start_entry_id = None;
             state.discard_events_until_load = true;
+            state.clear_live_subtitle_cue(event_hub);
             event_hub.publish(&PlaybackEvent::LoadStarted {
                 source: source.clone(),
             });
@@ -218,6 +219,7 @@ pub(super) fn handle_command(
             state.has_video = false;
             state.eof_emitted = false;
             state.force_redraw = false;
+            state.clear_live_subtitle_cue(event_hub);
             set_buffering(state, false, None, event_hub);
             if was_loaded {
                 event_hub.publish(&PlaybackEvent::EndOfFile {
@@ -282,6 +284,15 @@ pub(super) fn handle_command(
             report_command_result("aid", mpv.set_property("aid", value), event_hub);
         }
         PlaybackCommand::SetSubtitleTrack(id) => {
+            let previous_selected = state.last_tracks.as_ref().and_then(|(_, subtitle)| {
+                subtitle
+                    .iter()
+                    .find(|track| track.selected)
+                    .map(|track| track.id)
+            });
+            if previous_selected != id {
+                state.clear_live_subtitle_cue(event_hub);
+            }
             let value = track_property_value(id);
             report_command_result("sid", mpv.set_property("sid", value), event_hub);
         }
@@ -296,6 +307,7 @@ pub(super) fn handle_command(
         PlaybackCommand::AddExternalSubtitle(path) => {
             // --- Subtitle Study Tools ---
             state.last_external_subtitle = Some(path.clone());
+            state.clear_live_subtitle_cue(event_hub);
             let path = path.to_string_lossy().into_owned();
             report_command_result(
                 "sub-add",

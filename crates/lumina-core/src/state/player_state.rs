@@ -144,6 +144,13 @@ impl PlayerState {
         &self.playlist
     }
 
+    /// Clear the live backend subtitle cue (on load, stop, EOF or track change).
+    pub(super) fn clear_live_subtitle_cue(&mut self) {
+        self.snapshot.live_subtitle_text = None;
+        self.snapshot.live_subtitle_start_secs = None;
+        self.snapshot.live_subtitle_end_secs = None;
+    }
+
     pub fn playlist_mut(&mut self) -> &mut Playlist {
         &mut self.playlist
     }
@@ -248,6 +255,7 @@ impl PlayerState {
         self.snapshot.bookmarks.clear();
         self.snapshot.ab_loop_a = None;
         self.snapshot.ab_loop_b = None;
+        self.clear_live_subtitle_cue();
         self.snapshot.video_transform = VideoTransform::default();
         // --- Video Crop, Export & Danmaku ---
         self.snapshot.video_crop = crate::backend::VideoCropMode::Off;
@@ -339,6 +347,9 @@ impl PlayerState {
             PlaybackEvent::StateChanged(status) => {
                 let previous = self.snapshot.status;
                 self.snapshot.status = status;
+                if matches!(status, PlaybackStatus::Stopped | PlaybackStatus::Idle) {
+                    self.clear_live_subtitle_cue();
+                }
                 if status == PlaybackStatus::Playing {
                     self.last_watch_position = Some(self.snapshot.position);
                 } else {
@@ -415,6 +426,7 @@ impl PlayerState {
                 effects.push(StateEffect::Changed);
             }
             PlaybackEvent::MediaLoaded(meta) => {
+                self.clear_live_subtitle_cue();
                 let source = self.snapshot.source.clone();
                 let current_item: Option<PlaylistItem> = self
                     .playlist
@@ -505,8 +517,13 @@ impl PlayerState {
                     selected_subtitle_track.is_some_and(|t| t.external);
                 let subtitle_selection_changed =
                     self.has_tracks_updated && selected_subtitle != self.last_selected_subtitle;
+                let reset_live_subtitle_cue =
+                    !self.has_tracks_updated || subtitle_selection_changed;
                 self.has_tracks_updated = true;
                 self.last_selected_subtitle = selected_subtitle;
+                if reset_live_subtitle_cue {
+                    self.clear_live_subtitle_cue();
+                }
 
                 let active_audio = self
                     .snapshot
@@ -574,12 +591,35 @@ impl PlayerState {
                 effects.push(StateEffect::Changed);
             }
             PlaybackEvent::LoadStarted { .. } | PlaybackEvent::StopApplied => {}
+            PlaybackEvent::ActiveSubtitleCueChanged {
+                text,
+                start_secs,
+                end_secs,
+            } => {
+                let text = text.filter(|text| !text.is_empty());
+                let sanitize =
+                    |value: Option<f64>| value.filter(|value| value.is_finite() && *value >= 0.0);
+                let (start, end) = match (sanitize(start_secs), sanitize(end_secs)) {
+                    (Some(start), Some(end)) if end > start => (Some(start), Some(end)),
+                    _ => (None, None),
+                };
+                let changed = self.snapshot.live_subtitle_text != text
+                    || self.snapshot.live_subtitle_start_secs != start
+                    || self.snapshot.live_subtitle_end_secs != end;
+                self.snapshot.live_subtitle_text = text;
+                self.snapshot.live_subtitle_start_secs = start;
+                self.snapshot.live_subtitle_end_secs = end;
+                if changed {
+                    effects.push(StateEffect::Changed);
+                }
+            }
             PlaybackEvent::EndOfFile { reason } => {
                 // A delayed natural EOF from a previous file must not restart
                 // playback or clobber resume after the user already stopped.
                 if reason == EofReason::Eof && self.snapshot.status == PlaybackStatus::Stopped {
                     return effects;
                 }
+                self.clear_live_subtitle_cue();
                 self.snapshot.buffering = false;
                 self.snapshot.buffering_percent = None;
                 self.last_watch_position = None;
@@ -641,6 +681,7 @@ impl PlayerState {
             }
             PlaybackEvent::Error(message) => {
                 tracing::error!(%message, "playback backend error");
+                self.clear_live_subtitle_cue();
                 self.snapshot.last_error = Some(message.clone());
                 self.snapshot.status = PlaybackStatus::Stopped;
                 effects.push(StateEffect::Osd(format!("Error: {message}")));

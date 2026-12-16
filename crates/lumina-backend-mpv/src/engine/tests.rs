@@ -1037,3 +1037,102 @@ fn stale_mpv_events_are_dropped_until_expected_start_file() {
     state.discard_events_until_load = true;
     assert!(!accept_mpv_event(&mut state, &event));
 }
+
+#[test]
+fn live_subtitle_cue_updates_sanitize_timings_and_clear_only_on_change() {
+    let hub = EventHub::new();
+    let events = hub.subscribe();
+    let mut state = EngineState::new(&EngineConfig::default());
+    state.media_loaded = true;
+
+    state.set_live_subtitle_text(Some("Hello".into()), &hub);
+    state.set_live_subtitle_start(Some(1.0), &hub);
+    state.set_live_subtitle_end(Some(2.5), &hub);
+    let published: Vec<_> = events.try_iter().collect();
+    assert_eq!(
+        published.last(),
+        Some(&PlaybackEvent::ActiveSubtitleCueChanged {
+            text: Some("Hello".into()),
+            start_secs: Some(1.0),
+            end_secs: Some(2.5),
+        })
+    );
+
+    // Invalid timings are normalized away instead of being emitted.
+    state.set_live_subtitle_end(Some(f64::NAN), &hub);
+    let last = events.try_iter().last().expect("invalid timing change");
+    assert_eq!(
+        last,
+        PlaybackEvent::ActiveSubtitleCueChanged {
+            text: Some("Hello".into()),
+            start_secs: None,
+            end_secs: None,
+        }
+    );
+    // end <= start and non-finite values never produce a valid interval.
+    state.set_live_subtitle_end(Some(1.0), &hub);
+    assert!(events.try_iter().last().is_none());
+    state.set_live_subtitle_start(Some(f64::INFINITY), &hub);
+    assert!(events.try_iter().last().is_none());
+    state.set_live_subtitle_start(Some(2.0), &hub);
+    state.set_live_subtitle_end(Some(2.0), &hub);
+    assert!(events.try_iter().all(|event| !matches!(
+        event,
+        PlaybackEvent::ActiveSubtitleCueChanged {
+            start_secs: Some(_),
+            end_secs: Some(_),
+            ..
+        }
+    )));
+
+    // Clearing emits a single empty cue event.
+    state.set_live_subtitle_start(Some(1.0), &hub);
+    state.set_live_subtitle_end(Some(2.0), &hub);
+    let _: Vec<_> = events.try_iter().collect();
+    state.clear_live_subtitle_cue(&hub);
+    let last = events.try_iter().last().expect("clear event");
+    assert_eq!(
+        last,
+        PlaybackEvent::ActiveSubtitleCueChanged {
+            text: None,
+            start_secs: None,
+            end_secs: None,
+        }
+    );
+    state.clear_live_subtitle_cue(&hub);
+    assert!(events.try_iter().last().is_none());
+}
+
+#[test]
+fn end_file_clears_live_subtitle_cue_before_end_event() {
+    let hub = EventHub::new();
+    let events = hub.subscribe();
+    let mut state = EngineState::new(&EngineConfig::default());
+    state.media_loaded = true;
+    state.set_live_subtitle_text(Some("Line".into()), &hub);
+    state.set_live_subtitle_start(Some(1.0), &hub);
+    state.set_live_subtitle_end(Some(2.0), &hub);
+    let _: Vec<_> = events.try_iter().collect();
+
+    handle_end_file(
+        &mut state,
+        sys::mpv_end_file_reason_MPV_END_FILE_REASON_STOP,
+        0,
+        &hub,
+    );
+    let published: Vec<_> = events.try_iter().collect();
+    assert!(published.iter().any(|event| matches!(
+        event,
+        PlaybackEvent::ActiveSubtitleCueChanged {
+            text: None,
+            start_secs: None,
+            end_secs: None,
+        }
+    )));
+    assert!(published.iter().any(|event| matches!(
+        event,
+        PlaybackEvent::EndOfFile {
+            reason: EofReason::Stopped
+        }
+    )));
+}

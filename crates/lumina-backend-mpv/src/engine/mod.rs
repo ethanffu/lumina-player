@@ -70,6 +70,12 @@ const OBS_CACHE_BUFFERING: u64 = 9;
 const OBS_CHAPTER: u64 = 10;
 /// `audio-device` reports the active audio output device identifier.
 const OBS_AUDIO_DEVICE: u64 = 11;
+/// `sub-text` reports the currently active subtitle text.
+const OBS_SUB_TEXT: u64 = 12;
+/// `sub-start` reports the active subtitle cue start in media seconds.
+const OBS_SUB_START: u64 = 13;
+/// `sub-end` reports the active subtitle cue end in media seconds.
+const OBS_SUB_END: u64 = 14;
 
 /// How often diagnostics are polled while a file is loaded.
 const STATS_INTERVAL: Duration = Duration::from_millis(250);
@@ -417,6 +423,14 @@ impl Renderer<'_> {
     }
 }
 
+/// Combined live subtitle cue state published to the core.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct ActiveSubtitleCue {
+    text: Option<String>,
+    start_secs: Option<f64>,
+    end_secs: Option<f64>,
+}
+
 /// Mutable per-session state owned by the engine thread.
 struct EngineState {
     media_loaded: bool,
@@ -461,6 +475,10 @@ struct EngineState {
     crossfade_gain: f32,
     // --- Subtitle Study Tools ---
     last_external_subtitle: Option<std::path::PathBuf>,
+    live_subtitle_text: Option<String>,
+    live_subtitle_start: Option<f64>,
+    live_subtitle_end: Option<f64>,
+    published_subtitle_cue: ActiveSubtitleCue,
     // --- Video Crop, Export & Danmaku ---
     video_crop: VideoCropMode,
     auto_crop_pending: bool,
@@ -514,6 +532,10 @@ impl EngineState {
             crossfade_gain: 1.0,
             // --- Subtitle Study Tools ---
             last_external_subtitle: None,
+            live_subtitle_text: None,
+            live_subtitle_start: None,
+            live_subtitle_end: None,
+            published_subtitle_cue: ActiveSubtitleCue::default(),
             // --- Video Crop, Export & Danmaku ---
             video_crop: VideoCropMode::Off,
             auto_crop_pending: false,
@@ -522,6 +544,62 @@ impl EngineState {
             hwdec_mode: config.hwdec,
             ytdl_headers_config: None,
         }
+    }
+}
+
+fn sanitize_subtitle_time(value: Option<f64>) -> Option<f64> {
+    value.filter(|value| value.is_finite() && *value >= 0.0)
+}
+
+impl EngineState {
+    fn current_live_subtitle_cue(&self) -> ActiveSubtitleCue {
+        let (start_secs, end_secs) = match (self.live_subtitle_start, self.live_subtitle_end) {
+            (Some(start), Some(end)) if start >= 0.0 && end > start => (Some(start), Some(end)),
+            _ => (None, None),
+        };
+        ActiveSubtitleCue {
+            text: self.live_subtitle_text.clone(),
+            start_secs,
+            end_secs,
+        }
+    }
+
+    fn publish_live_subtitle_cue(&mut self, event_hub: &EventHub<PlaybackEvent>) {
+        let cue = self.current_live_subtitle_cue();
+        if cue != self.published_subtitle_cue {
+            self.published_subtitle_cue = cue.clone();
+            event_hub.publish(&PlaybackEvent::ActiveSubtitleCueChanged {
+                text: cue.text,
+                start_secs: cue.start_secs,
+                end_secs: cue.end_secs,
+            });
+        }
+    }
+
+    fn set_live_subtitle_text(
+        &mut self,
+        text: Option<String>,
+        event_hub: &EventHub<PlaybackEvent>,
+    ) {
+        self.live_subtitle_text = text.filter(|text| !text.is_empty());
+        self.publish_live_subtitle_cue(event_hub);
+    }
+
+    fn set_live_subtitle_start(&mut self, start: Option<f64>, event_hub: &EventHub<PlaybackEvent>) {
+        self.live_subtitle_start = sanitize_subtitle_time(start);
+        self.publish_live_subtitle_cue(event_hub);
+    }
+
+    fn set_live_subtitle_end(&mut self, end: Option<f64>, event_hub: &EventHub<PlaybackEvent>) {
+        self.live_subtitle_end = sanitize_subtitle_time(end);
+        self.publish_live_subtitle_cue(event_hub);
+    }
+
+    fn clear_live_subtitle_cue(&mut self, event_hub: &EventHub<PlaybackEvent>) {
+        self.live_subtitle_text = None;
+        self.live_subtitle_start = None;
+        self.live_subtitle_end = None;
+        self.publish_live_subtitle_cue(event_hub);
     }
 }
 
@@ -1034,6 +1112,9 @@ fn engine_thread(
         ("cache-buffering-state", Format::Int64, OBS_CACHE_BUFFERING),
         ("chapter", Format::Int64, OBS_CHAPTER),
         ("audio-device", Format::String, OBS_AUDIO_DEVICE),
+        ("sub-text", Format::String, OBS_SUB_TEXT),
+        ("sub-start", Format::Double, OBS_SUB_START),
+        ("sub-end", Format::Double, OBS_SUB_END),
     ] {
         if let Err(err) = mpv.observe_property(name, format, id) {
             tracing::warn!(%err, property = name, "failed to observe libmpv property");

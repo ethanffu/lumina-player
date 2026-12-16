@@ -1487,6 +1487,13 @@ pub enum PlaybackEvent {
     /// Emitted after a `Stop` command has reset the backend; earlier queued
     /// events may still belong to the stopped media.
     StopApplied,
+    /// Live subtitle cue reported for the currently active text subtitle.
+    /// All fields are `None` when no subtitle cue is active.
+    ActiveSubtitleCueChanged {
+        text: Option<String>,
+        start_secs: Option<f64>,
+        end_secs: Option<f64>,
+    },
 }
 
 /// Abstract playback backend implemented by libmpv (desktop), AVPlayer
