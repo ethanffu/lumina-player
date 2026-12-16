@@ -139,8 +139,8 @@ impl MediaSource {
     pub fn file_uri(&self) -> Option<String> {
         match self {
             Self::LocalPath(path) => {
-                let absolute = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
-                Some(format!("file://{}", absolute.to_string_lossy()))
+                let absolute = crate::playlist::absolute_path(path);
+                Some(crate::playlist::encode_file_uri(&absolute))
             }
             Self::Uri(uri) => Some(uri.clone()),
             Self::FileDescriptor { .. } => None,
@@ -1538,6 +1538,17 @@ pub fn format_duration(secs: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn local_file_uri_escapes_reserved_and_non_utf8_bytes() {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::ffi::OsStr::from_bytes(b"/tmp/A #1%20?\xff.mkv");
+        assert_eq!(
+            MediaSource::LocalPath(path.into()).file_uri().as_deref(),
+            Some("file:///tmp/A%20%231%2520%3F%FF.mkv")
+        );
+    }
 
     #[test]
     fn media_source_storage_round_trip() {

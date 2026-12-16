@@ -4,10 +4,9 @@
 //! intended to run on a background executor from the UI. API keys are sent
 //! only in request headers and are never logged.
 
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -415,11 +414,10 @@ fn sanitize_download_name(raw: &str) -> String {
     }
 }
 
-fn unique_destination(dir: &Path, file_name: &str) -> PathBuf {
-    let initial = dir.join(file_name);
-    if !initial.exists() {
-        return initial;
-    }
+fn save_download(dir: &Path, file_name: &str, bytes: &[u8]) -> Result<PathBuf, CoreError> {
+    std::fs::create_dir_all(dir)?;
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.write_all(bytes)?;
     let path = Path::new(file_name);
     let stem = path
         .file_stem()
@@ -429,38 +427,23 @@ fn unique_destination(dir: &Path, file_name: &str) -> PathBuf {
         .extension()
         .and_then(|ext| ext.to_str())
         .unwrap_or("srt");
-    for suffix in 1..=9999u32 {
-        let candidate = dir.join(format!("{stem}-{suffix}.{extension}"));
-        if !candidate.exists() {
-            return candidate;
+    for suffix in 0..=9999 {
+        let candidate = if suffix == 0 {
+            dir.join(file_name)
+        } else {
+            dir.join(format!("{stem}-{suffix}.{extension}"))
+        };
+        match file.persist_noclobber(&candidate) {
+            Ok(_) => return Ok(candidate),
+            Err(err) if err.error.kind() == std::io::ErrorKind::AlreadyExists => file = err.file,
+            Err(err) => return Err(err.error.into()),
         }
     }
-    dir.join(format!("{stem}-{}.{extension}", std::process::id()))
-}
-
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
-    static TEMP_NONCE: AtomicU64 = AtomicU64::new(0);
-    if let Some(parent) = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
-        std::fs::create_dir_all(parent)?;
-    }
-    let file_name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "subtitle.srt".to_string());
-    let nonce = TEMP_NONCE.fetch_add(1, Ordering::Relaxed);
-    let temp = path.with_file_name(format!(".{file_name}.{}.{nonce}.tmp", std::process::id()));
-    if let Err(err) = std::fs::write(&temp, bytes) {
-        let _ = std::fs::remove_file(&temp);
-        return Err(err.into());
-    }
-    if let Err(err) = std::fs::rename(&temp, path) {
-        let _ = std::fs::remove_file(&temp);
-        return Err(err.into());
-    }
-    Ok(())
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "no available subtitle filename",
+    )
+    .into())
 }
 
 /// Blocking OpenSubtitles REST API v1 client with bounded timeouts.
@@ -662,10 +645,7 @@ impl SubtitleSearchClient {
             download.file_name.as_str()
         };
         let file_name = sanitize_download_name(preferred_name);
-        std::fs::create_dir_all(directory)?;
-        let destination = unique_destination(directory, &file_name);
-        write_atomic(&destination, &bytes)?;
-        Ok(destination)
+        save_download(directory, &file_name, &bytes)
     }
 }
 
@@ -985,26 +965,22 @@ mod tests {
     }
 
     #[test]
-    fn atomic_write_uses_unique_temp_names() {
+    fn concurrent_downloads_keep_all_subtitles() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("sub.srt");
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
         let mut handles = Vec::new();
         for index in 0..8 {
-            let path = path.clone();
-            let bytes = format!("content {index}").into_bytes();
+            let directory = dir.path().to_owned();
+            let barrier = barrier.clone();
             handles.push(std::thread::spawn(move || {
-                write_atomic(&path, &bytes).unwrap();
+                barrier.wait();
+                save_download(&directory, "sub.srt", &[index]).unwrap()
             }));
         }
-        for handle in handles {
-            handle.join().unwrap();
+        let paths: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        for (index, path) in paths.iter().enumerate() {
+            assert_eq!(std::fs::read(path).unwrap(), [index as u8]);
         }
-        assert!(path.is_file());
-        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
-            .unwrap()
-            .flatten()
-            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
-            .collect();
-        assert!(leftovers.is_empty(), "{leftovers:?}");
+        assert_eq!(dir.path().read_dir().unwrap().count(), 8);
     }
 }

@@ -195,7 +195,8 @@ architecture is layered from day one for Windows, macOS and HarmonyOS NEXT.
   and animated WebP (`libwebp`). The optional `ffmpeg` CLI is auto-detected (with an optional
   `[export].ffmpeg_path`), exports run on GPUI's background executor with bounded timeout,
   cooperative cancel and OSD completion/error feedback, writing sanitized collision-free paths
-  under `[export].directory`. Contact sheets (`3x3`, `4x4`, `5x5`) sample evenly spaced frames
+  under `[export].directory`. Clips and contact sheets are written to temporary files and never
+  replace an existing destination. Contact sheets (`3x3`, `4x4`, `5x5`) sample evenly spaced frames
   with ffmpeg and composite a PNG with header info and per-tile timestamps via the `image` crate.
 - **Local danmaku overlay**: parses Bilibili XML (`<d p="time,mode,size,color,...">text</d>`)
   and simple JSON arrays/objects with UTF-8/GB18030 decoding and XML entity unescaping; auto-loads
@@ -613,7 +614,7 @@ cargo build --release --locked
 The Ubuntu 24.04 CI job installs `rustfmt` + `clippy` and runs the same formatting and clippy
 gates before building release artifacts.
 
-- `lumina-core` (158 unit tests): unit tests covering state machine, auto-advance, resume
+- `lumina-core` (280 unit tests): unit tests covering state machine, auto-advance, resume
   boundaries, storage upserts, queue persistence, v1/v2/v3 → v4 migrations, watch-time
   accumulation/seek filtering, `playback_stats` / `reset_watch_stats`, library folder
   sync/cascade, favorites CRUD, cross-table search, global search merging, `is_favorite` sync,
@@ -627,9 +628,10 @@ gates before building release artifacts.
   loop, bookmarks, video transforms (zoom/pan/rotate/flip/aspect), deinterlace/HDR tone mapping,
   color adjustments, audio delay/10-band EQ/devices/normalization and screenshot paths, video crop
   mode cycle/sanitization, export argv/filename sanitization, contact-sheet grid/timestamp math
-  and PNG composition, danmaku XML/JSON parsing, XML entity unescaping, GB18030 decoding,
+  and PNG composition, export collision handling, concurrent subtitle downloads, local file URI
+  encoding, danmaku XML/JSON parsing, XML entity unescaping, GB18030 decoding,
   blocklist filtering and deterministic lane collision scheduling.
-- `lumina-backend-mpv` (19 unit tests + 12 headless `ffmpeg`-generated integration tests):
+- `lumina-backend-mpv` (34 unit tests + 16 headless `ffmpeg`-generated integration tests):
   filter builders, crop filter generation, shader/option helpers, EGL/PBO GPU path, software
   fallback, resize, pause quiescence, seek, speed, volume/mute, resume offset, EOF, audio-only
   playback, invalid media, multi-chapter MKV chapter seeking, A-B loop, paused frame stepping,
