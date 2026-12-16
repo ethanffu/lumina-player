@@ -13,8 +13,51 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
+  preflight:
+    name: Preflight checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config clang libclang-dev \
+            libmpv-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xkb-dev \
+            libfontconfig1-dev libfreetype-dev libexpat1-dev libvulkan-dev \
+            libegl1-mesa-dev libgl1-mesa-dev desktop-file-utils appstream
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Validate desktop entry
+        run: desktop-file-validate assets/linux/io.github.ethanffu.LuminaPlayer.desktop
+
+      - name: Validate AppStream metadata
+        run: appstreamcli validate --no-net --pedantic assets/linux/io.github.ethanffu.LuminaPlayer.metainfo.xml
+
+      - name: Check version parity
+        env:
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+        run: ./.github/scripts/check-release-versions.sh
+
   ubuntu:
     name: Ubuntu 24.04 (.deb + .AppImage)
+    needs: preflight
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -38,13 +81,18 @@ jobs:
             libegl1-mesa-dev libgl1-mesa-dev \
             ffmpeg librsvg2-bin file patchelf curl dpkg-dev
 
-      - name: Install appimagetool
+      - name: Install appimagetool 1.9.1
+        env:
+          APPIMAGETOOL_VERSION: 1.9.1
+          APPIMAGETOOL_SHA256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
         run: |
           mkdir -p "$RUNNER_TEMP/appimagetool"
+          APPIMAGETOOL="$RUNNER_TEMP/appimagetool/appimagetool-x86_64.AppImage"
           curl -fLsS --retry 3 --retry-delay 2 \
-            -o "$RUNNER_TEMP/appimagetool/appimagetool-x86_64.AppImage" \
-            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
-          chmod +x "$RUNNER_TEMP/appimagetool/appimagetool-x86_64.AppImage"
+            -o "$APPIMAGETOOL" \
+            "https://github.com/AppImage/appimagetool/releases/download/${APPIMAGETOOL_VERSION}/appimagetool-x86_64.AppImage"
+          echo "${APPIMAGETOOL_SHA256}  ${APPIMAGETOOL}" | sha256sum -c -
+          chmod +x "$APPIMAGETOOL"
           (
             cd "$RUNNER_TEMP/appimagetool"
             ./appimagetool-x86_64.AppImage --appimage-extract >/dev/null
@@ -123,6 +171,7 @@ jobs:
 
   fedora:
     name: Fedora (.rpm)
+    needs: preflight
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     container: fedora:latest
@@ -136,7 +185,7 @@ jobs:
             mpv-devel wayland-devel libxkbcommon-devel libxkbcommon-x11-devel libxcb-devel \
             fontconfig-devel freetype-devel expat-devel vulkan-loader-devel \
             mesa-libEGL-devel mesa-libGL-devel librsvg2-tools patchelf \
-            rpm-build tar gzip which curl
+            ffmpeg-free rpm-build tar gzip which curl
 
       - name: Install Rust toolchain (>= 1.95)
         run: |
@@ -182,6 +231,7 @@ jobs:
 
   arch:
     name: Arch Linux (.pacman)
+    needs: preflight
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     container: archlinux:base-devel
@@ -191,7 +241,7 @@ jobs:
       - name: Install build dependencies
         run: |
           pacman -Syu --noconfirm --needed \
-            git rust cargo mpv wayland libxcb libxkbcommon fontconfig \
+            git mpv wayland libxcb libxkbcommon fontconfig \
             freetype2 expat vulkan-icd-loader clang pkgconf patchelf curl
 
       - name: Install Rust toolchain (>= 1.95)
@@ -213,7 +263,7 @@ jobs:
         run: |
           mkdir -p dist
           chown -R builder:builder dist packaging
-          su - builder -c 'export PATH="/home/builder/.cargo/bin:$PATH"; cd packaging/arch && PKGDEST="$GITHUB_WORKSPACE/dist" CARGO_TARGET_DIR=/tmp/lumina-target LUMINA_REPO_ROOT="$GITHUB_WORKSPACE" PKGEXT=".pkg.tar.zst" makepkg --noconfirm --force'
+          su - builder -c 'export PATH="/home/builder/.cargo/bin:$PATH"; cd packaging/arch && PKGDEST="$GITHUB_WORKSPACE/dist" CARGO_TARGET_DIR=/tmp/lumina-target LUMINA_REPO_ROOT="$GITHUB_WORKSPACE" PKGEXT=".pkg.tar.zst" makepkg --nodeps --noconfirm --force'
 
       - name: Verify .pacman package
         run: |
