@@ -68,7 +68,9 @@ architecture is layered from day one for Windows, macOS and HarmonyOS NEXT.
 - **Synchronized lyrics (LRC)**: sidecar `.lrc` discovery and `lofty` embedded lyrics with UTF-8,
   UTF-16 LE/BE and GB18030/GBK decoding, multi-timestamp lines, `[offset:]` adjustment and
   bilingual translation merging; the audio view shows a split album-art + scrolling lyrics pane
-  with active-line highlighting, click-to-seek, `Y` toggle and manual `.lrc` loading.
+  with active-line highlighting, click-to-seek, `Y` toggle and manual `.lrc` loading. Online
+  LRCLIB fetches never overwrite an existing local sidecar `.lrc` (they fall back to the lyrics
+  cache), and stale fetch results are rejected before saving after a track switch.
 - **Chapters & A-B loop**: container chapter parsing from libmpv `chapter-list`, subtle chapter
   tick marks on the seek bar, a scrollable chapter menu with timestamps and Prev/Next navigation,
   and a three-state A-B loop (`A → A–B → Clear`) with a translucent range highlight on the seek bar.
@@ -130,9 +132,11 @@ architecture is layered from day one for Windows, macOS and HarmonyOS NEXT.
   Artist/Album buckets), inline expansion and per-group Play All / Enqueue All actions.
 - **Audio metadata editor**: Edit Tags modal reachable from the audio view, the stage context menu
   for local audio and Library audio rows; edits title/artist/album/year/track number and replaces
-  embedded cover art via an `rfd` image picker, saves asynchronously with `lofty`, and refreshes
-  the audio view artwork/backdrop, MPRIS2 artwork cache and matching SQLite `library_items` row
-  with OSD feedback.
+  embedded front-cover art (preserving other embedded pictures such as back covers or artist
+  photos) via an `rfd` image picker, saves asynchronously with `lofty`, and refreshes the audio
+  view artwork/backdrop, URL-encoded MPRIS2 artwork cache URL and matching SQLite `library_items`
+  row with OSD feedback. Audio view metadata/artwork/lyrics loading runs off the UI thread and
+  discards stale results while preserving in-flight tag edits.
 - **Shortcut hardening**: Settings → Shortcuts shows all 64 actions with live chord validation,
   bounded chord interning (max 512 entries, `<= 64` printable ASCII chars) and duplicate-chord
   conflict badges; `find_duplicate_chords` reports conflicts.
@@ -499,8 +503,9 @@ automatically to v4 without data loss.
 ### Linux desktop integration
 
 - **MPRIS2** (`org.mpris.MediaPlayer2.lumina_player`): PlaybackStatus, Metadata (title, artist,
-  album and cached artwork URL from `lofty` tags for audio, length, file URL), Volume, Rate,
-  LoopStatus, Shuffle, Seek, SetPosition, OpenUri and Quit.
+  album and cached artwork URL encoded as a valid `file://` URI from `lofty` tags for audio and
+  tag edits, length, file URL), Volume, Rate, LoopStatus, Shuffle, Seek, SetPosition, OpenUri and
+  Quit.
 - **Idle inhibit**: cookie-based `org.freedesktop.ScreenSaver` / `org.gnome.SessionManager` with
   `org.freedesktop.portal.Inhibit` fallback; acquired while playing with a loaded source and
   released on pause/stop/EOF.
@@ -778,9 +783,9 @@ gates before building release artifacts.
 
 ## Subtitle Study Tools
 
-- **Searchable Transcript sidebar**: a `Transcript` sidebar tab parses external `.srt`, `.vtt` and `.ass`/`.ssa` files (ASS override tags stripped) with automatic or manual UTF-8/UTF-16/GB18030/Big5/Shift-JIS/EUC-KR/Windows-1252 decoding. Cues update with live search, auto-scroll to the active line, click-to-seek and per-line clipboard copy. **Copy all** (`复制全部` in 简体中文) copies every matching cue in subtitle order separated by newlines while preserving internal cue line breaks, shows an OSD count of copied cues, copies all cues for an empty query and leaves the clipboard untouched when there are no results. Press `Alt+R` (`toggle_sentence_repeat`) to loop the active cue's `[start, end]` as an A-B loop.
+- **Searchable Transcript sidebar**: a `Transcript` sidebar tab parses the external `.srt`, `.vtt` and `.ass`/`.ssa` file actually selected in libmpv's `track-list` (`external-filename`; never guessed from sibling discovery) with automatic or manual UTF-8/UTF-16/GB18030/Big5/Shift-JIS/EUC-KR/Windows-1252 decoding; embedded, disabled or secondary-only selections clear the transcript. Cues update with live search, auto-scroll to the active line, click-to-seek and per-line clipboard copy. **Copy all** (`复制全部` in 简体中文) copies every matching cue in subtitle order separated by newlines while preserving internal cue line breaks, shows an OSD count of copied cues, copies all cues for an empty query and leaves the clipboard untouched when there are no results. Press `Alt+R` (`toggle_sentence_repeat`) to loop the active cue's `[start, end]` as an A-B loop.
 - **Named segment bookmarks**: save the active A-B loop or current subtitle cue as a named segment bookmark (schema v5 adds `end_secs` and `note` through the idempotent `ensure_bookmark_segment_columns` migration). The Bookmarks menu shows `[start - end]` ranges with one-click Jump and **Load as A-B Loop**.
-- **Manual subtitle encoding override & `.srt` delay write-back**: quick encoding options (`Auto`, `UTF-8`, `GB18030`, `Big5`, `Shift-JIS`, `EUC-KR`, `Windows-1252`) in the Subtitles menu reload external subtitles live via `PlaybackCommand::SetSubtitleCodepage`. When an external `.srt` is loaded with a non-zero delay, **Save Delay to .srt** atomically shifts timestamps, reloads the file and resets `sub-delay` to `0.0`.
+- **Manual subtitle encoding override & `.srt` delay write-back**: quick encoding options and Settings → Subtitles (`Auto`, `UTF-8`, `GB18030`, `Big5`, `Shift-JIS`, `EUC-KR`, `Windows-1252`) reload the selected external subtitle live via `PlaybackCommand::SetSubtitleCodepage` and reparse the transcript. When the selected external track is an `.srt` with a non-zero delay, **Save Delay to .srt** atomically shifts only SRT timing lines (preserving time-like cue body text) using the configured encoding without lossy fallback, reloads the file and resets `sub-delay` to `0.0`.
 - **Independent secondary subtitle styling**: `secondary_color`, `secondary_pos` (default `10`, clamped `0..=100`), `secondary_scale` (`0.5..=2.5`) and `secondary_bold` configure bilingual secondary subtitles in `Settings → Subtitles`; unsupported older libmpv properties warn gracefully.
 - **Online subtitle search & download**: `Modal::SubtitleSearch` searches OpenSubtitles REST API v1 with the 64-bit movie hash or filename fallback, displays filename/language/rating/downloads, and downloads the selected subtitle to the video folder (or `$XDG_DATA_HOME/lumina-player/subtitles/`) before loading it immediately. The optional `opensubtitles_api_key` lives under `[subtitles]` and is never logged; HTTP uses pure-Rust `ureq` with rustls and bounded timeouts.
 

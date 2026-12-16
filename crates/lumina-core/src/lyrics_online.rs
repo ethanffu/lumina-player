@@ -11,7 +11,7 @@ use serde::Deserialize;
 
 use crate::backend::CoreError;
 use crate::config::data_dir;
-use crate::lyrics::{Lyrics, LyricsSource, parse_lrc, write_atomic};
+use crate::lyrics::{Lyrics, LyricsSource, discover_sidecar_lrc, parse_lrc, write_atomic};
 
 /// Base URL for the LRCLIB API.
 pub const LRCLIB_API_BASE: &str = "https://lrclib.net/api";
@@ -405,9 +405,14 @@ fn save_fetched_lyrics_in(
             parent,
             audio_path.file_stem().filter(|stem| !stem.is_empty()),
         ) {
-            let sidecar = parent.join(format!("{}.lrc", stem.to_string_lossy()));
-            if write_atomic(&sidecar, raw_lrc.as_bytes()).is_ok() {
-                return Ok(sidecar);
+            // Never overwrite an existing local sidecar LRC (any case variant);
+            // fall back to the cache so the user's local lyrics stay intact.
+            let has_local_sidecar = discover_sidecar_lrc(audio_path).is_some();
+            if !has_local_sidecar {
+                let sidecar = parent.join(format!("{}.lrc", stem.to_string_lossy()));
+                if write_atomic(&sidecar, raw_lrc.as_bytes()).is_ok() {
+                    return Ok(sidecar);
+                }
             }
         }
     }
@@ -419,8 +424,9 @@ fn save_fetched_lyrics_in(
     Ok(cache_path)
 }
 
-/// Save fetched LRC text beside the audio file (`<stem>.lrc`) when possible,
-/// otherwise falling back to `$XDG_DATA_HOME/lumina-player/lyrics-cache/`.
+/// Save fetched LRC text beside the audio file (`<stem>.lrc`) when no local
+/// sidecar exists, otherwise falling back to
+/// `$XDG_DATA_HOME/lumina-player/lyrics-cache/`.
 pub fn save_fetched_lyrics(
     audio_path: Option<&Path>,
     title: &str,
@@ -533,6 +539,33 @@ mod tests {
         .unwrap();
         assert!(query.starts_with(&cache_dir));
         assert!(query.to_string_lossy().contains("Stream_Title"));
+    }
+
+    #[test]
+    fn fetched_lyrics_never_overwrite_existing_local_sidecar() {
+        let dir = tempfile::tempdir().unwrap();
+        let audio = dir.path().join("track.flac");
+        std::fs::write(&audio, b"audio").unwrap();
+        let local = dir.path().join("TRACK.LRC");
+        let local_text = "[00:01.00]my local line\n";
+        std::fs::write(&local, local_text).unwrap();
+        let cache_dir = dir.path().join("lyrics-cache");
+
+        let saved = save_fetched_lyrics_in(
+            &cache_dir,
+            Some(&audio),
+            "Track",
+            "Artist",
+            "[00:02.00]fetched line",
+        )
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&local).unwrap(), local_text);
+        assert_ne!(saved, dir.path().join("track.lrc"));
+        assert!(saved.starts_with(&cache_dir));
+        assert_eq!(
+            std::fs::read_to_string(&saved).unwrap(),
+            "[00:02.00]fetched line"
+        );
     }
 
     #[test]

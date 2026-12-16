@@ -1155,6 +1155,7 @@ mod tests {
                 codec: Some("aac".into()),
                 selected: true,
                 external: false,
+                external_filename: None,
                 default: true,
             }],
             subtitle_tracks: vec![TrackInfo {
@@ -1165,6 +1166,7 @@ mod tests {
                 codec: Some("subrip".into()),
                 selected: false,
                 external: true,
+                external_filename: None,
                 default: false,
             }],
             chapters: vec![ChapterInfo {

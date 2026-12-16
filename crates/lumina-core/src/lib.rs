@@ -152,5 +152,6 @@ pub use subtitles::{
     SUBTITLE_CODEPAGE_AUTO, SUBTITLE_CODEPAGE_OPTIONS, SubtitleCue, SubtitleDocument,
     SubtitleFormat, active_cue_index, decode_subtitle_bytes, format_srt_timestamp,
     load_subtitle_file, normalize_codepage, parse_ass, parse_srt, parse_subtitle_timestamp,
-    parse_vtt, save_shifted_srt, search_cues, shift_srt_timestamps, strip_ass_tags,
+    parse_vtt, save_shifted_srt, save_shifted_srt_with_encoding, search_cues, shift_srt_timestamps,
+    strip_ass_tags,
 };

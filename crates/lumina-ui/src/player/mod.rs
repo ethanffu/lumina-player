@@ -34,7 +34,7 @@ use lumina_platform::{
 };
 use smallvec::SmallVec;
 
-use crate::audio_view::{self, AudioViewProps, decode_artwork};
+use crate::audio_view::{self, AudioViewProps};
 use crate::context_menu::{self, ContextMenuState};
 use crate::controls;
 use crate::i18n::{self, Key, Locale};
@@ -158,6 +158,9 @@ pub struct PlayerView {
     audio_loaded_key: Option<String>,
     audio_path: Option<PathBuf>,
     pub(crate) audio_lyrics: Option<Lyrics>,
+    pub(crate) audio_load_token: u64,
+    pub(crate) audio_metadata_revision: u64,
+    pub(crate) audio_lyrics_revision: u64,
     pub(crate) show_lyrics: bool,
     // --- Audiophile Engine ---
     pub(crate) lyrics_fetching: bool,
@@ -441,6 +444,9 @@ impl PlayerView {
             audio_loaded_key: None,
             audio_path: None,
             audio_lyrics: None,
+            audio_load_token: 0,
+            audio_metadata_revision: 0,
+            audio_lyrics_revision: 0,
             show_lyrics: true,
             // --- Audiophile Engine ---
             lyrics_fetching: false,
@@ -1007,7 +1013,7 @@ impl Drop for PlayerView {
 impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Keep the audio view state fresh even before the pump's first tick.
-        self.sync_audio_view(window);
+        self.sync_audio_view(window, cx);
         // --- Video Crop, Export & Danmaku ---
         self.sync_danmaku_overlay(window);
 
