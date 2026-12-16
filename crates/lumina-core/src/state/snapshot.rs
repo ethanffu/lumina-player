@@ -1,7 +1,7 @@
 use crate::backend::{
-    AudioDeviceInfo, AudioEqualizer, AudioNormalization, ChapterInfo, DeinterlaceMode, HwDecMode,
-    MediaMetadata, MediaSource, MediaStats, PlaybackStatus, ToneMappingMode, TrackInfo,
-    VideoAdjustments, VideoTransform,
+    AudioChannelMix, AudioDeviceInfo, AudioEqualizer, AudioNormalization, ChapterInfo,
+    DeinterlaceMode, GaplessAudioMode, HwDecMode, MediaMetadata, MediaSource, MediaStats,
+    PlaybackStatus, ReplayGainMode, ToneMappingMode, TrackInfo, VideoAdjustments, VideoTransform,
 };
 use crate::chapters::ActiveSkipPrompt;
 use crate::library::MediaKind;
@@ -63,6 +63,38 @@ pub fn resume_decision(position_secs: f64, duration_secs: f64) -> Option<f64> {
     Some(position_secs)
 }
 
+// --- Audiophile Engine ---
+
+/// Compute the crossfade gain multiplier (`0.0..=1.0`) for the current
+/// audio-only track position. Fades in over the first `crossfade_secs` and
+/// out over the final `crossfade_secs` before track end. The effective ramp
+/// is capped at half the track duration so short tracks remain audible.
+pub fn crossfade_gain(position_secs: f64, duration_secs: f64, crossfade_secs: f32) -> f32 {
+    if !crossfade_secs.is_finite() || crossfade_secs <= 0.0 {
+        return 1.0;
+    }
+    if !position_secs.is_finite() || !duration_secs.is_finite() || duration_secs <= 0.0 {
+        return 1.0;
+    }
+    let ramp = f64::from(crossfade_secs).min(duration_secs * 0.5);
+    if ramp <= 0.0 {
+        return 1.0;
+    }
+    let position = position_secs.clamp(0.0, duration_secs);
+    let fade_in = if position < ramp {
+        (position / ramp).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let remaining = duration_secs - position;
+    let fade_out = if remaining < ramp {
+        (remaining / ramp).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    fade_in.min(fade_out) as f32
+}
+
 /// Format a playback speed compactly: `1.0x`, `1.25x`, `0.75x`.
 pub fn format_speed(speed: f64) -> String {
     let text = format!("{speed:.2}");
@@ -121,6 +153,12 @@ pub struct PlayerSnapshot {
     pub audio_devices: Vec<AudioDeviceInfo>,
     pub active_audio_device: String,
     pub audio_normalization: AudioNormalization,
+    // --- Audiophile Engine ---
+    pub replaygain_mode: ReplayGainMode,
+    pub replaygain_preamp_db: f32,
+    pub gapless_audio_mode: GaplessAudioMode,
+    pub audio_channel_mix: AudioChannelMix,
+    pub crossfade_secs: f32,
     pub sleep_timer: SleepTimerSnapshot,
     pub hwdec_requested: HwDecMode,
     /// Hardware decode mode actually in use, as reported by the backend
@@ -184,6 +222,12 @@ impl Default for PlayerSnapshot {
             audio_devices: Vec::new(),
             active_audio_device: "auto".to_string(),
             audio_normalization: AudioNormalization::default(),
+            // --- Audiophile Engine ---
+            replaygain_mode: ReplayGainMode::default(),
+            replaygain_preamp_db: 0.0,
+            gapless_audio_mode: GaplessAudioMode::default(),
+            audio_channel_mix: AudioChannelMix::default(),
+            crossfade_secs: 0.0,
             sleep_timer: SleepTimerSnapshot::default(),
             hwdec_requested: HwDecMode::AutoSafe,
             hwdec_current: String::new(),

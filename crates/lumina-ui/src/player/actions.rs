@@ -353,7 +353,10 @@ impl PlayerView {
             };
             let lyrics = std::fs::read(&path).ok().and_then(|bytes| {
                 let raw = decode_lyrics_bytes(&bytes);
-                parse_lrc(&raw, LyricsSource::ManualFile)
+                parse_lrc(&raw, LyricsSource::ManualFile).map(|mut lyrics| {
+                    lyrics.source_path = Some(path.clone());
+                    lyrics
+                })
             });
             let _ = this.update(cx, |this, cx| {
                 if let Some(lyrics) = lyrics {
@@ -373,6 +376,189 @@ impl PlayerView {
                             .fmt(Key::NoLyricsIn, &[&path.display().to_string()]),
                         Instant::now(),
                     );
+                }
+                this.controls_visible = true;
+                this.last_mouse_activity = Instant::now();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    // ------------------------------------------------------------------
+    // --- Audiophile Engine: live LRC offset + online lyrics ---
+    // ------------------------------------------------------------------
+
+    pub(crate) fn handle_lyrics_bar_action(
+        &mut self,
+        action: crate::lyrics_bar::LyricsBarAction,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            crate::lyrics_bar::LyricsBarAction::Offset(delta) => {
+                self.action_adjust_lyrics_offset(delta, cx);
+            }
+            crate::lyrics_bar::LyricsBarAction::ResetOffset => {
+                self.action_reset_lyrics_offset(cx);
+            }
+            crate::lyrics_bar::LyricsBarAction::Save => {
+                self.action_save_lyrics_offset(cx);
+            }
+            crate::lyrics_bar::LyricsBarAction::FetchOnline => {
+                self.action_fetch_online_lyrics(cx);
+            }
+        }
+    }
+
+    pub(crate) fn action_adjust_lyrics_offset(&mut self, delta_secs: f64, cx: &mut Context<Self>) {
+        let Some(lyrics) = self.audio_lyrics.as_mut() else {
+            self.osd.show(
+                i18n::translate(self.locale, Key::NoLyricsAvailable),
+                Instant::now(),
+            );
+            self.controls_visible = true;
+            self.last_mouse_activity = Instant::now();
+            cx.notify();
+            return;
+        };
+        lyrics.adjust_offset(delta_secs);
+        let offset = lyrics.offset_secs;
+        self.last_lyric_index = None;
+        let message = self
+            .locale
+            .fmt(Key::LyricsOffsetChanged, &[&format!("{offset:+.1}s")]);
+        self.osd.show(message, Instant::now());
+        self.controls_visible = true;
+        self.last_mouse_activity = Instant::now();
+        cx.notify();
+    }
+
+    pub(crate) fn action_reset_lyrics_offset(&mut self, cx: &mut Context<Self>) {
+        let Some(lyrics) = self.audio_lyrics.as_mut() else {
+            return;
+        };
+        lyrics.reset_offset();
+        self.last_lyric_index = None;
+        let message = self.locale.fmt(Key::LyricsOffsetChanged, &["0.0s"]);
+        self.osd.show(message, Instant::now());
+        self.controls_visible = true;
+        self.last_mouse_activity = Instant::now();
+        cx.notify();
+    }
+
+    pub(crate) fn action_save_lyrics_offset(&mut self, cx: &mut Context<Self>) {
+        let message = match self.audio_lyrics.as_ref() {
+            None => i18n::translate(self.locale, Key::NoLyricsAvailable).to_string(),
+            Some(lyrics) if lyrics.source_path.is_none() => {
+                i18n::translate(self.locale, Key::LyricsNoFile).to_string()
+            }
+            Some(lyrics) => match lyrics.save_lrc_offset() {
+                Ok(()) => i18n::translate(self.locale, Key::LyricsSaved).to_string(),
+                Err(err) => self.locale.fmt(Key::LyricsSaveFailed, &[&err.to_string()]),
+            },
+        };
+        self.osd.show(message, Instant::now());
+        self.controls_visible = true;
+        self.last_mouse_activity = Instant::now();
+        cx.notify();
+    }
+
+    pub(crate) fn action_fetch_online_lyrics(&mut self, cx: &mut Context<Self>) {
+        if self.lyrics_fetching {
+            return;
+        }
+        let snapshot = self.controller.snapshot().clone();
+        let metadata = self.audio_metadata.clone();
+        let audio_path = self.audio_path.clone();
+        let title = metadata
+            .as_ref()
+            .and_then(|meta| meta.title.clone())
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| {
+                let title = snapshot.title.trim();
+                (!title.is_empty()).then(|| title.to_string())
+            })
+            .or_else(|| {
+                audio_path.as_ref().and_then(|path| {
+                    path.file_stem()
+                        .map(|stem| stem.to_string_lossy().into_owned())
+                })
+            })
+            .unwrap_or_default();
+        let artist = metadata
+            .as_ref()
+            .and_then(|meta| meta.artist.clone())
+            .unwrap_or_default();
+        let album = metadata.as_ref().and_then(|meta| meta.album.clone());
+        let duration = if snapshot.duration > 0.0 {
+            Some(snapshot.duration)
+        } else {
+            metadata
+                .as_ref()
+                .map(|meta| meta.duration_secs)
+                .filter(|value| value.is_finite() && *value > 0.0)
+        };
+        if title.trim().is_empty() && artist.trim().is_empty() {
+            self.osd.show(
+                i18n::translate(self.locale, Key::NoLyricsAvailable),
+                Instant::now(),
+            );
+            self.controls_visible = true;
+            self.last_mouse_activity = Instant::now();
+            cx.notify();
+            return;
+        }
+        self.lyrics_fetching = true;
+        self.osd.show(
+            i18n::translate(self.locale, Key::LyricsFetchingStarted),
+            Instant::now(),
+        );
+        self.controls_visible = true;
+        self.last_mouse_activity = Instant::now();
+        cx.notify();
+        let title_for_save = title.clone();
+        let artist_for_save = artist.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let fetched = lumina_core::fetch_lrclib_lyrics(
+                        &title,
+                        &artist,
+                        album.as_deref(),
+                        duration,
+                    )
+                    .map_err(|err| err.to_string())?;
+                    let saved = lumina_core::save_fetched_lyrics(
+                        audio_path.as_deref(),
+                        &title_for_save,
+                        &artist_for_save,
+                        &fetched.raw_lrc,
+                    )
+                    .map_err(|err| err.to_string())?;
+                    let mut lyrics = parse_lrc(&fetched.raw_lrc, LyricsSource::SidecarFile)
+                        .ok_or_else(|| "fetched lyrics could not be parsed".to_string())?;
+                    lyrics.source_path = Some(saved.clone());
+                    Ok::<_, String>((lyrics, saved))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.lyrics_fetching = false;
+                match result {
+                    Ok((lyrics, saved)) => {
+                        this.audio_lyrics = Some(lyrics);
+                        this.show_lyrics = true;
+                        this.last_lyric_index = None;
+                        this.lyrics_scroll_handle.set_offset(point(px(0.), px(0.)));
+                        let message = this
+                            .locale
+                            .fmt(Key::LyricsFetchedSaved, &[&saved.display().to_string()]);
+                        this.osd.show(message, Instant::now());
+                    }
+                    Err(err) => {
+                        let message = this.locale.fmt(Key::LyricsFetchFailed, &[&err.to_string()]);
+                        this.osd.show(message, Instant::now());
+                    }
                 }
                 this.controls_visible = true;
                 this.last_mouse_activity = Instant::now();

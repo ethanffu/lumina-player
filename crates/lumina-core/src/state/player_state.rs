@@ -64,6 +64,10 @@ pub struct PlayerState {
     pub(super) dismissed_skip_chapters: HashSet<usize>,
     /// Last chapter index whose skip rules were evaluated.
     pub(super) last_evaluated_chapter: Option<usize>,
+    // --- Audiophile Engine: CUE sheet track boundaries ---
+    pub(super) active_start_secs: Option<f64>,
+    pub(super) active_end_secs: Option<f64>,
+    pub(super) range_end_reached: bool,
 }
 
 impl PlayerState {
@@ -88,6 +92,12 @@ impl PlayerState {
             active_shaders: config.video.active_shaders.clone(),
             active_audio_device,
             audio_normalization: config.audio.normalization,
+            // --- Audiophile Engine ---
+            replaygain_mode: config.audio.replaygain_mode,
+            replaygain_preamp_db: config.audio.replaygain_preamp_db,
+            gapless_audio_mode: config.audio.gapless_audio_mode,
+            audio_channel_mix: config.audio.channel_mix,
+            crossfade_secs: config.audio.crossfade_secs,
             hwdec_requested: config.hwdec,
             repeat_mode: playlist.repeat_mode(),
             ..PlayerSnapshot::default()
@@ -102,6 +112,9 @@ impl PlayerState {
             auto_skipped_chapters: HashSet::new(),
             dismissed_skip_chapters: HashSet::new(),
             last_evaluated_chapter: None,
+            active_start_secs: None,
+            active_end_secs: None,
+            range_end_reached: false,
         }
     }
 
@@ -120,6 +133,13 @@ impl PlayerState {
     /// Position most recently persisted (or the start offset of the current load).
     pub fn last_persisted_position(&self) -> f64 {
         self.last_persisted_position
+    }
+
+    /// Configure the active CUE track range for the currently loading item.
+    pub fn set_playback_range(&mut self, start_secs: Option<f64>, end_secs: Option<f64>) {
+        self.active_start_secs = start_secs.filter(|value| value.is_finite());
+        self.active_end_secs = end_secs.filter(|value| value.is_finite() && *value > 0.0);
+        self.range_end_reached = false;
     }
 
     /// Prepare a [`PlaybackCommand::Load`] and reset per-media snapshot fields.
@@ -165,6 +185,9 @@ impl PlayerState {
         self.last_persisted_position = start.unwrap_or(0.0);
         self.last_watch_position = start;
         self.pending_watch_secs = 0.0;
+        self.active_start_secs = None;
+        self.active_end_secs = None;
+        self.range_end_reached = false;
         PlaybackCommand::Load {
             source,
             start_position_secs: start,
@@ -275,6 +298,14 @@ impl PlayerState {
                 {
                     effects.push(effect);
                 }
+                // --- Audiophile Engine: CUE track end boundary ---
+                if let Some(end_secs) = self.active_end_secs
+                    && !self.range_end_reached
+                    && position >= end_secs - 0.05
+                {
+                    self.range_end_reached = true;
+                    effects.push(StateEffect::AutoAdvance);
+                }
                 effects.push(StateEffect::Changed);
             }
             PlaybackEvent::MediaLoaded(meta) => {
@@ -306,7 +337,12 @@ impl PlayerState {
                     && let Some(item) = self.playlist.items_mut().get_mut(index)
                 {
                     item.title = title.clone();
-                    item.duration_secs = Some(self.snapshot.duration);
+                    if let Some(end_secs) = item.end_secs {
+                        let start = item.start_secs.unwrap_or(0.0);
+                        item.duration_secs = Some((end_secs - start).max(0.0));
+                    } else {
+                        item.duration_secs = Some(self.snapshot.duration);
+                    }
                 }
 
                 if let Some(start) = self.pending_resume.take() {

@@ -15,10 +15,12 @@
 pub mod backend;
 pub mod chapters;
 pub mod config;
+pub mod cue;
 pub mod danmaku;
 pub mod export;
 pub mod library;
 pub mod lyrics;
+pub mod lyrics_online;
 pub mod metadata;
 pub mod playlist;
 // --- Profiles & Workflow ---
@@ -31,15 +33,19 @@ pub mod sub_search;
 pub mod subtitles;
 
 pub use backend::{
-    AUDIO_DELAY_STEP_SECS, AspectRatio, AudioDeviceInfo, AudioEqPreset, AudioEqualizer,
-    AudioNormalization, ChapterInfo, CoreError, DeinterlaceMode, EQ_BAND_FREQS, EQ_MAX_GAIN_DB,
-    EQ_MIN_GAIN_DB, EofReason, HwDecMode, MAX_AUDIO_DELAY_SECS, MAX_VIDEO_ADJUSTMENT,
-    MAX_VIDEO_PAN, MAX_VIDEO_ZOOM, MIN_AUDIO_DELAY_SECS, MIN_VIDEO_ADJUSTMENT, MIN_VIDEO_PAN,
-    MIN_VIDEO_ZOOM, MediaMetadata, MediaSource, MediaStats, PlaybackBackend, PlaybackCommand,
-    PlaybackEvent, PlaybackStatus, ScreenshotFormat, ScreenshotMode, ToneMappingMode, TrackInfo,
-    TrackType, VIDEO_PAN_STEP, VIDEO_ZOOM_STEP, VideoAdjustments, VideoCropMode, VideoRotation,
-    VideoTransform, clamp_audio_delay, clamp_eq_gain, clamp_speed, clamp_video_adjustment,
-    clamp_video_pan, clamp_video_zoom, clamp_volume, format_duration,
+    AUDIO_DELAY_STEP_SECS, AspectRatio, AudioChannelMix, AudioDeviceInfo, AudioEqPreset,
+    AudioEqualizer, AudioNormalization, CROSSFADE_STEP_SECS, ChapterInfo, CoreError,
+    CustomEqPreset, DeinterlaceMode, EQ_BAND_COUNT, EQ_BAND_FREQS, EQ_MAX_GAIN_DB, EQ_MIN_GAIN_DB,
+    EofReason, GaplessAudioMode, HwDecMode, LEGACY_EQ_BAND_FREQS, MAX_AUDIO_DELAY_SECS,
+    MAX_CROSSFADE_SECS, MAX_REPLAYGAIN_PREAMP_DB, MAX_VIDEO_ADJUSTMENT, MAX_VIDEO_PAN,
+    MAX_VIDEO_ZOOM, MIN_AUDIO_DELAY_SECS, MIN_REPLAYGAIN_PREAMP_DB, MIN_VIDEO_ADJUSTMENT,
+    MIN_VIDEO_PAN, MIN_VIDEO_ZOOM, MediaMetadata, MediaSource, MediaStats, PlaybackBackend,
+    PlaybackCommand, PlaybackEvent, PlaybackStatus, ReplayGainMode, ScreenshotFormat,
+    ScreenshotMode, ToneMappingMode, TrackInfo, TrackType, VIDEO_PAN_STEP, VIDEO_ZOOM_STEP,
+    VideoAdjustments, VideoCropMode, VideoRotation, VideoTransform, clamp_audio_delay,
+    clamp_crossfade_secs, clamp_eq_gain, clamp_replaygain_preamp_db, clamp_speed,
+    clamp_video_adjustment, clamp_video_pan, clamp_video_zoom, clamp_volume, format_duration,
+    migrate_legacy_eq_bands,
 };
 pub use chapters::{
     ActiveSkipPrompt, ChapterSkipConfig, ChapterSkipKind, DEFAULT_INTRO_PATTERNS,
@@ -52,6 +58,11 @@ pub use config::{
     default_screenshot_dir, discover_shader_files, export_dir, is_shader_path,
     next_screenshot_path, normalize_hex_color, normalize_language_codes, sanitize_screenshot_title,
     screenshot_dir, screenshot_file_path, screenshot_timestamp, shaders_dir,
+};
+pub use cue::{
+    CueSheet, CueTrack, cue_sheet_to_playlist_items, cue_to_playlist_items, decode_cue_bytes,
+    is_cue_path, load_cue_sheet, parse_cue, parse_cue_bytes, parse_cue_file, parse_cue_index_time,
+    resolve_cue_audio_file,
 };
 pub use danmaku::{
     DANMAKU_BASE_FONT_SIZE, DANMAKU_FIXED_DURATION_SECS, DANMAKU_LANE_GAP, DANMAKU_PADDING,
@@ -77,7 +88,13 @@ pub use library::{
 };
 pub use lyrics::{
     LyricLine, Lyrics, LyricsSource, decode_lyrics_bytes, discover_sidecar_lrc,
-    load_lyrics_for_audio, parse_lrc,
+    load_lyrics_for_audio, parse_lrc, update_lrc_offset_tag,
+};
+pub use lyrics_online::{
+    FetchedLyrics, LRCLIB_API_BASE, LRCLIB_TIMEOUT_SECS, LrclibTrack, build_lrclib_get_url,
+    build_lrclib_search_url, fetch_lrclib_lyrics, fetch_online_lyrics, lyrics_cache_dir,
+    lyrics_cache_path_for_audio, lyrics_cache_path_for_query, parse_lrclib_response,
+    parse_lrclib_search_response, parse_lrclib_track_response, save_fetched_lyrics,
 };
 pub use metadata::{AudioArtwork, AudioMetadata, extract_artwork, extract_audio_metadata};
 pub use playlist::{
@@ -94,8 +111,8 @@ pub use profiles::{
 };
 pub use state::{
     ControllerEvent, GlobalSearchHit, GlobalSearchKind, PlaybackController, PlayerSnapshot,
-    PlayerState, SleepTimerAction, SleepTimerMode, SleepTimerSnapshot, format_speed,
-    resume_decision,
+    PlayerState, SleepTimerAction, SleepTimerMode, SleepTimerSnapshot, crossfade_gain,
+    format_speed, resume_decision,
 };
 pub use storage::{
     Bookmark, FavoriteEntry, HistoryEntry, LibraryDb, LibraryFolder, LibraryItem, LibrarySortBy,

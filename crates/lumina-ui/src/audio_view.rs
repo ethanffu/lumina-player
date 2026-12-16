@@ -18,6 +18,7 @@ use lumina_core::{
 use smallvec::SmallVec;
 
 use crate::i18n::{Key, Locale, translate};
+use crate::lyrics_bar;
 use crate::theme::UiPalette;
 
 /// Callback for toggling the lyrics pane.
@@ -55,8 +56,23 @@ pub struct AudioViewProps<'a> {
     pub on_seek_lyric: Option<LyricSeekCallback>,
     pub on_toggle_lyrics: Option<AudioCallback>,
     pub on_toggle_favorite: Option<AudioCallback>,
+    // --- Audiophile Engine ---
+    pub on_lyrics_action: Option<lyrics_bar::LyricsBarCallback>,
+    pub lyrics_fetching: bool,
     pub palette: UiPalette,
     pub locale: Locale,
+}
+
+// --- Audiophile Engine ---
+fn replaygain_badge(snapshot: &PlayerSnapshot) -> Option<String> {
+    if snapshot.replaygain_mode == lumina_core::ReplayGainMode::Off {
+        return None;
+    }
+    Some(format!(
+        "RG {} ({:+.1} dB)",
+        snapshot.replaygain_mode.label(),
+        snapshot.replaygain_preamp_db
+    ))
 }
 
 fn badge(label: impl Into<SharedString>) -> AnyElement {
@@ -362,6 +378,9 @@ pub fn render_audio_view(props: AudioViewProps<'_>) -> AnyElement {
     {
         badges.push(translate(props.locale, Key::Audio).to_string());
     }
+    if let Some(replaygain) = replaygain_badge(snapshot) {
+        badges.push(replaygain);
+    }
     if snapshot.duration > 0.0 {
         badges.push(format_duration(snapshot.duration));
     }
@@ -381,6 +400,13 @@ pub fn render_audio_view(props: AudioViewProps<'_>) -> AnyElement {
         props.palette,
         props.locale,
     );
+    let lyrics_toolbar = lyrics_bar::render_lyrics_bar(lyrics_bar::LyricsBarProps {
+        lyrics: props.lyrics,
+        is_fetching: props.lyrics_fetching,
+        on_action: props.on_lyrics_action.clone(),
+        palette: props.palette,
+        locale: props.locale,
+    });
 
     let mut root = div()
         .size_full()
@@ -475,6 +501,7 @@ pub fn render_audio_view(props: AudioViewProps<'_>) -> AnyElement {
                     .text_color(hsla(0.0, 0.0, 1.0, 0.45))
                     .child(translate(props.locale, Key::LyricsHeading)),
             )
+            .child(lyrics_toolbar)
             .child(render_lyrics_pane(&props));
 
         root = root.child(
@@ -531,7 +558,8 @@ pub fn render_audio_view(props: AudioViewProps<'_>) -> AnyElement {
                     .max_w(px(600.))
                     .children(badges.into_iter().map(badge)),
             )
-            .child(status_row(snapshot, props.locale));
+            .child(status_row(snapshot, props.locale))
+            .child(lyrics_toolbar);
         if toggle.is_some() || favorite.is_some() {
             column = column.child(
                 div()

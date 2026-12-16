@@ -24,6 +24,7 @@ pub mod controls;
 pub mod danmaku_overlay;
 pub mod i18n;
 pub mod keymap;
+pub mod lyrics_bar;
 pub mod mini_player;
 pub mod modals;
 pub mod osd;

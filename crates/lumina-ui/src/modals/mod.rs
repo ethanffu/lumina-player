@@ -22,11 +22,12 @@ use lumina_core::config::{ScreenshotConfig, default_keybindings, screenshot_dir}
 // --- Profiles & Workflow ---
 use lumina_core::PlaybackProfile;
 use lumina_core::{
-    AccentColor, AppThemeMode, AudioNormalization, ChapterSkipConfig, Config, DeinterlaceMode,
-    GlobalSearchHit, GlobalSearchKind, HwDecMode, Language, MediaSource, NetworkConfig, RepeatMode,
-    ScreenshotFormat, ShaderPreset, SkipChapterMode, StreamQuality, ToneMappingMode,
-    detect_ytdl_binary, discover_shader_files, format_duration, format_speed, is_shader_path,
-    parse_custom_headers, resolve_ytdl_playlist, shaders_dir,
+    AccentColor, AppThemeMode, AudioChannelMix, AudioNormalization, ChapterSkipConfig, Config,
+    DeinterlaceMode, GaplessAudioMode, GlobalSearchHit, GlobalSearchKind, HwDecMode, Language,
+    MediaSource, NetworkConfig, RepeatMode, ReplayGainMode, ScreenshotFormat, ShaderPreset,
+    SkipChapterMode, StreamQuality, ToneMappingMode, detect_ytdl_binary, discover_shader_files,
+    format_duration, format_speed, is_shader_path, parse_custom_headers, resolve_ytdl_playlist,
+    shaders_dir,
 };
 
 use crate::i18n::{self, Key, Locale, quality_label, shortcut_label};
@@ -128,6 +129,12 @@ pub(crate) struct SettingsModal {
     pub preferred_audio_input: Entity<InputState>,
     pub preferred_subtitle_input: Entity<InputState>,
     pub audio_normalization: AudioNormalization,
+    // --- Audiophile Engine ---
+    pub replaygain_mode: ReplayGainMode,
+    pub replaygain_preamp_db: f32,
+    pub gapless_audio_mode: GaplessAudioMode,
+    pub channel_mix: AudioChannelMix,
+    pub crossfade_secs: f32,
     pub resume_playback: bool,
     pub seek_thumbnails: bool,
     pub repeat_mode: RepeatMode,

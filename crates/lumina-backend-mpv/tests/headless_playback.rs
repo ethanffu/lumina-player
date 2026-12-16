@@ -13,12 +13,12 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, RecvTimeoutError};
 use lumina_backend_mpv::{EngineConfig, MpvBackend, RendererKind, ThumbnailService, VideoFrame};
 use lumina_core::{
-    AspectRatio, AudioEqPreset, AudioEqualizer, AudioNormalization, Config, ContactSheetGrid,
-    DeinterlaceMode, EofReason, ExportFormat, ExportRequest, HwDecMode, MediaSource, NetworkConfig,
-    PlaybackBackend, PlaybackCommand, PlaybackEvent, PlaybackStatus, ScreenshotMode, StreamQuality,
-    SubtitleConfig, ToneMappingMode, TrackType, VideoAdjustments, VideoCropMode, VideoRotation,
-    VideoTransform, contact_sheet_dimensions, detect_ffmpeg_binary, run_contact_sheet_export,
-    run_ffmpeg_export,
+    AspectRatio, AudioChannelMix, AudioEqPreset, AudioEqualizer, AudioNormalization, Config,
+    ContactSheetGrid, DeinterlaceMode, EofReason, ExportFormat, ExportRequest, GaplessAudioMode,
+    HwDecMode, MediaSource, NetworkConfig, PlaybackBackend, PlaybackCommand, PlaybackEvent,
+    PlaybackStatus, ReplayGainMode, ScreenshotMode, StreamQuality, SubtitleConfig, ToneMappingMode,
+    TrackType, VideoAdjustments, VideoCropMode, VideoRotation, VideoTransform,
+    contact_sheet_dimensions, detect_ffmpeg_binary, run_contact_sheet_export, run_ffmpeg_export,
 };
 
 fn init_tracing() {
@@ -873,7 +873,7 @@ fn chapters_ab_loop_frame_step_screenshots_and_video_audio_controls() {
         .send_command(PlaybackCommand::SetAudioEqualizer(AudioEqualizer {
             enabled: true,
             preset: AudioEqPreset::Custom,
-            bands: [6.0, 4.0, 0.0, -1.0, -2.0],
+            bands: [5.5, 5.0, 4.0, 2.5, 0.5, 0.0, -0.5, -1.0, -1.5, -2.0],
         }))
         .unwrap();
     backend
@@ -1173,12 +1173,12 @@ fn phase5_av_controls_subtitle_styling_normalization_and_audio_devices() {
     let _ = wait_for_frame(&backend, &frame_rx, before_sub, Duration::from_secs(5))
         .expect("frame after extended UpdateSubtitleStyle");
 
-    // Loudness normalization composes alongside the 5-band equalizer without conflict.
+    // Loudness normalization composes alongside the 10-band equalizer without conflict.
     backend
         .send_command(PlaybackCommand::SetAudioEqualizer(AudioEqualizer {
             enabled: true,
             preset: AudioEqPreset::BassBoost,
-            bands: [6.0, 4.0, 0.0, -1.0, -2.0],
+            bands: [5.5, 5.0, 4.0, 2.5, 0.5, 0.0, -0.5, -1.0, -1.5, -2.0],
         }))
         .unwrap();
     backend
@@ -1361,6 +1361,126 @@ fn phase6_shaders_enhancements_visibility_sub_seek_languages_and_stats() {
     assert!(
         failures.is_empty(),
         "unexpected phase 6 command failures: {failures:?}"
+    );
+    backend.shutdown();
+}
+
+#[test]
+fn audiophile_replaygain_gapless_eq_and_channel_mix_apply_cleanly() {
+    init_tracing();
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let audio = dir.path().join("audiophile.m4a");
+    generate_test_audio(&audio);
+
+    let mut config = Config::default();
+    config.audio.replaygain_mode = ReplayGainMode::Album;
+    config.audio.replaygain_preamp_db = 3.0;
+    config.audio.gapless_audio_mode = GaplessAudioMode::On;
+    config.audio.channel_mix = AudioChannelMix::StereoDownmix;
+    let mut engine_config = EngineConfig::from_config(&config);
+    engine_config.initial_viewport = (160, 90);
+    engine_config.force_software_renderer = true;
+    let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
+    let events = backend.subscribe_events();
+    load(&backend, &audio, None);
+
+    wait_for_event(&events, Duration::from_secs(10), |event| {
+        matches!(event, PlaybackEvent::MediaLoaded(_))
+    })
+    .expect("MediaLoaded for audio file");
+
+    // 10-band equalizer with all ISO bands active.
+    backend
+        .send_command(PlaybackCommand::SetAudioEqualizer(AudioEqualizer {
+            enabled: true,
+            preset: AudioEqPreset::Electronic,
+            bands: [4.0, 3.0, 2.0, 1.0, 0.0, -1.0, -2.0, -3.0, -4.0, -5.0],
+        }))
+        .unwrap();
+
+    // ReplayGain mode/preamp live changes.
+    backend
+        .send_command(PlaybackCommand::SetReplayGain {
+            mode: ReplayGainMode::Track,
+            preamp_db: -6.0,
+        })
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::SetReplayGain {
+            mode: ReplayGainMode::Off,
+            preamp_db: 0.0,
+        })
+        .unwrap();
+
+    // Gapless modes.
+    for mode in [
+        GaplessAudioMode::Off,
+        GaplessAudioMode::Weak,
+        GaplessAudioMode::On,
+    ] {
+        backend
+            .send_command(PlaybackCommand::SetGaplessAudio(mode))
+            .unwrap();
+    }
+
+    // Channel mix filters compose with the EQ and normalization filters.
+    backend
+        .send_command(PlaybackCommand::SetAudioNormalization(
+            AudioNormalization::Dynamic,
+        ))
+        .unwrap();
+    for mix in [
+        AudioChannelMix::StereoDownmix,
+        AudioChannelMix::Mono,
+        AudioChannelMix::NightMode,
+        AudioChannelMix::Auto,
+    ] {
+        backend
+            .send_command(PlaybackCommand::SetAudioChannelMix(mix))
+            .unwrap();
+    }
+    // Crossfade gain filter ramps and resets cleanly.
+    backend
+        .send_command(PlaybackCommand::SetCrossfadeGain(0.5))
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::SetCrossfadeGain(0.0))
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::SetCrossfadeGain(1.0))
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::SetAudioEqualizer(AudioEqualizer::default()))
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::SetAudioNormalization(
+            AudioNormalization::Off,
+        ))
+        .unwrap();
+
+    // Wait until commands were processed and verify no failures were reported.
+    backend.send_command(PlaybackCommand::Pause).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut paused = false;
+    let mut failures = Vec::new();
+    while Instant::now() < deadline && !paused {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match events.recv_timeout(remaining) {
+            Ok(PlaybackEvent::StateChanged(PlaybackStatus::Paused)) => paused = true,
+            Ok(PlaybackEvent::Error(message)) => failures.push(format!("error: {message}")),
+            Ok(PlaybackEvent::Warning(message)) => failures.push(format!("warning: {message}")),
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    assert!(paused, "Pause was not processed after audiophile commands");
+    assert!(
+        failures.is_empty(),
+        "unexpected audiophile command failures: {failures:?}"
     );
     backend.shutdown();
 }

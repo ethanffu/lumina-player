@@ -3,14 +3,15 @@ use std::path::Path;
 use libmpv2::Mpv;
 use lumina_core::{
     MediaSource, PlaybackCommand, PlaybackEvent, VideoCropMode, VideoTransform, clamp_audio_delay,
-    clamp_speed, clamp_volume,
+    clamp_replaygain_preamp_db, clamp_speed, clamp_volume,
 };
 
 use super::events::refresh_audio_devices;
 use super::filters::{
-    apply_audio_eq_filter, apply_audio_norm_filter, apply_color_properties, apply_flip_filters,
-    apply_glsl_shaders, apply_network_options, apply_video_crop_filter, interpolation_tscale,
-    interpolation_video_sync, take_screenshot,
+    apply_audio_channel_mix_filter, apply_audio_eq_filter, apply_audio_norm_filter,
+    apply_color_properties, apply_crossfade_gain, apply_flip_filters, apply_glsl_shaders,
+    apply_network_options, apply_video_crop_filter, build_gapless_option, build_replaygain_options,
+    interpolation_tscale, interpolation_video_sync, take_screenshot,
 };
 use super::{EngineState, EventHub, Renderer, detect_subtitle_font, set_buffering};
 use crate::frame::FrameExchange;
@@ -583,6 +584,29 @@ pub(super) fn handle_command(
                 mpv.set_property("slang", subtitle.as_str()),
                 event_hub,
             );
+        }
+        // --- Audiophile Engine ---
+        PlaybackCommand::SetReplayGain { mode, preamp_db } => {
+            let preamp_db = clamp_replaygain_preamp_db(preamp_db);
+            for (name, value) in build_replaygain_options(mode, preamp_db) {
+                report_command_result(name, mpv.set_property(name, value.as_str()), event_hub);
+            }
+        }
+        PlaybackCommand::SetGaplessAudio(mode) => {
+            let (name, value) = build_gapless_option(mode);
+            report_command_result(name, mpv.set_property(name, value.as_str()), event_hub);
+        }
+        PlaybackCommand::SetAudioChannelMix(mix) => {
+            state.audio_channel_mix = mix;
+            apply_audio_channel_mix_filter(mpv, mix, event_hub);
+        }
+        PlaybackCommand::SetCrossfadeGain(gain) => {
+            let gain = if gain.is_finite() {
+                gain.clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            apply_crossfade_gain(mpv, gain, event_hub);
         }
         // --- Video Crop, Export & Danmaku ---
         PlaybackCommand::SetVideoCrop(mode) => {

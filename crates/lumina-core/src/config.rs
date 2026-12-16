@@ -9,8 +9,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::backend::CoreError;
 use crate::backend::{
-    AudioNormalization, DeinterlaceMode, HwDecMode, MAX_SPEED, MAX_VOLUME, MIN_SPEED, MIN_VOLUME,
-    ScreenshotFormat, ToneMappingMode, clamp_speed, clamp_volume,
+    AudioChannelMix, AudioNormalization, CustomEqPreset, DeinterlaceMode, GaplessAudioMode,
+    HwDecMode, MAX_SPEED, MAX_VOLUME, MIN_SPEED, MIN_VOLUME, ReplayGainMode, ScreenshotFormat,
+    ToneMappingMode, clamp_crossfade_secs, clamp_replaygain_preamp_db, clamp_speed, clamp_volume,
 };
 use crate::chapters::ChapterSkipConfig;
 use crate::danmaku::DanmakuConfig;
@@ -487,7 +488,7 @@ fn sanitize_shader_paths(paths: Vec<String>) -> Vec<String> {
 }
 
 /// Audio output & loudness preferences stored under `[audio]` in `config.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AudioConfig {
     /// Preferred output device identifier (e.g. `pulse/...`, `pipewire/...`);
@@ -497,6 +498,35 @@ pub struct AudioConfig {
     /// Preferred audio language list passed to libmpv `alang`
     /// (comma-separated, e.g. `ja,zh,en`).
     pub preferred_languages: String,
+    // --- Audiophile Engine ---
+    /// ReplayGain mode (`off`, `track`, `album`).
+    pub replaygain_mode: ReplayGainMode,
+    /// ReplayGain preamp in dB (`-12.0..=12.0`).
+    pub replaygain_preamp_db: f32,
+    /// Gapless audio handling (`off`, `weak`, `on`; default `weak`).
+    pub gapless_audio_mode: GaplessAudioMode,
+    /// Channel layout / night mode audio mix.
+    pub channel_mix: AudioChannelMix,
+    /// Equalizer crossfade duration in seconds (`0.0..=12.0`, default `0.0`).
+    pub crossfade_secs: f32,
+    /// Named custom ten-band equalizer presets (`[[audio.eq_presets]]`).
+    pub eq_presets: Vec<CustomEqPreset>,
+}
+
+impl Default for AudioConfig {
+    fn default() -> Self {
+        Self {
+            output_device: None,
+            normalization: AudioNormalization::Off,
+            preferred_languages: String::new(),
+            replaygain_mode: ReplayGainMode::Off,
+            replaygain_preamp_db: 0.0,
+            gapless_audio_mode: GaplessAudioMode::Weak,
+            channel_mix: AudioChannelMix::Auto,
+            crossfade_secs: 0.0,
+            eq_presets: Vec::new(),
+        }
+    }
 }
 
 impl AudioConfig {
@@ -511,6 +541,21 @@ impl AudioConfig {
             }
         }
         self.preferred_languages = normalize_language_codes(&self.preferred_languages);
+        // --- Audiophile Engine ---
+        self.replaygain_preamp_db = clamp_replaygain_preamp_db(self.replaygain_preamp_db);
+        self.crossfade_secs = clamp_crossfade_secs(self.crossfade_secs);
+        let mut seen_names = std::collections::HashSet::new();
+        let mut presets = Vec::new();
+        for preset in std::mem::take(&mut self.eq_presets) {
+            let preset = preset.clamped();
+            if preset.name.is_empty() {
+                continue;
+            }
+            if seen_names.insert(preset.name.to_lowercase()) {
+                presets.push(preset);
+            }
+        }
+        self.eq_presets = presets;
     }
 }
 
@@ -1103,6 +1148,9 @@ pub fn default_keybindings() -> BTreeMap<String, String> {
         ("toggle_deband", "shift-d"),
         ("open_media_info", "ctrl-i"),
         ("skip_chapter", "g"),
+        // --- Audiophile Engine ---
+        ("lyrics_offset_down", "alt-["),
+        ("lyrics_offset_up", "alt-]"),
         // --- Subtitle Study Tools ---
         ("toggle_sentence_repeat", "alt-r"),
         // --- Video Crop, Export & Danmaku ---
@@ -1224,6 +1272,10 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::{
+        AudioChannelMix, AudioEqPreset, AudioEqualizer, GaplessAudioMode, ReplayGainMode,
+        migrate_legacy_eq_bands,
+    };
     use crate::chapters::SkipChapterMode;
 
     #[test]
@@ -1410,7 +1462,7 @@ mod tests {
         assert_eq!(defaults.keybinding("subtitle_scale_up"), Some("shift-g"));
         assert_eq!(defaults.keybinding("subtitle_scale_down"), Some("shift-f"));
         assert_eq!(defaults.keybinding("toggle_sleep_timer"), Some("ctrl-t"));
-        assert_eq!(defaults.resolved_keybindings().len(), 62);
+        assert_eq!(defaults.resolved_keybindings().len(), 64);
 
         let mut config = Config::default();
         config.keybindings.clear();
@@ -1427,7 +1479,7 @@ mod tests {
             resolved.get("add_bookmark").map(String::as_str),
             Some("ctrl-d")
         );
-        assert_eq!(resolved.len(), 62);
+        assert_eq!(resolved.len(), 64);
     }
 
     #[test]
@@ -1582,7 +1634,7 @@ mod tests {
         assert_eq!(config.keybinding("toggle_mini_player"), Some("ctrl-m"));
         assert_eq!(config.keybinding("global_search"), Some("ctrl-f"));
         assert_eq!(config.keybinding("toggle_favorite"), Some("h"));
-        assert_eq!(config.resolved_keybindings().len(), 62);
+        assert_eq!(config.resolved_keybindings().len(), 64);
     }
 
     #[test]
@@ -1777,7 +1829,7 @@ mod tests {
         assert_eq!(legacy.chapter_skip, ChapterSkipConfig::default());
         assert_eq!(legacy.chapter_skip.mode, SkipChapterMode::Prompt);
         let resolved = legacy.resolved_keybindings();
-        assert_eq!(resolved.len(), 62);
+        assert_eq!(resolved.len(), 64);
         assert_eq!(
             resolved.get("toggle_sub_visibility").map(String::as_str),
             Some("u")
@@ -1873,6 +1925,88 @@ mod tests {
             .collect();
         assert_eq!(names, vec!["A.hook", "b.glsl"]);
         assert!(discover_shader_files(&dir.path().join("missing")).is_empty());
+    }
+
+    #[test]
+    fn audiophile_audio_defaults_validation_and_custom_eq_presets() {
+        let defaults = AudioConfig::default();
+        assert_eq!(defaults.replaygain_mode, ReplayGainMode::Off);
+        assert_eq!(defaults.replaygain_preamp_db, 0.0);
+        assert_eq!(defaults.gapless_audio_mode, GaplessAudioMode::Weak);
+        assert_eq!(defaults.channel_mix, AudioChannelMix::Auto);
+        assert_eq!(defaults.crossfade_secs, 0.0);
+        assert!(defaults.eq_presets.is_empty());
+
+        let legacy = Config::from_toml_str("volume = 75.0\n").unwrap();
+        assert_eq!(legacy.audio.replaygain_mode, ReplayGainMode::Off);
+        assert_eq!(legacy.audio.gapless_audio_mode, GaplessAudioMode::Weak);
+        assert_eq!(legacy.audio.channel_mix, AudioChannelMix::Auto);
+        assert_eq!(legacy.audio.crossfade_secs, 0.0);
+
+        let text = r#"
+            [audio]
+            replaygain_mode = "album"
+            replaygain_preamp_db = 99.0
+            gapless_audio_mode = "on"
+            channel_mix = "night_mode"
+            crossfade_secs = 99.0
+
+            [[audio.eq_presets]]
+            name = "  Warm  "
+            bands = [-99.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 99.0]
+
+            [[audio.eq_presets]]
+            name = "warm"
+            bands = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+            [[audio.eq_presets]]
+            name = "Legacy 5 Band"
+            bands = [6.0, 4.0, 0.0, -1.0, -2.0]
+
+            [[audio.eq_presets]]
+            name = "   "
+            bands = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        "#;
+        let config = Config::from_toml_str(text).unwrap();
+        assert_eq!(config.audio.replaygain_mode, ReplayGainMode::Album);
+        assert_eq!(config.audio.replaygain_preamp_db, 12.0);
+        assert_eq!(config.audio.gapless_audio_mode, GaplessAudioMode::On);
+        assert_eq!(config.audio.channel_mix, AudioChannelMix::NightMode);
+        assert_eq!(config.audio.crossfade_secs, 12.0);
+        assert_eq!(config.audio.eq_presets.len(), 2);
+        assert_eq!(config.audio.eq_presets[0].name, "Warm");
+        assert_eq!(config.audio.eq_presets[0].bands[0], -12.0);
+        assert_eq!(config.audio.eq_presets[0].bands[9], 12.0);
+        assert_eq!(
+            config.audio.eq_presets[1].bands,
+            migrate_legacy_eq_bands(&[6.0, 4.0, 0.0, -1.0, -2.0])
+        );
+
+        let serialized = config.to_toml_string().unwrap();
+        let reparsed = Config::from_toml_str(&serialized).unwrap();
+        assert_eq!(config, reparsed);
+
+        // Legacy five-element equalizer arrays deserialize cleanly.
+        let legacy_eq: AudioEqualizer = serde_json::from_str(
+            r#"{"enabled":true,"preset":"bass_boost","bands":[6.0,4.0,0.0,-1.0,-2.0]}"#,
+        )
+        .unwrap();
+        assert!(legacy_eq.enabled);
+        assert_eq!(legacy_eq.preset, AudioEqPreset::BassBoost);
+        assert_eq!(
+            legacy_eq.bands,
+            migrate_legacy_eq_bands(&[6.0, 4.0, 0.0, -1.0, -2.0])
+        );
+        let round_trip: AudioEqualizer =
+            serde_json::from_str(&serde_json::to_string(&legacy_eq).unwrap()).unwrap();
+        assert_eq!(round_trip, legacy_eq);
+
+        let mut bad = config.clone();
+        bad.audio.replaygain_preamp_db = f32::NAN;
+        bad.audio.crossfade_secs = f32::INFINITY;
+        bad.validate();
+        assert_eq!(bad.audio.replaygain_preamp_db, 0.0);
+        assert_eq!(bad.audio.crossfade_secs, 0.0);
     }
 
     #[test]

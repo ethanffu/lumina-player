@@ -1165,6 +1165,12 @@ fn update_config_persists_and_emits_live_commands() {
             },
             PlaybackCommand::SetAudioNormalization(next.audio.normalization),
             PlaybackCommand::UpdateNetworkConfig(next.network.clone()),
+            PlaybackCommand::SetReplayGain {
+                mode: next.audio.replaygain_mode,
+                preamp_db: next.audio.replaygain_preamp_db,
+            },
+            PlaybackCommand::SetGaplessAudio(next.audio.gapless_audio_mode),
+            PlaybackCommand::SetAudioChannelMix(next.audio.channel_mix),
         ]
     );
     assert_eq!(h.controller.config(), &next);
@@ -1795,14 +1801,17 @@ fn video_transform_adjustments_audio_delay_and_eq_commands() {
 
     assert_eq!(
         AudioEqPreset::BassBoost.bands(),
-        Some([6.0, 4.0, 0.0, -1.0, -2.0])
+        Some([5.5, 5.0, 4.0, 2.5, 0.5, 0.0, -0.5, -1.0, -1.5, -2.0])
     );
     h.controller.set_audio_eq_preset(AudioEqPreset::BassBoost);
     let command = h.take_command().unwrap();
     match command {
         PlaybackCommand::SetAudioEqualizer(eq) => {
             assert_eq!(eq.preset, AudioEqPreset::BassBoost);
-            assert_eq!(eq.bands, [6.0, 4.0, 0.0, -1.0, -2.0]);
+            assert_eq!(
+                eq.bands,
+                [5.5, 5.0, 4.0, 2.5, 0.5, 0.0, -0.5, -1.0, -1.5, -2.0]
+            );
             assert!(!eq.enabled);
         }
         other => panic!("expected SetAudioEqualizer, got {other:?}"),
@@ -1825,13 +1834,15 @@ fn video_transform_adjustments_audio_delay_and_eq_commands() {
     h.controller.set_audio_equalizer(AudioEqualizer {
         enabled: true,
         preset: AudioEqPreset::Custom,
-        bands: [-99.0, -12.5, 0.0, 12.5, 99.0],
+        bands: [-99.0, -12.5, 0.0, 12.5, 99.0, -99.0, 99.0, 0.0, -20.0, 20.0],
     });
     let command = h.take_command().unwrap();
     assert!(matches!(
         command,
         PlaybackCommand::SetAudioEqualizer(eq)
-            if eq.bands == [-12.0, -12.0, 0.0, 12.0, 12.0]
+            if eq.bands == [
+                -12.0, -12.0, 0.0, 12.0, 12.0, -12.0, 12.0, 0.0, -12.0, 12.0
+            ]
     ));
     h.controller.reset_audio_equalizer();
     let command = h.take_command().unwrap();
@@ -2888,6 +2899,352 @@ fn phase_6_controller_queue_sort_reverse_and_deduplicate_persist() {
 }
 
 // ------------------------------------------------------------------
+// --- Audiophile Engine ---
+// ------------------------------------------------------------------
+
+#[test]
+fn audiophile_replaygain_gapless_channel_mix_and_custom_eq_presets() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("config.toml");
+    let mut h = Harness::with_config_path(config(), config_path.clone());
+
+    let events = h.controller.set_replaygain(ReplayGainMode::Album, 99.0);
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, ControllerEvent::StateChanged))
+    );
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::SetReplayGain {
+            mode: ReplayGainMode::Album,
+            preamp_db: 12.0,
+        })
+    );
+    assert_eq!(
+        h.controller.snapshot().replaygain_mode,
+        ReplayGainMode::Album
+    );
+    assert_eq!(h.controller.snapshot().replaygain_preamp_db, 12.0);
+
+    h.controller.set_replaygain_mode(ReplayGainMode::Track);
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::SetReplayGain {
+            mode: ReplayGainMode::Track,
+            preamp_db: 12.0,
+        })
+    );
+    h.controller.set_replaygain_preamp(-99.0);
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::SetReplayGain {
+            mode: ReplayGainMode::Track,
+            preamp_db: -12.0,
+        })
+    );
+
+    h.controller.set_gapless_audio(GaplessAudioMode::On);
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::SetGaplessAudio(GaplessAudioMode::On))
+    );
+    assert_eq!(
+        h.controller.snapshot().gapless_audio_mode,
+        GaplessAudioMode::On
+    );
+
+    h.controller
+        .set_audio_channel_mix(AudioChannelMix::NightMode);
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::SetAudioChannelMix(
+            AudioChannelMix::NightMode
+        ))
+    );
+    assert_eq!(
+        h.controller.snapshot().audio_channel_mix,
+        AudioChannelMix::NightMode
+    );
+
+    let custom_bands = [1.0, 2.0, 3.0, 4.0, 5.0, -1.0, -2.0, -3.0, -4.0, -5.0];
+    h.controller.set_audio_equalizer(AudioEqualizer {
+        enabled: true,
+        preset: AudioEqPreset::Custom,
+        bands: custom_bands,
+    });
+    let _ = h.take_command();
+    let events = h.controller.save_custom_eq_preset("  Warm  ");
+    assert!(
+        events.iter().any(
+            |event| matches!(event, ControllerEvent::Osd(message) if message.contains("Warm"))
+        )
+    );
+    assert_eq!(h.controller.config().audio.eq_presets.len(), 1);
+    assert_eq!(h.controller.config().audio.eq_presets[0].name, "Warm");
+    assert_eq!(
+        h.controller.config().audio.eq_presets[0].bands,
+        custom_bands
+    );
+
+    h.controller.set_audio_eq_preset(AudioEqPreset::Flat);
+    let _ = h.take_command();
+    h.controller.apply_custom_eq_preset("warm");
+    let command = h.take_command().unwrap();
+    assert!(matches!(
+        command,
+        PlaybackCommand::SetAudioEqualizer(eq)
+            if eq.preset == AudioEqPreset::Custom && eq.bands == custom_bands
+    ));
+
+    // Saving an explicit empty name generates a unique preset name.
+    h.controller.save_custom_eq_preset("");
+    assert_eq!(h.controller.config().audio.eq_presets.len(), 2);
+    let generated = h.controller.config().audio.eq_presets[1].name.clone();
+    assert!(generated.starts_with("Custom Preset"));
+    assert!(h
+        .controller
+        .apply_custom_eq_preset("does-not-exist")
+        .iter()
+        .any(|event| matches!(event, ControllerEvent::Osd(message) if message.contains("not found"))));
+    h.controller.delete_custom_eq_preset("WARM");
+    assert_eq!(h.controller.config().audio.eq_presets.len(), 1);
+    assert_eq!(h.controller.config().audio.eq_presets[0].name, generated);
+    h.controller.delete_custom_eq_preset("WARM");
+
+    h.controller.set_crossfade_secs(99.0);
+    assert_eq!(h.controller.snapshot().crossfade_secs, 12.0);
+    assert_eq!(h.controller.config().audio.crossfade_secs, 12.0);
+
+    let persisted = Config::load_from(&config_path).unwrap();
+    assert_eq!(persisted.audio.replaygain_mode, ReplayGainMode::Track);
+    assert_eq!(persisted.audio.replaygain_preamp_db, -12.0);
+    assert_eq!(persisted.audio.gapless_audio_mode, GaplessAudioMode::On);
+    assert_eq!(persisted.audio.channel_mix, AudioChannelMix::NightMode);
+    assert_eq!(persisted.audio.crossfade_secs, 12.0);
+    assert_eq!(persisted.audio.eq_presets.len(), 1);
+    assert_eq!(persisted.audio.eq_presets[0].name, generated);
+}
+
+#[test]
+fn cue_sheet_open_expands_tracks_and_advances_at_end_boundary() {
+    let dir = tempfile::tempdir().unwrap();
+    let audio = dir.path().join("album.flac");
+    std::fs::write(&audio, b"fake").unwrap();
+    let cue_path = dir.path().join("album.cue");
+    std::fs::write(
+        &cue_path,
+        "PERFORMER \"Album Artist\"\nTITLE \"Album Title\"\nFILE \"album.flac\" WAVE\n\
+         TRACK 01 AUDIO\nTITLE \"Track One\"\nINDEX 01 00:00:00\n\
+         TRACK 02 AUDIO\nTITLE \"Track Two\"\nINDEX 01 01:00:00\n\
+         TRACK 03 AUDIO\nTITLE \"Track Three\"\nINDEX 01 02:30:37\n",
+    )
+    .unwrap();
+    let canonical_cue = std::fs::canonicalize(&cue_path).unwrap();
+    let canonical_audio = std::fs::canonicalize(&audio).unwrap();
+
+    let mut h = Harness::new(config());
+    let events = h
+        .controller
+        .open_source(MediaSource::LocalPath(canonical_cue));
+    assert!(events.contains(&ControllerEvent::PlaylistChanged));
+    assert_eq!(h.controller.playlist().len(), 3);
+    let items = h.controller.playlist().items().to_vec();
+    assert_eq!(items[0].title, "Track One");
+    assert_eq!(
+        items[0].source,
+        MediaSource::LocalPath(canonical_audio.clone())
+    );
+    assert_eq!(items[0].start_secs, Some(0.0));
+    assert_eq!(items[0].end_secs, Some(60.0));
+    assert_eq!(items[1].start_secs, Some(60.0));
+    assert!((items[1].end_secs.unwrap() - (150.0 + 37.0 / 75.0)).abs() < 1e-6);
+    assert_eq!(items[2].end_secs, None);
+
+    let commands = h.drain_commands();
+    assert!(commands.contains(&PlaybackCommand::Load {
+        source: MediaSource::LocalPath(canonical_audio.clone()),
+        start_position_secs: None,
+    }));
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "full album",
+            240.0,
+            false,
+        )));
+    let _ = h.drain_commands();
+
+    // Reaching the first track's end_secs advances to the next queue range.
+    let events = h
+        .controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 60.0,
+            duration: 240.0,
+        });
+    assert!(events.contains(&ControllerEvent::PlaylistChanged));
+    assert_eq!(h.controller.playlist().current_index(), Some(1));
+    let commands = h.drain_commands();
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            PlaybackCommand::Load {
+                source: MediaSource::LocalPath(path),
+                start_position_secs: Some(start),
+            } if *path == canonical_audio && (*start - 60.0).abs() < 1e-9
+        )),
+        "expected cue track 2 load at 60s, got {commands:?}"
+    );
+    // A duplicate position tick at the boundary must not skip another track.
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "full album",
+            240.0,
+            false,
+        )));
+    let events = h
+        .controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 61.0,
+            duration: 240.0,
+        });
+    assert!(!events.contains(&ControllerEvent::PlaylistChanged));
+    assert_eq!(h.controller.playlist().current_index(), Some(1));
+}
+
+#[test]
+fn crossfade_gain_ramps_and_bypasses_video_repeat_one_and_cue() {
+    assert_eq!(crossfade_gain(50.0, 100.0, 4.0), 1.0);
+    assert_eq!(crossfade_gain(0.0, 100.0, 4.0), 0.0);
+    assert_eq!(crossfade_gain(100.0, 100.0, 4.0), 0.0);
+    assert_eq!(crossfade_gain(50.0, 100.0, 0.0), 1.0);
+    assert_eq!(crossfade_gain(0.0, 0.0, 4.0), 1.0);
+    let early = crossfade_gain(1.0, 100.0, 4.0);
+    let middle = crossfade_gain(2.0, 100.0, 4.0);
+    assert!(early < middle && middle < 1.0);
+    let late = crossfade_gain(99.0, 100.0, 4.0);
+    assert!((late - 0.25).abs() < 1e-6);
+
+    // Audio-only track emits fade-in and fade-out commands.
+    let mut cfg = config();
+    cfg.audio.crossfade_secs = 4.0;
+    let mut h = Harness::new(cfg.clone());
+    h.controller
+        .load_playlist_and_play(vec![MediaSource::Uri("https://x/audio.flac".into())], 0);
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("audio", 100.0, false)));
+    let commands = h.drain_commands();
+    assert!(
+        commands.iter().any(
+            |command| matches!(command, PlaybackCommand::SetCrossfadeGain(gain) if *gain == 0.0)
+        ),
+        "expected fade-in gain 0, got {commands:?}"
+    );
+    h.controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 50.0,
+            duration: 100.0,
+        });
+    let commands = h.drain_commands();
+    assert!(
+        commands
+            .iter()
+            .any(|command| matches!(command, PlaybackCommand::SetCrossfadeGain(gain) if (*gain - 1.0).abs() < 1e-6)),
+        "expected full gain mid-track, got {commands:?}"
+    );
+    h.controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 98.0,
+            duration: 100.0,
+        });
+    let commands = h.drain_commands();
+    assert!(commands.iter().any(
+        |command| matches!(command, PlaybackCommand::SetCrossfadeGain(gain) if (*gain - 0.5).abs() < 1e-5)
+    ));
+
+    // Video tracks bypass crossfade.
+    let mut h_video = Harness::new(cfg.clone());
+    h_video
+        .controller
+        .load_playlist_and_play(vec![MediaSource::Uri("https://x/movie.mkv".into())], 0);
+    let _ = h_video.drain_commands();
+    h_video
+        .controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("movie", 100.0, true)));
+    h_video
+        .controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 98.0,
+            duration: 100.0,
+        });
+    assert!(
+        !h_video
+            .drain_commands()
+            .iter()
+            .any(|command| matches!(command, PlaybackCommand::SetCrossfadeGain(_)))
+    );
+
+    // RepeatOne bypasses crossfade.
+    let mut h_repeat = Harness::new(cfg.clone());
+    h_repeat
+        .controller
+        .load_playlist_and_play(vec![MediaSource::Uri("https://x/one.flac".into())], 0);
+    let _ = h_repeat.drain_commands();
+    h_repeat.controller.set_repeat_mode(RepeatMode::RepeatOne);
+    let _ = h_repeat.drain_commands();
+    h_repeat
+        .controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("one", 100.0, false)));
+    h_repeat
+        .controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 98.0,
+            duration: 100.0,
+        });
+    assert!(
+        !h_repeat
+            .drain_commands()
+            .iter()
+            .any(|command| matches!(command, PlaybackCommand::SetCrossfadeGain(_)))
+    );
+
+    // Contiguous CUE tracks bypass crossfade.
+    let mut h_cue = Harness::new(cfg);
+    let cue_items = vec![
+        PlaylistItem {
+            source: MediaSource::Uri("https://x/album.flac".into()),
+            title: "Track One".into(),
+            duration_secs: Some(50.0),
+            start_secs: Some(0.0),
+            end_secs: Some(50.0),
+        },
+        PlaylistItem {
+            source: MediaSource::Uri("https://x/album.flac".into()),
+            title: "Track Two".into(),
+            duration_secs: Some(50.0),
+            start_secs: Some(50.0),
+            end_secs: Some(100.0),
+        },
+    ];
+    h_cue.controller.open_resolved_items(cue_items, false);
+    let _ = h_cue.drain_commands();
+    h_cue
+        .controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("album", 100.0, false)));
+    h_cue
+        .controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 49.0,
+            duration: 100.0,
+        });
+    assert!(
+        !h_cue
+            .drain_commands()
+            .iter()
+            .any(|command| matches!(command, PlaybackCommand::SetCrossfadeGain(_)))
+    );
+}
+
 // Subtitle Study Tools
 // ------------------------------------------------------------------
 

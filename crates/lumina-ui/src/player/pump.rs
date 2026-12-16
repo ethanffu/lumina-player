@@ -526,6 +526,8 @@ impl PlayerView {
             }
             self.audio_metadata = None;
             self.audio_lyrics = None;
+            // --- Audiophile Engine ---
+            self.lyrics_fetching = false;
             self.last_lyric_index = None;
             self.lyrics_scroll_handle.set_offset(point(px(0.), px(0.)));
             self.art_url = None;
@@ -576,6 +578,7 @@ impl PlayerView {
             if self.audio_loaded_key.take().is_some() {
                 changed = true;
                 self.audio_lyrics = None;
+                self.lyrics_fetching = false;
                 self.last_lyric_index = None;
                 self.show_lyrics = true;
                 self.lyrics_scroll_handle.set_offset(point(px(0.), px(0.)));

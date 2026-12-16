@@ -50,24 +50,86 @@ fn audio_eq_filter_builds_labeled_lavfi_only_when_active() {
     let mut eq = AudioEqualizer {
         enabled: false,
         preset: lumina_core::AudioEqPreset::BassBoost,
-        bands: [6.0, 4.0, 0.0, -1.0, -2.0],
+        bands: [5.5, 5.0, 4.0, 2.5, 0.5, 0.0, -0.5, -1.0, -1.5, -2.0],
     };
     assert_eq!(build_audio_eq_filter(&eq), None);
     eq.enabled = true;
     let filter = build_audio_eq_filter(&eq).expect("active filter");
     assert!(filter.starts_with("@lumina_eq:lavfi=["));
-    assert!(filter.contains("equalizer=f=60:t=q:w=1.4:g=6"));
-    assert!(filter.contains("equalizer=f=230:t=q:w=1.4:g=4"));
-    assert!(filter.contains("equalizer=f=3600:t=q:w=1.4:g=-1"));
-    assert!(!filter.contains("f=910"));
+    assert!(filter.contains("equalizer=f=31:t=q:w=1.4:g=5.5"));
+    assert!(filter.contains("equalizer=f=62:t=q:w=1.4:g=5"));
+    assert!(filter.contains("equalizer=f=4000:t=q:w=1.4:g=-1"));
+    assert!(filter.contains("equalizer=f=16000:t=q:w=1.4:g=-2"));
+    assert!(!filter.contains("f=1000"));
     assert!(filter.ends_with(']'));
 
     let flat = AudioEqualizer {
         enabled: true,
         preset: lumina_core::AudioEqPreset::Flat,
-        bands: [0.0; 5],
+        bands: [0.0; 10],
     };
     assert_eq!(build_audio_eq_filter(&flat), None);
+    assert_eq!(lumina_core::EQ_BAND_FREQS.len(), 10);
+    assert!(lumina_core::AudioEqPreset::Classical.bands().is_some());
+    assert!(lumina_core::AudioEqPreset::Electronic.bands().is_some());
+}
+
+#[test]
+fn audiophile_replaygain_gapless_mix_and_crossfade_builders() {
+    use lumina_core::{AudioChannelMix, GaplessAudioMode, ReplayGainMode};
+
+    assert_eq!(
+        build_replaygain_options(ReplayGainMode::Off, 0.0),
+        vec![
+            ("replaygain", "no".to_string()),
+            ("replaygain-preamp", "0.0".to_string())
+        ]
+    );
+    assert_eq!(
+        build_replaygain_options(ReplayGainMode::Track, 99.0),
+        vec![
+            ("replaygain", "track".to_string()),
+            ("replaygain-preamp", "12.0".to_string())
+        ]
+    );
+    assert_eq!(
+        build_replaygain_options(ReplayGainMode::Album, -99.0),
+        vec![
+            ("replaygain", "album".to_string()),
+            ("replaygain-preamp", "-12.0".to_string())
+        ]
+    );
+    assert_eq!(
+        build_gapless_option(GaplessAudioMode::Off),
+        ("gapless-audio", "no".to_string())
+    );
+    assert_eq!(
+        build_gapless_option(GaplessAudioMode::Weak),
+        ("gapless-audio", "weak".to_string())
+    );
+    assert_eq!(
+        build_gapless_option(GaplessAudioMode::On),
+        ("gapless-audio", "yes".to_string())
+    );
+    assert_eq!(build_audio_channel_mix_filter(AudioChannelMix::Auto), None);
+    for mix in [
+        AudioChannelMix::StereoDownmix,
+        AudioChannelMix::Mono,
+        AudioChannelMix::NightMode,
+    ] {
+        let filter = build_audio_channel_mix_filter(mix).expect("mix filter");
+        assert!(filter.starts_with("@lumina_mix:lavfi=["));
+        assert!(filter.ends_with(']'));
+    }
+    assert_eq!(
+        build_audio_channel_mix_filter(AudioChannelMix::StereoDownmix),
+        build_audio_mix_filter(AudioChannelMix::StereoDownmix)
+    );
+    assert_eq!(build_crossfade_filter(1.0), None);
+    assert_eq!(build_crossfade_filter(2.0), None);
+    let half = build_crossfade_filter(0.5).unwrap();
+    assert!(half.starts_with("@lumina_crossfade:lavfi=[volume="));
+    assert!(half.contains("0.500"));
 }
 
 #[test]

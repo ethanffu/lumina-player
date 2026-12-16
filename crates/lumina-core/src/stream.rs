@@ -213,6 +213,8 @@ fn parse_entry(entry: &serde_json::Value, fallback_url: &str) -> Option<Playlist
             source,
             title,
             duration_secs: None,
+            start_secs: None,
+            end_secs: None,
         });
     }
     let object = entry.as_object()?;
@@ -241,6 +243,8 @@ fn parse_entry(entry: &serde_json::Value, fallback_url: &str) -> Option<Playlist
         source,
         title,
         duration_secs: entry_duration(entry),
+        start_secs: None,
+        end_secs: None,
     })
 }
 

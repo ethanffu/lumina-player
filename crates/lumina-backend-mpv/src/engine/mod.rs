@@ -22,8 +22,8 @@ use crossbeam_channel::{Receiver, Sender, TryRecvError, unbounded};
 use libmpv2::{Format, Mpv, MpvInitializer};
 use libmpv2_sys as sys;
 use lumina_core::{
-    AudioConfig, AudioDeviceInfo, AudioEqualizer, AudioNormalization, ChapterInfo, Config,
-    CoreError, DeinterlaceMode, HwDecMode, MediaStats, NetworkConfig, PlaybackBackend,
+    AudioChannelMix, AudioConfig, AudioDeviceInfo, AudioEqualizer, AudioNormalization, ChapterInfo,
+    Config, CoreError, DeinterlaceMode, HwDecMode, MediaStats, NetworkConfig, PlaybackBackend,
     PlaybackCommand, PlaybackEvent, SubtitleConfig, ToneMappingMode, TrackInfo, VideoAdjustments,
     VideoConfig, VideoCropMode, VideoTransform, clamp_speed, clamp_volume,
 };
@@ -36,11 +36,13 @@ use crate::renderer_sw::SwRenderer;
 use commands::handle_command;
 use events::{handle_mpv_event, publish_stats, refresh_audio_devices, refresh_tracks};
 use filters::{
-    apply_audio_norm_filter, apply_glsl_shaders, interpolation_tscale, interpolation_video_sync,
-    network_options, startup_language_options,
+    apply_audio_channel_mix_filter, apply_audio_norm_filter, apply_glsl_shaders,
+    interpolation_tscale, interpolation_video_sync, network_options, startup_language_options,
 };
 pub use filters::{
-    build_audio_eq_filter, build_audio_norm_filter, build_video_crop_filter, encode_bgra_frame,
+    build_audio_channel_mix_filter, build_audio_eq_filter, build_audio_mix_filter,
+    build_audio_norm_filter, build_crossfade_filter, build_gapless_option,
+    build_replaygain_options, build_video_crop_filter, encode_bgra_frame,
 };
 
 const OBS_PAUSE: u64 = 1;
@@ -400,6 +402,8 @@ struct EngineState {
     audio_normalization: AudioNormalization,
     last_audio_devices: Option<(Vec<AudioDeviceInfo>, String)>,
     audio_delay: f64,
+    // --- Audiophile Engine ---
+    audio_channel_mix: AudioChannelMix,
     // --- Subtitle Study Tools ---
     last_external_subtitle: Option<std::path::PathBuf>,
     // --- Video Crop, Export & Danmaku ---
@@ -434,6 +438,8 @@ impl EngineState {
             audio_normalization: config.audio.normalization,
             last_audio_devices: None,
             audio_delay: 0.0,
+            // --- Audiophile Engine ---
+            audio_channel_mix: config.audio.channel_mix,
             // --- Subtitle Study Tools ---
             last_external_subtitle: None,
             // --- Video Crop, Export & Danmaku ---
@@ -660,6 +666,12 @@ fn configure_mpv(init: &MpvInitializer, config: &EngineConfig) -> Result<(), lib
     {
         options.push(("audio-device", device.to_string()));
     }
+    // --- Audiophile Engine ---
+    options.extend(build_replaygain_options(
+        config.audio.replaygain_mode,
+        config.audio.replaygain_preamp_db,
+    ));
+    options.push(build_gapless_option(config.audio.gapless_audio_mode));
     options.extend(network_options(&config.network));
     for (name, value) in options {
         if init.set_option(name, value).is_err() {
@@ -818,6 +830,7 @@ fn engine_thread(
         .map(clamp_speed)
         .unwrap_or(state.speed);
     apply_audio_norm_filter(&mpv, state.audio_normalization, &event_hub);
+    apply_audio_channel_mix_filter(&mpv, state.audio_channel_mix, &event_hub);
     let initial_shaders: Vec<std::path::PathBuf> = config
         .video
         .active_shaders
