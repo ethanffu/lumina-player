@@ -52,8 +52,8 @@ playback speed, an audio-only album-art view, resume playback, MPRIS2 controls,
 idle inhibition and single-instance file handling.
 """
 # Resolve runtime dependencies from the built binary with dpkg-shlibdeps so
-# the libmpv package matches the linked SONAME (libmpv1 on Ubuntu 22.04,
-# libmpv2 on Ubuntu 24.04 and newer) instead of guessing across ABIs.
+# libmpv2 (libmpv.so.2, required on Ubuntu 24.04 and newer) and core shared
+# libraries match the linked binary instead of hardcoding distro versions.
 depends = "$auto, libvulkan1, libwayland-client0, libwayland-cursor0, libfontconfig1, libfreetype6, libexpat1"
 maintainer-scripts = "debian"
 assets = [
@@ -92,6 +92,7 @@ assets = [
 mpv-libs = "*"
 vulkan-loader = "*"
 libwayland-client = "*"
+libxcb = "*"
 libxkbcommon = "*"
 libxkbcommon-x11 = "*"
 fontconfig = "*"

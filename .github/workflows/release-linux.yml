@@ -16,16 +16,8 @@ env:
 
 jobs:
   ubuntu:
-    name: Ubuntu ${{ matrix.os }} (.deb + .AppImage)
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-22.04
-            artifact: ubuntu-22.04
-          - os: ubuntu-24.04
-            artifact: ubuntu-24.04
+    name: Ubuntu 24.04 (.deb + .AppImage)
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -45,17 +37,29 @@ jobs:
             libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xkb-dev \
             libfontconfig1-dev libfreetype-dev libexpat1-dev libvulkan-dev \
             libegl1-mesa-dev libgl1-mesa-dev \
-            librsvg2-bin file patchelf curl dpkg-dev
+            ffmpeg librsvg2-bin file patchelf curl dpkg-dev
+
+      - name: Install appimagetool
+        run: |
+          mkdir -p "$RUNNER_TEMP/appimagetool"
+          curl -fLsS --retry 3 --retry-delay 2 \
+            -o "$RUNNER_TEMP/appimagetool/appimagetool-x86_64.AppImage" \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x "$RUNNER_TEMP/appimagetool/appimagetool-x86_64.AppImage"
+          (
+            cd "$RUNNER_TEMP/appimagetool"
+            ./appimagetool-x86_64.AppImage --appimage-extract >/dev/null
+          )
+          test -x "$RUNNER_TEMP/appimagetool/squashfs-root/AppRun"
+          "$RUNNER_TEMP/appimagetool/squashfs-root/AppRun" --version
 
       - name: Install cargo-deb
         run: cargo install cargo-deb --locked
 
-      - name: Check formatting (Ubuntu 24.04)
-        if: matrix.os == 'ubuntu-24.04'
+      - name: Check formatting
         run: cargo fmt --all -- --check
 
-      - name: Run Clippy (Ubuntu 24.04)
-        if: matrix.os == 'ubuntu-24.04'
+      - name: Run Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Build release binary
@@ -70,7 +74,7 @@ jobs:
           cargo deb -p lumina-app --no-build -o dist
 
       - name: Build .AppImage
-        run: ./packaging/appimage/build-appimage.sh dist
+        run: APPIMAGETOOL="$RUNNER_TEMP/appimagetool/squashfs-root/AppRun" ./packaging/appimage/build-appimage.sh dist
 
       - name: Verify .deb
         run: |
@@ -78,32 +82,32 @@ jobs:
           dpkg-deb -I "$DEB"
           dpkg-deb -c "$DEB"
           NEEDED_MPV="$(readelf -d target/release/lumina-player | sed -n 's/.*Shared library: \[\(libmpv\.so\.[0-9]*\)\].*/\1/p' | head -n1)"
-          case "$NEEDED_MPV" in
-            libmpv.so.1) EXPECTED_MPV=libmpv1 ;;
-            libmpv.so.2) EXPECTED_MPV=libmpv2 ;;
-            *) echo "error: unexpected libmpv SONAME: $NEEDED_MPV" >&2; exit 1 ;;
-          esac
+          if [ "$NEEDED_MPV" != "libmpv.so.2" ]; then
+            echo "error: expected libmpv.so.2 (libmpv2 requires libmpv API >= 2.2), found: ${NEEDED_MPV:-none}" >&2
+            exit 1
+          fi
           DEPENDS="$(dpkg-deb -f "$DEB" Depends)"
-          echo "$DEPENDS" | grep -Eq "(^|, )${EXPECTED_MPV}( |,|$)" || {
-            echo "error: .deb Depends do not match $NEEDED_MPV ($EXPECTED_MPV): $DEPENDS" >&2
+          echo "$DEPENDS" | grep -Eq '(^|, )libmpv2( |,|$)' || {
+            echo "error: .deb Depends do not match $NEEDED_MPV (libmpv2): $DEPENDS" >&2
             exit 1
           }
 
       - name: Verify .AppImage
         run: |
-          APPIMAGE="$(ls dist/Lumina_Player-*.AppImage | head -n1)"
+          APPIMAGE="$(realpath "$(ls dist/Lumina_Player-*.AppImage | head -n1)")"
           "$APPIMAGE" --appimage-extract-and-run --version
           NEEDED_MPV="$(readelf -d target/release/lumina-player | sed -n 's/.*Shared library: \[\(libmpv\.so\.[0-9]*\)\].*/\1/p' | head -n1)"
-          case "$NEEDED_MPV" in
-            libmpv.so.1|libmpv.so.2) ;;
-            *) echo "error: unexpected libmpv SONAME: $NEEDED_MPV" >&2; exit 1 ;;
-          esac
+          if [ "$NEEDED_MPV" != "libmpv.so.2" ]; then
+            echo "error: expected libmpv.so.2 (libmpv2 requires libmpv API >= 2.2), found: ${NEEDED_MPV:-none}" >&2
+            exit 1
+          fi
           WORK="$(mktemp -d)"
+          trap 'rm -rf "$WORK"' EXIT
           (cd "$WORK" && "$APPIMAGE" --appimage-extract >/dev/null)
           LIBS="$WORK/squashfs-root/usr/lib/lumina-player"
-          test -f "$LIBS/$NEEDED_MPV"
+          test -f "$LIBS/libmpv.so.2"
           test -f "$WORK/squashfs-root/lumina-player.png"
-          if ls "$LIBS" | grep -Eq '^(libc\.so|libm\.so|libGL\.so|libGLX.*\.so|libEGL.*\.so|libOpenGL\.so|libvulkan.*\.so|libva.*\.so|libdrm.*\.so|ld-linux.*\.so)$'; then
+          if ls "$LIBS" | grep -Eq '^(libc\.so|libm\.so|libGL\.so|libGLX.*\.so|libEGL.*\.so|libOpenGL\.so|libvulkan.*\.so|libva.*\.so|libdrm.*\.so|ld-linux.*\.so)'; then
             echo "error: AppImage bundles forbidden host/driver libraries" >&2
             exit 1
           fi
@@ -111,7 +115,7 @@ jobs:
       - name: Upload packages
         uses: actions/upload-artifact@v4
         with:
-          name: lumina-player-${{ matrix.artifact }}
+          name: lumina-player-ubuntu-24.04
           path: |
             dist/*.deb
             dist/*.AppImage
@@ -132,6 +136,11 @@ jobs:
             fontconfig-devel freetype-devel expat-devel vulkan-loader-devel \
             mesa-libEGL-devel mesa-libGL-devel librsvg2-tools patchelf \
             rust cargo rpm-build tar gzip which
+
+      - name: Install cargo-generate-rpm
+        run: |
+          cargo install cargo-generate-rpm --locked
+          echo "${CARGO_HOME:-$HOME/.cargo}/bin" >> "$GITHUB_PATH"
 
       - name: Build release binary and run tests
         run: |

@@ -62,8 +62,14 @@ fi
 mpv_soname="$(readelf -d "$TARGET_DIR/release/lumina-player" | sed -n 's/.*Shared library: \[\(libmpv\.so\.[0-9]*\)\].*/\1/p' | head -n1)"
 case "$mpv_soname" in
     libmpv.so.2) mpv_package=libmpv2 ;;
-    libmpv.so.1) mpv_package=libmpv1 ;;
-    *) echo "error: unexpected libmpv SONAME: $mpv_soname" >&2; exit 1 ;;
+    libmpv.so.1)
+        echo "error: unsupported libmpv SONAME $mpv_soname; libmpv2 requires libmpv.so.2 (libmpv client API >= 2.2, Ubuntu 24.04+)" >&2
+        exit 1
+        ;;
+    *)
+        echo "error: expected libmpv.so.2 (libmpv2 requires libmpv client API >= 2.2), found: ${mpv_soname:-none}" >&2
+        exit 1
+        ;;
 esac
 cargo deb -p lumina-app --no-build --quiet "${deb_args[@]}" -o "$DIST"
 deb_files=("$DIST"/lumina-player_*.deb)

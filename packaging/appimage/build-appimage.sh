@@ -7,8 +7,7 @@
 #   1. creates an AppDir containing the release binary, desktop entry, icon,
 #      AppStream metadata, licenses and AppRun;
 #   2. resolves the binary's shared-library dependencies with `ldd` and
-#      bundles its linked libmpv SONAME (libmpv.so.1 or libmpv.so.2) plus
-#      non-core codec dependencies;
+#      bundles its linked libmpv.so.2 SONAME plus non-core codec dependencies;
 #   3. strictly refuses to bundle host-provided core/driver libraries
 #      (glibc, libGL/libEGL, libvulkan, libva, libdrm, X11/Wayland, audio
 #      servers, font stack) that must come from the host for GPU drivers,
@@ -47,9 +46,13 @@ fi
 
 NEEDED_MPV="$(readelf -d "$BIN" | sed -n 's/.*Shared library: \[\(libmpv\.so\.[0-9]*\)\].*/\1/p' | head -n1)"
 case "$NEEDED_MPV" in
-    libmpv.so.1|libmpv.so.2) ;;
+    libmpv.so.2) ;;
+    libmpv.so.1)
+        echo "error: $BIN links unsupported $NEEDED_MPV; libmpv2 requires libmpv.so.2 (libmpv client API >= 2.2, Ubuntu 24.04+)" >&2
+        exit 1
+        ;;
     *)
-        echo "error: unexpected libmpv SONAME in $BIN: ${NEEDED_MPV:-none}" >&2
+        echo "error: expected libmpv.so.2 in $BIN (libmpv2 requires libmpv client API >= 2.2), found: ${NEEDED_MPV:-none}" >&2
         exit 1
         ;;
 esac
