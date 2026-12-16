@@ -488,7 +488,7 @@ catalog! {
     InvalidShortcut => "Invalid shortcut for {0}: '{1}'", "{0} 的快捷键无效：'{1}'";
     FailedSaveSettings => "Failed to save settings: {0}", "保存设置失败：{0}";
 
-    // Shortcut action labels (57)
+    // Shortcut action labels (59)
     ActionPlayPause => "Play / Pause", "播放 / 暂停";
     ActionSeekBackward => "Seek Backward 5s", "后退 5 秒";
     ActionSeekForward => "Seek Forward 5s", "前进 5 秒";
@@ -668,6 +668,63 @@ catalog! {
     ActionToggleDeband => "Toggle Debanding", "切换去色带";
     ActionOpenMediaInfo => "Open Media Info", "打开媒体信息";
     ActionSkipChapter => "Skip Intro / Outro Chapter", "跳过片头 / 片尾章节";
+
+    // --- Profiles & Workflow ---
+    Profiles => "Playback Profiles", "播放配置";
+    ProfilesAuto => "Auto-match profiles", "自动匹配播放配置";
+    ProfilesAutoHint => "Apply the most specific matching profile when media loads or HDR/resolution arrives", "加载媒体或检测到 HDR/分辨率时应用最具体的匹配配置";
+    ProfilesNone => "No playback profiles configured", "尚未配置播放配置";
+    ProfilesStarters => "Starter templates", "起始模板";
+    ProfileAnime => "Anime", "动漫";
+    ProfileHdrCinema => "HDR Cinema", "HDR 影院";
+    ProfileMusic => "Music", "音乐";
+    ProfileBadge => "Profile: {0}", "配置：{0}";
+    ProfileApplied => "Profile applied: {0}", "已应用配置：{0}";
+    ProfileNotFound => "Profile not found: {0}", "未找到配置：{0}";
+    ProfileCleared => "Profile cleared", "已清除配置";
+    ProfileSaved => "Profile saved: {0}", "已保存配置：{0}";
+    ProfileNameEmpty => "Profile name cannot be empty", "配置名称不能为空";
+    ProfileNoProfiles => "No playback profiles configured", "尚未配置播放配置";
+    ProfileConditionsCount => "{0} conditions", "{0} 个条件";
+    ProfileManualOnly => "Manual only", "仅手动";
+    ProfileAddStarter => "Add {0}", "添加 {0}";
+    ProfileRemove => "Remove", "移除";
+    ProfileOff => "Off", "关闭";
+    ProfileSaveCurrent => "Save Current…", "保存当前…";
+    ProfileCycleHint => "Cycle profiles: {0}", "切换配置：{0}";
+    SaveProfileTitle => "Save Playback Profile", "保存播放配置";
+    SaveProfileSubtitle => "Capture the current playback settings as a manual-only profile", "将当前播放设置保存为仅手动应用的配置";
+    SaveProfileNameLabel => "Profile name", "配置名称";
+    SaveProfilePlaceholder => "My profile", "我的配置";
+    SaveProfileNameEmpty => "Profile name cannot be empty", "配置名称不能为空";
+    SettingsHoldSpace2x => "Hold Space for temporary speed", "长按空格临时加速";
+    SettingsHoldSpace2xHint => "Hold Space during playback to boost speed, release to restore", "播放时长按空格加速，松开恢复";
+    SettingsHoldSpeed => "Hold speed", "长按速度";
+    HoldSpeedPreset => "{0}x", "{0}x";
+    CtxCommandPalette => "Command Palette…", "命令面板…";
+    CommandPaletteTitle => "Command Palette", "命令面板";
+    CommandPaletteSubtitle => "Search actions, profiles, presets, tracks and settings", "搜索操作、播放配置、预设、轨道和设置";
+    CommandPalettePlaceholder => "Type a command or search…", "输入命令或搜索…";
+    CommandPaletteNoResults => "No matching commands", "没有匹配的命令";
+    CommandPaletteNoResultsHint => "Try a different action, profile or track name.", "请尝试其他操作、配置或轨道名称。";
+    CommandPaletteHint => "Up/Down to navigate · Enter to run · Esc to close", "上下键选择 · Enter 执行 · Esc 关闭";
+    CommandPaletteResults => "{0} commands", "{0} 条命令";
+    CommandPaletteCategoryAction => "Action", "操作";
+    CommandPaletteCategoryProfile => "Profile", "配置";
+    CommandPaletteCategoryShader => "Shader Preset", "着色器预设";
+    CommandPaletteCategoryAudio => "Audio Track", "音轨";
+    CommandPaletteCategorySubtitle => "Subtitle Track", "字幕轨";
+    CommandPaletteCategorySettings => "Settings", "设置";
+    CommandPaletteSaveProfile => "Save Current Playback Profile…", "保存当前播放配置…";
+    CommandPaletteProfilesMenu => "Playback Profiles…", "播放配置…";
+    WelcomeContinueWatching => "Continue Watching", "继续观看";
+    WelcomeRemaining => "{0} left", "剩余 {0}";
+    SleepTimerSuspend => "Suspend System", "挂起系统";
+    SleepTimerLockScreen => "Lock Screen", "锁定屏幕";
+    PowerSuspendFailed => "Suspend unavailable: {0}", "无法挂起系统：{0}";
+    PowerLockFailed => "Lock screen unavailable: {0}", "无法锁定屏幕：{0}";
+    ActionCycleProfile => "Cycle Playback Profile", "切换播放配置";
+    ActionOpenCommandPalette => "Command Palette", "命令面板";
 }
 
 /// Convenience alias for [`translate`].
@@ -675,7 +732,7 @@ pub fn text(locale: Locale, key: Key) -> &'static str {
     translate(locale, key)
 }
 
-/// Localized shortcut action label for the 57 logical actions.
+/// Localized shortcut action label for the 59 logical actions.
 pub fn shortcut_label(locale: Locale, action: &str) -> Option<&'static str> {
     let key = match action {
         "play_pause" => Key::ActionPlayPause,
@@ -735,6 +792,9 @@ pub fn shortcut_label(locale: Locale, action: &str) -> Option<&'static str> {
         "toggle_deband" => Key::ActionToggleDeband,
         "open_media_info" => Key::ActionOpenMediaInfo,
         "skip_chapter" => Key::ActionSkipChapter,
+        // --- Profiles & Workflow ---
+        "cycle_profile" => Key::ActionCycleProfile,
+        "open_command_palette" => Key::ActionOpenCommandPalette,
         _ => return None,
     };
     Some(translate(locale, key))
@@ -857,12 +917,15 @@ mod tests {
             "toggle_deband",
             "open_media_info",
             "skip_chapter",
+            // --- Profiles & Workflow ---
+            "cycle_profile",
+            "open_command_palette",
         ] {
             assert!(shortcut_label(Locale::En, action).is_some());
             assert!(shortcut_label(Locale::ZhCn, action).is_some());
         }
         assert!(shortcut_label(Locale::En, "missing").is_none());
-        assert_eq!(crate::modals::ACTION_LABELS.len(), 57);
+        assert_eq!(crate::modals::ACTION_LABELS.len(), 59);
         for (action, _) in crate::modals::ACTION_LABELS {
             for locale in Locale::ALL {
                 let label = shortcut_label(locale, action)
@@ -870,5 +933,34 @@ mod tests {
                 assert!(!label.trim().is_empty());
             }
         }
+    }
+
+    // --- Profiles & Workflow ---
+    #[test]
+    fn profiles_workflow_keys_have_english_and_chinese_copy() {
+        for key in [
+            Key::Profiles,
+            Key::CommandPaletteTitle,
+            Key::CommandPalettePlaceholder,
+            Key::WelcomeContinueWatching,
+            Key::SleepTimerSuspend,
+            Key::SleepTimerLockScreen,
+            Key::ActionCycleProfile,
+            Key::ActionOpenCommandPalette,
+        ] {
+            let en = translate(Locale::En, key);
+            let zh = translate(Locale::ZhCn, key);
+            assert!(!en.trim().is_empty());
+            assert!(!zh.trim().is_empty());
+            assert_ne!(en, zh, "{key:?} should be localized");
+        }
+        assert_eq!(
+            shortcut_label(Locale::En, "cycle_profile"),
+            Some("Cycle Playback Profile")
+        );
+        assert_eq!(
+            shortcut_label(Locale::ZhCn, "open_command_palette"),
+            Some("命令面板")
+        );
     }
 }

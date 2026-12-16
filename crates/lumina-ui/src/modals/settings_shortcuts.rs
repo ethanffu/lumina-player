@@ -59,6 +59,9 @@ pub(crate) const ACTION_LABELS: &[(&str, &str)] = &[
     ("toggle_deband", "Toggle Debanding"),
     ("open_media_info", "Open Media Info"),
     ("skip_chapter", "Skip Intro / Outro Chapter"),
+    // --- Profiles & Workflow ---
+    ("cycle_profile", "Cycle Playback Profile"),
+    ("open_command_palette", "Command Palette"),
 ];
 
 pub(crate) fn render_shortcuts_tab(

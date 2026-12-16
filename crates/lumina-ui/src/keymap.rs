@@ -69,6 +69,9 @@ actions!(
         OpenMediaInfo,
         SkipChapter,
         Quit,
+        // --- Profiles & Workflow ---
+        CycleProfile,
+        OpenCommandPalette,
     ]
 );
 
@@ -242,6 +245,13 @@ pub fn bindings(config: &Config) -> Vec<KeyBinding> {
         KeyBinding::new(key("open_media_info", "ctrl-i"), OpenMediaInfo, player),
         KeyBinding::new(key("skip_chapter", "g"), SkipChapter, player),
         KeyBinding::new(key("quit", "ctrl-q"), Quit, None),
+        // --- Profiles & Workflow ---
+        KeyBinding::new(key("cycle_profile", "ctrl-p"), CycleProfile, player),
+        KeyBinding::new(
+            key("open_command_palette", "ctrl-shift-p"),
+            OpenCommandPalette,
+            player,
+        ),
     ]
 }
 
@@ -295,8 +305,8 @@ mod tests {
     fn all_default_actions_have_bindings() {
         let config = Config::default();
         let bindings = bindings(&config);
-        assert_eq!(bindings.len(), 57);
-        assert_eq!(config.resolved_keybindings().len(), 57);
+        assert_eq!(bindings.len(), 59);
+        assert_eq!(config.resolved_keybindings().len(), 59);
         assert_eq!(chord_for(&config, "open_url", "ctrl-u"), "ctrl-u");
         assert_eq!(chord_for(&config, "open_settings", "ctrl-,"), "ctrl-,");
         assert_eq!(chord_for(&config, "add_bookmark", "ctrl-d"), "ctrl-d");
@@ -380,6 +390,9 @@ mod tests {
             "open_media_info" => "OpenMediaInfo",
             "skip_chapter" => "SkipChapter",
             "quit" => "Quit",
+            // --- Profiles & Workflow ---
+            "cycle_profile" => "CycleProfile",
+            "open_command_palette" => "OpenCommandPalette",
             other => panic!("missing action short-name mapping for {other}"),
         }
     }
@@ -389,8 +402,8 @@ mod tests {
         let config = Config::default();
         let resolved = config.resolved_keybindings();
         let bindings = bindings(&config);
-        assert_eq!(bindings.len(), 57);
-        assert_eq!(resolved.len(), 57);
+        assert_eq!(bindings.len(), 59);
+        assert_eq!(resolved.len(), 59);
 
         let labels = crate::modals::ACTION_LABELS
             .iter()
@@ -423,13 +436,13 @@ mod tests {
             );
             seen_bindings.insert(short_name);
         }
-        assert_eq!(seen_bindings.len(), 57);
+        assert_eq!(seen_bindings.len(), 59);
     }
 
     #[test]
     fn playback_actions_are_scoped_to_player_context() {
         let bindings = bindings(&Config::default());
-        assert_eq!(bindings.len(), 57);
+        assert_eq!(bindings.len(), 59);
         let mut names = Vec::new();
         for binding in &bindings {
             let name = binding.action().name();
@@ -448,7 +461,7 @@ mod tests {
         assert!(names.contains(&"OpenUrl"));
         assert!(names.contains(&"OpenSettings"));
         let default_actions = Config::default().resolved_keybindings();
-        assert_eq!(default_actions.len(), 57);
+        assert_eq!(default_actions.len(), 59);
         assert!(default_actions.contains_key("open_url"));
         assert!(default_actions.contains_key("open_settings"));
         assert!(default_actions.contains_key("add_bookmark"));
@@ -507,5 +520,35 @@ mod tests {
             &vec!["play_pause".to_string(), "stats".to_string()]
         );
         assert!(find_duplicate_chords(&Config::default().resolved_keybindings()).is_empty());
+    }
+
+    // --- Profiles & Workflow ---
+    #[test]
+    fn profiles_and_command_palette_shortcuts_are_registered() {
+        let config = Config::default();
+        let bindings = bindings(&config);
+        let cycle = bindings
+            .iter()
+            .find(|binding| binding.action().name().ends_with("::CycleProfile"))
+            .expect("cycle_profile binding");
+        assert_eq!(
+            cycle.keystrokes()[0].inner(),
+            &Keystroke::parse("ctrl-p").unwrap()
+        );
+        assert_eq!(cycle.predicate().unwrap().to_string(), PLAYER_KEY_CONTEXT);
+        let palette = bindings
+            .iter()
+            .find(|binding| binding.action().name().ends_with("::OpenCommandPalette"))
+            .expect("open_command_palette binding");
+        assert_eq!(
+            palette.keystrokes()[0].inner(),
+            &Keystroke::parse("ctrl-shift-p").unwrap()
+        );
+        assert_eq!(palette.predicate().unwrap().to_string(), PLAYER_KEY_CONTEXT);
+        assert_eq!(config.keybinding("cycle_profile"), Some("ctrl-p"));
+        assert_eq!(
+            config.keybinding("open_command_palette"),
+            Some("ctrl-shift-p")
+        );
     }
 }

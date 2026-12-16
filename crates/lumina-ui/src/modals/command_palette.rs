@@ -1,0 +1,921 @@
+//! Command palette (`Ctrl+Shift+P`): fuzzy search over shortcuts, profiles,
+//! shader presets, tracks and settings tabs with live shortcut hints.
+
+use super::*;
+use crate::player::MenuKind;
+use lumina_core::{Config, PlayerSnapshot};
+
+pub(crate) struct CommandPaletteModal {
+    pub input: Entity<InputState>,
+    pub selected: usize,
+    pub _subscription: Subscription,
+    pub _keystroke_subscription: Subscription,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PaletteCategory {
+    Action,
+    Profile,
+    ShaderPreset,
+    AudioTrack,
+    SubtitleTrack,
+    Settings,
+}
+
+impl PaletteCategory {
+    fn key(self) -> Key {
+        match self {
+            Self::Action => Key::CommandPaletteCategoryAction,
+            Self::Profile => Key::CommandPaletteCategoryProfile,
+            Self::ShaderPreset => Key::CommandPaletteCategoryShader,
+            Self::AudioTrack => Key::CommandPaletteCategoryAudio,
+            Self::SubtitleTrack => Key::CommandPaletteCategorySubtitle,
+            Self::Settings => Key::CommandPaletteCategorySettings,
+        }
+    }
+
+    fn label(self, locale: Locale) -> &'static str {
+        i18n::translate(locale, self.key())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PaletteAction {
+    Action(String),
+    Profile(String),
+    ShaderPreset(String),
+    AudioTrack(Option<i64>),
+    SubtitleTrack(Option<i64>),
+    SettingsTab(SettingsTab),
+    SaveProfile,
+    OpenProfilesMenu,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CommandPaletteEntry {
+    pub category: PaletteCategory,
+    pub title: String,
+    pub subtitle: String,
+    pub shortcut: String,
+    pub search_text: String,
+    pub action: PaletteAction,
+}
+
+/// Format a key chord for display in the palette (`ctrl-shift-p` -> `Ctrl+Shift+P`).
+pub(crate) fn format_palette_chord(chord: &str) -> String {
+    chord
+        .split('-')
+        .filter(|part| !part.trim().is_empty())
+        .map(|part| match part.trim().to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => "Ctrl".to_string(),
+            "shift" => "Shift".to_string(),
+            "alt" | "option" => "Alt".to_string(),
+            "cmd" | "super" | "meta" => "Super".to_string(),
+            "space" => "Space".to_string(),
+            "escape" | "esc" => "Esc".to_string(),
+            "backspace" => "Backspace".to_string(),
+            "pageup" => "PageUp".to_string(),
+            "pagedown" => "PageDown".to_string(),
+            "left" => "Left".to_string(),
+            "right" => "Right".to_string(),
+            "up" => "Up".to_string(),
+            "down" => "Down".to_string(),
+            other if other.chars().count() == 1 => other.to_ascii_uppercase(),
+            other => {
+                let mut chars = other.chars();
+                match chars.next() {
+                    Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+                    None => String::new(),
+                }
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+fn subsequence_score(query: &str, candidate: &str) -> Option<u32> {
+    let mut chars = candidate.char_indices();
+    let mut first = None;
+    let mut last = 0usize;
+    for needle in query.chars() {
+        let mut found = None;
+        for (index, ch) in chars.by_ref() {
+            if ch == needle {
+                found = Some(index);
+                break;
+            }
+        }
+        let index = found?;
+        if first.is_none() {
+            first = Some(index);
+        }
+        last = index;
+    }
+    Some(
+        last.saturating_sub(first.unwrap_or(0))
+            .min(u32::MAX as usize) as u32,
+    )
+}
+
+fn token_score(token: &str, entry: &CommandPaletteEntry) -> Option<(u8, u8, u32)> {
+    let fields = [
+        (0u8, entry.title.as_str()),
+        (1u8, entry.search_text.as_str()),
+        (2u8, entry.subtitle.as_str()),
+    ];
+    let mut best: Option<(u8, u8, u32)> = None;
+    for (priority, field) in fields {
+        let lower = field.to_lowercase();
+        let score = if let Some(position) = lower.find(token) {
+            Some((0u8, priority, position.min(u32::MAX as usize) as u32))
+        } else {
+            subsequence_score(token, &lower).map(|span| (1u8, priority, span))
+        };
+        if let Some(score) = score
+            && best.is_none_or(|current| score < current)
+        {
+            best = Some(score);
+        }
+    }
+    best
+}
+
+fn entry_score(query: &str, entry: &CommandPaletteEntry) -> Option<(u32, u32, u32)> {
+    let tokens: Vec<&str> = query
+        .split_whitespace()
+        .filter(|token| !token.is_empty())
+        .collect();
+    if tokens.is_empty() {
+        return Some((0, 0, 0));
+    }
+    let mut kind_total = 0u32;
+    let mut priority_total = 0u32;
+    let mut position_total = 0u32;
+    for token in tokens {
+        let (kind, priority, position) = token_score(token, entry)?;
+        kind_total += u32::from(kind);
+        priority_total += u32::from(priority);
+        position_total += position;
+    }
+    Some((kind_total, priority_total, position_total))
+}
+
+/// Filter and rank palette entries by case-insensitive substring or fuzzy
+/// subsequence match. Empty queries preserve the original registration order.
+pub(crate) fn filter_palette_indices(entries: &[CommandPaletteEntry], query: &str) -> Vec<usize> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return (0..entries.len()).collect();
+    }
+    let mut scored: Vec<((u32, u32, u32), usize)> = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(index, entry)| entry_score(&query, entry).map(|score| (score, index)))
+        .collect();
+    scored.sort_by_key(|(score, index)| (*score, *index));
+    scored.into_iter().map(|(_, index)| index).collect()
+}
+
+pub(crate) fn build_command_palette_entries(
+    config: &Config,
+    snapshot: &PlayerSnapshot,
+    locale: Locale,
+) -> Vec<CommandPaletteEntry> {
+    let mut entries = Vec::new();
+    let resolved = config.resolved_keybindings();
+    let action_category = PaletteCategory::Action;
+    let action_subtitle = action_category.label(locale).to_string();
+    for (action, fallback_label) in ACTION_LABELS {
+        let title = shortcut_label(locale, action)
+            .map(str::to_string)
+            .unwrap_or_else(|| (*fallback_label).to_string());
+        let shortcut = resolved
+            .get(*action)
+            .map(|chord| format_palette_chord(chord))
+            .unwrap_or_default();
+        entries.push(CommandPaletteEntry {
+            category: action_category,
+            title,
+            subtitle: action_subtitle.clone(),
+            shortcut,
+            search_text: format!("{action} {fallback_label}"),
+            action: PaletteAction::Action((*action).to_string()),
+        });
+    }
+
+    let profile_category = PaletteCategory::Profile;
+    let profile_subtitle = profile_category.label(locale).to_string();
+    for profile in &config.profiles {
+        let detail = if profile.is_manual_only() {
+            i18n::translate(locale, Key::ProfileManualOnly).to_string()
+        } else {
+            locale.fmt(
+                Key::ProfileConditionsCount,
+                &[&profile.specificity().to_string()],
+            )
+        };
+        entries.push(CommandPaletteEntry {
+            category: profile_category,
+            title: profile.name.clone(),
+            subtitle: format!("{profile_subtitle} · {detail}"),
+            shortcut: resolved
+                .get("cycle_profile")
+                .map(|chord| format_palette_chord(chord))
+                .unwrap_or_default(),
+            search_text: format!("profile {} {detail}", profile.name),
+            action: PaletteAction::Profile(profile.name.clone()),
+        });
+    }
+
+    let shader_category = PaletteCategory::ShaderPreset;
+    let shader_subtitle = shader_category.label(locale).to_string();
+    for preset in &config.video.shader_presets {
+        entries.push(CommandPaletteEntry {
+            category: shader_category,
+            title: preset.name.clone(),
+            subtitle: shader_subtitle.clone(),
+            shortcut: String::new(),
+            search_text: format!("shader preset glsl {}", preset.name),
+            action: PaletteAction::ShaderPreset(preset.name.clone()),
+        });
+    }
+
+    let audio_category = PaletteCategory::AudioTrack;
+    for track in &snapshot.audio_tracks {
+        let selected = snapshot.active_audio_track == Some(track.id);
+        let subtitle = if selected {
+            format!(
+                "{} · {}",
+                audio_category.label(locale),
+                i18n::translate(locale, Key::MediaSelected)
+            )
+        } else {
+            audio_category.label(locale).to_string()
+        };
+        entries.push(CommandPaletteEntry {
+            category: audio_category,
+            title: track.label(),
+            subtitle,
+            shortcut: String::new(),
+            search_text: format!(
+                "audio track {} {} {}",
+                track.id,
+                track.lang.as_deref().unwrap_or(""),
+                track.title.as_deref().unwrap_or("")
+            ),
+            action: PaletteAction::AudioTrack(Some(track.id)),
+        });
+    }
+
+    let subtitle_category = PaletteCategory::SubtitleTrack;
+    for track in &snapshot.subtitle_tracks {
+        let selected = snapshot.active_subtitle_track == Some(track.id);
+        let subtitle = if selected {
+            format!(
+                "{} · {}",
+                subtitle_category.label(locale),
+                i18n::translate(locale, Key::MediaSelected)
+            )
+        } else {
+            subtitle_category.label(locale).to_string()
+        };
+        entries.push(CommandPaletteEntry {
+            category: subtitle_category,
+            title: track.label(),
+            subtitle,
+            shortcut: String::new(),
+            search_text: format!(
+                "subtitle track {} {} {}",
+                track.id,
+                track.lang.as_deref().unwrap_or(""),
+                track.title.as_deref().unwrap_or("")
+            ),
+            action: PaletteAction::SubtitleTrack(Some(track.id)),
+        });
+    }
+
+    let settings_category = PaletteCategory::Settings;
+    let settings_subtitle = settings_category.label(locale).to_string();
+    for (tab, key) in [
+        (SettingsTab::Playback, Key::TabPlayback),
+        (SettingsTab::Subtitles, Key::TabSubtitles),
+        (SettingsTab::Network, Key::TabNetwork),
+        (SettingsTab::Appearance, Key::TabAppearance),
+        (SettingsTab::Shortcuts, Key::TabShortcuts),
+        (SettingsTab::Stats, Key::TabStats),
+    ] {
+        let title = i18n::translate(locale, key).to_string();
+        entries.push(CommandPaletteEntry {
+            category: settings_category,
+            title: title.clone(),
+            subtitle: settings_subtitle.clone(),
+            shortcut: resolved
+                .get("open_settings")
+                .map(|chord| format_palette_chord(chord))
+                .unwrap_or_default(),
+            search_text: format!("settings tab {title}"),
+            action: PaletteAction::SettingsTab(tab),
+        });
+    }
+
+    entries.push(CommandPaletteEntry {
+        category: PaletteCategory::Action,
+        title: i18n::translate(locale, Key::CommandPaletteSaveProfile).to_string(),
+        subtitle: action_subtitle,
+        shortcut: String::new(),
+        search_text: "save profile capture current playback settings".to_string(),
+        action: PaletteAction::SaveProfile,
+    });
+    entries.push(CommandPaletteEntry {
+        category: PaletteCategory::Action,
+        title: i18n::translate(locale, Key::CommandPaletteProfilesMenu).to_string(),
+        subtitle: PaletteCategory::Profile.label(locale).to_string(),
+        shortcut: resolved
+            .get("cycle_profile")
+            .map(|chord| format_palette_chord(chord))
+            .unwrap_or_default(),
+        search_text: "playback profiles menu video quick switch".to_string(),
+        action: PaletteAction::OpenProfilesMenu,
+    });
+    entries
+}
+
+pub(crate) fn render_command_palette(
+    view: &PlayerView,
+    modal: &CommandPaletteModal,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    let locale = view.locale;
+    let palette = palette(cx, &view.controller.config().appearance);
+    let config = view.controller.config();
+    let snapshot = view.controller.snapshot();
+    let entries = build_command_palette_entries(config, snapshot, locale);
+    let query = modal.input.read(cx).value().trim().to_string();
+    let filtered = filter_palette_indices(&entries, &query);
+    let selected = if filtered.is_empty() {
+        0
+    } else {
+        modal.selected.min(filtered.len() - 1)
+    };
+
+    let rows = if filtered.is_empty() {
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(4.))
+            .py(px(28.))
+            .text_center()
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(TEXT)
+                    .child(i18n::translate(locale, Key::CommandPaletteNoResults)),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(TEXT_MUTED)
+                    .child(i18n::translate(locale, Key::CommandPaletteNoResultsHint)),
+            )
+            .into_any_element()
+    } else {
+        let rows = filtered
+            .iter()
+            .enumerate()
+            .take(120)
+            .map(|(position, entry_index)| {
+                let entry = &entries[*entry_index];
+                let is_selected = position == selected;
+                let action = entry.action.clone();
+                let mut row = div()
+                    .id(("command-palette-row", position))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(8.))
+                    .py(px(6.))
+                    .rounded_md()
+                    .cursor_pointer()
+                    .when(is_selected, |el| el.bg(palette.accent_soft_bg))
+                    .hover(move |style| style.bg(hsla(0.0, 0.0, 1.0, 0.08)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.execute_palette_action(action.clone(), window, cx);
+                    }))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .px(px(6.))
+                            .py(px(1.))
+                            .rounded_md()
+                            .bg(palette.accent_soft_bg)
+                            .text_size(px(9.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(palette.accent)
+                            .child(entry.category.label(locale)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .gap(px(1.))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(12.5))
+                                    .font_weight(if is_selected {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(TEXT)
+                                    .child(entry.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(10.5))
+                                    .text_color(TEXT_MUTED)
+                                    .child(entry.subtitle.clone()),
+                            ),
+                    );
+                if !entry.shortcut.is_empty() {
+                    row = row.child(
+                        div()
+                            .flex_shrink_0()
+                            .px(px(6.))
+                            .py(px(2.))
+                            .rounded_md()
+                            .bg(hsla(0.0, 0.0, 1.0, 0.07))
+                            .text_size(px(10.))
+                            .text_color(TEXT_MUTED)
+                            .child(entry.shortcut.clone()),
+                    );
+                }
+                row.into_any_element()
+            })
+            .collect::<Vec<_>>();
+        div()
+            .id("command-palette-scroll")
+            .flex_1()
+            .min_h(px(0.))
+            .max_h(px(360.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .children(rows)
+            .into_any_element()
+    };
+
+    let body = div()
+        .px(px(18.))
+        .pb(px(10.))
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(
+            div()
+                .w_full()
+                .child(Input::new(&modal.input).w_full().cleanable(true)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .text_size(px(10.5))
+                .text_color(TEXT_MUTED)
+                .child(locale.fmt(Key::CommandPaletteResults, &[&filtered.len().to_string()]))
+                .child(i18n::translate(locale, Key::CommandPaletteHint)),
+        )
+        .child(rows)
+        .into_any_element();
+    let footer = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.))
+        .child(div().ml_auto())
+        .child(
+            modal_button(
+                "command-palette-close",
+                i18n::translate(locale, Key::Close),
+                false,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.close_modal(window, cx);
+            })),
+        )
+        .into_any_element();
+    modal_shell(
+        i18n::translate(locale, Key::CommandPaletteTitle),
+        Some(i18n::translate(locale, Key::CommandPaletteSubtitle)),
+        660.0,
+        None,
+        body,
+        footer,
+        palette,
+    )
+}
+
+impl PlayerView {
+    pub(crate) fn open_command_palette_modal(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_menu = None;
+        self.context_menu = None;
+        let locale = self.locale;
+        let placeholder = i18n::translate(locale, Key::CommandPalettePlaceholder);
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    this.activate_command_palette_selection(window, cx);
+                }
+                InputEvent::Change => {
+                    if let Some(Modal::CommandPalette(modal)) = &mut this.modal {
+                        modal.selected = 0;
+                    }
+                    cx.notify();
+                }
+                _ => {}
+            },
+        );
+        let weak = cx.weak_entity();
+        let keystroke_subscription = cx.intercept_keystrokes(move |event, window, cx| {
+            let key = event.keystroke.key.as_str();
+            if !matches!(key, "up" | "down" | "enter" | "escape" | "esc") {
+                return;
+            }
+            let handled = weak
+                .update(cx, |this, cx| {
+                    if !matches!(this.modal, Some(Modal::CommandPalette(_))) {
+                        return false;
+                    }
+                    match key {
+                        "escape" | "esc" => {
+                            this.close_modal(window, cx);
+                            true
+                        }
+                        "up" => {
+                            if let Some(Modal::CommandPalette(modal)) = &mut this.modal {
+                                modal.selected = modal.selected.saturating_sub(1);
+                            }
+                            cx.notify();
+                            true
+                        }
+                        "down" => {
+                            let entries = build_command_palette_entries(
+                                this.controller.config(),
+                                this.controller.snapshot(),
+                                this.locale,
+                            );
+                            let query = match this.modal.as_ref() {
+                                Some(Modal::CommandPalette(modal)) => {
+                                    modal.input.read(cx).value().trim().to_string()
+                                }
+                                _ => String::new(),
+                            };
+                            let filtered = filter_palette_indices(&entries, &query);
+                            if let Some(Modal::CommandPalette(modal)) = &mut this.modal
+                                && !filtered.is_empty()
+                            {
+                                modal.selected = (modal.selected + 1).min(filtered.len() - 1);
+                            }
+                            cx.notify();
+                            true
+                        }
+                        "enter" => {
+                            this.activate_command_palette_selection(window, cx);
+                            true
+                        }
+                        _ => false,
+                    }
+                })
+                .unwrap_or(false);
+            if handled {
+                cx.stop_propagation();
+            }
+        });
+        self.modal = Some(Modal::CommandPalette(CommandPaletteModal {
+            input: input.clone(),
+            selected: 0,
+            _subscription: subscription,
+            _keystroke_subscription: keystroke_subscription,
+        }));
+        input.update(cx, |state, cx| state.focus(window, cx));
+        cx.notify();
+    }
+
+    fn activate_command_palette_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let query = match self.modal.as_ref() {
+            Some(Modal::CommandPalette(modal)) => modal.input.read(cx).value().trim().to_string(),
+            _ => return,
+        };
+        let entries = build_command_palette_entries(
+            self.controller.config(),
+            self.controller.snapshot(),
+            self.locale,
+        );
+        let filtered = filter_palette_indices(&entries, &query);
+        let Some(Modal::CommandPalette(modal)) = self.modal.as_ref() else {
+            return;
+        };
+        if filtered.is_empty() {
+            return;
+        }
+        let selected = modal.selected.min(filtered.len() - 1);
+        let action = entries[filtered[selected]].action.clone();
+        self.execute_palette_action(action, window, cx);
+    }
+
+    fn execute_palette_action(
+        &mut self,
+        action: PaletteAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(&action, PaletteAction::Action(id) if id == "open_command_palette") {
+            self.close_modal(window, cx);
+        }
+        match action {
+            PaletteAction::Action(id) => {
+                if id == "open_command_palette" {
+                    self.open_command_palette_modal(window, cx);
+                } else {
+                    self.run_palette_shortcut_action(&id, window, cx);
+                }
+            }
+            PaletteAction::Profile(name) => {
+                let events = self.controller.apply_profile(&name);
+                self.apply_and_show(events, cx);
+            }
+            PaletteAction::ShaderPreset(name) => {
+                let events = self.controller.apply_shader_preset(&name);
+                self.apply_and_show(events, cx);
+                if !self.controller.snapshot().active_shaders.is_empty()
+                    && self.is_software_renderer()
+                {
+                    self.osd.show(
+                        i18n::translate(self.locale, Key::ShadersSoftwareNote),
+                        Instant::now(),
+                    );
+                    cx.notify();
+                }
+            }
+            PaletteAction::AudioTrack(id) => {
+                let events = self.controller.set_audio_track(id);
+                self.apply_and_show(events, cx);
+            }
+            PaletteAction::SubtitleTrack(id) => {
+                let events = self.controller.set_subtitle_track(id);
+                self.apply_and_show(events, cx);
+            }
+            PaletteAction::SettingsTab(tab) => {
+                self.open_settings_modal(window, cx);
+                if let Some(Modal::Settings(settings)) = &mut self.modal {
+                    settings.tab = tab;
+                    if tab != SettingsTab::Stats {
+                        settings.confirm_reset_stats = false;
+                    }
+                }
+                cx.notify();
+            }
+            PaletteAction::SaveProfile => {
+                self.open_save_profile_modal(window, cx);
+            }
+            PaletteAction::OpenProfilesMenu => {
+                self.open_hud_menu(MenuKind::Video, cx);
+            }
+        }
+    }
+
+    fn run_palette_shortcut_action(
+        &mut self,
+        action: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let events = match action {
+            "play_pause" => self.controller.toggle_pause(),
+            "seek_backward" => self.controller.seek_relative(-5.0),
+            "seek_forward" => self.controller.seek_relative(5.0),
+            "seek_backward_large" => self.controller.seek_relative(-30.0),
+            "seek_forward_large" => self.controller.seek_relative(30.0),
+            "volume_up" => self
+                .controller
+                .adjust_volume(lumina_core::backend::VOLUME_STEP),
+            "volume_down" => self
+                .controller
+                .adjust_volume(-lumina_core::backend::VOLUME_STEP),
+            "mute" => self.controller.toggle_mute(),
+            "fullscreen" => {
+                if self.mini_mode {
+                    self.exit_mini_player(window, cx);
+                }
+                window.toggle_fullscreen();
+                self.show_controls(cx);
+                Vec::new()
+            }
+            "exit_fullscreen" => {
+                if self.context_menu.take().is_some() {
+                    cx.notify();
+                } else if window.is_fullscreen() {
+                    window.toggle_fullscreen();
+                    self.show_controls(cx);
+                } else if self.open_menu.take().is_some() {
+                    cx.notify();
+                } else if self.modal.is_some() {
+                    self.close_modal(window, cx);
+                } else if self.mini_mode {
+                    self.exit_mini_player(window, cx);
+                } else if self.sidebar_visible {
+                    self.sidebar_visible = false;
+                    cx.notify();
+                } else if self.show_stats {
+                    self.show_stats = false;
+                    cx.notify();
+                }
+                Vec::new()
+            }
+            "speed_down" => self
+                .controller
+                .adjust_speed(-lumina_core::backend::SPEED_STEP),
+            "speed_up" => self
+                .controller
+                .adjust_speed(lumina_core::backend::SPEED_STEP),
+            "speed_reset" => self.controller.reset_speed(),
+            "cycle_subtitle" => self.controller.cycle_subtitle_track(),
+            "cycle_secondary_subtitle" => self.controller.cycle_secondary_subtitle_track(),
+            "cycle_audio" => self.controller.cycle_audio_track(),
+            "subtitle_delay_down" => {
+                let step = self.controller.config().subtitles.delay_step;
+                self.controller.adjust_subtitle_delay(-step)
+            }
+            "subtitle_delay_up" => {
+                let step = self.controller.config().subtitles.delay_step;
+                self.controller.adjust_subtitle_delay(step)
+            }
+            "stats" => {
+                self.action_toggle_stats(cx);
+                Vec::new()
+            }
+            "toggle_sidebar" => {
+                self.toggle_sidebar(cx);
+                Vec::new()
+            }
+            "open_file" => {
+                self.open_file_dialog(cx);
+                Vec::new()
+            }
+            "open_url" => {
+                self.open_url_modal(window, cx);
+                Vec::new()
+            }
+            "open_settings" => {
+                self.open_settings_modal(window, cx);
+                Vec::new()
+            }
+            "next" => self.controller.next_track(),
+            "previous" => self.controller.previous_track(),
+            "quit" => {
+                self.shutdown(Some(window));
+                window.remove_window();
+                cx.quit();
+                Vec::new()
+            }
+            "chapter_prev" => self.controller.previous_chapter(),
+            "chapter_next" => self.controller.next_chapter(),
+            "ab_loop" => self.controller.cycle_ab_loop(),
+            "ab_loop_clear" => self.controller.clear_ab_loop(),
+            "screenshot" => self
+                .controller
+                .take_screenshot(lumina_core::ScreenshotMode::Subtitles),
+            "screenshot_video" => self
+                .controller
+                .take_screenshot(lumina_core::ScreenshotMode::Video),
+            "frame_step_forward" => self.controller.frame_step_forward(),
+            "frame_step_backward" => self.controller.frame_step_backward(),
+            "audio_delay_down" => self
+                .controller
+                .adjust_audio_delay(-lumina_core::backend::AUDIO_DELAY_STEP_SECS),
+            "audio_delay_up" => self
+                .controller
+                .adjust_audio_delay(lumina_core::backend::AUDIO_DELAY_STEP_SECS),
+            "rotate_video" => self.controller.rotate_video(),
+            "toggle_always_on_top" => {
+                self.toggle_always_on_top(window, cx);
+                Vec::new()
+            }
+            "add_bookmark" => self.controller.add_bookmark(None),
+            "toggle_bookmarks" => {
+                self.toggle_menu(MenuKind::Bookmarks, cx);
+                Vec::new()
+            }
+            "toggle_lyrics" => {
+                self.action_toggle_lyrics(cx);
+                Vec::new()
+            }
+            "toggle_mini_player" => {
+                self.toggle_mini_player(window, cx);
+                Vec::new()
+            }
+            "global_search" => {
+                self.open_global_search_modal(window, cx);
+                Vec::new()
+            }
+            "toggle_favorite" => self.controller.toggle_current_favorite(),
+            "zoom_in" => self
+                .controller
+                .adjust_video_zoom(lumina_core::VIDEO_ZOOM_STEP),
+            "zoom_out" => self
+                .controller
+                .adjust_video_zoom(-lumina_core::VIDEO_ZOOM_STEP),
+            "zoom_reset" => self.controller.reset_video_zoom(),
+            "cycle_deinterlace" => self.controller.cycle_deinterlace(),
+            "subtitle_scale_up" => self.controller.adjust_subtitle_scale(0.1),
+            "subtitle_scale_down" => self.controller.adjust_subtitle_scale(-0.1),
+            "toggle_sleep_timer" => {
+                self.toggle_menu(MenuKind::SleepTimer, cx);
+                Vec::new()
+            }
+            "toggle_sub_visibility" => self.controller.toggle_subtitle_visibility(),
+            "sub_seek_prev" => self.controller.seek_prev_subtitle(),
+            "sub_seek_next" => self.controller.seek_next_subtitle(),
+            "toggle_deband" => self.controller.toggle_deband(),
+            "open_media_info" => {
+                self.open_media_info_modal(window, cx);
+                Vec::new()
+            }
+            "skip_chapter" => self.controller.skip_active_chapter(),
+            "cycle_profile" => self.controller.cycle_profile(),
+            _ => Vec::new(),
+        };
+        if !events.is_empty() {
+            self.apply_and_show(events, cx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(title: &str, search_text: &str) -> CommandPaletteEntry {
+        CommandPaletteEntry {
+            category: PaletteCategory::Action,
+            title: title.to_string(),
+            subtitle: "Action".to_string(),
+            shortcut: String::new(),
+            search_text: search_text.to_string(),
+            action: PaletteAction::Action(title.to_lowercase().replace(' ', "_")),
+        }
+    }
+
+    #[test]
+    fn palette_filters_by_substring_and_fuzzy_subsequence() {
+        let entries = vec![
+            entry("Play / Pause", "play_pause"),
+            entry("Toggle Debanding", "toggle_deband"),
+            entry("Open Settings", "open_settings"),
+            entry("HDR Cinema", "profile hdr cinema"),
+        ];
+        let indices = filter_palette_indices(&entries, "play");
+        assert_eq!(indices, vec![0]);
+        let indices = filter_palette_indices(&entries, "deband");
+        assert_eq!(indices, vec![1]);
+        // Fuzzy subsequence across words: "tgbd" -> Toggle DebanDing.
+        let indices = filter_palette_indices(&entries, "tgbd");
+        assert_eq!(indices, vec![1]);
+        // Case-insensitive and empty query preserves registration order.
+        assert_eq!(filter_palette_indices(&entries, ""), vec![0, 1, 2, 3]);
+        assert_eq!(filter_palette_indices(&entries, "HDR"), vec![3]);
+        assert!(filter_palette_indices(&entries, "zzzz").is_empty());
+    }
+
+    #[test]
+    fn palette_ranks_title_substring_before_fuzzy() {
+        let entries = vec![
+            entry("Toggle Debanding", "toggle_deband"),
+            entry("Playback Profiles", "profile playback"),
+        ];
+        let indices = filter_palette_indices(&entries, "play");
+        assert_eq!(indices[0], 1);
+        assert_eq!(format_palette_chord("ctrl-shift-p"), "Ctrl+Shift+P");
+        assert_eq!(format_palette_chord("space"), "Space");
+    }
+}

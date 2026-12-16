@@ -681,6 +681,33 @@ gates before building release artifacts.
     all 57 actions with duplicate-chord warning badges and rejects oversized/invalid chords; verify
     a Phase 1–5 `config.toml` still loads with defaults.
 
+## Playback Profiles & Workflow
+
+- **Playback profiles**: create named profiles with AND-matched conditions (`media_kind`,
+  case-insensitive `path_patterns` with `*`/`?` wildcards, `min_height`, `hdr_only`,
+  `network_only`) and deterministic specificity scoring (highest active-condition count wins,
+  config order breaks ties; empty conditions are manual-only). Starter templates (Anime,
+  HDR Cinema, Music) are opt-in from Settings → Playback and are never added to existing configs.
+  Overrides layer over the base config without changing saved defaults and restore cleanly when
+  cleared. Auto-matching runs on media load and on the first stats update carrying height/HDR
+  transfer unless manually pinned for the current file. Use the clickable title-bar badge, Video
+  menu quick-switch chips, `Ctrl+P` (`cycle_profile`), or **Save Current…** (`Modal::SaveProfile`).
+- **Command palette** (`Ctrl+Shift+P`, action `open_command_palette`; also in the title bar and
+  stage context menu): fuzzy/substring search over all shortcuts/actions, profiles, shader
+  presets, audio/subtitle tracks and settings tabs with live shortcut hints and
+  `Up`/`Down`/`Enter`/`Esc` navigation.
+- **Hold-to-2x speed** (`hold_space_2x = true`, `hold_speed = 2.0`, clamped `1.25..=4.0`):
+  holding `Space` past ~280 ms during playback temporarily boosts speed and shows a top-center
+  `2.0x >>` pill; releasing restores the prior speed without toggling pause. Short taps still
+  toggle playback; key repeat is ignored and the feature is disabled in modals/inputs.
+- **Continue Watching shelf**: the Welcome screen shows up to four clickable resume cards from
+  `LibraryDb::recent_in_progress(4)` with title, progress bar and remaining duration.
+- **Post-playback system actions**: Sleep Timer gains **Suspend System** and **Lock Screen**
+  actions. Linux uses existing `zbus` calls to `org.freedesktop.login1.Manager.Suspend(false)`
+  and `org.freedesktop.ScreenSaver.Lock` / `org.freedesktop.login1.Session.Lock`; unavailable
+  backends surface a non-fatal OSD message. `config.toml` remains backward-compatible and the
+  SQLite schema stays at v4.
+
 ## License
 
 Apache License 2.0 — see [LICENSE](LICENSE).

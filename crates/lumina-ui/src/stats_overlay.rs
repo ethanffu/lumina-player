@@ -150,6 +150,9 @@ pub fn render_stats_overlay(
         let action = match snapshot.sleep_timer.action {
             SleepTimerAction::Pause => t(Key::SleepTimerPause),
             SleepTimerAction::Quit => t(Key::SleepTimerQuit),
+            // --- Profiles & Workflow ---
+            SleepTimerAction::Suspend => t(Key::SleepTimerSuspend),
+            SleepTimerAction::LockScreen => t(Key::SleepTimerLockScreen),
         };
         let detail = match snapshot.sleep_timer.mode {
             SleepTimerMode::Duration { remaining_secs } => format_duration(remaining_secs as f64),
