@@ -1084,7 +1084,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     cx,
                     |this, _window, cx| {
                         this.open_menu = None;
-                        let events = this.controller.save_subtitle_delay_to_srt();
+                        let events = this.controller.save_subtitle_delay_to_file();
                         this.apply_and_show(events, cx);
                     },
                     palette,

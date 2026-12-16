@@ -3746,6 +3746,119 @@ fn subtitle_transcript_and_delay_writeback_bind_to_selected_mpv_external_track()
 }
 
 #[test]
+fn subtitle_delay_writeback_supports_vtt_ass_ssa_and_rejects_extracted_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let media = media_file(dir.path(), "writeback.mp4");
+    let mut h = Harness::new(config());
+    h.controller
+        .load_playlist_and_play(vec![MediaSource::LocalPath(media)], 0);
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "writeback.mp4",
+            120.0,
+            true,
+        )));
+    let _ = h.drain_commands();
+
+    // WebVTT write-back preserves header/cue settings and reloads the transcript.
+    let vtt = dir.path().join("movie.vtt");
+    std::fs::write(
+        &vtt,
+        "WEBVTT\n\nNOTE keep me\n\n00:01.000 --> 00:02.000 align:start\nHello\n",
+    )
+    .unwrap();
+    h.controller
+        .handle_backend_event(PlaybackEvent::TracksUpdated {
+            audio: Vec::new(),
+            subtitle: vec![subtitle_track_info(30, Some(&vtt), true)],
+        });
+    let _ = h.drain_commands();
+    h.controller.set_subtitle_delay(0.5);
+    let _ = h.drain_commands();
+    assert!(h.controller.can_save_subtitle_delay());
+    let events = h.controller.save_subtitle_delay_to_file();
+    assert!(events.iter().any(
+        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("saved to .vtt"))
+    ));
+    assert_eq!(h.controller.snapshot().subtitle_delay, 0.0);
+    assert_eq!(
+        std::fs::read_to_string(&vtt).unwrap(),
+        "WEBVTT\n\nNOTE keep me\n\n00:01.500 --> 00:02.500 align:start\nHello\n"
+    );
+    assert!((h.controller.subtitle_document().unwrap().cues[0].start_secs - 1.5).abs() < 1e-6);
+    assert!(!h.controller.can_save_subtitle_delay());
+
+    // ASS write-back respects custom Format column order and preserves styles/comments.
+    let ass = dir.path().join("movie.ass");
+    let ass_original = "[Script Info]\r\nTitle: Demo\r\n[V4+ Styles]\r\nFormat: Name, Fontname\r\nStyle: Default,Arial\r\n[Events]\r\nFormat: End, Start, Style, Text\r\nComment: 0:00:01.00,0:00:02.00,Default,Keep\r\nDialogue: 0:00:03.00,0:00:02.00,Default,{\\b1}Hello{\\b0}\r\n";
+    std::fs::write(&ass, ass_original).unwrap();
+    h.controller
+        .handle_backend_event(PlaybackEvent::TracksUpdated {
+            audio: Vec::new(),
+            subtitle: vec![subtitle_track_info(31, Some(&ass), true)],
+        });
+    let _ = h.drain_commands();
+    h.controller.set_subtitle_delay(0.5);
+    let _ = h.drain_commands();
+    assert!(h.controller.can_save_subtitle_delay());
+    let events = h.controller.save_subtitle_delay_to_file();
+    assert!(events.iter().any(
+        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("saved to .ass"))
+    ));
+    let saved_ass = std::fs::read_to_string(&ass).unwrap();
+    assert!(saved_ass.contains(
+        "Format: End, Start, Style, Text\r\nComment: 0:00:01.00,0:00:02.00,Default,Keep\r\nDialogue: 0:00:03.50,0:00:02.50,Default,{\\b1}Hello{\\b0}\r\n"
+    ));
+    assert!(
+        saved_ass.contains("[V4+ Styles]\r\nFormat: Name, Fontname\r\nStyle: Default,Arial\r\n")
+    );
+
+    // SSA write-back works with the default dialogue column layout.
+    let ssa = dir.path().join("movie.ssa");
+    std::fs::write(
+        &ssa,
+        "[Events]\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Hi\n",
+    )
+    .unwrap();
+    h.controller
+        .handle_backend_event(PlaybackEvent::TracksUpdated {
+            audio: Vec::new(),
+            subtitle: vec![subtitle_track_info(32, Some(&ssa), true)],
+        });
+    let _ = h.drain_commands();
+    h.controller.set_subtitle_delay(0.25);
+    let _ = h.drain_commands();
+    let events = h.controller.save_subtitle_delay_to_file();
+    assert!(events.iter().any(
+        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("saved to .ssa"))
+    ));
+    assert_eq!(
+        std::fs::read_to_string(&ssa).unwrap(),
+        "[Events]\nDialogue: 0,0:00:01.25,0:00:02.25,Default,,0,0,0,,Hi\n"
+    );
+
+    // Extracted subtitle cache files are never writable.
+    let cache_path = crate::config::data_dir()
+        .join("subtitles")
+        .join("extracted")
+        .join(format!("writeback-test-{}.srt", std::process::id()));
+    h.controller
+        .handle_backend_event(PlaybackEvent::TracksUpdated {
+            audio: Vec::new(),
+            subtitle: vec![subtitle_track_info(33, Some(&cache_path), true)],
+        });
+    let _ = h.drain_commands();
+    h.controller.set_subtitle_delay(0.5);
+    let _ = h.drain_commands();
+    assert!(!h.controller.can_save_subtitle_delay());
+    let events = h.controller.save_subtitle_delay_to_file();
+    assert!(events.iter().any(
+        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("extracted subtitle cache"))
+    ));
+    assert!(!cache_path.exists());
+}
+
+#[test]
 fn update_config_codepage_change_reparses_selected_transcript() {
     let dir = tempfile::tempdir().unwrap();
     let media = media_file(dir.path(), "gbk.mp4");

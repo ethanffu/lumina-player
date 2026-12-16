@@ -16,7 +16,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Hardware decoding modes (`auto-safe`, VA-API, NVDEC, Vulkan Video, off) with live switching.
 - GPU-rendered ASS/SSA subtitles, automatic external subtitle discovery, CJK codepage detection,
   dual subtitles, live subtitle styling, searchable transcript sidebar, online subtitle search,
-  manual encoding override and `.srt` delay write-back.
+  manual encoding override and `.srt`/`.vtt`/`.ass`/`.ssa` delay write-back.
 - Audio engine features: pitch-preserving speed, 10-band ISO equalizer and custom presets, custom
   channel mix, ReplayGain, gapless audio, crossfade, loudness normalization, output device
   switching, CUE sheet multi-track playback, synchronized local/online LRC lyrics and live audio

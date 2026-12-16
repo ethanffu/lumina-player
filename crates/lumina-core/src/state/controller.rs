@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use crossbeam_channel::Receiver;
@@ -35,8 +35,7 @@ use crate::storage::{
 };
 // --- Subtitle Study Tools ---
 use crate::subtitles::{
-    SubtitleCue, SubtitleDocument, SubtitleFormat, normalize_codepage,
-    save_shifted_srt_with_encoding,
+    SubtitleCue, SubtitleDocument, SubtitleFormat, normalize_codepage, shift_subtitle_file,
 };
 use crate::visualizer::VisualizerMode;
 
@@ -5096,7 +5095,7 @@ impl PlaybackController {
 
 // ------------------------------------------------------------------
 // Subtitle Study Tools: transcript, sentence repeat, segment bookmarks,
-// encoding override and `.srt` delay write-back
+// encoding override and `.srt` / `.vtt` / `.ass` / `.ssa` delay write-back
 // ------------------------------------------------------------------
 
 impl PlaybackController {
@@ -5393,20 +5392,19 @@ impl PlaybackController {
         self.set_ab_loop(Some(bookmark.position_secs), Some(end_secs))
     }
 
-    /// True when an external `.srt` subtitle is selected and a non-zero delay
-    /// can be written back into the file.
+    /// True when a writable user-selected external subtitle (`.srt`, `.vtt`,
+    /// `.ass` or `.ssa`) is active and a non-zero delay can be written back
+    /// into the file. Extracted-cache files are never writable.
     pub fn can_save_subtitle_delay(&self) -> bool {
         self.state.snapshot.subtitle_delay.abs() > 1e-9
             && self.selected_external_subtitle_path().is_some_and(|path| {
-                path.extension()
-                    .and_then(|ext| ext.to_str())
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("srt"))
+                SubtitleFormat::from_path(path).is_some() && !is_extracted_subtitle_cache_path(path)
             })
     }
 
     /// Atomically apply the current subtitle delay to the selected external
-    /// `.srt` file, reload it and reset `sub-delay` to `0.0`.
-    pub fn save_subtitle_delay_to_srt(&mut self) -> Vec<ControllerEvent> {
+    /// subtitle file, reload it and reset `sub-delay` to `0.0`.
+    pub fn save_subtitle_delay_to_file(&mut self) -> Vec<ControllerEvent> {
         let delay = self.state.snapshot.subtitle_delay;
         if delay.abs() <= 1e-9 {
             return vec![ControllerEvent::Osd("Subtitle delay is zero".into())];
@@ -5415,29 +5413,31 @@ impl PlaybackController {
             .selected_external_subtitle_path()
             .map(Path::to_path_buf)
         else {
+            return vec![ControllerEvent::Osd("No external subtitle selected".into())];
+        };
+        let Some(format) = SubtitleFormat::from_path(&path) else {
             return vec![ControllerEvent::Osd(
-                "No external .srt subtitle selected".into(),
+                "Save delay is only available for .srt, .vtt, .ass, and .ssa subtitles".into(),
             )];
         };
-        let is_srt = path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("srt"));
-        if !is_srt {
+        if is_extracted_subtitle_cache_path(&path) {
             return vec![ControllerEvent::Osd(
-                "Save delay is only available for .srt subtitles".into(),
+                "Refusing to write subtitle delay to extracted subtitle cache".into(),
             )];
         }
         let codepage = self.config.subtitles.codepage.clone();
-        match save_shifted_srt_with_encoding(&path, delay, Some(&codepage)) {
-            Ok(()) => {
+        match shift_subtitle_file(&path, delay, Some(&codepage)) {
+            Ok(shifted) => {
                 self.state.snapshot.subtitle_delay = 0.0;
                 let _ = self.send_command(PlaybackCommand::SetSubtitleDelay(0.0));
                 let _ = self.send_command(PlaybackCommand::SetSubtitleCodepage(codepage));
                 self.reload_selected_subtitle_document();
                 vec![
                     ControllerEvent::StateChanged,
-                    ControllerEvent::Osd(format!("Subtitle delay {delay:+.1}s saved to .srt")),
+                    ControllerEvent::Osd(format!(
+                        "Subtitle delay {delay:+.1}s saved to .{} ({shifted} cues)",
+                        format.as_str()
+                    )),
                 ]
             }
             Err(err) => vec![ControllerEvent::Osd(format!(
@@ -5445,4 +5445,39 @@ impl PlaybackController {
             ))],
         }
     }
+
+    /// Backwards-compatible alias for [`Self::save_subtitle_delay_to_file`].
+    pub fn save_subtitle_delay_to_srt(&mut self) -> Vec<ControllerEvent> {
+        self.save_subtitle_delay_to_file()
+    }
+}
+
+fn normalize_path_for_compare(path: &Path) -> PathBuf {
+    if let Ok(canonical) = std::fs::canonicalize(path) {
+        return canonical;
+    }
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
+}
+
+fn path_is_within_dir(path: &Path, root: &Path) -> bool {
+    let path = normalize_path_for_compare(path);
+    let root = normalize_path_for_compare(root);
+    path != root && path.starts_with(&root)
+}
+
+fn is_extracted_subtitle_cache_path(path: &Path) -> bool {
+    let cache_root = crate::config::data_dir()
+        .join("subtitles")
+        .join("extracted");
+    path_is_within_dir(path, &cache_root)
 }

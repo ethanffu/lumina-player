@@ -764,7 +764,7 @@ catalog! {
     TranscriptCopiedOne => "Copied 1 subtitle line", "已复制 1 条字幕";
     TranscriptCopiedCount => "Copied {0} subtitle lines", "已复制 {0} 条字幕";
     SubtitleEncoding => "Subtitle Encoding", "字幕编码";
-    SaveDelayToSrt => "Save Delay to .srt ({0})", "将延迟写入 .srt（{0}）";
+    SaveDelayToSrt => "Write Delay to Subtitle File ({0})", "将延迟写入字幕文件（{0}）";
     OnlineSubtitleSearch => "Online Subtitle Search…", "在线搜索字幕…";
     OpenTranscriptSidebar => "Subtitle Transcript", "字幕文本";
     AddSegmentBookmark => "+ Save Segment (A-B / cue)", "+ 保存片段（A-B / 当前字幕）";

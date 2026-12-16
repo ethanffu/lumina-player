@@ -1,5 +1,6 @@
 //! Pure-Rust external subtitle parsing, encoding decoding, cue lookup, text
-//! search and `.srt` timestamp shifting / atomic write-back.
+//! search and `.srt` / `.vtt` / `.ass` / `.ssa` timestamp shifting / atomic
+//! write-back.
 //!
 //! Supports SubRip (`.srt`), WebVTT (`.vtt`) and Advanced SubStation Alpha
 //! (`.ass` / `.ssa`) files. The parser has no native dependency and relies on
@@ -776,6 +777,7 @@ fn shift_srt_line_if_timing(
     delta_secs: f64,
     block_line: &mut usize,
     cue_index_line: &mut bool,
+    shifted_lines: &mut usize,
 ) -> String {
     if body.trim().is_empty() {
         *block_line = 0;
@@ -790,17 +792,15 @@ fn shift_srt_line_if_timing(
         *block_line == 1 && *cue_index_line && is_timing
     };
     *block_line += 1;
-    if should_shift {
-        shift_srt_timing_line(body, delta_secs).unwrap_or_else(|| body.to_string())
+    if should_shift && let Some(shifted) = shift_srt_timing_line(body, delta_secs) {
+        *shifted_lines += 1;
+        shifted
     } else {
         body.to_string()
     }
 }
 
-/// Shift every `.srt` timing line in `content` by `delta_secs`, clamping
-/// negative resulting timestamps to zero while preserving line endings.
-/// Time-like cue body text is never rewritten.
-pub fn shift_srt_timestamps(content: &str, delta_secs: f64) -> String {
+fn shift_srt_timestamps_counted(content: &str, delta_secs: f64) -> (String, usize) {
     let delta = if delta_secs.is_finite() {
         delta_secs
     } else {
@@ -812,6 +812,7 @@ pub fn shift_srt_timestamps(content: &str, delta_secs: f64) -> String {
     let mut index = 0usize;
     let mut block_line = 0usize;
     let mut cue_index_line = false;
+    let mut shifted_lines = 0usize;
     while index < bytes.len() {
         if bytes[index] == b'\r' || bytes[index] == b'\n' {
             let body = &content[line_start..index];
@@ -825,8 +826,13 @@ pub fn shift_srt_timestamps(content: &str, delta_secs: f64) -> String {
                 index += 1;
                 "\n"
             };
-            let shifted =
-                shift_srt_line_if_timing(body, delta, &mut block_line, &mut cue_index_line);
+            let shifted = shift_srt_line_if_timing(
+                body,
+                delta,
+                &mut block_line,
+                &mut cue_index_line,
+                &mut shifted_lines,
+            );
             out.push_str(&shifted);
             out.push_str(ending);
             line_start = index;
@@ -836,10 +842,273 @@ pub fn shift_srt_timestamps(content: &str, delta_secs: f64) -> String {
     }
     if line_start < bytes.len() {
         let body = &content[line_start..];
-        let shifted = shift_srt_line_if_timing(body, delta, &mut block_line, &mut cue_index_line);
+        let shifted = shift_srt_line_if_timing(
+            body,
+            delta,
+            &mut block_line,
+            &mut cue_index_line,
+            &mut shifted_lines,
+        );
         out.push_str(&shifted);
     }
+    (out, shifted_lines)
+}
+
+/// Shift every `.srt` timing line in `content` by `delta_secs`, clamping
+/// negative resulting timestamps to zero while preserving line endings.
+/// Time-like cue body text is never rewritten.
+pub fn shift_srt_timestamps(content: &str, delta_secs: f64) -> String {
+    shift_srt_timestamps_counted(content, delta_secs).0
+}
+
+fn map_lines_preserving_endings(content: &str, mut map: impl FnMut(&str) -> String) -> String {
+    let mut out = String::with_capacity(content.len());
+    let bytes = content.as_bytes();
+    let mut line_start = 0usize;
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index] == b'\r' || bytes[index] == b'\n' {
+            let body = &content[line_start..index];
+            let ending = if bytes[index] == b'\r' && bytes.get(index + 1) == Some(&b'\n') {
+                index += 2;
+                "\r\n"
+            } else if bytes[index] == b'\r' {
+                index += 1;
+                "\r"
+            } else {
+                index += 1;
+                "\n"
+            };
+            let mapped = map(body);
+            out.push_str(&mapped);
+            out.push_str(ending);
+            line_start = index;
+        } else {
+            index += 1;
+        }
+    }
+    if line_start < bytes.len() {
+        out.push_str(&map(&content[line_start..]));
+    }
     out
+}
+
+/// Format seconds as a WebVTT timestamp (`MM:SS.mmm`, or `HH:MM:SS.mmm` when
+/// the result is at least one hour). Negative or non-finite values clamp to
+/// `00:00.000`.
+pub fn format_vtt_timestamp(seconds: f64) -> String {
+    let seconds = if seconds.is_finite() {
+        seconds.max(0.0)
+    } else {
+        0.0
+    };
+    let total_millis = (seconds * 1000.0).round() as u64;
+    let millis = total_millis % 1000;
+    let total_secs = total_millis / 1000;
+    let hours = total_secs / 3600;
+    let minutes = (total_secs % 3600) / 60;
+    let secs = total_secs % 60;
+    if hours > 0 {
+        format!("{hours:02}:{minutes:02}:{secs:02}.{millis:03}")
+    } else {
+        format!("{minutes:02}:{secs:02}.{millis:03}")
+    }
+}
+
+/// Format seconds as an ASS/SSA timestamp (`H:MM:SS.cc`, centisecond
+/// precision), clamping negative or non-finite values to `0:00:00.00`.
+pub fn format_ass_timestamp(seconds: f64) -> String {
+    let seconds = if seconds.is_finite() {
+        seconds.max(0.0)
+    } else {
+        0.0
+    };
+    let total_centis = (seconds * 100.0).round() as u64;
+    let centis = total_centis % 100;
+    let total_secs = total_centis / 100;
+    let hours = total_secs / 3600;
+    let minutes = (total_secs % 3600) / 60;
+    let secs = total_secs % 60;
+    format!("{hours}:{minutes:02}:{secs:02}.{centis:02}")
+}
+
+fn shift_vtt_timing_line(line: &str, delta_secs: f64) -> Option<String> {
+    let arrow = line.find("-->")?;
+    let left_raw = &line[..arrow];
+    let start_token = left_raw.trim();
+    if start_token.is_empty() {
+        return None;
+    }
+    let start = parse_subtitle_timestamp(start_token)?;
+    let leading_len = left_raw.len() - left_raw.trim_start().len();
+    let leading = &left_raw[..leading_len];
+    let right_raw = &line[arrow + 3..];
+    let right_trimmed = right_raw.trim_start();
+    let split_at = right_trimmed
+        .find(char::is_whitespace)
+        .unwrap_or(right_trimmed.len());
+    let end_token = &right_trimmed[..split_at];
+    if end_token.is_empty() {
+        return None;
+    }
+    let end = parse_subtitle_timestamp(end_token)?;
+    let suffix = &right_trimmed[split_at..];
+    let shifted_start = (start + delta_secs).max(0.0);
+    let shifted_end = (end + delta_secs).max(0.0);
+    Some(format!(
+        "{}{} --> {}{}",
+        leading,
+        format_vtt_timestamp(shifted_start),
+        format_vtt_timestamp(shifted_end),
+        suffix
+    ))
+}
+
+fn shift_vtt_timestamps_counted(content: &str, delta_secs: f64) -> (String, usize) {
+    let delta = if delta_secs.is_finite() {
+        delta_secs
+    } else {
+        0.0
+    };
+    let mut block_line = 0usize;
+    let mut skip_block = false;
+    let mut shifted_lines = 0usize;
+    let shifted = map_lines_preserving_endings(content, |body| {
+        if body.trim().is_empty() {
+            block_line = 0;
+            skip_block = false;
+            return body.to_string();
+        }
+        let line_index = block_line;
+        block_line += 1;
+        if line_index == 0 {
+            let trimmed = body.trim_start_matches('\u{feff}').trim_start();
+            if trimmed.starts_with("WEBVTT")
+                || trimmed.starts_with("NOTE")
+                || trimmed.starts_with("STYLE")
+                || trimmed.starts_with("REGION")
+            {
+                skip_block = true;
+                return body.to_string();
+            }
+        }
+        if !skip_block
+            && line_index <= 1
+            && body.contains("-->")
+            && let Some(shifted_line) = shift_vtt_timing_line(body, delta)
+        {
+            shifted_lines += 1;
+            return shifted_line;
+        }
+        body.to_string()
+    });
+    (shifted, shifted_lines)
+}
+
+/// Shift every WebVTT cue timing line in `content` by `delta_secs`. The
+/// `WEBVTT` header, `NOTE`/`STYLE`/`REGION` blocks, cue identifiers, cue
+/// settings, cue payloads and line endings are preserved; both `MM:SS.mmm`
+/// and `HH:MM:SS.mmm` cue timestamps are supported and negative results clamp
+/// to `00:00.000`.
+pub fn shift_vtt_timestamps(content: &str, delta_secs: f64) -> String {
+    shift_vtt_timestamps_counted(content, delta_secs).0
+}
+
+fn shift_ass_timing_field(raw: &str, delta_secs: f64) -> Option<String> {
+    let value = raw.trim();
+    if value.is_empty() {
+        return None;
+    }
+    let seconds = parse_subtitle_timestamp(value)?;
+    let leading_len = raw.len() - raw.trim_start().len();
+    let trailing_len = raw.len() - raw.trim_end().len();
+    if leading_len + trailing_len > raw.len() {
+        return None;
+    }
+    let shifted = (seconds + delta_secs).max(0.0);
+    Some(format!(
+        "{}{}{}",
+        &raw[..leading_len],
+        format_ass_timestamp(shifted),
+        &raw[raw.len() - trailing_len..]
+    ))
+}
+
+fn shift_ass_dialogue_line(
+    body: &str,
+    delta_secs: f64,
+    start_index: usize,
+    end_index: usize,
+    field_count: usize,
+) -> Option<String> {
+    let leading_len = body.len() - body.trim_start().len();
+    let after_indent = &body[leading_len..];
+    let after_colon = strip_prefix_ascii_case(after_indent, "dialogue:")?;
+    let prefix_len = body.len() - after_colon.len();
+    let prefix = &body[..prefix_len];
+    let parts: Vec<&str> = after_colon.splitn(field_count, ',').collect();
+    if parts.len() <= start_index || parts.len() <= end_index {
+        return None;
+    }
+    let shifted_start = shift_ass_timing_field(parts[start_index], delta_secs)?;
+    let shifted_end = shift_ass_timing_field(parts[end_index], delta_secs)?;
+    let mut fields: Vec<String> = parts.into_iter().map(str::to_string).collect();
+    fields[start_index] = shifted_start;
+    fields[end_index] = shifted_end;
+    Some(format!("{prefix}{}", fields.join(",")))
+}
+
+fn shift_ass_timestamps_counted(content: &str, delta_secs: f64) -> (String, usize) {
+    let delta = if delta_secs.is_finite() {
+        delta_secs
+    } else {
+        0.0
+    };
+    let mut in_events = false;
+    let mut start_index = 1usize;
+    let mut end_index = 2usize;
+    let mut field_count = 10usize;
+    let mut shifted_lines = 0usize;
+    let shifted = map_lines_preserving_endings(content, |body| {
+        let trimmed = body.trim().trim_start_matches('\u{feff}').trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_events = trimmed.eq_ignore_ascii_case("[events]");
+            return body.to_string();
+        }
+        if !in_events {
+            return body.to_string();
+        }
+        if let Some(rest) = strip_prefix_ascii_case(trimmed, "format:") {
+            let fields: Vec<String> = rest
+                .split(',')
+                .map(|field| field.trim().to_ascii_lowercase())
+                .collect();
+            start_index = fields
+                .iter()
+                .position(|field| field == "start")
+                .unwrap_or(1);
+            end_index = fields.iter().position(|field| field == "end").unwrap_or(2);
+            field_count = if fields.len() >= 3 { fields.len() } else { 10 };
+            return body.to_string();
+        }
+        if let Some(shifted_line) =
+            shift_ass_dialogue_line(body, delta, start_index, end_index, field_count)
+        {
+            shifted_lines += 1;
+            return shifted_line;
+        }
+        body.to_string()
+    });
+    (shifted, shifted_lines)
+}
+
+/// Shift `Start` and `End` fields on ASS/SSA `Dialogue:` lines in `content`
+/// by `delta_secs`, respecting the active `Format:` column order and
+/// centisecond `H:MM:SS.cc` precision. Headers, styles, comments, override
+/// tags, non-dialogue lines and line endings are preserved; negative results
+/// clamp to `0:00:00.00`.
+pub fn shift_ass_timestamps(content: &str, delta_secs: f64) -> String {
+    shift_ass_timestamps_counted(content, delta_secs).0
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
@@ -867,6 +1136,78 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
     Ok(())
 }
 
+fn encode_shifted_subtitle(
+    shifted: &str,
+    encoding: &'static Encoding,
+    original_bytes: &[u8],
+) -> Result<Vec<u8>, CoreError> {
+    let output: Vec<u8> = if encoding == UTF_16LE {
+        let mut out = vec![0xFF, 0xFE];
+        for unit in shifted.encode_utf16() {
+            out.extend_from_slice(&unit.to_le_bytes());
+        }
+        out
+    } else if encoding == UTF_16BE {
+        let mut out = vec![0xFE, 0xFF];
+        for unit in shifted.encode_utf16() {
+            out.extend_from_slice(&unit.to_be_bytes());
+        }
+        out
+    } else if encoding == UTF_8 {
+        let mut out = Vec::with_capacity(shifted.len() + 3);
+        if original_bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+            out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+        }
+        out.extend_from_slice(shifted.as_bytes());
+        out
+    } else {
+        let (encoded, _, had_errors) = encoding.encode(shifted);
+        if had_errors {
+            return Err(CoreError::InvalidInput(format!(
+                "subtitle contains characters that {} cannot encode",
+                encoding.name()
+            )));
+        }
+        encoded.into_owned()
+    };
+    Ok(output)
+}
+
+fn shift_subtitle_file_as(
+    path: &Path,
+    format: SubtitleFormat,
+    delay_secs: f64,
+    encoding_override: Option<&str>,
+) -> Result<usize, CoreError> {
+    let bytes = std::fs::read(path)?;
+    let (encoding, content) = decode_subtitle_bytes_checked(&bytes, encoding_override)?;
+    let (shifted, shifted_count) = match format {
+        SubtitleFormat::Srt => shift_srt_timestamps_counted(&content, delay_secs),
+        SubtitleFormat::Vtt => shift_vtt_timestamps_counted(&content, delay_secs),
+        SubtitleFormat::Ass | SubtitleFormat::Ssa => {
+            shift_ass_timestamps_counted(&content, delay_secs)
+        }
+    };
+    let output = encode_shifted_subtitle(&shifted, encoding, &bytes)?;
+    atomic_write(path, &output)?;
+    Ok(shifted_count)
+}
+
+/// Read a `.srt`, `.vtt`, `.ass` or `.ssa` file, shift its cue timestamps by
+/// `delay_secs`, and atomically replace it via a same-directory temp file +
+/// rename while preserving the original encoding and line endings. Returns
+/// the number of shifted cue timing entries.
+pub fn shift_subtitle_file(
+    path: &Path,
+    delay_secs: f64,
+    encoding_override: Option<&str>,
+) -> Result<usize, CoreError> {
+    let format = SubtitleFormat::from_path(path).ok_or_else(|| {
+        CoreError::InvalidInput(format!("unsupported subtitle format: {}", path.display()))
+    })?;
+    shift_subtitle_file_as(path, format, delay_secs, encoding_override)
+}
+
 /// Read an `.srt` file, shift its cue timestamps by `delta_secs` and atomically
 /// replace the file via a same-directory temp file + rename, auto-detecting
 /// the original text encoding.
@@ -882,39 +1223,7 @@ pub fn save_shifted_srt_with_encoding(
     delta_secs: f64,
     encoding_override: Option<&str>,
 ) -> Result<(), CoreError> {
-    let bytes = std::fs::read(path)?;
-    let (encoding, content) = decode_subtitle_bytes_checked(&bytes, encoding_override)?;
-    let shifted = shift_srt_timestamps(&content, delta_secs);
-    let output: Vec<u8> = if encoding == UTF_16LE {
-        let mut out = vec![0xFF, 0xFE];
-        for unit in shifted.encode_utf16() {
-            out.extend_from_slice(&unit.to_le_bytes());
-        }
-        out
-    } else if encoding == UTF_16BE {
-        let mut out = vec![0xFE, 0xFF];
-        for unit in shifted.encode_utf16() {
-            out.extend_from_slice(&unit.to_be_bytes());
-        }
-        out
-    } else if encoding == UTF_8 {
-        let mut out = Vec::with_capacity(shifted.len() + 3);
-        if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
-            out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
-        }
-        out.extend_from_slice(shifted.as_bytes());
-        out
-    } else {
-        let (encoded, _, had_errors) = encoding.encode(&shifted);
-        if had_errors {
-            return Err(CoreError::InvalidInput(format!(
-                "subtitle contains characters that {} cannot encode",
-                encoding.name()
-            )));
-        }
-        encoded.into_owned()
-    };
-    atomic_write(path, &output)
+    shift_subtitle_file_as(path, SubtitleFormat::Srt, delta_secs, encoding_override).map(|_| ())
 }
 
 #[cfg(test)]
@@ -1180,6 +1489,110 @@ Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\p1}m 0 0 l 10 10
             shift_srt_timestamps(mixed, -0.5),
             "1\r\n00:00:00,500 --> 00:00:01,500\r\nHi\r\n"
         );
+    }
+
+    #[test]
+    fn shift_vtt_preserves_header_notes_styles_settings_and_clamps_negative() {
+        let content = "WEBVTT - Demo\r\nKind: captions\r\n\r\nNOTE comment --> 00:01.000\r\nstill note\r\n\r\nSTYLE\r\n::cue { color: red; }\r\n\r\nREGION\r\nid:fred width:40%\r\n\r\nintro\r\n00:01.000 --> 00:02.500 align:start position:10%\r\nAt 00:09.000 --> 00:10.000 stay\r\n\r\n00:00:03.000 --> 00:00:04.000 line:90%\r\nSecond\r\n";
+        let (shifted, count) = shift_vtt_timestamps_counted(content, 1.0);
+        assert_eq!(count, 2);
+        assert!(shifted.contains("WEBVTT - Demo\r\nKind: captions\r\n"));
+        assert!(shifted.contains("NOTE comment --> 00:01.000\r\nstill note\r\n"));
+        assert!(shifted.contains("STYLE\r\n::cue { color: red; }\r\n"));
+        assert!(shifted.contains("REGION\r\nid:fred width:40%\r\n"));
+        assert!(shifted.contains(
+            "intro\r\n00:02.000 --> 00:03.500 align:start position:10%\r\nAt 00:09.000 --> 00:10.000 stay\r\n"
+        ));
+        assert!(shifted.contains("00:04.000 --> 00:05.000 line:90%\r\nSecond\r\n"));
+        assert!(!shifted.replace("\r\n", "").contains('\n'));
+
+        let clamped = shift_vtt_timestamps("WEBVTT\n\n00:01.000 --> 00:02.000\nHi\n", -5.0);
+        assert_eq!(clamped, "WEBVTT\n\n00:00.000 --> 00:00.000\nHi\n");
+
+        let long = shift_vtt_timestamps(
+            "WEBVTT\n\n00:00:00.500 --> 00:59:59.500
+Hi\n",
+            1.0,
+        );
+        assert_eq!(long, "WEBVTT\n\n00:01.500 --> 01:00:00.500\nHi\n");
+    }
+
+    #[test]
+    fn shift_ass_preserves_metadata_styles_comments_and_custom_format() {
+        let content = "[Script Info]\r\nTitle: Demo\r\n; comment\r\n\r\n[V4+ Styles]\r\nFormat: Name, Fontname, Fontsize\r\nStyle: Default,Arial,20\r\n\r\n[Events]\r\nFormat: Start, End, Layer, Style, Name, MarginL, MarginR, MarginV, Effect, Text\r\nComment: 0:00:01.00,0:00:02.00,0,Default,,0,0,0,,{\\an8}Keep\r\nDialogue: 0:00:01.23,0:00:02.50,0,Default,,0,0,0,,{\\b1}Hello{\\b0}\\NWorld\r\n";
+        let (shifted, count) = shift_ass_timestamps_counted(content, 0.5);
+        assert_eq!(count, 1);
+        assert!(shifted.contains("[Script Info]\r\nTitle: Demo\r\n; comment\r\n"));
+        assert!(shifted.contains(
+            "[V4+ Styles]\r\nFormat: Name, Fontname, Fontsize\r\nStyle: Default,Arial,20\r\n"
+        ));
+        assert!(shifted.contains(
+            "Format: Start, End, Layer, Style, Name, MarginL, MarginR, MarginV, Effect, Text\r\nComment: 0:00:01.00,0:00:02.00,0,Default,,0,0,0,,{\\an8}Keep\r\nDialogue: 0:00:01.73,0:00:03.00,0,Default,,0,0,0,,{\\b1}Hello{\\b0}\\NWorld\r\n"
+        ));
+        assert!(!shifted.replace("\r\n", "").contains('\n'));
+
+        let clamped = shift_ass_timestamps(
+            "[Events]\nFormat: Start, End, Text\nDialogue: 0:00:01.00,0:00:02.00,Hi\n",
+            -10.0,
+        );
+        assert_eq!(
+            clamped,
+            "[Events]\nFormat: Start, End, Text\nDialogue: 0:00:00.00,0:00:00.00,Hi\n"
+        );
+
+        let default_format = "[Events]\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Hi\n";
+        assert_eq!(
+            shift_ass_timestamps(default_format, 1.0),
+            "[Events]\nDialogue: 0,0:00:02.00,0:00:03.00,Default,,0,0,0,,Hi\n"
+        );
+    }
+
+    #[test]
+    fn shift_subtitle_file_handles_vtt_ass_ssa_and_preserves_encoding() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let srt = dir.path().join("movie.srt");
+        std::fs::write(&srt, SAMPLE_SRT).unwrap();
+        assert_eq!(shift_subtitle_file(&srt, 0.5, None).unwrap(), 2);
+
+        let vtt = dir.path().join("sub.vtt");
+        let vtt_content = "\u{feff}WEBVTT\r\n\r\n00:01.000 --> 00:02.000 align:start\r\nHi\r\n";
+        std::fs::write(&vtt, vtt_content.as_bytes()).unwrap();
+        assert_eq!(shift_subtitle_file(&vtt, 1.0, None).unwrap(), 1);
+        let saved_bytes = std::fs::read(&vtt).unwrap();
+        assert!(saved_bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
+        assert_eq!(
+            String::from_utf8(saved_bytes[3..].to_vec()).unwrap(),
+            "WEBVTT\r\n\r\n00:02.000 --> 00:03.000 align:start\r\nHi\r\n"
+        );
+
+        let ass = dir.path().join("gbk.ass");
+        let original = "[Script Info]\r\nTitle: 你好\r\n[Events]\r\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\r\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,你好\r\n";
+        let (gbk_bytes, _, had_errors) = GB18030.encode(original);
+        assert!(!had_errors);
+        std::fs::write(&ass, gbk_bytes.as_ref()).unwrap();
+        assert_eq!(shift_subtitle_file(&ass, 1.0, Some("gb18030")).unwrap(), 1);
+        let saved = std::fs::read(&ass).unwrap();
+        assert!(std::str::from_utf8(&saved).is_err());
+        assert_eq!(
+            decode_subtitle_bytes(&saved, Some("gb18030")),
+            original.replace("0:00:01.00,0:00:02.00", "0:00:02.00,0:00:03.00")
+        );
+
+        let ssa = dir.path().join("custom.ssa");
+        let ssa_content = "[Events]\nFormat: Layer, End, Start, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:02.00,0:00:01.00,Default,,0,0,0,,Hi, there\n";
+        std::fs::write(&ssa, ssa_content).unwrap();
+        assert_eq!(shift_subtitle_file(&ssa, 0.25, None).unwrap(), 1);
+        assert_eq!(
+            std::fs::read_to_string(&ssa).unwrap(),
+            "[Events]\nFormat: Layer, End, Start, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:02.25,0:00:01.25,Default,,0,0,0,,Hi, there\n"
+        );
+
+        let txt = dir.path().join("sub.txt");
+        std::fs::write(&txt, "x").unwrap();
+        let err = shift_subtitle_file(&txt, 1.0, None).unwrap_err();
+        assert!(matches!(err, CoreError::InvalidInput(_)));
+        assert_eq!(std::fs::read_to_string(&txt).unwrap(), "x");
     }
 
     #[test]
