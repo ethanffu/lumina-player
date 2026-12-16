@@ -49,6 +49,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 parking_lot = "0.12"
 crossbeam-channel = "0.5"
 encoding_rs = "0.8"
+ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
 clap = { version = "4", features = ["derive"] }
 
 # Async runtime & Linux desktop integration

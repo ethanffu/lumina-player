@@ -8,10 +8,10 @@ use gpui::{
 use gpui_component::switch::Switch;
 use gpui_kit_assets::IconName;
 use lumina_core::{
-    AspectRatio, AudioEqPreset, AudioNormalization, DeinterlaceMode, EQ_BAND_FREQS, HwDecMode,
-    ScreenshotMode, SleepTimerAction, SleepTimerMode, ToneMappingMode, VIDEO_PAN_STEP,
-    VIDEO_ZOOM_STEP,
-    backend::{AUDIO_DELAY_STEP_SECS, SPEED_PRESETS},
+    AspectRatio, AudioChannelMix, AudioEqPreset, AudioNormalization, DeinterlaceMode,
+    EQ_BAND_FREQS, GaplessAudioMode, HwDecMode, ReplayGainMode, ScreenshotMode, SleepTimerAction,
+    SleepTimerMode, ToneMappingMode, VIDEO_PAN_STEP, VIDEO_ZOOM_STEP,
+    backend::{AUDIO_DELAY_STEP_SECS, CROSSFADE_STEP_SECS, SPEED_PRESETS},
     format_duration, format_speed,
 };
 
@@ -94,16 +94,7 @@ fn small_pill(id: impl Into<gpui::ElementId>, label: &'static str) -> gpui::Stat
 }
 
 fn eq_preset_label(locale: crate::i18n::Locale, preset: AudioEqPreset) -> &'static str {
-    let key = match preset {
-        AudioEqPreset::Flat => Key::EqFlat,
-        AudioEqPreset::BassBoost => Key::EqBassBoost,
-        AudioEqPreset::Vocal => Key::EqVocal,
-        AudioEqPreset::Treble => Key::EqTreble,
-        AudioEqPreset::Cinema => Key::EqCinema,
-        AudioEqPreset::Rock => Key::EqRock,
-        AudioEqPreset::Custom => Key::EqCustom,
-    };
-    i18n::translate(locale, key)
+    i18n::eq_preset_label(locale, preset)
 }
 
 /// Render the currently open popup menu (speed / audio / subtitles), anchored
@@ -459,6 +450,298 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                             let events = this.controller.reset_audio_equalizer();
                             this.apply_and_show(events, cx);
                         })),
+                    )
+                    .into_any_element(),
+            );
+
+            // --- Audiophile Engine: custom EQ presets + ReplayGain + gapless + channel mix + crossfade ---
+            rows.push(menu_header(i18n::translate(locale, Key::CustomEqPresets)));
+            if config.audio.eq_presets.is_empty() {
+                rows.push(
+                    div()
+                        .px(px(12.))
+                        .py(px(4.))
+                        .text_size(px(11.))
+                        .text_color(TEXT_MUTED)
+                        .child(i18n::translate(locale, Key::NoCustomEqPresets))
+                        .into_any_element(),
+                );
+            } else {
+                for (index, preset) in config.audio.eq_presets.iter().enumerate() {
+                    let apply_name = preset.name.clone();
+                    let delete_name = preset.name.clone();
+                    rows.push(
+                        div()
+                            .id(("audio-eq-custom-preset", index))
+                            .mx(px(4.))
+                            .px(px(8.))
+                            .py(px(3.))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(5.))
+                            .rounded_md()
+                            .text_size(px(11.5))
+                            .text_color(TEXT)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .truncate()
+                                    .child(preset.name.clone()),
+                            )
+                            .child(
+                                chip_button(
+                                    ("audio-eq-custom-apply", index),
+                                    i18n::translate(locale, Key::ShaderPresetApply),
+                                    false,
+                                    palette,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        let events =
+                                            this.controller.apply_custom_eq_preset(&apply_name);
+                                        this.apply_and_show(events, cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                chip_button(
+                                    ("audio-eq-custom-delete", index),
+                                    i18n::translate(locale, Key::ShaderPresetDelete),
+                                    false,
+                                    palette,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        let events =
+                                            this.controller.delete_custom_eq_preset(&delete_name);
+                                        this.apply_and_show(events, cx);
+                                    },
+                                )),
+                            )
+                            .into_any_element(),
+                    );
+                }
+            }
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .py(px(2.))
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .child(
+                        text_button(
+                            "audio-eq-save-preset",
+                            i18n::translate(locale, Key::SaveEqPreset).into(),
+                            false,
+                            palette,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.save_custom_eq_preset("");
+                            this.apply_and_show(events, cx);
+                        })),
+                    )
+                    .into_any_element(),
+            );
+
+            rows.push(menu_header(i18n::translate(locale, Key::ReplayGain)));
+            let replaygain_chips = ReplayGainMode::ALL
+                .into_iter()
+                .enumerate()
+                .map(|(index, mode)| {
+                    let selected = snapshot.replaygain_mode == mode;
+                    chip_button(
+                        ("audio-replaygain", index),
+                        i18n::replaygain_label(locale, mode),
+                        selected,
+                        palette,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        let events = this.controller.set_replaygain_mode(mode);
+                        this.apply_and_show(events, cx);
+                    }))
+                })
+                .collect::<Vec<_>>();
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .pb(px(4.))
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(4.))
+                    .children(replaygain_chips)
+                    .into_any_element(),
+            );
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.))
+                    .rounded_md()
+                    .bg(hsla(0.0, 0.0, 1.0, 0.06))
+                    .text_size(px(11.5))
+                    .text_color(TEXT)
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(i18n::translate(locale, Key::ReplayGainPreamp)),
+                    )
+                    .child(
+                        small_pill("audio-replaygain-minus", "−").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                cx.stop_propagation();
+                                let target = this.controller.snapshot().replaygain_preamp_db - 1.0;
+                                let events = this.controller.set_replaygain_preamp(target);
+                                this.apply_and_show(events, cx);
+                            },
+                        )),
+                    )
+                    .child(
+                        div()
+                            .w(px(58.))
+                            .flex()
+                            .justify_center()
+                            .text_color(palette.accent)
+                            .child(format!("{:+.1} dB", snapshot.replaygain_preamp_db)),
+                    )
+                    .child(
+                        small_pill("audio-replaygain-plus", "+").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                cx.stop_propagation();
+                                let target = this.controller.snapshot().replaygain_preamp_db + 1.0;
+                                let events = this.controller.set_replaygain_preamp(target);
+                                this.apply_and_show(events, cx);
+                            },
+                        )),
+                    )
+                    .into_any_element(),
+            );
+
+            rows.push(menu_header(i18n::translate(locale, Key::GaplessAudio)));
+            let gapless_chips = GaplessAudioMode::ALL
+                .into_iter()
+                .enumerate()
+                .map(|(index, mode)| {
+                    let selected = snapshot.gapless_audio_mode == mode;
+                    chip_button(
+                        ("audio-gapless", index),
+                        i18n::gapless_label(locale, mode),
+                        selected,
+                        palette,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        let events = this.controller.set_gapless_audio(mode);
+                        this.apply_and_show(events, cx);
+                    }))
+                })
+                .collect::<Vec<_>>();
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .pb(px(4.))
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(4.))
+                    .children(gapless_chips)
+                    .into_any_element(),
+            );
+
+            rows.push(menu_header(i18n::translate(locale, Key::AudioChannelMix)));
+            let channel_mix_chips = AudioChannelMix::ALL
+                .into_iter()
+                .enumerate()
+                .map(|(index, mix)| {
+                    let selected = snapshot.audio_channel_mix == mix;
+                    chip_button(
+                        ("audio-channel-mix", index),
+                        i18n::channel_mix_label(locale, mix),
+                        selected,
+                        palette,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        let events = this.controller.set_audio_channel_mix(mix);
+                        this.apply_and_show(events, cx);
+                    }))
+                })
+                .collect::<Vec<_>>();
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .pb(px(4.))
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(4.))
+                    .children(channel_mix_chips)
+                    .into_any_element(),
+            );
+
+            rows.push(menu_header(i18n::translate(locale, Key::AudioCrossfade)));
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.))
+                    .rounded_md()
+                    .bg(hsla(0.0, 0.0, 1.0, 0.06))
+                    .text_size(px(11.5))
+                    .text_color(TEXT)
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(i18n::translate(locale, Key::AudioCrossfade)),
+                    )
+                    .child(
+                        small_pill("audio-crossfade-minus", "−").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                cx.stop_propagation();
+                                let target = this.controller.config().audio.crossfade_secs
+                                    - CROSSFADE_STEP_SECS;
+                                let events = this.controller.set_crossfade_secs(target);
+                                this.apply_and_show(events, cx);
+                            },
+                        )),
+                    )
+                    .child(
+                        div()
+                            .w(px(46.))
+                            .flex()
+                            .justify_center()
+                            .text_color(palette.accent)
+                            .child(format!("{:.1}s", config.audio.crossfade_secs)),
+                    )
+                    .child(
+                        small_pill("audio-crossfade-plus", "+").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                cx.stop_propagation();
+                                let target = this.controller.config().audio.crossfade_secs
+                                    + CROSSFADE_STEP_SECS;
+                                let events = this.controller.set_crossfade_secs(target);
+                                this.apply_and_show(events, cx);
+                            },
+                        )),
                     )
                     .into_any_element(),
             );

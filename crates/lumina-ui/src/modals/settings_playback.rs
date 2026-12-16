@@ -98,6 +98,90 @@ pub(crate) fn render_playback_tab(
         })
         .collect::<Vec<_>>();
 
+    // --- Audiophile Engine ---
+    let replaygain_modes = ReplayGainMode::ALL
+        .into_iter()
+        .enumerate()
+        .map(|(index, mode)| {
+            let selected = settings.replaygain_mode == mode;
+            choice_button(
+                ("settings-replaygain-mode", index),
+                i18n::replaygain_label(locale, mode),
+                selected,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(Modal::Settings(settings)) = &mut this.modal {
+                    settings.replaygain_mode = mode;
+                }
+                cx.notify();
+            }))
+        })
+        .collect::<Vec<_>>();
+
+    let gapless_modes = GaplessAudioMode::ALL
+        .into_iter()
+        .enumerate()
+        .map(|(index, mode)| {
+            let selected = settings.gapless_audio_mode == mode;
+            choice_button(
+                ("settings-gapless-mode", index),
+                i18n::gapless_label(locale, mode),
+                selected,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(Modal::Settings(settings)) = &mut this.modal {
+                    settings.gapless_audio_mode = mode;
+                }
+                cx.notify();
+            }))
+        })
+        .collect::<Vec<_>>();
+
+    let channel_mix_modes = AudioChannelMix::ALL
+        .into_iter()
+        .enumerate()
+        .map(|(index, mix)| {
+            let selected = settings.channel_mix == mix;
+            choice_button(
+                ("settings-channel-mix", index),
+                i18n::channel_mix_label(locale, mix),
+                selected,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(Modal::Settings(settings)) = &mut this.modal {
+                    settings.channel_mix = mix;
+                }
+                cx.notify();
+            }))
+        })
+        .collect::<Vec<_>>();
+
+    let replaygain_preamp_stepper = render_audiophile_stepper(
+        "settings-replaygain-preamp",
+        settings.replaygain_preamp_db,
+        1.0,
+        -12.0,
+        12.0,
+        " dB",
+        palette,
+        cx,
+        |settings, value| settings.replaygain_preamp_db = value,
+    );
+    let crossfade_stepper = render_audiophile_stepper(
+        "settings-crossfade",
+        settings.crossfade_secs,
+        0.5,
+        0.0,
+        12.0,
+        " s",
+        palette,
+        cx,
+        |settings, value| settings.crossfade_secs = value,
+    );
+
     let repeat_modes = RepeatMode::ALL
         .into_iter()
         .enumerate()
@@ -935,6 +1019,115 @@ pub(crate) fn render_playback_tab(
                         ),
                 )
                 .children(preset_rows),
+        )
+        // --- Audiophile Engine ---
+        .child(section_label(i18n::translate(locale, Key::ReplayGain)))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(replaygain_modes),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(TEXT)
+                        .child(i18n::translate(locale, Key::ReplayGainPreamp)),
+                )
+                .child(replaygain_preamp_stepper),
+        )
+        .child(section_label(i18n::translate(locale, Key::GaplessAudio)))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(gapless_modes),
+        )
+        .child(section_label(i18n::translate(locale, Key::AudioChannelMix)))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(channel_mix_modes),
+        )
+        .child(section_label(i18n::translate(locale, Key::AudioCrossfade)))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(TEXT_MUTED)
+                        .child(i18n::translate(locale, Key::AudioCrossfadeHint)),
+                )
+                .child(crossfade_stepper),
+        )
+        .into_any_element()
+}
+
+// --- Audiophile Engine ---
+#[allow(clippy::too_many_arguments)]
+fn render_audiophile_stepper(
+    id: &'static str,
+    value: f32,
+    step: f32,
+    min: f32,
+    max: f32,
+    suffix: &'static str,
+    palette: UiPalette,
+    cx: &mut Context<PlayerView>,
+    apply: impl Fn(&mut SettingsModal, f32) + Copy + 'static,
+) -> AnyElement {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.))
+        .child(
+            modal_button((id, 0usize), "−", false, palette).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    if let Some(Modal::Settings(settings)) = &mut this.modal {
+                        apply(settings, (value - step).clamp(min, max));
+                    }
+                    cx.notify();
+                },
+            )),
+        )
+        .child(
+            div()
+                .w(px(62.))
+                .flex()
+                .justify_center()
+                .text_size(px(12.))
+                .text_color(palette.accent)
+                .child(format!("{value:+.1}{suffix}")),
+        )
+        .child(
+            modal_button((id, 1usize), "+", false, palette).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    if let Some(Modal::Settings(settings)) = &mut this.modal {
+                        apply(settings, (value + step).clamp(min, max));
+                    }
+                    cx.notify();
+                },
+            )),
         )
         .into_any_element()
 }

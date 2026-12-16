@@ -13,12 +13,12 @@ use crate::backend::MediaSource;
 pub const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mkv", "webm", "mov", "avi", "flv", "ts", "m4v"];
 
 /// Audio container extensions recognized when scanning folders.
-pub const AUDIO_EXTENSIONS: &[&str] = &["mp3", "flac", "wav", "ogg", "opus", "m4a", "aac"];
+pub const AUDIO_EXTENSIONS: &[&str] = &["mp3", "flac", "wav", "ogg", "opus", "m4a", "aac", "cue"];
 
 /// Media container extensions recognized when scanning folders.
 pub const MEDIA_EXTENSIONS: &[&str] = &[
     "mp4", "mkv", "webm", "mov", "avi", "flv", "ts", "m4v", "mp3", "flac", "wav", "ogg", "opus",
-    "m4a", "aac",
+    "m4a", "aac", "cue",
 ];
 
 /// Subtitle extensions recognized for external subtitle discovery.
@@ -91,6 +91,14 @@ pub struct PlaylistItem {
     pub source: MediaSource,
     pub title: String,
     pub duration_secs: Option<f64>,
+    /// Optional track start offset inside the referenced media file (CUE
+    /// sheets).
+    #[serde(default)]
+    pub start_secs: Option<f64>,
+    /// Optional track end boundary inside the referenced media file (CUE
+    /// sheets). Playback advances when this position is reached.
+    #[serde(default)]
+    pub end_secs: Option<f64>,
 }
 
 impl PlaylistItem {
@@ -101,6 +109,8 @@ impl PlaylistItem {
             source,
             title,
             duration_secs: None,
+            start_secs: None,
+            end_secs: None,
         }
     }
 
@@ -110,7 +120,14 @@ impl PlaylistItem {
             source,
             title: title.into(),
             duration_secs: None,
+            start_secs: None,
+            end_secs: None,
         }
+    }
+
+    /// True when this queue entry represents a CUE track range.
+    pub fn has_playback_range(&self) -> bool {
+        self.start_secs.is_some() || self.end_secs.is_some()
     }
 }
 
@@ -188,6 +205,8 @@ pub fn parse_m3u(content: &str, base_dir: Option<&Path>) -> Vec<PlaylistItem> {
             source,
             title,
             duration_secs: pending_duration.take(),
+            start_secs: None,
+            end_secs: None,
         });
     }
     items
@@ -735,17 +754,26 @@ impl Playlist {
             return 0;
         }
         let old_current = self.current_index;
-        let mut seen: HashSet<MediaSource> = HashSet::new();
-        let mut source_to_new: HashMap<MediaSource, usize> = HashMap::new();
+        type DedupKey = (MediaSource, Option<u64>, Option<u64>);
+        let dedup_key = |item: &PlaylistItem| -> DedupKey {
+            (
+                item.source.clone(),
+                item.start_secs.map(f64::to_bits),
+                item.end_secs.map(f64::to_bits),
+            )
+        };
+        let mut seen: HashSet<DedupKey> = HashSet::new();
+        let mut key_to_new: HashMap<DedupKey, usize> = HashMap::new();
         let mut old_to_new: HashMap<usize, usize> = HashMap::new();
         let mut kept = Vec::with_capacity(old_len);
         for (old_index, item) in std::mem::take(&mut self.items).into_iter().enumerate() {
-            if seen.insert(item.source.clone()) {
+            let key = dedup_key(&item);
+            if seen.insert(key.clone()) {
                 let new_index = kept.len();
-                source_to_new.insert(item.source.clone(), new_index);
+                key_to_new.insert(key, new_index);
                 old_to_new.insert(old_index, new_index);
                 kept.push(item);
-            } else if let Some(&new_index) = source_to_new.get(&item.source) {
+            } else if let Some(&new_index) = key_to_new.get(&key) {
                 old_to_new.insert(old_index, new_index);
             }
         }
@@ -1063,11 +1091,15 @@ mod tests {
                 source: MediaSource::LocalPath(local.clone()),
                 title: "Movie".into(),
                 duration_secs: Some(90.6),
+                start_secs: None,
+                end_secs: None,
             },
             PlaylistItem {
                 source: MediaSource::Uri("https://example.com/stream.m3u8?token=abc".into()),
                 title: "Radio".into(),
                 duration_secs: None,
+                start_secs: None,
+                end_secs: None,
             },
         ];
         let text = format_m3u(&items);

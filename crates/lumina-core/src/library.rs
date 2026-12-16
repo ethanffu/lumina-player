@@ -123,6 +123,38 @@ fn scan_audio_item(
             modified_at,
         };
     }
+    // --- Audiophile Engine: CUE sheets index as audio albums ---
+    if crate::cue::is_cue_path(path) {
+        if let Ok(sheet) = crate::cue::load_cue_sheet(path) {
+            let title = sheet
+                .title
+                .clone()
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| fallback_title(path));
+            let artist = clean_tag(sheet.performer.clone());
+            let duration_secs = sheet
+                .tracks
+                .last()
+                .and_then(|track| {
+                    track.end_secs.or_else(|| {
+                        extract_audio_metadata(&track.file)
+                            .ok()
+                            .map(|metadata| metadata.duration_secs)
+                    })
+                })
+                .filter(|secs| secs.is_finite() && *secs > 0.0);
+            return ScannedMediaItem {
+                uri,
+                title,
+                artist,
+                album: None,
+                media_kind: MediaKind::Audio,
+                duration_secs,
+                file_size,
+                modified_at,
+            };
+        }
+    }
     let metadata = extract_audio_metadata(path).ok();
     let title = metadata
         .as_ref()
@@ -280,8 +312,35 @@ mod tests {
             classify_media_path(Path::new("a.m4a")),
             Some(MediaKind::Audio)
         );
+        assert_eq!(
+            classify_media_path(Path::new("a.CUE")),
+            Some(MediaKind::Audio)
+        );
         assert_eq!(classify_media_path(Path::new("a.txt")), None);
         assert_eq!(classify_media_path(Path::new("noext")), None);
+    }
+
+    #[test]
+    fn scans_cue_sheets_with_album_title_and_performer() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        silent_wav(&root.join("album.wav"));
+        std::fs::write(
+            root.join("album.cue"),
+            "PERFORMER \"Album Artist\"\nTITLE \"Album Title\"\nFILE \"album.wav\" WAVE\n\
+             TRACK 01 AUDIO\nTITLE \"One\"\nINDEX 01 00:00:00\n\
+             TRACK 02 AUDIO\nTITLE \"Two\"\nINDEX 01 00:00:05\n",
+        )
+        .unwrap();
+        let items = scan_library_folder(root, &HashMap::new()).unwrap();
+        let cue = items
+            .iter()
+            .find(|item| item.uri.ends_with("album.cue"))
+            .expect("cue indexed");
+        assert_eq!(cue.media_kind, MediaKind::Audio);
+        assert_eq!(cue.title, "Album Title");
+        assert_eq!(cue.artist.as_deref(), Some("Album Artist"));
+        assert!(cue.duration_secs.unwrap() > 0.0);
     }
 
     #[test]

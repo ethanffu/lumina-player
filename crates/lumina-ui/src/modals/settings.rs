@@ -238,6 +238,12 @@ impl PlayerView {
             preferred_audio_input,
             preferred_subtitle_input,
             audio_normalization: config.audio.normalization,
+            // --- Audiophile Engine ---
+            replaygain_mode: config.audio.replaygain_mode,
+            replaygain_preamp_db: config.audio.replaygain_preamp_db,
+            gapless_audio_mode: config.audio.gapless_audio_mode,
+            channel_mix: config.audio.channel_mix,
+            crossfade_secs: config.audio.crossfade_secs,
             resume_playback: config.resume_playback,
             seek_thumbnails: config.seek_thumbnails,
             repeat_mode: config.default_repeat_mode,
@@ -388,6 +394,12 @@ impl PlayerView {
         settings.discovered_shaders = discover_shader_files(&shaders_dir());
         settings.chapter_skip_mode = defaults.chapter_skip.mode;
         settings.audio_normalization = defaults.audio.normalization;
+        // --- Audiophile Engine ---
+        settings.replaygain_mode = defaults.audio.replaygain_mode;
+        settings.replaygain_preamp_db = defaults.audio.replaygain_preamp_db;
+        settings.gapless_audio_mode = defaults.audio.gapless_audio_mode;
+        settings.channel_mix = defaults.audio.channel_mix;
+        settings.crossfade_secs = defaults.audio.crossfade_secs;
         settings.resume_playback = defaults.resume_playback;
         settings.seek_thumbnails = defaults.seek_thumbnails;
         settings.repeat_mode = defaults.default_repeat_mode;
@@ -536,6 +548,12 @@ impl PlayerView {
                     .value()
                     .to_string();
                 next.audio.normalization = settings.audio_normalization;
+                // --- Audiophile Engine ---
+                next.audio.replaygain_mode = settings.replaygain_mode;
+                next.audio.replaygain_preamp_db = settings.replaygain_preamp_db;
+                next.audio.gapless_audio_mode = settings.gapless_audio_mode;
+                next.audio.channel_mix = settings.channel_mix;
+                next.audio.crossfade_secs = settings.crossfade_secs;
                 next.resume_playback = settings.resume_playback;
                 next.seek_thumbnails = settings.seek_thumbnails;
                 next.default_repeat_mode = settings.repeat_mode;

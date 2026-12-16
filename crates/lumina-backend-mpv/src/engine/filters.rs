@@ -3,9 +3,9 @@ use std::time::{Duration, Instant};
 
 use libmpv2::Mpv;
 use lumina_core::{
-    AudioEqualizer, AudioNormalization, EQ_BAND_FREQS, NetworkConfig, PlaybackEvent,
-    ScreenshotMode, VideoAdjustments, VideoTransform, build_mpv_http_headers,
-    build_ytdl_raw_options, detect_ytdl_binary,
+    AudioChannelMix, AudioEqualizer, AudioNormalization, EQ_BAND_FREQS, GaplessAudioMode,
+    NetworkConfig, PlaybackEvent, ReplayGainMode, ScreenshotMode, VideoAdjustments, VideoTransform,
+    build_mpv_http_headers, build_ytdl_raw_options, clamp_replaygain_preamp_db, detect_ytdl_binary,
 };
 
 use super::commands::report_command_result;
@@ -79,7 +79,7 @@ pub(super) fn apply_network_options(
     }
 }
 
-/// Build the labeled libmpv audio filter for a five-band equalizer. Bands
+/// Build the labeled libmpv audio filter for the ten-band ISO equalizer. Bands
 /// within 0.0001 dB of zero are omitted; disabled or flat equalizers return
 /// `None` so the `@lumina_eq` filter can be removed.
 pub fn build_audio_eq_filter(eq: &AudioEqualizer) -> Option<String> {
@@ -152,6 +152,89 @@ pub(super) fn apply_audio_norm_filter(
         build_audio_norm_filter(mode),
         event_hub,
     );
+}
+
+// --- Audiophile Engine ---
+
+/// Build the labeled libmpv channel-mix filter (`@lumina_mix`). Composes
+/// independently alongside `@lumina_eq` and `@lumina_norm`.
+pub fn build_audio_channel_mix_filter(mix: AudioChannelMix) -> Option<String> {
+    match mix {
+        AudioChannelMix::Auto => None,
+        AudioChannelMix::StereoDownmix => {
+            Some("@lumina_mix:lavfi=[aformat=channel_layouts=stereo]".to_string())
+        }
+        AudioChannelMix::Mono => {
+            Some("@lumina_mix:lavfi=[aformat=channel_layouts=mono]".to_string())
+        }
+        AudioChannelMix::NightMode => Some(
+            "@lumina_mix:lavfi=[acompressor=threshold=0.05:ratio=4:attack=20:release=250]"
+                .to_string(),
+        ),
+    }
+}
+
+/// Alias for [`build_audio_channel_mix_filter`] for callers using the shorter name.
+pub fn build_audio_mix_filter(mix: AudioChannelMix) -> Option<String> {
+    build_audio_channel_mix_filter(mix)
+}
+
+pub(super) fn apply_audio_channel_mix_filter(
+    mpv: &Mpv,
+    mix: AudioChannelMix,
+    event_hub: &EventHub<PlaybackEvent>,
+) {
+    set_labeled_filter(
+        mpv,
+        "af",
+        "lumina_mix",
+        build_audio_channel_mix_filter(mix),
+        event_hub,
+    );
+}
+
+/// Build the labeled crossfade gain filter (`@lumina_crossfade`). A gain of
+/// `1.0` removes the filter so normal playback is bit-identical.
+pub fn build_crossfade_filter(gain: f32) -> Option<String> {
+    let gain = if gain.is_finite() {
+        gain.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    if gain >= 0.999 {
+        None
+    } else {
+        Some(format!("@lumina_crossfade:lavfi=[volume={gain:.3}]"))
+    }
+}
+
+pub(super) fn apply_crossfade_gain(mpv: &Mpv, gain: f32, event_hub: &EventHub<PlaybackEvent>) {
+    set_labeled_filter(
+        mpv,
+        "af",
+        "lumina_crossfade",
+        build_crossfade_filter(gain),
+        event_hub,
+    );
+}
+
+/// Libmpv properties for ReplayGain mode and preamp.
+pub fn build_replaygain_options(
+    mode: ReplayGainMode,
+    preamp_db: f32,
+) -> Vec<(&'static str, String)> {
+    vec![
+        ("replaygain", mode.as_mpv_value().to_string()),
+        (
+            "replaygain-preamp",
+            format!("{:.1}", clamp_replaygain_preamp_db(preamp_db)),
+        ),
+    ]
+}
+
+/// Libmpv property for gapless audio handling.
+pub fn build_gapless_option(mode: GaplessAudioMode) -> (&'static str, String) {
+    ("gapless-audio", mode.as_mpv_value().to_string())
 }
 
 /// libmpv `video-sync` value matching the interpolation toggle.

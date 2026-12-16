@@ -122,6 +122,8 @@ impl LibraryItem {
             source: self.source(),
             title: self.title.clone(),
             duration_secs: self.duration_secs,
+            start_secs: None,
+            end_secs: None,
         }
     }
 }
@@ -176,6 +178,8 @@ impl FavoriteEntry {
             source: self.source(),
             title: self.title.clone(),
             duration_secs: None,
+            start_secs: None,
+            end_secs: None,
         }
     }
 }
@@ -728,6 +732,8 @@ impl LibraryDb {
                     source: MediaSource::from_storage_uri(&uri),
                     title,
                     duration_secs: duration,
+                    start_secs: None,
+                    end_secs: None,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -829,6 +835,8 @@ impl LibraryDb {
                     source: MediaSource::from_storage_uri(&uri),
                     title: row.get(1)?,
                     duration_secs: row.get(2)?,
+                    start_secs: None,
+                    end_secs: None,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;

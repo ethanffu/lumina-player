@@ -40,8 +40,9 @@ architecture is layered from day one for Windows, macOS and HarmonyOS NEXT.
   live audio track switching, **audio output device switching** (enumerated live from libmpv
   `audio-device-list` with manual refresh), **loudness normalization** (`Off`, `Dynamic` via
   `dynaudnorm`, `EBU R128` via `loudnorm` on an independent `@lumina_norm` filter chain), audio
-  delay adjustment, a session-persistent 5-band equalizer (`@lumina_eq`) with presets (`Flat`,
-  `Bass Boost`, `Vocal`, `Treble`, `Cinema`, `Rock`, `Custom`), and an audio-only "now playing"
+  delay adjustment, a session-persistent 10-band equalizer (`@lumina_eq`) with presets (`Flat`,
+  `Bass Boost`, `Vocal`, `Treble`, `Cinema`, `Rock`, `Classical`, `Electronic`, `Custom`) and
+  custom EQ presets, and an audio-only "now playing"
   view with `lofty` tags, embedded album artwork, gradient backdrop and spec badges
   (`FLAC · 96kHz · 24-bit · Stereo`).
 - **Playback UX**: borderless dark IINA-style HUD that auto-hides after 2.5 s, progress and volume
@@ -118,7 +119,7 @@ architecture is layered from day one for Windows, macOS and HarmonyOS NEXT.
   current cursor and persist to SQLite. Library tab adds `Name`, `Recent`, `Duration` sort pills
   and a matched-count badge alongside the All/Video/Audio filters, backed by allowlisted SQL
   `ORDER BY` clauses.
-- **Shortcut hardening**: Settings → Shortcuts shows all 57 actions with live chord validation,
+- **Shortcut hardening**: Settings → Shortcuts shows all 59 actions with live chord validation,
   bounded chord interning (max 512 entries, `<= 64` printable ASCII chars) and duplicate-chord
   conflict badges; `find_duplicate_chords` reports conflicts.
 - **Always on top**: EWMH `_NET_WM_STATE_ABOVE` pin toggle on X11 (`T` or the title-bar pin);
@@ -156,7 +157,7 @@ architecture is layered from day one for Windows, macOS and HarmonyOS NEXT.
   `Amber`, `Rose`, `Coral`), HUD opacity presets (`60/75/85/95%`), HUD auto-hide presets
   (`1.5/2.5/4.0/6.0s`) and Mini Player always-on-top switch. A compile-time-checked typed catalog
   (`lumina-ui::i18n`) covers title bar, welcome, HUD, all eight popup menus, context menu,
-  diagnostics, buffering, Mini Player, all five sidebar tabs, all modals and all 57 shortcut
+  diagnostics, buffering, Mini Player, all five sidebar tabs, all modals and all 59 shortcut
   action labels.
 - **Local media library, favorites & global search**: SQLite schema v3 adds `library_folders`,
   `library_items` and `favorites` with automatic v1/v2 → v3 migrations. Library tab (sidebar
@@ -403,7 +404,7 @@ Existing configuration files without the new `seek_thumbnails`, `default_repeat_
 `active_shaders`, `[[video.shader_presets]]`), `[audio]` (`preferred_languages`), `[screenshots]`,
 `[appearance]`, `[network]`, `[chapter_skip]` or extended `[subtitles]` fields (including
 `preferred_languages`) load with defaults, and out-of-range numeric values are clamped on load.
-All 57 default keybindings are merged with user overrides. User GLSL shaders live in
+All 59 default keybindings are merged with user overrides. User GLSL shaders live in
 `$XDG_CONFIG_HOME/lumina-player/shaders` (`.glsl` / `.hook`, discovered deterministically).
 Screenshots default
 to `~/Pictures/Lumina Player` via the platform Pictures directory, falling back to
@@ -568,9 +569,9 @@ gates before building release artifacts.
   presets, queue sort/reverse/deduplicate cursor preservation, all five library sort orders,
   hex color normalization, sleep timer countdown / extend / cancel / Pause vs Quit expiry / EOF
   interception, yt-dlp JSON parsing/options/headers, metadata/artwork/embedded-lyrics extraction,
-  LRC parsing, playlist/discovery, config parsing including all 57 keybindings, chapters, A-B
+  LRC parsing, playlist/discovery, config parsing including all 59 keybindings, chapters, A-B
   loop, bookmarks, video transforms (zoom/pan/rotate/flip/aspect), deinterlace/HDR tone mapping,
-  color adjustments, audio delay/5-band EQ/devices/normalization and screenshot paths.
+  color adjustments, audio delay/10-band EQ/devices/normalization and screenshot paths.
 - `lumina-backend-mpv` (18 unit tests + 10 headless `ffmpeg`-generated integration tests):
   filter builders, shader/option helpers, EGL/PBO GPU path, software fallback, resize, pause
   quiescence, seek, speed, volume/mute, resume offset, EOF, audio-only playback, invalid media,
@@ -582,7 +583,7 @@ gates before building release artifacts.
   cue seeking, preferred languages, `MediaStats::{file_format, file_size}`, and clean shutdown.
 - `lumina-platform`: MPRIS mappings/metadata, IPC round-trip/conflict/stale-socket handling,
   inhibitor lifecycle, always-on-top outcomes.
-- `lumina-ui` (24 unit tests): all 57 keybindings parse/match config and action labels, scoping,
+- `lumina-ui` (24 unit tests): all 59 keybindings parse/match config and action labels, scoping,
   keymap overrides, bounded chord validation, duplicate-chord conflict detection, i18n catalog
   completeness in English and 简体中文, `Language::resolve_from_env`, all six accent palettes and
   HUD opacity clamping, Mini Player window sizing across aspect ratios, OSD expiry, aspect-ratio
@@ -657,7 +658,7 @@ gates before building release artifacts.
     and vertical position live in the Subtitles menu and customize color swatches, outline size,
     background box opacity, bold and ASS override in Settings → Subtitles; open the Audio menu to
     refresh/switch audio output devices and toggle Loudness Normalization (`Off` / `Dynamic` /
-    `EBU R128`) alongside the 5-band EQ; arm Sleep Timer (`Ctrl+T`) with duration presets, `+15m`
+    `EBU R128`) alongside the 10-band EQ; arm Sleep Timer (`Ctrl+T`) with duration presets, `+15m`
     extend, End of File and Pause vs Quit actions and confirm the amber title-bar countdown pill;
     inspect `I` diagnostics for Color/HDR, Deinterlace, Tone Mapping, Output Device, Stream Cache
     and Sleep Timer; open Settings → Stats to verify watch-time/play-count cards, clicking a Top 5
@@ -678,8 +679,36 @@ gates before building release artifacts.
     (`A–Z`, `Z–A`, `Duration`, `Reverse`, `Deduplicate`) and Library sort pills (`Name`, `Recent`,
     `Duration`) with matched-count badge; inspect Stats overlay Deband/Interpolation/GLSL rows and
     context-menu Media Info/Toggle Subtitles/Skip Chapter entries; check Settings → Shortcuts lists
-    all 57 actions with duplicate-chord warning badges and rejects oversized/invalid chords; verify
+    all 59 actions with duplicate-chord warning badges and rejects oversized/invalid chords; verify
     a Phase 1–5 `config.toml` still loads with defaults.
+
+## Audiophile Engine: ReplayGain, 10-Band EQ, CUE, Crossfade & Live Online Lyrics
+
+- **ReplayGain & gapless audio**: `ReplayGainMode` (`Off` / `Track` / `Album`), configurable preamp
+  (`-12.0..=12.0 dB`) and `GaplessAudioMode` (`Off` / `Weak` default / `On`) are persisted under
+  `[audio]`, applied to libmpv (`replaygain`, `replaygain-preamp`, `gapless-audio`) at startup and
+  live via `PlaybackCommand::SetReplayGain` / `SetGaplessAudio`, and exposed in the Audio menu,
+  Settings → Playback and Media Info.
+- **10-band ISO equalizer, custom presets & channel mix**: upgraded equalizer bands
+  (`31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000 Hz`) with `Classical` and `Electronic`
+  presets plus legacy 5-band config migration; named `CustomEqPreset`s (`[[audio.eq_presets]]`)
+  with save/apply/delete in the Audio menu; `AudioChannelMix` (`Auto`, `StereoDownmix`, `Mono`,
+  `NightMode`) applied through `@lumina_mix` alongside `@lumina_eq` and `@lumina_norm`.
+- **Audio crossfade**: `crossfade_secs` (`0.0..=12.0`, default `0.0`) fades audio-only tracks down
+  near track end and back in on the next track using `@lumina_crossfade`, automatically bypassed
+  for video, RepeatOne and contiguous CUE sheet tracks.
+- **CUE sheet multi-track playback**: `.cue` parser (`crates/lumina-core/src/cue.rs`) decodes UTF-8,
+  UTF-16 and GB18030, reads `PERFORMER`/`TITLE`/`FILE`/`TRACK AUDIO`/`INDEX 01 MM:SS:FF` (75 fps),
+  resolves sibling audio files safely, expands tracks into the queue with `start_secs`/`end_secs`
+  (`PlaylistItem` backward-compatible serde defaults), starts each range at its offset and advances
+  automatically at its end boundary; CUE sheets are also indexed by the library scanner.
+- **Live LRC offset & online lyrics**: `Lyrics` tracks `source_path` with `adjust_offset`,
+  `reset_offset`, `update_lrc_offset_tag` and atomic `save_lrc_offset`; the audio view toolbar
+  (`crates/lumina-ui/src/lyrics_bar.rs`) renders `-0.5s`, click-to-reset offset pill, `+0.5s`,
+  **Save** and **Fetch Online Lyrics** controls (with `Alt+[` / `Alt+]` shortcuts). Online lookup
+  queries LRCLIB `/api/get` with `/api/search` fallback via pure-Rust `ureq` + rustls with bounded
+  timeouts, saving fetched `.lrc` beside the audio file or under
+  `$XDG_DATA_HOME/lumina-player/lyrics-cache/`.
 
 ## License
 

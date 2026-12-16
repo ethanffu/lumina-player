@@ -5,11 +5,12 @@ use std::sync::Arc;
 use crossbeam_channel::Receiver;
 
 use crate::backend::{
-    AspectRatio, AudioEqPreset, AudioEqualizer, AudioNormalization, CoreError, DeinterlaceMode,
-    HwDecMode, MediaSource, MediaStats, PlaybackBackend, PlaybackCommand, PlaybackEvent,
-    PlaybackStatus, ScreenshotMode, ToneMappingMode, TrackInfo, VideoAdjustments, VideoRotation,
-    VideoTransform, clamp_audio_delay, clamp_speed, clamp_video_adjustment, clamp_video_pan,
-    clamp_video_zoom, clamp_volume, format_duration,
+    AspectRatio, AudioChannelMix, AudioEqPreset, AudioEqualizer, AudioNormalization, CoreError,
+    CustomEqPreset, DeinterlaceMode, GaplessAudioMode, HwDecMode, MediaSource, MediaStats,
+    PlaybackBackend, PlaybackCommand, PlaybackEvent, PlaybackStatus, ReplayGainMode,
+    ScreenshotMode, ToneMappingMode, TrackInfo, VideoAdjustments, VideoRotation, VideoTransform,
+    clamp_audio_delay, clamp_crossfade_secs, clamp_replaygain_preamp_db, clamp_speed,
+    clamp_video_adjustment, clamp_video_pan, clamp_video_zoom, clamp_volume, format_duration,
 };
 use crate::chapters::{
     ActiveSkipPrompt, ChapterSkipConfig, ChapterSkipKind, SkipChapterMode, classify_chapter,
@@ -29,8 +30,8 @@ use crate::storage::{
 
 use super::{
     GlobalSearchHit, GlobalSearchKind, MAX_SUBTITLE_DELAY_SECS, PlayerSnapshot, PlayerState,
-    SleepTimerAction, SleepTimerMode, SleepTimerSnapshot, StateEffect, format_speed,
-    resume_decision,
+    SleepTimerAction, SleepTimerMode, SleepTimerSnapshot, StateEffect, crossfade_gain,
+    format_speed, resume_decision,
 };
 
 /// Notifications delivered to the UI loop after controller operations.
@@ -70,6 +71,8 @@ pub struct PlaybackController {
     pending_track_restore: Option<ResumeEntry>,
     pending_external_subtitles: Vec<PathBuf>,
     is_shutdown: bool,
+    // --- Audiophile Engine ---
+    last_crossfade_gain: f32,
 }
 
 impl PlaybackController {
@@ -84,6 +87,8 @@ impl PlaybackController {
             pending_track_restore: None,
             pending_external_subtitles: Vec::new(),
             is_shutdown: false,
+            // --- Audiophile Engine ---
+            last_crossfade_gain: 1.0,
         }
     }
 
@@ -270,7 +275,8 @@ impl PlaybackController {
             self.save_current_position();
         }
 
-        let resume_entry = if allow_resume && self.config.resume_playback {
+        let is_cue_track = item.has_playback_range();
+        let resume_entry = if !is_cue_track && allow_resume && self.config.resume_playback {
             let uri = item.source.storage_uri();
             match self.db.get_resume(&uri) {
                 Ok(entry) => entry.filter(|entry| {
@@ -284,12 +290,18 @@ impl PlaybackController {
         } else {
             None
         };
-        let start = resume_entry
-            .as_ref()
-            .and_then(|entry| resume_decision(entry.position_secs, entry.duration_secs));
+        let start = if is_cue_track {
+            item.start_secs
+        } else {
+            resume_entry
+                .as_ref()
+                .and_then(|entry| resume_decision(entry.position_secs, entry.duration_secs))
+        };
 
         self.state.playlist.select(index);
         let command = self.state.begin_load(item.source.clone(), start);
+        self.state
+            .set_playback_range(item.start_secs, item.end_secs);
         self.reload_bookmarks_for_source(&item.source);
         self.refresh_current_favorite();
         self.pending_track_restore = resume_entry
@@ -342,6 +354,13 @@ impl PlaybackController {
                 .unwrap_or_else(|_| source.clone()),
             _ => source.clone(),
         };
+        // --- Audiophile Engine: expand CUE sheets before sibling discovery ---
+        if let MediaSource::LocalPath(path) = &normalized
+            && path.is_file()
+            && crate::cue::is_cue_path(path)
+        {
+            return self.load_playlist_and_play(vec![normalized.clone()], 0);
+        }
         let sources: Vec<MediaSource> = match &normalized {
             MediaSource::LocalPath(path) if path.is_dir() => find_media_in_dir(path)
                 .into_iter()
@@ -394,7 +413,10 @@ impl PlaybackController {
         if sources.is_empty() {
             return Vec::new();
         }
-        let items: Vec<PlaylistItem> = sources.into_iter().map(PlaylistItem::new).collect();
+        let items = self.expand_sources_to_items(sources);
+        if items.is_empty() {
+            return vec![ControllerEvent::Osd("No playable media found".into())];
+        }
         self.state.playlist.set_items(items);
         let index = start_index.min(self.state.playlist.len() - 1);
         self.load_index(index, true)
@@ -409,7 +431,7 @@ impl PlaybackController {
         let was_idle = self.state.playlist.is_empty()
             || (!self.state.snapshot.status.is_active() && self.state.snapshot.source.is_none());
         let first_new = self.state.playlist.len();
-        let items: Vec<PlaylistItem> = sources.into_iter().map(PlaylistItem::new).collect();
+        let items = self.expand_sources_to_items(sources);
         self.state.playlist.extend(items);
         let mut events = vec![ControllerEvent::PlaylistChanged];
         if was_idle {
@@ -422,7 +444,13 @@ impl PlaybackController {
 
     /// Append a source and immediately jump to and play it.
     pub fn enqueue_and_play(&mut self, source: MediaSource) -> Vec<ControllerEvent> {
-        let index = self.state.playlist.push(PlaylistItem::new(source));
+        let items = self.expand_sources_to_items(vec![source]);
+        let Some(first) = items.first() else {
+            return vec![ControllerEvent::Osd("No playable media found".into())];
+        };
+        let _ = first;
+        let index = self.state.playlist.len();
+        self.state.playlist.extend(items);
         self.load_index(index, true)
     }
 
@@ -2072,6 +2100,219 @@ impl PlaybackController {
     }
 
     // ------------------------------------------------------------------
+    // --- Audiophile Engine ---
+    // ReplayGain, gapless audio, channel mix, custom EQ presets & crossfade
+    // ------------------------------------------------------------------
+
+    fn expand_sources_to_items(
+        &self,
+        sources: impl IntoIterator<Item = MediaSource>,
+    ) -> Vec<PlaylistItem> {
+        let mut items = Vec::new();
+        for source in sources {
+            if let MediaSource::LocalPath(path) = &source
+                && crate::cue::is_cue_path(path)
+                && let Ok(cue_items) = crate::cue::cue_to_playlist_items(path)
+                && !cue_items.is_empty()
+            {
+                items.extend(cue_items);
+                continue;
+            }
+            items.push(PlaylistItem::new(source));
+        }
+        items
+    }
+
+    pub fn set_replaygain(&mut self, mode: ReplayGainMode, preamp_db: f32) -> Vec<ControllerEvent> {
+        let preamp_db = clamp_replaygain_preamp_db(preamp_db);
+        let _ = self.send_command(PlaybackCommand::SetReplayGain { mode, preamp_db });
+        self.state.snapshot.replaygain_mode = mode;
+        self.state.snapshot.replaygain_preamp_db = preamp_db;
+        self.config.audio.replaygain_mode = mode;
+        self.config.audio.replaygain_preamp_db = preamp_db;
+        self.persist_config_best_effort();
+        vec![
+            ControllerEvent::StateChanged,
+            ControllerEvent::Osd(format!("ReplayGain: {} ({preamp_db:+.1} dB)", mode.label())),
+        ]
+    }
+
+    pub fn set_replaygain_mode(&mut self, mode: ReplayGainMode) -> Vec<ControllerEvent> {
+        let preamp_db = self.state.snapshot.replaygain_preamp_db;
+        self.set_replaygain(mode, preamp_db)
+    }
+
+    pub fn set_replaygain_preamp(&mut self, preamp_db: f32) -> Vec<ControllerEvent> {
+        let mode = self.state.snapshot.replaygain_mode;
+        self.set_replaygain(mode, preamp_db)
+    }
+
+    pub fn set_gapless_audio(&mut self, mode: GaplessAudioMode) -> Vec<ControllerEvent> {
+        let _ = self.send_command(PlaybackCommand::SetGaplessAudio(mode));
+        self.state.snapshot.gapless_audio_mode = mode;
+        self.config.audio.gapless_audio_mode = mode;
+        self.persist_config_best_effort();
+        vec![
+            ControllerEvent::StateChanged,
+            ControllerEvent::Osd(format!("Gapless audio: {}", mode.label())),
+        ]
+    }
+
+    pub fn set_audio_channel_mix(&mut self, mix: AudioChannelMix) -> Vec<ControllerEvent> {
+        let _ = self.send_command(PlaybackCommand::SetAudioChannelMix(mix));
+        self.state.snapshot.audio_channel_mix = mix;
+        self.config.audio.channel_mix = mix;
+        self.persist_config_best_effort();
+        vec![
+            ControllerEvent::StateChanged,
+            ControllerEvent::Osd(format!("Channel mix: {}", mix.label())),
+        ]
+    }
+
+    pub fn set_crossfade_secs(&mut self, secs: f32) -> Vec<ControllerEvent> {
+        let secs = clamp_crossfade_secs(secs);
+        self.config.audio.crossfade_secs = secs;
+        self.state.snapshot.crossfade_secs = secs;
+        self.persist_config_best_effort();
+        self.sync_crossfade_gain();
+        vec![
+            ControllerEvent::StateChanged,
+            ControllerEvent::Osd(format!("Audio crossfade: {secs:.1}s")),
+        ]
+    }
+
+    /// Save the current equalizer curve as a named custom preset.
+    pub fn save_custom_eq_preset(&mut self, name: &str) -> Vec<ControllerEvent> {
+        let mut name = name.trim().to_string();
+        if name.is_empty() {
+            let mut index = 1usize;
+            loop {
+                let candidate = format!("Custom Preset {index}");
+                if !self
+                    .config
+                    .audio
+                    .eq_presets
+                    .iter()
+                    .any(|preset| preset.name.eq_ignore_ascii_case(&candidate))
+                {
+                    name = candidate;
+                    break;
+                }
+                index += 1;
+            }
+        }
+        let preset = CustomEqPreset {
+            name: name.clone(),
+            bands: self.state.snapshot.audio_eq.bands,
+        }
+        .clamped();
+        self.config
+            .audio
+            .eq_presets
+            .retain(|existing| !existing.name.eq_ignore_ascii_case(&preset.name));
+        self.config.audio.eq_presets.push(preset);
+        self.config.validate();
+        self.persist_config_best_effort();
+        vec![
+            ControllerEvent::StateChanged,
+            ControllerEvent::Osd(format!("Saved EQ preset: {name}")),
+        ]
+    }
+
+    /// Apply a saved custom equalizer preset by name.
+    pub fn apply_custom_eq_preset(&mut self, name: &str) -> Vec<ControllerEvent> {
+        let trimmed = name.trim();
+        let Some(preset) = self
+            .config
+            .audio
+            .eq_presets
+            .iter()
+            .find(|preset| preset.name.eq_ignore_ascii_case(trimmed))
+            .cloned()
+        else {
+            return vec![ControllerEvent::Osd(format!(
+                "EQ preset not found: {trimmed}"
+            ))];
+        };
+        let mut eq = self.state.snapshot.audio_eq;
+        eq.bands = preset.bands;
+        eq.preset = AudioEqPreset::Custom;
+        self.set_audio_equalizer(eq)
+    }
+
+    /// Delete a saved custom equalizer preset by name.
+    pub fn delete_custom_eq_preset(&mut self, name: &str) -> Vec<ControllerEvent> {
+        let trimmed = name.trim();
+        let before = self.config.audio.eq_presets.len();
+        self.config
+            .audio
+            .eq_presets
+            .retain(|preset| !preset.name.eq_ignore_ascii_case(trimmed));
+        if self.config.audio.eq_presets.len() == before {
+            return vec![ControllerEvent::Osd(format!(
+                "EQ preset not found: {trimmed}"
+            ))];
+        }
+        self.persist_config_best_effort();
+        vec![
+            ControllerEvent::StateChanged,
+            ControllerEvent::Osd(format!("Deleted EQ preset: {trimmed}")),
+        ]
+    }
+
+    fn crossfade_applicable(&self) -> bool {
+        let secs = self.config.audio.crossfade_secs;
+        if !secs.is_finite() || secs <= 0.0 {
+            return false;
+        }
+        let snapshot = &self.state.snapshot;
+        if snapshot.has_video {
+            return false;
+        }
+        if snapshot
+            .metadata
+            .as_ref()
+            .is_some_and(|metadata| metadata.has_video)
+        {
+            return false;
+        }
+        if self.state.playlist.repeat_mode() == RepeatMode::RepeatOne {
+            return false;
+        }
+        if let Some(item) = self.state.playlist.current() {
+            if item.has_playback_range() {
+                return false;
+            }
+            if let Some(next_index) = self.state.playlist.current_index().map(|i| i + 1)
+                && let Some(next) = self.state.playlist.get(next_index)
+                && next.source == item.source
+                && next.has_playback_range()
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    pub(crate) fn sync_crossfade_gain(&mut self) {
+        let target = if self.state.snapshot.status.is_active() && self.crossfade_applicable() {
+            crossfade_gain(
+                self.state.snapshot.position,
+                self.state.snapshot.duration,
+                self.config.audio.crossfade_secs,
+            )
+        } else {
+            1.0
+        };
+        let changed = (target - self.last_crossfade_gain).abs() >= 0.01
+            || (target >= 0.999 && self.last_crossfade_gain < 0.999);
+        if changed {
+            self.last_crossfade_gain = target;
+            let _ = self.send_command(PlaybackCommand::SetCrossfadeGain(target));
+        }
+    }
+
+    // ------------------------------------------------------------------
     // Sleep timer
     // ------------------------------------------------------------------
 
@@ -2241,6 +2482,15 @@ impl PlaybackController {
             next.audio.normalization,
         ));
         let _ = self.send_command(PlaybackCommand::UpdateNetworkConfig(next.network.clone()));
+        // --- Audiophile Engine ---
+        let _ = self.send_command(PlaybackCommand::SetReplayGain {
+            mode: next.audio.replaygain_mode,
+            preamp_db: next.audio.replaygain_preamp_db,
+        });
+        let _ = self.send_command(PlaybackCommand::SetGaplessAudio(
+            next.audio.gapless_audio_mode,
+        ));
+        let _ = self.send_command(PlaybackCommand::SetAudioChannelMix(next.audio.channel_mix));
         self.state.snapshot.volume = next.volume;
         self.state.snapshot.speed = next.speed;
         self.state.snapshot.subtitle_scale = next.subtitles.scale;
@@ -2251,6 +2501,12 @@ impl PlaybackController {
         self.state.snapshot.interpolation = next.video.interpolation;
         self.state.snapshot.active_shaders = next.video.active_shaders.clone();
         self.state.snapshot.audio_normalization = next.audio.normalization;
+        // --- Audiophile Engine ---
+        self.state.snapshot.replaygain_mode = next.audio.replaygain_mode;
+        self.state.snapshot.replaygain_preamp_db = next.audio.replaygain_preamp_db;
+        self.state.snapshot.gapless_audio_mode = next.audio.gapless_audio_mode;
+        self.state.snapshot.audio_channel_mix = next.audio.channel_mix;
+        self.state.snapshot.crossfade_secs = next.audio.crossfade_secs;
         self.state.snapshot.hwdec_requested = next.hwdec;
         self.state.snapshot.active_skip_prompt = None;
         self.state.last_evaluated_chapter = None;
@@ -2261,6 +2517,8 @@ impl PlaybackController {
             .set_repeat_mode(next.default_repeat_mode);
         self.state.snapshot.repeat_mode = next.default_repeat_mode;
         self.config = next;
+        // --- Audiophile Engine ---
+        self.sync_crossfade_gain();
         Ok(vec![
             ControllerEvent::StateChanged,
             ControllerEvent::PlaylistChanged,
@@ -2690,6 +2948,7 @@ impl PlaybackController {
         self.state.playlist.set_repeat_mode(mode);
         self.state.snapshot.repeat_mode = mode;
         self.config.default_repeat_mode = mode;
+        self.sync_crossfade_gain();
         vec![
             ControllerEvent::PlaylistChanged,
             ControllerEvent::Osd(format!("Playback mode: {}", mode.label())),
@@ -2700,6 +2959,7 @@ impl PlaybackController {
         let mode = self.state.playlist.cycle_repeat_mode();
         self.state.snapshot.repeat_mode = mode;
         self.config.default_repeat_mode = mode;
+        self.sync_crossfade_gain();
         vec![
             ControllerEvent::PlaylistChanged,
             ControllerEvent::Osd(format!("Playback mode: {}", mode.label())),
@@ -2845,6 +3105,8 @@ impl PlaybackController {
             source,
             title,
             duration_secs: (snapshot.duration > 0.0).then_some(snapshot.duration),
+            start_secs: None,
+            end_secs: None,
         };
         match self.db.add_playlist_item(playlist_id, &item) {
             Ok(()) => vec![
@@ -3089,6 +3351,8 @@ impl PlaybackController {
                 | PlaybackEvent::PositionChanged { .. }
         );
         let effects = self.state.on_event(event);
+        // --- Audiophile Engine ---
+        self.sync_crossfade_gain();
         let mut events = Vec::new();
         for effect in effects {
             match effect {

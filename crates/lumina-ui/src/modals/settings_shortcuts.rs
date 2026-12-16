@@ -59,6 +59,9 @@ pub(crate) const ACTION_LABELS: &[(&str, &str)] = &[
     ("toggle_deband", "Toggle Debanding"),
     ("open_media_info", "Open Media Info"),
     ("skip_chapter", "Skip Intro / Outro Chapter"),
+    // --- Audiophile Engine ---
+    ("lyrics_offset_down", "Lyrics Offset Down"),
+    ("lyrics_offset_up", "Lyrics Offset Up"),
 ];
 
 pub(crate) fn render_shortcuts_tab(

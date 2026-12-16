@@ -274,6 +274,39 @@ fn media_info_sections(
                     t(Key::InfoNormalization),
                     i18n::audio_norm_label(locale, snapshot.audio_normalization).to_string(),
                 ),
+                // --- Audiophile Engine ---
+                (
+                    t(Key::InfoReplayGain),
+                    format!(
+                        "{} ({:+.1} dB)",
+                        i18n::replaygain_label(locale, snapshot.replaygain_mode),
+                        snapshot.replaygain_preamp_db
+                    ),
+                ),
+                (
+                    t(Key::InfoGapless),
+                    i18n::gapless_label(locale, snapshot.gapless_audio_mode).to_string(),
+                ),
+                (
+                    t(Key::InfoChannelMix),
+                    i18n::channel_mix_label(locale, snapshot.audio_channel_mix).to_string(),
+                ),
+                (
+                    t(Key::InfoEqualizer),
+                    if snapshot.audio_eq.enabled {
+                        i18n::eq_preset_label(locale, snapshot.audio_eq.preset).to_string()
+                    } else {
+                        t(Key::Off)
+                    },
+                ),
+                (
+                    t(Key::InfoCrossfade),
+                    if snapshot.crossfade_secs > 0.0 {
+                        format!("{:.1} s", snapshot.crossfade_secs)
+                    } else {
+                        t(Key::Off)
+                    },
+                ),
                 (t(Key::InfoTags), tags),
             ],
         ),
@@ -1109,6 +1142,11 @@ mod tests {
             interpolation: false,
             active_shaders: vec!["/tmp/shaders/a.glsl".into()],
             audio_normalization: AudioNormalization::EbuR128,
+            // --- Audiophile Engine ---
+            replaygain_mode: lumina_core::ReplayGainMode::Track,
+            replaygain_preamp_db: 3.5,
+            gapless_audio_mode: lumina_core::GaplessAudioMode::Weak,
+            audio_channel_mix: lumina_core::AudioChannelMix::Auto,
             audio_tracks: vec![TrackInfo {
                 id: 1,
                 track_type: TrackType::Audio,
@@ -1176,6 +1214,9 @@ mod tests {
             "48000 Hz",
             "stereo",
             "EBU R128",
+            "ReplayGain: Track (+3.5 dB)",
+            "Gapless audio: Weak",
+            "Channel mix: Auto",
             "[Tracks & Structure]",
             "Japanese",
             "English",

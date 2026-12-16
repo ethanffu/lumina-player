@@ -146,6 +146,8 @@ pub struct PlayerView {
     audio_path: Option<PathBuf>,
     pub(crate) audio_lyrics: Option<Lyrics>,
     pub(crate) show_lyrics: bool,
+    // --- Audiophile Engine ---
+    pub(crate) lyrics_fetching: bool,
     pub(crate) last_lyric_index: Option<usize>,
     lyrics_scroll_handle: ScrollHandle,
 
@@ -326,6 +328,8 @@ impl PlayerView {
             audio_path: None,
             audio_lyrics: None,
             show_lyrics: true,
+            // --- Audiophile Engine ---
+            lyrics_fetching: false,
             last_lyric_index: None,
             lyrics_scroll_handle: ScrollHandle::new(),
             last_appearance: window.appearance(),
@@ -546,6 +550,14 @@ impl PlayerView {
                         this.apply_and_show(events, cx);
                     });
                 });
+                // --- Audiophile Engine ---
+                let weak_lyrics = cx.weak_entity();
+                let on_lyrics_action: crate::lyrics_bar::LyricsBarCallback =
+                    Rc::new(move |action, _window, cx| {
+                        let _ = weak_lyrics.update(cx, |this, cx| {
+                            this.handle_lyrics_bar_action(action, cx);
+                        });
+                    });
                 let palette = theme::palette(cx, &self.controller.config().appearance);
                 let locale = self.locale;
                 let audio_el = audio_view::render_audio_view(AudioViewProps {
@@ -560,6 +572,8 @@ impl PlayerView {
                     on_seek_lyric: Some(on_seek_lyric),
                     on_toggle_lyrics: Some(on_toggle_lyrics),
                     on_toggle_favorite: Some(on_toggle_favorite),
+                    on_lyrics_action: Some(on_lyrics_action),
+                    lyrics_fetching: self.lyrics_fetching,
                     palette,
                     locale,
                 });
@@ -1127,6 +1141,13 @@ impl Render for PlayerView {
             .on_action(cx.listener(|this, _: &SkipChapter, _, cx| {
                 let events = this.controller.skip_active_chapter();
                 this.apply_and_show(events, cx);
+            }))
+            // --- Audiophile Engine ---
+            .on_action(cx.listener(|this, _: &LyricsOffsetDown, _, cx| {
+                this.action_adjust_lyrics_offset(-0.5, cx);
+            }))
+            .on_action(cx.listener(|this, _: &LyricsOffsetUp, _, cx| {
+                this.action_adjust_lyrics_offset(0.5, cx);
             }))
             .on_action(cx.listener(|this, _: &Quit, window, cx| {
                 this.shutdown(Some(window));

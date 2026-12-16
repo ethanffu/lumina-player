@@ -668,6 +668,48 @@ catalog! {
     ActionToggleDeband => "Toggle Debanding", "切换去色带";
     ActionOpenMediaInfo => "Open Media Info", "打开媒体信息";
     ActionSkipChapter => "Skip Intro / Outro Chapter", "跳过片头 / 片尾章节";
+
+    // --- Audiophile Engine ---
+    EqClassical => "Classical", "古典";
+    EqElectronic => "Electronic", "电子";
+    ReplayGain => "ReplayGain", "ReplayGain 响度";
+    ReplayGainTrack => "Track", "单曲";
+    ReplayGainAlbum => "Album", "专辑";
+    ReplayGainPreamp => "ReplayGain preamp", "ReplayGain 前级增益";
+    GaplessAudio => "Gapless Audio", "无缝音频";
+    GaplessWeak => "Weak", "弱";
+    AudioChannelMix => "Channel Mix", "声道混合";
+    ChannelMixAuto => "Auto", "自动";
+    ChannelMixStereoDownmix => "Stereo Downmix", "立体声下混";
+    ChannelMixMono => "Mono", "单声道";
+    ChannelMixNightMode => "Night Mode", "夜间模式";
+    AudioCrossfade => "Audio Crossfade", "音频淡入淡出";
+    AudioCrossfadeHint => "Fade out near track end and fade in on the next track (audio-only)", "曲末淡出并在下一曲淡入（仅音频）";
+    CustomEqPresets => "Custom EQ Presets", "自定义均衡器预设";
+    SaveEqPreset => "Save Preset", "保存预设";
+    NoCustomEqPresets => "No saved EQ presets", "还没有保存的均衡器预设";
+    EqPresetSaved => "Saved EQ preset: {0}", "已保存均衡器预设：{0}";
+    EqPresetDeleted => "Deleted EQ preset: {0}", "已删除均衡器预设：{0}";
+    LyricsOffset => "Lyrics offset", "歌词偏移";
+    LyricsOffsetDownLabel => "-0.5s", "-0.5s";
+    LyricsOffsetUpLabel => "+0.5s", "+0.5s";
+    LyricsOffsetResetHint => "Click to reset offset", "点击重置偏移";
+    LyricsOffsetChanged => "Lyrics offset {0}", "歌词偏移 {0}";
+    LyricsSaved => "Lyrics offset saved", "歌词偏移已保存";
+    LyricsSaveFailed => "Failed to save lyrics: {0}", "保存歌词失败：{0}";
+    LyricsNoFile => "No LRC file to save", "没有可保存的 LRC 文件";
+    FetchOnlineLyrics => "Fetch Online Lyrics", "在线获取歌词";
+    FetchingLyrics => "Fetching…", "正在获取…";
+    LyricsFetchingStarted => "Searching LRCLIB…", "正在搜索 LRCLIB…";
+    LyricsFetchedSaved => "Lyrics saved: {0}", "歌词已保存：{0}";
+    LyricsFetchFailed => "Online lyrics failed: {0}", "在线获取歌词失败：{0}";
+    ActionLyricsOffsetDown => "Lyrics Offset Down", "歌词偏移减";
+    ActionLyricsOffsetUp => "Lyrics Offset Up", "歌词偏移加";
+    InfoReplayGain => "ReplayGain", "ReplayGain";
+    InfoGapless => "Gapless audio", "无缝音频";
+    InfoChannelMix => "Channel mix", "声道混合";
+    InfoEqualizer => "Equalizer", "均衡器";
+    InfoCrossfade => "Crossfade", "淡入淡出";
 }
 
 /// Convenience alias for [`translate`].
@@ -735,6 +777,9 @@ pub fn shortcut_label(locale: Locale, action: &str) -> Option<&'static str> {
         "toggle_deband" => Key::ActionToggleDeband,
         "open_media_info" => Key::ActionOpenMediaInfo,
         "skip_chapter" => Key::ActionSkipChapter,
+        // --- Audiophile Engine ---
+        "lyrics_offset_down" => Key::ActionLyricsOffsetDown,
+        "lyrics_offset_up" => Key::ActionLyricsOffsetUp,
         _ => return None,
     };
     Some(translate(locale, key))
@@ -789,6 +834,56 @@ pub fn audio_norm_label(locale: Locale, mode: AudioNormalization) -> &'static st
         AudioNormalization::Dynamic => translate(locale, Key::AudioNormDynamic),
         AudioNormalization::EbuR128 => translate(locale, Key::AudioNormEbuR128),
     }
+}
+
+// --- Audiophile Engine ---
+
+/// Localized ReplayGain mode label.
+pub fn replaygain_label(locale: Locale, mode: lumina_core::ReplayGainMode) -> &'static str {
+    use lumina_core::ReplayGainMode;
+    match mode {
+        ReplayGainMode::Off => translate(locale, Key::Off),
+        ReplayGainMode::Track => translate(locale, Key::ReplayGainTrack),
+        ReplayGainMode::Album => translate(locale, Key::ReplayGainAlbum),
+    }
+}
+
+/// Localized gapless audio mode label.
+pub fn gapless_label(locale: Locale, mode: lumina_core::GaplessAudioMode) -> &'static str {
+    use lumina_core::GaplessAudioMode;
+    match mode {
+        GaplessAudioMode::Off => translate(locale, Key::Off),
+        GaplessAudioMode::Weak => translate(locale, Key::GaplessWeak),
+        GaplessAudioMode::On => translate(locale, Key::On),
+    }
+}
+
+/// Localized channel mix mode label.
+pub fn channel_mix_label(locale: Locale, mix: lumina_core::AudioChannelMix) -> &'static str {
+    use lumina_core::AudioChannelMix;
+    match mix {
+        AudioChannelMix::Auto => translate(locale, Key::ChannelMixAuto),
+        AudioChannelMix::StereoDownmix => translate(locale, Key::ChannelMixStereoDownmix),
+        AudioChannelMix::Mono => translate(locale, Key::ChannelMixMono),
+        AudioChannelMix::NightMode => translate(locale, Key::ChannelMixNightMode),
+    }
+}
+
+/// Localized ten-band equalizer preset label.
+pub fn eq_preset_label(locale: Locale, preset: lumina_core::AudioEqPreset) -> &'static str {
+    use lumina_core::AudioEqPreset;
+    let key = match preset {
+        AudioEqPreset::Flat => Key::EqFlat,
+        AudioEqPreset::BassBoost => Key::EqBassBoost,
+        AudioEqPreset::Vocal => Key::EqVocal,
+        AudioEqPreset::Treble => Key::EqTreble,
+        AudioEqPreset::Cinema => Key::EqCinema,
+        AudioEqPreset::Rock => Key::EqRock,
+        AudioEqPreset::Classical => Key::EqClassical,
+        AudioEqPreset::Electronic => Key::EqElectronic,
+        AudioEqPreset::Custom => Key::EqCustom,
+    };
+    translate(locale, key)
 }
 
 /// Localized smart chapter skip mode label.
@@ -857,12 +952,14 @@ mod tests {
             "toggle_deband",
             "open_media_info",
             "skip_chapter",
+            "lyrics_offset_down",
+            "lyrics_offset_up",
         ] {
             assert!(shortcut_label(Locale::En, action).is_some());
             assert!(shortcut_label(Locale::ZhCn, action).is_some());
         }
         assert!(shortcut_label(Locale::En, "missing").is_none());
-        assert_eq!(crate::modals::ACTION_LABELS.len(), 57);
+        assert_eq!(crate::modals::ACTION_LABELS.len(), 59);
         for (action, _) in crate::modals::ACTION_LABELS {
             for locale in Locale::ALL {
                 let label = shortcut_label(locale, action)
