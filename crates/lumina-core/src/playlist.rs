@@ -183,8 +183,10 @@ pub fn parse_m3u(content: &str, base_dir: Option<&Path>) -> Vec<PlaylistItem> {
         }
 
         let source = if line.contains("://") {
-            if let Some(file_path) = line.strip_prefix("file://") {
-                MediaSource::LocalPath(PathBuf::from(file_path))
+            if let Some(rest) = strip_file_scheme(line)
+                && let Some(file_path) = local_file_uri_path(rest)
+            {
+                MediaSource::LocalPath(PathBuf::from(percent_decode_path(file_path)))
             } else {
                 MediaSource::Uri(line.to_string())
             }
@@ -212,8 +214,80 @@ pub fn parse_m3u(content: &str, base_dir: Option<&Path>) -> Vec<PlaylistItem> {
     items
 }
 
-fn absolute_path_string(path: &Path) -> String {
-    let absolute = std::fs::canonicalize(path).unwrap_or_else(|_| {
+// Local copies of the platform file-URI decoding helpers: lumina-platform
+// already depends on lumina-core, so the core crate cannot call into it.
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode_bytes(input: &str) -> Vec<u8> {
+    let bytes = input.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && index + 2 < bytes.len()
+            && let (Some(high), Some(low)) =
+                (hex_value(bytes[index + 1]), hex_value(bytes[index + 2]))
+        {
+            decoded.push((high << 4) | low);
+            index += 3;
+            continue;
+        }
+        decoded.push(bytes[index]);
+        index += 1;
+    }
+    decoded
+}
+
+fn percent_decode_path(input: &str) -> std::ffi::OsString {
+    let bytes = percent_decode_bytes(input);
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        std::ffi::OsString::from_vec(bytes)
+    }
+    #[cfg(not(unix))]
+    {
+        String::from_utf8_lossy(&bytes).into_owned().into()
+    }
+}
+
+fn local_file_uri_path(rest: &str) -> Option<&str> {
+    if rest.starts_with('/') {
+        return Some(rest);
+    }
+    let host_prefix = b"localhost";
+    if rest.len() >= host_prefix.len()
+        && rest.as_bytes()[..host_prefix.len()].eq_ignore_ascii_case(host_prefix)
+    {
+        let after_host = &rest[host_prefix.len()..];
+        if after_host.is_empty() {
+            return Some("/");
+        }
+        if after_host.starts_with('/') {
+            return Some(after_host);
+        }
+    }
+    None
+}
+
+fn strip_file_scheme(raw: &str) -> Option<&str> {
+    let prefix = b"file://";
+    if raw.len() >= prefix.len() && raw.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix) {
+        Some(&raw[prefix.len()..])
+    } else {
+        None
+    }
+}
+
+fn absolute_path(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| {
         if path.is_absolute() {
             path.to_path_buf()
         } else {
@@ -221,8 +295,37 @@ fn absolute_path_string(path: &Path) -> String {
                 .map(|dir| dir.join(path))
                 .unwrap_or_else(|_| path.to_path_buf())
         }
-    });
-    absolute.to_string_lossy().into_owned()
+    })
+}
+
+fn encode_file_uri(path: &Path) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut uri = String::from("file://");
+    for &byte in path.as_os_str().as_encoded_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/') {
+            uri.push(byte as char);
+        } else {
+            uri.push('%');
+            uri.push(HEX[(byte >> 4) as usize] as char);
+            uri.push(HEX[(byte & 0x0f) as usize] as char);
+        }
+    }
+    uri
+}
+
+fn format_local_path(path: &Path) -> String {
+    let absolute = absolute_path(path);
+    let bytes = absolute.as_os_str().as_encoded_bytes();
+    let needs_uri = bytes.iter().any(|&byte| byte == b'\r' || byte == b'\n')
+        || match absolute.to_str() {
+            Some(text) => text.trim() != text,
+            None => true,
+        };
+    if needs_uri {
+        encode_file_uri(&absolute)
+    } else {
+        absolute.to_string_lossy().into_owned()
+    }
 }
 
 /// Serialize queue entries as an extended M3U playlist.
@@ -237,7 +340,7 @@ pub fn format_m3u(items: &[PlaylistItem]) -> String {
         output.push_str(&format!("#EXTINF:{duration},{title}\n"));
         match &item.source {
             MediaSource::LocalPath(path) => {
-                output.push_str(&absolute_path_string(path));
+                output.push_str(&format_local_path(path));
             }
             MediaSource::Uri(uri) => output.push_str(uri),
             MediaSource::FileDescriptor { display_name, .. } => {
@@ -1086,6 +1189,90 @@ mod tests {
     }
 
     #[test]
+    fn parse_m3u_decodes_local_file_uris() {
+        let content = "#EXTM3U\n\
+file:///tmp/My%20Song.mp3\n\
+file://localhost/tmp/a%23b%25c.mp3\n\
+FILE://LOCALHOST/tmp/Upper%20Case.mp3\n\
+file:///tmp/%E7%94%B5%E5%BD%B1.mkv\n\
+file:///tmp/a+b%2Bc.mp3\n\
+file:///tmp/100%zz%2.mp3\n";
+        let items = parse_m3u(content, None);
+        assert_eq!(items.len(), 6);
+        assert_eq!(
+            items[0].source,
+            MediaSource::LocalPath(PathBuf::from("/tmp/My Song.mp3"))
+        );
+        assert_eq!(items[0].title, "My Song.mp3");
+        assert_eq!(
+            items[1].source,
+            MediaSource::LocalPath(PathBuf::from("/tmp/a#b%c.mp3"))
+        );
+        assert_eq!(
+            items[2].source,
+            MediaSource::LocalPath(PathBuf::from("/tmp/Upper Case.mp3"))
+        );
+        assert_eq!(
+            items[3].source,
+            MediaSource::LocalPath(PathBuf::from("/tmp/电影.mkv"))
+        );
+        assert_eq!(
+            items[4].source,
+            MediaSource::LocalPath(PathBuf::from("/tmp/a+b+c.mp3"))
+        );
+        assert_eq!(
+            items[5].source,
+            MediaSource::LocalPath(PathBuf::from("/tmp/100%zz%2.mp3"))
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let decoded = parse_m3u("file:///tmp/%FFmovie.mkv\n", None);
+            match &decoded[0].source {
+                MediaSource::LocalPath(path) => {
+                    assert_eq!(path.as_os_str().as_bytes(), b"/tmp/\xffmovie.mkv");
+                }
+                other => panic!("unexpected source: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn parse_m3u_preserves_plain_paths_network_urls_and_remote_file_uris() {
+        let content = "#EXTM3U\n\
+/abs/My Song.mp3\n\
+relative/a%20b.flac\n\
+https://example.com/live%20stream.m3u8?x=a+b\n\
+file://media.example.com/share/song.mp3\n\
+file://localhost.example/tmp/song.mp3\n\
+file://localhost\n";
+        let base = Path::new("/library");
+        let items = parse_m3u(content, Some(base));
+        assert_eq!(items.len(), 6);
+        assert_eq!(
+            items[0].source,
+            MediaSource::LocalPath(PathBuf::from("/abs/My Song.mp3"))
+        );
+        assert_eq!(
+            items[1].source,
+            MediaSource::LocalPath(PathBuf::from("/library/relative/a%20b.flac"))
+        );
+        assert_eq!(
+            items[2].source,
+            MediaSource::Uri("https://example.com/live%20stream.m3u8?x=a+b".into())
+        );
+        assert_eq!(
+            items[3].source,
+            MediaSource::Uri("file://media.example.com/share/song.mp3".into())
+        );
+        assert_eq!(
+            items[4].source,
+            MediaSource::Uri("file://localhost.example/tmp/song.mp3".into())
+        );
+        assert_eq!(items[5].source, MediaSource::LocalPath(PathBuf::from("/")));
+    }
+
+    #[test]
     fn format_m3u_emits_extm3u_absolute_paths_uris_and_round_trips() {
         let dir = tempfile::tempdir().unwrap();
         let local = dir.path().join("movie.mkv");
@@ -1128,6 +1315,178 @@ mod tests {
         assert_eq!(parsed[1].title, "Radio");
         assert_eq!(parsed[1].duration_secs, None);
     }
+    #[test]
+    fn format_m3u_round_trips_local_paths_with_line_breaks_as_file_uris() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(temp.path()).unwrap();
+        let cases = [
+            ("lf", "a\nb.mp3", "a%0Ab.mp3"),
+            ("cr", "c\rd.mp3", "c%0Dd.mp3"),
+            ("crlf", "e\r\nf.mp3", "e%0D%0Af.mp3"),
+            (
+                "mixed",
+                "100% 电影\r\n%0A.mp3",
+                "100%25%20%E7%94%B5%E5%BD%B1%0D%0A%250A.mp3",
+            ),
+        ];
+        let mut sources = Vec::new();
+        let mut expected_fragments = Vec::new();
+        for (_, name, fragment) in cases {
+            sources.push(MediaSource::LocalPath(root.join(name)));
+            expected_fragments.push(fragment);
+        }
+        let plain_path = root.join("plain.mp3");
+        sources.push(MediaSource::LocalPath(plain_path.clone()));
+        let network_url = "https://example.com/live%20stream.m3u8?token=a%2Bb+c";
+        sources.push(MediaSource::Uri(network_url.into()));
+
+        let items: Vec<PlaylistItem> = sources
+            .iter()
+            .enumerate()
+            .map(|(index, source)| {
+                PlaylistItem::with_title(source.clone(), format!("Track {index}"))
+            })
+            .collect();
+        let text = format_m3u(&items);
+        assert_eq!(text.lines().count(), 1 + items.len() * 2);
+        assert_eq!(text.matches("#EXTINF:").count(), items.len());
+
+        let lines: Vec<&str> = text.lines().collect();
+        for (index, fragment) in expected_fragments.iter().enumerate() {
+            let location = lines[2 + index * 2];
+            assert!(
+                location.starts_with("file://"),
+                "expected file URI at {index}: {location:?}"
+            );
+            assert!(
+                location.ends_with(fragment),
+                "expected fragment {fragment:?} at {index}: {location:?}"
+            );
+        }
+        assert_eq!(lines[2 + cases.len() * 2], plain_path.to_string_lossy());
+        assert_eq!(lines[2 + (cases.len() + 1) * 2], network_url);
+
+        let parsed = parse_m3u(&text, None);
+        assert_eq!(parsed.len(), items.len());
+        for (parsed_item, source) in parsed.iter().zip(&sources) {
+            assert_eq!(&parsed_item.source, source);
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let path = PathBuf::from(std::ffi::OsString::from_vec(
+                b"/tmp/bad\xff\r\nname%20.mp3".to_vec(),
+            ));
+            let items = vec![PlaylistItem::with_title(
+                MediaSource::LocalPath(path.clone()),
+                "Bad",
+            )];
+            let text = format_m3u(&items);
+            assert_eq!(text.lines().count(), 3);
+            let parsed = parse_m3u(&text, None);
+            assert_eq!(parsed.len(), 1);
+            assert_eq!(parsed[0].source, MediaSource::LocalPath(path));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn format_m3u_round_trips_non_utf8_and_trailing_whitespace_file_uris() {
+        use std::os::unix::ffi::OsStrExt;
+        let imported = parse_m3u(
+            "#EXTM3U\n\
+file:///tmp/a%20\n\
+file:///tmp/xyz%09\n\
+file:///tmp/%FFmovie.mp3\n\
+file:///tmp/tail%E3%80%80\n\
+/tmp/plain.mp3\n\
+https://example.com/live%20stream.m3u8?x=a+b\n",
+            None,
+        );
+        assert_eq!(imported.len(), 6);
+        let expected_uris = [
+            "file:///tmp/a%20",
+            "file:///tmp/xyz%09",
+            "file:///tmp/%FFmovie.mp3",
+            "file:///tmp/tail%E3%80%80",
+        ];
+        let sources: Vec<MediaSource> = imported.iter().map(|item| item.source.clone()).collect();
+        let items: Vec<PlaylistItem> = sources
+            .iter()
+            .enumerate()
+            .map(|(index, source)| {
+                PlaylistItem::with_title(source.clone(), format!("Track {index}"))
+            })
+            .collect();
+        let text = format_m3u(&items);
+        assert_eq!(text.lines().count(), 1 + items.len() * 2);
+        let lines: Vec<&str> = text.lines().collect();
+        for (index, expected) in expected_uris.iter().enumerate() {
+            assert_eq!(lines[2 + index * 2], *expected, "item {index}");
+        }
+        assert_eq!(lines[2 + 4 * 2], "/tmp/plain.mp3");
+        assert_eq!(
+            lines[2 + 5 * 2],
+            "https://example.com/live%20stream.m3u8?x=a+b"
+        );
+        let parsed = parse_m3u(&text, None);
+        assert_eq!(parsed.len(), items.len());
+        for (parsed_item, source) in parsed.iter().zip(&sources) {
+            assert_eq!(&parsed_item.source, source);
+        }
+        match &parsed[2].source {
+            MediaSource::LocalPath(path) => {
+                assert_eq!(path.as_os_str().as_bytes(), b"/tmp/\xffmovie.mp3");
+            }
+            other => panic!("unexpected source: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn format_m3u_round_trips_all_trailing_whitespace_paths_as_file_uris() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(temp.path()).unwrap();
+        let whitespace_chars: Vec<char> = (0..=0x10_FFFF)
+            .filter_map(char::from_u32)
+            .filter(|ch| ch.is_whitespace())
+            .collect();
+        for expected in [' ', '\t', '\r', '\n', '\u{00a0}', '\u{2028}', '\u{3000}'] {
+            assert!(
+                whitespace_chars.contains(&expected),
+                "missing whitespace U+{:04X}",
+                expected as u32
+            );
+        }
+        let sources: Vec<MediaSource> = whitespace_chars
+            .iter()
+            .map(|ch| MediaSource::LocalPath(root.join(format!("tail{ch}"))))
+            .collect();
+        let items: Vec<PlaylistItem> = sources
+            .iter()
+            .enumerate()
+            .map(|(index, source)| {
+                PlaylistItem::with_title(source.clone(), format!("Track {index}"))
+            })
+            .collect();
+        let text = format_m3u(&items);
+        assert_eq!(text.lines().count(), 1 + items.len() * 2);
+        let lines: Vec<&str> = text.lines().collect();
+        for (index, ch) in whitespace_chars.iter().enumerate() {
+            let location = lines[2 + index * 2];
+            assert!(
+                location.starts_with("file://"),
+                "expected file URI for U+{:04X}: {location:?}",
+                *ch as u32
+            );
+        }
+        let parsed = parse_m3u(&text, None);
+        assert_eq!(parsed.len(), items.len());
+        for (parsed_item, source) in parsed.iter().zip(&sources) {
+            assert_eq!(&parsed_item.source, source);
+        }
+    }
+
     #[test]
     fn sort_reverse_and_deduplicate_preserve_current_index() {
         let mut queue = Playlist::with_seed(7);
