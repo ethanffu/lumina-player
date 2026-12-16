@@ -15,20 +15,22 @@ use crate::player::{PlayerView, display_progress};
 use crate::theme::{UiPalette, palette};
 use crate::video_canvas;
 
-/// Prefer embedded metadata title, then the controller snapshot title, and
-/// only fall back to the raw source display name when both are empty.
-fn preferred_audio_title(
+fn preferred_audio_title_with_preference(
     metadata_title: Option<&str>,
     snapshot_title: &str,
     source_name: Option<&str>,
+    prefer_snapshot: bool,
 ) -> String {
-    if let Some(title) = metadata_title
+    let metadata_title = metadata_title
         .map(str::trim)
-        .filter(|title| !title.is_empty())
-    {
+        .filter(|title| !title.is_empty());
+    let snapshot_title = snapshot_title.trim();
+    if prefer_snapshot && !snapshot_title.is_empty() {
+        return snapshot_title.to_string();
+    }
+    if let Some(title) = metadata_title {
         return title.to_string();
     }
-    let snapshot_title = snapshot_title.trim();
     if !snapshot_title.is_empty() {
         return snapshot_title.to_string();
     }
@@ -37,6 +39,32 @@ fn preferred_audio_title(
         .filter(|name| !name.is_empty())
         .map(str::to_string)
         .unwrap_or_default()
+}
+
+/// Prefer embedded metadata title, then the controller snapshot title, and
+/// only fall back to the raw source display name when both are empty.
+#[cfg(test)]
+fn preferred_audio_title(
+    metadata_title: Option<&str>,
+    snapshot_title: &str,
+    source_name: Option<&str>,
+) -> String {
+    preferred_audio_title_with_preference(metadata_title, snapshot_title, source_name, false)
+}
+
+/// CUE tracks use their own range-specific title even though the backing
+/// file's embedded tags describe the whole album.
+fn preferred_audio_title_for_snapshot(
+    snapshot: &PlayerSnapshot,
+    metadata_title: Option<&str>,
+    source_name: Option<&str>,
+) -> String {
+    preferred_audio_title_with_preference(
+        metadata_title,
+        &snapshot.title,
+        source_name,
+        snapshot.has_track_range(),
+    )
 }
 
 /// Width of the mini player video window.
@@ -443,9 +471,9 @@ fn render_audio_mini(
 ) -> AnyElement {
     let metadata = view.audio_metadata.as_ref();
     let source_name = snapshot.source.as_ref().map(MediaSource::display_name);
-    let title = preferred_audio_title(
+    let title = preferred_audio_title_for_snapshot(
+        snapshot,
         metadata.and_then(|meta| meta.title.as_deref()),
-        &snapshot.title,
         source_name.as_deref(),
     );
     let title = if title.trim().is_empty() {
@@ -687,5 +715,39 @@ mod tests {
             "raw.flac"
         );
         assert_eq!(preferred_audio_title(None, "", None), "");
+    }
+
+    #[test]
+    fn ranged_audio_mini_title_prefers_cue_track_title() {
+        let ranged = PlayerSnapshot {
+            title: "Track Two".into(),
+            track_range_start: Some(60.0),
+            track_range_end: Some(120.0),
+            ..PlayerSnapshot::default()
+        };
+        assert_eq!(
+            preferred_audio_title_for_snapshot(&ranged, Some("Backing Album"), Some("album.flac")),
+            "Track Two"
+        );
+        let ranged_without_title = PlayerSnapshot {
+            title: "  ".into(),
+            ..ranged
+        };
+        assert_eq!(
+            preferred_audio_title_for_snapshot(
+                &ranged_without_title,
+                Some("Backing Album"),
+                Some("album.flac")
+            ),
+            "Backing Album"
+        );
+        let ordinary = PlayerSnapshot {
+            title: "Snapshot Title".into(),
+            ..PlayerSnapshot::default()
+        };
+        assert_eq!(
+            preferred_audio_title_for_snapshot(&ordinary, Some("Tagged Title"), Some("song.flac")),
+            "Tagged Title"
+        );
     }
 }

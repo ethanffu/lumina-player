@@ -1260,19 +1260,9 @@ impl PlayerView {
                     let metadata_title = self
                         .audio_metadata
                         .as_ref()
-                        .and_then(|meta| meta.title.as_deref())
-                        .map(str::trim)
-                        .filter(|title| !title.is_empty());
-                    let snapshot_title = snapshot.title.trim();
-                    let title = metadata_title
-                        .or_else(|| (!snapshot_title.is_empty()).then_some(snapshot_title))
-                        .map(str::to_string)
-                        .or_else(|| snapshot.source.as_ref().map(MediaSource::display_name))
-                        .unwrap_or_default();
-                    let current_key = snapshot
-                        .source
-                        .as_ref()
-                        .map(|source| format!("{}\0{}", source.storage_uri(), title));
+                        .and_then(|meta| meta.title.as_deref());
+                    let title = notification_title(metadata_title, snapshot);
+                    let current_key = notification_key(snapshot, &title);
                     if current_key.is_some() && current_key != self.last_notified_source {
                         self.last_notified_source = current_key;
                         platform.notify_track_change(&title, artist, album);
@@ -1768,6 +1758,40 @@ fn shuffle_repeat_target(current: RepeatMode, shuffle: bool) -> Option<RepeatMod
     }
 }
 
+/// Prefer the range-specific CUE track title over backing-file tags, keeping
+/// embedded metadata first for ordinary files.
+fn notification_title(
+    metadata_title: Option<&str>,
+    snapshot: &lumina_core::PlayerSnapshot,
+) -> String {
+    let metadata_title = metadata_title
+        .map(str::trim)
+        .filter(|title| !title.is_empty());
+    let snapshot_title = snapshot.title.trim();
+    let title = if snapshot.has_track_range() && !snapshot_title.is_empty() {
+        Some(snapshot_title)
+    } else {
+        metadata_title.or_else(|| (!snapshot_title.is_empty()).then_some(snapshot_title))
+    };
+    title
+        .map(str::to_string)
+        .or_else(|| snapshot.source.as_ref().map(MediaSource::display_name))
+        .unwrap_or_default()
+}
+
+/// Notify once per track identity so gapless same-source CUE switches with
+/// identical titles still trigger a track-change notification.
+fn notification_key(snapshot: &lumina_core::PlayerSnapshot, title: &str) -> Option<String> {
+    snapshot.source.as_ref().map(|source| {
+        format!(
+            "{}\0{}\0{}",
+            source.storage_uri(),
+            title,
+            lumina_platform::snapshot_track_identity(snapshot)
+        )
+    })
+}
+
 /// Track-change notifications wait until media loading finished (stable title)
 /// and, for local audio, until metadata extraction finished so artist/album
 /// are available and no filename-only duplicate notification is sent.
@@ -2046,6 +2070,61 @@ mod tests {
             false,
             false
         ));
+    }
+
+    #[test]
+    fn notifications_prefer_cue_track_titles_and_track_identity_keys() {
+        let track_a = lumina_core::PlayerSnapshot {
+            title: "Track One".into(),
+            source: Some(lumina_core::MediaSource::Uri(
+                "file:///music/album.flac".into(),
+            )),
+            track_range_start: Some(0.0),
+            track_range_end: Some(60.0),
+            ..lumina_core::PlayerSnapshot::default()
+        };
+        let track_b = lumina_core::PlayerSnapshot {
+            title: "Track Two".into(),
+            source: track_a.source.clone(),
+            track_range_start: Some(60.0),
+            track_range_end: Some(120.0),
+            ..track_a.clone()
+        };
+        assert_eq!(
+            notification_title(Some("Backing Album"), &track_a),
+            "Track One"
+        );
+        assert_eq!(
+            notification_title(Some("Backing Album"), &track_b),
+            "Track Two"
+        );
+        assert_eq!(notification_title(None, &track_b), "Track Two");
+        let same_title_b = lumina_core::PlayerSnapshot {
+            title: "Track One".into(),
+            ..track_b.clone()
+        };
+        let key_a = notification_key(&track_a, "Track One");
+        let key_b = notification_key(&same_title_b, "Track One");
+        assert!(key_a.is_some());
+        assert_ne!(key_a, key_b);
+        assert_eq!(key_a, notification_key(&track_a, "Track One"));
+
+        let ordinary = lumina_core::PlayerSnapshot {
+            title: "Snapshot Title".into(),
+            source: Some(lumina_core::MediaSource::Uri(
+                "https://example.com/song.flac".into(),
+            )),
+            ..lumina_core::PlayerSnapshot::default()
+        };
+        assert_eq!(
+            notification_title(Some("Tagged Title"), &ordinary),
+            "Tagged Title"
+        );
+        assert_eq!(notification_title(None, &ordinary), "Snapshot Title");
+        assert_eq!(
+            notification_title(None, &lumina_core::PlayerSnapshot::default()),
+            ""
+        );
     }
 
     #[test]

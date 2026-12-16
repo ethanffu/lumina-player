@@ -346,6 +346,22 @@ pub(crate) fn active_lyric_index(
     lyrics.and_then(|lyrics| lyrics.active_index(snapshot.display_position()))
 }
 
+/// Prefer the range-specific CUE track title over backing-file tags, while
+/// ordinary files keep using embedded metadata before the snapshot title.
+fn preferred_audio_view_title(
+    snapshot: &PlayerSnapshot,
+    metadata_title: Option<&str>,
+) -> Option<String> {
+    let snapshot_title = snapshot.title.trim();
+    if snapshot.has_track_range() && !snapshot_title.is_empty() {
+        return Some(snapshot.title.clone());
+    }
+    metadata_title
+        .filter(|title| !title.trim().is_empty())
+        .map(str::to_string)
+        .or_else(|| (!snapshot_title.is_empty()).then(|| snapshot.title.clone()))
+}
+
 fn render_lyrics_pane(props: &AudioViewProps<'_>) -> AnyElement {
     let lyrics = props.lyrics.expect("lyrics pane requires lyrics");
     let active_lyric_index = active_lyric_index(Some(lyrics), props.snapshot);
@@ -437,15 +453,8 @@ pub fn render_audio_view(props: AudioViewProps<'_>) -> AnyElement {
         .filter(|stem| !stem.is_empty())
         .unwrap_or_else(|| source_name.clone());
 
-    let title = metadata
-        .and_then(|m| m.title.clone())
-        .filter(|t| !t.trim().is_empty())
-        .unwrap_or_else(|| snapshot.title.clone());
-    let title = if title.trim().is_empty() {
-        fallback_title
-    } else {
-        title
-    };
+    let title = preferred_audio_view_title(snapshot, metadata.and_then(|m| m.title.as_deref()))
+        .unwrap_or(fallback_title);
     let artist = metadata.and_then(|m| m.artist.clone());
     let album = metadata.and_then(|m| m.album.clone());
     let album_artist = metadata.and_then(|m| m.album_artist.clone());
@@ -800,6 +809,45 @@ mod tests {
         unsynced.synced = false;
         assert_eq!(active_lyric_index(Some(&unsynced), &snapshot), None);
         assert_eq!(active_lyric_index(None, &snapshot), None);
+    }
+
+    #[test]
+    fn ranged_audio_view_title_prefers_cue_track_title() {
+        let ranged = PlayerSnapshot {
+            title: "Track Two".into(),
+            track_range_start: Some(60.0),
+            track_range_end: Some(120.0),
+            ..PlayerSnapshot::default()
+        };
+        assert_eq!(
+            preferred_audio_view_title(&ranged, Some("Backing Album")),
+            Some("Track Two".to_string())
+        );
+        let ranged_without_title = PlayerSnapshot {
+            title: "   ".into(),
+            ..ranged.clone()
+        };
+        assert_eq!(
+            preferred_audio_view_title(&ranged_without_title, Some("Backing Album")),
+            Some("Backing Album".to_string())
+        );
+
+        let ordinary = PlayerSnapshot {
+            title: "Snapshot Title".into(),
+            ..PlayerSnapshot::default()
+        };
+        assert_eq!(
+            preferred_audio_view_title(&ordinary, Some("Tagged Title")),
+            Some("Tagged Title".to_string())
+        );
+        assert_eq!(
+            preferred_audio_view_title(&ordinary, None),
+            Some("Snapshot Title".to_string())
+        );
+        assert_eq!(
+            preferred_audio_view_title(&PlayerSnapshot::default(), None),
+            None
+        );
     }
 
     #[test]

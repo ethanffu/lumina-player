@@ -77,6 +77,15 @@ fn nearest_bookmark_relative(
         .map(|(bookmark, relative, _)| (bookmark, relative))
 }
 
+fn preview_bookmark_label(bookmark: &Bookmark, relative_position_secs: f64) -> String {
+    let label = bookmark.label.trim();
+    if label.is_empty() {
+        format_duration(relative_position_secs)
+    } else {
+        label.to_string()
+    }
+}
+
 fn render_seek_preview(
     view: &PlayerView,
     snapshot: &lumina_core::PlayerSnapshot,
@@ -89,14 +98,8 @@ fn render_seek_preview(
     }
     let position = hover.position_secs.clamp(0.0, duration);
     let chapter_title = preview_chapter_title(snapshot, position);
-    let bookmark_label = nearest_bookmark_relative(snapshot, position).map(|(bookmark, _)| {
-        let label = bookmark.label.trim();
-        if label.is_empty() {
-            format_duration(bookmark.position_secs)
-        } else {
-            label.to_string()
-        }
-    });
+    let bookmark_label = nearest_bookmark_relative(snapshot, position)
+        .map(|(bookmark, relative)| preview_bookmark_label(bookmark, relative));
 
     let thumbnail = view.hover_thumbnail.clone();
     let has_detail = chapter_title.is_some() || bookmark_label.is_some();
@@ -654,6 +657,7 @@ mod tests {
         let (matched_bookmark, relative) = nearest_bookmark_relative(&snapshot, 30.0).unwrap();
         assert_eq!(matched_bookmark.id, 2);
         assert_eq!(relative, 30.0);
+        assert_eq!(preview_bookmark_label(matched_bookmark, relative), "0:30");
         assert!(nearest_bookmark_relative(&snapshot, 0.0).is_none());
 
         let ordinary = PlayerSnapshot {

@@ -255,6 +255,12 @@ impl Default for PlayerSnapshot {
 }
 
 impl PlayerSnapshot {
+    /// True when the current entry is a ranged CUE track rather than a full
+    /// file.
+    pub fn has_track_range(&self) -> bool {
+        self.track_range_start.is_some() || self.track_range_end.is_some()
+    }
+
     /// Track-relative playback position for display.
     ///
     /// Returns [`Self::position`] unchanged for ordinary files. For ranged

@@ -42,6 +42,30 @@ pub(crate) fn save_fetched_lyrics_if_current(
     ))
 }
 
+fn preferred_online_lyrics_title(
+    snapshot: &lumina_core::PlayerSnapshot,
+    metadata_title: Option<&str>,
+    audio_path: Option<&std::path::Path>,
+) -> String {
+    let metadata_title = metadata_title.filter(|title| !title.trim().is_empty());
+    let snapshot_title = snapshot.title.trim();
+    let title = if snapshot.has_track_range() && !snapshot_title.is_empty() {
+        Some(snapshot.title.clone())
+    } else {
+        metadata_title
+            .map(str::to_string)
+            .or_else(|| (!snapshot_title.is_empty()).then(|| snapshot.title.clone()))
+    };
+    title
+        .or_else(|| {
+            audio_path.and_then(|path| {
+                path.file_stem()
+                    .map(|stem| stem.to_string_lossy().into_owned())
+            })
+        })
+        .unwrap_or_default()
+}
+
 const STAGE_SINGLE_CLICK_DELAY: Duration = Duration::from_millis(400);
 
 /// Overlay/layer dismissed by Escape (highest priority first). Popup menus
@@ -834,21 +858,11 @@ impl PlayerView {
         let snapshot = self.controller.snapshot().clone();
         let metadata = self.audio_metadata.clone();
         let audio_path = self.audio_path.clone();
-        let title = metadata
-            .as_ref()
-            .and_then(|meta| meta.title.clone())
-            .filter(|value| !value.trim().is_empty())
-            .or_else(|| {
-                let title = snapshot.title.trim();
-                (!title.is_empty()).then(|| title.to_string())
-            })
-            .or_else(|| {
-                audio_path.as_ref().and_then(|path| {
-                    path.file_stem()
-                        .map(|stem| stem.to_string_lossy().into_owned())
-                })
-            })
-            .unwrap_or_default();
+        let title = preferred_online_lyrics_title(
+            &snapshot,
+            metadata.as_ref().and_then(|meta| meta.title.as_deref()),
+            audio_path.as_deref(),
+        );
         let artist = metadata
             .as_ref()
             .and_then(|meta| meta.artist.clone())
@@ -1286,5 +1300,43 @@ mod tests {
         .unwrap();
         assert_eq!(std::fs::read_to_string(&saved).unwrap(), lrc);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn online_lyrics_title_prefers_ranged_cue_track_title() {
+        let ranged = lumina_core::PlayerSnapshot {
+            title: "Track Two".into(),
+            track_range_start: Some(60.0),
+            track_range_end: Some(120.0),
+            ..lumina_core::PlayerSnapshot::default()
+        };
+        assert_eq!(
+            preferred_online_lyrics_title(
+                &ranged,
+                Some("Backing Album"),
+                Some(std::path::Path::new("/music/album.flac"))
+            ),
+            "Track Two"
+        );
+        let ordinary = lumina_core::PlayerSnapshot {
+            title: "Snapshot Title".into(),
+            ..lumina_core::PlayerSnapshot::default()
+        };
+        assert_eq!(
+            preferred_online_lyrics_title(
+                &ordinary,
+                Some("Tagged Title"),
+                Some(std::path::Path::new("/music/song.flac"))
+            ),
+            "Tagged Title"
+        );
+        assert_eq!(
+            preferred_online_lyrics_title(
+                &lumina_core::PlayerSnapshot::default(),
+                None,
+                Some(std::path::Path::new("/music/fallback.flac"))
+            ),
+            "fallback"
+        );
     }
 }
