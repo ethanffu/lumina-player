@@ -894,6 +894,28 @@ catalog! {
     PowerLockFailed => "Lock screen unavailable: {0}", "无法锁定屏幕：{0}";
     ActionCycleProfile => "Cycle Playback Profile", "切换播放配置";
     ActionOpenCommandPalette => "Command Palette", "命令面板";
+    // --- Library Watch, Grid, Gestures & Tray ---
+    LibraryViewList => "List", "列表";
+    LibraryViewGrid => "Grid", "网格";
+    LibraryWatchedAll => "All", "全部";
+    LibraryUnwatched => "Unwatched", "未看";
+    LibraryWatched => "Watched", "已看";
+    AllTags => "All Tags", "全部标签";
+    LibraryTagPlaceholder => "Add tag…", "添加标签…";
+    SettingsLibraryAutoWatch => "Auto-watch library folders", "自动监视媒体库文件夹";
+    SettingsLibraryAutoWatchHint => "Rescan watched folders in the background when media files change", "媒体文件变化时在后台重新扫描已监视的文件夹";
+    SettingsDesktopNotifications => "Track desktop notifications", "曲目切换桌面通知";
+    SettingsDesktopNotificationsHint => "Send a system notification when the playing track changes", "播放曲目变化时发送系统通知";
+    SettingsCloseToTray => "Close to system tray", "关闭时最小化到托盘";
+    SettingsCloseToTrayHint => "Hide the window instead of quitting; use the tray menu to show or quit", "关闭窗口时隐藏到托盘，可通过托盘菜单显示或退出";
+    SettingsInputGestures => "Input Gestures", "输入手势";
+    SettingsSwipeSeek => "Horizontal swipe to seek", "水平滑动跳转";
+    SettingsPinchZoom => "Ctrl+scroll / pinch zoom", "Ctrl+滚轮 / 捏合缩放";
+    SettingsRightDragGestures => "Right-drag gestures", "右键拖动手势";
+    SettingsAdvancedMpv => "Advanced mpv options", "高级 mpv 选项";
+    SettingsExtraMpvOptions => "Extra libmpv options (key = value per line)", "额外 libmpv 选项（每行 key = value）";
+    SettingsExtraMpvOptionsPlaceholder => "hwdec = auto-safe", "hwdec = auto-safe";
+    SettingsExtraMpvOptionsHint => "Managed options vo, vid, idle, keep-open, osc and input-default-bindings are blocked for safety; unknown options are ignored with a warning.", "为防止冲突，vo、vid、idle、keep-open、osc 和 input-default-bindings 受保护；未知选项会被忽略并给出警告。";
 }
 
 /// Convenience alias for [`translate`].

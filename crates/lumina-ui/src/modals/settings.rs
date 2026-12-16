@@ -212,6 +212,15 @@ impl PlayerView {
                         .unwrap_or_default(),
                 )
         });
+        // --- Library Watch, Grid, Gestures & Tray ---
+        let extra_mpv_options_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(i18n::translate(
+                    locale,
+                    Key::SettingsExtraMpvOptionsPlaceholder,
+                ))
+                .default_value(format_extra_mpv_options(&config.advanced.extra_mpv_options))
+        });
         for input in [
             &ytdl_path_input,
             &proxy_input,
@@ -223,6 +232,7 @@ impl PlayerView {
             &preferred_audio_input,
             &preferred_subtitle_input,
             &opensubtitles_api_key_input,
+            &extra_mpv_options_input,
         ] {
             subscriptions.push(cx.subscribe(input, |_this, _, _: &InputEvent, cx| cx.notify()));
         }
@@ -331,6 +341,14 @@ impl PlayerView {
             profiles: config.profiles.clone(),
             hold_space_2x: config.hold_space_2x,
             hold_speed: config.hold_speed,
+            // --- Library Watch, Grid, Gestures & Tray ---
+            library_auto_watch: config.library_auto_watch,
+            input_swipe_seek: config.input.swipe_seek,
+            input_pinch_zoom: config.input.pinch_zoom,
+            input_right_drag_gestures: config.input.right_drag_gestures,
+            desktop_notifications: config.desktop_notifications,
+            close_to_tray: config.appearance.close_to_tray,
+            extra_mpv_options_input,
         })));
         window.focus(&self.modal_focus_handle, cx);
         cx.notify();
@@ -491,6 +509,20 @@ impl PlayerView {
         settings.profiles = defaults.profiles.clone();
         settings.hold_space_2x = defaults.hold_space_2x;
         settings.hold_speed = defaults.hold_speed;
+        // --- Library Watch, Grid, Gestures & Tray ---
+        settings.library_auto_watch = defaults.library_auto_watch;
+        settings.input_swipe_seek = defaults.input.swipe_seek;
+        settings.input_pinch_zoom = defaults.input.pinch_zoom;
+        settings.input_right_drag_gestures = defaults.input.right_drag_gestures;
+        settings.desktop_notifications = defaults.desktop_notifications;
+        settings.close_to_tray = defaults.appearance.close_to_tray;
+        settings.extra_mpv_options_input.update(cx, |state, cx| {
+            state.set_value(
+                format_extra_mpv_options(&defaults.advanced.extra_mpv_options),
+                window,
+                cx,
+            );
+        });
         settings.subtitle_font.update(cx, |state, cx| {
             state.set_value(defaults.subtitles.font.clone(), window, cx);
         });
@@ -721,6 +753,15 @@ impl PlayerView {
                 next.profiles = settings.profiles.clone();
                 next.hold_space_2x = settings.hold_space_2x;
                 next.hold_speed = settings.hold_speed;
+                // --- Library Watch, Grid, Gestures & Tray ---
+                next.library_auto_watch = settings.library_auto_watch;
+                next.input.swipe_seek = settings.input_swipe_seek;
+                next.input.pinch_zoom = settings.input_pinch_zoom;
+                next.input.right_drag_gestures = settings.input_right_drag_gestures;
+                next.desktop_notifications = settings.desktop_notifications;
+                next.appearance.close_to_tray = settings.close_to_tray;
+                next.advanced.extra_mpv_options =
+                    parse_extra_mpv_options(&settings.extra_mpv_options_input.read(cx).value());
             }
             error
         };

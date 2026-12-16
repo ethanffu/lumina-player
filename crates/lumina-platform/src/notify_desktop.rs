@@ -1,0 +1,205 @@
+//! Optional track-change desktop notifications via
+//! `org.freedesktop.Notifications` over existing `zbus`.
+//!
+//! No `notify-rust` or GTK dependency is used. When no session bus or
+//! notification daemon is available the worker silently drains requests and
+//! the player continues unaffected.
+
+use std::collections::HashMap;
+use std::thread::{self, JoinHandle};
+
+use crossbeam_channel::{Receiver, Sender, unbounded};
+use parking_lot::Mutex;
+
+/// Application name passed to the notification daemon.
+pub const APP_NAME: &str = "Lumina Player";
+/// Desktop entry / icon identifier used for notifications.
+pub const APP_ICON: &str = "lumina-player";
+/// How long notifications stay visible (milliseconds).
+pub const NOTIFICATION_TIMEOUT_MS: i32 = 3000;
+
+/// Formatted desktop notification payload (pure data, unit-testable).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackNotification {
+    pub app_name: String,
+    pub summary: String,
+    pub body: String,
+    pub icon: String,
+    pub timeout_ms: i32,
+}
+
+/// Build the notification payload for a track change.
+pub fn format_track_notification(
+    title: &str,
+    artist: Option<&str>,
+    album: Option<&str>,
+) -> TrackNotification {
+    let title = title.trim();
+    let summary = if title.is_empty() {
+        APP_NAME.to_string()
+    } else {
+        title.to_string()
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    if let Some(artist) = artist.map(str::trim).filter(|value| !value.is_empty()) {
+        parts.push(artist);
+    }
+    if let Some(album) = album.map(str::trim).filter(|value| !value.is_empty()) {
+        parts.push(album);
+    }
+    let body = if parts.is_empty() {
+        "Now playing".to_string()
+    } else {
+        parts.join(" · ")
+    };
+    TrackNotification {
+        app_name: APP_NAME.to_string(),
+        summary,
+        body,
+        icon: APP_ICON.to_string(),
+        timeout_ms: NOTIFICATION_TIMEOUT_MS,
+    }
+}
+
+#[zbus::proxy(
+    interface = "org.freedesktop.Notifications",
+    default_service = "org.freedesktop.Notifications",
+    default_path = "/org/freedesktop/Notifications"
+)]
+trait Notifications {
+    #[allow(clippy::too_many_arguments)]
+    fn notify(
+        &self,
+        app_name: &str,
+        replaces_id: u32,
+        app_icon: &str,
+        summary: &str,
+        body: &str,
+        actions: &[&str],
+        hints: HashMap<String, zbus::Variant<'static>>,
+        expire_timeout: i32,
+    ) -> zbus::Result<u32>;
+}
+
+/// Background desktop notification worker. Never fails at startup.
+pub struct DesktopNotifier {
+    tx: Option<Sender<TrackNotification>>,
+    thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl DesktopNotifier {
+    /// Spawn the notification worker thread.
+    pub fn start() -> Self {
+        let (tx, rx) = unbounded::<TrackNotification>();
+        let thread = thread::Builder::new()
+            .name("lumina-notify".into())
+            .spawn(move || worker(rx))
+            .ok();
+        Self {
+            tx: Some(tx),
+            thread: Mutex::new(thread),
+        }
+    }
+
+    /// Queue a notification (non-blocking; D-Bus happens off the UI thread).
+    pub fn notify(&self, notification: TrackNotification) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(notification);
+        }
+    }
+
+    /// Stop the worker and join it.
+    pub fn shutdown(&mut self) {
+        self.tx.take();
+        if let Some(thread) = self.thread.lock().take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for DesktopNotifier {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn worker(rx: Receiver<TrackNotification>) {
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(err) => {
+            tracing::debug!(%err, "desktop notification runtime unavailable");
+            return;
+        }
+    };
+    runtime.block_on(async move {
+        let connection = match zbus::Connection::session().await {
+            Ok(connection) => connection,
+            Err(err) => {
+                tracing::debug!(%err, "desktop notifications disabled: no D-Bus session bus");
+                while rx.recv().is_ok() {}
+                return;
+            }
+        };
+        let proxy = match NotificationsProxy::builder(&connection).build().await {
+            Ok(proxy) => proxy,
+            Err(err) => {
+                tracing::debug!(%err, "desktop notifications proxy unavailable");
+                while rx.recv().is_ok() {}
+                return;
+            }
+        };
+        while let Ok(notification) = rx.recv() {
+            let result = proxy
+                .notify(
+                    &notification.app_name,
+                    0,
+                    &notification.icon,
+                    &notification.summary,
+                    &notification.body,
+                    &[],
+                    HashMap::new(),
+                    notification.timeout_ms,
+                )
+                .await;
+            match result {
+                Ok(id) => tracing::debug!(id, summary = %notification.summary, "desktop notification sent"),
+                Err(err) => tracing::debug!(%err, "desktop notification unavailable"),
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn track_notification_payload_formats_title_and_metadata() {
+        let payload = format_track_notification("  Movie  ", Some("Artist"), Some("Album"));
+        assert_eq!(payload.app_name, "Lumina Player");
+        assert_eq!(payload.summary, "Movie");
+        assert_eq!(payload.body, "Artist · Album");
+        assert_eq!(payload.icon, "lumina-player");
+        assert_eq!(payload.timeout_ms, 3000);
+
+        let only_artist = format_track_notification("Song", Some("Artist"), Some("  "));
+        assert_eq!(only_artist.body, "Artist");
+
+        let fallback = format_track_notification("   ", None, None);
+        assert_eq!(fallback.summary, "Lumina Player");
+        assert_eq!(fallback.body, "Now playing");
+    }
+
+    #[test]
+    fn notifier_lifecycle_is_graceful_without_desktop_daemon() {
+        let mut notifier = DesktopNotifier::start();
+        notifier.notify(format_track_notification("Song", None, None));
+        thread::sleep(Duration::from_millis(50));
+        notifier.shutdown();
+        notifier.shutdown();
+    }
+}

@@ -26,8 +26,8 @@ use lumina_core::{
     DeinterlaceMode, GaplessAudioMode, GlobalSearchHit, GlobalSearchKind, HwDecMode, Language,
     MediaSource, NetworkConfig, RepeatMode, ReplayGainMode, ScreenshotFormat, ShaderPreset,
     SkipChapterMode, StreamQuality, ToneMappingMode, detect_ytdl_binary, discover_shader_files,
-    format_duration, format_speed, is_shader_path, parse_custom_headers, resolve_ytdl_playlist,
-    shaders_dir,
+    format_duration, format_extra_mpv_options, format_speed, is_shader_path, parse_custom_headers,
+    parse_extra_mpv_options, resolve_ytdl_playlist, shaders_dir,
 };
 
 use crate::i18n::{self, Key, Locale, quality_label, shortcut_label};
@@ -203,6 +203,14 @@ pub(crate) struct SettingsModal {
     pub profiles: Vec<PlaybackProfile>,
     pub hold_space_2x: bool,
     pub hold_speed: f64,
+    // --- Library Watch, Grid, Gestures & Tray ---
+    pub library_auto_watch: bool,
+    pub input_swipe_seek: bool,
+    pub input_pinch_zoom: bool,
+    pub input_right_drag_gestures: bool,
+    pub desktop_notifications: bool,
+    pub close_to_tray: bool,
+    pub extra_mpv_options_input: Entity<InputState>,
 }
 
 pub(crate) struct GlobalSearchModal {

@@ -803,7 +803,54 @@ gates before building release artifacts.
   actions. Linux uses existing `zbus` calls to `org.freedesktop.login1.Manager.Suspend(false)`
   and `org.freedesktop.ScreenSaver.Lock` / `org.freedesktop.login1.Session.Lock`; unavailable
   backends surface a non-fatal OSD message. `config.toml` remains backward-compatible and the
-  SQLite schema extends additively to v5.
+  SQLite schema extends additively to v6.
+
+## Library watching, poster grid, gestures, tray & advanced mpv
+
+- **Automatic library folder watching**: `lumina-platform::watcher` uses pure-Rust `notify` with a
+  recursive, debounced (~1.5 s) `LibraryWatcher` that emits `PlatformCommand::LibraryFolderChanged`
+  for watched library folders; `PlayerView` triggers the existing incremental
+  `scan_library_folder` scan automatically. Toggle `library_auto_watch` (default `true`) in
+  Settings → Playback.
+- **Poster grid, tags & watched state**: SQLite schema v6 adds an idempotent `media_tags` table
+  (`ensure_media_tags_table`, parallel-migration safe) with `add_tag` / `remove_tag` / `list_tags` /
+  `tags_for_uri` / `library_items_by_tag`, plus 90%-progress watched-state lookups. The Library tab
+  adds a `List / Grid` toggle, tag filter chips and `All / Unwatched / Watched` pills; Grid mode
+  renders compact 2-column cards with async disk-cached thumbnails
+  (`$XDG_DATA_HOME/lumina-player/thumb-cache/`), a bounded in-memory LRU of `RenderImage`s that
+  calls `window.drop_image` on eviction/view switch/shutdown, progress bars, watched checkmarks and
+  a quick tag popover.
+- **Trackpad & mouse gestures**: horizontal scroll / two-finger swipe seeking with a deadzone and
+  OSD feedback, Ctrl+scroll and pinch smooth video zoom with OSD readout, and optional right-button
+  drag gestures (left-half vertical brightness, right-half vertical volume, horizontal seek) with a
+  10 px threshold so normal right-click still opens the stage context menu. Configure under
+  `[input]` (`swipe_seek`, `pinch_zoom`, `right_drag_gestures`) in Settings → Playback.
+- **Linux tray & desktop notifications**: `lumina-platform::tray` provides a lightweight
+  `StatusNotifierItem` + DBusMenu service over existing `zbus` (Show/Hide, Play/Pause, Next,
+  Previous, Quit) that is a graceful no-op without a StatusNotifierWatcher; `close_to_tray` in
+  Settings → Appearance hides to the tray on close. `lumina-platform::notify_desktop` sends
+  track-change notifications via `org.freedesktop.Notifications` (`desktop_notifications`, default
+  `false`).
+- **Advanced `mpv` options**: `[advanced] extra_mpv_options` (TOML map) is applied at engine
+  startup with a safety blocklist (`vo`, `vid`, `idle`, `keep-open`, `osc`,
+  `input-default-bindings`) and non-fatal warnings for rejected/unknown options, editable in
+  Settings → Playback.
+
+```toml
+library_auto_watch = true    # auto-rescan watched library folders
+desktop_notifications = false
+
+[appearance]
+close_to_tray = false        # hide to system tray on close
+
+[input]
+swipe_seek = true
+pinch_zoom = true
+right_drag_gestures = true
+
+[advanced.extra_mpv_options]
+# volume-max = "180"
+```
 
 ## License
 

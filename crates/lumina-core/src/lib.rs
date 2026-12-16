@@ -54,12 +54,14 @@ pub use chapters::{
     DEFAULT_OUTRO_PATTERNS, SkipChapterMode, classify_chapter,
 };
 pub use config::{
-    AccentColor, AppThemeMode, AppearanceConfig, AudioConfig, Config, ExportConfig, Language,
-    NetworkConfig, ScreenshotConfig, ShaderPreset, SubtitleConfig, VideoConfig, artwork_cache_dir,
-    bg_opacity_to_mpv_color, cache_audio_artwork, config_file_path, data_dir, default_export_dir,
-    default_screenshot_dir, discover_shader_files, export_dir, is_shader_path,
-    next_screenshot_path, normalize_hex_color, normalize_language_codes, sanitize_screenshot_title,
-    screenshot_dir, screenshot_file_path, screenshot_timestamp, shaders_dir,
+    AccentColor, AdvancedConfig, AppThemeMode, AppearanceConfig, AudioConfig, BLOCKED_MPV_OPTIONS,
+    Config, ExportConfig, InputConfig, Language, NetworkConfig, ScreenshotConfig, ShaderPreset,
+    SubtitleConfig, VideoConfig, artwork_cache_dir, bg_opacity_to_mpv_color, cache_audio_artwork,
+    config_file_path, data_dir, default_export_dir, default_screenshot_dir, discover_shader_files,
+    export_dir, format_extra_mpv_options, is_blocked_mpv_option, is_shader_path,
+    next_screenshot_path, normalize_hex_color, normalize_language_codes, parse_extra_mpv_options,
+    sanitize_extra_mpv_options, sanitize_screenshot_title, screenshot_dir, screenshot_file_path,
+    screenshot_timestamp, shaders_dir, thumb_cache_dir,
 };
 pub use cue::{
     CueSheet, CueTrack, cue_sheet_to_playlist_items, cue_to_playlist_items, decode_cue_bytes,
@@ -122,7 +124,7 @@ pub use state::{
 pub use storage::{
     AudioLibraryGroup, Bookmark, FavoriteEntry, HistoryEntry, LibraryDb, LibraryFolder,
     LibraryItem, LibrarySortBy, PlaybackStatsSummary, PlaylistRecord, ResumeEntry, TopPlayedItem,
-    group_audio_by_album, group_audio_by_artist,
+    ensure_media_tags_table, group_audio_by_album, group_audio_by_artist,
 };
 // --- Subtitle Study Tools ---
 pub use storage::ensure_bookmark_segment_columns;

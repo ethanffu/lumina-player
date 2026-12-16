@@ -50,20 +50,192 @@ impl PlayerView {
         if self.modal.is_some() {
             return;
         }
-        let delta_y = match event.delta {
-            ScrollDelta::Lines(point) => point.y,
-            ScrollDelta::Pixels(point) => point.y.as_f32() / 40.0,
-        };
-        if delta_y > 0.0 {
+        let (dx, dy) = crate::gestures::scroll_delta_px(event.delta);
+        if !crate::gestures::is_vertical_scroll(dx, dy) {
+            return;
+        }
+        if dy > 0.0 {
             let events = self
                 .controller
                 .adjust_volume(lumina_core::backend::VOLUME_STEP);
             self.apply_and_show(events, cx);
-        } else if delta_y < 0.0 {
+        } else if dy < 0.0 {
             let events = self
                 .controller
                 .adjust_volume(-lumina_core::backend::VOLUME_STEP);
             self.apply_and_show(events, cx);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Stage gestures (Library Watch, Grid, Gestures & Tray)
+    // ------------------------------------------------------------------
+
+    fn stage_has_video(&self) -> bool {
+        let snapshot = self.controller.snapshot();
+        snapshot.has_video
+            && snapshot
+                .metadata
+                .as_ref()
+                .is_some_and(|metadata| metadata.has_video)
+    }
+
+    pub(super) fn on_stage_scroll(
+        &mut self,
+        event: &ScrollEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.modal.is_some() {
+            return;
+        }
+        let (dx, dy) = crate::gestures::scroll_delta_px(event.delta);
+        let input = self.controller.config().input.clone();
+        if event.modifiers.control && input.pinch_zoom && self.stage_has_video() {
+            let delta = crate::gestures::scroll_zoom_delta(dy);
+            if delta.abs() > 0.0001 {
+                let events = self.controller.adjust_video_zoom(delta);
+                self.apply_and_show(events, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if input.swipe_seek && crate::gestures::is_horizontal_scroll(dx, dy) {
+            if let Some(seconds) = self.stage_gestures.swipe.update(dx, event.touch_phase) {
+                let events = self.controller.seek_relative(seconds);
+                self.apply_and_show(events, cx);
+            }
+            cx.stop_propagation();
+        }
+    }
+
+    pub(super) fn on_stage_pinch(&mut self, event: &gpui::PinchEvent, cx: &mut Context<Self>) {
+        if self.modal.is_some()
+            || !self.controller.config().input.pinch_zoom
+            || !self.stage_has_video()
+        {
+            return;
+        }
+        let delta = crate::gestures::pinch_zoom_delta(event.delta);
+        if delta.abs() > 0.0001 {
+            let events = self.controller.adjust_video_zoom(delta);
+            self.apply_and_show(events, cx);
+        }
+    }
+
+    pub(super) fn on_stage_right_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.modal.is_some() {
+            return;
+        }
+        if !self.controller.config().input.right_drag_gestures {
+            self.open_context_menu(event.position, window, cx);
+            return;
+        }
+        let viewport = window.viewport_size();
+        let sidebar = if self.sidebar_visible && !self.mini_mode {
+            crate::sidebar::sidebar_width().as_f32()
+        } else {
+            0.0
+        };
+        let stage_width = (viewport.width.as_f32() - sidebar).max(1.0);
+        self.stage_gestures.right_drag.begin(
+            event.position.x.as_f32(),
+            event.position.y.as_f32(),
+            0.0,
+            stage_width,
+        );
+        self.controls_visible = true;
+        self.last_mouse_activity = Instant::now();
+    }
+
+    pub(super) fn on_stage_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.stage_gestures.right_drag.is_pressed() {
+            return;
+        }
+        let update = self
+            .stage_gestures
+            .right_drag
+            .update(event.position.x.as_f32(), event.position.y.as_f32());
+        let crate::gestures::RightDragUpdate::Delta { mode, dx, dy } = update else {
+            return;
+        };
+        let events = match mode {
+            crate::gestures::RightDragMode::Seek => {
+                if dx == 0.0 {
+                    return;
+                }
+                self.controller
+                    .seek_relative(crate::gestures::right_drag_seek_secs(dx))
+            }
+            crate::gestures::RightDragMode::Brightness => {
+                if dy == 0.0 || !self.stage_has_video() {
+                    return;
+                }
+                self.controller
+                    .adjust_video_brightness(crate::gestures::right_drag_brightness_delta(dy))
+            }
+            crate::gestures::RightDragMode::Volume => {
+                if dy == 0.0 {
+                    return;
+                }
+                self.controller
+                    .adjust_volume(crate::gestures::right_drag_volume_delta(dy))
+            }
+        };
+        self.apply_and_show(events, cx);
+    }
+
+    pub(super) fn on_stage_right_up(
+        &mut self,
+        event: &gpui::MouseUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.stage_gestures.right_drag.is_pressed() {
+            return;
+        }
+        match self.stage_gestures.right_drag.end() {
+            crate::gestures::RightDragEnd::Click => {
+                self.open_context_menu(event.position, window, cx);
+            }
+            crate::gestures::RightDragEnd::Consumed => {
+                self.controls_visible = true;
+                self.last_mouse_activity = Instant::now();
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn hide_to_tray(&mut self, window: &mut Window, _cx: &mut Context<Self>) {
+        self.window_hidden_in_tray = true;
+        self.controls_visible = false;
+        window.minimize_window();
+    }
+
+    pub(crate) fn show_from_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.window_hidden_in_tray = false;
+        window.activate_window();
+        window.focus(&self.focus_handle, cx);
+        self.controls_visible = true;
+        self.last_mouse_activity = Instant::now();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_window_visibility(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.window_hidden_in_tray {
+            self.show_from_tray(window, cx);
+        } else {
+            self.hide_to_tray(window, cx);
         }
     }
 

@@ -11,9 +11,9 @@ use crossbeam_channel::Receiver;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, AppContext, Bounds, ClickEvent, Context, FocusHandle, FontWeight, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Render, RenderImage, ScrollDelta,
-    ScrollEvent, ScrollHandle, Size, StatefulInteractiveElement, Styled, Subscription, Window,
-    WindowAppearance, div, hsla, linear_color_stop, linear_gradient, point, px, rgba,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Render, RenderImage, ScrollEvent,
+    ScrollHandle, Size, StatefulInteractiveElement, Styled, Subscription, Window, WindowAppearance,
+    div, hsla, linear_color_stop, linear_gradient, point, px, rgba,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::input::InputState;
@@ -121,8 +121,20 @@ pub struct PlayerView {
     pub(crate) library_sort: LibrarySortBy,
     pub(crate) library_filter: gpui::Entity<InputState>,
     _library_filter_subscription: Subscription,
-    library_dirty: bool,
+    pub(crate) library_dirty: bool,
     pub(crate) library_scanning: bool,
+    // --- Library Watch, Grid, Gestures & Tray ---
+    pub(crate) library_grid: crate::library_grid::LibraryGridState,
+    pub(crate) library_tags: Vec<String>,
+    pub(crate) library_watched_uris: std::collections::HashSet<String>,
+    pub(crate) library_progress: std::collections::HashMap<String, f32>,
+    pub(crate) library_item_tags: std::collections::HashMap<String, Vec<String>>,
+    pub(crate) library_tag_input: gpui::Entity<InputState>,
+    _library_tag_input_subscription: Subscription,
+    pub(crate) stage_gestures: crate::gestures::StageGestures,
+    pub(crate) window_hidden_in_tray: bool,
+    last_notified_source: Option<String>,
+    last_watched_folders: Vec<PathBuf>,
     pub(crate) favorites: Vec<FavoriteEntry>,
     pub(crate) favorites_filter: gpui::Entity<InputState>,
     _favorites_filter_subscription: Subscription,
@@ -282,11 +294,33 @@ impl PlayerView {
                 cx.notify();
             },
         );
+        // --- Library Watch, Grid, Gestures & Tray ---
+        let library_tag_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(i18n::translate(initial_locale, Key::LibraryTagPlaceholder))
+        });
+        let library_tag_input_sub = cx.subscribe(
+            &library_tag_input,
+            |_this, _, _: &gpui_component::input::InputEvent, cx| {
+                cx.notify();
+            },
+        );
 
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
-            let _ = weak.update(cx, |this, _cx| this.shutdown(Some(window)));
-            true
+            weak.update(cx, |this, cx| {
+                if this.shut_down {
+                    return true;
+                }
+                if this.controller.config().appearance.close_to_tray {
+                    this.hide_to_tray(window, cx);
+                    false
+                } else {
+                    this.shutdown(Some(window));
+                    true
+                }
+            })
+            .unwrap_or(true)
         });
 
         // --- Profiles & Workflow ---
@@ -351,6 +385,18 @@ impl PlayerView {
             _library_filter_subscription: library_filter_sub,
             library_dirty: true,
             library_scanning: false,
+            // --- Library Watch, Grid, Gestures & Tray ---
+            library_grid: crate::library_grid::LibraryGridState::new(),
+            library_tags: Vec::new(),
+            library_watched_uris: std::collections::HashSet::new(),
+            library_progress: std::collections::HashMap::new(),
+            library_item_tags: std::collections::HashMap::new(),
+            library_tag_input,
+            _library_tag_input_subscription: library_tag_input_sub,
+            stage_gestures: crate::gestures::StageGestures::default(),
+            window_hidden_in_tray: false,
+            last_notified_source: None,
+            last_watched_folders: Vec::new(),
             favorites: Vec::new(),
             favorites_filter,
             _favorites_filter_subscription: favorites_filter_sub,
@@ -589,11 +635,27 @@ impl PlayerView {
                     .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                         this.on_stage_click(event, window, cx);
                     }))
+                    .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
+                        this.on_stage_scroll(event, window, cx);
+                    }))
+                    .on_pinch(cx.listener(|this, event: &gpui::PinchEvent, _, cx| {
+                        this.on_stage_pinch(event, cx);
+                    }))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(|this, event: &MouseDownEvent, window, cx| {
                             cx.stop_propagation();
-                            this.open_context_menu(event.position, window, cx);
+                            this.on_stage_right_down(event, window, cx);
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                        this.on_stage_mouse_move(event, window, cx);
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Right,
+                        cx.listener(|this, event: &gpui::MouseUpEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.on_stage_right_up(event, window, cx);
                         }),
                     )
                     .child(canvas)
@@ -680,11 +742,27 @@ impl PlayerView {
                     .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                         this.on_stage_click(event, window, cx);
                     }))
+                    .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
+                        this.on_stage_scroll(event, window, cx);
+                    }))
+                    .on_pinch(cx.listener(|this, event: &gpui::PinchEvent, _, cx| {
+                        this.on_stage_pinch(event, cx);
+                    }))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(|this, event: &MouseDownEvent, window, cx| {
                             cx.stop_propagation();
-                            this.open_context_menu(event.position, window, cx);
+                            this.on_stage_right_down(event, window, cx);
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                        this.on_stage_mouse_move(event, window, cx);
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Right,
+                        cx.listener(|this, event: &gpui::MouseUpEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.on_stage_right_up(event, window, cx);
                         }),
                     )
                     .child(audio_el)

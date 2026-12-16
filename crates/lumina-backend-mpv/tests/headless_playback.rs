@@ -1271,6 +1271,72 @@ fn phase5_av_controls_subtitle_styling_normalization_and_audio_devices() {
 }
 
 #[test]
+fn extra_mpv_options_apply_and_blocklist_protects_core_options() {
+    init_tracing();
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("extra-options.mp4");
+    generate_test_video(&video);
+
+    let mut config = Config::default();
+    config
+        .advanced
+        .extra_mpv_options
+        .insert("volume".into(), "37".into());
+    for (name, value) in [
+        ("vo", "null"),
+        ("vid", "no"),
+        ("idle", "no"),
+        ("keep-open", "no"),
+        ("osc", "yes"),
+        ("input-default-bindings", "yes"),
+        ("definitely-not-a-real-mpv-option", "1"),
+    ] {
+        config
+            .advanced
+            .extra_mpv_options
+            .insert(name.into(), value.into());
+    }
+
+    let mut engine_config = EngineConfig::from_config(&config);
+    engine_config.initial_viewport = (160, 90);
+    engine_config.force_software_renderer = true;
+    let backend = MpvBackend::spawn(engine_config).expect("spawn with extra mpv options");
+    let events = backend.subscribe_events();
+    let frame_rx = backend.subscribe_frames();
+
+    // The accepted volume override must reach libmpv at startup (37, not 100).
+    let volume_event = wait_for_event(
+        &events,
+        Duration::from_secs(5),
+        |event| matches!(event, PlaybackEvent::VolumeChanged { volume, .. } if (*volume - 37.0).abs() < 0.01),
+    );
+    assert!(
+        volume_event.is_some(),
+        "extra_mpv_options volume override should be applied at startup"
+    );
+
+    // Blocked `idle = no`/`vo = null`/`vid = no` options must not break the
+    // engine: media still loads and renders normally.
+    load(&backend, &video, None);
+    let loaded = wait_for_event(
+        &events,
+        Duration::from_secs(10),
+        |event| matches!(event, PlaybackEvent::MediaLoaded(metadata) if metadata.has_video),
+    )
+    .expect("MediaLoaded with blocklisted extra options present");
+    let _ = loaded;
+    let frame = wait_for_frame(&backend, &frame_rx, 0, Duration::from_secs(10))
+        .expect("frame rendered with blocklisted extra options present");
+    assert_frame_has_content(&frame, 160, 90);
+    backend.send_command(PlaybackCommand::Pause).unwrap();
+    backend.shutdown();
+}
+
+#[test]
 fn phase6_shaders_enhancements_visibility_sub_seek_languages_and_stats() {
     init_tracing();
     if !ffmpeg_available() {
