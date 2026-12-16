@@ -29,6 +29,8 @@ pub mod player;
 pub mod sidebar;
 pub mod stats_overlay;
 pub mod theme;
+// --- Subtitle Study Tools ---
+pub mod transcript_panel;
 pub mod video_canvas;
 
 pub use player::{MenuKind, PlayerView};

@@ -130,6 +130,9 @@ pub struct PlayerSnapshot {
     pub last_error: Option<String>,
     /// Whether the current media source is marked as a favorite.
     pub is_favorite: bool,
+    // --- Subtitle Study Tools ---
+    /// Sentence Repeat (`Alt+R`) is looping the active subtitle cue.
+    pub sentence_repeat: bool,
 }
 
 impl Default for PlayerSnapshot {
@@ -181,6 +184,8 @@ impl Default for PlayerSnapshot {
             metadata: None,
             last_error: None,
             is_favorite: false,
+            // --- Subtitle Study Tools ---
+            sentence_repeat: false,
         }
     }
 }

@@ -1060,6 +1060,9 @@ pub enum PlaybackCommand {
         audio: String,
         subtitle: String,
     },
+    // --- Subtitle Study Tools ---
+    /// Override the subtitle text codepage and reload external subtitles live.
+    SetSubtitleCodepage(String),
 }
 
 /// Events produced by a [`PlaybackBackend`].

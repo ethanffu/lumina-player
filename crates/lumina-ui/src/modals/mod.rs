@@ -46,6 +46,8 @@ mod settings_playback;
 mod settings_shortcuts;
 mod settings_stats;
 mod settings_subtitles;
+// --- Subtitle Study Tools ---
+mod subtitle_search;
 
 pub(crate) use dialogs::{
     render_bookmark_label, render_media_info, render_open_url, render_playlist_name,
@@ -59,6 +61,8 @@ pub(crate) use settings_playback::render_playback_tab;
 pub(crate) use settings_shortcuts::{ACTION_LABELS, render_shortcuts_tab};
 pub(crate) use settings_stats::render_stats_tab;
 pub(crate) use settings_subtitles::render_subtitles_tab;
+// --- Subtitle Study Tools ---
+pub(crate) use subtitle_search::{SubtitleSearchModal, render_subtitle_search};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PlaylistNamePurpose {
@@ -153,6 +157,12 @@ pub(crate) struct SettingsModal {
     pub confirm_reset_stats: bool,
     pub shortcut_inputs: Vec<(String, String, Entity<InputState>)>,
     pub _subscriptions: Vec<Subscription>,
+    // --- Subtitle Study Tools ---
+    pub subtitle_secondary_color: String,
+    pub subtitle_secondary_pos: u8,
+    pub subtitle_secondary_scale: f32,
+    pub subtitle_secondary_bold: bool,
+    pub opensubtitles_api_key_input: Entity<InputState>,
 }
 
 pub(crate) struct GlobalSearchModal {
@@ -176,6 +186,8 @@ pub(crate) enum ModalKind {
     GlobalSearch(GlobalSearchModal),
     MediaInfo,
     SaveShaderPreset(SaveShaderPresetModal),
+    // --- Subtitle Study Tools ---
+    SubtitleSearch(SubtitleSearchModal),
 }
 
 pub(crate) type Modal = ModalKind;
@@ -389,6 +401,8 @@ pub(crate) fn render_modal(view: &PlayerView, cx: &mut Context<PlayerView>) -> O
         Modal::GlobalSearch(modal) => render_global_search(view, modal, cx),
         Modal::MediaInfo => render_media_info(view, locale, palette, cx),
         Modal::SaveShaderPreset(modal) => render_save_shader_preset(view, modal, cx),
+        // --- Subtitle Study Tools ---
+        Modal::SubtitleSearch(modal) => render_subtitle_search(view, modal, cx),
     };
     let overlay = div()
         .id("lumina-modal-overlay")

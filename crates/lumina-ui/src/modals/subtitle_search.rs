@@ -1,0 +1,590 @@
+use super::*;
+
+use lumina_core::{
+    OpenSubtitlesResult, SubtitleSearchClient, filename_search_query, subtitle_download_dir,
+};
+
+pub(crate) struct SubtitleSearchModal {
+    pub query: Entity<InputState>,
+    pub language: Entity<InputState>,
+    pub results: Vec<OpenSubtitlesResult>,
+    pub selected: usize,
+    pub searching: bool,
+    pub downloading: Option<i64>,
+    pub has_searched: bool,
+    pub error: Option<String>,
+    pub _subscriptions: Vec<Subscription>,
+    pub _keystroke_subscription: Subscription,
+}
+
+pub(crate) fn render_subtitle_search(
+    view: &PlayerView,
+    modal: &SubtitleSearchModal,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    let locale = view.locale;
+    let palette = palette(cx, &view.controller.config().appearance);
+    let has_api_key = view
+        .controller
+        .config()
+        .subtitles
+        .opensubtitles_api_key
+        .as_deref()
+        .is_some_and(|key| !key.trim().is_empty());
+    let selected = modal.selected.min(modal.results.len().saturating_sub(1));
+
+    let inputs = div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .px(px(18.))
+        .pb(px(8.))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .child(Input::new(&modal.query).w_full().cleanable(true)),
+                )
+                .child(
+                    div()
+                        .w(px(170.))
+                        .child(Input::new(&modal.language).w_full().cleanable(true)),
+                )
+                .child(
+                    modal_button(
+                        "subtitle-search-run",
+                        if modal.searching {
+                            i18n::translate(locale, Key::SubtitleSearchSearching)
+                        } else {
+                            i18n::translate(locale, Key::Search)
+                        },
+                        true,
+                        palette,
+                    )
+                    .when(modal.searching, |el| el.opacity(0.6))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.submit_subtitle_search(window, cx);
+                    })),
+                ),
+        )
+        .when(!has_api_key, |el| {
+            el.child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(hsla(0.11, 0.9, 0.62, 1.0))
+                    .child(i18n::translate(locale, Key::SubtitleSearchNoApiKey)),
+            )
+        });
+
+    let content: AnyElement = if modal.searching {
+        div()
+            .flex()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .text_size(px(12.5))
+            .text_color(TEXT_MUTED)
+            .child(i18n::translate(locale, Key::SubtitleSearchSearching))
+            .into_any_element()
+    } else if let Some(error) = modal.error.as_ref() {
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(4.))
+            .p(px(20.))
+            .text_center()
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(DANGER)
+                    .child(error.clone()),
+            )
+            .into_any_element()
+    } else if !modal.has_searched {
+        div()
+            .flex()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .p(px(20.))
+            .text_center()
+            .text_size(px(12.))
+            .text_color(TEXT_MUTED)
+            .child(i18n::translate(locale, Key::SubtitleSearchReady))
+            .into_any_element()
+    } else if modal.results.is_empty() {
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(4.))
+            .p(px(20.))
+            .text_center()
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(TEXT)
+                    .child(i18n::translate(locale, Key::SubtitleSearchNoResults)),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(TEXT_MUTED)
+                    .child(i18n::translate(locale, Key::SubtitleSearchNoResultsHint)),
+            )
+            .into_any_element()
+    } else {
+        let rows = modal
+            .results
+            .iter()
+            .enumerate()
+            .map(|(index, result)| {
+                let is_selected = index == selected;
+                let downloading = modal.downloading == Some(result.file_id);
+                let rating = result
+                    .rating
+                    .map(|rating| format!("{rating:.1} ★"))
+                    .unwrap_or_else(|| "—".to_string());
+                div()
+                    .id(("subtitle-search-row", index))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(8.))
+                    .py(px(7.))
+                    .rounded_md()
+                    .cursor_pointer()
+                    .when(is_selected, |el| el.bg(palette.accent_soft_bg))
+                    .hover(move |style| style.bg(hsla(0.0, 0.0, 1.0, 0.08)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        if let Some(Modal::SubtitleSearch(modal)) = &mut this.modal {
+                            modal.selected = index;
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .px(px(6.))
+                            .py(px(1.))
+                            .rounded_md()
+                            .bg(palette.accent_soft_bg)
+                            .text_size(px(9.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(palette.accent)
+                            .child(result.language.to_uppercase()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .gap(px(1.))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(12.5))
+                                    .font_weight(if is_selected {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(TEXT)
+                                    .child(result.file_name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(10.5))
+                                    .text_color(TEXT_MUTED)
+                                    .child(format!(
+                                        "{} · {}",
+                                        rating,
+                                        locale.fmt(
+                                            Key::SubtitleSearchDownloads,
+                                            &[&result.download_count.to_string()]
+                                        )
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(11.))
+                            .text_color(if downloading || is_selected {
+                                palette.accent
+                            } else {
+                                TEXT_MUTED
+                            })
+                            .child(if downloading {
+                                i18n::translate(locale, Key::SubtitleSearchDownloading).to_string()
+                            } else if is_selected {
+                                i18n::translate(locale, Key::SubtitleSearchDownload).to_string()
+                            } else {
+                                String::new()
+                            }),
+                    )
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>();
+        div()
+            .id("subtitle-search-results")
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .px(px(14.))
+            .children(rows)
+            .into_any_element()
+    };
+
+    let body = div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h(px(0.))
+        .child(inputs)
+        .when(!modal.results.is_empty() && !modal.searching, |el| {
+            el.child(
+                div()
+                    .px(px(18.))
+                    .pb(px(4.))
+                    .text_size(px(10.5))
+                    .text_color(TEXT_MUTED)
+                    .child(locale.fmt(
+                        Key::SubtitleSearchResultsCount,
+                        &[&modal.results.len().to_string()],
+                    )),
+            )
+        })
+        .child(content)
+        .into_any_element();
+
+    let footer = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.))
+        .child(
+            div()
+                .text_size(px(10.5))
+                .text_color(TEXT_MUTED)
+                .child(i18n::translate(locale, Key::SubtitleSearchSelectHint)),
+        )
+        .child(div().ml_auto())
+        .child(
+            modal_button(
+                "subtitle-search-close",
+                i18n::translate(locale, Key::Close),
+                false,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.close_modal(window, cx);
+            })),
+        )
+        .child(
+            modal_button(
+                "subtitle-search-download",
+                i18n::translate(locale, Key::SubtitleSearchDownload),
+                true,
+                palette,
+            )
+            .when(
+                modal.results.is_empty() || modal.downloading.is_some(),
+                |el| el.opacity(0.5),
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.download_selected_subtitle(window, cx);
+            })),
+        )
+        .into_any_element();
+
+    modal_shell(
+        i18n::translate(locale, Key::SubtitleSearchTitle),
+        Some(i18n::translate(locale, Key::SubtitleSearchSubtitle)),
+        660.0,
+        Some(540.0),
+        body,
+        footer,
+        palette,
+    )
+}
+
+impl PlayerView {
+    pub(crate) fn open_subtitle_search_modal(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_menu = None;
+        self.context_menu = None;
+        let locale = self.locale;
+        let snapshot = self.controller.snapshot();
+        let initial_query = snapshot
+            .source
+            .as_ref()
+            .and_then(|source| source.local_path())
+            .map(filename_search_query)
+            .filter(|query| !query.is_empty())
+            .unwrap_or_else(|| snapshot.title.clone());
+        let query_placeholder = i18n::translate(locale, Key::SubtitleSearchQueryPlaceholder);
+        let query = cx.new(|cx| {
+            let state = InputState::new(window, cx).placeholder(query_placeholder);
+            if initial_query.is_empty() {
+                state
+            } else {
+                state.default_value(initial_query)
+            }
+        });
+        let language_placeholder = i18n::translate(locale, Key::SubtitleSearchLanguagePlaceholder);
+        let language = cx.new(|cx| InputState::new(window, cx).placeholder(language_placeholder));
+        let mut subscriptions = Vec::new();
+        subscriptions.push(cx.subscribe_in(
+            &query,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    this.submit_subtitle_search(window, cx);
+                }
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            },
+        ));
+        subscriptions.push(cx.subscribe(&language, |_this, _, _: &InputEvent, cx| cx.notify()));
+        let weak = cx.weak_entity();
+        let keystroke_subscription = cx.intercept_keystrokes(move |event, window, cx| {
+            let key = event.keystroke.key.as_str();
+            if !matches!(key, "up" | "down" | "enter" | "escape" | "esc") {
+                return;
+            }
+            let handled = weak
+                .update(cx, |this, cx| {
+                    if !matches!(this.modal, Some(Modal::SubtitleSearch(_))) {
+                        return false;
+                    }
+                    match key {
+                        "escape" | "esc" => {
+                            this.close_modal(window, cx);
+                            true
+                        }
+                        "up" => {
+                            if let Some(Modal::SubtitleSearch(modal)) = &mut this.modal {
+                                modal.selected = modal.selected.saturating_sub(1);
+                            }
+                            cx.notify();
+                            true
+                        }
+                        "down" => {
+                            if let Some(Modal::SubtitleSearch(modal)) = &mut this.modal
+                                && !modal.results.is_empty()
+                            {
+                                modal.selected = (modal.selected + 1).min(modal.results.len() - 1);
+                            }
+                            cx.notify();
+                            true
+                        }
+                        "enter" => {
+                            let has_results = matches!(
+                                &this.modal,
+                                Some(Modal::SubtitleSearch(modal))
+                                    if !modal.results.is_empty()
+                                        && !modal.searching
+                                        && modal.downloading.is_none()
+                            );
+                            if has_results {
+                                this.download_selected_subtitle(window, cx);
+                            } else {
+                                this.submit_subtitle_search(window, cx);
+                            }
+                            true
+                        }
+                        _ => false,
+                    }
+                })
+                .unwrap_or(false);
+            if handled {
+                cx.stop_propagation();
+            }
+        });
+        self.modal = Some(Modal::SubtitleSearch(SubtitleSearchModal {
+            query: query.clone(),
+            language,
+            results: Vec::new(),
+            selected: 0,
+            searching: false,
+            downloading: None,
+            has_searched: false,
+            error: None,
+            _subscriptions: subscriptions,
+            _keystroke_subscription: keystroke_subscription,
+        }));
+        query.update(cx, |state, cx| state.focus(window, cx));
+        cx.notify();
+    }
+
+    pub(crate) fn submit_subtitle_search(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Modal::SubtitleSearch(modal)) = self.modal.as_ref() else {
+            return;
+        };
+        if modal.searching {
+            return;
+        }
+        let query = modal.query.read(cx).value().trim().to_string();
+        let language = modal.language.read(cx).value().trim().to_string();
+        let Some(api_key) = self
+            .controller
+            .config()
+            .subtitles
+            .opensubtitles_api_key
+            .clone()
+            .map(|key| key.trim().to_string())
+            .filter(|key| !key.is_empty())
+        else {
+            if let Some(Modal::SubtitleSearch(modal)) = &mut self.modal {
+                modal.error =
+                    Some(i18n::translate(self.locale, Key::SubtitleSearchNoApiKey).to_string());
+            }
+            cx.notify();
+            return;
+        };
+        let media_path = self
+            .controller
+            .snapshot()
+            .source
+            .as_ref()
+            .and_then(|source| source.local_path().map(|path| path.to_path_buf()));
+        if query.is_empty() && language.is_empty() && media_path.is_none() {
+            return;
+        }
+        if let Some(Modal::SubtitleSearch(modal)) = &mut self.modal {
+            modal.searching = true;
+            modal.error = None;
+            modal.selected = 0;
+        }
+        cx.notify();
+        let locale = self.locale;
+        let languages = (!language.is_empty()).then_some(language);
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let client = SubtitleSearchClient::new(api_key);
+                    client.search_for_media(media_path.as_deref(), &query, languages)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(Modal::SubtitleSearch(modal)) = &mut this.modal {
+                    modal.searching = false;
+                    modal.has_searched = true;
+                    match result {
+                        Ok(results) => {
+                            modal.results = results;
+                            modal.selected = 0;
+                            modal.error = None;
+                        }
+                        Err(err) => {
+                            modal.error =
+                                Some(locale.fmt(Key::SubtitleSearchFailed, &[&err.to_string()]));
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn download_selected_subtitle(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Modal::SubtitleSearch(modal)) = self.modal.as_ref() else {
+            return;
+        };
+        if modal.downloading.is_some() || modal.results.is_empty() {
+            return;
+        }
+        let selected = modal.selected.min(modal.results.len() - 1);
+        let Some(result) = modal.results.get(selected).cloned() else {
+            return;
+        };
+        let Some(api_key) = self
+            .controller
+            .config()
+            .subtitles
+            .opensubtitles_api_key
+            .clone()
+            .map(|key| key.trim().to_string())
+            .filter(|key| !key.is_empty())
+        else {
+            if let Some(Modal::SubtitleSearch(modal)) = &mut self.modal {
+                modal.error =
+                    Some(i18n::translate(self.locale, Key::SubtitleSearchNoApiKey).to_string());
+            }
+            cx.notify();
+            return;
+        };
+        let media_path = self
+            .controller
+            .snapshot()
+            .source
+            .as_ref()
+            .and_then(|source| source.local_path().map(|path| path.to_path_buf()));
+        let destination_dir = subtitle_download_dir(media_path.as_deref());
+        if let Some(Modal::SubtitleSearch(modal)) = &mut self.modal {
+            modal.downloading = Some(result.file_id);
+            modal.error = None;
+        }
+        cx.notify();
+        let locale = self.locale;
+        cx.spawn_in(window, async move |this, cx| {
+            let download_result = cx
+                .background_executor()
+                .spawn(async move {
+                    let client = SubtitleSearchClient::new(api_key);
+                    client.download_to(&result, &destination_dir)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| match download_result {
+                Ok(path) => {
+                    if let Some(Modal::SubtitleSearch(modal)) = &mut this.modal {
+                        modal.downloading = None;
+                    }
+                    this.close_modal(window, cx);
+                    let events = this.controller.add_external_subtitle(path);
+                    this.apply_and_show(events, cx);
+                }
+                Err(err) => {
+                    if let Some(Modal::SubtitleSearch(modal)) = &mut this.modal {
+                        modal.downloading = None;
+                        modal.error = Some(
+                            locale.fmt(Key::SubtitleSearchDownloadFailed, &[&err.to_string()]),
+                        );
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+}
