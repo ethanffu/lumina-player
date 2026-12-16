@@ -3581,10 +3581,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "crossbeam-channel",
  "gpui",
  "gpui-component",
  "gpui-kit-assets",
  "gpui_platform",
+ "libc",
  "lumina-backend-mpv",
  "lumina-core",
  "lumina-platform",
@@ -3620,6 +3622,7 @@ dependencies = [
  "directories",
  "encoding_rs",
  "image",
+ "libc",
  "lofty",
  "rusqlite",
  "serde",
@@ -3636,6 +3639,7 @@ name = "lumina-platform"
 version = "0.1.0"
 dependencies = [
  "crossbeam-channel",
+ "libc",
  "lumina-core",
  "mpris-server",
  "notify",

@@ -228,6 +228,7 @@ impl PlayerView {
         self.pre_mini_sidebar = self.sidebar_visible;
         self.pre_mini_always_on_top = self.always_on_top;
         self.sidebar_visible = false;
+        self.clear_library_thumbnails(window);
         self.open_menu = None;
         self.context_menu = None;
         self.show_stats = false;
@@ -380,7 +381,7 @@ impl PlayerView {
         path: String,
         cx: &mut Context<Self>,
     ) {
-        self.library_scanning = true;
+        self.library_scan_count = self.library_scan_count.saturating_add(1);
         cx.notify();
         let fingerprints = self.controller.folder_fingerprints(folder_id);
         cx.spawn(async move |this, cx| {
@@ -389,7 +390,7 @@ impl PlayerView {
                 .spawn(async move { scan_library_folder(Path::new(&path), &fingerprints) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.library_scanning = false;
+                this.library_scan_count = this.library_scan_count.saturating_sub(1);
                 let locale = this.locale;
                 match result {
                     Ok(items) => {
@@ -408,6 +409,12 @@ impl PlayerView {
                             locale.fmt(Key::FolderScanFailed, &[&err.to_string()]),
                             Instant::now(),
                         );
+                    }
+                }
+                if this.library_scan_count == 0 && !this.library_pending_rescans.is_empty() {
+                    let pending: Vec<i64> = this.library_pending_rescans.drain().collect();
+                    for folder_id in pending {
+                        this.rescan_library_folder(folder_id, cx);
                     }
                 }
                 cx.notify();
@@ -881,11 +888,8 @@ impl PlayerView {
         let snapshot_has_video = self.controller.snapshot().has_video;
         let thumbnails_enabled = self.controller.config().seek_thumbnails;
         if (!thumbnails_enabled || !snapshot_has_video)
-            && (self.seek_hover.is_some()
-                || self.hover_thumbnail.is_some()
-                || self.hover_thumbnail_request_key.is_some())
+            && (self.hover_thumbnail.is_some() || self.hover_thumbnail_request_key.is_some())
         {
-            self.seek_hover = None;
             self.hover_thumbnail_request_key = None;
             self.clear_hover_thumbnail(window);
             self.thumbnail_service.cancel_pending();
@@ -1025,7 +1029,6 @@ impl PlayerView {
         self.pump_library_grid(window, cx);
 
         // 9. Mirror state to OS integrations (MPRIS2 / idle inhibitor).
-        self.sync_library_watcher();
         if let Some(platform) = &mut self.platform {
             let artist = self
                 .audio_metadata
@@ -1106,6 +1109,16 @@ impl PlayerView {
             return;
         }
         // --- Library Watch, Grid, Gestures & Tray ---
+        if matches!(
+            &command,
+            PlatformCommand::Raise | PlatformCommand::OpenPaths { .. }
+        ) {
+            if self.window_hidden_in_tray {
+                self.show_from_tray(window, cx);
+            } else {
+                cx.activate(true);
+            }
+        }
         match command {
             PlatformCommand::LibraryFolderChanged(path) => {
                 if !self.controller.config().library_auto_watch {
@@ -1124,7 +1137,9 @@ impl PlayerView {
                             || path.starts_with(&folder_path)
                     });
                 if let Some(folder) = target {
-                    if !self.library_scanning {
+                    if self.library_scan_count > 0 {
+                        self.library_pending_rescans.insert(folder.id);
+                    } else {
                         self.rescan_library_folder(folder.id, cx);
                     }
                     self.library_dirty = true;
@@ -1297,23 +1312,24 @@ impl PlayerView {
 
         if media_sources.is_empty() {
             // --- Video Crop, Export & Danmaku ---
-            if !danmaku_paths.is_empty() {
-                self.apply_and_show(events, cx);
-                if had_source {
-                    for path in danmaku_paths {
-                        self.load_danmaku_from_path(path, cx);
-                    }
-                } else {
-                    self.osd.show(
-                        i18n::translate(self.locale, Key::OpenMediaBeforeDanmaku),
-                        Instant::now(),
-                    );
-                    self.controls_visible = true;
-                    cx.notify();
-                }
-                return;
+            let had_danmaku = !danmaku_paths.is_empty();
+            if had_danmaku && !had_source {
+                self.osd.show(
+                    i18n::translate(self.locale, Key::OpenMediaBeforeDanmaku),
+                    Instant::now(),
+                );
+                self.controls_visible = true;
+                cx.notify();
             }
             if subtitles.is_empty() {
+                if had_danmaku {
+                    self.apply_and_show(events, cx);
+                    if had_source {
+                        for path in danmaku_paths {
+                            self.load_danmaku_from_path(path, cx);
+                        }
+                    }
+                }
                 return;
             }
             if had_source {
@@ -1325,6 +1341,13 @@ impl PlayerView {
                     i18n::translate(self.locale, Key::OpenMediaBeforeSubtitles).to_string(),
                 ));
             }
+            self.apply_and_show(events, cx);
+            if had_danmaku && had_source {
+                for path in danmaku_paths {
+                    self.load_danmaku_from_path(path, cx);
+                }
+            }
+            return;
         } else if let Some((first, rest)) = media_sources.split_first() {
             if subtitles.is_empty() {
                 events.extend(self.controller.open_source(first.clone()));
@@ -1391,7 +1414,7 @@ impl PlayerView {
             self.library_grid.shutdown(None);
         }
         // --- Video Crop, Export & Danmaku ---
-        if let Some(cancel) = self.active_export_cancel.take() {
+        for cancel in self.active_export_cancels.drain(..) {
             cancel.store(true, std::sync::atomic::Ordering::SeqCst);
         }
         self.thumbnail_service.shutdown();

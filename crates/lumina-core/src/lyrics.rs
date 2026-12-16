@@ -84,6 +84,44 @@ impl Lyrics {
     }
 }
 
+fn rewrite_offset_tags_in_line(
+    line: &str,
+    replacement: &str,
+    replaced: &mut bool,
+) -> (String, bool) {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    let mut removed_duplicate = false;
+    while let Some(open) = rest.find('[') {
+        out.push_str(&rest[..open]);
+        let after_open = &rest[open + 1..];
+        if let Some(close) = after_open.find(']') {
+            let tag_body = &after_open[..close];
+            if let Some((key, _)) = tag_body.split_once(':')
+                && key.trim().eq_ignore_ascii_case("offset")
+            {
+                if !*replaced {
+                    out.push_str(replacement);
+                    *replaced = true;
+                } else {
+                    removed_duplicate = true;
+                }
+                rest = &after_open[close + 1..];
+                continue;
+            }
+            out.push('[');
+            out.push_str(tag_body);
+            out.push(']');
+            rest = &after_open[close + 1..];
+        } else {
+            out.push('[');
+            rest = after_open;
+        }
+    }
+    out.push_str(rest);
+    (out, removed_duplicate)
+}
+
 /// Rewrite or insert the LRC `[offset:ms]` metadata tag in `raw`.
 pub fn update_lrc_offset_tag(raw: &str, offset_secs: f64) -> String {
     let offset = if offset_secs.is_finite() {
@@ -103,22 +141,11 @@ pub fn update_lrc_offset_tag(raw: &str, offset_secs: f64) -> String {
     let mut lines = Vec::new();
     let mut replaced = false;
     for line in raw.lines() {
-        let trimmed = line.trim_start();
-        if !replaced && let Some(after_open) = trimmed.strip_prefix('[') {
-            if let Some(end) = after_open.find(']') {
-                let tag_body = &after_open[..end];
-                if let Some((key, _)) = tag_body.split_once(':')
-                    && key.trim().eq_ignore_ascii_case("offset")
-                {
-                    let indent = &line[..line.len() - trimmed.len()];
-                    let remainder = &after_open[end + 1..];
-                    lines.push(format!("{indent}{tag}{remainder}"));
-                    replaced = true;
-                    continue;
-                }
-            }
+        let (rewritten, removed_duplicate) = rewrite_offset_tags_in_line(line, &tag, &mut replaced);
+        if removed_duplicate && rewritten.trim().is_empty() {
+            continue;
         }
-        lines.push(line.to_string());
+        lines.push(rewritten);
     }
     if !replaced {
         lines.insert(0, tag);
@@ -249,14 +276,15 @@ fn parse_timestamp_tag(tag: &str) -> Option<f64> {
             return None;
         }
         let mut scale = 1.0f64;
-        for ch in fraction_text.chars() {
+        for ch in fraction_text.chars().take(9) {
             let digit = ch.to_digit(10)? as f64;
             fraction = fraction * 10.0 + digit;
             scale *= 10.0;
         }
         fraction /= scale;
     }
-    Some(minutes as f64 * 60.0 + seconds as f64 + fraction)
+    let total = minutes as f64 * 60.0 + seconds as f64 + fraction;
+    total.is_finite().then_some(total)
 }
 
 fn is_only_metadata_tags(line: &str) -> bool {
@@ -284,6 +312,7 @@ struct TimestampedLine {
 
 /// Parse an LRC document (or plain unsynced text) into [`Lyrics`].
 pub fn parse_lrc(raw: &str, source: LyricsSource) -> Option<Lyrics> {
+    let raw = raw.strip_prefix('\u{feff}').unwrap_or(raw);
     let mut offset_secs = 0.0f64;
     let mut timestamped: Vec<TimestampedLine> = Vec::new();
     let mut plain: Vec<String> = Vec::new();
@@ -606,5 +635,47 @@ mod tests {
         assert_eq!(embedded.source, LyricsSource::EmbeddedTag);
         assert_eq!(embedded.lines[0].text, "Embedded line");
         assert!(load_lyrics_for_audio(&audio2, None).is_none());
+    }
+    #[test]
+    fn parse_timestamp_caps_fraction_digits_and_rejects_non_finite() {
+        let raw = format!("[00:01.1{}]text\n", "0".repeat(310));
+        let lyrics = parse_lrc(&raw, LyricsSource::ManualFile).unwrap();
+        assert_eq!(lyrics.lines.len(), 1);
+        assert!(lyrics.lines[0].time_secs.is_finite());
+        assert!((lyrics.lines[0].time_secs - 1.1).abs() < 1e-9);
+        assert_eq!(parse_timestamp_tag("01:02.3"), Some(62.3));
+        assert!(parse_timestamp_tag(&format!("00:01.{}", "9".repeat(400))).is_some());
+    }
+
+    #[test]
+    fn parse_lrc_strips_utf8_bom() {
+        let lyrics = parse_lrc(
+            "\u{feff}[00:01.00]First\n[00:02.00]Second",
+            LyricsSource::EmbeddedTag,
+        )
+        .unwrap();
+        assert_eq!(lyrics.lines.len(), 2);
+        assert_eq!(lyrics.lines[0].text, "First");
+        assert_eq!(lyrics.lines[0].time_secs, 1.0);
+        let offset = parse_lrc(
+            "\u{feff}[offset:+500]\n[00:01.00]Hi",
+            LyricsSource::ManualFile,
+        )
+        .unwrap();
+        assert!((offset.offset_secs - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn update_offset_replaces_inline_and_removes_duplicate_tags() {
+        let raw = "[ti:Song][offset:+100]\n[offset:+200]\n[00:01.00]Hi\n";
+        let updated = update_lrc_offset_tag(raw, 0.5);
+        assert_eq!(updated.matches("[offset:").count(), 1, "{updated}");
+        assert!(updated.contains("[offset:+500]"));
+        assert!(!updated.contains("[offset:+100]"));
+        assert!(!updated.contains("[offset:+200]"));
+        let parsed = parse_lrc(&updated, LyricsSource::ManualFile).unwrap();
+        assert!((parsed.offset_secs - 0.5).abs() < 1e-9);
+        assert_eq!(parsed.lines.len(), 1);
+        assert_eq!(parsed.lines[0].time_secs, 1.0);
     }
 }

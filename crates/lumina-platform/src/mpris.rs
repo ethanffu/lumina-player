@@ -122,6 +122,27 @@ impl MprisState {
     }
 }
 
+const SEEK_JUMP_THRESHOLD_SECS: f64 = 2.0;
+
+/// True when both states describe the same track.
+pub(crate) fn same_track(previous: &MprisState, next: &MprisState) -> bool {
+    previous.source == next.source && previous.title == next.title
+}
+
+/// True when playback jumped on the same track beyond expected playback drift.
+pub(crate) fn is_seek_jump(previous: &MprisState, next: &MprisState, elapsed_secs: f64) -> bool {
+    if !same_track(previous, next) {
+        return false;
+    }
+    let expected_drift = if previous.playback_status == PlaybackStatus::Playing {
+        elapsed_secs.max(0.0) * previous.speed.max(0.0)
+    } else {
+        0.0
+    };
+    let expected_position = previous.position_secs + expected_drift;
+    (next.position_secs - expected_position).abs() > SEEK_JUMP_THRESHOLD_SECS
+}
+
 /// Map a core playback status to the MPRIS enum (idle/loading/stopped -> Stopped).
 pub fn mpris_playback_status(status: PlaybackStatus) -> MprisPlaybackStatus {
     match status {
@@ -206,10 +227,10 @@ pub fn build_metadata(state: &MprisState) -> Metadata {
 }
 
 enum MprisUpdate {
-    State(MprisState),
+    State { state: MprisState, seeked: bool },
 }
 
-async fn apply_state(player: &Player, state: &MprisState) -> ZbusResult<()> {
+async fn apply_state(player: &Player, state: &MprisState, seeked: bool) -> ZbusResult<()> {
     player
         .set_playback_status(mpris_playback_status(state.playback_status))
         .await?;
@@ -233,6 +254,9 @@ async fn apply_state(player: &Player, state: &MprisState) -> ZbusResult<()> {
     player.set_can_pause(true).await?;
     player.set_can_seek(state.duration_secs > 0.0).await?;
     player.set_position(secs_to_time(state.position_secs));
+    if seeked {
+        player.seeked(secs_to_time(state.position_secs)).await?;
+    }
     Ok(())
 }
 
@@ -312,8 +336,8 @@ impl MprisService {
                                 break;
                             }
                             update = update_rx.recv() => match update {
-                                Some(MprisUpdate::State(state)) => {
-                                    if let Err(err) = apply_state(&player, &state).await {
+                                Some(MprisUpdate::State { state, seeked }) => {
+                                    if let Err(err) = apply_state(&player, &state, seeked).await {
                                         tracing::debug!(%err, "MPRIS state update failed");
                                     }
                                 }
@@ -346,8 +370,12 @@ impl MprisService {
 
     /// Queue a state update (coalesced by the service thread).
     pub fn update(&self, state: MprisState) {
+        self.update_with_seek(state, false);
+    }
+
+    pub(crate) fn update_with_seek(&self, state: MprisState, seeked: bool) {
         if let Some(tx) = &self.update_tx {
-            let _ = tx.send(MprisUpdate::State(state));
+            let _ = tx.send(MprisUpdate::State { state, seeked });
         }
     }
 
@@ -363,6 +391,13 @@ impl MprisService {
 impl Drop for MprisService {
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+fn set_position_is_for_current_track(current: Option<TrackId>, requested: &TrackId) -> bool {
+    match current {
+        Some(current) => current == *requested,
+        None => *requested == TrackId::NO_TRACK,
     }
 }
 
@@ -393,7 +428,11 @@ fn connect_commands(player: &Player, commands: Sender<PlatformCommand>) {
     }
     {
         let commands = commands.clone();
-        player.connect_set_position(move |_, _track_id: &TrackId, position: Time| {
+        player.connect_set_position(move |player, track_id: &TrackId, position: Time| {
+            let current = player.metadata().trackid();
+            if !set_position_is_for_current_track(current, track_id) {
+                return;
+            }
             let _ = commands.send(PlatformCommand::SetPositionMicros(position.as_micros()));
         });
     }
@@ -586,5 +625,61 @@ mod tests {
         assert_eq!(secs_to_time(f64::NAN), Time::ZERO);
         assert_eq!(secs_to_time(0.0), Time::ZERO);
         assert_eq!(secs_to_time(1.5).as_micros(), 1_500_000);
+    }
+
+    #[test]
+    fn seek_jumps_on_the_same_track_are_detected_beyond_expected_drift() {
+        let playlist = Playlist::new();
+        let base = MprisState::from_snapshot(&snapshot(), &playlist);
+
+        let mut drifted = base.clone();
+        drifted.position_secs += 1.0;
+        assert!(!is_seek_jump(&base, &drifted, 1.0));
+
+        let mut seeked = base.clone();
+        seeked.position_secs += 30.0;
+        assert!(is_seek_jump(&base, &seeked, 1.0));
+
+        let mut accelerated = base.clone();
+        accelerated.speed = 2.0;
+        let mut expected_drift = accelerated.clone();
+        expected_drift.position_secs += 4.0;
+        assert!(!is_seek_jump(&accelerated, &expected_drift, 2.0));
+        assert!(is_seek_jump(&accelerated, &expected_drift, 0.5));
+
+        let mut paused = base.clone();
+        paused.playback_status = PlaybackStatus::Paused;
+        let mut paused_advanced = paused.clone();
+        paused_advanced.position_secs += 5.0;
+        assert!(is_seek_jump(&paused, &paused_advanced, 5.0));
+
+        let mut other_track = seeked.clone();
+        other_track.title = "Other".into();
+        assert!(!is_seek_jump(&base, &other_track, 1.0));
+    }
+
+    #[test]
+    fn set_position_requires_matching_track_id() {
+        let playlist = Playlist::new();
+        let state = MprisState::from_snapshot(&snapshot(), &playlist);
+        let current = track_id_for(&state);
+        let mut other_state = state.clone();
+        other_state.title = "Other".into();
+        let other = track_id_for(&other_state);
+
+        assert!(set_position_is_for_current_track(
+            Some(current.clone()),
+            &current
+        ));
+        assert!(!set_position_is_for_current_track(
+            Some(current.clone()),
+            &other
+        ));
+        assert!(!set_position_is_for_current_track(
+            Some(current),
+            &TrackId::NO_TRACK
+        ));
+        assert!(set_position_is_for_current_track(None, &TrackId::NO_TRACK));
+        assert!(!set_position_is_for_current_track(None, &other));
     }
 }

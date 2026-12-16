@@ -447,7 +447,7 @@ pub(crate) fn render_context_menu(
         t(Key::CtxPlaylistSidebar),
         shortcut_hint(view, "toggle_sidebar"),
         cx,
-        |this, _window, cx| this.toggle_sidebar(cx),
+        |this, window, cx| this.toggle_sidebar(window, cx),
     ));
     rows.push(context_item(
         "ctx-settings",
@@ -474,6 +474,7 @@ pub(crate) fn render_context_menu(
         .border_color(palette.accent_border)
         .shadow_2xl()
         .occlude()
+        .on_scroll(|_, _, cx| cx.stop_propagation())
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),

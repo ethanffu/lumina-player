@@ -370,11 +370,29 @@ impl PlayerView {
                 InputEvent::PressEnter { .. } => {
                     this.submit_subtitle_search(window, cx);
                 }
-                InputEvent::Change => cx.notify(),
+                InputEvent::Change => {
+                    if let Some(Modal::SubtitleSearch(modal)) = &mut this.modal {
+                        modal.results.clear();
+                        modal.selected = 0;
+                        modal.has_searched = false;
+                        modal.error = None;
+                    }
+                    cx.notify();
+                }
                 _ => {}
             },
         ));
-        subscriptions.push(cx.subscribe(&language, |_this, _, _: &InputEvent, cx| cx.notify()));
+        subscriptions.push(cx.subscribe(&language, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                if let Some(Modal::SubtitleSearch(modal)) = &mut this.modal {
+                    modal.results.clear();
+                    modal.selected = 0;
+                    modal.has_searched = false;
+                    modal.error = None;
+                }
+            }
+            cx.notify();
+        }));
         let weak = cx.weak_entity();
         let keystroke_subscription = cx.intercept_keystrokes(move |event, window, cx| {
             let key = event.keystroke.key.as_str();

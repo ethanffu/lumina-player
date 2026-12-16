@@ -1,7 +1,10 @@
+use std::ffi::{CString, c_char, c_int, c_void};
 use std::path::Path;
+use std::ptr;
 use std::time::{Duration, Instant};
 
 use libmpv2::Mpv;
+use libmpv2_sys as sys;
 use lumina_core::{
     AudioChannelMix, AudioEqualizer, AudioNormalization, EQ_BAND_FREQS, GaplessAudioMode,
     NetworkConfig, PlaybackEvent, ReplayGainMode, ScreenshotMode, VideoAdjustments, VideoCropMode,
@@ -13,21 +16,25 @@ use super::commands::report_command_result;
 use super::{EngineState, EventHub, Renderer};
 use crate::frame::{FrameExchange, VideoFrame};
 
-fn escape_list_value(value: &str) -> String {
-    let mut escaped = String::with_capacity(value.len());
-    for ch in value.chars() {
-        match ch {
-            '\\' => escaped.push_str("\\\\"),
-            ',' => escaped.push_str("\\,"),
-            '\r' | '\n' => escaped.push(' '),
-            other => escaped.push(other),
-        }
-    }
-    escaped
+/// Encode a value for mpv's comma-separated `script-opts` key/value list with
+/// mpv's `%<byte-length>%<value>` length-prefix syntax. This preserves commas
+/// and backslashes verbatim; mpv does not unescape backslash sequences in
+/// `script-opts` values.
+fn encode_script_opt_value(value: &str) -> String {
+    let sanitized: String = value
+        .chars()
+        .map(|ch| match ch {
+            '\r' | '\n' => ' ',
+            other => other,
+        })
+        .collect();
+    format!("%{}%{}", sanitized.len(), sanitized)
 }
 
-/// Build the libmpv options derived from [`NetworkConfig`]. Values are never
-/// logged by callers because they may contain proxy credentials or headers.
+/// Build the libmpv string options derived from [`NetworkConfig`].
+/// `http-header-fields` is applied separately as an `MPV_FORMAT_NODE_ARRAY`
+/// by [`apply_http_header_fields`]. Values are never logged by callers because
+/// they may contain proxy credentials or headers.
 pub(super) fn network_options(network: &NetworkConfig) -> Vec<(&'static str, String)> {
     let binary = detect_ytdl_binary(network.ytdl_path.as_deref());
     let ytdl_enabled = network.ytdl_enabled && binary.is_some();
@@ -35,18 +42,13 @@ pub(super) fn network_options(network: &NetworkConfig) -> Vec<(&'static str, Str
         match &binary {
             Some(path) => format!(
                 "ytdl_hook-ytdl_path={}",
-                escape_list_value(&path.to_string_lossy())
+                encode_script_opt_value(&path.to_string_lossy())
             ),
             None => String::new(),
         }
     } else {
         String::new()
     };
-    let header_fields = build_mpv_http_headers(network)
-        .iter()
-        .map(|field| escape_list_value(field))
-        .collect::<Vec<_>>()
-        .join(",");
     vec![
         ("ytdl", if ytdl_enabled { "yes" } else { "no" }.to_string()),
         (
@@ -58,11 +60,77 @@ pub(super) fn network_options(network: &NetworkConfig) -> Vec<(&'static str, Str
         ("http-proxy", network.proxy.clone().unwrap_or_default()),
         ("user-agent", network.user_agent.clone().unwrap_or_default()),
         ("referrer", network.referrer.clone().unwrap_or_default()),
-        ("http-header-fields", header_fields),
         ("cache", "auto".to_string()),
         ("demuxer-max-bytes", format!("{}MiB", network.cache_max_mib)),
         ("demuxer-readahead-secs", network.readahead_secs.to_string()),
     ]
+}
+
+pub(super) fn set_http_header_fields(mpv: &Mpv, headers: &[String]) -> Result<(), String> {
+    let c_headers = headers
+        .iter()
+        .map(|header| {
+            CString::new(header.as_str()).map_err(|_| "HTTP header contains a NUL byte".to_string())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut values: Vec<sys::mpv_node> = c_headers
+        .iter()
+        .map(|header| sys::mpv_node {
+            u: sys::mpv_node__bindgen_ty_1 {
+                string: header.as_ptr() as *mut c_char,
+            },
+            format: sys::mpv_format_MPV_FORMAT_STRING,
+        })
+        .collect();
+    let mut list = sys::mpv_node_list {
+        num: values.len() as c_int,
+        values: if values.is_empty() {
+            ptr::null_mut()
+        } else {
+            values.as_mut_ptr()
+        },
+        keys: ptr::null_mut(),
+    };
+    let mut node = sys::mpv_node {
+        u: sys::mpv_node__bindgen_ty_1 {
+            list: &mut list as *mut sys::mpv_node_list,
+        },
+        format: sys::mpv_format_MPV_FORMAT_NODE_ARRAY,
+    };
+    // SAFETY: `mpv.ctx` is valid, the property name is NUL-terminated, and the
+    // node array plus all string pointers stay alive for the duration of the
+    // call. mpv copies the data it needs.
+    let status = unsafe {
+        sys::mpv_set_property(
+            mpv.ctx.as_ptr(),
+            c"http-header-fields".as_ptr(),
+            sys::mpv_format_MPV_FORMAT_NODE,
+            (&mut node as *mut sys::mpv_node).cast::<c_void>(),
+        )
+    };
+    if status < 0 {
+        Err(format!("mpv_set_property failed ({status})"))
+    } else {
+        Ok(())
+    }
+}
+
+pub(super) fn apply_http_header_fields(
+    mpv: &Mpv,
+    network: &NetworkConfig,
+    event_hub: &EventHub<PlaybackEvent>,
+) {
+    let headers = build_mpv_http_headers(network);
+    if let Err(err) = set_http_header_fields(mpv, &headers) {
+        tracing::warn!(
+            option = "http-header-fields",
+            %err,
+            "failed to apply libmpv network option"
+        );
+        event_hub.publish(&PlaybackEvent::Warning(
+            "failed to apply network option http-header-fields".to_string(),
+        ));
+    }
 }
 
 pub(super) fn apply_network_options(
@@ -78,6 +146,7 @@ pub(super) fn apply_network_options(
             )));
         }
     }
+    apply_http_header_fields(mpv, network, event_hub);
 }
 
 /// Build the labeled libmpv audio filter for the ten-band ISO equalizer. Bands

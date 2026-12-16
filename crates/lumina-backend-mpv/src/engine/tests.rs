@@ -1,11 +1,13 @@
 use super::commands::source_to_mpv_path;
+use super::events::{get_flag_property, handle_end_file};
 use super::filters::{
-    effective_crossfade_volume, interpolation_tscale, interpolation_video_sync,
-    normalize_crossfade_gain, shader_append_path, startup_language_options,
+    effective_crossfade_volume, interpolation_tscale, interpolation_video_sync, network_options,
+    normalize_crossfade_gain, set_http_header_fields, shader_append_path, startup_language_options,
 };
 use super::*;
 use crate::frame::VideoFrame;
-use lumina_core::{MediaSource, SubtitleConfig, VideoCropMode};
+use libmpv2::Mpv;
+use lumina_core::{EofReason, MediaSource, NetworkConfig, SubtitleConfig, VideoCropMode};
 
 #[test]
 fn subtitle_font_detection_returns_installed_font() {
@@ -350,4 +352,154 @@ fn video_crop_filter_generation_and_composition_labels() {
         assert_ne!(filter, "@lumina_hflip:hflip");
         assert_ne!(filter, "@lumina_vflip:vflip");
     }
+}
+
+#[test]
+fn script_opts_uses_length_prefix_for_commas_and_backslashes() {
+    let dir = tempfile::tempdir().unwrap();
+    let ytdl = dir.path().join("yt,dl\\path");
+    std::fs::write(&ytdl, b"").unwrap();
+    let network = NetworkConfig {
+        ytdl_enabled: true,
+        ytdl_path: Some(ytdl.clone()),
+        ..NetworkConfig::default()
+    };
+    let options = network_options(&network);
+    let script_opts = options
+        .iter()
+        .find(|(name, _)| *name == "script-opts")
+        .map(|(_, value)| value.clone())
+        .expect("script-opts option");
+    let path_string = ytdl.to_string_lossy();
+    assert_eq!(
+        script_opts,
+        format!("ytdl_hook-ytdl_path=%{}%{}", path_string.len(), path_string)
+    );
+    assert!(
+        !options
+            .iter()
+            .any(|(name, _)| *name == "http-header-fields"),
+        "headers must be applied as a node array, not a string option"
+    );
+}
+
+#[test]
+fn http_header_fields_round_trip_as_node_array() {
+    let mpv = Mpv::with_initializer(|init| {
+        init.set_option("config", "no")?;
+        init.set_option("terminal", "no")?;
+        init.set_option("idle", "yes")?;
+        Ok(())
+    })
+    .expect("create mpv");
+    let headers = vec![
+        "X-Test: a,b\\c".to_string(),
+        "Authorization: Bearer x".to_string(),
+    ];
+    set_http_header_fields(&mpv, &headers).expect("set headers");
+    let value = mpv
+        .get_property::<String>("http-header-fields")
+        .unwrap_or_default();
+    assert!(value.contains("X-Test: a,b\\c"), "value={value:?}");
+    assert!(value.contains("Authorization: Bearer x"), "value={value:?}");
+    set_http_header_fields(&mpv, &[]).expect("clear headers");
+    assert_eq!(
+        mpv.get_property::<String>("http-header-fields")
+            .unwrap_or_default(),
+        ""
+    );
+}
+
+#[test]
+fn flag_property_reads_four_byte_mpv_flag() {
+    let mpv = Mpv::with_initializer(|init| {
+        init.set_option("config", "no")?;
+        init.set_option("terminal", "no")?;
+        init.set_option("idle", "yes")?;
+        Ok(())
+    })
+    .expect("create mpv");
+    assert_eq!(get_flag_property(&mpv, "pause"), Some(false));
+    mpv.set_property("pause", true).unwrap();
+    assert_eq!(get_flag_property(&mpv, "pause"), Some(true));
+    assert_eq!(get_flag_property(&mpv, "lumina-no-such-property"), None);
+}
+
+#[test]
+fn end_file_error_runs_cleanup_and_publishes_error_events() {
+    let hub = EventHub::new();
+    let events = hub.subscribe();
+    let mut state = EngineState::new(&EngineConfig::default());
+    state.media_loaded = true;
+    state.has_video = true;
+    state.eof_emitted = true;
+    state.force_redraw = true;
+    state.buffering = true;
+    state.buffering_percent = Some(50);
+
+    handle_end_file(
+        &mut state,
+        sys::mpv_end_file_reason_MPV_END_FILE_REASON_ERROR,
+        sys::mpv_error_MPV_ERROR_LOADING_FAILED,
+        &hub,
+    );
+
+    assert!(!state.media_loaded);
+    assert!(!state.has_video);
+    assert!(!state.eof_emitted);
+    assert!(!state.force_redraw);
+    assert!(!state.buffering);
+    assert_eq!(state.buffering_percent, None);
+
+    let published: Vec<_> = events.try_iter().collect();
+    assert!(published.iter().any(|event| matches!(
+        event,
+        PlaybackEvent::EndOfFile {
+            reason: EofReason::Error
+        }
+    )));
+    let error_message = published
+        .iter()
+        .find_map(|event| match event {
+            PlaybackEvent::Error(message) => Some(message.as_str()),
+            _ => None,
+        })
+        .expect("PlaybackEvent::Error for END_FILE error");
+    assert!(
+        error_message.contains(sys::mpv_error_str(sys::mpv_error_MPV_ERROR_LOADING_FAILED)),
+        "error message should include mpv error text: {error_message:?}"
+    );
+}
+
+#[test]
+fn end_file_stop_cleans_state_without_error_event() {
+    let hub = EventHub::new();
+    let events = hub.subscribe();
+    let mut state = EngineState::new(&EngineConfig::default());
+    state.media_loaded = true;
+    state.has_video = true;
+    state.buffering = true;
+
+    handle_end_file(
+        &mut state,
+        sys::mpv_end_file_reason_MPV_END_FILE_REASON_STOP,
+        0,
+        &hub,
+    );
+
+    assert!(!state.media_loaded);
+    assert!(!state.has_video);
+    assert!(!state.buffering);
+    let published: Vec<_> = events.try_iter().collect();
+    assert!(published.iter().any(|event| matches!(
+        event,
+        PlaybackEvent::EndOfFile {
+            reason: EofReason::Stopped
+        }
+    )));
+    assert!(
+        !published
+            .iter()
+            .any(|event| matches!(event, PlaybackEvent::Error(_)))
+    );
 }

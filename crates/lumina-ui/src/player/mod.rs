@@ -16,7 +16,7 @@ use gpui::{
     div, hsla, linear_color_stop, linear_gradient, point, px, rgba,
 };
 use gpui_component::ActiveTheme as _;
-use gpui_component::input::InputState;
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::slider::{SliderEvent, SliderState, SliderValue};
 use gpui_kit_assets::IconName;
 use lumina_backend_mpv::{
@@ -122,7 +122,8 @@ pub struct PlayerView {
     pub(crate) library_filter: gpui::Entity<InputState>,
     _library_filter_subscription: Subscription,
     pub(crate) library_dirty: bool,
-    pub(crate) library_scanning: bool,
+    pub(crate) library_scan_count: usize,
+    pub(crate) library_pending_rescans: std::collections::HashSet<i64>,
     // --- Library Watch, Grid, Gestures & Tray ---
     pub(crate) library_grid: crate::library_grid::LibraryGridState,
     pub(crate) library_tags: Vec<String>,
@@ -189,7 +190,7 @@ pub struct PlayerView {
     pub(crate) subtitle_operation_token: u64,
     // --- Video Crop, Export & Danmaku ---
     pub(crate) danmaku: crate::danmaku_overlay::DanmakuOverlayState,
-    pub(crate) active_export_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    pub(crate) active_export_cancels: Vec<Arc<std::sync::atomic::AtomicBool>>,
     // --- Profiles & Workflow ---
     pub(crate) hold_space: hold_speed::HoldSpaceState,
     _hold_interceptor: Subscription,
@@ -267,24 +268,26 @@ impl PlayerView {
                 Key::SearchLibraryPlaceholder,
             ))
         });
-        let library_filter_sub = cx.subscribe(
-            &library_filter,
-            |_this, _, _: &gpui_component::input::InputEvent, cx| {
+        let library_filter_sub =
+            cx.subscribe(&library_filter, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.reload_library(cx);
+                }
                 cx.notify();
-            },
-        );
+            });
         let favorites_filter = cx.new(|cx| {
             InputState::new(window, cx).placeholder(i18n::translate(
                 initial_locale,
                 Key::SearchFavoritesPlaceholder,
             ))
         });
-        let favorites_filter_sub = cx.subscribe(
-            &favorites_filter,
-            |_this, _, _: &gpui_component::input::InputEvent, cx| {
+        let favorites_filter_sub =
+            cx.subscribe(&favorites_filter, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.reload_favorites(cx);
+                }
                 cx.notify();
-            },
-        );
+            });
         // --- Subtitle Study Tools ---
         let transcript_filter = cx.new(|cx| {
             InputState::new(window, cx).placeholder(i18n::translate(
@@ -352,7 +355,7 @@ impl PlayerView {
             }
         });
 
-        let view = Self {
+        let mut view = Self {
             controller,
             frames,
             event_rx,
@@ -400,7 +403,8 @@ impl PlayerView {
             library_filter,
             _library_filter_subscription: library_filter_sub,
             library_dirty: true,
-            library_scanning: false,
+            library_scan_count: 0,
+            library_pending_rescans: std::collections::HashSet::new(),
             // --- Library Watch, Grid, Gestures & Tray ---
             library_grid: crate::library_grid::LibraryGridState::new(),
             library_tags: Vec::new(),
@@ -468,13 +472,14 @@ impl PlayerView {
             subtitle_operation_token: 0,
             // --- Video Crop, Export & Danmaku ---
             danmaku: crate::danmaku_overlay::DanmakuOverlayState::new(),
-            active_export_cancel: None,
+            active_export_cancels: Vec::new(),
             // --- Profiles & Workflow ---
             hold_space: hold_speed::HoldSpaceState::default(),
             _hold_interceptor: hold_interceptor,
         };
 
         focus_handle.focus(window, cx);
+        view.sync_library_watcher();
 
         // Foreground pump: drains backend events and checks for new frames.
         // It only calls cx.notify() when something actually changed, so a
@@ -1110,9 +1115,12 @@ impl Render for PlayerView {
             .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| {
                 this.on_mouse_activity(cx);
             }))
-            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
-                this.on_scroll(event, cx);
-            }))
+            .on_mouse_up(
+                MouseButton::Right,
+                cx.listener(|this, event: &gpui::MouseUpEvent, window, cx| {
+                    this.on_stage_right_up(event, window, cx);
+                }),
+            )
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 if this.modal.is_some() && matches!(event.keystroke.key.as_str(), "escape" | "esc")
                 {
@@ -1207,8 +1215,8 @@ impl Render for PlayerView {
             .on_action(cx.listener(|this, _: &ToggleStats, _, cx| {
                 this.action_toggle_stats(cx);
             }))
-            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
-                this.toggle_sidebar(cx);
+            .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
+                this.toggle_sidebar(window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenFile, _, cx| {
                 this.open_file_dialog(cx);

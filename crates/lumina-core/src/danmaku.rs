@@ -242,33 +242,55 @@ fn extract_xml_attr(tag: &str, name: &str) -> Option<String> {
     let bytes = tag.as_bytes();
     let needle = name.as_bytes();
     let mut index = 0usize;
-    while index + needle.len() < bytes.len() {
-        if &bytes[index..index + needle.len()] == needle {
-            let before_ok = index == 0 || bytes[index - 1].is_ascii_whitespace();
-            let after = index + needle.len();
-            let mut cursor = after;
-            while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
-                cursor += 1;
-            }
-            if before_ok && cursor < bytes.len() && bytes[cursor] == b'=' {
-                cursor += 1;
-                while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
-                    cursor += 1;
-                }
-                if cursor < bytes.len() && (bytes[cursor] == b'"' || bytes[cursor] == b'\'') {
-                    let quote = bytes[cursor];
-                    cursor += 1;
-                    let start = cursor;
-                    while cursor < bytes.len() && bytes[cursor] != quote {
-                        cursor += 1;
-                    }
-                    if cursor <= bytes.len() {
-                        return Some(String::from_utf8_lossy(&bytes[start..cursor]).into_owned());
-                    }
-                }
-            }
+    while index < bytes.len() {
+        while index < bytes.len() && (bytes[index].is_ascii_whitespace() || bytes[index] == b'/') {
+            index += 1;
+        }
+        if index >= bytes.len() {
+            break;
+        }
+        let name_start = index;
+        while index < bytes.len()
+            && !bytes[index].is_ascii_whitespace()
+            && bytes[index] != b'='
+            && bytes[index] != b'/'
+        {
+            index += 1;
+        }
+        let attr_name = &bytes[name_start..index];
+        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        if index >= bytes.len() || bytes[index] != b'=' {
+            continue;
         }
         index += 1;
+        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        if index >= bytes.len() {
+            break;
+        }
+        if bytes[index] == b'"' || bytes[index] == b'\'' {
+            let quote = bytes[index];
+            index += 1;
+            let val_start = index;
+            while index < bytes.len() && bytes[index] != quote {
+                index += 1;
+            }
+            if index >= bytes.len() {
+                return None;
+            }
+            let val_end = index;
+            index += 1;
+            if attr_name == needle {
+                return Some(String::from_utf8_lossy(&bytes[val_start..val_end]).into_owned());
+            }
+        } else {
+            while index < bytes.len() && !bytes[index].is_ascii_whitespace() {
+                index += 1;
+            }
+        }
     }
     None
 }
@@ -338,14 +360,15 @@ pub fn parse_bilibili_xml(xml: &str) -> Vec<DanmakuComment> {
             if let Some(rel_close) = xml[content_start..].find("</d>") {
                 let content_end = content_start + rel_close;
                 if let Some(p) = extract_xml_attr(tag, "p").and_then(|p| parse_p_attribute(&p)) {
-                    let mut raw = xml[content_start..content_end].trim();
-                    if let Some(cdata) = raw
+                    let raw = xml[content_start..content_end].trim();
+                    let text = if let Some(cdata) = raw
                         .strip_prefix("<![CDATA[")
                         .and_then(|value| value.strip_suffix("]]>"))
                     {
-                        raw = cdata;
-                    }
-                    let text = unescape_xml_entities(raw.trim());
+                        cdata.trim().to_string()
+                    } else {
+                        unescape_xml_entities(raw)
+                    };
                     if !text.is_empty() {
                         comments.push((
                             comments.len(),
@@ -616,10 +639,10 @@ fn scroll_lane_available(
     scroll_duration: f64,
     gap: f32,
 ) -> bool {
-    for &(prev_start, prev_width) in history {
+    for &(prev_start, prev_width) in history.iter().rev() {
         let prev_end = prev_start + scroll_duration;
         if prev_end <= start + 1e-6 {
-            continue;
+            break;
         }
         if prev_start >= start - 1e-6 {
             return false;
@@ -1145,5 +1168,44 @@ mod tests {
             0.0,
         );
         assert!(invalid.is_empty());
+    }
+    #[test]
+    fn cdata_preserves_entities_while_plain_text_unescapes() {
+        let xml = "<i><d p=\"1,1,25,16777215\"><![CDATA[&lt;tag&gt; &amp;]]></d><d p=\"2,1,25,16777215\">&lt;b&gt;</d></i>";
+        let comments = parse_bilibili_xml(xml);
+        assert_eq!(comments.len(), 2);
+        assert_eq!(comments[0].text, "&lt;tag&gt; &amp;");
+        assert_eq!(comments[1].text, "<b>");
+    }
+
+    #[test]
+    fn xml_attr_parser_skips_quoted_values_and_rejects_unclosed_quotes() {
+        let xml = "<d x=\"a p='99,1,25,0'\" p=\"1,1,25,16777215\">hi</d>";
+        let comments = parse_bilibili_xml(xml);
+        assert_eq!(comments.len(), 1);
+        assert_eq!(comments[0].time_secs, 1.0);
+        assert_eq!(comments[0].text, "hi");
+        let broken = "<d p=\"1,1,25,16777215\">hi</d><d x=\"unterminated p='5,1,25,0'>bad</d>";
+        let comments = parse_bilibili_xml(broken);
+        assert_eq!(comments.len(), 1);
+        assert_eq!(comments[0].time_secs, 1.0);
+    }
+
+    #[test]
+    fn dense_layout_builds_all_comments_deterministically() {
+        let comments: Vec<DanmakuComment> = (0..4000)
+            .map(|index| DanmakuComment {
+                time_secs: index as f64 * 0.01,
+                mode: DanmakuMode::Scroll,
+                font_size: 25.0,
+                color: 0xFF_FFFF,
+                text: format!("comment {index}"),
+            })
+            .collect();
+        let config = DanmakuConfig::default();
+        let layout = DanmakuLayout::build(&comments, &config, 1280.0, 720.0);
+        assert_eq!(layout.items.len(), comments.len());
+        let layout_again = DanmakuLayout::build(&comments, &config, 1280.0, 720.0);
+        assert_eq!(layout, layout_again);
     }
 }

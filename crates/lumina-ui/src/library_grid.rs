@@ -7,14 +7,14 @@
 //! and retained in a bounded LRU of `RenderImage`s that strictly calls
 //! `window.drop_image` on eviction, view switch and shutdown.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, TryRecvError, unbounded};
 use gpui::prelude::*;
@@ -37,8 +37,10 @@ use crate::sidebar::SidebarPalette;
 
 /// Maximum number of `RenderImage` poster thumbnails retained in memory.
 pub const GRID_THUMBNAIL_LRU_CAPACITY: usize = 24;
-/// Maximum number of library items queued for grid thumbnail decoding.
-pub const MAX_GRID_THUMBNAIL_REQUESTS: usize = 120;
+/// Maximum number of visible library items queued for grid thumbnail
+/// decoding. Matches the in-memory LRU capacity so decoding later rows can
+/// never evict the visible top of the grid.
+pub const MAX_GRID_THUMBNAIL_REQUESTS: usize = GRID_THUMBNAIL_LRU_CAPACITY;
 /// Maximum files kept in the on-disk thumbnail cache.
 pub const GRID_THUMBNAIL_DISK_CACHE_LIMIT: usize = 512;
 
@@ -199,11 +201,13 @@ struct ThumbRequest {
     path: PathBuf,
     cache_key: String,
     is_audio: bool,
+    generation: u64,
 }
 
 struct GridThumbnailResult {
     uri: String,
     pixels: Option<ThumbnailPixels>,
+    generation: u64,
 }
 
 struct GridThumbnailWorker {
@@ -268,8 +272,9 @@ fn thumbnail_worker(rx: Receiver<ThumbRequest>, tx: Sender<GridThumbnailResult>)
         let cached = std::fs::read(&cache_path)
             .ok()
             .and_then(|bytes| decode_cached_png(&bytes));
-        let pixels = if cached.is_some() {
-            cached
+        let cache_hit = cached.is_some();
+        let pixels = if let Some(cached) = cached {
+            Some(cached)
         } else if request.is_audio {
             extract_artwork(&request.path)
                 .ok()
@@ -289,12 +294,26 @@ fn thumbnail_worker(rx: Receiver<ThumbRequest>, tx: Sender<GridThumbnailResult>)
                 })
         } else {
             let service = video_service.get_or_insert_with(ThumbnailService::new);
+            // Drop any late frame left over from an earlier timed-out request.
+            while service.try_recv().is_some() {}
             let source = MediaSource::LocalPath(request.path.clone());
-            let frame = service
-                .request(&source, 0.0, 0.0)
-                .or_else(|| service.recv_timeout(Duration::from_secs(15)));
+            let expected_uri = source.storage_uri();
+            let frame = service.request(&source, 0.0, 0.0).or_else(|| {
+                let deadline = Instant::now() + Duration::from_secs(15);
+                loop {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        break None;
+                    }
+                    match service.recv_timeout(remaining) {
+                        Some(frame) if frame.uri == expected_uri => break Some(frame),
+                        Some(_) => continue,
+                        None => break None,
+                    }
+                }
+            });
             frame.and_then(|frame| {
-                if frame.width == 0 || frame.height == 0 {
+                if frame.uri != expected_uri || frame.width == 0 || frame.height == 0 {
                     return None;
                 }
                 Some(ThumbnailPixels {
@@ -304,13 +323,14 @@ fn thumbnail_worker(rx: Receiver<ThumbRequest>, tx: Sender<GridThumbnailResult>)
                 })
             })
         };
-        if let Some(pixels) = &pixels {
+        if !cache_hit && let Some(pixels) = &pixels {
             store_disk_thumbnail(&cache_dir, &request.cache_key, pixels);
         }
         if tx
             .send(GridThumbnailResult {
                 uri: request.uri,
                 pixels,
+                generation: request.generation,
             })
             .is_err()
         {
@@ -348,22 +368,35 @@ impl ThumbnailLru {
         Some(image)
     }
 
+    fn contains(&self, key: &str) -> bool {
+        self.entries.iter().any(|(candidate, _)| candidate == key)
+    }
+
     fn insert(&mut self, key: String, image: Arc<RenderImage>) -> Vec<Arc<RenderImage>> {
+        let mut evicted = Vec::new();
         if let Some(index) = self
             .entries
             .iter()
             .position(|(candidate, _)| candidate == &key)
+            && let Some((_, previous)) = self.entries.remove(index)
         {
-            self.entries.remove(index);
+            evicted.push(previous);
         }
         self.entries.push_back((key, image));
-        let mut evicted = Vec::new();
         while self.entries.len() > self.capacity {
             if let Some((_, image)) = self.entries.pop_front() {
                 evicted.push(image);
             }
         }
         evicted
+    }
+
+    fn remove(&mut self, key: &str) -> Option<Arc<RenderImage>> {
+        let index = self
+            .entries
+            .iter()
+            .position(|(candidate, _)| candidate == key)?;
+        self.entries.remove(index).map(|(_, image)| image)
     }
 
     fn clear(&mut self) -> Vec<Arc<RenderImage>> {
@@ -380,6 +413,7 @@ pub struct LibraryGridState {
     thumbnails: RefCell<ThumbnailLru>,
     requested: RefCell<HashSet<String>>,
     failed: RefCell<HashSet<String>>,
+    generation: Cell<u64>,
     worker: GridThumbnailWorker,
 }
 
@@ -399,6 +433,7 @@ impl LibraryGridState {
             thumbnails: RefCell::new(ThumbnailLru::new(GRID_THUMBNAIL_LRU_CAPACITY)),
             requested: RefCell::new(HashSet::new()),
             failed: RefCell::new(HashSet::new()),
+            generation: Cell::new(0),
             worker: GridThumbnailWorker::start(),
         }
     }
@@ -407,12 +442,29 @@ impl LibraryGridState {
         self.thumbnails.borrow_mut().get(uri)
     }
 
-    /// Queue async thumbnail work for the visible library items.
-    pub fn request_missing(&self, items: &[LibraryItem]) {
+    /// Queue async thumbnail work for the visible top of the library grid.
+    /// Only the first `MAX_GRID_THUMBNAIL_REQUESTS` items (matching the LRU
+    /// capacity) are considered, and stale in-flight bookkeeping for items
+    /// that scrolled out of that window is released so it can be re-requested
+    /// later.
+    pub fn request_missing(&self, items: &[LibraryItem]) -> bool {
+        let visible = &items[..items.len().min(MAX_GRID_THUMBNAIL_REQUESTS)];
+        let visible_uris: HashSet<&str> = visible.iter().map(|item| item.uri.as_str()).collect();
         let mut requested = self.requested.borrow_mut();
         let failed = self.failed.borrow();
-        for item in items.iter().take(MAX_GRID_THUMBNAIL_REQUESTS) {
-            if requested.contains(&item.uri) || failed.contains(&item.uri) {
+        let thumbnails = self.thumbnails.borrow();
+        let mut changed = false;
+        let before = requested.len();
+        requested.retain(|uri| visible_uris.contains(uri.as_str()));
+        if requested.len() != before {
+            changed = true;
+        }
+        let generation = self.generation.get();
+        for item in visible {
+            if requested.contains(&item.uri)
+                || failed.contains(&item.uri)
+                || thumbnails.contains(&item.uri)
+            {
                 continue;
             }
             let Some(path) = item.source().local_path().map(Path::to_path_buf) else {
@@ -425,15 +477,26 @@ impl LibraryGridState {
                 path,
                 cache_key,
                 is_audio: item.media_kind == MediaKind::Audio,
+                generation,
             });
+            changed = true;
         }
+        changed
     }
 
     /// Drain completed grid thumbnail results, inserting into the bounded LRU
     /// and returning evicted images for `window.drop_image`.
     pub fn drain_results(&self, window: &mut Window) -> bool {
         let mut changed = false;
+        let generation = self.generation.get();
         while let Some(result) = self.worker.try_recv() {
+            if result.generation != generation {
+                continue;
+            }
+            if !self.requested.borrow().contains(&result.uri) {
+                continue;
+            }
+            self.requested.borrow_mut().remove(&result.uri);
             changed = true;
             let Some(pixels) = result.pixels else {
                 self.failed.borrow_mut().insert(result.uri);
@@ -441,6 +504,7 @@ impl LibraryGridState {
             };
             let Some(buffer) = image::RgbaImage::from_raw(pixels.width, pixels.height, pixels.bgra)
             else {
+                self.failed.borrow_mut().insert(result.uri);
                 continue;
             };
             let image = Arc::new(RenderImage::new(SmallVec::from_elem(
@@ -457,6 +521,7 @@ impl LibraryGridState {
 
     /// Drop every cached `RenderImage` (must be called on view switch/reset).
     pub fn clear_thumbnails(&self, window: &mut Window) {
+        self.generation.set(self.generation.get().wrapping_add(1));
         let images = self.thumbnails.borrow_mut().clear();
         for image in images {
             let _ = window.drop_image(image);
@@ -464,6 +529,27 @@ impl LibraryGridState {
         // Allow a subsequent Grid switch to reload from the disk cache.
         self.requested.borrow_mut().clear();
         self.failed.borrow_mut().clear();
+    }
+
+    /// Drop cached in-memory/on-disk thumbnail state for an edited media URI.
+    pub fn invalidate_uri(&self, window: &mut Window, uri: &str, modified_ats: &[Option<i64>]) {
+        self.generation.set(self.generation.get().wrapping_add(1));
+        if let Some(previous) = self.thumbnails.borrow_mut().remove(uri) {
+            let _ = window.drop_image(previous);
+        }
+        self.requested.borrow_mut().clear();
+        self.failed.borrow_mut().clear();
+        let cache_dir = thumb_cache_dir();
+        let mut keys = HashSet::new();
+        for modified_at in modified_ats {
+            keys.insert(thumbnail_cache_key(uri, *modified_at));
+        }
+        if keys.is_empty() {
+            keys.insert(thumbnail_cache_key(uri, None));
+        }
+        for key in keys {
+            let _ = std::fs::remove_file(thumbnail_cache_path(&cache_dir, &key));
+        }
     }
 
     pub fn shutdown(&self, window: Option<&mut Window>) {
@@ -1022,12 +1108,8 @@ impl PlayerView {
         let grid_visible = self.sidebar_visible
             && self.sidebar_tab == crate::sidebar::SidebarTab::Library
             && self.library_grid.mode == LibraryViewMode::Grid;
-        if grid_visible {
-            let before = self.library_grid.requested_count();
-            self.library_grid.request_missing(&self.library_items);
-            if self.library_grid.requested_count() != before {
-                dirty = true;
-            }
+        if grid_visible && self.library_grid.request_missing(&self.library_items) {
+            dirty = true;
         }
         if dirty {
             cx.notify();
@@ -1037,12 +1119,6 @@ impl PlayerView {
     /// Drop all poster grid `RenderImage`s (view switch / sidebar close / shutdown).
     pub(crate) fn clear_library_thumbnails(&mut self, window: &mut Window) {
         self.library_grid.clear_thumbnails(window);
-    }
-}
-
-impl LibraryGridState {
-    fn requested_count(&self) -> usize {
-        self.requested.borrow().len()
     }
 }
 
@@ -1133,5 +1209,31 @@ mod tests {
         assert!(lru.get("a").is_some());
         assert!(lru.get("c").is_some());
         assert_eq!(lru.clear().len(), 2);
+    }
+
+    #[test]
+    fn thumbnail_lru_replacement_evicts_replaced_image() {
+        let mut lru = ThumbnailLru::new(2);
+        let image = || {
+            let buffer = image::RgbaImage::new(1, 1);
+            Arc::new(RenderImage::new(SmallVec::from_elem(
+                image::Frame::new(buffer),
+                1,
+            )))
+        };
+        let first = image();
+        let first_clone = first.clone();
+        assert!(lru.insert("a".into(), first).is_empty());
+        let evicted = lru.insert("a".into(), image());
+        assert_eq!(evicted.len(), 1);
+        assert!(Arc::ptr_eq(&evicted[0], &first_clone));
+        assert_eq!(lru.entries.len(), 1);
+        assert!(lru.contains("a"));
+        assert_eq!(lru.clear().len(), 1);
+    }
+
+    #[test]
+    fn grid_request_window_matches_lru_capacity() {
+        assert_eq!(MAX_GRID_THUMBNAIL_REQUESTS, GRID_THUMBNAIL_LRU_CAPACITY);
     }
 }

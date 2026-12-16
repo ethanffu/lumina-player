@@ -123,11 +123,17 @@ pub(crate) fn render_grouping_bar(view: &PlayerView, cx: &mut Context<PlayerView
                 .cursor_pointer()
                 .hover(move |style| style.bg(colors.hover))
                 .child(grouping.label(locale))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     cx.stop_propagation();
                     if this.library_grouping != grouping {
                         this.library_grouping = grouping;
                         this.expanded_library_group = None;
+                        if grouping != LibraryGrouping::Items
+                            && this.library_grid.mode == crate::library_grid::LibraryViewMode::Grid
+                        {
+                            this.library_grid.mode = crate::library_grid::LibraryViewMode::List;
+                            this.clear_library_thumbnails(window);
+                        }
                         cx.notify();
                     }
                 }))

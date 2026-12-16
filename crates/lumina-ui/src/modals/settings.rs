@@ -784,6 +784,7 @@ impl PlayerView {
                 let danmaku_enabled = config.danmaku.enabled;
                 self.close_modal(window, cx);
                 self.apply_and_show(events, cx);
+                self.sync_library_watcher();
                 self.refresh_danmaku_after_settings(danmaku_enabled, cx);
                 if software_shader_note {
                     self.osd.show(

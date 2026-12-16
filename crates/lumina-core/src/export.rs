@@ -4,7 +4,7 @@
 //! CLI. Command builders are deterministic and testable without spawning a
 //! process.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -16,6 +16,13 @@ use image::{ImageFormat, Rgba, RgbaImage};
 use serde::{Deserialize, Serialize};
 
 use crate::config::screenshot_timestamp;
+use crate::process::{
+    PIPE_DRAIN_TIMEOUT, PIPE_KILLED_DRAIN_TIMEOUT, STDERR_CAPTURE_LIMIT, isolate_process_group,
+    kill_process_tree, spawn_bounded_reader,
+};
+
+/// Maximum stdout bytes buffered from ffmpeg (frame extraction pipes PNG data).
+const MAX_STDOUT_BYTES: usize = 32 * 1024 * 1024;
 
 /// Default bounded timeout for an ffmpeg clip export.
 pub const EXPORT_TIMEOUT_SECS: u64 = 300;
@@ -251,23 +258,34 @@ pub fn contact_sheet_file_path(directory: &Path, title: &str, time: SystemTime) 
     unique_output_path(directory, &stem, "png")
 }
 
+/// Prefix a local filesystem path with `file:` without losing non-UTF-8 bytes
+/// on Unix. This prevents ffmpeg from interpreting relative paths starting
+/// with `-` as options or paths containing `:` as protocol URLs.
+fn local_file_arg(path: &Path) -> OsString {
+    let mut arg = OsString::from("file:");
+    arg.push(path.as_os_str());
+    arg
+}
+
 /// Build the pure `ffmpeg` argv (excluding the binary itself) for a request.
-pub fn build_ffmpeg_args(request: &ExportRequest) -> Result<Vec<String>, ExportError> {
+pub fn build_ffmpeg_args(request: &ExportRequest) -> Result<Vec<OsString>, ExportError> {
     let (start, duration) = request.timing()?;
-    let input = request.input.to_string_lossy().into_owned();
-    let output = request.output.to_string_lossy().into_owned();
-    let mut args: Vec<String> = vec![
+    let input = local_file_arg(&request.input);
+    let output = local_file_arg(&request.output);
+    let mut args: Vec<OsString> = vec![
         "-hide_banner".into(),
         "-loglevel".into(),
         "error".into(),
         "-nostdin".into(),
         "-y".into(),
         "-ss".into(),
-        format!("{start:.3}"),
+        format!("{start:.3}").into(),
+        "-protocol_whitelist".into(),
+        "file".into(),
         "-i".into(),
         input,
         "-t".into(),
-        format!("{duration:.3}"),
+        format!("{duration:.3}").into(),
     ];
     match request.format {
         ExportFormat::CopyVideo => {
@@ -295,7 +313,7 @@ pub fn build_ffmpeg_args(request: &ExportRequest) -> Result<Vec<String>, ExportE
                          [s1][p]paletteuse=dither=bayer:bayer_scale=3";
             args.extend([
                 "-filter_complex".into(),
-                graph.replace('\n', ""),
+                graph.replace('\n', "").into(),
                 "-an".into(),
                 "-loop".into(),
                 "0".into(),
@@ -329,9 +347,19 @@ struct CommandOutput {
     stderr: Vec<u8>,
 }
 
+fn drain_pipes(
+    stdout: Option<crate::process::BoundedPipe>,
+    stderr: Option<crate::process::BoundedPipe>,
+    timeout: Duration,
+) -> (Vec<u8>, Vec<u8>) {
+    let stdout = stdout.map(|pipe| pipe.finish(timeout)).unwrap_or_default();
+    let stderr = stderr.map(|pipe| pipe.finish(timeout)).unwrap_or_default();
+    (stdout, stderr)
+}
+
 fn run_command_with_control(
     program: &Path,
-    args: &[String],
+    args: &[OsString],
     timeout: Duration,
     cancel: Option<&AtomicBool>,
     capture_stdout: bool,
@@ -346,6 +374,7 @@ fn run_command_with_control(
             Stdio::null()
         })
         .stderr(Stdio::piped());
+    isolate_process_group(&mut command);
     let mut child = command.spawn().map_err(|err| {
         if err.kind() == std::io::ErrorKind::NotFound {
             ExportError::FfmpegNotFound
@@ -354,60 +383,43 @@ fn run_command_with_control(
         }
     })?;
 
-    let stdout_handle = if capture_stdout {
-        child.stdout.take().map(|mut pipe| {
-            std::thread::spawn(move || {
-                let mut buffer = Vec::new();
-                let _ = std::io::Read::read_to_end(&mut pipe, &mut buffer);
-                buffer
-            })
-        })
+    let stdout_pipe = if capture_stdout {
+        child
+            .stdout
+            .take()
+            .map(|pipe| spawn_bounded_reader(pipe, MAX_STDOUT_BYTES, false))
     } else {
         None
     };
-    let stderr_handle = child.stderr.take().map(|mut pipe| {
-        std::thread::spawn(move || {
-            let mut buffer = Vec::new();
-            let _ = std::io::Read::read_to_end(&mut pipe, &mut buffer);
-            buffer
-        })
-    });
+    let stderr_pipe = child
+        .stderr
+        .take()
+        .map(|pipe| spawn_bounded_reader(pipe, STDERR_CAPTURE_LIMIT, true));
 
     let deadline = Instant::now() + timeout;
     let status = loop {
         if cancel.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = stdout_handle.map(|handle| handle.join());
-            let _ = stderr_handle.map(|handle| handle.join());
+            kill_process_tree(&mut child);
+            let _ = drain_pipes(stdout_pipe, stderr_pipe, PIPE_KILLED_DRAIN_TIMEOUT);
             return Err(ExportError::Cancelled);
         }
         if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = stdout_handle.map(|handle| handle.join());
-            let _ = stderr_handle.map(|handle| handle.join());
+            kill_process_tree(&mut child);
+            let _ = drain_pipes(stdout_pipe, stderr_pipe, PIPE_KILLED_DRAIN_TIMEOUT);
             return Err(ExportError::Timeout(timeout.as_secs()));
         }
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => std::thread::sleep(Duration::from_millis(15)),
             Err(err) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = stdout_handle.map(|handle| handle.join());
-                let _ = stderr_handle.map(|handle| handle.join());
+                kill_process_tree(&mut child);
+                let _ = drain_pipes(stdout_pipe, stderr_pipe, PIPE_KILLED_DRAIN_TIMEOUT);
                 return Err(ExportError::Io(err));
             }
         }
     };
 
-    let stdout = stdout_handle
-        .and_then(|handle| handle.join().ok())
-        .unwrap_or_default();
-    let stderr = stderr_handle
-        .and_then(|handle| handle.join().ok())
-        .unwrap_or_default();
+    let (stdout, stderr) = drain_pipes(stdout_pipe, stderr_pipe, PIPE_DRAIN_TIMEOUT);
     Ok(CommandOutput {
         status,
         stdout,
@@ -603,7 +615,7 @@ pub fn build_frame_extract_args(
     timestamp_secs: f64,
     width: u32,
     height: u32,
-) -> Vec<String> {
+) -> Vec<OsString> {
     let scale = format!(
         "scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black"
     );
@@ -613,15 +625,17 @@ pub fn build_frame_extract_args(
         "error".into(),
         "-nostdin".into(),
         "-ss".into(),
-        format!("{:.3}", timestamp_secs.max(0.0)),
+        format!("{:.3}", timestamp_secs.max(0.0)).into(),
+        "-protocol_whitelist".into(),
+        "file".into(),
         "-i".into(),
-        input.to_string_lossy().into_owned(),
+        local_file_arg(input),
         "-frames:v".into(),
         "1".into(),
         "-an".into(),
         "-sn".into(),
         "-vf".into(),
-        scale,
+        scale.into(),
         "-f".into(),
         "image2pipe".into(),
         "-vcodec".into(),
@@ -703,6 +717,7 @@ fn glyph(ch: char) -> [u8; 7] {
         '|' => [0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
         '[' => [0x0E, 0x08, 0x08, 0x08, 0x08, 0x08, 0x0E],
         ']' => [0x0E, 0x02, 0x02, 0x02, 0x02, 0x02, 0x0E],
+        ' ' => [0x00; 7],
         '=' => [0x00, 0x00, 0x1F, 0x00, 0x1F, 0x00, 0x00],
         ',' => [0x00, 0x00, 0x00, 0x00, 0x06, 0x04, 0x08],
         _ => [0x0E, 0x11, 0x01, 0x02, 0x04, 0x00, 0x04],
@@ -758,11 +773,12 @@ fn draw_rect(image: &mut RgbaImage, x0: u32, y0: u32, width: u32, height: u32, c
 
 fn format_timestamp(secs: f64) -> String {
     let secs = if secs.is_finite() { secs.max(0.0) } else { 0.0 };
-    let total = secs.floor() as u64;
+    let total_hundredths = (secs * 100.0).round() as u64;
+    let total = total_hundredths / 100;
+    let hundredths = total_hundredths % 100;
     let hours = total / 3600;
     let minutes = (total % 3600) / 60;
     let seconds = total % 60;
-    let hundredths = ((secs - total as f64) * 100.0).round() as u64;
     if hours > 0 {
         format!("{hours}:{minutes:02}:{seconds:02}.{hundredths:02}")
     } else {
@@ -927,6 +943,12 @@ mod tests {
         }
     }
 
+    fn arg_strings(args: &[OsString]) -> Vec<String> {
+        args.iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect()
+    }
+
     #[test]
     fn export_format_round_trips_and_extensions() {
         for format in ExportFormat::ALL {
@@ -945,8 +967,13 @@ mod tests {
     #[test]
     fn copy_video_argv_is_lossless_stream_copy() {
         let args = build_ffmpeg_args(&request(ExportFormat::CopyVideo)).unwrap();
-        assert!(args.windows(3).any(|w| w == ["-ss", "12.500", "-i"]));
-        assert!(args.contains(&"/tmp/in put.mp4".to_string()));
+        let args = arg_strings(&args);
+        assert!(args.windows(2).any(|w| w == ["-ss", "12.500"]));
+        assert!(args.contains(&"file:/tmp/in put.mp4".to_string()));
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["-protocol_whitelist", "file"])
+        );
         assert!(args.windows(2).any(|w| w == ["-t", "9.500"]));
         assert!(args.windows(2).any(|w| w == ["-c", "copy"]));
         assert!(args.windows(2).any(|w| w == ["-map", "0"]));
@@ -954,13 +981,16 @@ mod tests {
             args.windows(2)
                 .any(|w| w == ["-avoid_negative_ts", "make_zero"])
         );
-        assert_eq!(args.last().map(String::as_str), Some("/tmp/out file.bin"));
+        assert_eq!(
+            args.last().map(String::as_str),
+            Some("file:/tmp/out file.bin")
+        );
         assert!(!args.iter().any(|arg| arg == "libx264"));
     }
 
     #[test]
     fn gif_argv_uses_split_palettegen_and_paletteuse() {
-        let args = build_ffmpeg_args(&request(ExportFormat::Gif)).unwrap();
+        let args = arg_strings(&build_ffmpeg_args(&request(ExportFormat::Gif)).unwrap());
         let graph = args
             .windows(2)
             .find(|w| w[0] == "-filter_complex")
@@ -975,12 +1005,12 @@ mod tests {
 
     #[test]
     fn webp_and_audio_argv_cover_expected_codecs() {
-        let webp = build_ffmpeg_args(&request(ExportFormat::WebP)).unwrap();
+        let webp = arg_strings(&build_ffmpeg_args(&request(ExportFormat::WebP)).unwrap());
         assert!(webp.windows(2).any(|w| w == ["-c:v", "libwebp"]));
         assert!(webp.windows(2).any(|w| w == ["-loop", "0"]));
         assert!(webp.contains(&"-an".to_string()));
 
-        let audio = build_ffmpeg_args(&request(ExportFormat::AudioOnly)).unwrap();
+        let audio = arg_strings(&build_ffmpeg_args(&request(ExportFormat::AudioOnly)).unwrap());
         assert!(audio.contains(&"-vn".to_string()));
         assert!(audio.windows(2).any(|w| w == ["-c:a", "copy"]));
     }
@@ -1110,12 +1140,82 @@ mod tests {
 
     #[test]
     fn frame_extract_args_include_seek_scale_and_pipe() {
-        let args = build_frame_extract_args(Path::new("/v/a b.mp4"), 12.3456, 320, 180);
+        let args = arg_strings(&build_frame_extract_args(
+            Path::new("/v/a b.mp4"),
+            12.3456,
+            320,
+            180,
+        ));
         assert!(args.windows(2).any(|w| w == ["-ss", "12.346"]));
-        assert!(args.windows(2).any(|w| w == ["-i", "/v/a b.mp4"]));
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["-protocol_whitelist", "file"])
+        );
+        assert!(args.windows(2).any(|w| w == ["-i", "file:/v/a b.mp4"]));
         assert!(args.windows(2).any(|w| w == ["-frames:v", "1"]));
         assert!(args.windows(2).any(|w| w[1].contains("scale=320:180")));
         assert!(args.contains(&"image2pipe".to_string()));
         assert_eq!(args.last().map(String::as_str), Some("-"));
+    }
+
+    #[test]
+    fn local_paths_are_prefixed_and_protected_from_option_injection() {
+        let request = ExportRequest {
+            input: PathBuf::from("Episode 1: Intro.mp4"),
+            output: PathBuf::from("-clip.mkv"),
+            start_secs: 0.0,
+            end_secs: 1.0,
+            format: ExportFormat::CopyVideo,
+        };
+        let args = arg_strings(&build_ffmpeg_args(&request).unwrap());
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["-i", "file:Episode 1: Intro.mp4"])
+        );
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["-protocol_whitelist", "file"])
+        );
+        assert_eq!(args.last().map(String::as_str), Some("file:-clip.mkv"));
+        assert!(!args.iter().any(|arg| arg == "-clip.mkv"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_paths_preserve_non_utf8_bytes() {
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        let raw = b"/tmp/\xffbad.mp4";
+        let input = PathBuf::from(OsString::from_vec(raw.to_vec()));
+        let args = build_frame_extract_args(&input, 1.0, 320, 180);
+        let index = args.iter().position(|arg| arg == "-i").unwrap();
+        let mut expected = b"file:".to_vec();
+        expected.extend_from_slice(raw);
+        assert_eq!(args[index + 1].as_bytes(), expected.as_slice());
+    }
+
+    #[test]
+    fn contact_sheet_glyph_and_timestamp_rounding() {
+        assert_eq!(glyph(' '), [0x00; 7]);
+        assert_ne!(glyph(' '), glyph('?'));
+        assert_eq!(format_timestamp(59.996), "01:00.00");
+        assert_eq!(format_timestamp(3599.996), "1:00:00.00");
+        assert_eq!(format_timestamp(12.344), "00:12.34");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn command_timeout_kills_process_group_and_returns_promptly() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("hang.sh");
+        std::fs::write(&script, "#!/bin/sh\nsleep 10 &\nwait\n").unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+        let start = Instant::now();
+        let result =
+            run_command_with_control(&script, &[], Duration::from_millis(100), None, false);
+        assert!(matches!(result, Err(ExportError::Timeout(0))));
+        assert!(start.elapsed() < Duration::from_secs(2));
     }
 }

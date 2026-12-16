@@ -2,7 +2,7 @@
 //! HTTP header/option formatting and playlist resolution.
 
 use std::collections::BTreeMap;
-use std::io::Read;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -12,6 +12,13 @@ use serde::{Deserialize, Serialize};
 use crate::backend::{CoreError, MediaSource};
 use crate::config::NetworkConfig;
 use crate::playlist::{PlaylistItem, title_from_source};
+use crate::process::{
+    PIPE_DRAIN_TIMEOUT, PIPE_KILLED_DRAIN_TIMEOUT, STDERR_CAPTURE_LIMIT, isolate_process_group,
+    kill_process_tree, spawn_bounded_reader,
+};
+
+/// Maximum stdout bytes buffered from yt-dlp JSON output.
+const MAX_STDOUT_BYTES: usize = 16 * 1024 * 1024;
 
 /// Bounded timeout for resolving a remote playlist with yt-dlp.
 pub const YTDL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -59,24 +66,62 @@ impl StreamQuality {
     }
 }
 
-/// Locate the yt-dlp binary: explicit configured path first, then `yt-dlp`
-/// and `youtube-dl` on `PATH`.
-pub fn detect_ytdl_binary(configured: Option<&Path>) -> Option<PathBuf> {
-    if let Some(path) = configured
-        && path.is_file()
-    {
-        return Some(path.to_path_buf());
-    }
+fn find_ytdl_in_path(name: &OsStr) -> Option<PathBuf> {
     let path_var = std::env::var_os("PATH")?;
-    for name in ["yt-dlp", "youtube-dl"] {
-        for dir in std::env::split_paths(&path_var) {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                return Some(candidate);
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        #[cfg(windows)]
+        {
+            let mut exe = candidate.clone().into_os_string();
+            exe.push(".exe");
+            let exe = PathBuf::from(exe);
+            if exe.is_file() {
+                return Some(exe);
             }
         }
     }
     None
+}
+
+/// Locate the yt-dlp binary: explicit configured path first, then `yt-dlp`
+/// and `youtube-dl` on `PATH`. Mirrors `export::detect_ffmpeg_binary`:
+/// a non-empty configured path that does not exist returns `None` instead of
+/// silently falling back to a system binary.
+pub fn detect_ytdl_binary(configured: Option<&Path>) -> Option<PathBuf> {
+    if let Some(path) = configured.filter(|path| !path.as_os_str().is_empty()) {
+        if path.is_file() {
+            return Some(path.to_path_buf());
+        }
+        #[cfg(windows)]
+        {
+            if path.extension().is_none() {
+                let mut exe = path.as_os_str().to_os_string();
+                exe.push(".exe");
+                let exe = PathBuf::from(exe);
+                if exe.is_file() {
+                    return Some(exe);
+                }
+            }
+        }
+        if path.components().count() == 1 {
+            return find_ytdl_in_path(path.as_os_str());
+        }
+        return None;
+    }
+    for name in ["yt-dlp", "youtube-dl"] {
+        if let Some(found) = find_ytdl_in_path(OsStr::new(name)) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn valid_network_option_value(value: &str) -> bool {
+    let trimmed = value.trim();
+    !trimmed.is_empty() && !trimmed.chars().any(char::is_control)
 }
 
 fn valid_header_name(name: &str) -> bool {
@@ -139,8 +184,12 @@ pub fn build_mpv_http_headers(network: &NetworkConfig) -> Vec<String> {
     let headers: BTreeMap<String, String> = network.headers.clone();
     headers
         .into_iter()
-        .filter(|(name, value)| valid_header_name(name) && !value.is_empty())
-        .map(|(name, value)| format!("{name}: {value}"))
+        .filter(|(name, value)| {
+            valid_header_name(name)
+                && !value.trim().is_empty()
+                && !value.chars().any(char::is_control)
+        })
+        .map(|(name, value)| format!("{name}: {}", value.trim()))
         .collect()
 }
 
@@ -164,7 +213,7 @@ pub fn build_ytdl_raw_options(network: &NetworkConfig) -> String {
         .proxy
         .as_deref()
         .map(str::trim)
-        .filter(|v| !v.is_empty())
+        .filter(|v| valid_network_option_value(v))
     {
         parts.push(format!("proxy={}", escape_raw_option(proxy)));
     }
@@ -172,7 +221,7 @@ pub fn build_ytdl_raw_options(network: &NetworkConfig) -> String {
         .user_agent
         .as_deref()
         .map(str::trim)
-        .filter(|v| !v.is_empty())
+        .filter(|v| valid_network_option_value(v))
     {
         parts.push(format!("user-agent={}", escape_raw_option(user_agent)));
     }
@@ -180,12 +229,12 @@ pub fn build_ytdl_raw_options(network: &NetworkConfig) -> String {
         .referrer
         .as_deref()
         .map(str::trim)
-        .filter(|v| !v.is_empty())
+        .filter(|v| valid_network_option_value(v))
     {
         parts.push(format!("referer={}", escape_raw_option(referrer)));
     }
     for (name, value) in &network.headers {
-        if !valid_header_name(name) || value.trim().is_empty() {
+        if !valid_header_name(name) || !valid_network_option_value(value) {
             continue;
         }
         let header = format!("{name}: {}", value.trim());
@@ -273,6 +322,16 @@ pub fn parse_ytdl_json(json: &str, fallback_url: &str) -> Result<Vec<PlaylistIte
     Ok(items)
 }
 
+fn drain_pipes(
+    stdout: Option<crate::process::BoundedPipe>,
+    stderr: Option<crate::process::BoundedPipe>,
+    timeout: Duration,
+) -> (Vec<u8>, Vec<u8>) {
+    let stdout = stdout.map(|pipe| pipe.finish(timeout)).unwrap_or_default();
+    let stderr = stderr.map(|pipe| pipe.finish(timeout)).unwrap_or_default();
+    (stdout, stderr)
+}
+
 fn run_command_with_timeout(
     mut command: Command,
     timeout: Duration,
@@ -281,23 +340,18 @@ fn run_command_with_timeout(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    isolate_process_group(&mut command);
     let mut child = command
         .spawn()
         .map_err(|err| CoreError::Backend(format!("failed to run yt-dlp: {err}")))?;
-    let stdout_handle = child.stdout.take().map(|mut stdout| {
-        std::thread::spawn(move || {
-            let mut buffer = Vec::new();
-            let _ = stdout.read_to_end(&mut buffer);
-            buffer
-        })
-    });
-    let stderr_handle = child.stderr.take().map(|mut stderr| {
-        std::thread::spawn(move || {
-            let mut buffer = Vec::new();
-            let _ = stderr.read_to_end(&mut buffer);
-            buffer
-        })
-    });
+    let stdout_pipe = child
+        .stdout
+        .take()
+        .map(|pipe| spawn_bounded_reader(pipe, MAX_STDOUT_BYTES, false));
+    let stderr_pipe = child
+        .stderr
+        .take()
+        .map(|pipe| spawn_bounded_reader(pipe, STDERR_CAPTURE_LIMIT, true));
     let deadline = Instant::now() + timeout;
     let mut timed_out = false;
     let status = loop {
@@ -305,35 +359,36 @@ fn run_command_with_timeout(
             Ok(Some(status)) => break Some(status),
             Ok(None) => {
                 if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    kill_process_tree(&mut child);
                     timed_out = true;
                     break None;
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
             Err(err) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                kill_process_tree(&mut child);
+                let _ = drain_pipes(stdout_pipe, stderr_pipe, PIPE_KILLED_DRAIN_TIMEOUT);
                 return Err(CoreError::Backend(format!(
                     "failed to wait for yt-dlp: {err}"
                 )));
             }
         }
     };
-    let stdout = stdout_handle
-        .and_then(|handle| handle.join().ok())
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-        .unwrap_or_default();
-    let stderr = stderr_handle
-        .and_then(|handle| handle.join().ok())
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-        .unwrap_or_default();
+    let drain_timeout = if timed_out {
+        PIPE_KILLED_DRAIN_TIMEOUT
+    } else {
+        PIPE_DRAIN_TIMEOUT
+    };
+    let (stdout, stderr) = drain_pipes(stdout_pipe, stderr_pipe, drain_timeout);
     if timed_out {
         return Err(CoreError::Backend("yt-dlp timed out".to_string()));
     }
     let success = status.is_some_and(|status| status.success());
-    Ok((success, stdout, stderr))
+    Ok((
+        success,
+        String::from_utf8_lossy(&stdout).into_owned(),
+        String::from_utf8_lossy(&stderr).into_owned(),
+    ))
 }
 
 /// Resolve a remote playlist URL into items using `yt-dlp --flat-playlist`.
@@ -352,7 +407,7 @@ pub fn resolve_ytdl_playlist(
         .proxy
         .as_deref()
         .map(str::trim)
-        .filter(|v| !v.is_empty())
+        .filter(|v| valid_network_option_value(v))
     {
         command.args(["--proxy", proxy]);
     }
@@ -360,7 +415,7 @@ pub fn resolve_ytdl_playlist(
         .user_agent
         .as_deref()
         .map(str::trim)
-        .filter(|v| !v.is_empty())
+        .filter(|v| valid_network_option_value(v))
     {
         command.args(["--user-agent", user_agent]);
     }
@@ -368,12 +423,12 @@ pub fn resolve_ytdl_playlist(
         .referrer
         .as_deref()
         .map(str::trim)
-        .filter(|v| !v.is_empty())
+        .filter(|v| valid_network_option_value(v))
     {
         command.args(["--referer", referrer]);
     }
     for (name, value) in &config.headers {
-        if valid_header_name(name) && !value.trim().is_empty() {
+        if valid_header_name(name) && valid_network_option_value(value) {
             command.args(["--add-headers", &format!("{name}: {}", value.trim())]);
         }
     }
@@ -468,6 +523,26 @@ mod tests {
     }
 
     #[test]
+    fn network_headers_and_options_reject_control_chars_and_blank_values() {
+        let mut network = NetworkConfig {
+            proxy: Some("http://127.0.0.1:8080\r\nX-Injected: yes".into()),
+            user_agent: Some("Bad\nAgent".into()),
+            referrer: Some("https://ref\0evil".into()),
+            ..NetworkConfig::default()
+        };
+        network.headers.insert("X-Good".into(), "ok".into());
+        network
+            .headers
+            .insert("X-Injected".into(), "a\r\nX-Other: b".into());
+        network.headers.insert("X-Blank".into(), "   ".into());
+        assert_eq!(build_mpv_http_headers(&network), vec!["X-Good: ok"]);
+        let raw = build_ytdl_raw_options(&network);
+        assert_eq!(raw, "add-headers=X-Good: ok");
+        assert!(!raw.contains("Injected"));
+        assert!(!raw.contains("Bad"));
+    }
+
+    #[test]
     fn detect_ytdl_prefers_configured_path_then_path_env() {
         let dir = tempfile::tempdir().unwrap();
         let configured = dir.path().join("custom-ytdl");
@@ -524,6 +599,63 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_ytdl_playlist_skips_unsafe_network_options() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-ytdl");
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+printf '%s\n' "$@" > "$(dirname "$0")/args.txt"
+printf '%s' '{"entries":[]}'
+"#,
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+        let mut network = NetworkConfig {
+            proxy: Some("http://x\r\nY".into()),
+            user_agent: Some("Agent\nX".into()),
+            referrer: Some("ref\0".into()),
+            ..NetworkConfig::default()
+        };
+        network.headers.insert("X-Good".into(), "1".into());
+        network.headers.insert("X-Bad".into(), "2\r\n3".into());
+        network.headers.insert("X-Blank".into(), " ".into());
+        let items = resolve_ytdl_playlist(&script, "https://example.com/list", &network).unwrap();
+        assert!(items.is_empty());
+        let args = std::fs::read_to_string(dir.path().join("args.txt")).unwrap();
+        assert!(!args.contains("--proxy"));
+        assert!(!args.contains("--user-agent"));
+        assert!(!args.contains("--referer"));
+        assert!(args.contains("--add-headers"));
+        assert!(args.contains("X-Good: 1"));
+        assert!(!args.contains("X-Bad"));
+        assert!(!args.contains("X-Blank"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ytdl_command_timeout_kills_process_group() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("hang-ytdl");
+        std::fs::write(&script, "#!/bin/sh\nsleep 10 &\nwait\n").unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+        let command = Command::new(&script);
+        let started = Instant::now();
+        let result = run_command_with_timeout(command, Duration::from_millis(100));
+        assert!(
+            matches!(result, Err(CoreError::Backend(message)) if message.contains("timed out"))
+        );
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     #[cfg(unix)]

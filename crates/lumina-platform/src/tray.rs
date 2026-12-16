@@ -253,14 +253,19 @@ impl TrayMenu {
         }
     }
 
-    fn event_group(&self, events: Vec<(i32, String, OwnedVariant, u32)>) {
+    fn event_group(&self, events: Vec<(i32, String, OwnedVariant, u32)>) -> Vec<i32> {
+        let mut errors = Vec::new();
         for (id, event_id, _data, _timestamp) in events {
-            if event_id == "clicked"
-                && let Some(action) = tray_action_for_id(id)
-            {
-                let _ = self.commands.send(action.command());
+            if event_id == "clicked" {
+                match tray_action_for_id(id) {
+                    Some(action) => {
+                        let _ = self.commands.send(action.command());
+                    }
+                    None => errors.push(id),
+                }
             }
         }
+        errors
     }
 
     fn about_to_show(&self, _id: i32) -> bool {
@@ -406,14 +411,8 @@ impl TrayService {
                     }
                 };
                 runtime.block_on(async move {
-                    match run_service(commands).await {
-                        Ok(connection) => {
-                            let _ = shutdown_rx.await;
-                            drop(connection);
-                        }
-                        Err(err) => {
-                            tracing::debug!(%err, "system tray unavailable");
-                        }
+                    if let Err(err) = run_service(commands, shutdown_rx).await {
+                        tracing::debug!(%err, "system tray unavailable");
                     }
                 });
             })
@@ -441,7 +440,10 @@ impl Drop for TrayService {
     }
 }
 
-async fn run_service(commands: Sender<PlatformCommand>) -> zbus::Result<zbus::Connection> {
+async fn run_service(
+    commands: Sender<PlatformCommand>,
+    mut shutdown_rx: oneshot::Receiver<()>,
+) -> zbus::Result<()> {
     let menu_path = OwnedObjectPath::try_from(MENU_PATH).expect("valid menu path");
     let item = StatusNotifierItem {
         commands: commands.clone(),
@@ -455,11 +457,46 @@ async fn run_service(commands: Sender<PlatformCommand>) -> zbus::Result<zbus::Co
         .serve_at(MENU_PATH, menu)
         .build()
         .await?;
-    match StatusNotifierWatcherProxy::builder(&connection)
+    register_with_watcher(&connection, &service_name).await;
+
+    // Re-register whenever the StatusNotifierWatcher appears or restarts.
+    let dbus = zbus::fdo::DBusProxy::new(&connection).await?;
+    let mut owner_changes = Box::pin(
+        dbus.receive_name_owner_changed_with_args(&[(0, WATCHER_SERVICE)])
+            .await?,
+    );
+    loop {
+        tokio::select! {
+            _ = &mut shutdown_rx => break,
+            signal = next_signal(owner_changes.as_mut()) => match signal {
+                Some(signal) => {
+                    let should_register = signal
+                        .args()
+                        .map(|args| {
+                            args.name() == WATCHER_SERVICE && args.new_owner().is_some()
+                        })
+                        .unwrap_or(false);
+                    if should_register {
+                        tracing::debug!(
+                            %service_name,
+                            "StatusNotifierWatcher owner changed; re-registering tray item"
+                        );
+                        register_with_watcher(&connection, &service_name).await;
+                    }
+                }
+                None => break,
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn register_with_watcher(connection: &zbus::Connection, service_name: &str) {
+    match StatusNotifierWatcherProxy::builder(connection)
         .build()
         .await
     {
-        Ok(watcher) => match watcher.register_status_notifier_item(&service_name).await {
+        Ok(watcher) => match watcher.register_status_notifier_item(service_name).await {
             Ok(()) => tracing::debug!(%service_name, "registered system tray item"),
             Err(err) => tracing::debug!(
                 %err,
@@ -468,7 +505,13 @@ async fn run_service(commands: Sender<PlatformCommand>) -> zbus::Result<zbus::Co
         },
         Err(err) => tracing::debug!(%err, "StatusNotifierWatcher proxy unavailable"),
     }
-    Ok(connection)
+}
+
+async fn next_signal<S>(mut stream: std::pin::Pin<&mut S>) -> Option<S::Item>
+where
+    S: zbus::export::futures_core::Stream,
+{
+    std::future::poll_fn(|cx| stream.as_mut().poll_next(cx)).await
 }
 
 #[cfg(test)]
@@ -543,6 +586,37 @@ mod tests {
             all.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
             vec![1, 2, 3, 4, 5]
         );
+    }
+
+    #[test]
+    fn dbusmenu_group_queries_use_array_signatures() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let menu = TrayMenu { commands: tx };
+        let properties: Vec<(i32, MenuProperties)> =
+            menu.get_group_properties(Vec::new(), Vec::new());
+        assert_eq!(
+            properties.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            vec![1, 2, 3, 4, 5]
+        );
+        assert!(
+            properties
+                .iter()
+                .all(|(_, props)| props.contains_key("label"))
+        );
+        assert_eq!(<Vec<i32> as zbus::zvariant::Type>::SIGNATURE, "ai");
+
+        let events = vec![
+            (
+                MENU_ID_NEXT,
+                "clicked".to_string(),
+                OwnedVariant::from(0u32),
+                0,
+            ),
+            (999, "clicked".to_string(), OwnedVariant::from(0u32), 0),
+        ];
+        let errors: Vec<i32> = menu.event_group(events);
+        assert_eq!(errors, vec![999]);
+        assert_eq!(rx.try_recv().ok(), Some(PlatformCommand::Next));
     }
 
     #[test]

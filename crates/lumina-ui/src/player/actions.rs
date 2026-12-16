@@ -114,6 +114,12 @@ impl PlayerView {
             return;
         }
         let (dx, dy) = crate::gestures::scroll_delta_px(event.delta);
+        if matches!(
+            event.touch_phase,
+            gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled
+        ) {
+            self.stage_gestures.swipe.reset();
+        }
         let input = self.controller.config().input.clone();
         if event.modifiers.control && input.pinch_zoom && self.stage_has_video() {
             let delta = crate::gestures::scroll_zoom_delta(dy);
@@ -130,6 +136,8 @@ impl PlayerView {
                 self.apply_and_show(events, cx);
             }
             cx.stop_propagation();
+        } else {
+            self.on_scroll(event, cx);
         }
     }
 
@@ -192,6 +200,11 @@ impl PlayerView {
             return;
         }
         if !self.stage_gestures.right_drag.is_pressed() {
+            return;
+        }
+        if event.pressed_button != Some(MouseButton::Right) {
+            self.stage_gestures.right_drag.cancel();
+            cx.notify();
             return;
         }
         let update = self
@@ -347,6 +360,7 @@ impl PlayerView {
                 }
                 ControllerEvent::LibraryChanged => {
                     self.library_dirty = true;
+                    self.sync_library_watcher();
                     if self.sidebar_visible && self.sidebar_tab == SidebarTab::Library {
                         self.reload_library(cx);
                         forced = true;
@@ -528,7 +542,8 @@ impl PlayerView {
         cx.notify();
     }
 
-    pub(crate) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let was_visible = self.sidebar_visible;
         self.sidebar_visible = !self.sidebar_visible;
         if self.sidebar_visible {
             match self.sidebar_tab {
@@ -542,13 +557,24 @@ impl PlayerView {
                     self.last_active_transcript_cue = None;
                 }
             }
+        } else if was_visible {
+            self.clear_library_thumbnails(window);
         }
         self.last_mouse_activity = Instant::now();
         cx.notify();
     }
 
-    pub(crate) fn set_sidebar_tab(&mut self, tab: SidebarTab, cx: &mut Context<Self>) {
+    pub(crate) fn set_sidebar_tab(
+        &mut self,
+        tab: SidebarTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = self.sidebar_tab;
         self.sidebar_tab = tab;
+        if previous == SidebarTab::Library && tab != SidebarTab::Library {
+            self.clear_library_thumbnails(window);
+        }
         match tab {
             SidebarTab::History => self.reload_history(cx),
             SidebarTab::Saved => self.reload_saved_playlists(cx),
@@ -972,6 +998,7 @@ impl PlayerView {
             self.exit_mini_player(window, cx);
         } else if self.sidebar_visible {
             self.sidebar_visible = false;
+            self.clear_library_thumbnails(window);
             cx.notify();
         } else if self.show_stats {
             self.show_stats = false;

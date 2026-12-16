@@ -1213,7 +1213,7 @@ fn render_library_tab(
     let folders = view.library_folders.clone();
     let items = view.library_items.clone();
     let total_folders = folders.len();
-    let scanning = view.library_scanning;
+    let scanning = view.library_scan_count > 0;
 
     let header = div()
         .flex()
@@ -1244,7 +1244,7 @@ fn render_library_tab(
             colors,
             cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
-                if this.library_scanning {
+                if this.library_scan_count > 0 {
                     return;
                 }
                 let folders = this.controller.library_folders();
@@ -1593,7 +1593,6 @@ fn render_favorites_tab(
 ) -> AnyElement {
     let locale = view.locale;
     let favorites = view.favorites.clone();
-    let total = favorites.len();
     let query = view.favorites_filter.read(cx).value().trim().to_lowercase();
 
     let header = div()
@@ -1628,36 +1627,20 @@ fn render_favorites_tab(
         .pb(px(8.))
         .child(Input::new(&view.favorites_filter).small().cleanable(true));
 
-    let content: AnyElement = if total == 0 {
-        empty_state(
-            i18n::translate(locale, Key::FavoritesEmpty),
-            i18n::translate(locale, Key::FavoritesEmptyHint),
-            colors,
-        )
-    } else if query.is_empty() {
-        let rows = favorites
-            .iter()
-            .enumerate()
-            .map(|(index, favorite)| render_favorite_row(favorite, index, colors, locale, cx))
-            .collect::<Vec<_>>();
-        div()
-            .id("favorites-scroll")
-            .flex_1()
-            .min_h(px(0.))
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .px(px(8.))
-            .pb(px(10.))
-            .children(rows)
-            .into_any_element()
-    } else if favorites.is_empty() {
-        empty_state(
-            i18n::translate(locale, Key::FavoritesNoMatches),
-            i18n::translate(locale, Key::FavoritesNoMatchesHint),
-            colors,
-        )
+    let content: AnyElement = if favorites.is_empty() {
+        if query.is_empty() {
+            empty_state(
+                i18n::translate(locale, Key::FavoritesEmpty),
+                i18n::translate(locale, Key::FavoritesEmptyHint),
+                colors,
+            )
+        } else {
+            empty_state(
+                i18n::translate(locale, Key::FavoritesNoMatches),
+                i18n::translate(locale, Key::FavoritesNoMatchesHint),
+                colors,
+            )
+        }
     } else {
         let rows = favorites
             .iter()
@@ -1708,9 +1691,9 @@ pub fn render_sidebar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyEle
             IconName::ListVideo,
             tab == SidebarTab::Playlist,
             &colors,
-            cx.listener(|this, _, _, cx| {
+            cx.listener(|this, _, window, cx| {
                 cx.stop_propagation();
-                this.set_sidebar_tab(SidebarTab::Playlist, cx);
+                this.set_sidebar_tab(SidebarTab::Playlist, window, cx);
             }),
         ))
         .child(tab_button(
@@ -1719,9 +1702,9 @@ pub fn render_sidebar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyEle
             IconName::Library,
             tab == SidebarTab::Library,
             &colors,
-            cx.listener(|this, _, _, cx| {
+            cx.listener(|this, _, window, cx| {
                 cx.stop_propagation();
-                this.set_sidebar_tab(SidebarTab::Library, cx);
+                this.set_sidebar_tab(SidebarTab::Library, window, cx);
             }),
         ))
         .child(tab_button(
@@ -1730,9 +1713,9 @@ pub fn render_sidebar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyEle
             IconName::Heart,
             tab == SidebarTab::Favorites,
             &colors,
-            cx.listener(|this, _, _, cx| {
+            cx.listener(|this, _, window, cx| {
                 cx.stop_propagation();
-                this.set_sidebar_tab(SidebarTab::Favorites, cx);
+                this.set_sidebar_tab(SidebarTab::Favorites, window, cx);
             }),
         ))
         .child(tab_button(
@@ -1741,9 +1724,9 @@ pub fn render_sidebar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyEle
             IconName::Star,
             tab == SidebarTab::Saved,
             &colors,
-            cx.listener(|this, _, _, cx| {
+            cx.listener(|this, _, window, cx| {
                 cx.stop_propagation();
-                this.set_sidebar_tab(SidebarTab::Saved, cx);
+                this.set_sidebar_tab(SidebarTab::Saved, window, cx);
             }),
         ))
         .child(tab_button(
@@ -1752,9 +1735,9 @@ pub fn render_sidebar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyEle
             IconName::Clock,
             tab == SidebarTab::History,
             &colors,
-            cx.listener(|this, _, _, cx| {
+            cx.listener(|this, _, window, cx| {
                 cx.stop_propagation();
-                this.set_sidebar_tab(SidebarTab::History, cx);
+                this.set_sidebar_tab(SidebarTab::History, window, cx);
             }),
         ))
         // --- Subtitle Study Tools ---
@@ -1764,9 +1747,9 @@ pub fn render_sidebar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyEle
             IconName::FileText,
             tab == SidebarTab::Transcript,
             &colors,
-            cx.listener(|this, _, _, cx| {
+            cx.listener(|this, _, window, cx| {
                 cx.stop_propagation();
-                this.set_sidebar_tab(SidebarTab::Transcript, cx);
+                this.set_sidebar_tab(SidebarTab::Transcript, window, cx);
             }),
         ));
 
@@ -1776,9 +1759,9 @@ pub fn render_sidebar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyEle
         colors.subtle,
         colors.muted_fg,
     )
-    .on_click(cx.listener(|this, _, _, cx| {
+    .on_click(cx.listener(|this, _, window, cx| {
         cx.stop_propagation();
-        this.toggle_sidebar(cx);
+        this.toggle_sidebar(window, cx);
     }));
 
     let body = match tab {
@@ -1801,6 +1784,7 @@ pub fn render_sidebar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyEle
         .text_color(colors.fg)
         .border_l_1()
         .border_color(colors.border)
+        .on_scroll(|_, _, cx| cx.stop_propagation())
         .child(
             div()
                 .flex()

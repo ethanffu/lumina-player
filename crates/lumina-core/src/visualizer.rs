@@ -389,7 +389,9 @@ pub fn extract_waveform(samples: &[f32]) -> [f32; WAVEFORM_SAMPLES] {
 /// samples in `-1.0..=1.0`.
 pub fn pcm_s16le_to_mono_f32(bytes: &[u8], channels: usize) -> Vec<f32> {
     let channels = channels.max(1);
-    let frame_bytes = channels * 2;
+    let Some(frame_bytes) = channels.checked_mul(2) else {
+        return Vec::new();
+    };
     let usable = bytes.len() / frame_bytes;
     let mut out = Vec::with_capacity(usable);
     for frame in 0..usable {
@@ -737,17 +739,19 @@ pub fn extract_dominant_colors(rgba: &[u8], width: u32, height: u32) -> Option<A
         avg_g += g as f32 * weight;
         avg_b += b as f32 * weight;
 
-        let bucket_index = ((hue * HUE_BUCKETS as f32).floor() as usize) % HUE_BUCKETS;
-        let angle = hue * std::f32::consts::TAU;
-        let bucket = &mut buckets[bucket_index];
-        bucket.weight += weight;
-        bucket.r += r as f32 * weight;
-        bucket.g += g as f32 * weight;
-        bucket.b += b as f32 * weight;
-        bucket.hue_x += angle.cos() * weight;
-        bucket.hue_y += angle.sin() * weight;
-        bucket.saturation += saturation * weight;
-        bucket.lightness += lightness * weight;
+        if saturation >= 0.05 {
+            let bucket_index = ((hue * HUE_BUCKETS as f32).floor() as usize) % HUE_BUCKETS;
+            let angle = hue * std::f32::consts::TAU;
+            let bucket = &mut buckets[bucket_index];
+            bucket.weight += weight;
+            bucket.r += r as f32 * weight;
+            bucket.g += g as f32 * weight;
+            bucket.b += b as f32 * weight;
+            bucket.hue_x += angle.cos() * weight;
+            bucket.hue_y += angle.sin() * weight;
+            bucket.saturation += saturation * weight;
+            bucket.lightness += lightness * weight;
+        }
     }
     if total_weight <= 0.0 {
         return None;
@@ -773,7 +777,7 @@ pub fn extract_dominant_colors(rgba: &[u8], width: u32, height: u32) -> Option<A
     let dominant_s = if dominant.weight > 0.0 {
         dominant.saturation / dominant.weight
     } else {
-        0.5
+        0.0
     };
 
     let mut secondary_hue = (dominant_hue + 0.14).rem_euclid(1.0);
@@ -801,14 +805,14 @@ pub fn extract_dominant_colors(rgba: &[u8], width: u32, height: u32) -> Option<A
     }
 
     // Nearly neutral artwork: derive a coherent dark pair from average tone.
-    if dominant_s < 0.08 && secondary_weight < 0.0 {
+    if dominant.weight <= 0.0 || (dominant_s < 0.08 && secondary_weight < 0.0) {
         let average = [
             (avg_r / total_weight).round().clamp(0.0, 255.0) as u8,
             (avg_g / total_weight).round().clamp(0.0, 255.0) as u8,
             (avg_b / total_weight).round().clamp(0.0, 255.0) as u8,
         ];
-        let (hue, _, light) = rgb_to_hsl(average[0], average[1], average[2]);
-        let base_hue = if hue == 0.0 && light < 0.02 {
+        let (hue, sat, light) = rgb_to_hsl(average[0], average[1], average[2]);
+        let base_hue = if sat < 0.05 || (hue == 0.0 && light < 0.02) {
             0.58
         } else {
             hue
@@ -1077,5 +1081,46 @@ mod tests {
                 );
             }
         }
+    }
+    #[test]
+    fn neutral_artwork_uses_blue_neutral_fallback_not_red() {
+        for color in [
+            [128u8, 128, 128, 255],
+            [255, 255, 255, 255],
+            [30, 30, 30, 255],
+        ] {
+            let pixels = solid_rgba(4, 4, color);
+            let colors = extract_dominant_colors(&pixels, 4, 4).expect("colors");
+            let (hue, _, _) = colors.dominant_hsl();
+            assert!(
+                circular_hue_distance(hue, 0.58) < 0.12,
+                "neutral {color:?} should use blue fallback, got hue {hue}"
+            );
+        }
+        // Mostly gray with a small muted blue patch should not become red.
+        let width = 16u32;
+        let height = 16u32;
+        let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                let color = if x < 1 && y < 1 {
+                    [80, 100, 130, 255]
+                } else {
+                    [128, 128, 128, 255]
+                };
+                pixels.extend_from_slice(&color);
+            }
+        }
+        let colors = extract_dominant_colors(&pixels, width, height).expect("colors");
+        let (hue, _, _) = colors.dominant_hsl();
+        assert!(
+            circular_hue_distance(hue, 0.0) > 0.15,
+            "hue {hue} unexpectedly red"
+        );
+    }
+
+    #[test]
+    fn pcm_conversion_rejects_overflowing_channel_count() {
+        assert!(pcm_s16le_to_mono_f32(&[0, 0], (usize::MAX / 2) + 1).is_empty());
     }
 }

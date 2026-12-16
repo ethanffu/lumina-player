@@ -280,8 +280,11 @@ pub fn render_title_bar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyE
                     ),
                 )
                 .child(
-                    window_button("title-sidebar", sidebar_icon, false)
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+                    window_button("title-sidebar", sidebar_icon, false).on_click(cx.listener(
+                        |this, _, window, cx| {
+                            this.toggle_sidebar(window, cx);
+                        },
+                    )),
                 )
                 .child(
                     window_button("title-settings", IconName::Settings, false).on_click(

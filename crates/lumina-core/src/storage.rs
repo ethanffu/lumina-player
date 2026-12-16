@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::backend::{CoreError, MediaSource};
@@ -21,10 +22,10 @@ pub(crate) const SAVED_QUEUE_NAME: &str = "__lumina_saved_queue__";
 const QUEUE_CURSOR_KEY: &str = "saved_queue.current_index";
 /// Current schema version stored in `PRAGMA user_version`.
 ///
-/// v5 adds the subtitle study bookmark segment columns; v6 adds `media_tags`
-/// from the library-watch/grid branch. Both migrations are idempotent and
-/// preserve data from v1–v4.
-const SCHEMA_VERSION: i64 = 6;
+/// v5 adds the subtitle study bookmark segment columns; v6 adds `media_tags`;
+/// v7 adds playback-history watched state and playlist item range boundaries.
+/// All additive migrations are idempotent and preserve data from v1–v4.
+const SCHEMA_VERSION: i64 = 7;
 
 /// Persisted resume data for a media source.
 #[derive(Debug, Clone, PartialEq)]
@@ -153,14 +154,14 @@ impl LibrarySortBy {
     /// Explicit allowlisted SQL `ORDER BY` clause for this sort mode.
     fn order_by_clause(self) -> &'static str {
         match self {
-            Self::TitleAsc => "lower(title) ASC, id ASC",
-            Self::TitleDesc => "lower(title) DESC, id DESC",
+            Self::TitleAsc => "unicode_lower(title) ASC, id ASC",
+            Self::TitleDesc => "unicode_lower(title) DESC, id DESC",
             Self::RecentlyAdded => "scanned_at DESC, id DESC",
             Self::DurationDesc => {
-                "CASE WHEN duration_secs IS NULL THEN 1 ELSE 0 END ASC, duration_secs DESC, lower(title) ASC, id ASC"
+                "CASE WHEN duration_secs IS NULL THEN 1 ELSE 0 END ASC, duration_secs DESC, unicode_lower(title) ASC, id ASC"
             }
             Self::DurationAsc => {
-                "CASE WHEN duration_secs IS NULL THEN 1 ELSE 0 END ASC, duration_secs ASC, lower(title) ASC, id ASC"
+                "CASE WHEN duration_secs IS NULL THEN 1 ELSE 0 END ASC, duration_secs ASC, unicode_lower(title) ASC, id ASC"
             }
         }
     }
@@ -270,6 +271,42 @@ pub fn ensure_media_tags_table(conn: &Connection) -> Result<(), CoreError> {
     Ok(())
 }
 
+/// Idempotently add the `watched` column to `playback_history`. Safe to call
+/// on every startup and after parallel migrations.
+pub fn ensure_playback_history_watched_column(conn: &Connection) -> Result<(), CoreError> {
+    let mut stmt = conn.prepare("PRAGMA table_info(playback_history)")?;
+    let columns = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt);
+    if columns.is_empty() || columns.iter().any(|name| name == "watched") {
+        return Ok(());
+    }
+    conn.execute_batch(
+        "ALTER TABLE playback_history ADD COLUMN watched INTEGER NOT NULL DEFAULT 0;",
+    )?;
+    Ok(())
+}
+
+/// Idempotently add `start_secs` / `end_secs` range columns to `playlist_items`.
+pub fn ensure_playlist_item_range_columns(conn: &Connection) -> Result<(), CoreError> {
+    let mut stmt = conn.prepare("PRAGMA table_info(playlist_items)")?;
+    let columns = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt);
+    if columns.is_empty() {
+        return Ok(());
+    }
+    if !columns.iter().any(|name| name == "start_secs") {
+        conn.execute_batch("ALTER TABLE playlist_items ADD COLUMN start_secs REAL;")?;
+    }
+    if !columns.iter().any(|name| name == "end_secs") {
+        conn.execute_batch("ALTER TABLE playlist_items ADD COLUMN end_secs REAL;")?;
+    }
+    Ok(())
+}
+
 fn normalize_media_tag(tag: &str) -> String {
     tag.trim().trim_start_matches('#').trim().to_string()
 }
@@ -302,6 +339,15 @@ impl LibraryDb {
 
     fn init(&self) -> Result<(), CoreError> {
         self.conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+        self.conn.create_scalar_function(
+            "unicode_lower",
+            1,
+            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+            |ctx| {
+                let value: Option<String> = ctx.get(0)?;
+                Ok(value.map(|text| text.to_lowercase()))
+            },
+        )?;
         self.migrate()
     }
 
@@ -430,6 +476,8 @@ impl LibraryDb {
         ensure_bookmark_segment_columns(&self.conn)?;
         // --- Library Watch, Grid, Gestures & Tray ---
         ensure_media_tags_table(&self.conn)?;
+        ensure_playback_history_watched_column(&self.conn)?;
+        ensure_playlist_item_range_columns(&self.conn)?;
         if version < SCHEMA_VERSION {
             self.conn
                 .execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
@@ -481,6 +529,33 @@ impl LibraryDb {
         subtitle_track: Option<i64>,
         secondary_subtitle_track: Option<i64>,
     ) -> Result<(), CoreError> {
+        self.save_position_with_watched(
+            uri,
+            title,
+            position_secs,
+            duration_secs,
+            audio_track,
+            subtitle_track,
+            secondary_subtitle_track,
+            false,
+        )
+    }
+
+    /// Like [`LibraryDb::save_position`], optionally marking the media as
+    /// watched (for natural EOF). Positions at or beyond 90% of a known
+    /// duration are also marked watched automatically.
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_position_with_watched(
+        &self,
+        uri: &str,
+        title: &str,
+        position_secs: f64,
+        duration_secs: f64,
+        audio_track: Option<i64>,
+        subtitle_track: Option<i64>,
+        secondary_subtitle_track: Option<i64>,
+        mark_watched: bool,
+    ) -> Result<(), CoreError> {
         let now = now_millis();
         let position = if position_secs.is_finite() {
             position_secs.max(0.0)
@@ -492,14 +567,16 @@ impl LibraryDb {
         } else {
             0.0
         };
+        let reached_end = mark_watched || (duration > 0.0 && (position / duration) >= 0.9);
+        let watched = i64::from(reached_end);
         self.conn.execute(
             r#"
             INSERT INTO playback_history (
                 uri, title, duration_secs, last_position_secs,
                 last_audio_track, last_sub_track, last_secondary_sub_track,
-                play_count, updated_at
+                watched, play_count, updated_at
             )
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9)
             ON CONFLICT(uri) DO UPDATE SET
                 title = CASE WHEN excluded.title <> '' THEN excluded.title ELSE playback_history.title END,
                 duration_secs = CASE WHEN excluded.duration_secs > 0.0 THEN excluded.duration_secs ELSE playback_history.duration_secs END,
@@ -507,6 +584,7 @@ impl LibraryDb {
                 last_audio_track = excluded.last_audio_track,
                 last_sub_track = excluded.last_sub_track,
                 last_secondary_sub_track = excluded.last_secondary_sub_track,
+                watched = CASE WHEN excluded.watched <> 0 THEN 1 ELSE playback_history.watched END,
                 updated_at = excluded.updated_at
             "#,
             params![
@@ -517,10 +595,21 @@ impl LibraryDb {
                 audio_track,
                 subtitle_track,
                 secondary_subtitle_track,
+                watched,
                 now
             ],
         )?;
         Ok(())
+    }
+
+    /// Mark an existing history entry as watched. Returns `true` when a row
+    /// was updated.
+    pub fn mark_watched(&self, uri: &str) -> Result<bool, CoreError> {
+        let changed = self.conn.execute(
+            "UPDATE playback_history SET watched = 1 WHERE uri = ?1",
+            params![uri],
+        )?;
+        Ok(changed > 0)
     }
 
     /// Fetch the stored resume entry for `uri`.
@@ -742,8 +831,9 @@ impl LibraryDb {
         )?;
         {
             let mut stmt = tx.prepare(
-                "INSERT INTO playlist_items (playlist_id, position, uri, title, duration_secs)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT INTO playlist_items (
+                    playlist_id, position, uri, title, duration_secs, start_secs, end_secs
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             )?;
             for (position, item) in items.iter().enumerate() {
                 stmt.execute(params![
@@ -751,7 +841,9 @@ impl LibraryDb {
                     position as i64,
                     item.source.storage_uri(),
                     item.title,
-                    item.duration_secs
+                    item.duration_secs,
+                    item.start_secs,
+                    item.end_secs
                 ])?;
             }
         }
@@ -788,7 +880,7 @@ impl LibraryDb {
             return Ok((Vec::new(), None));
         };
         let mut stmt = self.conn.prepare(
-            "SELECT uri, title, duration_secs FROM playlist_items
+            "SELECT uri, title, duration_secs, start_secs, end_secs FROM playlist_items
              WHERE playlist_id = ?1 ORDER BY position ASC, id ASC",
         )?;
         let items = stmt
@@ -800,8 +892,8 @@ impl LibraryDb {
                     source: MediaSource::from_storage_uri(&uri),
                     title,
                     duration_secs: duration,
-                    start_secs: None,
-                    end_secs: None,
+                    start_secs: row.get(3)?,
+                    end_secs: row.get(4)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -873,14 +965,17 @@ impl LibraryDb {
             |row| row.get(0),
         )?;
         self.conn.execute(
-            "INSERT INTO playlist_items (playlist_id, position, uri, title, duration_secs)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO playlist_items (
+                playlist_id, position, uri, title, duration_secs, start_secs, end_secs
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 playlist_id,
                 next_position,
                 item.source.storage_uri(),
                 item.title,
-                item.duration_secs
+                item.duration_secs,
+                item.start_secs,
+                item.end_secs
             ],
         )?;
         self.conn.execute(
@@ -893,7 +988,7 @@ impl LibraryDb {
     /// Load the items of a user playlist in order.
     pub fn playlist_items(&self, playlist_id: i64) -> Result<Vec<PlaylistItem>, CoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT uri, title, duration_secs FROM playlist_items
+            "SELECT uri, title, duration_secs, start_secs, end_secs FROM playlist_items
              WHERE playlist_id = ?1 ORDER BY position ASC, id ASC",
         )?;
         let items = stmt
@@ -903,8 +998,8 @@ impl LibraryDb {
                     source: MediaSource::from_storage_uri(&uri),
                     title: row.get(1)?,
                     duration_secs: row.get(2)?,
-                    start_secs: None,
-                    end_secs: None,
+                    start_secs: row.get(3)?,
+                    end_secs: row.get(4)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -939,8 +1034,9 @@ impl LibraryDb {
         )?;
         {
             let mut stmt = tx.prepare(
-                "INSERT INTO playlist_items (playlist_id, position, uri, title, duration_secs)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT INTO playlist_items (
+                    playlist_id, position, uri, title, duration_secs, start_secs, end_secs
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             )?;
             for (position, item) in items.iter().enumerate() {
                 stmt.execute(params![
@@ -948,7 +1044,9 @@ impl LibraryDb {
                     position as i64,
                     item.source.storage_uri(),
                     item.title,
-                    item.duration_secs
+                    item.duration_secs,
+                    item.start_secs,
+                    item.end_secs
                 ])?;
             }
         }
@@ -1152,9 +1250,9 @@ impl LibraryDb {
 
     /// List all distinct tags, alphabetically.
     pub fn list_tags(&self) -> Result<Vec<String>, CoreError> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT DISTINCT tag FROM media_tags ORDER BY lower(tag) ASC, tag ASC")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT tag FROM media_tags ORDER BY unicode_lower(tag) ASC, tag ASC",
+        )?;
         let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
@@ -1162,7 +1260,7 @@ impl LibraryDb {
     /// List tags attached to a specific media URI.
     pub fn tags_for_uri(&self, uri: &str) -> Result<Vec<String>, CoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT tag FROM media_tags WHERE uri = ?1 ORDER BY lower(tag) ASC, tag ASC",
+            "SELECT tag FROM media_tags WHERE uri = ?1 ORDER BY unicode_lower(tag) ASC, tag ASC",
         )?;
         let rows = stmt.query_map(params![uri], |row| row.get::<_, String>(0))?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -1170,9 +1268,9 @@ impl LibraryDb {
 
     /// Map every tagged URI to its sorted tag list (for grid rendering).
     pub fn all_media_tags(&self) -> Result<HashMap<String, Vec<String>>, CoreError> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT uri, tag FROM media_tags ORDER BY uri ASC, lower(tag) ASC, tag ASC")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT uri, tag FROM media_tags ORDER BY uri ASC, unicode_lower(tag) ASC, tag ASC",
+        )?;
         let rows = stmt.query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;
@@ -1192,13 +1290,13 @@ impl LibraryDb {
         }
         let mut stmt = self.conn.prepare(
             r#"
-            SELECT i.id, i.folder_id, i.uri, i.title, i.artist, i.album,
+            SELECT DISTINCT i.id, i.folder_id, i.uri, i.title, i.artist, i.album,
                    i.media_kind, i.duration_secs, i.file_size, i.modified_at,
                    i.scanned_at
             FROM library_items i
             INNER JOIN media_tags t ON t.uri = i.uri
-            WHERE lower(t.tag) = lower(?1)
-            ORDER BY lower(i.title) ASC, i.id ASC
+            WHERE unicode_lower(t.tag) = unicode_lower(?1)
+            ORDER BY unicode_lower(i.title) ASC, i.id ASC
             "#,
         )?;
         let rows = stmt.query_map(params![tag], |row| {
@@ -1221,27 +1319,28 @@ impl LibraryDb {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
-    /// True when `uri` has been watched to at least 90% in playback history.
+    /// True when `uri` has been marked watched or watched to at least 90% in
+    /// playback history.
     pub fn is_watched(&self, uri: &str) -> Result<bool, CoreError> {
-        let progress: Option<f64> = self
+        let watched: Option<i64> = self
             .conn
             .query_row(
-                "SELECT CASE WHEN duration_secs > 0.0 \
-                 THEN (last_position_secs / duration_secs) ELSE 0.0 END \
-                 FROM playback_history WHERE uri = ?1",
+                "SELECT CASE                  WHEN watched <> 0 THEN 1                  WHEN duration_secs > 0.0 \
+                   AND last_position_secs / duration_secs >= 0.9 THEN 1                  ELSE 0 END                  FROM playback_history WHERE uri = ?1",
                 params![uri],
                 |row| row.get(0),
             )
             .optional()?;
-        Ok(progress.is_some_and(|value| value.is_finite() && value >= 0.9))
+        Ok(watched.is_some_and(|value| value != 0))
     }
 
-    /// URIs whose playback history progress is at least 90%.
+    /// URIs marked watched or whose playback history progress is at least 90%.
     pub fn watched_uris(&self) -> Result<HashSet<String>, CoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT uri FROM playback_history \
-             WHERE duration_secs > 0.0 AND last_position_secs > 0.0 \
-               AND (last_position_secs / duration_secs) >= 0.9",
+             WHERE watched <> 0 \
+                OR (duration_secs > 0.0 AND last_position_secs > 0.0 \
+                    AND (last_position_secs / duration_secs) >= 0.9)",
         )?;
         let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
         Ok(rows.collect::<Result<HashSet<_>, _>>()?)
@@ -1467,10 +1566,10 @@ impl LibraryDb {
         if !query.is_empty() {
             let pattern = format!("%{}%", escape_like(&query.to_lowercase()));
             sql.push_str(
-                " AND (lower(title) LIKE ? ESCAPE '\\' \
-                OR lower(COALESCE(artist, '')) LIKE ? ESCAPE '\\' \
-                OR lower(COALESCE(album, '')) LIKE ? ESCAPE '\\' \
-                OR lower(uri) LIKE ? ESCAPE '\\')",
+                " AND (unicode_lower(title) LIKE ? ESCAPE '\\' \
+                OR unicode_lower(COALESCE(artist, '')) LIKE ? ESCAPE '\\' \
+                OR unicode_lower(COALESCE(album, '')) LIKE ? ESCAPE '\\' \
+                OR unicode_lower(uri) LIKE ? ESCAPE '\\')",
             );
             for _ in 0..4 {
                 values.push(rusqlite::types::Value::Text(pattern.clone()));
@@ -1571,7 +1670,7 @@ impl LibraryDb {
             String::from("SELECT uri, title, media_kind, added_at FROM favorites WHERE 1 = 1");
         if !query.is_empty() {
             let pattern = format!("%{}%", escape_like(&query.to_lowercase()));
-            sql.push_str(" AND (lower(title) LIKE ? ESCAPE '\\' OR lower(uri) LIKE ? ESCAPE '\\')");
+            sql.push_str(" AND (unicode_lower(title) LIKE ? ESCAPE '\\' OR unicode_lower(uri) LIKE ? ESCAPE '\\')");
             values.push(rusqlite::types::Value::Text(pattern.clone()));
             values.push(rusqlite::types::Value::Text(pattern));
         }
@@ -1609,7 +1708,7 @@ impl LibraryDb {
         let query = query.trim();
         if !query.is_empty() {
             let pattern = format!("%{}%", escape_like(&query.to_lowercase()));
-            sql.push_str(" AND (lower(title) LIKE ? ESCAPE '\\' OR lower(uri) LIKE ? ESCAPE '\\')");
+            sql.push_str(" AND (unicode_lower(title) LIKE ? ESCAPE '\\' OR unicode_lower(uri) LIKE ? ESCAPE '\\')");
             values.push(rusqlite::types::Value::Text(pattern.clone()));
             values.push(rusqlite::types::Value::Text(pattern));
         }
@@ -2992,5 +3091,196 @@ mod tests {
         // Zero-duration history rows are never watched.
         db.record_play("/media/tags/zero.mp4", "Zero", 0.0).unwrap();
         assert!(!db.is_watched("/media/tags/zero.mp4").unwrap());
+    }
+    #[test]
+    fn watched_column_migration_is_idempotent_and_persists_watched() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                r#"
+                BEGIN;
+                CREATE TABLE playback_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    uri TEXT NOT NULL UNIQUE,
+                    title TEXT NOT NULL DEFAULT '',
+                    duration_secs REAL NOT NULL DEFAULT 0.0,
+                    last_position_secs REAL NOT NULL DEFAULT 0.0,
+                    last_audio_track INTEGER,
+                    last_sub_track INTEGER,
+                    last_secondary_sub_track INTEGER,
+                    play_count INTEGER NOT NULL DEFAULT 1,
+                    updated_at INTEGER NOT NULL,
+                    total_watch_secs REAL NOT NULL DEFAULT 0.0
+                );
+                CREATE TABLE playlists (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL UNIQUE,
+                    updated_at INTEGER NOT NULL
+                );
+                CREATE TABLE playlist_items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+                    position INTEGER NOT NULL,
+                    uri TEXT NOT NULL,
+                    title TEXT NOT NULL DEFAULT '',
+                    duration_secs REAL
+                );
+                CREATE TABLE app_state (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+                INSERT INTO playback_history
+                    (uri, title, duration_secs, last_position_secs, play_count, updated_at)
+                VALUES ('/legacy.mp4', 'legacy.mp4', 100.0, 20.0, 1, 1700000000000);
+                INSERT INTO playlists (name, updated_at) VALUES ('Legacy', 1700000000000);
+                INSERT INTO playlist_items (playlist_id, position, uri, title, duration_secs)
+                VALUES (1, 0, '/legacy.mp4', 'legacy.mp4', 100.0);
+                PRAGMA user_version = 6;
+                COMMIT;
+                "#,
+            )
+            .unwrap();
+        }
+        let db = LibraryDb::open(&path).unwrap();
+        assert_eq!(
+            db.conn
+                .query_row(
+                    "SELECT watched FROM playback_history WHERE uri = '/legacy.mp4'",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap(),
+            0
+        );
+        let legacy = db.playlist_items(1).unwrap();
+        assert_eq!(legacy[0].start_secs, None);
+        assert_eq!(legacy[0].end_secs, None);
+        ensure_playback_history_watched_column(&db.conn).unwrap();
+        ensure_playback_history_watched_column(&db.conn).unwrap();
+        ensure_playlist_item_range_columns(&db.conn).unwrap();
+        ensure_playlist_item_range_columns(&db.conn).unwrap();
+
+        db.save_position_with_watched(
+            "/legacy.mp4",
+            "legacy.mp4",
+            0.0,
+            100.0,
+            None,
+            None,
+            None,
+            true,
+        )
+        .unwrap();
+        assert!(db.is_watched("/legacy.mp4").unwrap());
+        assert!(db.watched_uris().unwrap().contains("/legacy.mp4"));
+        // A later ordinary position update keeps the watched flag.
+        db.save_position("/legacy.mp4", "legacy.mp4", 5.0, 100.0, None, None, None)
+            .unwrap();
+        assert!(db.is_watched("/legacy.mp4").unwrap());
+
+        db.save_position("/ninety.mp4", "ninety.mp4", 90.0, 100.0, None, None, None)
+            .unwrap();
+        assert!(db.is_watched("/ninety.mp4").unwrap());
+        db.save_position("/early.mp4", "early.mp4", 10.0, 100.0, None, None, None)
+            .unwrap();
+        assert!(!db.is_watched("/early.mp4").unwrap());
+        assert!(db.mark_watched("/early.mp4").unwrap());
+        assert!(db.is_watched("/early.mp4").unwrap());
+        assert!(!db.mark_watched("/missing.mp4").unwrap());
+
+        drop(db);
+        let reopened = LibraryDb::open(&path).unwrap();
+        assert!(reopened.is_watched("/legacy.mp4").unwrap());
+    }
+
+    #[test]
+    fn queue_and_playlist_items_persist_cue_ranges() {
+        let mut db = LibraryDb::open_in_memory().unwrap();
+        let ranged = PlaylistItem {
+            source: MediaSource::LocalPath("/media/album.flac".into()),
+            title: "Track One".into(),
+            duration_secs: Some(60.0),
+            start_secs: Some(0.0),
+            end_secs: Some(60.0),
+        };
+        let tail = PlaylistItem {
+            source: MediaSource::LocalPath("/media/album.flac".into()),
+            title: "Track Two".into(),
+            duration_secs: Some(90.0),
+            start_secs: Some(60.0),
+            end_secs: None,
+        };
+        db.save_queue(&[ranged.clone(), tail.clone()], Some(1))
+            .unwrap();
+        let (loaded, cursor) = db.load_queue().unwrap();
+        assert_eq!(cursor, Some(1));
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[0].start_secs, Some(0.0));
+        assert_eq!(loaded[0].end_secs, Some(60.0));
+        assert_eq!(loaded[1].start_secs, Some(60.0));
+        assert_eq!(loaded[1].end_secs, None);
+
+        let id = db.create_playlist("CUE").unwrap();
+        db.add_playlist_item(id, &ranged).unwrap();
+        let items = db.playlist_items(id).unwrap();
+        assert_eq!(items[0].start_secs, Some(0.0));
+        assert_eq!(items[0].end_secs, Some(60.0));
+        db.replace_playlist_items(id, std::slice::from_ref(&tail))
+            .unwrap();
+        let items = db.playlist_items(id).unwrap();
+        assert_eq!(items[0].start_secs, Some(60.0));
+        assert_eq!(items[0].end_secs, None);
+    }
+
+    #[test]
+    fn unicode_lower_search_matches_non_ascii_titles_in_library_favorites_and_history() {
+        let db = LibraryDb::open_in_memory().unwrap();
+        let folder = db.add_library_folder("/media/unicode").unwrap();
+        db.sync_folder_items(
+            folder.id,
+            &[
+                scanned_item("/media/unicode/uber.flac", "Über", MediaKind::Audio),
+                scanned_item("/media/unicode/eclair.flac", "Éclair", MediaKind::Audio),
+            ],
+        )
+        .unwrap();
+        db.toggle_favorite("/media/unicode/eclair.flac", "Éclair", MediaKind::Audio)
+            .unwrap();
+        db.record_play("/media/unicode/moscow.mp4", "Москва", 100.0)
+            .unwrap();
+
+        assert_eq!(db.list_library_items(None, "Über", 10).unwrap().len(), 1);
+        assert_eq!(db.list_library_items(None, "über", 10).unwrap().len(), 1);
+        assert_eq!(db.list_library_items(None, "Éclair", 10).unwrap().len(), 1);
+        assert_eq!(db.list_favorites("Éclair", 10).unwrap().len(), 1);
+        assert_eq!(db.list_favorites("éclair", 10).unwrap().len(), 1);
+        let (library, history) = db.search_library_and_history("Москва", 5).unwrap();
+        assert!(library.is_empty());
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].title, "Москва");
+        let (library, _) = db.search_library_and_history("Über", 5).unwrap();
+        assert_eq!(library.len(), 1);
+    }
+
+    #[test]
+    fn library_items_by_tag_deduplicates_case_variant_tags() {
+        let db = LibraryDb::open_in_memory().unwrap();
+        let folder = db.add_library_folder("/media/tags-dedupe").unwrap();
+        db.sync_folder_items(
+            folder.id,
+            &[scanned_item(
+                "/media/tags-dedupe/a.mp4",
+                "Alpha",
+                MediaKind::Video,
+            )],
+        )
+        .unwrap();
+        assert!(db.add_tag("/media/tags-dedupe/a.mp4", "Anime").unwrap());
+        assert!(db.add_tag("/media/tags-dedupe/a.mp4", "anime").unwrap());
+        let items = db.library_items_by_tag("Anime").unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].uri, "/media/tags-dedupe/a.mp4");
     }
 }

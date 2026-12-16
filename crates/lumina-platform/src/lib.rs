@@ -94,13 +94,79 @@ pub enum PlatformError {
     Other(String),
 }
 
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode_bytes(input: &str) -> Vec<u8> {
+    let bytes = input.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && index + 2 < bytes.len()
+            && let (Some(high), Some(low)) =
+                (hex_value(bytes[index + 1]), hex_value(bytes[index + 2]))
+        {
+            decoded.push((high << 4) | low);
+            index += 3;
+            continue;
+        }
+        decoded.push(bytes[index]);
+        index += 1;
+    }
+    decoded
+}
+
+fn file_uri_path(rest: &str) -> &str {
+    if rest.len() >= "localhost".len()
+        && rest.as_bytes()[.."localhost".len()].eq_ignore_ascii_case(b"localhost")
+    {
+        let after_host = &rest["localhost".len()..];
+        if after_host.is_empty() {
+            return "/";
+        }
+        if after_host.starts_with('/') {
+            return after_host;
+        }
+    }
+    rest
+}
+
+fn strip_file_scheme(raw: &str) -> Option<&str> {
+    let prefix_len = "file://".len();
+    if raw.len() >= prefix_len && raw.as_bytes()[..prefix_len].eq_ignore_ascii_case(b"file://") {
+        Some(&raw[prefix_len..])
+    } else {
+        None
+    }
+}
+
+fn percent_decode_path(input: &str) -> std::ffi::OsString {
+    let bytes = percent_decode_bytes(input);
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        std::ffi::OsString::from_vec(bytes)
+    }
+    #[cfg(not(unix))]
+    {
+        String::from_utf8_lossy(&bytes).into_owned().into()
+    }
+}
+
 /// Converts a CLI/IPC path or URI string into a [`MediaSource`].
 pub fn source_from_arg(raw: &str) -> MediaSource {
     let trimmed = raw.trim();
     // `file://` URIs (MPRIS OpenUri, file managers) map back to local paths
     // so sibling scanning, resume history and audio metadata work identically.
-    if let Some(path) = trimmed.strip_prefix("file://") {
-        let path = std::path::PathBuf::from(path);
+    if let Some(rest) = strip_file_scheme(trimmed) {
+        let path = std::path::PathBuf::from(percent_decode_path(file_uri_path(rest)));
         let normalized = std::fs::canonicalize(&path).unwrap_or(path);
         return MediaSource::LocalPath(normalized);
     }
@@ -146,6 +212,16 @@ impl PlatformBridge {
     /// debug log entry.
     pub fn start() -> Self {
         let (sender, commands) = crossbeam_channel::unbounded();
+        Self::start_with_channel(sender, commands)
+    }
+
+    /// Start the platform integrations on an existing command channel. This
+    /// lets callers bind IPC handlers before initialization and buffer any
+    /// commands until the UI starts consuming them.
+    pub fn start_with_channel(
+        sender: Sender<PlatformCommand>,
+        commands: Receiver<PlatformCommand>,
+    ) -> Self {
         #[cfg(target_os = "linux")]
         {
             let mpris = match mpris::MprisService::start(sender.clone()) {
@@ -218,12 +294,20 @@ impl PlatformBridge {
                     Some(last) => !last.same_significant(&state),
                     None => true,
                 };
+                let elapsed_secs = self
+                    .last_mpris_push
+                    .map(|at| now.duration_since(at).as_secs_f64())
+                    .unwrap_or(0.0);
+                let seeked = self
+                    .last_mpris
+                    .as_ref()
+                    .is_some_and(|last| mpris::is_seek_jump(last, &state, elapsed_secs));
                 let periodic = self
                     .last_mpris_push
                     .map(|at| now.duration_since(at) >= Duration::from_millis(1000))
                     .unwrap_or(true);
                 if significant || periodic {
-                    mpris.update(state.clone());
+                    mpris.update_with_seek(state.clone(), seeked);
                     self.last_mpris = Some(state);
                     self.last_mpris_push = Some(now);
                 }
@@ -320,6 +404,41 @@ mod tests {
             local,
             MediaSource::LocalPath(std::path::PathBuf::from("/tmp/some-nonexistent-file.mp4"))
         );
+    }
+
+    #[test]
+    fn source_from_arg_decodes_file_uris_and_localhost() {
+        assert_eq!(
+            source_from_arg("file:///tmp/My%20Movie.mp4"),
+            MediaSource::LocalPath(std::path::PathBuf::from("/tmp/My Movie.mp4"))
+        );
+        assert_eq!(
+            source_from_arg("file://localhost/tmp/a%23b%25c.mp4"),
+            MediaSource::LocalPath(std::path::PathBuf::from("/tmp/a#b%c.mp4"))
+        );
+        assert_eq!(
+            source_from_arg("file:///tmp/%E7%94%B5%E5%BD%B1.mkv"),
+            MediaSource::LocalPath(std::path::PathBuf::from("/tmp/电影.mkv"))
+        );
+        assert_eq!(
+            source_from_arg("FILE://LOCALHOST/tmp/Upper%20Case.mp4"),
+            MediaSource::LocalPath(std::path::PathBuf::from("/tmp/Upper Case.mp4"))
+        );
+        // Invalid percent sequences stay literal.
+        assert_eq!(
+            source_from_arg("file:///tmp/100%zz.mp4"),
+            MediaSource::LocalPath(std::path::PathBuf::from("/tmp/100%zz.mp4"))
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            match source_from_arg("file:///tmp/%FFmovie.mkv") {
+                MediaSource::LocalPath(path) => {
+                    assert_eq!(path.as_os_str().as_bytes(), b"/tmp/\xffmovie.mkv");
+                }
+                other => panic!("unexpected source: {other:?}"),
+            }
+        }
     }
 
     #[test]

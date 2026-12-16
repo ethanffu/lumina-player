@@ -7,7 +7,7 @@ use crate::backend::{
     clamp_volume, format_duration,
 };
 use crate::config::Config;
-use crate::playlist::{Playlist, title_from_source};
+use crate::playlist::{Playlist, PlaylistItem, title_from_source};
 
 use super::{
     MAX_WATCH_TIME_DELTA_SECS, PlayerSnapshot, RESUME_SAVE_INTERVAL_SECS,
@@ -31,6 +31,9 @@ pub enum StateEffect {
         audio_track: Option<i64>,
         subtitle_track: Option<i64>,
         secondary_subtitle_track: Option<i64>,
+        /// True on natural EOF so the item is marked watched even though its
+        /// resume position is reset to zero.
+        mark_watched: bool,
     },
     /// A new media item started playing (increments play count).
     RecordPlay {
@@ -68,6 +71,10 @@ pub struct PlayerState {
     pub(super) active_start_secs: Option<f64>,
     pub(super) active_end_secs: Option<f64>,
     pub(super) range_end_reached: bool,
+    /// Whether a `TracksUpdated` event was already observed for the current load.
+    pub(super) has_tracks_updated: bool,
+    /// Backend-reported selected subtitle track on the previous `TracksUpdated`.
+    pub(super) last_selected_subtitle: Option<i64>,
 }
 
 impl PlayerState {
@@ -115,6 +122,8 @@ impl PlayerState {
             active_start_secs: None,
             active_end_secs: None,
             range_end_reached: false,
+            has_tracks_updated: false,
+            last_selected_subtitle: None,
         }
     }
 
@@ -149,8 +158,14 @@ impl PlayerState {
         start_position: Option<f64>,
     ) -> PlaybackCommand {
         let start = start_position.filter(|p| p.is_finite() && *p > 0.0);
+        let ranged_title = self
+            .playlist
+            .current()
+            .filter(|item| item.has_playback_range())
+            .map(|item| item.title.clone())
+            .filter(|title| !title.trim().is_empty());
         self.snapshot.status = PlaybackStatus::Loading;
-        self.snapshot.title = title_from_source(&source);
+        self.snapshot.title = ranged_title.unwrap_or_else(|| title_from_source(&source));
         self.snapshot.source = Some(source.clone());
         self.snapshot.position = start.unwrap_or(0.0);
         self.snapshot.duration = 0.0;
@@ -188,6 +203,8 @@ impl PlayerState {
         self.active_start_secs = None;
         self.active_end_secs = None;
         self.range_end_reached = false;
+        self.has_tracks_updated = false;
+        self.last_selected_subtitle = None;
         PlaybackCommand::Load {
             source,
             start_position_secs: start,
@@ -218,7 +235,7 @@ impl PlayerState {
         })
     }
 
-    fn persist_effect(&mut self, position: f64) -> Option<StateEffect> {
+    fn persist_effect(&mut self, position: f64, mark_watched: bool) -> Option<StateEffect> {
         let source = self.snapshot.source.clone()?;
         self.last_persisted_position = position;
         Some(StateEffect::PersistPosition {
@@ -229,12 +246,22 @@ impl PlayerState {
             audio_track: self.snapshot.active_audio_track,
             subtitle_track: self.snapshot.active_subtitle_track,
             secondary_subtitle_track: self.snapshot.active_secondary_subtitle_track,
+            mark_watched,
         })
     }
 
     /// Reduce one backend event into snapshot updates and side effects.
     pub fn on_event(&mut self, event: PlaybackEvent) -> Vec<StateEffect> {
         let mut effects = Vec::new();
+        let ignore_while_loading = self.snapshot.status == PlaybackStatus::Loading
+            && match &event {
+                PlaybackEvent::PositionChanged { .. } => true,
+                PlaybackEvent::EndOfFile { reason } => *reason == EofReason::Eof,
+                _ => false,
+            };
+        if ignore_while_loading {
+            return effects;
+        }
         match event {
             PlaybackEvent::StateChanged(status) => {
                 let previous = self.snapshot.status;
@@ -254,7 +281,7 @@ impl PlayerState {
                     if let Some(effect) = self.flush_watch_time_effect() {
                         effects.push(effect);
                     }
-                    if let Some(effect) = self.persist_effect(self.snapshot.position) {
+                    if let Some(effect) = self.persist_effect(self.snapshot.position, false) {
                         effects.push(effect);
                     }
                 }
@@ -272,7 +299,13 @@ impl PlayerState {
                     if let Some(index) = self.playlist.current_index()
                         && let Some(item) = self.playlist.items_mut().get_mut(index)
                     {
-                        item.duration_secs = Some(duration);
+                        if item.has_playback_range() {
+                            let start = item.start_secs.unwrap_or(0.0);
+                            let end = item.end_secs.unwrap_or(duration);
+                            item.duration_secs = Some((end - start).max(0.0));
+                        } else {
+                            item.duration_secs = Some(duration);
+                        }
                     }
                 }
                 if self.snapshot.status == PlaybackStatus::Playing && self.snapshot.source.is_some()
@@ -294,7 +327,7 @@ impl PlayerState {
                 }
                 if self.snapshot.source.is_some()
                     && (position - self.last_persisted_position).abs() >= RESUME_SAVE_INTERVAL_SECS
-                    && let Some(effect) = self.persist_effect(position)
+                    && let Some(effect) = self.persist_effect(position, false)
                 {
                     effects.push(effect);
                 }
@@ -310,13 +343,28 @@ impl PlayerState {
             }
             PlaybackEvent::MediaLoaded(meta) => {
                 let source = self.snapshot.source.clone();
-                let title = if meta.title.trim().is_empty() {
-                    source
-                        .as_ref()
-                        .map(title_from_source)
+                let current_item: Option<PlaylistItem> = self
+                    .playlist
+                    .current_index()
+                    .and_then(|index| self.playlist.items().get(index))
+                    .cloned();
+                let is_ranged = current_item
+                    .as_ref()
+                    .is_some_and(PlaylistItem::has_playback_range);
+                let source_title = current_item
+                    .as_ref()
+                    .map(|item| item.title.clone())
+                    .filter(|title| !title.trim().is_empty())
+                    .or_else(|| source.as_ref().map(title_from_source));
+                let meta_title = (!meta.title.trim().is_empty()).then(|| meta.title.clone());
+                let title = if is_ranged {
+                    source_title
+                        .or(meta_title)
                         .unwrap_or_else(|| "Unknown media".to_string())
                 } else {
-                    meta.title.clone()
+                    meta_title
+                        .or(source_title)
+                        .unwrap_or_else(|| "Unknown media".to_string())
                 };
                 self.snapshot.title = title.clone();
                 self.snapshot.duration = if meta.duration_secs.is_finite() {
@@ -336,10 +384,13 @@ impl PlayerState {
                 if let Some(index) = self.playlist.current_index()
                     && let Some(item) = self.playlist.items_mut().get_mut(index)
                 {
-                    item.title = title.clone();
-                    if let Some(end_secs) = item.end_secs {
+                    if !item.has_playback_range() {
+                        item.title = title.clone();
+                    }
+                    if item.has_playback_range() {
                         let start = item.start_secs.unwrap_or(0.0);
-                        item.duration_secs = Some((end_secs - start).max(0.0));
+                        let end = item.end_secs.unwrap_or(self.snapshot.duration);
+                        item.duration_secs = Some((end - start).max(0.0));
                     } else {
                         item.duration_secs = Some(self.snapshot.duration);
                     }
@@ -370,19 +421,35 @@ impl PlayerState {
             }
             PlaybackEvent::TracksUpdated { audio, subtitle } => {
                 let selected_audio = audio.iter().find(|t| t.selected).map(|t| t.id);
-                let selected_subtitle = subtitle.iter().find(|t| t.selected).map(|t| t.id);
+                let selected_subtitle_track = subtitle.iter().find(|t| t.selected);
+                let selected_subtitle = selected_subtitle_track.map(|t| t.id);
+                let selected_subtitle_external =
+                    selected_subtitle_track.is_some_and(|t| t.external);
+                let subtitle_selection_changed =
+                    self.has_tracks_updated && selected_subtitle != self.last_selected_subtitle;
+                self.has_tracks_updated = true;
+                self.last_selected_subtitle = selected_subtitle;
 
                 let active_audio = self
                     .snapshot
                     .active_audio_track
                     .filter(|id| audio.iter().any(|t| t.id == *id))
-                    .or_else(|| audio.iter().find(|t| t.default).map(|t| t.id))
                     .or(selected_audio)
+                    .or_else(|| audio.iter().find(|t| t.default).map(|t| t.id))
                     .or_else(|| audio.first().map(|t| t.id));
 
                 let active_subtitle = match self.snapshot.active_subtitle_track {
-                    Some(id) if subtitle.iter().any(|t| t.id == id) => Some(id),
-                    Some(_) => None,
+                    Some(id) if subtitle.iter().any(|t| t.id == id) => {
+                        if selected_subtitle.is_some()
+                            && selected_subtitle != Some(id)
+                            && (selected_subtitle_external || subtitle_selection_changed)
+                        {
+                            selected_subtitle
+                        } else {
+                            Some(id)
+                        }
+                    }
+                    Some(_) => selected_subtitle,
                     None => selected_subtitle,
                 };
                 let active_secondary = self.snapshot.active_secondary_subtitle_track.filter(|id| {
@@ -426,7 +493,7 @@ impl PlayerState {
                     // A finished file must not resume on the next launch, and
                     // reaching EOF triggers auto-advance in the controller.
                     self.snapshot.position = 0.0;
-                    if let Some(effect) = self.persist_effect(0.0) {
+                    if let Some(effect) = self.persist_effect(0.0, true) {
                         effects.push(effect);
                     }
                     effects.push(StateEffect::AutoAdvance);

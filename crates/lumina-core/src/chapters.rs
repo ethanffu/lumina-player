@@ -147,7 +147,7 @@ pub struct ActiveSkipPrompt {
 }
 
 fn is_word_char(ch: char) -> bool {
-    ch.is_alphanumeric() || ch == '_'
+    ch.is_ascii_alphanumeric() || ch == '_'
 }
 
 fn matches_short_ascii_pattern(title_lower: &str, pattern: &str) -> bool {
@@ -353,5 +353,26 @@ mod tests {
         cfg.outro_patterns.clear();
         assert_eq!(classify_chapter("", &cfg), None);
         assert_eq!(classify_chapter("Opening", &cfg), None);
+    }
+    #[test]
+    fn cjk_adjacent_short_ascii_patterns_match() {
+        let cfg = config();
+        for title in ["第1话OP", "OP曲", "第1话 OP", "op1"] {
+            assert_eq!(
+                classify_chapter(title, &cfg),
+                Some(ChapterSkipKind::Intro),
+                "{title}"
+            );
+        }
+        for title in ["第1话ED", "ED曲", "ed 2"] {
+            assert_eq!(
+                classify_chapter(title, &cfg),
+                Some(ChapterSkipKind::Outro),
+                "{title}"
+            );
+        }
+        for title in ["Stop", "Red", "Opened", "Editor"] {
+            assert_eq!(classify_chapter(title, &cfg), None, "{title}");
+        }
     }
 }

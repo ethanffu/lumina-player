@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use libmpv2::events::Event;
 use libmpv2::{Mpv, MpvInitializer};
+use libmpv2_sys as sys;
 use lumina_core::MediaSource;
 use parking_lot::{Condvar, Mutex};
 
@@ -298,6 +298,9 @@ impl Drop for ThumbnailService {
 
 fn ensure_started(inner: &Arc<ServiceInner>) {
     let mut worker = inner.worker.lock();
+    if inner.shutdown.load(Ordering::SeqCst) {
+        return;
+    }
     if worker.is_some() {
         return;
     }
@@ -340,22 +343,6 @@ fn is_audio_path(path: &Path) -> bool {
                 | "alac"
         )
     )
-}
-
-#[cfg(unix)]
-fn set_numeric_locale_c() -> Result<(), String> {
-    // SAFETY: plain libc call with a static NUL-terminated string.
-    let result = unsafe { libc::setlocale(libc::LC_NUMERIC, c"C".as_ptr()) };
-    if result.is_null() {
-        Err("setlocale(LC_NUMERIC, \"C\") failed".to_string())
-    } else {
-        Ok(())
-    }
-}
-
-#[cfg(not(unix))]
-fn set_numeric_locale_c() -> Result<(), String> {
-    Ok(())
 }
 
 fn configure_thumbnail_mpv(init: &MpvInitializer) -> Result<(), libmpv2::Error> {
@@ -401,10 +388,42 @@ fn wait_next_request(inner: &ServiceInner) -> Option<ThumbnailRequest> {
     }
 }
 
-fn worker_main(inner: Arc<ServiceInner>) {
-    if let Err(err) = set_numeric_locale_c() {
-        tracing::warn!(%err, "LC_NUMERIC=C could not be set for thumbnail worker");
+fn drain_mpv_events(mpv: &Mpv) {
+    loop {
+        // SAFETY: valid mpv handle; the event is only inspected before the
+        // next `mpv_wait_event` call.
+        let event_ptr = unsafe { sys::mpv_wait_event(mpv.ctx.as_ptr(), 0.0) };
+        if event_ptr.is_null() {
+            break;
+        }
+        // SAFETY: non-null event pointer returned by libmpv.
+        let event = unsafe { &*event_ptr };
+        if event.event_id == sys::mpv_event_id_MPV_EVENT_NONE {
+            break;
+        }
     }
+}
+
+fn store_thumbnail(
+    inner: &ServiceInner,
+    request: &ThumbnailRequest,
+    thumbnail: ThumbnailFrame,
+) -> bool {
+    if inner.shutdown.load(Ordering::SeqCst) {
+        return false;
+    }
+    let mut cache = inner.cache.lock();
+    if cache.uri.as_deref() != Some(request.uri.as_str()) {
+        return false;
+    }
+    cache.insert(&request.uri, request.bucket_secs, thumbnail.clone());
+    let mut result = inner.result.lock();
+    *result = Some(thumbnail);
+    inner.result_cv.notify_all();
+    true
+}
+
+fn worker_main(inner: Arc<ServiceInner>) {
     let mpv = match Mpv::with_initializer(|init| configure_thumbnail_mpv(&init)) {
         Ok(mpv) => mpv,
         Err(err) => {
@@ -440,7 +459,7 @@ fn worker_main(inner: Arc<ServiceInner>) {
         }
         if active_uri.as_deref() != Some(request.uri.as_str()) {
             active_uri = Some(request.uri.clone());
-            active_has_video = match load_file_paused(&mpv, &request.path) {
+            active_has_video = match load_file_paused(&mpv, &request.path, &inner.shutdown) {
                 Ok(Some((source_width, source_height))) => {
                     let (width, height) = thumbnail_dimensions(source_width, source_height);
                     if let Err(err) = renderer.resize(width, height) {
@@ -461,11 +480,15 @@ fn worker_main(inner: Arc<ServiceInner>) {
                         path = %request.path.display(),
                         "thumbnail failed to load source"
                     );
+                    active_uri = None;
                     false
                 }
             };
         }
         if !active_has_video {
+            if inner.shutdown.load(Ordering::SeqCst) {
+                break;
+            }
             continue;
         }
         let seek_target = if request.duration_secs > 0.0 {
@@ -473,7 +496,14 @@ fn worker_main(inner: Arc<ServiceInner>) {
         } else {
             request.bucket_secs as f64
         };
-        match render_at(&mpv, &mut renderer, &frames, &update_flag, seek_target) {
+        match render_at(
+            &mpv,
+            &mut renderer,
+            &frames,
+            &update_flag,
+            seek_target,
+            &inner.shutdown,
+        ) {
             Ok(frame) => {
                 let thumbnail = ThumbnailFrame {
                     uri: request.uri.clone(),
@@ -483,13 +513,12 @@ fn worker_main(inner: Arc<ServiceInner>) {
                     height: frame.height,
                     pixels: frame.pixels,
                 };
-                inner
-                    .cache
-                    .lock()
-                    .insert(&request.uri, request.bucket_secs, thumbnail.clone());
-                let mut result = inner.result.lock();
-                *result = Some(thumbnail);
-                inner.result_cv.notify_all();
+                if !store_thumbnail(&inner, &request, thumbnail) {
+                    tracing::debug!(
+                        uri = %request.uri,
+                        "discarding stale thumbnail render for inactive source"
+                    );
+                }
             }
             Err(err) => {
                 tracing::debug!(
@@ -498,7 +527,12 @@ fn worker_main(inner: Arc<ServiceInner>) {
                     bucket = request.bucket_secs,
                     "thumbnail render failed"
                 );
+                active_uri = None;
+                active_has_video = false;
             }
+        }
+        if inner.shutdown.load(Ordering::SeqCst) {
+            break;
         }
     }
 
@@ -507,26 +541,62 @@ fn worker_main(inner: Arc<ServiceInner>) {
     drop(mpv);
 }
 
-fn load_file_paused(mpv: &Mpv, path: &Path) -> Result<Option<(u32, u32)>, String> {
+fn load_file_paused(
+    mpv: &Mpv,
+    path: &Path,
+    shutdown: &AtomicBool,
+) -> Result<Option<(u32, u32)>, String> {
+    if shutdown.load(Ordering::SeqCst) {
+        return Err("thumbnail worker shutting down".to_string());
+    }
+    // Discard stale events (especially a previous file's END_FILE) before
+    // issuing loadfile so they cannot be mistaken for the new file.
+    drain_mpv_events(mpv);
     let _ = mpv.set_property("pause", true);
     let path_string = path.to_string_lossy().into_owned();
     mpv.command("loadfile", &[path_string.as_str(), "replace"])
         .map_err(|err| format!("loadfile failed: {err}"))?;
     let deadline = Instant::now() + LOAD_TIMEOUT;
+    let mut started = false;
     let mut loaded = false;
     while Instant::now() < deadline {
-        while let Some(event) = mpv.wait_event(0.0) {
-            match event {
-                Ok(Event::FileLoaded) => loaded = true,
-                Ok(Event::EndFile(reason)) if !loaded => {
+        if shutdown.load(Ordering::SeqCst) {
+            return Err("thumbnail worker shutting down".to_string());
+        }
+        loop {
+            if shutdown.load(Ordering::SeqCst) {
+                return Err("thumbnail worker shutting down".to_string());
+            }
+            // SAFETY: valid mpv handle; event pointer is valid until the next
+            // `mpv_wait_event` call.
+            let event_ptr = unsafe { sys::mpv_wait_event(mpv.ctx.as_ptr(), 0.0) };
+            if event_ptr.is_null() {
+                break;
+            }
+            // SAFETY: non-null event pointer returned by libmpv.
+            let event = unsafe { &*event_ptr };
+            if event.event_id == sys::mpv_event_id_MPV_EVENT_NONE {
+                break;
+            }
+            match event.event_id {
+                sys::mpv_event_id_MPV_EVENT_START_FILE => started = true,
+                sys::mpv_event_id_MPV_EVENT_FILE_LOADED => loaded = true,
+                sys::mpv_event_id_MPV_EVENT_END_FILE if started && !loaded => {
+                    let (reason, error) = if event.data.is_null() {
+                        (
+                            sys::mpv_end_file_reason_MPV_END_FILE_REASON_ERROR,
+                            sys::mpv_error_MPV_ERROR_GENERIC,
+                        )
+                    } else {
+                        // SAFETY: END_FILE event data is mpv_event_end_file.
+                        let end_file = unsafe { &*(event.data as *const sys::mpv_event_end_file) };
+                        (end_file.reason, end_file.error)
+                    };
                     return Err(format!(
-                        "thumbnail file ended during load (reason {reason})"
+                        "thumbnail file ended during load (reason {reason}, error {error})"
                     ));
                 }
-                Ok(_) => {}
-                Err(err) => {
-                    tracing::trace!(%err, "thumbnail mpv event error during load");
-                }
+                _ => {}
             }
         }
         if loaded {
@@ -541,6 +611,9 @@ fn load_file_paused(mpv: &Mpv, path: &Path) -> Result<Option<(u32, u32)>, String
     // decoded video dimensions (audio-only files never provide them).
     let dims_deadline = Instant::now() + Duration::from_millis(500);
     loop {
+        if shutdown.load(Ordering::SeqCst) {
+            return Err("thumbnail worker shutting down".to_string());
+        }
         let width = mpv
             .get_property::<i64>("dwidth")
             .ok()
@@ -567,7 +640,7 @@ fn load_file_paused(mpv: &Mpv, path: &Path) -> Result<Option<(u32, u32)>, String
         if Instant::now() >= dims_deadline {
             return Ok(None);
         }
-        while mpv.wait_event(0.0).is_some() {}
+        drain_mpv_events(mpv);
         thread::sleep(Duration::from_millis(5));
     }
 }
@@ -578,8 +651,12 @@ fn render_at(
     frames: &FrameExchange,
     update_flag: &AtomicBool,
     target_secs: f64,
+    shutdown: &AtomicBool,
 ) -> Result<crate::frame::VideoFrame, String> {
-    while mpv.wait_event(0.0).is_some() {}
+    if shutdown.load(Ordering::SeqCst) {
+        return Err("thumbnail worker shutting down".to_string());
+    }
+    drain_mpv_events(mpv);
     update_flag.store(false, Ordering::SeqCst);
     let target = format!("{:.3}", target_secs.max(0.0));
     mpv.command("seek", &[target.as_str(), "absolute+keyframes"])
@@ -587,16 +664,18 @@ fn render_at(
     let deadline = Instant::now() + RENDER_TIMEOUT;
     let mut ready = false;
     while Instant::now() < deadline {
-        while let Some(event) = mpv.wait_event(0.0) {
-            if let Err(err) = event {
-                tracing::trace!(%err, "thumbnail mpv event error during seek");
-            }
+        if shutdown.load(Ordering::SeqCst) {
+            return Err("thumbnail worker shutting down".to_string());
         }
+        drain_mpv_events(mpv);
         if update_flag.swap(false, Ordering::SeqCst) {
             ready = true;
             break;
         }
         thread::sleep(Duration::from_millis(5));
+    }
+    if shutdown.load(Ordering::SeqCst) {
+        return Err("thumbnail worker shutting down".to_string());
     }
     if !ready {
         return Err("timed out waiting for thumbnail frame".to_string());
@@ -666,5 +745,59 @@ mod tests {
         );
         cache.switch_uri("/b.mp4");
         assert!(cache.entries.is_empty());
+    }
+
+    #[test]
+    fn ensure_started_does_not_spawn_after_shutdown() {
+        let service = ThumbnailService::new();
+        service.shutdown();
+        ensure_started(&service.inner);
+        assert!(service.inner.worker.lock().is_none());
+    }
+
+    #[test]
+    fn stale_render_does_not_overwrite_active_uri_cache_or_result() {
+        let service = ThumbnailService::new();
+        let request = ThumbnailRequest {
+            uri: "/a.mp4".into(),
+            path: PathBuf::from("/a.mp4"),
+            bucket_secs: 1,
+            duration_secs: 10.0,
+        };
+        let thumbnail = ThumbnailFrame {
+            uri: "/a.mp4".into(),
+            bucket_secs: 1,
+            timestamp_secs: 1.0,
+            width: 2,
+            height: 2,
+            pixels: vec![1; 16],
+        };
+        service.inner.cache.lock().switch_uri("/b.mp4");
+        assert!(!store_thumbnail(
+            &service.inner,
+            &request,
+            thumbnail.clone()
+        ));
+        assert!(
+            service
+                .inner
+                .cache
+                .lock()
+                .get("/b.mp4", request.bucket_secs)
+                .is_none()
+        );
+        assert!(service.inner.result.lock().is_none());
+
+        service.inner.cache.lock().switch_uri("/a.mp4");
+        assert!(store_thumbnail(&service.inner, &request, thumbnail));
+        assert!(
+            service
+                .inner
+                .cache
+                .lock()
+                .get("/a.mp4", request.bucket_secs)
+                .is_some()
+        );
+        assert!(service.inner.result.lock().is_some());
     }
 }

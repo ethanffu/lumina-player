@@ -6,8 +6,8 @@ use crossbeam_channel::Receiver;
 
 use crate::backend::{
     AspectRatio, AudioChannelMix, AudioEqPreset, AudioEqualizer, AudioNormalization, CoreError,
-    CustomEqPreset, DeinterlaceMode, GaplessAudioMode, HwDecMode, MediaSource, MediaStats,
-    PlaybackBackend, PlaybackCommand, PlaybackEvent, PlaybackStatus, ReplayGainMode,
+    CustomEqPreset, DeinterlaceMode, EofReason, GaplessAudioMode, HwDecMode, MediaSource,
+    MediaStats, PlaybackBackend, PlaybackCommand, PlaybackEvent, PlaybackStatus, ReplayGainMode,
     ScreenshotMode, ToneMappingMode, TrackInfo, VideoAdjustments, VideoRotation, VideoTransform,
     clamp_audio_delay, clamp_crossfade_secs, clamp_replaygain_preamp_db, clamp_speed,
     clamp_video_adjustment, clamp_video_pan, clamp_video_zoom, clamp_volume, format_duration,
@@ -93,7 +93,7 @@ pub struct PlaybackController {
     // --- Profiles & Workflow ---
     profile_overrides: Option<ProfileOverrides>,
     profile_manual_pin_uri: Option<String>,
-    profile_stats_evaluated: bool,
+    profile_stats_evaluated: Option<(u32, bool)>,
 }
 
 // --- Subtitle Study Tools ---
@@ -121,7 +121,7 @@ impl PlaybackController {
             // --- Profiles & Workflow ---
             profile_overrides: None,
             profile_manual_pin_uri: None,
-            profile_stats_evaluated: false,
+            profile_stats_evaluated: None,
         }
     }
 
@@ -297,11 +297,12 @@ impl PlaybackController {
         self.state.dismissed_skip_chapters.clear();
         self.state.last_evaluated_chapter = None;
         self.pending_track_restore = None;
+        self.pending_external_subtitles.clear();
         // --- Profiles & Workflow ---
         snapshot.active_profile = None;
         self.profile_overrides = None;
         self.profile_manual_pin_uri = None;
-        self.profile_stats_evaluated = false;
+        self.profile_stats_evaluated = None;
         self.sync_crossfade_gain();
     }
 
@@ -322,13 +323,16 @@ impl PlaybackController {
         let Some(item) = self.state.playlist.get(index).cloned() else {
             return Vec::new();
         };
+        self.pending_external_subtitles.clear();
         let same_as_current = self.state.snapshot.source.as_ref() == Some(&item.source)
             && self.state.snapshot.status.is_active();
         let old_item_active =
             self.state.snapshot.source.is_some() && self.state.snapshot.status.is_active();
-        if old_item_active && !same_as_current {
+        if old_item_active {
             self.flush_watch_time();
-            self.save_current_position();
+            if !same_as_current {
+                self.save_current_position();
+            }
         }
 
         let is_cue_track = item.has_playback_range();
@@ -362,7 +366,7 @@ impl PlaybackController {
             }
             self.profile_manual_pin_uri = None;
         }
-        self.profile_stats_evaluated = false;
+        self.profile_stats_evaluated = None;
 
         self.state.playlist.select(index);
         let command = self.state.begin_load(item.source.clone(), start);
@@ -424,6 +428,9 @@ impl PlaybackController {
         match self.state.playlist.next_after_end() {
             Some(index) => self.load_index(index, false),
             None => {
+                if self.state.active_end_secs.is_some() {
+                    let _ = self.send_command(PlaybackCommand::Stop);
+                }
                 self.state.snapshot.status = PlaybackStatus::Stopped;
                 self.sync_crossfade_gain();
                 vec![ControllerEvent::StateChanged]
@@ -486,10 +493,12 @@ impl PlaybackController {
         source: MediaSource,
         subtitles: Vec<PathBuf>,
     ) -> Vec<ControllerEvent> {
-        self.pending_external_subtitles = subtitles;
+        self.pending_external_subtitles.clear();
         let events = self.open_source(source);
         if self.state.playlist.is_empty() || self.state.snapshot.source.is_none() {
             self.pending_external_subtitles.clear();
+        } else {
+            self.pending_external_subtitles = subtitles;
         }
         events
     }
@@ -503,12 +512,21 @@ impl PlaybackController {
         if sources.is_empty() {
             return Vec::new();
         }
-        let items = self.expand_sources_to_items(sources);
+        let mut items = Vec::new();
+        let mut remapped_start = None;
+        for (source_index, source) in sources.into_iter().enumerate() {
+            if source_index == start_index && remapped_start.is_none() {
+                remapped_start = Some(items.len());
+            }
+            items.extend(self.expand_sources_to_items(std::iter::once(source)));
+        }
         if items.is_empty() {
             return vec![ControllerEvent::Osd("No playable media found".into())];
         }
         self.state.playlist.set_items(items);
-        let index = start_index.min(self.state.playlist.len() - 1);
+        let index = remapped_start
+            .unwrap_or(start_index)
+            .min(self.state.playlist.len() - 1);
         self.load_index(index, true)
     }
 
@@ -606,19 +624,26 @@ impl PlaybackController {
     }
 
     pub fn pause(&mut self) -> Vec<ControllerEvent> {
-        if self.state.snapshot.status == PlaybackStatus::Playing {
-            let _ = self.send_command(PlaybackCommand::Pause);
-            self.state.snapshot.status = PlaybackStatus::Paused;
-            self.state.last_watch_position = None;
-            self.flush_watch_time();
-            let saved = self.save_current_position();
-            let mut events = vec![ControllerEvent::StateChanged];
-            if saved {
-                events.push(ControllerEvent::HistoryChanged);
+        match self.state.snapshot.status {
+            PlaybackStatus::Playing => {
+                let _ = self.send_command(PlaybackCommand::Pause);
+                self.state.snapshot.status = PlaybackStatus::Paused;
+                self.state.last_watch_position = None;
+                self.flush_watch_time();
+                let saved = self.save_current_position();
+                let mut events = vec![ControllerEvent::StateChanged];
+                if saved {
+                    events.push(ControllerEvent::HistoryChanged);
+                }
+                events
             }
-            events
-        } else {
-            Vec::new()
+            PlaybackStatus::Loading => {
+                let _ = self.send_command(PlaybackCommand::Pause);
+                self.state.snapshot.status = PlaybackStatus::Paused;
+                self.state.last_watch_position = None;
+                vec![ControllerEvent::StateChanged]
+            }
+            _ => Vec::new(),
         }
     }
 
@@ -915,7 +940,8 @@ impl PlaybackController {
         if !delta.is_finite() {
             return Vec::new();
         }
-        let scale = ((self.config.subtitles.scale + delta).clamp(0.5, 2.5) * 100.0).round() / 100.0;
+        let base_scale = self.state.snapshot.subtitle_scale;
+        let scale = ((base_scale + delta).clamp(0.5, 2.5) * 100.0).round() / 100.0;
         self.config.subtitles.scale = scale;
         self.state.snapshot.subtitle_scale = scale;
         let style = self.config.subtitles.clone();
@@ -1277,11 +1303,19 @@ impl PlaybackController {
         video.active_shaders = shaders;
         video.validate();
         let active = video.active_shaders.clone();
-        self.config.video = video;
         self.state.snapshot.active_shaders = active.clone();
+        let profile_active =
+            self.profile_overrides.is_some() || self.state.snapshot.active_profile.is_some();
+        if profile_active {
+            if let Some(overrides) = self.profile_overrides.as_mut() {
+                overrides.shaders = Some(active.clone());
+            }
+        } else {
+            self.config.video = video;
+            self.persist_config_best_effort();
+        }
         let paths: Vec<PathBuf> = active.iter().map(PathBuf::from).collect();
         let _ = self.send_command(PlaybackCommand::SetGlslShaders(paths));
-        self.persist_config_best_effort();
         active
     }
 
@@ -2616,6 +2650,12 @@ impl PlaybackController {
                 next.appearance.visualizer_mode != VisualizerMode::Off,
             ));
         }
+        let audio_device = next
+            .audio
+            .output_device
+            .clone()
+            .unwrap_or_else(|| "auto".to_string());
+        let _ = self.send_command(PlaybackCommand::SetAudioDevice(audio_device.clone()));
         self.state.snapshot.volume = next.volume;
         self.state.snapshot.speed = next.speed;
         self.state.snapshot.subtitle_scale = next.subtitles.scale;
@@ -2626,6 +2666,7 @@ impl PlaybackController {
         self.state.snapshot.interpolation = next.video.interpolation;
         self.state.snapshot.active_shaders = next.video.active_shaders.clone();
         self.state.snapshot.audio_normalization = next.audio.normalization;
+        self.state.snapshot.active_audio_device = audio_device;
         // --- Audiophile Engine ---
         self.state.snapshot.replaygain_mode = next.audio.replaygain_mode;
         self.state.snapshot.replaygain_preamp_db = next.audio.replaygain_preamp_db;
@@ -2642,10 +2683,19 @@ impl PlaybackController {
             .set_repeat_mode(next.default_repeat_mode);
         self.state.snapshot.repeat_mode = next.default_repeat_mode;
         // --- Profiles & Workflow ---
+        let clearing_eq_profile = self
+            .profile_overrides
+            .as_ref()
+            .is_some_and(|overrides| overrides.eq_preset.is_some());
         self.profile_overrides = None;
         self.profile_manual_pin_uri = None;
-        self.profile_stats_evaluated = false;
+        self.profile_stats_evaluated = None;
         self.state.snapshot.active_profile = None;
+        if clearing_eq_profile {
+            let eq = AudioEqualizer::default();
+            let _ = self.send_command(PlaybackCommand::SetAudioEqualizer(eq));
+            self.state.snapshot.audio_eq = eq;
+        }
         self.config = next;
         // --- Audiophile Engine ---
         self.sync_crossfade_gain();
@@ -3246,6 +3296,7 @@ impl PlaybackController {
 
     pub fn add_current_to_playlist(&mut self, playlist_id: i64) -> Vec<ControllerEvent> {
         let snapshot = self.state.snapshot.clone();
+        let current_item = self.state.playlist.current().cloned();
         let Some(source) = snapshot.source.clone() else {
             return vec![ControllerEvent::Osd("Nothing is playing".into())];
         };
@@ -3254,12 +3305,16 @@ impl PlaybackController {
         } else {
             snapshot.title.clone()
         };
+        let duration_secs = current_item
+            .as_ref()
+            .and_then(|item| item.duration_secs)
+            .or_else(|| (snapshot.duration > 0.0).then_some(snapshot.duration));
         let item = PlaylistItem {
             source,
             title,
-            duration_secs: (snapshot.duration > 0.0).then_some(snapshot.duration),
-            start_secs: None,
-            end_secs: None,
+            duration_secs,
+            start_secs: current_item.as_ref().and_then(|item| item.start_secs),
+            end_secs: current_item.as_ref().and_then(|item| item.end_secs),
         };
         match self.db.add_playlist_item(playlist_id, &item) {
             Ok(()) => vec![
@@ -3496,10 +3551,22 @@ impl PlaybackController {
     /// effects and auto-advance, and return UI notifications.
     pub fn handle_backend_event(&mut self, event: PlaybackEvent) -> Vec<ControllerEvent> {
         let is_media_loaded = matches!(&event, PlaybackEvent::MediaLoaded(_));
+        let load_failed = matches!(
+            &event,
+            PlaybackEvent::Error(_)
+                | PlaybackEvent::EndOfFile {
+                    reason: EofReason::Error
+                }
+        );
         // --- Profiles & Workflow ---
         let stats_profile_probe = match &event {
             PlaybackEvent::StatsUpdated(stats) => {
-                Some(stats.video_height > 0 || !stats.color_transfer.trim().is_empty())
+                let key = (
+                    stats.video_height,
+                    color_transfer_is_hdr(&stats.color_transfer),
+                );
+                let meaningful = stats.video_height > 0 || !stats.color_transfer.trim().is_empty();
+                meaningful.then_some(key)
             }
             _ => None,
         };
@@ -3526,8 +3593,9 @@ impl PlaybackController {
                     audio_track,
                     subtitle_track,
                     secondary_subtitle_track,
+                    mark_watched,
                 } => {
-                    if let Err(err) = self.db.save_position(
+                    if let Err(err) = self.db.save_position_with_watched(
                         &uri,
                         &title,
                         position,
@@ -3535,6 +3603,7 @@ impl PlaybackController {
                         audio_track,
                         subtitle_track,
                         secondary_subtitle_track,
+                        mark_watched,
                     ) {
                         tracing::warn!(%err, "failed to persist playback position");
                     }
@@ -3618,6 +3687,9 @@ impl PlaybackController {
                     self.send_command(PlaybackCommand::SetSecondarySubtitleTrack(Some(secondary)));
             }
         }
+        if load_failed {
+            self.pending_external_subtitles.clear();
+        }
         if is_media_loaded && !self.pending_external_subtitles.is_empty() {
             let subtitles = std::mem::take(&mut self.pending_external_subtitles);
             for subtitle in subtitles {
@@ -3628,10 +3700,12 @@ impl PlaybackController {
         }
         // --- Profiles & Workflow ---
         if is_media_loaded {
-            self.profile_stats_evaluated = false;
+            self.profile_stats_evaluated = None;
             events.extend(self.evaluate_auto_profile());
-        } else if stats_profile_probe == Some(true) && !self.profile_stats_evaluated {
-            self.profile_stats_evaluated = true;
+        } else if let Some(key) = stats_profile_probe
+            && self.profile_stats_evaluated != Some(key)
+        {
+            self.profile_stats_evaluated = Some(key);
             let profile_events = self.evaluate_auto_profile();
             let changed = !profile_events.is_empty();
             events.extend(profile_events);
@@ -4037,7 +4111,9 @@ impl PlaybackController {
             interpolation: Some(snapshot.interpolation),
             shaders: Some(snapshot.active_shaders.clone()),
             audio_normalization: Some(snapshot.audio_normalization),
-            eq_preset: Some(snapshot.audio_eq.preset),
+            eq_preset: (snapshot.audio_eq.enabled
+                && snapshot.audio_eq.preset != AudioEqPreset::Custom)
+                .then_some(snapshot.audio_eq.preset),
             speed: Some(snapshot.speed),
             chapter_skip_mode: Some(effective.chapter_skip.mode),
             subtitle_scale: Some(snapshot.subtitle_scale),

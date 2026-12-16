@@ -127,21 +127,13 @@ pub fn parse_cue_index_time(value: &str) -> Option<f64> {
 fn parse_quoted_value(rest: &str) -> String {
     let trimmed = rest.trim();
     if let Some(after_open) = trimmed.strip_prefix('"') {
-        let mut result = String::new();
-        let mut escaped = false;
-        for ch in after_open.chars() {
-            if escaped {
-                result.push(ch);
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                break;
-            } else {
-                result.push(ch);
-            }
-        }
-        return result.trim().to_string();
+        // CUE sheets do not use C-style backslash escapes; keep backslashes
+        // verbatim (important for Windows paths and titles such as `AC\DC`).
+        let value = after_open
+            .split_once('"')
+            .map(|(value, _)| value)
+            .unwrap_or(after_open);
+        return value.trim().to_string();
     }
     // Unquoted value: keep everything before a trailing file-type token only
     // for FILE directives handled separately; otherwise use the full text.
@@ -192,11 +184,17 @@ pub fn resolve_cue_audio_file(cue_path: &Path, raw_file: &str) -> Option<PathBuf
         .unwrap_or_else(|| Path::new("."));
     let raw = raw_file.trim();
     if !raw.is_empty() {
-        let name = Path::new(raw)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or(raw);
-        if name.is_empty() || name == "." || name == ".." {
+        if raw.contains('\0') {
+            return None;
+        }
+        let name = raw.rsplit(['/', '\\']).next().unwrap_or("");
+        if name.is_empty()
+            || name == "."
+            || name == ".."
+            || name.contains('/')
+            || name.contains('\\')
+            || name.contains('\0')
+        {
             return None;
         }
         let direct = parent.join(name);
@@ -259,6 +257,11 @@ pub fn parse_cue(content: &str, cue_path: &Path) -> Result<CueSheet, CoreError> 
         match keyword.as_str() {
             "FILE" => {
                 if let Some(file) = parse_file_name(rest) {
+                    if let Some(track) = current.as_mut()
+                        && track.start_secs.is_none()
+                    {
+                        track.file_raw = Some(file.clone());
+                    }
                     current_file = Some(file);
                 }
             }
@@ -570,5 +573,50 @@ FILE "Album.flac" WAVE
         assert_eq!(items[1].start_secs, Some(1.4));
         assert!(is_cue_path(&cue_path));
         assert!(!is_cue_path(&audio));
+    }
+    #[test]
+    fn rejects_unsafe_cue_file_paths_and_handles_windows_separators() {
+        let dir = tempfile::tempdir().unwrap();
+        let audio = dir.path().join("Album.flac");
+        std::fs::write(&audio, b"fake").unwrap();
+        let cue = dir.path().join("album.cue");
+
+        for unsafe_file in ["../../..", "/etc/..", "/", "foo/..", "..\\..", "bad\0name"] {
+            assert_eq!(
+                resolve_cue_audio_file(&cue, unsafe_file),
+                None,
+                "expected {unsafe_file:?} to be rejected"
+            );
+        }
+        assert_eq!(
+            resolve_cue_audio_file(&cue, "C:\\Music\\Album.flac"),
+            Some(audio.clone())
+        );
+        let sheet = parse_cue(
+            "TITLE \"AC\\DC\"\nFILE \"C:\\Music\\Album.flac\" WAVE\nTRACK 01 AUDIO\nTITLE \"Back in Black\"\nINDEX 01 00:00:00\n",
+            &cue,
+        )
+        .unwrap();
+        assert_eq!(sheet.title.as_deref(), Some("AC\\DC"));
+        assert_eq!(sheet.tracks[0].title.as_deref(), Some("Back in Black"));
+        assert_eq!(sheet.tracks[0].file, audio);
+
+        let quoted = parse_quoted_value("\"AC\\DC\"");
+        assert_eq!(quoted, "AC\\DC");
+    }
+
+    #[test]
+    fn parses_multifile_eac_cue_with_late_file_directive() {
+        let dir = tempfile::tempdir().unwrap();
+        let pf1 = dir.path().join("01.flac");
+        let pf2 = dir.path().join("02.flac");
+        let cue = dir.path().join("album.cue");
+        let content = "FILE \"01.flac\" WAVE\nTRACK 01 AUDIO\nTITLE \"One\"\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nTITLE \"Two\"\nINDEX 00 00:00:00\nFILE \"02.flac\" WAVE\nINDEX 01 00:00:00\n";
+        let sheet = parse_cue(content, &cue).unwrap();
+        assert_eq!(sheet.tracks.len(), 2);
+        assert_eq!(sheet.tracks[0].file, pf1);
+        assert_eq!(sheet.tracks[1].file, pf2);
+        assert_eq!(sheet.tracks[1].start_secs, 0.0);
+        assert_eq!(sheet.tracks[1].end_secs, None);
     }
 }

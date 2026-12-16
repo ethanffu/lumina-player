@@ -1108,7 +1108,7 @@ pub fn format_extra_mpv_options(options: &BTreeMap<String, String>) -> String {
         .iter()
         .map(|(name, value)| format!("{name} = {value}"))
         .collect::<Vec<_>>()
-        .join("\n")
+        .join("; ")
 }
 
 /// Advanced playback overrides stored under `[advanced]` in `config.toml`.
@@ -1375,7 +1375,10 @@ impl Config {
     /// Persist to an explicit path, creating parent directories.
     pub fn save_to(&self, path: impl AsRef<Path>) -> Result<(), CoreError> {
         let path = path.as_ref();
-        if let Some(parent) = path.parent() {
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
             std::fs::create_dir_all(parent)?;
         }
         let text = self.to_toml_string()?;
@@ -2482,7 +2485,24 @@ mod tests {
         assert_eq!(parsed.get("hwdec").map(String::as_str), Some("auto-safe"));
         assert_eq!(parsed.len(), 2);
         let formatted = format_extra_mpv_options(&parsed);
+        assert_eq!(formatted, "hwdec = auto-safe; volume-max = 170");
         assert!(formatted.contains("volume-max = 170"));
         assert_eq!(parse_extra_mpv_options(&formatted), parsed);
+    }
+
+    #[test]
+    fn save_to_bare_relative_filename_succeeds() {
+        let file_name = format!(".lumina-config-save-test-{}.toml", std::process::id());
+        let path = PathBuf::from(&file_name);
+        let _ = std::fs::remove_file(&path);
+        let config = Config {
+            volume: 77.0,
+            ..Config::default()
+        };
+        config.save_to(&path).unwrap();
+        assert!(path.is_file());
+        let loaded = Config::load_from(&path).unwrap();
+        assert_eq!(loaded.volume, 77.0);
+        let _ = std::fs::remove_file(&path);
     }
 }

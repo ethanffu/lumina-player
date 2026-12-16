@@ -23,6 +23,7 @@ pub mod lyrics;
 pub mod lyrics_online;
 pub mod metadata;
 pub mod playlist;
+mod process;
 // --- Profiles & Workflow ---
 pub mod profiles;
 pub mod state;
@@ -128,6 +129,8 @@ pub use storage::{
 };
 // --- Subtitle Study Tools ---
 pub use storage::ensure_bookmark_segment_columns;
+// --- Watched state & playlist ranges ---
+pub use storage::{ensure_playback_history_watched_column, ensure_playlist_item_range_columns};
 // --- Subtitle Study Tools ---
 pub use stream::{
     StreamQuality, YTDL_TIMEOUT, build_mpv_http_headers, build_ytdl_raw_options,
