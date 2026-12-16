@@ -282,6 +282,7 @@ pub struct PlayerView {
     pre_mini_sidebar: bool,
     pre_mini_always_on_top: bool,
     pub(crate) mini_seek_bounds: Rc<Cell<Bounds<gpui::Pixels>>>,
+    pub(crate) mini_seek_dragging: bool,
     pub(crate) locale: Locale,
     platform: Option<PlatformBridge>,
     platform_rx: Option<Receiver<PlatformCommand>>,
@@ -468,8 +469,13 @@ impl PlayerView {
                 if this.shut_down {
                     return true;
                 }
+                let tray_available = this
+                    .platform
+                    .as_ref()
+                    .is_some_and(PlatformBridge::tray_watcher_active);
                 match actions::close_request_action(
                     this.controller.config().appearance.close_to_tray,
+                    tray_available,
                 ) {
                     actions::CloseRequest::HideToTray => {
                         this.hide_to_tray(window, cx);
@@ -599,6 +605,7 @@ impl PlayerView {
                 origin: point(px(0.), px(0.)),
                 size: gpui::size(px(0.), px(0.)),
             })),
+            mini_seek_dragging: false,
             locale: initial_locale,
             platform,
             platform_rx,

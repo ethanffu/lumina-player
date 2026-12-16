@@ -176,6 +176,87 @@ pub fn chord_for(config: &Config, action: &str, default: &'static str) -> &'stat
     default
 }
 
+/// Resolve the validated chord currently bound to `action` for display in
+/// tooltips (includes built-in defaults and user overrides).
+pub fn resolved_chord_for(config: &Config, action: &str) -> Option<String> {
+    let resolved = config.resolved_keybindings();
+    let chord = resolved.get(action)?.trim();
+    if chord.is_empty() || !validate_chord(chord) {
+        None
+    } else {
+        Some(chord.to_string())
+    }
+}
+
+/// Human-readable chord formatting for tooltips, e.g. `f` -> `F`,
+/// `ctrl-shift-p` -> `Ctrl+Shift+P`, `ctrl--` -> `Ctrl+-`.
+pub fn display_chord(chord: &str) -> String {
+    let mut rest = chord.trim();
+    let mut parts: Vec<String> = Vec::new();
+    let modifiers = [
+        ("ctrl-", "Ctrl"),
+        ("control-", "Ctrl"),
+        ("alt-", "Alt"),
+        ("shift-", "Shift"),
+        ("cmd-", "Cmd"),
+        ("super-", "Super"),
+        ("meta-", "Meta"),
+        ("secondary-", "Ctrl"),
+    ];
+    loop {
+        let lower = rest.to_ascii_lowercase();
+        let mut matched = false;
+        for (prefix, label) in modifiers {
+            if lower.starts_with(prefix) {
+                parts.push(label.to_string());
+                rest = &rest[prefix.len()..];
+                matched = true;
+                break;
+            }
+        }
+        if !matched {
+            break;
+        }
+    }
+    let lower = rest.to_ascii_lowercase();
+    let key = match lower.as_str() {
+        "space" => "Space".to_string(),
+        "escape" | "esc" => "Esc".to_string(),
+        "backspace" => "Backspace".to_string(),
+        "delete" => "Delete".to_string(),
+        "return" | "enter" => "Enter".to_string(),
+        "tab" => "Tab".to_string(),
+        "up" => "Up".to_string(),
+        "down" => "Down".to_string(),
+        "left" => "Left".to_string(),
+        "right" => "Right".to_string(),
+        "pageup" => "PageUp".to_string(),
+        "pagedown" => "PageDown".to_string(),
+        "home" => "Home".to_string(),
+        "end" => "End".to_string(),
+        "insert" => "Insert".to_string(),
+        other if other.chars().count() == 1 => other.to_ascii_uppercase(),
+        other => {
+            let mut chars = other.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+                None => String::new(),
+            }
+        }
+    };
+    parts.push(key);
+    parts.join("+")
+}
+
+/// Format a localized label plus its active keybinding for a hover tooltip:
+/// `"Fullscreen (F)"` / `"全屏 (F)"`.
+pub fn tooltip_with_shortcut(label: &str, config: &Config, action: Option<&str>) -> String {
+    match action.and_then(|action| resolved_chord_for(config, action)) {
+        Some(chord) => format!("{label} ({})", display_chord(&chord)),
+        None => label.to_string(),
+    }
+}
+
 /// Build the full keymap from the user configuration.
 pub fn bindings(config: &Config) -> Vec<KeyBinding> {
     let key = |action: &str, default: &'static str| chord_for(config, action, default);
@@ -582,6 +663,43 @@ mod tests {
     }
 
     // --- Profiles & Workflow ---
+    #[test]
+    fn tooltip_chords_format_and_follow_config_overrides() {
+        let mut config = Config::default();
+        assert_eq!(display_chord("f"), "F");
+        assert_eq!(display_chord("ctrl-shift-p"), "Ctrl+Shift+P");
+        assert_eq!(display_chord("ctrl--"), "Ctrl+-");
+        assert_eq!(display_chord("ctrl-,"), "Ctrl+,");
+        assert_eq!(display_chord("shift-v"), "Shift+V");
+        assert_eq!(display_chord("pageup"), "PageUp");
+        assert_eq!(
+            resolved_chord_for(&config, "fullscreen").as_deref(),
+            Some("f")
+        );
+        assert_eq!(
+            tooltip_with_shortcut("Fullscreen", &config, Some("fullscreen")),
+            "Fullscreen (F)"
+        );
+        assert_eq!(
+            tooltip_with_shortcut("全屏", &config, Some("fullscreen")),
+            "全屏 (F)"
+        );
+        config.keybindings.insert("fullscreen".into(), "k".into());
+        assert_eq!(
+            tooltip_with_shortcut("Fullscreen", &config, Some("fullscreen")),
+            "Fullscreen (K)"
+        );
+        config
+            .keybindings
+            .insert("fullscreen".into(), "bad chord".into());
+        assert_eq!(resolved_chord_for(&config, "fullscreen"), None);
+        assert_eq!(
+            tooltip_with_shortcut("Fullscreen", &config, Some("fullscreen")),
+            "Fullscreen"
+        );
+        assert_eq!(tooltip_with_shortcut("Minimize", &config, None), "Minimize");
+    }
+
     #[test]
     fn profiles_and_command_palette_shortcuts_are_registered() {
         let config = Config::default();

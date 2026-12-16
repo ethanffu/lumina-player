@@ -133,6 +133,7 @@ mini_player_always_on_top = true
 visualizer_mode = "spectrum_bars"  # off | spectrum_bars | waveform
 dynamic_audio_backdrop = true      # derive audio backdrop gradient from cover art
 close_to_tray = false              # hide to system tray on window close
+show_remaining_time = false        # HUD seek bar shows remaining time instead of total duration
 
 [network]
 ytdl_enabled = true
@@ -168,7 +169,7 @@ Existing configuration files without the newer top-level fields (`auto_profiles_
 `window_width`, `window_height`, `[video]` (including `deband`, `interpolation`,
 `active_shaders`, `[[video.shader_presets]]`), `[audio]` (including `preferred_languages`,
 ReplayGain, gapless, channel mix, crossfade and `[[audio.eq_presets]]`), `[screenshots]`,
-`[export]`, `[danmaku]`, `[appearance]` (including visualizer and backdrop/tray options),
+`[export]`, `[danmaku]`, `[appearance]` (including visualizer, backdrop/tray and remaining-time options),
 `[network]`, `[chapter_skip]` or extended `[subtitles]` fields (including secondary styling,
 `preferred_languages` and `opensubtitles_api_key`) load with defaults, and out-of-range numeric
 values are clamped on load. All 64 default keybindings are merged with user overrides. User GLSL

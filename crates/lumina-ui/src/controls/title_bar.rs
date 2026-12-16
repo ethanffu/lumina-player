@@ -7,7 +7,7 @@ use gpui_kit_assets::IconName;
 use lumina_core::{SleepTimerMode, format_duration};
 use std::time::Instant;
 
-use super::{BOOKMARK_COLOR, rgb, window_button};
+use super::{BOOKMARK_COLOR, rgb, tooltip_text, window_button, with_tooltip};
 use crate::i18n::{self, Key};
 use crate::player::{MenuKind, PlayerView};
 use crate::theme::palette;
@@ -16,7 +16,8 @@ use crate::theme::palette;
 /// and custom window buttons. The left area doubles as the window drag handle.
 pub fn render_title_bar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement {
     let snapshot = view.controller.snapshot();
-    let palette = palette(cx, &view.controller.config().appearance);
+    let config = view.controller.config().clone();
+    let palette = palette(cx, &config.appearance);
     let locale = view.locale;
     let title = if snapshot.title.trim().is_empty() {
         i18n::translate(locale, Key::AppName).to_string()
@@ -35,29 +36,32 @@ pub fn render_title_bar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyE
     } else {
         hsla(0.42, 0.9, 0.62, 1.0)
     };
-    let hwdec_badge = div()
-        .id("title-hwdec-badge")
-        .flex_shrink_0()
-        .px(px(7.))
-        .py(px(2.))
-        .rounded_md()
-        .bg(palette.hud_panel_bg)
-        .border_1()
-        .border_color(hsla(0.0, 0.0, 1.0, 0.14))
-        .text_size(px(10.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(badge_color)
-        .cursor_pointer()
-        .hover(|style| style.bg(hsla(0.0, 0.0, 1.0, 0.16)))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|_, _, _, cx| cx.stop_propagation()),
-        )
-        .on_click(cx.listener(|this, _, _, cx| {
-            cx.stop_propagation();
-            this.toggle_menu(MenuKind::HwDec, cx);
-        }))
-        .child(badge_label);
+    let hwdec_badge = with_tooltip(
+        div()
+            .id("title-hwdec-badge")
+            .flex_shrink_0()
+            .px(px(7.))
+            .py(px(2.))
+            .rounded_md()
+            .bg(palette.hud_panel_bg)
+            .border_1()
+            .border_color(hsla(0.0, 0.0, 1.0, 0.14))
+            .text_size(px(10.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(badge_color)
+            .cursor_pointer()
+            .hover(|style| style.bg(hsla(0.0, 0.0, 1.0, 0.16)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, _, cx| cx.stop_propagation()),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.toggle_menu(MenuKind::HwDec, cx);
+            }))
+            .child(badge_label),
+        tooltip_text(locale, &config, Key::HardwareDecoding, None),
+    );
     let sleep_pill = snapshot.sleep_timer.is_active().then(|| {
         let label = match snapshot.sleep_timer.mode {
             SleepTimerMode::Duration { remaining_secs } => format_duration(remaining_secs as f64),
@@ -66,34 +70,37 @@ pub fn render_title_bar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyE
             }
             SleepTimerMode::Off => String::new(),
         };
-        div()
-            .id("title-sleep-timer-pill")
-            .flex_shrink_0()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(4.))
-            .px(px(7.))
-            .py(px(2.))
-            .rounded_md()
-            .bg(hsla(0.11, 0.9, 0.52, 0.22))
-            .border_1()
-            .border_color(hsla(0.11, 0.95, 0.60, 0.55))
-            .text_size(px(10.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(BOOKMARK_COLOR)
-            .cursor_pointer()
-            .hover(|style| style.bg(hsla(0.11, 0.9, 0.52, 0.34)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|_, _, _, cx| cx.stop_propagation()),
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                cx.stop_propagation();
-                this.toggle_menu(MenuKind::SleepTimer, cx);
-            }))
-            .child(div().text_size(px(11.)).child(IconName::Timer))
-            .child(label)
+        with_tooltip(
+            div()
+                .id("title-sleep-timer-pill")
+                .flex_shrink_0()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(4.))
+                .px(px(7.))
+                .py(px(2.))
+                .rounded_md()
+                .bg(hsla(0.11, 0.9, 0.52, 0.22))
+                .border_1()
+                .border_color(hsla(0.11, 0.95, 0.60, 0.55))
+                .text_size(px(10.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(BOOKMARK_COLOR)
+                .cursor_pointer()
+                .hover(|style| style.bg(hsla(0.11, 0.9, 0.52, 0.34)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|_, _, _, cx| cx.stop_propagation()),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_menu(MenuKind::SleepTimer, cx);
+                }))
+                .child(div().text_size(px(11.)).child(IconName::Timer))
+                .child(label),
+            tooltip_text(locale, &config, Key::SleepTimer, Some("toggle_sleep_timer")),
+        )
     });
     // --- Profiles & Workflow ---
     let profile_badge = snapshot.active_profile.as_ref().map(|name| {
@@ -225,7 +232,7 @@ pub fn render_title_bar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyE
                 .flex_row()
                 .items_center()
                 .gap(px(2.))
-                .child(
+                .child(with_tooltip(
                     window_button(
                         "title-pin",
                         if view.always_on_top {
@@ -242,25 +249,43 @@ pub fn render_title_bar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyE
                         cx.stop_propagation();
                         this.toggle_always_on_top(window, cx);
                     })),
-                )
+                    tooltip_text(
+                        locale,
+                        &config,
+                        Key::CtxAlwaysOnTop,
+                        Some("toggle_always_on_top"),
+                    ),
+                ))
                 // --- Profiles & Workflow ---
-                .child(
+                .child(with_tooltip(
                     window_button("title-command-palette", IconName::Command, false).on_click(
                         cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
                             this.open_command_palette_modal(window, cx);
                         }),
                     ),
-                )
-                .child(
+                    tooltip_text(
+                        locale,
+                        &config,
+                        Key::ActionOpenCommandPalette,
+                        Some("open_command_palette"),
+                    ),
+                ))
+                .child(with_tooltip(
                     window_button("title-search", IconName::Search, false).on_click(cx.listener(
                         |this, _, window, cx| {
                             cx.stop_propagation();
                             this.open_global_search_modal(window, cx);
                         },
                     )),
-                )
-                .child(
+                    tooltip_text(
+                        locale,
+                        &config,
+                        Key::GlobalSearchTitle,
+                        Some("global_search"),
+                    ),
+                ))
+                .child(with_tooltip(
                     window_button(
                         "title-favorite",
                         if snapshot.is_favorite {
@@ -278,49 +303,75 @@ pub fn render_title_bar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyE
                         let events = this.controller.toggle_current_favorite();
                         this.apply_and_show(events, cx);
                     })),
-                )
-                .child(
+                    tooltip_text(
+                        locale,
+                        &config,
+                        if snapshot.is_favorite {
+                            Key::Unfavorite
+                        } else {
+                            Key::Favorite
+                        },
+                        Some("toggle_favorite"),
+                    ),
+                ))
+                .child(with_tooltip(
                     window_button("title-mini-player", IconName::PictureInPicture, false).on_click(
                         cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
                             this.toggle_mini_player(window, cx);
                         }),
                     ),
-                )
-                .child(
+                    tooltip_text(
+                        locale,
+                        &config,
+                        Key::CtxMiniPlayer,
+                        Some("toggle_mini_player"),
+                    ),
+                ))
+                .child(with_tooltip(
                     window_button("title-sidebar", sidebar_icon, false).on_click(cx.listener(
                         |this, _, window, cx| {
                             this.toggle_sidebar(window, cx);
                         },
                     )),
-                )
-                .child(
+                    tooltip_text(
+                        locale,
+                        &config,
+                        Key::CtxPlaylistSidebar,
+                        Some("toggle_sidebar"),
+                    ),
+                ))
+                .child(with_tooltip(
                     window_button("title-settings", IconName::Settings, false).on_click(
                         cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
                             this.open_settings_modal(window, cx);
                         }),
                     ),
-                )
-                .child(
+                    tooltip_text(locale, &config, Key::SettingsTitle, Some("open_settings")),
+                ))
+                .child(with_tooltip(
                     window_button("title-fullscreen", IconName::Maximize2, false).on_click(
                         cx.listener(|this, _, window, cx| {
                             this.action_toggle_fullscreen(window, cx);
                         }),
                     ),
-                )
-                .child(
+                    tooltip_text(locale, &config, Key::CtxFullscreen, Some("fullscreen")),
+                ))
+                .child(with_tooltip(
                     window_button("title-minimize", IconName::Minus, false)
                         .on_click(cx.listener(|_, _, window, _| window.minimize_window())),
-                )
-                .child(
+                    tooltip_text(locale, &config, Key::TooltipMinimize, None),
+                ))
+                .child(with_tooltip(
                     window_button("title-close", IconName::Close, true).on_click(cx.listener(
                         |this, _, window, cx| {
                             cx.stop_propagation();
                             this.request_close_window(window, cx);
                         },
                     )),
-                ),
+                    tooltip_text(locale, &config, Key::Close, None),
+                )),
         )
         .into_any_element()
 }

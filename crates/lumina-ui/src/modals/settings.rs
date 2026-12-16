@@ -376,8 +376,9 @@ impl PlayerView {
     }
 
     pub(crate) fn import_shaders_dialog(&mut self, cx: &mut Context<Self>) {
+        let labels = i18n::dialog_labels(self.locale);
         cx.spawn(async move |this, cx| {
-            let Some(files) = lumina_platform::dialog::pick_shader_files().await else {
+            let Some(files) = lumina_platform::dialog::pick_shader_files(&labels).await else {
                 return;
             };
             let dir = shaders_dir();
@@ -453,8 +454,9 @@ impl PlayerView {
     }
 
     pub(crate) fn pick_screenshot_folder(&mut self, cx: &mut Context<Self>) {
+        let labels = i18n::dialog_labels(self.locale);
         cx.spawn(async move |this, cx| {
-            if let Some(folder) = lumina_platform::dialog::pick_folder().await {
+            if let Some(folder) = lumina_platform::dialog::pick_folder(&labels).await {
                 let _ = this.update(cx, |this, cx| {
                     if let Some(Modal::Settings(settings)) = &mut this.modal {
                         settings.screenshot_directory = Some(folder);

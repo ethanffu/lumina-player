@@ -1128,6 +1128,34 @@ catalog! {
     AutoLabel => "Auto", "自动";
     OsdOn => "on", "开启";
     OsdOff => "off", "关闭";
+    // --- Desktop HUD tooltips, platform tray/dialog localization & remaining time ---
+    TooltipRepeatMode => "Repeat Mode", "循环模式";
+    TooltipShowRemaining => "Show remaining time", "显示剩余时间";
+    TooltipShowTotal => "Show total duration", "显示总时长";
+    TooltipMinimize => "Minimize", "最小化";
+    TrayShow => "Show", "显示";
+    TrayHide => "Hide", "隐藏";
+    TrayTooltipDescription => "Media player", "媒体播放器";
+    NotificationNowPlaying => "Now playing", "正在播放";
+    DialogOpenMediaTitle => "Open Media", "打开媒体";
+    DialogOpenFolderTitle => "Open Folder", "打开文件夹";
+    DialogChooseFolderTitle => "Choose Folder", "选择文件夹";
+    DialogLoadSubtitleTitle => "Load External Subtitle", "加载外部字幕";
+    DialogLoadLyricsTitle => "Load Lyrics", "加载歌词";
+    DialogLoadDanmakuTitle => "Load Danmaku", "加载弹幕";
+    DialogImportPlaylistTitle => "Import Playlist", "导入播放列表";
+    DialogExportPlaylistTitle => "Export Playlist", "导出播放列表";
+    DialogImportShadersTitle => "Import GLSL Shaders", "导入 GLSL 着色器";
+    DialogChooseCoverTitle => "Choose Cover Art", "选择封面";
+    DialogMediaFilesFilter => "Media files", "媒体文件";
+    DialogAllFilesFilter => "All files", "所有文件";
+    DialogSubtitleFilesFilter => "Subtitle files", "字幕文件";
+    DialogLyricsFilesFilter => "Lyrics files", "歌词文件";
+    DialogDanmakuFilesFilter => "Danmaku files", "弹幕文件";
+    DialogPlaylistFilesFilter => "Playlist files", "播放列表文件";
+    DialogM3uPlaylistFilter => "M3U playlist", "M3U 播放列表";
+    DialogGlslShadersFilter => "GLSL shaders", "GLSL 着色器";
+    DialogImagesFilter => "Images", "图片";
 }
 
 /// Convenience alias for [`translate`].
@@ -1697,6 +1725,51 @@ pub fn format_osd(locale: Locale, message: &OsdMessage) -> String {
     }
 }
 
+/// Localized labels for the system tray menu, dynamic actions and tooltip.
+pub fn tray_labels(locale: Locale) -> lumina_platform::TrayLabels {
+    lumina_platform::TrayLabels {
+        show: translate(locale, Key::TrayShow).to_string(),
+        hide: translate(locale, Key::TrayHide).to_string(),
+        play: translate(locale, Key::Play).to_string(),
+        pause: translate(locale, Key::Pause).to_string(),
+        next: translate(locale, Key::Next).to_string(),
+        previous: translate(locale, Key::Previous).to_string(),
+        quit: translate(locale, Key::ActionQuit).to_string(),
+        tooltip_title: translate(locale, Key::AppName).to_string(),
+        tooltip_description: translate(locale, Key::TrayTooltipDescription).to_string(),
+    }
+}
+
+/// Localized titles and filters for native file dialogs.
+pub fn dialog_labels(locale: Locale) -> lumina_platform::dialog::DialogLabels {
+    lumina_platform::dialog::DialogLabels {
+        open_media: translate(locale, Key::DialogOpenMediaTitle).to_string(),
+        open_folder: translate(locale, Key::DialogOpenFolderTitle).to_string(),
+        choose_folder: translate(locale, Key::DialogChooseFolderTitle).to_string(),
+        load_external_subtitle: translate(locale, Key::DialogLoadSubtitleTitle).to_string(),
+        load_lyrics: translate(locale, Key::DialogLoadLyricsTitle).to_string(),
+        load_danmaku: translate(locale, Key::DialogLoadDanmakuTitle).to_string(),
+        import_playlist: translate(locale, Key::DialogImportPlaylistTitle).to_string(),
+        export_playlist: translate(locale, Key::DialogExportPlaylistTitle).to_string(),
+        import_shaders: translate(locale, Key::DialogImportShadersTitle).to_string(),
+        choose_cover_art: translate(locale, Key::DialogChooseCoverTitle).to_string(),
+        media_files_filter: translate(locale, Key::DialogMediaFilesFilter).to_string(),
+        all_files_filter: translate(locale, Key::DialogAllFilesFilter).to_string(),
+        subtitle_files_filter: translate(locale, Key::DialogSubtitleFilesFilter).to_string(),
+        lyrics_files_filter: translate(locale, Key::DialogLyricsFilesFilter).to_string(),
+        danmaku_files_filter: translate(locale, Key::DialogDanmakuFilesFilter).to_string(),
+        playlist_files_filter: translate(locale, Key::DialogPlaylistFilesFilter).to_string(),
+        m3u_playlist_filter: translate(locale, Key::DialogM3uPlaylistFilter).to_string(),
+        glsl_shaders_filter: translate(locale, Key::DialogGlslShadersFilter).to_string(),
+        images_filter: translate(locale, Key::DialogImagesFilter).to_string(),
+    }
+}
+
+/// Localized fallback body for desktop track notifications.
+pub fn notification_now_playing(locale: Locale) -> &'static str {
+    translate(locale, Key::NotificationNowPlaying)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1767,6 +1840,46 @@ mod tests {
                 assert!(!label.trim().is_empty());
             }
         }
+    }
+
+    #[test]
+    fn platform_labels_localize_tray_dialogs_and_notifications() {
+        let en_tray = tray_labels(Locale::En);
+        let zh_tray = tray_labels(Locale::ZhCn);
+        assert_eq!(en_tray.show, "Show");
+        assert_eq!(en_tray.hide, "Hide");
+        assert_eq!(en_tray.play, "Play");
+        assert_eq!(en_tray.pause, "Pause");
+        assert_eq!(en_tray.quit, "Quit");
+        assert_eq!(zh_tray.show, "显示");
+        assert_eq!(zh_tray.hide, "隐藏");
+        assert_eq!(zh_tray.play, "播放");
+        assert_eq!(zh_tray.pause, "暂停");
+        assert_eq!(zh_tray.quit, "退出");
+        for labels in [&en_tray, &zh_tray] {
+            for value in [
+                &labels.show,
+                &labels.hide,
+                &labels.play,
+                &labels.pause,
+                &labels.next,
+                &labels.previous,
+                &labels.quit,
+                &labels.tooltip_title,
+                &labels.tooltip_description,
+            ] {
+                assert!(!value.trim().is_empty());
+            }
+        }
+        let en_dialog = dialog_labels(Locale::En);
+        let zh_dialog = dialog_labels(Locale::ZhCn);
+        assert_eq!(en_dialog.open_media, "Open Media");
+        assert_eq!(zh_dialog.open_media, "打开媒体");
+        assert_eq!(en_dialog.choose_cover_art, "Choose Cover Art");
+        assert_eq!(zh_dialog.glsl_shaders_filter, "GLSL 着色器");
+        assert_ne!(en_dialog.all_files_filter, zh_dialog.all_files_filter);
+        assert_eq!(notification_now_playing(Locale::En), "Now playing");
+        assert_eq!(notification_now_playing(Locale::ZhCn), "正在播放");
     }
 
     // --- Profiles & Workflow ---

@@ -12,7 +12,10 @@ use lumina_core::{
     format_speed,
 };
 
-use super::{BOOKMARK_COLOR, TEXT, TEXT_MUTED, compact_icon_button, icon_button, text_button};
+use super::{
+    BOOKMARK_COLOR, TEXT, TEXT_MUTED, compact_icon_button, icon_button, tabular_figures,
+    text_button, tooltip_text, with_tooltip,
+};
 use crate::i18n::{self, Key};
 use crate::player::{MenuKind, PlayerView};
 use crate::theme::{UiPalette, palette};
@@ -193,12 +196,49 @@ fn render_seek_preview(
     Some(card.into_any_element())
 }
 
+/// Format the remaining playback time as `-M:SS` or `-H:MM:SS`.
+pub(crate) fn format_remaining_time(position_secs: f64, duration_secs: f64) -> String {
+    if !duration_secs.is_finite() || duration_secs <= 0.0 {
+        return format_duration(duration_secs);
+    }
+    let position = if position_secs.is_finite() {
+        position_secs.clamp(0.0, duration_secs)
+    } else {
+        0.0
+    };
+    let remaining = (duration_secs - position).floor().max(0.0) as u64;
+    let hours = remaining / 3600;
+    let minutes = (remaining % 3600) / 60;
+    let seconds = remaining % 60;
+    // Keep the `H:MM:SS` shape when the total duration is at least an hour so
+    // the total and remaining labels stay aligned and never clip.
+    if duration_secs >= 3600.0 {
+        format!("-{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("-{minutes}:{seconds:02}")
+    }
+}
+
+/// Right-hand seek-bar label: total duration or remaining time.
+pub(crate) fn seek_time_label(
+    position_secs: f64,
+    duration_secs: f64,
+    show_remaining: bool,
+) -> String {
+    if show_remaining {
+        format_remaining_time(position_secs, duration_secs)
+    } else {
+        format_duration(duration_secs)
+    }
+}
+
 /// Bottom auto-hiding HUD: seek slider with live time labels and transport /
 /// volume / speed / track / subtitle / repeat / sidebar buttons.
 pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement {
     let snapshot = view.controller.snapshot();
     let palette = palette(cx, &view.controller.config().appearance);
     let locale = view.locale;
+    let config = view.controller.config().clone();
     let playing = matches!(
         snapshot.status,
         PlaybackStatus::Playing | PlaybackStatus::Loading
@@ -206,8 +246,9 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
     let displayed = view.displayed_position();
     let duration = snapshot.display_duration();
     let track_start = snapshot.track_range_start.unwrap_or(0.0);
+    let show_remaining = config.appearance.show_remaining_time;
     let time_now = format_duration(displayed);
-    let time_total = format_duration(duration);
+    let time_total = seek_time_label(displayed, duration, show_remaining);
 
     let mute_icon = if snapshot.muted || snapshot.volume <= 0.0 {
         IconName::VolumeX
@@ -336,6 +377,16 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
         wrapper
     };
 
+    let total_tooltip = tooltip_text(
+        locale,
+        &config,
+        if show_remaining {
+            Key::TooltipShowTotal
+        } else {
+            Key::TooltipShowRemaining
+        },
+        None,
+    );
     let seek_row = div()
         .flex()
         .flex_row()
@@ -344,39 +395,61 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
         .w_full()
         .child(
             div()
-                .w(px(48.))
+                .w(px(58.))
                 .flex_shrink_0()
+                .font_features(tabular_figures())
                 .text_size(px(11.5))
                 .text_color(TEXT)
                 .child(time_now),
         )
         .child(seek_wrap)
-        .child(
+        .child(with_tooltip(
             div()
-                .w(px(48.))
+                .id("hud-time-total")
+                .w(px(58.))
                 .flex_shrink_0()
                 .flex()
                 .justify_end()
+                .font_features(tabular_figures())
                 .text_size(px(11.5))
                 .text_color(TEXT_MUTED)
+                .cursor_pointer()
+                .hover(|style| style.text_color(TEXT))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let mut appearance = this.controller.config().appearance.clone();
+                    appearance.show_remaining_time = !appearance.show_remaining_time;
+                    if let Ok(events) = this.controller.update_appearance_config(appearance) {
+                        let _ = this.apply_controller_events(events, cx);
+                    }
+                    this.controls_visible = true;
+                    this.last_mouse_activity = Instant::now();
+                    cx.notify();
+                }))
                 .child(time_total),
-        );
+            total_tooltip,
+        ));
 
     let paused_on_video = snapshot.status == PlaybackStatus::Paused
         && snapshot.has_video
         && snapshot.source.is_some();
     let mut transport = div().flex().flex_row().items_center().gap(px(4.));
     if paused_on_video {
-        transport = transport.child(
+        transport = transport.child(with_tooltip(
             compact_icon_button("hud-step-back", IconName::StepBack, palette).on_click(
                 cx.listener(|this, _, _, cx| {
                     let events = this.controller.frame_step_backward();
                     this.apply_and_show(events, cx);
                 }),
             ),
-        );
+            tooltip_text(
+                locale,
+                &config,
+                Key::ActionFrameStepBackward,
+                Some("frame_step_backward"),
+            ),
+        ));
     }
-    transport = transport.child(
+    transport = transport.child(with_tooltip(
         icon_button(
             "hud-play",
             if playing {
@@ -391,34 +464,48 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
             let events = this.controller.toggle_pause();
             this.apply_and_show(events, cx);
         })),
-    );
+        tooltip_text(
+            locale,
+            &config,
+            if playing { Key::Pause } else { Key::Play },
+            Some("play_pause"),
+        ),
+    ));
     if paused_on_video {
-        transport = transport.child(
+        transport = transport.child(with_tooltip(
             compact_icon_button("hud-step-forward", IconName::StepForward, palette).on_click(
                 cx.listener(|this, _, _, cx| {
                     let events = this.controller.frame_step_forward();
                     this.apply_and_show(events, cx);
                 }),
             ),
-        );
+            tooltip_text(
+                locale,
+                &config,
+                Key::ActionFrameStepForward,
+                Some("frame_step_forward"),
+            ),
+        ));
     }
     transport = transport
-        .child(
+        .child(with_tooltip(
             icon_button("hud-prev", IconName::SkipBack, false, palette).on_click(cx.listener(
                 |this, _, _, cx| {
                     let events = this.controller.previous_track();
                     this.apply_and_show(events, cx);
                 },
             )),
-        )
-        .child(
+            tooltip_text(locale, &config, Key::Previous, Some("previous")),
+        ))
+        .child(with_tooltip(
             icon_button("hud-next", IconName::SkipForward, false, palette).on_click(cx.listener(
                 |this, _, _, cx| {
                     let events = this.controller.next_track();
                     this.apply_and_show(events, cx);
                 },
             )),
-        );
+            tooltip_text(locale, &config, Key::Next, Some("next")),
+        ));
 
     let ab_active = snapshot.ab_loop_a.is_some() || snapshot.ab_loop_b.is_some();
     let video_loaded = snapshot.has_video && snapshot.source.is_some();
@@ -427,14 +514,15 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
         .flex_row()
         .items_center()
         .gap(px(3.))
-        .child(
+        .child(with_tooltip(
             icon_button("hud-mute", mute_icon, snapshot.muted, palette).on_click(cx.listener(
                 |this, _, _, cx| {
                     let events = this.controller.toggle_mute();
                     this.apply_and_show(events, cx);
                 },
             )),
-        )
+            tooltip_text(locale, &config, Key::ActionMute, Some("mute")),
+        ))
         .child(
             div().w(px(84.)).child(
                 Slider::new(&view.volume_slider)
@@ -444,7 +532,7 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
             ),
         )
         .child(div().w(px(4.)))
-        .child(
+        .child(with_tooltip(
             text_button(
                 "hud-speed",
                 speed_label,
@@ -452,8 +540,9 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
                 palette,
             )
             .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(MenuKind::Speed, cx))),
-        )
-        .child(
+            tooltip_text(locale, &config, Key::PlaybackSpeed, None),
+        ))
+        .child(with_tooltip(
             icon_button(
                 "hud-audio",
                 IconName::AudioLines,
@@ -461,8 +550,9 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
                 palette,
             )
             .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(MenuKind::Audio, cx))),
-        )
-        .child(
+            tooltip_text(locale, &config, Key::AudioTrack, Some("cycle_audio")),
+        ))
+        .child(with_tooltip(
             icon_button(
                 "hud-video",
                 IconName::SlidersHorizontal,
@@ -470,8 +560,9 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
                 palette,
             )
             .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(MenuKind::Video, cx))),
-        )
-        .child(
+            tooltip_text(locale, &config, Key::Video, None),
+        ))
+        .child(with_tooltip(
             icon_button(
                 "hud-subtitles",
                 IconName::Captions,
@@ -479,9 +570,10 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
                 palette,
             )
             .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(MenuKind::Subtitles, cx))),
-        );
+            tooltip_text(locale, &config, Key::TabSubtitles, Some("cycle_subtitle")),
+        ));
     if !snapshot.chapters.is_empty() {
-        extras = extras.child(
+        extras = extras.child(with_tooltip(
             icon_button(
                 "hud-chapters",
                 IconName::ListOrdered,
@@ -489,9 +581,10 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
                 palette,
             )
             .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(MenuKind::Chapters, cx))),
-        );
+            tooltip_text(locale, &config, Key::Chapters, Some("chapter_next")),
+        ));
     }
-    extras = extras.child(
+    extras = extras.child(with_tooltip(
         icon_button(
             "hud-bookmarks",
             IconName::Bookmark,
@@ -499,29 +592,32 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
             palette,
         )
         .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(MenuKind::Bookmarks, cx))),
-    );
+        tooltip_text(locale, &config, Key::Bookmarks, Some("toggle_bookmarks")),
+    ));
     if video_loaded {
-        extras = extras.child(
+        extras = extras.child(with_tooltip(
             icon_button("hud-screenshot", IconName::Camera, false, palette).on_click(cx.listener(
                 |this, _, _, cx| {
                     let events = this.controller.take_screenshot(ScreenshotMode::Subtitles);
                     this.apply_and_show(events, cx);
                 },
             )),
-        );
+            tooltip_text(locale, &config, Key::Screenshot, Some("screenshot")),
+        ));
     }
     if ab_active {
-        extras = extras.child(
+        extras = extras.child(with_tooltip(
             text_button("hud-ab-loop", "A-B".to_string(), true, palette).on_click(cx.listener(
                 |this, _, _, cx| {
                     let events = this.controller.cycle_ab_loop();
                     this.apply_and_show(events, cx);
                 },
             )),
-        );
+            tooltip_text(locale, &config, Key::ActionAbLoop, Some("ab_loop")),
+        ));
     }
     extras = extras
-        .child(
+        .child(with_tooltip(
             icon_button(
                 "hud-sleep-timer",
                 IconName::Timer,
@@ -529,8 +625,9 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
                 palette,
             )
             .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(MenuKind::SleepTimer, cx))),
-        )
-        .child(
+            tooltip_text(locale, &config, Key::SleepTimer, Some("toggle_sleep_timer")),
+        ))
+        .child(with_tooltip(
             icon_button(
                 "hud-repeat",
                 repeat_icon,
@@ -541,8 +638,9 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
                 let events = this.controller.cycle_repeat_mode();
                 this.apply_and_show(events, cx);
             })),
-        )
-        .child(
+            tooltip_text(locale, &config, Key::TooltipRepeatMode, None),
+        ))
+        .child(with_tooltip(
             icon_button(
                 "hud-sidebar",
                 if view.sidebar_visible {
@@ -556,7 +654,13 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
             .on_click(cx.listener(|this, _, window, cx| {
                 this.toggle_sidebar(window, cx);
             })),
-        );
+            tooltip_text(
+                locale,
+                &config,
+                Key::CtxPlaylistSidebar,
+                Some("toggle_sidebar"),
+            ),
+        ));
 
     div()
         .id("hud-root")
@@ -669,5 +773,70 @@ mod tests {
         assert_eq!(track_marker_fraction(&ordinary, 60.0), Some(0.5));
         assert!(nearest_bookmark_relative(&ordinary, 59.0).is_some());
         assert!(preview_chapter_title(&ordinary, 0.0).is_none());
+    }
+
+    #[test]
+    fn remaining_time_uses_track_relative_timeline_and_formatting() {
+        let snapshot = PlayerSnapshot {
+            position: 3815.0,
+            duration: 6200.0,
+            track_range_start: Some(10.0),
+            track_range_end: Some(6140.0),
+            ..PlayerSnapshot::default()
+        };
+        assert_eq!(snapshot.display_duration(), 6130.0);
+        assert_eq!(snapshot.display_position(), 3805.0);
+        assert_eq!(
+            seek_time_label(
+                snapshot.display_position(),
+                snapshot.display_duration(),
+                false
+            ),
+            "1:42:10"
+        );
+        assert_eq!(
+            seek_time_label(
+                snapshot.display_position(),
+                snapshot.display_duration(),
+                true
+            ),
+            "-0:38:45"
+        );
+        assert_eq!(format_remaining_time(30.0, 120.0), "-1:30");
+        assert_eq!(format_remaining_time(130.0, 120.0), "-0:00");
+        assert_eq!(format_remaining_time(f64::NAN, 120.0), "-2:00");
+        assert_eq!(format_remaining_time(10.0, 0.0), "0:00");
+    }
+
+    #[test]
+    fn hud_tooltip_and_remaining_time_copy_are_localized() {
+        let config = lumina_core::Config::default();
+        assert_eq!(
+            tooltip_text(
+                crate::i18n::Locale::En,
+                &config,
+                Key::CtxFullscreen,
+                Some("fullscreen")
+            ),
+            "Fullscreen (F)"
+        );
+        assert_eq!(
+            tooltip_text(
+                crate::i18n::Locale::ZhCn,
+                &config,
+                Key::CtxFullscreen,
+                Some("fullscreen")
+            ),
+            "全屏 (F)"
+        );
+        assert_eq!(
+            tooltip_text(
+                crate::i18n::Locale::ZhCn,
+                &config,
+                Key::ActionMute,
+                Some("mute")
+            ),
+            "静音 / 取消静音 (M)"
+        );
     }
 }

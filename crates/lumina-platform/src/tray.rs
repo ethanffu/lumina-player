@@ -1,20 +1,23 @@
 //! Lightweight Linux StatusNotifierItem system tray service over `zbus`.
 //!
 //! Exposes a `org.kde.StatusNotifierItem` object at `/StatusNotifierItem` and
-//! a minimal `com.canonical.dbusmenu` at `/MenuBar` with Show/Hide,
+//! a minimal `com.canonical.dbusmenu` at `/MenuBar` with dynamic Show/Hide,
 //! Play/Pause, Next, Previous and Quit actions. When no
 //! `org.kde.StatusNotifierWatcher` is present the service starts normally and
 //! simply registers nothing (graceful no-op).
 
 use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 
 use crossbeam_channel::Sender;
 use parking_lot::Mutex;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 use zbus::{OwnedObjectPath, OwnedVariant};
 
-use crate::PlatformCommand;
+use crate::{PlatformCommand, TrayLabels};
 
 /// Object path of the StatusNotifierItem interface.
 pub const ITEM_PATH: &str = "/StatusNotifierItem";
@@ -43,7 +46,7 @@ pub enum TrayAction {
 }
 
 impl TrayAction {
-    /// Label shown in the tray menu.
+    /// Default English label shown in the tray menu.
     pub fn label(self) -> &'static str {
         match self {
             Self::ShowHide => "Show / Hide",
@@ -76,6 +79,76 @@ pub struct TrayMenuEntry {
 impl TrayMenuEntry {
     pub fn label(self) -> &'static str {
         self.action.label()
+    }
+
+    /// Label for the current tray state and active locale.
+    pub fn localized_label(self, state: &TrayState) -> &str {
+        state.action_label(self.action)
+    }
+}
+
+/// Dynamic tray state pushed from the UI (labels, playback, visibility and
+/// tooltip). Cheap to compare so D-Bus is only signalled when something changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrayState {
+    /// Whether the main window is currently visible.
+    pub visible: bool,
+    /// Whether playback is currently playing.
+    pub playing: bool,
+    pub tooltip_title: String,
+    pub tooltip_description: String,
+    pub labels: TrayLabels,
+}
+
+impl Default for TrayState {
+    fn default() -> Self {
+        let labels = TrayLabels::default();
+        Self {
+            visible: true,
+            playing: false,
+            tooltip_title: labels.tooltip_title.clone(),
+            tooltip_description: labels.tooltip_description.clone(),
+            labels,
+        }
+    }
+}
+
+impl TrayState {
+    /// Resolve the label for a tray action given playback/visibility state.
+    pub fn action_label(&self, action: TrayAction) -> &str {
+        match action {
+            TrayAction::ShowHide => {
+                if self.visible {
+                    &self.labels.hide
+                } else {
+                    &self.labels.show
+                }
+            }
+            TrayAction::PlayPause => {
+                if self.playing {
+                    &self.labels.pause
+                } else {
+                    &self.labels.play
+                }
+            }
+            TrayAction::Next => &self.labels.next,
+            TrayAction::Previous => &self.labels.previous,
+            TrayAction::Quit => &self.labels.quit,
+        }
+    }
+}
+
+/// Format the tray tooltip as `Title — Artist`, falling back to the title
+/// alone when no artist is available.
+pub fn tray_tooltip_text(title: &str, artist: &str) -> String {
+    let title = title.trim();
+    let artist = artist.trim();
+    if artist.is_empty() {
+        title.to_string()
+    } else if title.is_empty() {
+        artist.to_string()
+    } else {
+        format!("{title} — {artist}")
     }
 }
 
@@ -142,52 +215,55 @@ type MenuLayout = (i32, MenuProperties, MenuChildren);
 type TrayPixmap = (i32, i32, Vec<u8>);
 type TrayToolTip = (String, Vec<TrayPixmap>, String, String);
 
-fn root_layout() -> MenuLayout {
+fn root_layout(state: &TrayState) -> MenuLayout {
     let mut properties = HashMap::new();
     properties.insert("children-display".to_string(), string_variant("submenu"));
     let children = tray_menu_entries()
         .into_iter()
-        .map(|entry| struct_variant(item_layout(entry)))
+        .map(|entry| struct_variant(item_layout(entry, state)))
         .collect();
     (0, properties, children)
 }
 
-fn item_layout(entry: TrayMenuEntry) -> MenuLayout {
+fn item_layout(entry: TrayMenuEntry, state: &TrayState) -> MenuLayout {
     (
         entry.id,
-        menu_item_properties(entry.label(), true),
+        menu_item_properties(entry.localized_label(state), true),
         Vec::new(),
     )
 }
 
-fn layout_for(id: i32, recursion_depth: i32) -> MenuLayout {
+fn layout_for(id: i32, recursion_depth: i32, state: &TrayState) -> MenuLayout {
     if id == 0 {
-        let mut layout = root_layout();
+        let mut layout = root_layout(state);
         if recursion_depth == 0 {
             layout.2.clear();
         }
         layout
     } else {
         tray_action_for_id(id)
-            .map(|action| item_layout(TrayMenuEntry { id, action }))
+            .map(|action| item_layout(TrayMenuEntry { id, action }, state))
             .unwrap_or_else(|| (id, HashMap::new(), Vec::new()))
     }
 }
 
-fn properties_for(id: i32) -> HashMap<String, OwnedVariant> {
+fn properties_for(id: i32, state: &TrayState) -> HashMap<String, OwnedVariant> {
     if id == 0 {
         let mut properties = HashMap::new();
         properties.insert("children-display".to_string(), string_variant("submenu"));
         properties
     } else {
         tray_action_for_id(id)
-            .map(|action| menu_item_properties(action.label(), true))
+            .map(|action| {
+                menu_item_properties(TrayMenuEntry { id, action }.localized_label(state), true)
+            })
             .unwrap_or_default()
     }
 }
 
 struct TrayMenu {
     commands: Sender<PlatformCommand>,
+    state: Arc<Mutex<TrayState>>,
 }
 
 #[zbus::interface(name = "com.canonical.dbusmenu")]
@@ -218,7 +294,8 @@ impl TrayMenu {
         recursion_depth: i32,
         _property_names: Vec<String>,
     ) -> (u32, MenuLayout) {
-        (1, layout_for(parent_id, recursion_depth))
+        let state = self.state.lock();
+        (1, layout_for(parent_id, recursion_depth, &state))
     }
 
     /// `com.canonical.dbusmenu` requires `a(ia{sv})` (an array of id/property
@@ -236,11 +313,15 @@ impl TrayMenu {
         } else {
             ids
         };
-        ids.into_iter().map(|id| (id, properties_for(id))).collect()
+        let state = self.state.lock();
+        ids.into_iter()
+            .map(|id| (id, properties_for(id, &state)))
+            .collect()
     }
 
     fn get_property(&self, id: i32, property: String) -> zbus::fdo::Result<OwnedVariant> {
-        properties_for(id)
+        let state = self.state.lock();
+        properties_for(id, &state)
             .remove(&property)
             .ok_or_else(|| zbus::fdo::Error::InvalidArgs(format!("unknown property {property}")))
     }
@@ -280,6 +361,7 @@ impl TrayMenu {
 struct StatusNotifierItem {
     commands: Sender<PlatformCommand>,
     menu_path: OwnedObjectPath,
+    state: Arc<Mutex<TrayState>>,
 }
 
 #[zbus::interface(name = "org.kde.StatusNotifierItem")]
@@ -295,8 +377,8 @@ impl StatusNotifierItem {
     }
 
     #[zbus(property)]
-    fn title(&self) -> &str {
-        "Lumina Player"
+    fn title(&self) -> String {
+        self.state.lock().tooltip_title.clone()
     }
 
     #[zbus(property)]
@@ -336,11 +418,12 @@ impl StatusNotifierItem {
 
     #[zbus(property)]
     fn tool_tip(&self) -> TrayToolTip {
+        let state = self.state.lock();
         (
             String::new(),
             Vec::new(),
-            "Lumina Player".to_string(),
-            "Media player".to_string(),
+            state.tooltip_title.clone(),
+            state.tooltip_description.clone(),
         )
     }
 
@@ -391,12 +474,18 @@ trait StatusNotifierWatcher {
 pub struct TrayService {
     shutdown: Mutex<Option<oneshot::Sender<()>>>,
     thread: Mutex<Option<JoinHandle<()>>>,
+    state_tx: Mutex<Option<UnboundedSender<TrayState>>>,
+    watcher_active: Arc<AtomicBool>,
 }
 
 impl TrayService {
-    /// Start the tray service thread.
+    /// Start the tray service thread with default labels/state.
     pub fn start(commands: Sender<PlatformCommand>) -> Self {
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
+        let (state_tx, state_rx) = unbounded_channel::<TrayState>();
+        let initial_state = TrayState::default();
+        let watcher_active = Arc::new(AtomicBool::new(false));
+        let watcher_flag = watcher_active.clone();
         let thread = thread::Builder::new()
             .name("lumina-tray".into())
             .spawn(move || {
@@ -411,7 +500,10 @@ impl TrayService {
                     }
                 };
                 runtime.block_on(async move {
-                    if let Err(err) = run_service(commands, shutdown_rx).await {
+                    if let Err(err) =
+                        run_service(commands, initial_state, state_rx, shutdown_rx, watcher_flag)
+                            .await
+                    {
                         tracing::debug!(%err, "system tray unavailable");
                     }
                 });
@@ -420,11 +512,27 @@ impl TrayService {
         Self {
             shutdown: Mutex::new(Some(shutdown_tx)),
             thread: Mutex::new(thread),
+            state_tx: Mutex::new(Some(state_tx)),
+            watcher_active,
         }
+    }
+
+    /// Push new dynamic tray state (non-blocking; D-Bus runs on the tray thread).
+    pub fn update(&self, state: TrayState) {
+        if let Some(tx) = self.state_tx.lock().as_ref() {
+            let _ = tx.send(state);
+        }
+    }
+
+    /// True when a `org.kde.StatusNotifierWatcher` owner is currently present.
+    /// Reads an atomic flag updated by the tray worker; never blocks on D-Bus.
+    pub fn is_watcher_active(&self) -> bool {
+        self.watcher_active.load(Ordering::Relaxed)
     }
 
     /// Stop the tray worker and release its bus name.
     pub fn shutdown(&mut self) {
+        self.state_tx.lock().take();
         if let Some(tx) = self.shutdown.lock().take() {
             let _ = tx.send(());
         }
@@ -442,14 +550,22 @@ impl Drop for TrayService {
 
 async fn run_service(
     commands: Sender<PlatformCommand>,
+    initial_state: TrayState,
+    mut state_rx: UnboundedReceiver<TrayState>,
     mut shutdown_rx: oneshot::Receiver<()>,
+    watcher_active: Arc<AtomicBool>,
 ) -> zbus::Result<()> {
     let menu_path = OwnedObjectPath::try_from(MENU_PATH).expect("valid menu path");
+    let state = Arc::new(Mutex::new(initial_state));
     let item = StatusNotifierItem {
         commands: commands.clone(),
         menu_path,
+        state: state.clone(),
     };
-    let menu = TrayMenu { commands };
+    let menu = TrayMenu {
+        commands,
+        state: state.clone(),
+    };
     let service_name = tray_bus_name(std::process::id());
     let connection = zbus::connection::Builder::session()
         .name(service_name.clone())
@@ -457,10 +573,14 @@ async fn run_service(
         .serve_at(MENU_PATH, menu)
         .build()
         .await?;
+    let dbus = zbus::fdo::DBusProxy::new(&connection).await?;
+    let watcher_name =
+        zbus::names::BusName::try_from(WATCHER_SERVICE).expect("static watcher bus name");
+    let has_watcher = dbus.name_has_owner(watcher_name).await.unwrap_or(false);
+    watcher_active.store(has_watcher, Ordering::Relaxed);
     register_with_watcher(&connection, &service_name).await;
 
     // Re-register whenever the StatusNotifierWatcher appears or restarts.
-    let dbus = zbus::fdo::DBusProxy::new(&connection).await?;
     let mut owner_changes = Box::pin(
         dbus.receive_name_owner_changed_with_args(&[(0, WATCHER_SERVICE)])
             .await?,
@@ -468,20 +588,56 @@ async fn run_service(
     loop {
         tokio::select! {
             _ = &mut shutdown_rx => break,
+            next_state = state_rx.recv() => match next_state {
+                Some(next_state) => {
+                    let changed = {
+                        let mut guard = state.lock();
+                        if *guard == next_state {
+                            false
+                        } else {
+                            *guard = next_state;
+                            true
+                        }
+                    };
+                    if changed {
+                        let _ = connection
+                            .emit_signal(
+                                None::<()>,
+                                MENU_PATH,
+                                "com.canonical.dbusmenu",
+                                "LayoutUpdated",
+                                &(1i32, 0i32),
+                            )
+                            .await;
+                        let _ = connection
+                            .emit_signal(
+                                None::<()>,
+                                ITEM_PATH,
+                                "org.kde.StatusNotifierItem",
+                                "NewToolTip",
+                                &(),
+                            )
+                            .await;
+                    }
+                }
+                None => break,
+            },
             signal = next_signal(owner_changes.as_mut()) => match signal {
                 Some(signal) => {
-                    let should_register = signal
+                    let watcher_event = signal
                         .args()
-                        .map(|args| {
-                            args.name() == WATCHER_SERVICE && args.new_owner().is_some()
-                        })
-                        .unwrap_or(false);
-                    if should_register {
-                        tracing::debug!(
-                            %service_name,
-                            "StatusNotifierWatcher owner changed; re-registering tray item"
-                        );
-                        register_with_watcher(&connection, &service_name).await;
+                        .ok()
+                        .filter(|args| args.name() == WATCHER_SERVICE);
+                    if let Some(args) = watcher_event {
+                        let present = args.new_owner().is_some();
+                        watcher_active.store(present, Ordering::Relaxed);
+                        if present {
+                            tracing::debug!(
+                                %service_name,
+                                "StatusNotifierWatcher owner changed; re-registering tray item"
+                            );
+                            register_with_watcher(&connection, &service_name).await;
+                        }
                     }
                 }
                 None => break,
@@ -526,11 +682,12 @@ mod tests {
             entries.iter().map(|entry| entry.id).collect::<Vec<_>>(),
             vec![1, 2, 3, 4, 5]
         );
-        assert_eq!(entries[0].label(), "Show / Hide");
-        assert_eq!(entries[1].label(), "Play / Pause");
+        let state = TrayState::default();
+        assert_eq!(entries[0].localized_label(&state), "Hide");
+        assert_eq!(entries[1].localized_label(&state), "Play");
         for entry in &entries {
             assert_eq!(tray_action_for_id(entry.id), Some(entry.action));
-            assert!(!entry.label().trim().is_empty());
+            assert!(!entry.localized_label(&state).trim().is_empty());
         }
         assert_eq!(tray_action_for_id(999), None);
         assert_eq!(
@@ -556,13 +713,16 @@ mod tests {
         assert!(properties.contains_key("type"));
         let (revision, layout) = {
             let (tx, _rx) = crossbeam_channel::unbounded();
-            let menu = TrayMenu { commands: tx };
+            let menu = TrayMenu {
+                commands: tx,
+                state: Arc::new(Mutex::new(TrayState::default())),
+            };
             menu.get_layout(0, -1, Vec::new())
         };
         assert_eq!(revision, 1);
         assert_eq!(layout.0, 0);
         assert_eq!(layout.2.len(), 5);
-        let leaf = layout_for(MENU_ID_QUIT, -1);
+        let leaf = layout_for(MENU_ID_QUIT, -1, &TrayState::default());
         assert_eq!(leaf.0, MENU_ID_QUIT);
         assert_eq!(leaf.1.get("label"), Some(&string_variant("Quit")));
     }
@@ -575,7 +735,10 @@ mod tests {
             "a(ia{sv})"
         );
         let (tx, _rx) = crossbeam_channel::unbounded();
-        let menu = TrayMenu { commands: tx };
+        let menu = TrayMenu {
+            commands: tx,
+            state: Arc::new(Mutex::new(TrayState::default())),
+        };
         let properties = menu.get_group_properties(vec![MENU_ID_NEXT, 999], Vec::new());
         assert_eq!(properties.len(), 2);
         assert_eq!(properties[0].0, MENU_ID_NEXT);
@@ -591,7 +754,10 @@ mod tests {
     #[test]
     fn dbusmenu_group_queries_use_array_signatures() {
         let (tx, rx) = crossbeam_channel::unbounded();
-        let menu = TrayMenu { commands: tx };
+        let menu = TrayMenu {
+            commands: tx,
+            state: Arc::new(Mutex::new(TrayState::default())),
+        };
         let properties: Vec<(i32, MenuProperties)> =
             menu.get_group_properties(Vec::new(), Vec::new());
         assert_eq!(
@@ -623,8 +789,55 @@ mod tests {
     fn tray_service_lifecycle_is_graceful() {
         let (tx, _rx) = crossbeam_channel::unbounded();
         let mut service = TrayService::start(tx);
+        service.update(TrayState::default());
         std::thread::sleep(std::time::Duration::from_millis(50));
+        let _ = service.is_watcher_active();
         service.shutdown();
         service.shutdown();
+    }
+
+    #[test]
+    fn dynamic_labels_follow_playback_visibility_and_locale() {
+        let mut state = TrayState {
+            visible: true,
+            playing: false,
+            tooltip_title: "Lumina Player".into(),
+            tooltip_description: "媒体播放器".into(),
+            labels: TrayLabels {
+                show: "显示".into(),
+                hide: "隐藏".into(),
+                play: "播放".into(),
+                pause: "暂停".into(),
+                next: "下一首".into(),
+                previous: "上一首".into(),
+                quit: "退出".into(),
+                tooltip_title: "Lumina Player".into(),
+                tooltip_description: "媒体播放器".into(),
+            },
+        };
+        assert_eq!(state.action_label(TrayAction::ShowHide), "隐藏");
+        assert_eq!(state.action_label(TrayAction::PlayPause), "播放");
+        state.visible = false;
+        state.playing = true;
+        assert_eq!(state.action_label(TrayAction::ShowHide), "显示");
+        assert_eq!(state.action_label(TrayAction::PlayPause), "暂停");
+        assert_eq!(state.action_label(TrayAction::Quit), "退出");
+
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let menu = TrayMenu {
+            commands: tx,
+            state: Arc::new(Mutex::new(state)),
+        };
+        let props =
+            menu.get_group_properties(vec![MENU_ID_SHOW_HIDE, MENU_ID_PLAY_PAUSE], Vec::new());
+        assert_eq!(props[0].1.get("label"), Some(&string_variant("显示")));
+        assert_eq!(props[1].1.get("label"), Some(&string_variant("暂停")));
+    }
+
+    #[test]
+    fn tray_tooltip_combines_title_and_artist() {
+        assert_eq!(tray_tooltip_text("Song", "Artist"), "Song — Artist");
+        assert_eq!(tray_tooltip_text(" Song ", "  "), "Song");
+        assert_eq!(tray_tooltip_text("", "Artist"), "Artist");
     }
 }

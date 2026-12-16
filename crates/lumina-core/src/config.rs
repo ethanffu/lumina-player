@@ -696,6 +696,9 @@ pub struct AppearanceConfig {
     /// Hide the window to the system tray instead of quitting on close.
     #[serde(default)]
     pub close_to_tray: bool,
+    /// Show remaining time instead of total duration in the HUD seek bar.
+    #[serde(default)]
+    pub show_remaining_time: bool,
 }
 
 impl Default for AppearanceConfig {
@@ -712,6 +715,7 @@ impl Default for AppearanceConfig {
             dynamic_audio_backdrop: true,
             // --- Library Watch, Grid, Gestures & Tray ---
             close_to_tray: false,
+            show_remaining_time: false,
         }
     }
 }
@@ -2673,8 +2677,28 @@ mod tests {
         assert!(legacy.library_auto_watch);
         assert!(!legacy.desktop_notifications);
         assert!(!legacy.appearance.close_to_tray);
+        assert!(!legacy.appearance.show_remaining_time);
         assert_eq!(legacy.input, InputConfig::default());
         assert!(legacy.advanced.extra_mpv_options.is_empty());
+    }
+
+    #[test]
+    fn show_remaining_time_defaults_false_and_round_trips() {
+        let defaults = Config::default();
+        assert!(!defaults.appearance.show_remaining_time);
+        let legacy = Config::from_toml_str("[appearance]\naccent_color = \"rose\"\n").unwrap();
+        assert!(!legacy.appearance.show_remaining_time);
+        let custom = Config::from_toml_str("[appearance]\nshow_remaining_time = true\n").unwrap();
+        assert!(custom.appearance.show_remaining_time);
+        let serialized = custom.to_toml_string().unwrap();
+        let reparsed = Config::from_toml_str(&serialized).unwrap();
+        assert!(reparsed.appearance.show_remaining_time);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        custom.save_to(&path).unwrap();
+        let saved = Config::load_from(&path).unwrap();
+        assert!(saved.appearance.show_remaining_time);
     }
 
     #[test]

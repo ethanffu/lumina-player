@@ -14,6 +14,7 @@
 //! without touching `lumina-core`, `lumina-backend-mpv` or `lumina-ui`.
 
 pub mod dialog;
+pub use dialog::DialogLabels;
 // --- Profiles & Workflow ---
 pub mod power;
 
@@ -229,6 +230,44 @@ pub fn track_position_relative_secs(
     (snapshot_track_identity(snapshot) == track_id).then_some(position_micros as f64 / 1_000_000.0)
 }
 
+/// Localized labels for the system tray menu, dynamic actions and tooltip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrayLabels {
+    pub show: String,
+    pub hide: String,
+    pub play: String,
+    pub pause: String,
+    pub next: String,
+    pub previous: String,
+    pub quit: String,
+    pub tooltip_title: String,
+    pub tooltip_description: String,
+}
+
+impl Default for TrayLabels {
+    fn default() -> Self {
+        Self {
+            show: "Show".to_string(),
+            hide: "Hide".to_string(),
+            play: "Play".to_string(),
+            pause: "Pause".to_string(),
+            next: "Next".to_string(),
+            previous: "Previous".to_string(),
+            quit: "Quit".to_string(),
+            tooltip_title: "Lumina Player".to_string(),
+            tooltip_description: "Media player".to_string(),
+        }
+    }
+}
+
+/// Per-update tray presentation pushed from the UI: window visibility and the
+/// active locale's dynamic labels.
+#[derive(Debug, Clone, Copy)]
+pub struct TrayUpdate<'a> {
+    pub window_visible: bool,
+    pub labels: &'a TrayLabels,
+}
+
 /// Combined Linux desktop integration handle used by the UI.
 ///
 /// Owns the command channel feeding the UI, the optional MPRIS2 service and
@@ -252,6 +291,8 @@ pub struct PlatformBridge {
     library_watcher: Option<watcher::LibraryWatcher>,
     #[cfg(target_os = "linux")]
     tray: Option<tray::TrayService>,
+    #[cfg(target_os = "linux")]
+    last_tray: Option<tray::TrayState>,
     #[cfg(target_os = "linux")]
     notifier: Option<notify_desktop::DesktopNotifier>,
 }
@@ -295,6 +336,7 @@ impl PlatformBridge {
                 inhibit_active: false,
                 library_watcher,
                 tray,
+                last_tray: None,
                 notifier,
             }
         }
@@ -323,6 +365,7 @@ impl PlatformBridge {
         artist: Option<&str>,
         album: Option<&str>,
         art_url: Option<&str>,
+        tray: &TrayUpdate<'_>,
     ) {
         #[cfg(target_os = "linux")]
         {
@@ -362,10 +405,30 @@ impl PlatformBridge {
                     self.last_mpris_push = Some(now);
                 }
             }
+
+            if let Some(tray_service) = &self.tray {
+                let title = snapshot.title.trim();
+                let tooltip_title = if title.is_empty() {
+                    tray.labels.tooltip_title.clone()
+                } else {
+                    tray::tray_tooltip_text(title, artist.unwrap_or(""))
+                };
+                let next_tray = tray::TrayState {
+                    visible: tray.window_visible,
+                    playing: snapshot.status == PlaybackStatus::Playing,
+                    tooltip_title,
+                    tooltip_description: tray.labels.tooltip_description.clone(),
+                    labels: tray.labels.clone(),
+                };
+                if self.last_tray.as_ref() != Some(&next_tray) {
+                    tray_service.update(next_tray.clone());
+                    self.last_tray = Some(next_tray);
+                }
+            }
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = (snapshot, playlist, artist, album, art_url);
+            let _ = (snapshot, playlist, artist, album, art_url, tray);
         }
     }
 
@@ -381,15 +444,50 @@ impl PlatformBridge {
     }
 
     /// Send a track-change desktop notification (no-op without a session bus).
-    pub fn notify_track_change(&self, title: &str, artist: Option<&str>, album: Option<&str>) {
+    /// `art_url` is an optional local cover-art `file://` URL cached for the
+    /// active track; it becomes the notification `image-path` hint.
+    pub fn notify_track_change(
+        &self,
+        title: &str,
+        artist: Option<&str>,
+        album: Option<&str>,
+        now_playing_fallback: &str,
+        art_url: Option<&str>,
+    ) {
         #[cfg(target_os = "linux")]
         if let Some(notifier) = &self.notifier {
-            notifier.notify(notify_desktop::format_track_notification(
-                title, artist, album,
+            let art_path = art_url
+                .map(source_from_arg)
+                .and_then(|source| match source {
+                    MediaSource::LocalPath(path) => Some(path.to_string_lossy().into_owned()),
+                    _ => None,
+                });
+            notifier.notify(notify_desktop::format_track_notification_with_fallback(
+                title,
+                artist,
+                album,
+                now_playing_fallback,
+                art_path.as_deref(),
             ));
         }
         #[cfg(not(target_os = "linux"))]
-        let _ = (title, artist, album);
+        let _ = (title, artist, album, now_playing_fallback, art_url);
+    }
+
+    /// True when a StatusNotifierWatcher tray host is currently present.
+    /// Reads a cached atomic flag updated off the UI thread so window-close
+    /// handling never blocks on D-Bus.
+    pub fn tray_watcher_active(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.tray
+                .as_ref()
+                .is_some_and(tray::TrayService::is_watcher_active)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
     }
 
     /// Stop background integration threads and release D-Bus resources.

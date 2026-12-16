@@ -505,8 +505,9 @@ impl PlayerView {
         if let Some(Modal::EditAudioTags(modal)) = &mut self.modal {
             modal.cover_token = request.cover_token;
         }
+        let labels = i18n::dialog_labels(self.locale);
         cx.spawn_in(window, async move |this, cx| {
-            let Some(path) = lumina_platform::dialog::pick_cover_image().await else {
+            let Some(path) = lumina_platform::dialog::pick_cover_image(&labels).await else {
                 return;
             };
             let name = path

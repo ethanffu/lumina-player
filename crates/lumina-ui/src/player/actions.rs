@@ -7,8 +7,8 @@ pub(crate) enum CloseRequest {
     Exit,
 }
 
-pub(crate) fn close_request_action(close_to_tray: bool) -> CloseRequest {
-    if close_to_tray {
+pub(crate) fn close_request_action(close_to_tray: bool, tray_available: bool) -> CloseRequest {
+    if close_to_tray && tray_available {
         CloseRequest::HideToTray
     } else {
         CloseRequest::Exit
@@ -203,7 +203,7 @@ impl PlayerView {
         cx.notify();
     }
 
-    pub(super) fn on_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+    pub(crate) fn on_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         if self.modal.is_some() {
             return;
         }
@@ -395,7 +395,14 @@ impl PlayerView {
     }
 
     pub(crate) fn request_close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match close_request_action(self.controller.config().appearance.close_to_tray) {
+        let tray_available = self
+            .platform
+            .as_ref()
+            .is_some_and(PlatformBridge::tray_watcher_active);
+        match close_request_action(
+            self.controller.config().appearance.close_to_tray,
+            tray_available,
+        ) {
             CloseRequest::HideToTray => self.hide_to_tray(window, cx),
             CloseRequest::Exit => {
                 self.shutdown(Some(window));
@@ -929,8 +936,9 @@ impl PlayerView {
     // ------------------------------------------------------------------
 
     pub(crate) fn load_lyrics_dialog(&mut self, cx: &mut Context<Self>) {
+        let labels = i18n::dialog_labels(self.locale);
         cx.spawn(async move |this, cx| {
-            let Some(path) = lumina_platform::dialog::pick_lyrics_file().await else {
+            let Some(path) = lumina_platform::dialog::pick_lyrics_file(&labels).await else {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
@@ -1223,8 +1231,9 @@ impl PlayerView {
     // ------------------------------------------------------------------
 
     pub(crate) fn open_file_dialog(&mut self, cx: &mut Context<Self>) {
+        let labels = i18n::dialog_labels(self.locale);
         cx.spawn(async move |this, cx| {
-            if let Some(paths) = lumina_platform::dialog::pick_media_files().await {
+            if let Some(paths) = lumina_platform::dialog::pick_media_files(&labels).await {
                 let _ = this.update(cx, |this, cx| {
                     if !paths.is_empty() {
                         let sources = paths
@@ -1241,8 +1250,9 @@ impl PlayerView {
     }
 
     pub(crate) fn open_folder_dialog(&mut self, cx: &mut Context<Self>) {
+        let labels = i18n::dialog_labels(self.locale);
         cx.spawn(async move |this, cx| {
-            if let Some(folder) = lumina_platform::dialog::pick_media_folder().await {
+            if let Some(folder) = lumina_platform::dialog::pick_media_folder(&labels).await {
                 let _ = this.update(cx, |this, cx| {
                     let events = this.controller.open_source(MediaSource::LocalPath(folder));
                     this.apply_and_show(events, cx);
@@ -1253,8 +1263,9 @@ impl PlayerView {
     }
 
     pub(crate) fn import_m3u_dialog(&mut self, cx: &mut Context<Self>) {
+        let labels = i18n::dialog_labels(self.locale);
         cx.spawn(async move |this, cx| {
-            if let Some(path) = lumina_platform::dialog::pick_playlist_file().await {
+            if let Some(path) = lumina_platform::dialog::pick_playlist_file(&labels).await {
                 let _ = this.update(cx, |this, cx| {
                     let events = this.controller.import_m3u_file(&path, false);
                     this.apply_and_show(events, cx);
@@ -1265,9 +1276,10 @@ impl PlayerView {
     }
 
     pub(crate) fn export_m3u_dialog(&mut self, cx: &mut Context<Self>) {
+        let labels = i18n::dialog_labels(self.locale);
         cx.spawn(async move |this, cx| {
             if let Some(path) =
-                lumina_platform::dialog::save_playlist_file("lumina-playlist.m3u").await
+                lumina_platform::dialog::save_playlist_file("lumina-playlist.m3u", &labels).await
             {
                 let _ = this.update(cx, |this, cx| {
                     let (message, is_error) = match this.controller.export_queue_to_m3u(&path) {
@@ -1294,8 +1306,9 @@ impl PlayerView {
     }
 
     pub(crate) fn load_subtitle_dialog(&mut self, cx: &mut Context<Self>) {
+        let labels = i18n::dialog_labels(self.locale);
         cx.spawn(async move |this, cx| {
-            if let Some(path) = lumina_platform::dialog::pick_subtitle_file().await {
+            if let Some(path) = lumina_platform::dialog::pick_subtitle_file(&labels).await {
                 let _ = this.update(cx, |this, cx| {
                     let events = this.controller.add_external_subtitle(path);
                     this.apply_and_show(events, cx);
@@ -1389,8 +1402,10 @@ mod tests {
 
     #[test]
     fn close_request_policy_respects_close_to_tray() {
-        assert_eq!(close_request_action(true), CloseRequest::HideToTray);
-        assert_eq!(close_request_action(false), CloseRequest::Exit);
+        assert_eq!(close_request_action(true, true), CloseRequest::HideToTray);
+        assert_eq!(close_request_action(false, true), CloseRequest::Exit);
+        assert_eq!(close_request_action(true, false), CloseRequest::Exit);
+        assert_eq!(close_request_action(false, false), CloseRequest::Exit);
     }
 
     #[test]

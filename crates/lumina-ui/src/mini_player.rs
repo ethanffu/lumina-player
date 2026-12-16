@@ -3,14 +3,15 @@
 use gpui::prelude::*;
 use gpui::{
     AnyElement, ClickEvent, Context, FontWeight, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, Pixels, Size, StatefulInteractiveElement, Styled, div, hsla, linear_color_stop,
-    linear_gradient, px, relative, rgb, size,
+    MouseMoveEvent, ParentElement, Pixels, ScrollEvent, Size, StatefulInteractiveElement, Styled,
+    div, hsla, linear_color_stop, linear_gradient, px, relative, rgb, size,
 };
+use gpui_component::slider::Slider;
 use gpui_kit_assets::IconName;
 use lumina_core::{MediaSource, PlaybackStatus, PlayerSnapshot, format_duration};
 use std::time::Instant;
 
-use crate::i18n::Key;
+use crate::i18n::{self, Key};
 use crate::player::{PlayerView, display_progress};
 use crate::theme::{UiPalette, palette};
 use crate::video_canvas;
@@ -205,14 +206,53 @@ fn mini_seek_target_secs(snapshot: &PlayerSnapshot, fraction: f32) -> Option<f64
     Some(fraction.clamp(0.0, 1.0) as f64 * duration)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MiniStageClick {
+    ReturnToFullPlayer,
+    TogglePlayback,
+    Ignore,
+}
+
+/// Double-clicking the Mini Player stage always returns to the full player;
+/// a single click toggles playback only in video mode.
+pub(crate) fn mini_stage_click_action(click_count: usize, video_mode: bool) -> MiniStageClick {
+    if click_count >= 2 {
+        MiniStageClick::ReturnToFullPlayer
+    } else if video_mode {
+        MiniStageClick::TogglePlayback
+    } else {
+        MiniStageClick::Ignore
+    }
+}
+
+impl PlayerView {
+    /// Seek to the track-relative position under `window_x` on the Mini Player
+    /// seek bar. Used by click and drag scrubbing.
+    fn seek_mini_bar_at(&mut self, window_x: f32, cx: &mut Context<Self>) {
+        let bounds = self.mini_seek_bounds.get();
+        let width = bounds.size.width.as_f32();
+        if width <= 0.0 {
+            return;
+        }
+        let fraction = ((window_x - bounds.origin.x.as_f32()) / width).clamp(0.0, 1.0);
+        let target = {
+            let snapshot = self.controller.snapshot();
+            mini_seek_target_secs(snapshot, fraction)
+        };
+        if let Some(target) = target {
+            let events = self.controller.seek_track_relative(target);
+            self.apply_and_show(events, cx);
+        }
+    }
+}
+
 fn mini_seek_bar(
     view: &PlayerView,
     progress: f32,
     palette: UiPalette,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
-    let bounds_cell = view.mini_seek_bounds.clone();
-    let bounds_cell_draw = bounds_cell.clone();
+    let bounds_cell_draw = view.mini_seek_bounds.clone();
     div()
         .id("mini-seek")
         .relative()
@@ -223,25 +263,30 @@ fn mini_seek_bar(
         .cursor_pointer()
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+            cx.listener(|this, event: &MouseDownEvent, _window, cx| {
                 cx.stop_propagation();
-                let bounds = bounds_cell.get();
-                let width = bounds.size.width.as_f32();
-                if width <= 0.0 {
-                    return;
-                }
-                let fraction = ((event.position.x.as_f32() - bounds.origin.x.as_f32()) / width)
-                    .clamp(0.0, 1.0);
-                let target = {
-                    let snapshot = this.controller.snapshot();
-                    mini_seek_target_secs(snapshot, fraction)
-                };
-                if let Some(target) = target {
-                    let events = this.controller.seek_track_relative(target);
-                    this.apply_and_show(events, cx);
-                }
+                this.mini_seek_dragging = true;
+                this.seek_mini_bar_at(event.position.x.as_f32(), cx);
             }),
         )
+        .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+            if !this.mini_seek_dragging {
+                return;
+            }
+            if !event.dragging() {
+                this.mini_seek_dragging = false;
+                return;
+            }
+            cx.stop_propagation();
+            this.seek_mini_bar_at(event.position.x.as_f32(), cx);
+        }))
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|this, _, _, _| {
+                this.mini_seek_dragging = false;
+            }),
+        )
+        .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
         .child(
             div()
                 .w_full()
@@ -294,6 +339,7 @@ fn transport_buttons(
         .child(
             mini_icon_button("mini-prev", IconName::SkipBack, false, palette).on_click(
                 cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
                     let events = this.controller.previous_track();
                     this.apply_and_show(events, cx);
                 }),
@@ -311,6 +357,7 @@ fn transport_buttons(
                 palette,
             )
             .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
                 let events = this.controller.toggle_pause();
                 this.apply_and_show(events, cx);
             })),
@@ -318,6 +365,7 @@ fn transport_buttons(
         .child(
             mini_icon_button("mini-next", IconName::SkipForward, false, palette).on_click(
                 cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
                     let events = this.controller.next_track();
                     this.apply_and_show(events, cx);
                 }),
@@ -356,8 +404,22 @@ fn render_video_mini(
         .overflow_hidden()
         .bg(rgb(0x020306))
         .text_color(rgb(0xffffff))
-        .on_mouse_move(cx.listener(|this, _: &gpui::MouseMoveEvent, _, cx| {
+        .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+            if this.mini_seek_dragging {
+                if event.dragging() {
+                    this.seek_mini_bar_at(event.position.x.as_f32(), cx);
+                } else {
+                    this.mini_seek_dragging = false;
+                }
+            }
             this.on_mouse_activity(cx);
+        }))
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|this, _, _, _| this.mini_seek_dragging = false),
+        )
+        .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+            this.on_scroll(event, cx);
         }))
         .on_hover(cx.listener(|this, hovered: &bool, _, _cx| {
             this.mini_player_hovered = *hovered;
@@ -369,11 +431,17 @@ fn render_video_mini(
             div()
                 .id("mini-video-stage")
                 .size_full()
-                .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                     cx.stop_propagation();
-                    let _ = event;
-                    let events = this.controller.toggle_pause();
-                    this.apply_and_show(events, cx);
+                    match mini_stage_click_action(event.click_count(), true) {
+                        MiniStageClick::ReturnToFullPlayer => {
+                            this.exit_mini_player(window, cx);
+                        }
+                        MiniStageClick::TogglePlayback | MiniStageClick::Ignore => {
+                            let events = this.controller.toggle_pause();
+                            this.apply_and_show(events, cx);
+                        }
+                    }
                 }))
                 .child(canvas),
         );
@@ -538,6 +606,23 @@ fn render_audio_mini(
         .border_1()
         .border_color(palette.accent_border)
         .text_color(rgb(0xffffff))
+        .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+            if this.mini_seek_dragging {
+                if event.dragging() {
+                    this.seek_mini_bar_at(event.position.x.as_f32(), cx);
+                } else {
+                    this.mini_seek_dragging = false;
+                }
+            }
+            this.on_mouse_activity(cx);
+        }))
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|this, _, _, _| this.mini_seek_dragging = false),
+        )
+        .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+            this.on_scroll(event, cx);
+        }))
         .on_hover(cx.listener(|this, hovered: &bool, _, _cx| {
             this.mini_player_hovered = *hovered;
             if *hovered {
@@ -547,6 +632,16 @@ fn render_audio_mini(
         .child(header)
         .child(
             div()
+                .id("mini-audio-stage")
+                .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                    if matches!(
+                        mini_stage_click_action(event.click_count(), false),
+                        MiniStageClick::ReturnToFullPlayer
+                    ) {
+                        cx.stop_propagation();
+                        this.exit_mini_player(window, cx);
+                    }
+                }))
                 .flex()
                 .flex_row()
                 .items_center()
@@ -611,6 +706,38 @@ fn render_audio_mini(
                                 .items_center()
                                 .gap(px(2.))
                                 .child(transport_buttons(view, snapshot, palette, cx))
+                                .child(
+                                    mini_icon_button(
+                                        "mini-audio-mute",
+                                        if snapshot.muted || snapshot.volume <= 0.0 {
+                                            IconName::VolumeX
+                                        } else if snapshot.volume < 50.0 {
+                                            IconName::Volume1
+                                        } else {
+                                            IconName::Volume2
+                                        },
+                                        snapshot.muted,
+                                        palette,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            let events = this.controller.toggle_mute();
+                                            this.apply_and_show(events, cx);
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    div().w(px(52.)).child(
+                                        Slider::new(&view.volume_slider)
+                                            .w_full()
+                                            .tab_stop(false)
+                                            .accessibility_label(i18n::translate(
+                                                view.locale,
+                                                Key::Volume,
+                                            )),
+                                    ),
+                                )
                                 .child(
                                     div()
                                         .ml_auto()
@@ -698,6 +825,23 @@ mod tests {
         assert!((display_progress(&ordinary) - 0.25).abs() < 1e-6);
         assert_eq!(mini_seek_target_secs(&ordinary, 0.5), Some(60.0));
         assert_eq!(mini_seek_target_secs(&PlayerSnapshot::default(), 0.5), None);
+    }
+
+    #[test]
+    fn mini_stage_double_click_returns_to_full_player() {
+        assert_eq!(
+            mini_stage_click_action(2, true),
+            MiniStageClick::ReturnToFullPlayer
+        );
+        assert_eq!(
+            mini_stage_click_action(2, false),
+            MiniStageClick::ReturnToFullPlayer
+        );
+        assert_eq!(
+            mini_stage_click_action(1, true),
+            MiniStageClick::TogglePlayback
+        );
+        assert_eq!(mini_stage_click_action(1, false), MiniStageClick::Ignore);
     }
 
     #[test]

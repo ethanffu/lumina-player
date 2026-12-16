@@ -456,6 +456,7 @@ impl PlayerView {
         self.hud_hovered = false;
         self.title_bar_hovered = false;
         self.mini_player_hovered = false;
+        self.mini_seek_dragging = false;
         self.close_modal(window, cx);
         self.clear_seek_hover(window, cx);
         let snapshot = self.controller.snapshot().clone();
@@ -515,6 +516,7 @@ impl PlayerView {
             return;
         }
         self.mini_mode = false;
+        self.mini_seek_dragging = false;
         if let Some(size) = self.pre_mini_size.take() {
             window.resize(size);
         }
@@ -557,8 +559,9 @@ impl PlayerView {
 
     /// Open the native folder picker and add + scan the selected library folder.
     pub(crate) fn add_library_folder_dialog(&mut self, cx: &mut Context<Self>) {
+        let labels = i18n::dialog_labels(self.locale);
         cx.spawn(async move |this, cx| {
-            let Some(folder) = lumina_platform::dialog::pick_folder().await else {
+            let Some(folder) = lumina_platform::dialog::pick_folder(&labels).await else {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
@@ -1401,13 +1404,31 @@ impl PlayerView {
                     let current_key = notification_key(snapshot, &title);
                     if current_key.is_some() && current_key != self.last_notified_source {
                         self.last_notified_source = current_key;
-                        platform.notify_track_change(&title, artist, album);
+                        platform.notify_track_change(
+                            &title,
+                            artist,
+                            album,
+                            i18n::notification_now_playing(self.locale),
+                            art_url,
+                        );
                     }
                 }
             } else {
                 self.last_notified_source = None;
             }
-            platform.update(snapshot, self.controller.playlist(), artist, album, art_url);
+            let tray_labels = i18n::tray_labels(self.locale);
+            let tray_update = lumina_platform::TrayUpdate {
+                window_visible: !self.window_hidden_in_tray,
+                labels: &tray_labels,
+            };
+            platform.update(
+                snapshot,
+                self.controller.playlist(),
+                artist,
+                album,
+                art_url,
+                &tray_update,
+            );
         }
 
         if dirty {
