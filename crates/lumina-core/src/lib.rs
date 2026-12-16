@@ -81,11 +81,11 @@ pub use export::{
     CONTACT_SHEET_PADDING, CONTACT_SHEET_TILE_HEIGHT, CONTACT_SHEET_TILE_WIDTH,
     CONTACT_SHEET_TIMEOUT_SECS, ContactSheetGrid, EXPORT_TIMEOUT_SECS, ExportError, ExportFormat,
     ExportRequest, ExportReservation, build_ffmpeg_args, build_frame_extract_args,
-    compose_contact_sheet_png, contact_sheet_dimensions, contact_sheet_file_path,
-    contact_sheet_timestamps, detect_ffmpeg_binary, export_file_path,
-    reserve_contact_sheet_file_path, reserve_export_file_path, run_contact_sheet_export,
-    run_contact_sheet_export_reserved, run_ffmpeg_export, run_ffmpeg_export_reserved_with_progress,
-    run_ffmpeg_export_with_progress, sanitize_export_title,
+    compose_contact_sheet_png, contact_sheet_dimensions, contact_sheet_timestamps,
+    detect_ffmpeg_binary, reserve_contact_sheet_file_path, reserve_export_file_path,
+    run_contact_sheet_export, run_contact_sheet_export_reserved, run_ffmpeg_export,
+    run_ffmpeg_export_reserved_with_progress, run_ffmpeg_export_with_progress,
+    sanitize_export_title,
 };
 // --- Profiles & Workflow ---
 pub use config::{DEFAULT_HOLD_SPEED, MAX_HOLD_SPEED, MIN_HOLD_SPEED, clamp_hold_speed};

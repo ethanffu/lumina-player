@@ -3,6 +3,18 @@
 //! All logic here is pure Rust; `ffmpeg` is invoked as an optional external
 //! CLI. Command builders are deterministic and testable without spawning a
 //! process.
+//!
+//! Output paths come in two pairings:
+//! - Reserved exports pair [`reserve_export_file_path`] /
+//!   [`reserve_contact_sheet_file_path`] with
+//!   [`run_ffmpeg_export_reserved_with_progress`] or
+//!   [`run_contact_sheet_export_reserved`]. The [`ExportReservation`] owns an
+//!   atomically created placeholder and verifies its file identity before
+//!   publication or cleanup.
+//! - Raw exports pair caller-selected output paths with
+//!   [`run_ffmpeg_export`], [`run_ffmpeg_export_with_progress`],
+//!   [`run_contact_sheet_export`], or [`compose_contact_sheet_png`]. These use
+//!   noclobber publication and must not be given a reserved placeholder.
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -237,11 +249,117 @@ fn unique_output_candidate(directory: &Path, stem: &str, extension: &str, suffix
     }
 }
 
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileIdentity {
+    dev: u64,
+    ino: u64,
+}
+
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileIdentity {
+    volume_serial: Option<u32>,
+    file_index: Option<u64>,
+}
+
+#[cfg(not(any(unix, windows)))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileIdentity;
+
+impl FileIdentity {
+    fn from_metadata(metadata: &std::fs::Metadata) -> Option<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Some(Self {
+                dev: metadata.dev(),
+                ino: metadata.ino(),
+            })
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            Some(Self {
+                volume_serial: metadata.volume_serial_number(),
+                file_index: metadata.file_index(),
+            })
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = metadata;
+            None
+        }
+    }
+
+    fn is_valid(self) -> bool {
+        #[cfg(unix)]
+        {
+            true
+        }
+        #[cfg(windows)]
+        {
+            self.file_index.is_some()
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            false
+        }
+    }
+
+    fn matches_metadata(self, metadata: &std::fs::Metadata) -> bool {
+        metadata.is_file()
+            && metadata.len() == 0
+            && self.is_valid()
+            && Self::from_metadata(metadata).is_some_and(|current| current == self)
+    }
+}
+
+/// An atomically reserved output path whose empty placeholder is removed only
+/// if it is still the same file that was created by the reservation.
+#[derive(Debug)]
+pub struct ExportReservation {
+    path: PathBuf,
+    identity: FileIdentity,
+    armed: bool,
+}
+
+impl ExportReservation {
+    fn new(path: PathBuf, identity: FileIdentity) -> Self {
+        Self {
+            path,
+            identity,
+            armed: true,
+        }
+    }
+
+    /// Path of the still-owned placeholder.
+    ///
+    /// Pass this path to the matching reserved runner, not to the raw
+    /// noclobber runners.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn owns_current_placeholder(&self) -> bool {
+        std::fs::symlink_metadata(&self.path)
+            .is_ok_and(|metadata| self.identity.matches_metadata(&metadata))
+    }
+}
+
+impl Drop for ExportReservation {
+    fn drop(&mut self) {
+        if self.armed && self.owns_current_placeholder() {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
 fn reserve_unique_output_path(
     directory: &Path,
     stem: &str,
     extension: &str,
-) -> Result<PathBuf, ExportError> {
+) -> Result<ExportReservation, ExportError> {
     std::fs::create_dir_all(directory)?;
     let mut suffix = 0u32;
     loop {
@@ -251,7 +369,27 @@ fn reserve_unique_output_path(
             .create_new(true)
             .open(&candidate)
         {
-            Ok(_) => return Ok(candidate),
+            Ok(file) => {
+                let metadata = match file.metadata() {
+                    Ok(metadata) => metadata,
+                    Err(err) => {
+                        drop(file);
+                        let _ = std::fs::remove_file(&candidate);
+                        return Err(ExportError::Io(err));
+                    }
+                };
+                let Some(identity) =
+                    FileIdentity::from_metadata(&metadata).filter(|id| id.is_valid())
+                else {
+                    drop(file);
+                    let _ = std::fs::remove_file(&candidate);
+                    return Err(ExportError::Io(std::io::Error::new(
+                        std::io::ErrorKind::Unsupported,
+                        "file identity is unavailable for export reservation",
+                    )));
+                };
+                return Ok(ExportReservation::new(candidate, identity));
+            }
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
                 suffix = suffix.checked_add(1).ok_or_else(|| {
                     ExportError::InvalidRequest(format!(
@@ -265,45 +403,17 @@ fn reserve_unique_output_path(
     }
 }
 
-/// An atomically reserved output path whose empty placeholder is removed if
-/// the export fails or is cancelled before publication.
-#[derive(Debug)]
-pub struct ExportReservation {
-    path: PathBuf,
-    armed: bool,
-}
-
-impl ExportReservation {
-    fn new(path: PathBuf) -> Self {
-        Self { path, armed: true }
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for ExportReservation {
-    fn drop(&mut self) {
-        if !self.armed {
-            return;
-        }
-        if let Ok(metadata) = std::fs::symlink_metadata(&self.path)
-            && metadata.is_file()
-            && metadata.len() == 0
-        {
-            let _ = std::fs::remove_file(&self.path);
-        }
-    }
-}
-
-/// Build a sanitized, collision-free clip output path and reserve it atomically.
-pub fn export_file_path(
+/// Atomically reserve a sanitized, collision-free clip output path.
+///
+/// The returned reservation owns its empty placeholder and cleans it up if
+/// dropped without successful publication. Pair it with
+/// [`run_ffmpeg_export_reserved_with_progress`].
+pub fn reserve_export_file_path(
     directory: &Path,
     title: &str,
     format: ExportFormat,
     time: SystemTime,
-) -> Result<PathBuf, ExportError> {
+) -> Result<ExportReservation, ExportError> {
     let stem = format!(
         "{}-{}",
         sanitize_export_title(title),
@@ -312,45 +422,22 @@ pub fn export_file_path(
     reserve_unique_output_path(directory, &stem, format.extension())
 }
 
-/// Atomically reserve a sanitized, collision-free clip output path.
+/// Atomically reserve a sanitized, collision-free contact-sheet output path.
 ///
-/// The empty placeholder is cleaned up automatically if the reservation is
-/// dropped without a successful publication.
-pub fn reserve_export_file_path(
+/// The returned reservation owns its empty placeholder and cleans it up if
+/// dropped without successful publication. Pair it with
+/// [`run_contact_sheet_export_reserved`].
+pub fn reserve_contact_sheet_file_path(
     directory: &Path,
     title: &str,
-    format: ExportFormat,
     time: SystemTime,
 ) -> Result<ExportReservation, ExportError> {
-    Ok(ExportReservation::new(export_file_path(
-        directory, title, format, time,
-    )?))
-}
-
-/// Build a sanitized, collision-free contact-sheet output path and reserve it
-/// atomically.
-pub fn contact_sheet_file_path(
-    directory: &Path,
-    title: &str,
-    time: SystemTime,
-) -> Result<PathBuf, ExportError> {
     let stem = format!(
         "{}-contact-{}",
         sanitize_export_title(title),
         screenshot_timestamp(time)
     );
     reserve_unique_output_path(directory, &stem, "png")
-}
-
-/// Atomically reserve a sanitized, collision-free contact-sheet output path.
-pub fn reserve_contact_sheet_file_path(
-    directory: &Path,
-    title: &str,
-    time: SystemTime,
-) -> Result<ExportReservation, ExportError> {
-    Ok(ExportReservation::new(contact_sheet_file_path(
-        directory, title, time,
-    )?))
 }
 
 /// Prefix a local filesystem path with `file:` without losing non-UTF-8 bytes
@@ -720,12 +807,11 @@ fn publish_reserved_output(
     file: tempfile::NamedTempFile,
     reservation: &mut ExportReservation,
 ) -> Result<(), ExportError> {
-    let metadata = std::fs::symlink_metadata(&reservation.path)?;
-    if !metadata.is_file() || metadata.len() != 0 {
+    if !reservation.armed || !reservation.owns_current_placeholder() {
         return Err(ExportError::Io(std::io::Error::new(
             std::io::ErrorKind::AlreadyExists,
             format!(
-                "reserved export path changed before publication: {}",
+                "reserved export path was replaced before publication: {}",
                 reservation.path.display()
             ),
         )));
@@ -772,8 +858,12 @@ fn run_ffmpeg_export_inner(
 }
 
 /// Execute a clip export with a hard timeout and cooperative cancellation.
-/// Partial output is removed on error, timeout or cancellation; existing
-/// targets are never overwritten.
+///
+/// This raw runner expects a caller-selected output path that is absent or
+/// already owned by the caller; it publishes with noclobber semantics and
+/// never overwrites existing targets. Do not pass it a path from
+/// [`reserve_export_file_path`]; use
+/// [`run_ffmpeg_export_reserved_with_progress`] for reservations.
 pub fn run_ffmpeg_export(
     ffmpeg: &Path,
     request: &ExportRequest,
@@ -783,8 +873,10 @@ pub fn run_ffmpeg_export(
     run_ffmpeg_export_with_progress(ffmpeg, request, timeout, cancel, |_| {})
 }
 
-/// Execute a clip export while streaming clamped progress fractions in
+/// Execute a raw clip export while streaming clamped progress fractions in
 /// `0.0..=1.0` from ffmpeg's `-progress pipe:1` output.
+///
+/// Pairs with caller-selected paths, not [`ExportReservation`] placeholders.
 pub fn run_ffmpeg_export_with_progress<F>(
     ffmpeg: &Path,
     request: &ExportRequest,
@@ -798,10 +890,12 @@ where
     run_ffmpeg_export_inner(ffmpeg, request, timeout, cancel, Box::new(progress), None)
 }
 
-/// Execute a clip export into a path returned by `reserve_export_file_path`.
+/// Execute a clip export into a path owned by [`reserve_export_file_path`].
 ///
-/// The reservation's empty placeholder is replaced only after ffmpeg succeeds
-/// and is automatically removed on error, timeout or cancellation.
+/// The reservation's placeholder identity is verified before publication; a
+/// replaced or modified target fails without overwriting it. The placeholder
+/// is removed only when it is still owned by the reservation on error,
+/// timeout, or cancellation.
 pub fn run_ffmpeg_export_reserved_with_progress<F>(
     ffmpeg: &Path,
     request: &ExportRequest,
@@ -1131,6 +1225,9 @@ fn format_timestamp(secs: f64) -> String {
 }
 
 /// Composite decoded frames into a clean PNG contact sheet.
+///
+/// Raw publication uses noclobber semantics and preserves any existing target;
+/// do not pass it a reserved placeholder path.
 pub fn compose_contact_sheet_png(
     frames: &[RgbaImage],
     title: &str,
@@ -1225,8 +1322,10 @@ fn compose_contact_sheet_png_inner(
     }
 }
 
-/// Run the complete contact-sheet workflow: sample evenly spaced frames with
-/// ffmpeg, decode them and composite the PNG sheet.
+/// Run the complete raw contact-sheet workflow: sample evenly spaced frames
+/// with ffmpeg, decode them and composite the PNG sheet.
+///
+/// Pairs with caller-selected paths, not [`ExportReservation`] placeholders.
 #[allow(clippy::too_many_arguments)]
 pub fn run_contact_sheet_export(
     ffmpeg: &Path,
@@ -1251,9 +1350,13 @@ pub fn run_contact_sheet_export(
     )
 }
 
-/// Run the complete contact-sheet workflow into a path returned by
-/// `reserve_contact_sheet_file_path`. The reserved placeholder is removed on
-/// error, timeout or cancellation.
+/// Run the complete contact-sheet workflow into a path owned by
+/// [`reserve_contact_sheet_file_path`].
+///
+/// The placeholder identity is verified before publication; a replaced or
+/// modified target fails without overwriting it. The placeholder is removed
+/// only when it is still owned by the reservation on error, timeout, or
+/// cancellation.
 #[allow(clippy::too_many_arguments)]
 pub fn run_contact_sheet_export_reserved(
     ffmpeg: &Path,
@@ -1496,22 +1599,29 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
         let stamp = screenshot_timestamp(time);
-        let first = export_file_path(dir.path(), "Movie: Title", ExportFormat::Gif, time).unwrap();
-        let first_name = first.file_name().unwrap().to_string_lossy().into_owned();
+        let first =
+            reserve_export_file_path(dir.path(), "Movie: Title", ExportFormat::Gif, time).unwrap();
+        let first_path = first.path();
+        let first_name = first_path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
         assert_eq!(first_name, format!("Movie-Title-{stamp}.gif"));
-        assert_eq!(std::fs::metadata(&first).unwrap().len(), 0);
-        let second = export_file_path(dir.path(), "Movie: Title", ExportFormat::Gif, time).unwrap();
+        assert_eq!(std::fs::metadata(first_path).unwrap().len(), 0);
+        let second =
+            reserve_export_file_path(dir.path(), "Movie: Title", ExportFormat::Gif, time).unwrap();
         assert_eq!(
-            second.file_name().unwrap().to_string_lossy(),
+            second.path().file_name().unwrap().to_string_lossy(),
             format!("Movie-Title-{stamp}-1.gif")
         );
-        assert_eq!(std::fs::metadata(&second).unwrap().len(), 0);
-        let sheet = contact_sheet_file_path(dir.path(), "Movie: Title", time).unwrap();
+        assert_eq!(std::fs::metadata(second.path()).unwrap().len(), 0);
+        let sheet = reserve_contact_sheet_file_path(dir.path(), "Movie: Title", time).unwrap();
         assert_eq!(
-            sheet.file_name().unwrap().to_string_lossy(),
+            sheet.path().file_name().unwrap().to_string_lossy(),
             format!("Movie-Title-contact-{stamp}.png")
         );
-        assert_eq!(std::fs::metadata(&sheet).unwrap().len(), 0);
+        assert_eq!(std::fs::metadata(sheet.path()).unwrap().len(), 0);
     }
 
     #[test]
@@ -1525,18 +1635,24 @@ mod tests {
                 let barrier = barrier.clone();
                 std::thread::spawn(move || {
                     barrier.wait();
-                    export_file_path(&dir, "Same Second", ExportFormat::CopyVideo, time).unwrap()
+                    reserve_export_file_path(&dir, "Same Second", ExportFormat::CopyVideo, time)
+                        .unwrap()
                 })
             })
             .collect();
-        let paths: std::collections::HashSet<PathBuf> = handles
+        let reservations: Vec<ExportReservation> = handles
             .into_iter()
             .map(|handle| handle.join().unwrap())
             .collect();
+        let paths: std::collections::HashSet<PathBuf> = reservations
+            .iter()
+            .map(|reservation| reservation.path().to_path_buf())
+            .collect();
         assert_eq!(paths.len(), 8);
-        for path in paths {
+        for reservation in &reservations {
+            let path = reservation.path();
             assert!(path.is_file());
-            assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+            assert_eq!(std::fs::metadata(path).unwrap().len(), 0);
         }
     }
 
@@ -1654,6 +1770,90 @@ mod tests {
         assert!(!reserved_path.exists());
         assert_eq!(std::fs::read(&existing).unwrap(), b"original");
         assert!(existing_empty.exists());
+    }
+
+    fn replace_with_empty_file(path: &Path) {
+        let replacement = path.with_extension("replacement");
+        std::fs::write(&replacement, b"").unwrap();
+        std::fs::remove_file(path).unwrap();
+        std::fs::rename(&replacement, path).unwrap();
+    }
+
+    #[test]
+    fn reservation_cleanup_preserves_replacement_empty_file_on_error_and_cancel() {
+        let dir = tempfile::tempdir().unwrap();
+        let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let reservation =
+            reserve_export_file_path(dir.path(), "Clip", ExportFormat::CopyVideo, time).unwrap();
+        let output = reservation.path().to_path_buf();
+        replace_with_empty_file(&output);
+        drop(reservation);
+        assert!(output.is_file());
+        assert_eq!(std::fs::metadata(&output).unwrap().len(), 0);
+
+        let reservation =
+            reserve_export_file_path(dir.path(), "Clip", ExportFormat::CopyVideo, time).unwrap();
+        let output = reservation.path().to_path_buf();
+        replace_with_empty_file(&output);
+        let request = ExportRequest {
+            input: dir.path().join("input.mkv"),
+            output: output.clone(),
+            start_secs: 0.0,
+            end_secs: 1.0,
+            format: ExportFormat::CopyVideo,
+        };
+        let result = run_ffmpeg_export_reserved_with_progress(
+            &dir.path().join("missing"),
+            &request,
+            reservation,
+            Duration::from_secs(1),
+            &AtomicBool::new(true),
+            |_| {},
+        );
+        assert!(matches!(result, Err(ExportError::Cancelled)));
+        assert!(output.is_file());
+        assert_eq!(std::fs::metadata(&output).unwrap().len(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn publication_rejects_replacement_empty_file_without_overwriting_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-ffmpeg.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nout=\"\"\nfor last do out=\"$last\"; done\n\
+             printf 'encoded' > \"${out#file:}\"\n",
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+        let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let reservation =
+            reserve_export_file_path(dir.path(), "Clip", ExportFormat::CopyVideo, time).unwrap();
+        let output = reservation.path().to_path_buf();
+        replace_with_empty_file(&output);
+        let request = ExportRequest {
+            input: dir.path().join("input.mkv"),
+            output: output.clone(),
+            start_secs: 0.0,
+            end_secs: 1.0,
+            format: ExportFormat::CopyVideo,
+        };
+        let result = run_ffmpeg_export_reserved_with_progress(
+            &script,
+            &request,
+            reservation,
+            Duration::from_secs(5),
+            &AtomicBool::new(false),
+            |_| {},
+        );
+        assert!(matches!(result, Err(ExportError::Io(_))));
+        assert!(output.is_file());
+        assert_eq!(std::fs::metadata(&output).unwrap().len(), 0);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
     #[cfg(unix)]
