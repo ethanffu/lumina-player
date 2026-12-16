@@ -7284,3 +7284,281 @@ fn seek_relative_clamps_within_cue_bounds() {
     assert!(h.controller.seek_relative(f64::INFINITY).is_empty());
     assert_eq!(h.drain_commands(), Vec::<PlaybackCommand>::new());
 }
+
+#[test]
+fn rapid_cue_next_while_loading_falls_back_to_load_with_new_start() {
+    let source = MediaSource::Uri("https://x/rapid-cue.flac".into());
+    let items = cue_items_with_ranges(&source, &[(0.0, Some(60.0)), (60.0, Some(120.0))]);
+    let mut h = Harness::new(config());
+    h.controller.open_resolved_items(items, false);
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::Load {
+            source: source.clone(),
+            start_position_secs: None,
+        })
+    );
+    assert_eq!(h.controller.snapshot().status, PlaybackStatus::Loading);
+    assert!(h.controller.snapshot().metadata.is_none());
+
+    // Switching before MediaLoaded must reload the backing file at track 2's
+    // start instead of issuing a seek mpv would ignore while loading.
+    let events = h.controller.next_track();
+    assert!(!events.iter().any(
+        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("Resumed at"))
+    ));
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::Load {
+            source: source.clone(),
+            start_position_secs: Some(60.0),
+        })
+    );
+    assert!(h.take_command().is_none());
+    assert_eq!(h.controller.playlist().current_index(), Some(1));
+    assert_eq!(h.controller.snapshot().title, "Track 2");
+    assert_eq!(h.controller.snapshot().track_range_start, Some(60.0));
+    assert_eq!(h.controller.snapshot().track_range_end, Some(120.0));
+    assert_eq!(h.controller.snapshot().status, PlaybackStatus::Loading);
+
+    let events = h
+        .controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "full album",
+            120.0,
+            false,
+        )));
+    assert!(events.iter().all(
+        |event| !matches!(event, ControllerEvent::Osd(message) if message.contains("Resumed at"))
+    ));
+    assert_eq!(h.controller.snapshot().status, PlaybackStatus::Playing);
+    assert_eq!(h.controller.snapshot().position, 60.0);
+    assert_eq!(h.controller.snapshot().display_position(), 0.0);
+}
+
+#[test]
+fn same_source_cue_jump_clears_ab_and_sentence_loops_without_osd() {
+    let source = MediaSource::Uri("https://x/loop-cue.flac".into());
+    let items = cue_items_with_ranges(&source, &[(0.0, Some(60.0)), (60.0, Some(120.0))]);
+    let mut h = Harness::new(config());
+    h.controller.open_resolved_items(items, false);
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "full album",
+            120.0,
+            false,
+        )));
+    let _ = h.drain_commands();
+
+    // Explicit CUE jump clears an active A-B loop before seeking, with no
+    // extra "cleared" OSD.
+    h.controller.set_ab_loop(Some(10.0), Some(20.0));
+    let _ = h.drain_commands();
+    assert_eq!(h.controller.snapshot().ab_loop_a, Some(10.0));
+    assert_eq!(h.controller.snapshot().ab_loop_b, Some(20.0));
+    let events = h.controller.play_index(1);
+    assert!(
+        events
+            .iter()
+            .all(|event| !matches!(event, ControllerEvent::Osd(_)))
+    );
+    assert_eq!(h.controller.snapshot().ab_loop_a, None);
+    assert_eq!(h.controller.snapshot().ab_loop_b, None);
+    assert!(!h.controller.snapshot().sentence_repeat);
+    assert_eq!(
+        h.drain_commands(),
+        vec![
+            PlaybackCommand::SetAbLoop { a: None, b: None },
+            PlaybackCommand::SeekAbsolute(60.0),
+        ]
+    );
+
+    // Without an active loop no SetAbLoop command is emitted.
+    h.controller.play_index(0);
+    assert!(h.drain_commands() == vec![PlaybackCommand::SeekAbsolute(0.0)]);
+
+    // Sentence Repeat uses the same A-B loop and is cleared the same way.
+    let dir = tempfile::tempdir().unwrap();
+    let srt = dir.path().join("loop.srt");
+    std::fs::write(&srt, "1\n00:00:01,000 --> 00:00:02,000\nLine\n").unwrap();
+    h.controller.add_external_subtitle(srt.clone());
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::TracksUpdated {
+            audio: Vec::new(),
+            subtitle: vec![subtitle_track_info(20, Some(&srt), true)],
+        });
+    h.controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 1.2,
+            duration: 120.0,
+        });
+    let events = h.controller.toggle_sentence_repeat();
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, ControllerEvent::Osd(message) if message.contains("Sentence repeat")))
+    );
+    assert!(h.controller.snapshot().sentence_repeat);
+    assert!(h.controller.snapshot().ab_loop_a.is_some());
+    let _ = h.drain_commands();
+
+    let events = h.controller.play_index(1);
+    assert!(
+        events
+            .iter()
+            .all(|event| !matches!(event, ControllerEvent::Osd(_))),
+        "loop teardown on switch must not emit an extra OSD: {events:?}"
+    );
+    assert!(!h.controller.snapshot().sentence_repeat);
+    assert_eq!(h.controller.snapshot().ab_loop_a, None);
+    assert_eq!(h.controller.snapshot().ab_loop_b, None);
+    assert_eq!(
+        h.drain_commands(),
+        vec![
+            PlaybackCommand::SetAbLoop { a: None, b: None },
+            PlaybackCommand::SeekAbsolute(60.0),
+        ]
+    );
+}
+
+#[test]
+fn failed_same_source_cue_seek_does_not_commit_queue_selection() {
+    struct SeekFailingBackend {
+        commands: crossbeam_channel::Sender<PlaybackCommand>,
+        events: Receiver<PlaybackEvent>,
+    }
+    impl PlaybackBackend for SeekFailingBackend {
+        fn send_command(&self, cmd: PlaybackCommand) -> Result<(), CoreError> {
+            if matches!(cmd, PlaybackCommand::SeekAbsolute(_)) {
+                return Err(CoreError::Backend("seek rejected".into()));
+            }
+            self.commands
+                .send(cmd)
+                .map_err(|err| CoreError::Backend(err.to_string()))
+        }
+        fn subscribe_events(&self) -> Receiver<PlaybackEvent> {
+            self.events.clone()
+        }
+        fn shutdown(&self) {}
+    }
+
+    let (cmd_tx, commands) = crossbeam_channel::unbounded();
+    let (_event_tx, events_rx) = crossbeam_channel::unbounded();
+    let backend = Arc::new(SeekFailingBackend {
+        commands: cmd_tx,
+        events: events_rx,
+    });
+    let source = MediaSource::Uri("https://x/seek-fail-cue.flac".into());
+    let items = cue_items_with_ranges(&source, &[(0.0, Some(60.0)), (60.0, Some(120.0))]);
+    let mut controller =
+        PlaybackController::new(backend, LibraryDb::open_in_memory().unwrap(), config());
+    controller.open_resolved_items(items, false);
+    let _ = commands.try_recv();
+    controller.handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+        "full album",
+        120.0,
+        false,
+    )));
+    controller.handle_backend_event(PlaybackEvent::PositionChanged {
+        position: 10.0,
+        duration: 120.0,
+    });
+    while commands.try_recv().is_ok() {}
+
+    let events = controller.play_index(1);
+    assert!(events.iter().any(
+        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("seek rejected"))
+    ));
+    assert!(events.iter().all(|event| !matches!(
+        event,
+        ControllerEvent::PlaylistChanged | ControllerEvent::HistoryChanged
+    )));
+    assert_eq!(controller.playlist().current_index(), Some(0));
+    assert_eq!(controller.snapshot().title, "Track 1");
+    assert_eq!(controller.snapshot().track_range_start, Some(0.0));
+    assert_eq!(controller.snapshot().track_range_end, Some(60.0));
+    assert_eq!(controller.snapshot().position, 10.0);
+    assert_eq!(controller.snapshot().display_position(), 10.0);
+    assert_eq!(controller.snapshot().status, PlaybackStatus::Playing);
+    assert!(commands.try_recv().is_err());
+    assert_eq!(controller.history(5)[0].play_count, 1);
+
+    // next_track preselects before dispatch; a failed seek must restore the
+    // previous queue selection too.
+    let events = controller.next_track();
+    assert!(events.iter().any(
+        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("seek rejected"))
+    ));
+    assert_eq!(controller.playlist().current_index(), Some(0));
+    assert_eq!(controller.snapshot().title, "Track 1");
+    assert_eq!(controller.snapshot().track_range_start, Some(0.0));
+    assert_eq!(controller.snapshot().position, 10.0);
+    assert_eq!(controller.history(5)[0].play_count, 1);
+}
+
+#[test]
+fn seek_osd_shows_track_relative_time_for_cue_and_absolute_for_regular_files() {
+    let source = MediaSource::Uri("https://x/seek-osd-cue.flac".into());
+    let items = cue_items_with_ranges(&source, &[(60.0, Some(120.0))]);
+    let mut h = Harness::new(config());
+    h.controller.open_resolved_items(items, false);
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "full album",
+            240.0,
+            false,
+        )));
+    let _ = h.drain_commands();
+
+    let events = h.controller.seek_absolute(90.0);
+    assert!(events.contains(&ControllerEvent::Osd("Seek 0:30".into())));
+    assert!(!events.contains(&ControllerEvent::Osd("Seek 1:30".into())));
+    assert_eq!(
+        h.drain_commands(),
+        vec![PlaybackCommand::SeekAbsolute(90.0)]
+    );
+    assert_eq!(h.controller.snapshot().position, 90.0);
+    assert_eq!(h.controller.snapshot().display_position(), 30.0);
+
+    let events = h.controller.seek_track_relative(45.0);
+    assert!(events.contains(&ControllerEvent::Osd("Seek 0:45".into())));
+    assert_eq!(
+        h.drain_commands(),
+        vec![PlaybackCommand::SeekAbsolute(105.0)]
+    );
+
+    let events = h.controller.seek_relative(5.0);
+    assert!(events.contains(&ControllerEvent::Osd("Seek +5s (0:50)".into())));
+    assert_eq!(
+        h.drain_commands(),
+        vec![PlaybackCommand::SeekAbsolute(110.0)]
+    );
+
+    let mut regular = Harness::new(config());
+    regular.controller.open_resolved_items(
+        vec![PlaylistItem::new(MediaSource::Uri(
+            "https://x/regular.mp4".into(),
+        ))],
+        false,
+    );
+    let _ = regular.drain_commands();
+    regular
+        .controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("regular", 120.0, true)));
+    let _ = regular.drain_commands();
+    let events = regular.controller.seek_absolute(90.0);
+    assert!(events.contains(&ControllerEvent::Osd("Seek 1:30".into())));
+    assert_eq!(
+        regular.drain_commands(),
+        vec![PlaybackCommand::SeekAbsolute(90.0)]
+    );
+    let events = regular.controller.seek_relative(-30.0);
+    assert!(events.contains(&ControllerEvent::Osd("Seek -30s (1:00)".into())));
+    assert_eq!(
+        regular.drain_commands(),
+        vec![PlaybackCommand::SeekAbsolute(60.0)]
+    );
+}

@@ -669,6 +669,12 @@ impl Playlist {
         self.history.push(index);
     }
 
+    /// Restore the cursor to a previously recorded index without recording
+    /// shuffle history (used to roll back a failed same-source transition).
+    pub(crate) fn restore_current_index(&mut self, index: Option<usize>) {
+        self.current_index = index;
+    }
+
     /// Select an index as the current entry, recording shuffle history.
     pub fn select(&mut self, index: usize) -> Option<usize> {
         if index >= self.items.len() {

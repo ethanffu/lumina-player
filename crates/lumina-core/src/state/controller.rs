@@ -433,9 +433,20 @@ impl PlaybackController {
         self.state.snapshot.is_favorite = favorite;
     }
 
+    /// True when the backing file is genuinely loaded and ready for an
+    /// in-place same-source CUE seek rather than a full `Load`.
+    fn can_switch_same_source_cue(&self, item: &PlaylistItem) -> bool {
+        self.state.snapshot.source.as_ref() == Some(&item.source)
+            && self.state.snapshot.status.is_active()
+            && self.state.snapshot.metadata.is_some()
+            && self.pending_backend_markers == 0
+            && item.has_playback_range()
+    }
+
     /// Load playlist entry `index`, optionally resuming from the database.
     fn load_index(&mut self, index: usize, allow_resume: bool) -> Vec<ControllerEvent> {
-        self.load_index_with_mode(index, allow_resume, false)
+        let previous_index = self.state.playlist.current_index();
+        self.load_index_with_mode(index, allow_resume, false, previous_index)
     }
 
     fn load_index_with_mode(
@@ -443,15 +454,13 @@ impl PlaybackController {
         index: usize,
         allow_resume: bool,
         natural_advance: bool,
+        previous_index: Option<usize>,
     ) -> Vec<ControllerEvent> {
         let Some(item) = self.state.playlist.get(index).cloned() else {
             return Vec::new();
         };
-        let same_source_cue_switch = self.state.snapshot.source.as_ref() == Some(&item.source)
-            && self.state.snapshot.status != PlaybackStatus::Stopped
-            && item.has_playback_range();
-        if same_source_cue_switch {
-            return self.switch_same_source_cue(index, item, natural_advance);
+        if self.can_switch_same_source_cue(&item) {
+            return self.switch_same_source_cue(index, item, natural_advance, previous_index);
         }
         self.pending_external_subtitles.clear();
         let same_as_current = self.state.snapshot.source.as_ref() == Some(&item.source)
@@ -553,6 +562,27 @@ impl PlaybackController {
         events
     }
 
+    fn clamp_cue_start_position(item: &PlaylistItem, duration: f64) -> f64 {
+        let start = item.start_secs.filter(|value| value.is_finite());
+        let end = item
+            .end_secs
+            .filter(|value| value.is_finite() && *value > 0.0);
+        let mut target = start.unwrap_or(0.0).max(0.0);
+        if duration.is_finite() && duration > 0.0 {
+            target = target.min(duration);
+        }
+        if let Some(start) = start {
+            target = target.max(start.max(0.0));
+        }
+        if let Some(end) = end {
+            target = target.min(end);
+            if let Some(start) = start {
+                target = target.max(start.max(0.0));
+            }
+        }
+        target
+    }
+
     /// Switch between CUE tracks in the same backing file without issuing a
     /// new `Load`. Naturally contiguous boundaries advance silently; explicit
     /// jumps and non-contiguous boundaries seek to the track's absolute start.
@@ -561,11 +591,8 @@ impl PlaybackController {
         index: usize,
         item: PlaylistItem,
         natural_advance: bool,
+        previous_index: Option<usize>,
     ) -> Vec<ControllerEvent> {
-        if self.state.snapshot.status.is_active() {
-            self.flush_watch_time();
-        }
-        self.save_current_position();
         let previous_position = self.state.snapshot.position;
         let contiguous = natural_advance
             && self.state.range_end_reached
@@ -574,7 +601,38 @@ impl PlaybackController {
                 .start_secs
                 .is_some_and(|start| (start - previous_position).abs() <= 0.25);
         let was_paused = self.state.snapshot.status == PlaybackStatus::Paused;
+        let duration = self.state.snapshot.duration;
 
+        // Previous-track A-B/sentence loops must not leak into the next CUE
+        // track. Clear the backend loop only when one is actually active and
+        // before any seek, without emitting a user-facing "cleared" OSD.
+        let loop_active = self.state.snapshot.ab_loop_a.is_some()
+            || self.state.snapshot.ab_loop_b.is_some()
+            || self.state.snapshot.sentence_repeat;
+        if loop_active {
+            self.state.snapshot.ab_loop_a = None;
+            self.state.snapshot.ab_loop_b = None;
+            self.state.snapshot.sentence_repeat = false;
+            let _ = self.send_command(PlaybackCommand::SetAbLoop { a: None, b: None });
+        }
+
+        let seek_target = if contiguous {
+            None
+        } else {
+            let target = Self::clamp_cue_start_position(&item, duration);
+            if let Err(err) = self.send_command(PlaybackCommand::SeekAbsolute(target)) {
+                if self.state.playlist.current_index() != previous_index {
+                    self.state.playlist.restore_current_index(previous_index);
+                }
+                return vec![ControllerEvent::Osd(format!("Error: {err}"))];
+            }
+            Some(target)
+        };
+
+        if self.state.snapshot.status.is_active() {
+            self.flush_watch_time();
+        }
+        self.save_current_position();
         self.state.playlist.select(index);
         self.state
             .set_playback_range(item.start_secs, item.end_secs);
@@ -593,7 +651,6 @@ impl PlaybackController {
         self.pending_track_restore = None;
         self.pending_audio_languages = None;
         self.pending_subtitle_languages = None;
-        let duration = self.state.snapshot.duration;
         if duration.is_finite()
             && duration > 0.0
             && let Some(current) = self.state.playlist.items_mut().get_mut(index)
@@ -612,14 +669,7 @@ impl PlaybackController {
             ControllerEvent::PlaylistChanged,
             ControllerEvent::StateChanged,
         ];
-        if !contiguous {
-            let target = self.state.clamp_position_to_active_range(
-                item.start_secs.unwrap_or(0.0),
-                self.state.snapshot.duration,
-            );
-            if let Err(err) = self.send_command(PlaybackCommand::SeekAbsolute(target)) {
-                events.push(ControllerEvent::Osd(format!("Error: {err}")));
-            }
+        if let Some(target) = seek_target {
             self.state.note_seek(target);
         }
         if was_paused {
@@ -644,8 +694,9 @@ impl PlaybackController {
     }
 
     fn advance_after_end(&mut self) -> Vec<ControllerEvent> {
+        let previous_index = self.state.playlist.current_index();
         match self.state.playlist.next_after_end() {
-            Some(index) => self.load_index_with_mode(index, false, true),
+            Some(index) => self.load_index_with_mode(index, false, true, previous_index),
             None => {
                 if self.state.active_end_secs.is_some() {
                     let _ = self.send_command(PlaybackCommand::Stop);
@@ -937,20 +988,9 @@ impl PlaybackController {
 
     fn resume_after_range_eof(&mut self) -> Vec<ControllerEvent> {
         self.state.range_eof_paused = false;
+        let previous_index = self.state.playlist.current_index();
         match self.state.playlist.next_after_end() {
-            Some(index) => {
-                let Some(item) = self.state.playlist.get(index).cloned() else {
-                    return Vec::new();
-                };
-                let same_source_cue = self.state.snapshot.source.as_ref() == Some(&item.source)
-                    && self.state.snapshot.status != PlaybackStatus::Stopped
-                    && item.has_playback_range();
-                if same_source_cue {
-                    self.switch_same_source_cue(index, item, true)
-                } else {
-                    self.load_index_with_mode(index, false, false)
-                }
-            }
+            Some(index) => self.load_index_with_mode(index, false, true, previous_index),
             None => {
                 if self.state.snapshot.source.is_none()
                     || self.state.snapshot.status == PlaybackStatus::Stopped
@@ -1055,9 +1095,10 @@ impl PlaybackController {
         let target = self.state.clamp_position_to_active_range(seconds, duration);
         let _ = self.send_command(PlaybackCommand::SeekAbsolute(target));
         self.state.note_seek(target);
+        let display_target = self.state.snapshot.display_position();
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!("Seek {}", format_duration(target))),
+            ControllerEvent::Osd(format!("Seek {}", format_duration(display_target))),
         ]
     }
 
@@ -1079,13 +1120,14 @@ impl PlaybackController {
             .clamp_position_to_active_range(self.state.snapshot.position + delta_secs, duration);
         let _ = self.send_command(PlaybackCommand::SeekAbsolute(target));
         self.state.note_seek(target);
+        let display_target = self.state.snapshot.display_position();
         let sign = if delta_secs >= 0.0 { "+" } else { "" };
         vec![
             ControllerEvent::StateChanged,
             ControllerEvent::Osd(format!(
                 "Seek {sign}{}s ({})",
                 delta_secs.round() as i64,
-                format_duration(target)
+                format_duration(display_target)
             )),
         ]
     }
@@ -1513,8 +1555,9 @@ impl PlaybackController {
                     timer_events.push(ControllerEvent::Notice(notice));
                     return timer_events;
                 }
+                let previous_index = self.state.playlist.current_index();
                 if let Some(index) = self.state.playlist.next_after_end() {
-                    let mut events = self.load_index(index, false);
+                    let mut events = self.load_index_with_mode(index, false, false, previous_index);
                     events.push(ControllerEvent::Notice(notice));
                     return events;
                 }
@@ -3846,15 +3889,17 @@ impl PlaybackController {
     }
 
     pub fn next_track(&mut self) -> Vec<ControllerEvent> {
+        let previous_index = self.state.playlist.current_index();
         match self.state.playlist.next_manual() {
-            Some(index) => self.load_index(index, true),
+            Some(index) => self.load_index_with_mode(index, true, false, previous_index),
             None => Vec::new(),
         }
     }
 
     pub fn previous_track(&mut self) -> Vec<ControllerEvent> {
+        let previous_index = self.state.playlist.current_index();
         match self.state.playlist.previous_manual() {
-            Some(index) => self.load_index(index, true),
+            Some(index) => self.load_index_with_mode(index, true, false, previous_index),
             None => {
                 // Already at the first item: restart it.
                 if self.state.snapshot.source.is_some() {
