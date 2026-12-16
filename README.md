@@ -642,13 +642,14 @@ gates before building release artifacts.
   languages, `MediaStats::{file_format, file_size}`, and clean shutdown.
 - `lumina-platform`: MPRIS mappings/metadata, IPC round-trip/conflict/stale-socket handling,
   inhibitor lifecycle, always-on-top outcomes.
-- `lumina-ui` (24 unit tests): all 64 keybindings parse/match config and action labels, scoping,
+- `lumina-ui` (57 unit tests): all 64 keybindings parse/match config and action labels, scoping,
   keymap overrides, bounded chord validation, duplicate-chord conflict detection, i18n catalog
   completeness in English and 简体中文, `Language::resolve_from_env`, all six accent palettes and
   HUD opacity clamping, Mini Player window sizing across aspect ratios, OSD expiry, aspect-ratio
   contain math, artwork decoding, context-menu clamping/size estimation and shortcut hint
-  formatting, export time parsing, and Media Info plain-text formatting (including local metadata
-  file-size fallback).
+  formatting, export time parsing, Media Info plain-text formatting (including local metadata
+  file-size fallback), and transcript copy-all filtering, empty-query/all-cue output, no-match
+  clipboard guard and multiline cue preservation.
 
 ### Manual verification checklist (Linux Wayland, e.g. niri/sway/GNOME)
 
@@ -772,7 +773,7 @@ gates before building release artifacts.
 
 ## Subtitle Study Tools
 
-- **Searchable Transcript sidebar**: a `Transcript` sidebar tab parses external `.srt`, `.vtt` and `.ass`/`.ssa` files (ASS override tags stripped) with automatic or manual UTF-8/UTF-16/GB18030/Big5/Shift-JIS/EUC-KR/Windows-1252 decoding. Cues update with live search, auto-scroll to the active line, click-to-seek and per-line clipboard copy. Press `Alt+R` (`toggle_sentence_repeat`) to loop the active cue's `[start, end]` as an A-B loop.
+- **Searchable Transcript sidebar**: a `Transcript` sidebar tab parses external `.srt`, `.vtt` and `.ass`/`.ssa` files (ASS override tags stripped) with automatic or manual UTF-8/UTF-16/GB18030/Big5/Shift-JIS/EUC-KR/Windows-1252 decoding. Cues update with live search, auto-scroll to the active line, click-to-seek and per-line clipboard copy. **Copy all** (`复制全部` in 简体中文) copies every matching cue in subtitle order separated by newlines while preserving internal cue line breaks, shows an OSD count of copied cues, copies all cues for an empty query and leaves the clipboard untouched when there are no results. Press `Alt+R` (`toggle_sentence_repeat`) to loop the active cue's `[start, end]` as an A-B loop.
 - **Named segment bookmarks**: save the active A-B loop or current subtitle cue as a named segment bookmark (schema v5 adds `end_secs` and `note` through the idempotent `ensure_bookmark_segment_columns` migration). The Bookmarks menu shows `[start - end]` ranges with one-click Jump and **Load as A-B Loop**.
 - **Manual subtitle encoding override & `.srt` delay write-back**: quick encoding options (`Auto`, `UTF-8`, `GB18030`, `Big5`, `Shift-JIS`, `EUC-KR`, `Windows-1252`) in the Subtitles menu reload external subtitles live via `PlaybackCommand::SetSubtitleCodepage`. When an external `.srt` is loaded with a non-zero delay, **Save Delay to .srt** atomically shifts timestamps, reloads the file and resets `sub-delay` to `0.0`.
 - **Independent secondary subtitle styling**: `secondary_color`, `secondary_pos` (default `10`, clamped `0..=100`), `secondary_scale` (`0.5..=2.5`) and `secondary_bold` configure bilingual secondary subtitles in `Settings → Subtitles`; unsupported older libmpv properties warn gracefully.
