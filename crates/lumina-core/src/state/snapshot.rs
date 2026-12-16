@@ -27,6 +27,9 @@ pub enum SleepTimerAction {
     #[default]
     Pause,
     Quit,
+    // --- Profiles & Workflow ---
+    Suspend,
+    LockScreen,
 }
 
 /// Observable sleep timer state on [`PlayerSnapshot`].
@@ -130,6 +133,9 @@ pub struct PlayerSnapshot {
     pub last_error: Option<String>,
     /// Whether the current media source is marked as a favorite.
     pub is_favorite: bool,
+    // --- Profiles & Workflow ---
+    /// Name of the active playback profile, if any.
+    pub active_profile: Option<String>,
 }
 
 impl Default for PlayerSnapshot {
@@ -181,6 +187,8 @@ impl Default for PlayerSnapshot {
             metadata: None,
             last_error: None,
             is_favorite: false,
+            // --- Profiles & Workflow ---
+            active_profile: None,
         }
     }
 }

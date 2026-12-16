@@ -276,6 +276,11 @@ impl PlayerView {
             confirm_reset_stats: false,
             shortcut_inputs,
             _subscriptions: subscriptions,
+            // --- Profiles & Workflow ---
+            auto_profiles_enabled: config.auto_profiles_enabled,
+            profiles: config.profiles.clone(),
+            hold_space_2x: config.hold_space_2x,
+            hold_speed: config.hold_speed,
         })));
         window.focus(&self.modal_focus_handle, cx);
         cx.notify();
@@ -417,6 +422,11 @@ impl PlayerView {
         settings.hud_opacity = defaults.appearance.hud_opacity;
         settings.hud_auto_hide_secs = defaults.appearance.hud_auto_hide_secs;
         settings.mini_player_always_on_top = defaults.appearance.mini_player_always_on_top;
+        // --- Profiles & Workflow ---
+        settings.auto_profiles_enabled = defaults.auto_profiles_enabled;
+        settings.profiles = defaults.profiles.clone();
+        settings.hold_space_2x = defaults.hold_space_2x;
+        settings.hold_speed = defaults.hold_speed;
         settings.subtitle_font.update(cx, |state, cx| {
             state.set_value(defaults.subtitles.font.clone(), window, cx);
         });
@@ -589,6 +599,11 @@ impl PlayerView {
                 next.appearance.hud_opacity = settings.hud_opacity;
                 next.appearance.hud_auto_hide_secs = settings.hud_auto_hide_secs;
                 next.appearance.mini_player_always_on_top = settings.mini_player_always_on_top;
+                // --- Profiles & Workflow ---
+                next.auto_profiles_enabled = settings.auto_profiles_enabled;
+                next.profiles = settings.profiles.clone();
+                next.hold_space_2x = settings.hold_space_2x;
+                next.hold_speed = settings.hold_speed;
             }
             error
         };

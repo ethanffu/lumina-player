@@ -1377,6 +1377,48 @@ impl LibraryDb {
         let history = rows.collect::<Result<Vec<_>, _>>()?;
         Ok((library, history))
     }
+
+    // --- Profiles & Workflow ---
+    /// Recent history entries that have a resumable position according to
+    /// [`crate::state::resume_decision`], newest first, capped at `limit`.
+    pub fn recent_in_progress(&self, limit: usize) -> Result<Vec<HistoryEntry>, CoreError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT uri, title, duration_secs, last_position_secs,
+                   last_audio_track, last_sub_track, last_secondary_sub_track,
+                   play_count, updated_at
+            FROM playback_history
+            ORDER BY updated_at DESC, id DESC
+            "#,
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(HistoryEntry {
+                uri: row.get(0)?,
+                title: row.get(1)?,
+                duration_secs: row.get(2)?,
+                position_secs: row.get(3)?,
+                audio_track: row.get(4)?,
+                subtitle_track: row.get(5)?,
+                secondary_subtitle_track: row.get(6)?,
+                play_count: row.get::<_, i64>(7)?.max(0) as u32,
+                updated_at: row.get(8)?,
+            })
+        })?;
+        let mut entries = Vec::new();
+        for row in rows {
+            let entry = row?;
+            if crate::state::resume_decision(entry.position_secs, entry.duration_secs).is_some() {
+                entries.push(entry);
+                if entries.len() >= limit {
+                    break;
+                }
+            }
+        }
+        Ok(entries)
+    }
 }
 
 fn escape_like(value: &str) -> String {
@@ -2182,5 +2224,39 @@ mod tests {
                 .len(),
             0
         );
+    }
+
+    // --- Profiles & Workflow ---
+    #[test]
+    fn recent_in_progress_filters_resume_rules_and_orders_newest_first() {
+        let db = LibraryDb::open_in_memory().unwrap();
+        assert!(db.recent_in_progress(4).unwrap().is_empty());
+        assert!(db.recent_in_progress(0).unwrap().is_empty());
+
+        // Too close to the start (not resumable).
+        db.save_position("/a.mp4", "A", 2.0, 100.0, None, None, None)
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        // Resumable oldest.
+        db.save_position("/b.mp4", "B", 25.0, 100.0, None, None, None)
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        // Inside the end margin (not resumable).
+        db.save_position("/c.mp4", "C", 95.0, 100.0, None, None, None)
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        // Resumable newest.
+        db.save_position("/d.mp4", "D", 40.0, 120.0, None, None, None)
+            .unwrap();
+
+        let recent = db.recent_in_progress(4).unwrap();
+        let uris: Vec<&str> = recent.iter().map(|entry| entry.uri.as_str()).collect();
+        assert_eq!(uris, vec!["/d.mp4", "/b.mp4"]);
+        assert_eq!(recent[0].title, "D");
+        assert!((recent[0].progress() - (40.0 / 120.0)).abs() < 1e-6);
+
+        let limited = db.recent_in_progress(1).unwrap();
+        assert_eq!(limited.len(), 1);
+        assert_eq!(limited[0].uri, "/d.mp4");
     }
 }

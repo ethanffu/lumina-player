@@ -99,6 +99,19 @@ impl PlayerView {
                         state.set_placeholder(placeholder, window, cx);
                     });
                 }
+                // --- Profiles & Workflow ---
+                Modal::CommandPalette(modal) => {
+                    let placeholder = i18n::translate(locale, Key::CommandPalettePlaceholder);
+                    modal.input.update(cx, |state, cx| {
+                        state.set_placeholder(placeholder, window, cx);
+                    });
+                }
+                Modal::SaveProfile(modal) => {
+                    let placeholder = i18n::translate(locale, Key::SaveProfilePlaceholder);
+                    modal.input.update(cx, |state, cx| {
+                        state.set_placeholder(placeholder, window, cx);
+                    });
+                }
             }
         }
     }
@@ -788,6 +801,12 @@ impl PlayerView {
             if let Some(index) = active_lyric {
                 self.lyrics_scroll_handle.scroll_to_item(index);
             }
+            dirty = true;
+        }
+
+        // --- Profiles & Workflow ---
+        // 3c. Hold-to-2x temporary speed activation/restore.
+        if self.tick_hold_space(now, window, cx) {
             dirty = true;
         }
 

@@ -19,6 +19,8 @@ pub mod library;
 pub mod lyrics;
 pub mod metadata;
 pub mod playlist;
+// --- Profiles & Workflow ---
+pub mod profiles;
 pub mod state;
 pub mod storage;
 pub mod stream;
@@ -46,6 +48,8 @@ pub use config::{
     normalize_hex_color, normalize_language_codes, sanitize_screenshot_title, screenshot_dir,
     screenshot_file_path, screenshot_timestamp, shaders_dir,
 };
+// --- Profiles & Workflow ---
+pub use config::{DEFAULT_HOLD_SPEED, MAX_HOLD_SPEED, MIN_HOLD_SPEED, clamp_hold_speed};
 pub use library::{
     ExistingMediaFingerprint, MAX_SCAN_DEPTH, MediaKind, ScannedMediaItem, classify_media_path,
     scan_library_folder,
@@ -60,6 +64,12 @@ pub use playlist::{
     RepeatMode, SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS, discover_external_subtitles,
     discover_siblings, find_media_in_dir, format_m3u, is_media_path, is_playlist_path,
     is_subtitle_path, parse_m3u, title_from_source,
+};
+pub use profiles::{
+    PlaybackProfile, ProfileConditions, ProfileMatchContext, ProfileOverrides,
+    STARTER_TEMPLATE_NAMES, best_matching_profile, best_matching_profile_index,
+    color_transfer_is_hdr, media_source_is_network, path_pattern_matches, starter_template,
+    starter_templates,
 };
 pub use state::{
     ControllerEvent, GlobalSearchHit, GlobalSearchKind, PlaybackController, PlayerSnapshot,

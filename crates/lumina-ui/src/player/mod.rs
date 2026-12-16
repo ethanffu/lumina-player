@@ -156,10 +156,16 @@ pub struct PlayerView {
     viewport_token: u64,
     last_sleep_tick: Instant,
     shut_down: bool,
+    // --- Profiles & Workflow ---
+    pub(crate) hold_space: hold_speed::HoldSpaceState,
+    _hold_interceptor: Subscription,
 }
 
 mod actions;
 mod pump;
+// --- Profiles & Workflow ---
+mod hold_speed;
+mod welcome_shelf;
 
 impl PlayerView {
     pub fn new(
@@ -252,6 +258,19 @@ impl PlayerView {
             true
         });
 
+        // --- Profiles & Workflow ---
+        let weak_hold = cx.weak_entity();
+        let hold_interceptor = cx.intercept_keystrokes(move |event, window, cx| {
+            let handled = weak_hold
+                .update(cx, |this, cx| {
+                    this.handle_hold_space_key_down(&event.keystroke, window, cx)
+                })
+                .unwrap_or(false);
+            if handled {
+                cx.stop_propagation();
+            }
+        });
+
         let view = Self {
             controller,
             frames,
@@ -335,6 +354,9 @@ impl PlayerView {
             viewport_token: 0,
             last_sleep_tick: Instant::now(),
             shut_down: false,
+            // --- Profiles & Workflow ---
+            hold_space: hold_speed::HoldSpaceState::default(),
+            _hold_interceptor: hold_interceptor,
         };
 
         focus_handle.focus(window, cx);
@@ -762,6 +784,10 @@ impl PlayerView {
                     .child(self.locale.fmt(Key::WelcomeLastSession, &[&title])),
             );
         }
+        // --- Profiles & Workflow ---
+        if let Some(shelf) = self.render_continue_watching_shelf(cx) {
+            column = column.child(shelf);
+        }
 
         div()
             .size_full()
@@ -821,6 +847,8 @@ impl Render for PlayerView {
             controls::render_menu(self, cx)
         };
         let skip_pill = self.render_skip_pill(palette, cx);
+        // --- Profiles & Workflow ---
+        let hold_pill = self.render_hold_speed_pill(palette);
         let mono_font = cx.theme().mono_font_family.to_string();
         let ui_font = cx.theme().font_family.to_string();
         let stats = if self.show_stats && !mini_mode {
@@ -903,6 +931,10 @@ impl Render for PlayerView {
                     this.close_modal(window, cx);
                     cx.stop_propagation();
                 }
+            }))
+            // --- Profiles & Workflow ---
+            .on_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _window, cx| {
+                this.handle_hold_space_key_up(event, cx);
             }))
             .on_drop(
                 cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
@@ -1133,6 +1165,14 @@ impl Render for PlayerView {
                 window.remove_window();
                 cx.quit();
             }))
+            // --- Profiles & Workflow ---
+            .on_action(cx.listener(|this, _: &CycleProfile, _, cx| {
+                let events = this.controller.cycle_profile();
+                this.apply_and_show(events, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenCommandPalette, window, cx| {
+                this.open_command_palette_modal(window, cx);
+            }))
             .child(if mini_mode {
                 div()
                     .key_context("LuminaPlayer")
@@ -1142,6 +1182,8 @@ impl Render for PlayerView {
                     .overflow_hidden()
                     .children(mini_el)
                     .children(osd_el)
+                    // --- Profiles & Workflow ---
+                    .children(hold_pill)
                     .children(buffering)
                     .into_any_element()
             } else {
@@ -1163,6 +1205,8 @@ impl Render for PlayerView {
                             .children(title_bar)
                             .children(hud)
                             .children(menu)
+                            // --- Profiles & Workflow ---
+                            .children(hold_pill)
                             .children(skip_pill)
                             .children(stats)
                             .children(osd_el)

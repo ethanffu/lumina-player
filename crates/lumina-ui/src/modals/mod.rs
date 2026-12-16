@@ -19,6 +19,8 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::switch::Switch;
 use lumina_core::backend::SPEED_PRESETS;
 use lumina_core::config::{ScreenshotConfig, default_keybindings, screenshot_dir};
+// --- Profiles & Workflow ---
+use lumina_core::PlaybackProfile;
 use lumina_core::{
     AccentColor, AppThemeMode, AudioNormalization, ChapterSkipConfig, Config, DeinterlaceMode,
     GlobalSearchHit, GlobalSearchKind, HwDecMode, Language, MediaSource, NetworkConfig, RepeatMode,
@@ -46,6 +48,9 @@ mod settings_playback;
 mod settings_shortcuts;
 mod settings_stats;
 mod settings_subtitles;
+// --- Profiles & Workflow ---
+mod command_palette;
+mod save_profile;
 
 pub(crate) use dialogs::{
     render_bookmark_label, render_media_info, render_open_url, render_playlist_name,
@@ -59,6 +64,9 @@ pub(crate) use settings_playback::render_playback_tab;
 pub(crate) use settings_shortcuts::{ACTION_LABELS, render_shortcuts_tab};
 pub(crate) use settings_stats::render_stats_tab;
 pub(crate) use settings_subtitles::render_subtitles_tab;
+// --- Profiles & Workflow ---
+pub(crate) use command_palette::{CommandPaletteModal, render_command_palette};
+pub(crate) use save_profile::{SaveProfileModal, render_save_profile};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PlaylistNamePurpose {
@@ -153,6 +161,11 @@ pub(crate) struct SettingsModal {
     pub confirm_reset_stats: bool,
     pub shortcut_inputs: Vec<(String, String, Entity<InputState>)>,
     pub _subscriptions: Vec<Subscription>,
+    // --- Profiles & Workflow ---
+    pub auto_profiles_enabled: bool,
+    pub profiles: Vec<PlaybackProfile>,
+    pub hold_space_2x: bool,
+    pub hold_speed: f64,
 }
 
 pub(crate) struct GlobalSearchModal {
@@ -176,6 +189,9 @@ pub(crate) enum ModalKind {
     GlobalSearch(GlobalSearchModal),
     MediaInfo,
     SaveShaderPreset(SaveShaderPresetModal),
+    // --- Profiles & Workflow ---
+    CommandPalette(CommandPaletteModal),
+    SaveProfile(SaveProfileModal),
 }
 
 pub(crate) type Modal = ModalKind;
@@ -389,6 +405,9 @@ pub(crate) fn render_modal(view: &PlayerView, cx: &mut Context<PlayerView>) -> O
         Modal::GlobalSearch(modal) => render_global_search(view, modal, cx),
         Modal::MediaInfo => render_media_info(view, locale, palette, cx),
         Modal::SaveShaderPreset(modal) => render_save_shader_preset(view, modal, cx),
+        // --- Profiles & Workflow ---
+        Modal::CommandPalette(modal) => render_command_palette(view, modal, cx),
+        Modal::SaveProfile(modal) => render_save_profile(view, modal, cx),
     };
     let overlay = div()
         .id("lumina-modal-overlay")
