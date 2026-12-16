@@ -1,0 +1,374 @@
+//! Local danmaku overlay: sidecar loading, deterministic layout caching and
+//! lightweight GPUI text rendering.
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use gpui::{
+    AnyElement, Context, FontWeight, IntoElement, ParentElement, Styled, Window, div, px, rgba,
+};
+use lumina_core::{
+    DanmakuComment, DanmakuConfig, DanmakuLayout, DanmakuVisual, MediaSource, PlaybackStatus,
+    discover_sidecar_danmaku, load_danmaku_file,
+};
+
+use crate::i18n::{self, Key};
+use crate::player::PlayerView;
+
+#[derive(Debug, Clone, PartialEq)]
+struct LayoutKey {
+    width_bits: u32,
+    height_bits: u32,
+    config: DanmakuConfig,
+    revision: u64,
+}
+
+/// Per-player danmaku source and cached layout state.
+pub(crate) struct DanmakuOverlayState {
+    pub comments: Vec<DanmakuComment>,
+    pub source_path: Option<PathBuf>,
+    media_source: Option<MediaSource>,
+    media_key: Option<String>,
+    auto_attempted_key: Option<String>,
+    manual: bool,
+    layout: Option<DanmakuLayout>,
+    layout_key: Option<LayoutKey>,
+    revision: u64,
+    last_repaint: Instant,
+}
+
+impl Default for DanmakuOverlayState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DanmakuOverlayState {
+    pub fn new() -> Self {
+        Self {
+            comments: Vec::new(),
+            source_path: None,
+            media_source: None,
+            media_key: None,
+            auto_attempted_key: None,
+            manual: false,
+            layout: None,
+            layout_key: None,
+            revision: 0,
+            last_repaint: Instant::now(),
+        }
+    }
+
+    fn invalidate_layout(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        self.layout = None;
+        self.layout_key = None;
+    }
+
+    pub fn clear(&mut self) {
+        self.comments.clear();
+        self.source_path = None;
+        self.media_source = None;
+        self.manual = false;
+        self.invalidate_layout();
+    }
+
+    pub fn set_comments(
+        &mut self,
+        comments: Vec<DanmakuComment>,
+        source_path: Option<PathBuf>,
+        media_key: Option<String>,
+        manual: bool,
+    ) {
+        self.comments = comments;
+        self.source_path = source_path;
+        self.media_key = media_key;
+        self.manual = manual;
+        self.invalidate_layout();
+    }
+
+    fn sync_layout(&mut self, config: &DanmakuConfig, width: f32, height: f32) {
+        if self.comments.is_empty() || width <= 0.0 || height <= 0.0 {
+            self.layout = None;
+            self.layout_key = None;
+            return;
+        }
+        let key = LayoutKey {
+            width_bits: width.to_bits(),
+            height_bits: height.to_bits(),
+            config: config.clone(),
+            revision: self.revision,
+        };
+        if self.layout_key.as_ref() != Some(&key) {
+            self.layout = Some(DanmakuLayout::build(&self.comments, config, width, height));
+            self.layout_key = Some(key);
+        }
+    }
+
+    fn visible_at(&self, position_secs: f64) -> Vec<DanmakuVisual> {
+        self.layout
+            .as_ref()
+            .map(|layout| layout.visible_at(position_secs))
+            .unwrap_or_default()
+    }
+}
+
+impl PlayerView {
+    /// Refresh the cached layout before rendering (no-op when disabled).
+    pub(crate) fn sync_danmaku_overlay(&mut self, window: &Window) {
+        let config = self.controller.config().danmaku.clone();
+        let snapshot = self.controller.snapshot();
+        if !config.enabled || !snapshot.has_video || snapshot.source.is_none() {
+            return;
+        }
+        let viewport = window.viewport_size();
+        let mut width = viewport.width.as_f32().max(0.0);
+        if self.sidebar_visible {
+            width = (width - crate::sidebar::sidebar_width().as_f32()).max(0.0);
+        }
+        let height = viewport.height.as_f32().max(0.0);
+        self.danmaku.sync_layout(&config, width, height);
+    }
+
+    /// Render visible danmaku as absolutely positioned GPUI text elements.
+    pub(crate) fn render_danmaku_overlay(&self) -> Option<AnyElement> {
+        let config = &self.controller.config().danmaku;
+        if !config.enabled {
+            return None;
+        }
+        let snapshot = self.controller.snapshot();
+        if !snapshot.has_video || snapshot.source.is_none() {
+            return None;
+        }
+        let visuals = self.danmaku.visible_at(snapshot.position);
+        if visuals.is_empty() {
+            return None;
+        }
+        let children = visuals
+            .into_iter()
+            .map(|visual| {
+                let alpha = (visual.opacity.clamp(0.2, 1.0) * 255.0).round() as u32;
+                let color = rgba(((visual.color & 0xFF_FFFF) << 8) | alpha);
+                div()
+                    .absolute()
+                    .left(px(visual.x))
+                    .top(px(visual.y))
+                    .whitespace_nowrap()
+                    .text_size(px(visual.font_size))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(color)
+                    .child(visual.text)
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>();
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .overflow_hidden()
+                .children(children)
+                .into_any_element(),
+        )
+    }
+
+    /// Source-change / sidecar discovery + repaint pacing for the overlay.
+    /// Returns true when the UI should schedule a danmaku animation frame.
+    pub(crate) fn pump_danmaku(&mut self, cx: &mut Context<Self>) -> bool {
+        let (enabled, auto_discover) = {
+            let config = &self.controller.config().danmaku;
+            (config.enabled, config.auto_discover)
+        };
+        if !enabled {
+            return false;
+        }
+        let source_changed = {
+            let snapshot = self.controller.snapshot();
+            snapshot.source.as_ref() != self.danmaku.media_source.as_ref()
+        };
+        if source_changed {
+            let (source, key) = {
+                let snapshot = self.controller.snapshot();
+                (
+                    snapshot.source.clone(),
+                    snapshot.source.as_ref().map(MediaSource::storage_uri),
+                )
+            };
+            self.danmaku.clear();
+            self.danmaku.media_source = source.clone();
+            self.danmaku.media_key = key.clone();
+            self.danmaku.auto_attempted_key = None;
+            if auto_discover
+                && let (Some(key), Some(source)) = (&key, &source)
+                && let Some(local) = source.local_path()
+            {
+                self.danmaku.auto_attempted_key = Some(key.clone());
+                if let Some(sidecar) = discover_sidecar_danmaku(local) {
+                    self.spawn_danmaku_load(sidecar, key.clone(), false, cx);
+                }
+            }
+        } else if auto_discover && !self.danmaku.manual {
+            let local_path = self
+                .controller
+                .snapshot()
+                .source
+                .as_ref()
+                .and_then(MediaSource::local_path)
+                .map(PathBuf::from);
+            let key = self.danmaku.media_key.clone();
+            if let (Some(key), Some(local)) = (key, local_path)
+                && self.danmaku.auto_attempted_key.as_deref() != Some(key.as_str())
+            {
+                self.danmaku.auto_attempted_key = Some(key.clone());
+                if let Some(sidecar) = discover_sidecar_danmaku(&local) {
+                    self.spawn_danmaku_load(sidecar, key, false, cx);
+                }
+            }
+        }
+
+        let (playing, has_video) = {
+            let snapshot = self.controller.snapshot();
+            (
+                snapshot.status == PlaybackStatus::Playing,
+                snapshot.has_video,
+            )
+        };
+        if !playing || !has_video || self.danmaku.comments.is_empty() {
+            return false;
+        }
+        let layout_active = match &self.danmaku.layout {
+            Some(layout) => !layout.is_empty(),
+            None => true,
+        };
+        if !layout_active {
+            return false;
+        }
+        let now = Instant::now();
+        if now.duration_since(self.danmaku.last_repaint) >= Duration::from_millis(16) {
+            self.danmaku.last_repaint = now;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn spawn_danmaku_load(
+        &mut self,
+        path: PathBuf,
+        media_key: String,
+        manual: bool,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let load_path = path.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move { load_danmaku_file(&load_path) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let current_key = this
+                    .controller
+                    .snapshot()
+                    .source
+                    .as_ref()
+                    .map(MediaSource::storage_uri);
+                if current_key.as_deref() != Some(media_key.as_str()) {
+                    return;
+                }
+                match result {
+                    Ok(comments) => {
+                        let count = comments.len();
+                        this.danmaku
+                            .set_comments(comments, Some(path), Some(media_key), manual);
+                        let message = this.locale.fmt(Key::DanmakuLoaded, &[&count.to_string()]);
+                        this.osd.show(message, Instant::now());
+                    }
+                    Err(err) => {
+                        let message = this.locale.fmt(Key::DanmakuLoadFailed, &[&err]);
+                        this.osd.show(message, Instant::now());
+                    }
+                }
+                this.controls_visible = true;
+                this.last_mouse_activity = Instant::now();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Load a specific local danmaku file (picker or drag-and-drop).
+    pub(crate) fn load_danmaku_from_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let snapshot_source = self.controller.snapshot().source.clone();
+        let Some(source) = snapshot_source else {
+            self.osd.show(
+                i18n::translate(self.locale, Key::OpenMediaBeforeDanmaku),
+                Instant::now(),
+            );
+            self.controls_visible = true;
+            self.last_mouse_activity = Instant::now();
+            cx.notify();
+            return;
+        };
+        if !self.controller.config().danmaku.enabled {
+            let events = self.controller.set_danmaku_enabled(true);
+            let _ = self.apply_controller_events(events, cx);
+        }
+        let key = source.storage_uri();
+        self.danmaku.media_source = Some(source);
+        self.danmaku.media_key = Some(key.clone());
+        self.danmaku.auto_attempted_key = Some(key.clone());
+        self.spawn_danmaku_load(path, key, true, cx);
+    }
+
+    pub(crate) fn load_danmaku_dialog(&mut self, cx: &mut Context<Self>) {
+        if self.controller.snapshot().source.is_none() {
+            self.osd.show(
+                i18n::translate(self.locale, Key::OpenMediaBeforeDanmaku),
+                Instant::now(),
+            );
+            self.controls_visible = true;
+            self.last_mouse_activity = Instant::now();
+            cx.notify();
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let Some(path) = lumina_platform::dialog::pick_danmaku_file().await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.load_danmaku_from_path(path, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// React to settings-panel changes: retry sidecar discovery and drop the
+    /// cached layout when the overlay is disabled.
+    pub(crate) fn refresh_danmaku_after_settings(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if enabled {
+            if self.danmaku.comments.is_empty() {
+                self.danmaku.auto_attempted_key = None;
+            }
+            let _ = self.pump_danmaku(cx);
+        } else {
+            self.danmaku.invalidate_layout();
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn action_toggle_danmaku(&mut self, cx: &mut Context<Self>) {
+        let enabled = !self.controller.config().danmaku.enabled;
+        let events = self.controller.set_danmaku_enabled(enabled);
+        self.apply_and_show(events, cx);
+        if enabled {
+            if self.danmaku.comments.is_empty() {
+                self.danmaku.auto_attempted_key = None;
+            }
+            let _ = self.pump_danmaku(cx);
+        } else {
+            self.danmaku.invalidate_layout();
+        }
+        cx.notify();
+    }
+}

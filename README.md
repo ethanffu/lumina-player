@@ -118,7 +118,7 @@ architecture is layered from day one for Windows, macOS and HarmonyOS NEXT.
   current cursor and persist to SQLite. Library tab adds `Name`, `Recent`, `Duration` sort pills
   and a matched-count badge alongside the All/Video/Audio filters, backed by allowlisted SQL
   `ORDER BY` clauses.
-- **Shortcut hardening**: Settings → Shortcuts shows all 57 actions with live chord validation,
+- **Shortcut hardening**: Settings → Shortcuts shows all 59 actions with live chord validation,
   bounded chord interning (max 512 entries, `<= 64` printable ASCII chars) and duplicate-chord
   conflict badges; `find_duplicate_chords` reports conflicts.
 - **Always on top**: EWMH `_NET_WM_STATE_ABOVE` pin toggle on X11 (`T` or the title-bar pin);
@@ -156,7 +156,7 @@ architecture is layered from day one for Windows, macOS and HarmonyOS NEXT.
   `Amber`, `Rose`, `Coral`), HUD opacity presets (`60/75/85/95%`), HUD auto-hide presets
   (`1.5/2.5/4.0/6.0s`) and Mini Player always-on-top switch. A compile-time-checked typed catalog
   (`lumina-ui::i18n`) covers title bar, welcome, HUD, all eight popup menus, context menu,
-  diagnostics, buffering, Mini Player, all five sidebar tabs, all modals and all 57 shortcut
+  diagnostics, buffering, Mini Player, all five sidebar tabs, all modals and all 59 shortcut
   action labels.
 - **Local media library, favorites & global search**: SQLite schema v3 adds `library_folders`,
   `library_items` and `favorites` with automatic v1/v2 → v3 migrations. Library tab (sidebar
@@ -169,6 +169,27 @@ architecture is layered from day one for Windows, macOS and HarmonyOS NEXT.
   Global Search (`Ctrl+F`, title bar or context menu) merges active queue, library, favorites,
   history and saved playlists with category chips and `Up`/`Down`/`Enter`/`Shift+Enter`/`Esc`
   keyboard navigation.
+- **Video auto-crop & manual presets**: `VideoCropMode` (`Off`, `AutoDetect`, `2.35:1`, `16:9`,
+  `4:3`, `Custom { w, h, x, y }`) applied through the labeled `@lumina_crop` libmpv filter so it
+  composes cleanly with `@lumina_hflip`/`@lumina_vflip` and resets per file load. `AutoDetect`
+  runs `cropdetect` and replaces it with the detected numeric crop once metadata arrives. Video
+  menu chips plus `Shift+C` (`cycle_video_crop`) cycle the presets.
+- **A-B clip / GIF / WebP exporter & contact sheets**: the Video menu and stage context menu open
+  an Export Clip modal pre-filled from the active A-B loop or current position ±5 s. Formats:
+  lossless `-c copy` MKV clip, audio-only MKA, animated GIF (`split` + `palettegen`/`paletteuse`),
+  and animated WebP (`libwebp`). The optional `ffmpeg` CLI is auto-detected (with an optional
+  `[export].ffmpeg_path`), exports run on GPUI's background executor with bounded timeout,
+  cooperative cancel and OSD completion/error feedback, writing sanitized collision-free paths
+  under `[export].directory`. Contact sheets (`3x3`, `4x4`, `5x5`) sample evenly spaced frames
+  with ffmpeg and composite a PNG with header info and per-tile timestamps via the `image` crate.
+- **Local danmaku overlay**: parses Bilibili XML (`<d p="time,mode,size,color,...">text</d>`)
+  and simple JSON arrays/objects with UTF-8/GB18030 decoding and XML entity unescaping; auto-loads
+  sidecar `<video-stem>.xml` when enabled, supports a manual picker and drag-and-drop `.xml`, and
+  renders smooth GPUI text with deterministic anti-overlap lane assignment for right-to-left
+  scrolling and top/bottom fixed comments. Persisted `[danmaku]` settings cover opacity
+  (`0.2..=1.0`), font scale, screen region (`TopThird`/`Half`/`Full`), scroll duration and a
+  case-insensitive keyword blocklist; controls live in Settings → Subtitles, the Subtitles/Video
+  menus and `Shift+N` (`toggle_danmaku`). Disabled, empty or paused overlays do zero work.
 
 ## Workspace layout
 
@@ -178,12 +199,15 @@ lumina-player/
 │   ├── lumina-core/          # Pure-Rust platform-agnostic core (no UI/OS deps)
 │   │   ├── src/state/        # snapshot, player_state, controller, tests submodules
 │   │   ├── src/chapters.rs   # smart chapter skip classifier/config/prompt types
+│   │   ├── src/export.rs     # clip/GIF/WebP argv, ffmpeg runner, contact-sheet compositor
+│   │   ├── src/danmaku.rs    # XML/JSON parsing, sidecar discovery, deterministic layout
 │   │   └── backend, playlist, storage, metadata, lyrics, config, stream, library
 │   ├── lumina-backend-mpv/   # libmpv engine (engine/{mod,filters,commands,events,tests}),
 │   │                         # EGL/PBO renderer, SW fallback, thumbnail worker, FrameExchange
 │   ├── lumina-platform/      # MPRIS2, idle inhibit, IPC, portal dialogs, window EWMH, PlatformBridge
 │   ├── lumina-ui/            # GPUI 0.3 + gpui-component 1.0 player view
-│   │   └── src/{controls,modals,player}/  # HUD/title_bar/menus, dialogs/settings*, player view submodules
+│   │   ├── src/danmaku_overlay.rs  # cached layout + GPUI danmaku text overlay
+│   │   └── src/{controls,modals,player}/  # HUD/title_bar/menus, dialogs/settings*/export_clip, player view submodules
 │   └── lumina-app/           # `lumina-player` binary, CLI, packaging metadata
 ├── assets/                   # SVG icon, .desktop entry, AppStream metainfo
 ├── packaging/                # Arch PKGBUILD, AppImage script, packaging orchestrator, Docker
@@ -305,6 +329,8 @@ Environment variables:
 | `Shift+D` | Toggle debanding |
 | `Ctrl+I` | Open Media Info inspector |
 | `G` | Skip active intro/outro chapter (or explicit current match) |
+| `Shift+C` | Cycle video crop (`Off` → `Auto` → `2.35:1` → `16:9` → `4:3`) |
+| `Shift+N` | Toggle local danmaku overlay |
 | `Ctrl+Q` | Quit |
 
 Single left-click on the video/audio stage toggles playback and double-click toggles fullscreen;
@@ -370,6 +396,20 @@ outro_patterns = ["ed", "ending", "outro", "credits", "preview", "next episode",
 format = "png"              # png | jpeg
 # directory = "/path/to/screenshots"  # optional; default ~/Pictures/Lumina Player
 
+[export]
+# directory = "/path/to/exports"      # optional; default ~/Videos/Lumina Player
+# ffmpeg_path = "/usr/bin/ffmpeg"     # optional; auto-detected on PATH
+contact_sheet_grid = "3x3"            # 3x3 | 4x4 | 5x5
+
+[danmaku]
+enabled = false
+auto_discover = true        # sidecar <video-stem>.xml
+opacity = 0.85              # clamped 0.2..=1.0
+font_scale = 1.0            # clamped 0.5..=2.5
+region = "half"             # top_third | half | full
+scroll_duration_secs = 8.0  # clamped 2.0..=20.0
+blocked_keywords = []       # case-insensitive substring blocklist
+
 [appearance]
 language = "system"         # system | en | zh_cn
 theme_mode = "system"       # system | dark | light
@@ -401,9 +441,9 @@ open_settings = "ctrl-,"
 Existing configuration files without the new `seek_thumbnails`, `default_repeat_mode`,
 `window_width`, `window_height`, `[video]` (including `deband`, `interpolation`,
 `active_shaders`, `[[video.shader_presets]]`), `[audio]` (`preferred_languages`), `[screenshots]`,
-`[appearance]`, `[network]`, `[chapter_skip]` or extended `[subtitles]` fields (including
-`preferred_languages`) load with defaults, and out-of-range numeric values are clamped on load.
-All 57 default keybindings are merged with user overrides. User GLSL shaders live in
+`[export]`, `[danmaku]`, `[appearance]`, `[network]`, `[chapter_skip]` or extended `[subtitles]`
+fields (including `preferred_languages`) load with defaults, and out-of-range numeric values are
+clamped on load. All 59 default keybindings are merged with user overrides. User GLSL shaders live in
 `$XDG_CONFIG_HOME/lumina-player/shaders` (`.glsl` / `.hook`, discovered deterministically).
 Screenshots default
 to `~/Pictures/Lumina Player` via the platform Pictures directory, falling back to
@@ -558,7 +598,7 @@ cargo build --release --locked
 The Ubuntu 24.04 CI job installs `rustfmt` + `clippy` and runs the same formatting and clippy
 gates before building release artifacts.
 
-- `lumina-core` (137 unit tests): unit tests covering state machine, auto-advance, resume
+- `lumina-core` (158 unit tests): unit tests covering state machine, auto-advance, resume
   boundaries, storage upserts, queue persistence, v1/v2/v3 → v4 migrations, watch-time
   accumulation/seek filtering, `playback_stats` / `reset_watch_stats`, library folder
   sync/cascade, favorites CRUD, cross-table search, global search merging, `is_favorite` sync,
@@ -568,26 +608,32 @@ gates before building release artifacts.
   presets, queue sort/reverse/deduplicate cursor preservation, all five library sort orders,
   hex color normalization, sleep timer countdown / extend / cancel / Pause vs Quit expiry / EOF
   interception, yt-dlp JSON parsing/options/headers, metadata/artwork/embedded-lyrics extraction,
-  LRC parsing, playlist/discovery, config parsing including all 57 keybindings, chapters, A-B
+  LRC parsing, playlist/discovery, config parsing including all 59 keybindings, chapters, A-B
   loop, bookmarks, video transforms (zoom/pan/rotate/flip/aspect), deinterlace/HDR tone mapping,
-  color adjustments, audio delay/5-band EQ/devices/normalization and screenshot paths.
-- `lumina-backend-mpv` (18 unit tests + 10 headless `ffmpeg`-generated integration tests):
-  filter builders, shader/option helpers, EGL/PBO GPU path, software fallback, resize, pause
-  quiescence, seek, speed, volume/mute, resume offset, EOF, audio-only playback, invalid media,
-  multi-chapter MKV chapter seeking, A-B loop, paused frame stepping, both screenshot modes, video
-  zoom/pan/transforms/deinterlace/tone mapping/adjustments, extended subtitle styling, audio
-  delay/EQ + loudness normalization composition, `RefreshAudioDevices`, live
-  `UpdateNetworkConfig`, thumbnail worker rendering/aspect/cache/shutdown, Phase 6 deband,
-  interpolation, GLSL shader apply/clear + missing-file warning, subtitle visibility, subtitle
-  cue seeking, preferred languages, `MediaStats::{file_format, file_size}`, and clean shutdown.
+  color adjustments, audio delay/5-band EQ/devices/normalization and screenshot paths, video crop
+  mode cycle/sanitization, export argv/filename sanitization, contact-sheet grid/timestamp math
+  and PNG composition, danmaku XML/JSON parsing, XML entity unescaping, GB18030 decoding,
+  blocklist filtering and deterministic lane collision scheduling.
+- `lumina-backend-mpv` (19 unit tests + 12 headless `ffmpeg`-generated integration tests):
+  filter builders, crop filter generation, shader/option helpers, EGL/PBO GPU path, software
+  fallback, resize, pause quiescence, seek, speed, volume/mute, resume offset, EOF, audio-only
+  playback, invalid media, multi-chapter MKV chapter seeking, A-B loop, paused frame stepping,
+  both screenshot modes, video zoom/pan/transforms/deinterlace/tone mapping/adjustments, crop
+  filter rendering/composition with flips, async A-B clip/GIF/WebP export plus cancellation and
+  contact-sheet generation on generated media, extended subtitle styling, audio delay/EQ +
+  loudness normalization composition, `RefreshAudioDevices`, live `UpdateNetworkConfig`,
+  thumbnail worker rendering/aspect/cache/shutdown, Phase 6 deband, interpolation, GLSL shader
+  apply/clear + missing-file warning, subtitle visibility, subtitle cue seeking, preferred
+  languages, `MediaStats::{file_format, file_size}`, and clean shutdown.
 - `lumina-platform`: MPRIS mappings/metadata, IPC round-trip/conflict/stale-socket handling,
   inhibitor lifecycle, always-on-top outcomes.
-- `lumina-ui` (24 unit tests): all 57 keybindings parse/match config and action labels, scoping,
+- `lumina-ui` (25 unit tests): all 59 keybindings parse/match config and action labels, scoping,
   keymap overrides, bounded chord validation, duplicate-chord conflict detection, i18n catalog
   completeness in English and 简体中文, `Language::resolve_from_env`, all six accent palettes and
   HUD opacity clamping, Mini Player window sizing across aspect ratios, OSD expiry, aspect-ratio
   contain math, artwork decoding, context-menu clamping/size estimation and shortcut hint
-  formatting, and Media Info plain-text formatting (including local metadata file-size fallback).
+  formatting, export time parsing, and Media Info plain-text formatting (including local metadata
+  file-size fallback).
 
 ### Manual verification checklist (Linux Wayland, e.g. niri/sway/GNOME)
 
@@ -678,7 +724,7 @@ gates before building release artifacts.
     (`A–Z`, `Z–A`, `Duration`, `Reverse`, `Deduplicate`) and Library sort pills (`Name`, `Recent`,
     `Duration`) with matched-count badge; inspect Stats overlay Deband/Interpolation/GLSL rows and
     context-menu Media Info/Toggle Subtitles/Skip Chapter entries; check Settings → Shortcuts lists
-    all 57 actions with duplicate-chord warning badges and rejects oversized/invalid chords; verify
+    all 59 actions with duplicate-chord warning badges and rejects oversized/invalid chords; verify
     a Phase 1–5 `config.toml` still loads with defaults.
 
 ## License

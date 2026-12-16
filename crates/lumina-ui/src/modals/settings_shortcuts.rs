@@ -59,6 +59,9 @@ pub(crate) const ACTION_LABELS: &[(&str, &str)] = &[
     ("toggle_deband", "Toggle Debanding"),
     ("open_media_info", "Open Media Info"),
     ("skip_chapter", "Skip Intro / Outro Chapter"),
+    // --- Video Crop, Export & Danmaku ---
+    ("cycle_video_crop", "Cycle Video Crop"),
+    ("toggle_danmaku", "Toggle Danmaku"),
 ];
 
 pub(crate) fn render_shortcuts_tab(

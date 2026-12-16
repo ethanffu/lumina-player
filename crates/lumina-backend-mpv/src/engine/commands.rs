@@ -2,15 +2,15 @@ use std::path::Path;
 
 use libmpv2::Mpv;
 use lumina_core::{
-    MediaSource, PlaybackCommand, PlaybackEvent, VideoTransform, clamp_audio_delay, clamp_speed,
-    clamp_volume,
+    MediaSource, PlaybackCommand, PlaybackEvent, VideoCropMode, VideoTransform, clamp_audio_delay,
+    clamp_speed, clamp_volume,
 };
 
 use super::events::refresh_audio_devices;
 use super::filters::{
     apply_audio_eq_filter, apply_audio_norm_filter, apply_color_properties, apply_flip_filters,
-    apply_glsl_shaders, apply_network_options, interpolation_tscale, interpolation_video_sync,
-    take_screenshot,
+    apply_glsl_shaders, apply_network_options, apply_video_crop_filter, interpolation_tscale,
+    interpolation_video_sync, take_screenshot,
 };
 use super::{EngineState, EventHub, Renderer, detect_subtitle_font, set_buffering};
 use crate::frame::FrameExchange;
@@ -90,6 +90,9 @@ pub(super) fn handle_command(
             state.last_stats_at = None;
             state.chapters.clear();
             state.video_transform = VideoTransform::default();
+            // --- Video Crop, Export & Danmaku ---
+            state.video_crop = VideoCropMode::Off;
+            state.auto_crop_pending = false;
             state.audio_delay = 0.0;
 
             let _ = mpv.set_property("pause", false);
@@ -104,6 +107,8 @@ pub(super) fn handle_command(
             let _ = mpv.set_property("ab-loop-b", "no");
             let _ = mpv.command("vf", &["remove", "@lumina_hflip"]);
             let _ = mpv.command("vf", &["remove", "@lumina_vflip"]);
+            // --- Video Crop, Export & Danmaku ---
+            let _ = mpv.command("vf", &["remove", "@lumina_crop"]);
             let _ = mpv.set_property("secondary-sid", "no");
             let _ = mpv.set_property("sid", "auto");
             let _ = mpv.set_property("aid", "auto");
@@ -521,6 +526,16 @@ pub(super) fn handle_command(
                 mpv.set_property("slang", subtitle.as_str()),
                 event_hub,
             );
+        }
+        // --- Video Crop, Export & Danmaku ---
+        PlaybackCommand::SetVideoCrop(mode) => {
+            let mode = mode.sanitized();
+            state.video_crop = mode;
+            state.auto_crop_pending = matches!(mode, VideoCropMode::AutoDetect);
+            apply_video_crop_filter(mpv, mode, event_hub);
+            if state.media_loaded && state.has_video {
+                state.force_redraw = true;
+            }
         }
     }
 }

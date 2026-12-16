@@ -13,10 +13,12 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, RecvTimeoutError};
 use lumina_backend_mpv::{EngineConfig, MpvBackend, RendererKind, ThumbnailService, VideoFrame};
 use lumina_core::{
-    AspectRatio, AudioEqPreset, AudioEqualizer, AudioNormalization, Config, DeinterlaceMode,
-    EofReason, HwDecMode, MediaSource, NetworkConfig, PlaybackBackend, PlaybackCommand,
-    PlaybackEvent, PlaybackStatus, ScreenshotMode, StreamQuality, SubtitleConfig, ToneMappingMode,
-    TrackType, VideoAdjustments, VideoRotation, VideoTransform,
+    AspectRatio, AudioEqPreset, AudioEqualizer, AudioNormalization, Config, ContactSheetGrid,
+    DeinterlaceMode, EofReason, ExportFormat, ExportRequest, HwDecMode, MediaSource, NetworkConfig,
+    PlaybackBackend, PlaybackCommand, PlaybackEvent, PlaybackStatus, ScreenshotMode, StreamQuality,
+    SubtitleConfig, ToneMappingMode, TrackType, VideoAdjustments, VideoCropMode, VideoRotation,
+    VideoTransform, contact_sheet_dimensions, detect_ffmpeg_binary, run_contact_sheet_export,
+    run_ffmpeg_export,
 };
 
 fn init_tracing() {
@@ -1361,4 +1363,190 @@ fn phase6_shaders_enhancements_visibility_sub_seek_languages_and_stats() {
         "unexpected phase 6 command failures: {failures:?}"
     );
     backend.shutdown();
+}
+
+// --- Video Crop, Export & Danmaku ---
+
+#[test]
+fn video_crop_filters_render_and_compose_with_flips() {
+    init_tracing();
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("crop.mp4");
+    generate_test_video(&video);
+
+    let mut engine_config = EngineConfig::from_config(&Config::default());
+    engine_config.initial_viewport = (160, 90);
+    engine_config.force_software_renderer = true;
+    engine_config.hwdec = lumina_core::HwDecMode::Off;
+    let backend = MpvBackend::spawn(engine_config).expect("spawn software backend");
+    let events = backend.subscribe_events();
+    let frame_rx = backend.subscribe_frames();
+    load(&backend, &video, None);
+    let _ = wait_for_event(&events, Duration::from_secs(10), |event| {
+        matches!(event, PlaybackEvent::MediaLoaded(_))
+    })
+    .expect("MediaLoaded");
+    let baseline =
+        wait_for_frame(&backend, &frame_rx, 0, Duration::from_secs(10)).expect("baseline frame");
+    assert_frame_has_content(&baseline, 160, 90);
+
+    backend.send_command(PlaybackCommand::Pause).unwrap();
+    let _ = wait_for_event(&events, Duration::from_secs(5), |event| {
+        matches!(event, PlaybackEvent::StateChanged(PlaybackStatus::Paused))
+    })
+    .expect("paused");
+    std::thread::sleep(Duration::from_millis(200));
+    let before_crop = backend.frames().latest_generation();
+    backend
+        .send_command(PlaybackCommand::SetVideoCrop(VideoCropMode::Custom {
+            w: 160,
+            h: 90,
+            x: 0,
+            y: 0,
+        }))
+        .unwrap();
+    let cropped = wait_for_frame(&backend, &frame_rx, before_crop, Duration::from_secs(5))
+        .expect("frame after custom crop");
+    assert_frame_has_content(&cropped, 160, 90);
+    assert_ne!(
+        baseline.pixels, cropped.pixels,
+        "custom crop should change the rendered content"
+    );
+
+    // Compose crop with horizontal/vertical flips and the ratio presets.
+    backend
+        .send_command(PlaybackCommand::SetVideoTransform(VideoTransform {
+            flip_h: true,
+            flip_v: true,
+            ..VideoTransform::default()
+        }))
+        .unwrap();
+    let before_ratio = backend.frames().latest_generation();
+    backend
+        .send_command(PlaybackCommand::SetVideoCrop(VideoCropMode::Ratio43))
+        .unwrap();
+    let _ = wait_for_frame(&backend, &frame_rx, before_ratio, Duration::from_secs(5))
+        .expect("frame after 4:3 crop with flips");
+    backend
+        .send_command(PlaybackCommand::SetVideoCrop(VideoCropMode::Ratio235))
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::SetVideoCrop(VideoCropMode::Ratio169))
+        .unwrap();
+    let before_auto = backend.frames().latest_generation();
+    backend
+        .send_command(PlaybackCommand::SetVideoCrop(VideoCropMode::AutoDetect))
+        .unwrap();
+    let _ = wait_for_frame(&backend, &frame_rx, before_auto, Duration::from_secs(5))
+        .expect("frame after AutoDetect crop");
+    // Give the engine time to poll cropdetect metadata and replace the filter.
+    std::thread::sleep(Duration::from_millis(350));
+    backend
+        .send_command(PlaybackCommand::SetVideoCrop(VideoCropMode::Off))
+        .unwrap();
+
+    // Crop state resets on the next file load.
+    load(&backend, &video, None);
+    let _ = wait_for_event(&events, Duration::from_secs(10), |event| {
+        matches!(event, PlaybackEvent::MediaLoaded(_))
+    })
+    .expect("MediaLoaded after reload");
+
+    let deadline = Instant::now() + Duration::from_millis(500);
+    let mut failures = Vec::new();
+    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+        match events.recv_timeout(remaining) {
+            Ok(PlaybackEvent::Error(message)) => failures.push(format!("error: {message}")),
+            Ok(PlaybackEvent::Warning(message)) => failures.push(format!("warning: {message}")),
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "unexpected crop command failures: {failures:?}"
+    );
+    backend.shutdown();
+}
+
+#[test]
+fn clip_export_runs_on_generated_media_and_honors_cancellation() {
+    init_tracing();
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("export_source.mp4");
+    generate_test_video(&video);
+    let ffmpeg = detect_ffmpeg_binary(None).expect("ffmpeg binary");
+
+    for format in [
+        ExportFormat::CopyVideo,
+        ExportFormat::AudioOnly,
+        ExportFormat::Gif,
+        ExportFormat::WebP,
+    ] {
+        let output = dir.path().join(format!("clip.{}", format.extension()));
+        let request = ExportRequest {
+            input: video.clone(),
+            output: output.clone(),
+            start_secs: 0.5,
+            end_secs: 1.5,
+            format,
+        };
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        run_ffmpeg_export(&ffmpeg, &request, Duration::from_secs(90), &cancel)
+            .unwrap_or_else(|err| panic!("export {format} failed: {err}"));
+        let bytes = std::fs::read(&output).expect("exported file");
+        assert!(bytes.len() > 100, "{format} output should not be empty");
+        match format {
+            ExportFormat::CopyVideo | ExportFormat::AudioOnly => {
+                assert_eq!(&bytes[..4], &[0x1A, 0x45, 0xDF, 0xA3], "{format} EBML");
+            }
+            ExportFormat::Gif => assert!(&bytes.starts_with(b"GIF8"), "GIF header"),
+            ExportFormat::WebP => {
+                assert_eq!(&bytes[..4], b"RIFF", "WebP RIFF");
+                assert_eq!(&bytes[8..12], b"WEBP", "WebP magic");
+            }
+        }
+    }
+
+    // Pre-cancelled request stops before spawning and leaves no partial file.
+    let cancelled_output = dir.path().join("cancelled.mkv");
+    let request = ExportRequest {
+        input: video.clone(),
+        output: cancelled_output.clone(),
+        start_secs: 0.0,
+        end_secs: 1.0,
+        format: ExportFormat::CopyVideo,
+    };
+    let cancel = std::sync::atomic::AtomicBool::new(true);
+    let err = run_ffmpeg_export(&ffmpeg, &request, Duration::from_secs(10), &cancel).unwrap_err();
+    assert!(matches!(err, lumina_core::ExportError::Cancelled));
+    assert!(!cancelled_output.exists());
+
+    // Contact sheet: sample the generated video into a 3x3 PNG grid.
+    let sheet = dir.path().join("sheet.png");
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    run_contact_sheet_export(
+        &ffmpeg,
+        &video,
+        &sheet,
+        "Generated Sheet",
+        3.0,
+        ContactSheetGrid::ThreeByThree,
+        Duration::from_secs(90),
+        &cancel,
+    )
+    .expect("contact sheet export");
+    let decoded = image::open(&sheet).expect("decode sheet").to_rgba8();
+    assert_eq!(
+        decoded.dimensions(),
+        contact_sheet_dimensions(ContactSheetGrid::ThreeByThree)
+    );
 }

@@ -15,6 +15,8 @@
 pub mod backend;
 pub mod chapters;
 pub mod config;
+pub mod danmaku;
+pub mod export;
 pub mod library;
 pub mod lyrics;
 pub mod metadata;
@@ -30,21 +32,37 @@ pub use backend::{
     MAX_VIDEO_PAN, MAX_VIDEO_ZOOM, MIN_AUDIO_DELAY_SECS, MIN_VIDEO_ADJUSTMENT, MIN_VIDEO_PAN,
     MIN_VIDEO_ZOOM, MediaMetadata, MediaSource, MediaStats, PlaybackBackend, PlaybackCommand,
     PlaybackEvent, PlaybackStatus, ScreenshotFormat, ScreenshotMode, ToneMappingMode, TrackInfo,
-    TrackType, VIDEO_PAN_STEP, VIDEO_ZOOM_STEP, VideoAdjustments, VideoRotation, VideoTransform,
-    clamp_audio_delay, clamp_eq_gain, clamp_speed, clamp_video_adjustment, clamp_video_pan,
-    clamp_video_zoom, clamp_volume, format_duration,
+    TrackType, VIDEO_PAN_STEP, VIDEO_ZOOM_STEP, VideoAdjustments, VideoCropMode, VideoRotation,
+    VideoTransform, clamp_audio_delay, clamp_eq_gain, clamp_speed, clamp_video_adjustment,
+    clamp_video_pan, clamp_video_zoom, clamp_volume, format_duration,
 };
 pub use chapters::{
     ActiveSkipPrompt, ChapterSkipConfig, ChapterSkipKind, DEFAULT_INTRO_PATTERNS,
     DEFAULT_OUTRO_PATTERNS, SkipChapterMode, classify_chapter,
 };
 pub use config::{
-    AccentColor, AppThemeMode, AppearanceConfig, AudioConfig, Config, Language, NetworkConfig,
-    ScreenshotConfig, ShaderPreset, SubtitleConfig, VideoConfig, artwork_cache_dir,
-    bg_opacity_to_mpv_color, cache_audio_artwork, config_file_path, data_dir,
-    default_screenshot_dir, discover_shader_files, is_shader_path, next_screenshot_path,
-    normalize_hex_color, normalize_language_codes, sanitize_screenshot_title, screenshot_dir,
-    screenshot_file_path, screenshot_timestamp, shaders_dir,
+    AccentColor, AppThemeMode, AppearanceConfig, AudioConfig, Config, ExportConfig, Language,
+    NetworkConfig, ScreenshotConfig, ShaderPreset, SubtitleConfig, VideoConfig, artwork_cache_dir,
+    bg_opacity_to_mpv_color, cache_audio_artwork, config_file_path, data_dir, default_export_dir,
+    default_screenshot_dir, discover_shader_files, export_dir, is_shader_path,
+    next_screenshot_path, normalize_hex_color, normalize_language_codes, sanitize_screenshot_title,
+    screenshot_dir, screenshot_file_path, screenshot_timestamp, shaders_dir,
+};
+pub use danmaku::{
+    DANMAKU_BASE_FONT_SIZE, DANMAKU_FIXED_DURATION_SECS, DANMAKU_LANE_GAP, DANMAKU_PADDING,
+    DanmakuComment, DanmakuConfig, DanmakuLayout, DanmakuMode, DanmakuRegion, DanmakuVisual,
+    ScheduledDanmaku, decode_danmaku_bytes, discover_sidecar_danmaku, estimate_danmaku_width,
+    is_danmaku_path, load_danmaku_file, parse_bilibili_xml, parse_danmaku_json, parse_danmaku_str,
+    unescape_xml_entities,
+};
+pub use export::{
+    CONTACT_SHEET_GAP, CONTACT_SHEET_HEADER_HEIGHT, CONTACT_SHEET_LABEL_HEIGHT,
+    CONTACT_SHEET_PADDING, CONTACT_SHEET_TILE_HEIGHT, CONTACT_SHEET_TILE_WIDTH,
+    CONTACT_SHEET_TIMEOUT_SECS, ContactSheetGrid, EXPORT_TIMEOUT_SECS, ExportError, ExportFormat,
+    ExportRequest, build_ffmpeg_args, build_frame_extract_args, compose_contact_sheet_png,
+    contact_sheet_dimensions, contact_sheet_file_path, contact_sheet_timestamps,
+    detect_ffmpeg_binary, export_file_path, run_contact_sheet_export, run_ffmpeg_export,
+    sanitize_export_title,
 };
 pub use library::{
     ExistingMediaFingerprint, MAX_SCAN_DEPTH, MediaKind, ScannedMediaItem, classify_media_path,
