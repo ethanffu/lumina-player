@@ -22,10 +22,11 @@ use crossbeam_channel::{Receiver, Sender, TryRecvError, unbounded};
 use libmpv2::{Format, Mpv, MpvInitializer};
 use libmpv2_sys as sys;
 use lumina_core::{
-    AudioChannelMix, AudioConfig, AudioDeviceInfo, AudioEqualizer, AudioNormalization, ChapterInfo,
-    Config, CoreError, DeinterlaceMode, HwDecMode, MediaStats, NetworkConfig, PlaybackBackend,
-    PlaybackCommand, PlaybackEvent, SubtitleConfig, ToneMappingMode, TrackInfo, VideoAdjustments,
-    VideoConfig, VideoCropMode, VideoTransform, clamp_speed, clamp_volume,
+    AdvancedConfig, AudioChannelMix, AudioConfig, AudioDeviceInfo, AudioEqualizer,
+    AudioNormalization, ChapterInfo, Config, CoreError, DeinterlaceMode, HwDecMode, MediaStats,
+    NetworkConfig, PlaybackBackend, PlaybackCommand, PlaybackEvent, SubtitleConfig,
+    ToneMappingMode, TrackInfo, VideoAdjustments, VideoConfig, VideoCropMode, VideoTransform,
+    clamp_speed, clamp_volume, sanitize_extra_mpv_options,
 };
 // --- Audio Visuals, Tags & Groups ---
 use lumina_core::{AudioAnalysisExchange, MediaSource};
@@ -109,6 +110,8 @@ pub struct EngineConfig {
     pub audio: AudioConfig,
     /// Streaming, yt-dlp, proxy, headers and cache settings.
     pub network: NetworkConfig,
+    /// Advanced extra libmpv option overrides.
+    pub advanced: AdvancedConfig,
     /// Initial offscreen render target size in physical pixels.
     pub initial_viewport: (u32, u32),
     /// Skip EGL and use the software renderer (tests / `LUMINA_RENDERER=sw`).
@@ -135,6 +138,7 @@ impl EngineConfig {
             video: config.video.clone(),
             audio: config.audio.clone(),
             network: config.network.clone(),
+            advanced: config.advanced.clone(),
             initial_viewport: (1280, 720),
             force_software_renderer: force_sw,
         }
@@ -700,6 +704,19 @@ fn configure_mpv(init: &MpvInitializer, config: &EngineConfig) -> Result<(), lib
             // Never log option values or libmpv error text here: proxy URLs
             // and HTTP headers may carry credentials.
             tracing::warn!(option = name, "failed to set libmpv option");
+        }
+    }
+    // --- Library Watch, Grid, Gestures & Tray ---
+    // Apply `[advanced] extra_mpv_options` after managed defaults so allowed
+    // overrides take effect, rejecting blocklisted and unknown options with
+    // non-fatal warnings.
+    let (extra_options, warnings) = sanitize_extra_mpv_options(&config.advanced.extra_mpv_options);
+    for warning in warnings {
+        tracing::warn!(%warning, "extra libmpv option rejected");
+    }
+    for (name, value) in extra_options {
+        if let Err(err) = init.set_option(name.as_str(), value.as_str()) {
+            tracing::warn!(option = %name, %err, "unknown or rejected extra libmpv option");
         }
     }
     Ok(())

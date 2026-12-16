@@ -29,6 +29,14 @@ pub mod mpris;
 #[cfg(target_os = "linux")]
 pub mod window;
 
+// --- Library Watch, Grid, Gestures & Tray ---
+#[cfg(target_os = "linux")]
+pub mod notify_desktop;
+#[cfg(target_os = "linux")]
+pub mod tray;
+#[cfg(target_os = "linux")]
+pub mod watcher;
+
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
@@ -58,6 +66,11 @@ pub enum PlatformCommand {
     },
     Raise,
     Quit,
+    // --- Library Watch, Grid, Gestures & Tray ---
+    /// A watched library folder changed on disk (debounced).
+    LibraryFolderChanged(std::path::PathBuf),
+    /// Toggle window visibility from the system tray (Show / Hide).
+    ToggleWindow,
 }
 
 /// MPRIS-style loop status.
@@ -118,6 +131,13 @@ pub struct PlatformBridge {
     last_mpris_push: Option<Instant>,
     #[cfg(target_os = "linux")]
     inhibit_active: bool,
+    // --- Library Watch, Grid, Gestures & Tray ---
+    #[cfg(target_os = "linux")]
+    library_watcher: Option<watcher::LibraryWatcher>,
+    #[cfg(target_os = "linux")]
+    tray: Option<tray::TrayService>,
+    #[cfg(target_os = "linux")]
+    notifier: Option<notify_desktop::DesktopNotifier>,
 }
 
 impl PlatformBridge {
@@ -136,6 +156,9 @@ impl PlatformBridge {
                 }
             };
             let inhibitor = Some(inhibit::Inhibitor::start());
+            let library_watcher = Some(watcher::LibraryWatcher::start(sender.clone()));
+            let tray = Some(tray::TrayService::start(sender.clone()));
+            let notifier = Some(notify_desktop::DesktopNotifier::start());
             Self {
                 commands,
                 sender,
@@ -144,6 +167,9 @@ impl PlatformBridge {
                 last_mpris: None,
                 last_mpris_push: None,
                 inhibit_active: false,
+                library_watcher,
+                tray,
+                notifier,
             }
         }
         #[cfg(not(target_os = "linux"))]
@@ -209,6 +235,29 @@ impl PlatformBridge {
         }
     }
 
+    // --- Library Watch, Grid, Gestures & Tray ---
+    /// Update the recursively watched library folders.
+    pub fn watch_library_folders(&self, folders: Vec<std::path::PathBuf>) {
+        #[cfg(target_os = "linux")]
+        if let Some(watcher) = &self.library_watcher {
+            watcher.set_folders(folders);
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = folders;
+    }
+
+    /// Send a track-change desktop notification (no-op without a session bus).
+    pub fn notify_track_change(&self, title: &str, artist: Option<&str>, album: Option<&str>) {
+        #[cfg(target_os = "linux")]
+        if let Some(notifier) = &self.notifier {
+            notifier.notify(notify_desktop::format_track_notification(
+                title, artist, album,
+            ));
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = (title, artist, album);
+    }
+
     /// Stop background integration threads and release D-Bus resources.
     pub fn shutdown(&mut self) {
         #[cfg(target_os = "linux")]
@@ -218,6 +267,16 @@ impl PlatformBridge {
             }
             if let Some(mpris) = &mut self.mpris {
                 mpris.shutdown();
+            }
+            // --- Library Watch, Grid, Gestures & Tray ---
+            if let Some(watcher) = &mut self.library_watcher {
+                watcher.shutdown();
+            }
+            if let Some(tray) = &mut self.tray {
+                tray.shutdown();
+            }
+            if let Some(notifier) = &mut self.notifier {
+                notifier.shutdown();
             }
             self.inhibit_active = false;
         }

@@ -24,6 +24,7 @@ impl PlayerView {
             (&self.favorites_filter, Key::SearchFavoritesPlaceholder),
             // --- Subtitle Study Tools ---
             (&self.transcript_filter, Key::TranscriptSearchPlaceholder),
+            (&self.library_tag_input, Key::LibraryTagPlaceholder),
         ];
         for (input, key) in filters {
             let placeholder = i18n::translate(locale, key);
@@ -88,6 +89,10 @@ impl PlayerView {
                         ),
                         (&modal.preferred_audio_input, "ja,zh,en"),
                         (&modal.preferred_subtitle_input, "zh,chs,chi,sc,en"),
+                        (
+                            &modal.extra_mpv_options_input,
+                            i18n::translate(locale, Key::SettingsExtraMpvOptionsPlaceholder),
+                        ),
                     ];
                     for (input, placeholder) in updates {
                         let placeholder = placeholder.to_string();
@@ -173,14 +178,35 @@ impl PlayerView {
     }
 
     pub(crate) fn reload_library(&mut self, cx: &mut Context<Self>) {
-        let _ = cx;
-        self.library_folders = self.controller.library_folders();
+        let folders = self.controller.library_folders();
         let query = self.library_filter.read(cx).value().trim().to_string();
-        self.library_items = self.controller.library_items_sorted(
+        let (tags, watched_uris, progress, item_tags) = {
+            let db = self.controller.db();
+            (
+                db.list_tags().unwrap_or_default(),
+                db.watched_uris().unwrap_or_default(),
+                db.playback_progress_by_uri().unwrap_or_default(),
+                db.all_media_tags().unwrap_or_default(),
+            )
+        };
+        let items = self.controller.library_items_sorted(
             self.library_kind_filter,
             &query,
             self.library_sort,
         );
+        let filtered = crate::library_grid::filter_library_items(
+            &items,
+            self.library_grid.watched_filter,
+            self.library_grid.selected_tag.as_deref(),
+            &item_tags,
+            &watched_uris,
+        );
+        self.library_folders = folders;
+        self.library_tags = tags;
+        self.library_watched_uris = watched_uris;
+        self.library_progress = progress;
+        self.library_item_tags = item_tags;
+        self.library_items = filtered;
         self.library_dirty = false;
     }
 
@@ -993,7 +1019,11 @@ impl PlayerView {
             dirty = true;
         }
 
+        // 8b. Library poster grid thumbnails and eviction.
+        self.pump_library_grid(window, cx);
+
         // 9. Mirror state to OS integrations (MPRIS2 / idle inhibitor).
+        self.sync_library_watcher();
         if let Some(platform) = &mut self.platform {
             let artist = self
                 .audio_metadata
@@ -1004,8 +1034,30 @@ impl PlayerView {
                 .as_ref()
                 .and_then(|meta| meta.album.as_deref());
             let art_url = self.art_url.as_deref();
+            let snapshot = self.controller.snapshot().clone();
+            if self.controller.config().desktop_notifications {
+                let current_key = snapshot
+                    .source
+                    .as_ref()
+                    .map(|source| format!("{}\0{}", source.storage_uri(), snapshot.title.trim()));
+                if current_key.is_some() && current_key != self.last_notified_source {
+                    self.last_notified_source = current_key;
+                    let title = if snapshot.title.trim().is_empty() {
+                        snapshot
+                            .source
+                            .as_ref()
+                            .map(MediaSource::display_name)
+                            .unwrap_or_default()
+                    } else {
+                        snapshot.title.clone()
+                    };
+                    platform.notify_track_change(&title, artist, album);
+                }
+            } else {
+                self.last_notified_source = None;
+            }
             platform.update(
-                self.controller.snapshot(),
+                &snapshot,
                 self.controller.playlist(),
                 artist,
                 album,
@@ -1016,6 +1068,26 @@ impl PlayerView {
         if dirty {
             cx.notify();
         }
+    }
+
+    /// Keep the recursive library watcher in sync with config + folders.
+    pub(crate) fn sync_library_watcher(&mut self) {
+        let folders: Vec<PathBuf> = if self.controller.config().library_auto_watch {
+            self.controller
+                .library_folders()
+                .into_iter()
+                .map(|folder| PathBuf::from(folder.path))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if folders == self.last_watched_folders {
+            return;
+        }
+        if let Some(platform) = &self.platform {
+            platform.watch_library_folders(folders.clone());
+        }
+        self.last_watched_folders = folders;
     }
 
     /// Apply a command originating from the desktop (MPRIS2, IPC).
@@ -1030,6 +1102,39 @@ impl PlayerView {
             window.remove_window();
             cx.quit();
             return;
+        }
+        // --- Library Watch, Grid, Gestures & Tray ---
+        match command {
+            PlatformCommand::LibraryFolderChanged(path) => {
+                if !self.controller.config().library_auto_watch {
+                    return;
+                }
+                let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                let target = self
+                    .controller
+                    .library_folders()
+                    .into_iter()
+                    .find(|folder| {
+                        let folder_path = PathBuf::from(&folder.path);
+                        folder_path == path
+                            || folder_path == canonical
+                            || canonical.starts_with(&folder_path)
+                            || path.starts_with(&folder_path)
+                    });
+                if let Some(folder) = target {
+                    if !self.library_scanning {
+                        self.rescan_library_folder(folder.id, cx);
+                    }
+                    self.library_dirty = true;
+                    cx.notify();
+                }
+                return;
+            }
+            PlatformCommand::ToggleWindow => {
+                self.toggle_window_visibility(window, cx);
+                return;
+            }
+            _ => {}
         }
         let repeat = self.controller.snapshot().repeat_mode;
         let events = match command {
@@ -1092,6 +1197,9 @@ impl PlayerView {
                 Vec::new()
             }
             PlatformCommand::Quit => unreachable!("handled above"),
+            PlatformCommand::LibraryFolderChanged(_) | PlatformCommand::ToggleWindow => {
+                unreachable!("handled above")
+            }
         };
         self.apply_and_show(events, cx);
     }
@@ -1276,6 +1384,9 @@ impl PlayerView {
             if let Some(previous) = self.audio_artwork.take() {
                 let _ = window.drop_image(previous);
             }
+            self.library_grid.shutdown(Some(window));
+        } else {
+            self.library_grid.shutdown(None);
         }
         // --- Video Crop, Export & Danmaku ---
         if let Some(cancel) = self.active_export_cancel.take() {

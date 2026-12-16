@@ -17,6 +17,7 @@ use lumina_core::{
 };
 
 use crate::i18n::{self, Key, Locale, repeat_label};
+use crate::library_grid;
 use crate::modals::PlaylistNamePurpose;
 use crate::player::PlayerView;
 use crate::theme;
@@ -66,17 +67,17 @@ pub enum SidebarTab {
     Transcript,
 }
 
-struct SidebarPalette {
-    bg: Hsla,
-    fg: Hsla,
-    border: Hsla,
-    accent: Hsla,
-    accent_soft: Hsla,
-    accent_fg: Hsla,
-    muted_fg: Hsla,
-    hover: Hsla,
-    subtle: Hsla,
-    menu_bg: Hsla,
+pub(crate) struct SidebarPalette {
+    pub(crate) bg: Hsla,
+    pub(crate) fg: Hsla,
+    pub(crate) border: Hsla,
+    pub(crate) accent: Hsla,
+    pub(crate) accent_soft: Hsla,
+    pub(crate) accent_fg: Hsla,
+    pub(crate) muted_fg: Hsla,
+    pub(crate) hover: Hsla,
+    pub(crate) subtle: Hsla,
+    pub(crate) menu_bg: Hsla,
 }
 
 fn palette(view: &PlayerView, cx: &Context<PlayerView>) -> SidebarPalette {
@@ -1434,6 +1435,9 @@ fn render_library_tab(
                         .child(locale.fmt(Key::LibraryMatchedCount, &[&items.len().to_string()])),
                 ),
         )
+        .child(library_grid::render_library_filter_controls(
+            view, colors, cx,
+        ))
         .child(Input::new(&view.library_filter).small().cleanable(true));
 
     let content: AnyElement = if total_folders == 0 {
@@ -1448,6 +1452,8 @@ fn render_library_tab(
             i18n::translate(locale, Key::LibraryNoItemsHint),
             colors,
         )
+    } else if view.library_grid.mode == library_grid::LibraryViewMode::Grid {
+        library_grid::render_library_grid(view, colors, cx)
     } else if view.library_grouping != crate::library_groups::LibraryGrouping::Items {
         // --- Audio Visuals, Tags & Groups ---
         crate::library_groups::render_grouped_library(view, &items, cx)

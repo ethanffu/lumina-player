@@ -3638,6 +3638,7 @@ dependencies = [
  "crossbeam-channel",
  "lumina-core",
  "mpris-server",
+ "notify",
  "parking_lot",
  "raw-window-handle",
  "rfd",

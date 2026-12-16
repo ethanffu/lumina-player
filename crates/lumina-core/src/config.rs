@@ -71,6 +71,12 @@ pub fn artwork_cache_dir() -> PathBuf {
     data_dir().join("artwork-cache")
 }
 
+// --- Library Watch, Grid, Gestures & Tray ---
+/// Directory holding cached library poster / cover thumbnails.
+pub fn thumb_cache_dir() -> PathBuf {
+    data_dir().join("thumb-cache")
+}
+
 /// Directory holding user GLSL shaders and shader hooks.
 pub fn shaders_dir() -> PathBuf {
     config_dir().join("shaders")
@@ -678,6 +684,10 @@ pub struct AppearanceConfig {
     /// Derive the audio-view backdrop gradient from cover artwork colors.
     #[serde(default = "default_true")]
     pub dynamic_audio_backdrop: bool,
+    // --- Library Watch, Grid, Gestures & Tray ---
+    /// Hide the window to the system tray instead of quitting on close.
+    #[serde(default)]
+    pub close_to_tray: bool,
 }
 
 impl Default for AppearanceConfig {
@@ -692,6 +702,8 @@ impl Default for AppearanceConfig {
             // --- Audio Visuals, Tags & Groups ---
             visualizer_mode: VisualizerMode::SpectrumBars,
             dynamic_audio_backdrop: true,
+            // --- Library Watch, Grid, Gestures & Tray ---
+            close_to_tray: false,
         }
     }
 }
@@ -1004,6 +1016,128 @@ pub fn clamp_hold_speed(speed: f64) -> f64 {
     (clamped * 100.0).round() / 100.0
 }
 
+// --- Library Watch, Grid, Gestures & Tray ---
+/// Stage gesture preference toggles stored under `[input]` in `config.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InputConfig {
+    /// Horizontal scroll / two-finger swipe seeking on the stage.
+    pub swipe_seek: bool,
+    /// Ctrl+scroll and pinch-to-zoom video zoom.
+    pub pinch_zoom: bool,
+    /// Right-button drag gestures (left-half brightness, right-half volume,
+    /// horizontal seek) with a drag threshold that preserves right-click.
+    pub right_drag_gestures: bool,
+}
+
+impl Default for InputConfig {
+    fn default() -> Self {
+        Self {
+            swipe_seek: true,
+            pinch_zoom: true,
+            right_drag_gestures: true,
+        }
+    }
+}
+
+/// Core libmpv options managed by Lumina Player that user `[advanced]`
+/// overrides must not replace.
+pub const BLOCKED_MPV_OPTIONS: [&str; 6] = [
+    "vo",
+    "vid",
+    "idle",
+    "keep-open",
+    "osc",
+    "input-default-bindings",
+];
+
+/// True when `name` is a managed option protected by the safety blocklist.
+pub fn is_blocked_mpv_option(name: &str) -> bool {
+    let normalized = name.trim().trim_start_matches("--").to_ascii_lowercase();
+    BLOCKED_MPV_OPTIONS
+        .iter()
+        .any(|blocked| *blocked == normalized)
+}
+
+/// Split configured extra mpv options into accepted entries and warning
+/// messages for blocked/empty keys. The original map is left intact so the
+/// engine can emit non-fatal warnings for rejected startup options.
+pub fn sanitize_extra_mpv_options(
+    options: &BTreeMap<String, String>,
+) -> (BTreeMap<String, String>, Vec<String>) {
+    let mut accepted = BTreeMap::new();
+    let mut warnings = Vec::new();
+    for (raw_name, raw_value) in options {
+        let name = raw_name.trim().trim_start_matches("--").trim();
+        if name.is_empty() {
+            warnings.push("ignoring empty extra mpv option name".to_string());
+            continue;
+        }
+        if is_blocked_mpv_option(name) {
+            warnings.push(format!("blocked managed mpv option '{name}' ignored"));
+            continue;
+        }
+        accepted.insert(name.to_string(), raw_value.trim().to_string());
+    }
+    (accepted, warnings)
+}
+
+/// Parse newline- or semicolon-separated `key = value` extra mpv options for
+/// the Settings editor.
+pub fn parse_extra_mpv_options(raw: &str) -> BTreeMap<String, String> {
+    let mut options = BTreeMap::new();
+    for chunk in raw.split(['\n', ';']) {
+        let line = chunk.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((name, value)) = line.split_once('=') {
+            let name = name.trim();
+            let value = value.trim();
+            if !name.is_empty() {
+                options.insert(name.to_string(), value.to_string());
+            }
+        }
+    }
+    options
+}
+
+/// Format extra mpv options for editing in Settings → Playback.
+pub fn format_extra_mpv_options(options: &BTreeMap<String, String>) -> String {
+    options
+        .iter()
+        .map(|(name, value)| format!("{name} = {value}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Advanced playback overrides stored under `[advanced]` in `config.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AdvancedConfig {
+    /// Extra libmpv options applied at startup (blocklisted options rejected).
+    pub extra_mpv_options: BTreeMap<String, String>,
+}
+
+impl AdvancedConfig {
+    /// Trim option names/values; blocked entries are retained so startup can
+    /// report a non-fatal rejection warning.
+    pub fn validate(&mut self) {
+        self.extra_mpv_options = self
+            .extra_mpv_options
+            .iter()
+            .filter_map(|(name, value)| {
+                let name = name.trim().trim_start_matches("--").trim();
+                if name.is_empty() {
+                    None
+                } else {
+                    Some((name.to_string(), value.trim().to_string()))
+                }
+            })
+            .collect();
+    }
+}
+
 /// User configuration loaded from `config.toml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -1067,6 +1201,19 @@ pub struct Config {
     /// Temporary speed applied while Space is held (`1.25..=4.0`).
     #[serde(default = "default_hold_speed")]
     pub hold_speed: f64,
+    // --- Library Watch, Grid, Gestures & Tray ---
+    /// Automatically rescan watched library folders when media files change.
+    #[serde(default = "default_true")]
+    pub library_auto_watch: bool,
+    /// Send a desktop notification when the track changes.
+    #[serde(default)]
+    pub desktop_notifications: bool,
+    /// Trackpad / mouse gesture toggles.
+    #[serde(default)]
+    pub input: InputConfig,
+    /// Advanced libmpv option overrides.
+    #[serde(default)]
+    pub advanced: AdvancedConfig,
 }
 
 impl Default for Config {
@@ -1096,6 +1243,11 @@ impl Default for Config {
             profiles: Vec::new(),
             hold_space_2x: true,
             hold_speed: DEFAULT_HOLD_SPEED,
+            // --- Library Watch, Grid, Gestures & Tray ---
+            library_auto_watch: true,
+            desktop_notifications: false,
+            input: InputConfig::default(),
+            advanced: AdvancedConfig::default(),
         }
     }
 }
@@ -1261,6 +1413,8 @@ impl Config {
         self.profiles.retain(|profile| {
             !profile.name.is_empty() && seen_names.insert(profile.name.to_lowercase())
         });
+        // --- Library Watch, Grid, Gestures & Tray ---
+        self.advanced.validate();
         debug_assert!((MIN_SPEED..=MAX_SPEED).contains(&self.speed));
         debug_assert!((MIN_VOLUME..=MAX_VOLUME).contains(&self.volume));
         debug_assert!((MIN_HOLD_SPEED..=MAX_HOLD_SPEED).contains(&self.hold_speed));
@@ -2231,5 +2385,104 @@ mod tests {
         assert!(!reparsed.auto_profiles_enabled);
         assert_eq!(reparsed.hold_speed, 2.5);
         assert_eq!(reparsed.profiles.len(), 3);
+    }
+
+    #[test]
+    fn library_watch_input_tray_and_advanced_config_defaults_and_round_trip() {
+        let defaults = Config::default();
+        assert!(defaults.library_auto_watch);
+        assert!(!defaults.desktop_notifications);
+        assert!(!defaults.appearance.close_to_tray);
+        assert!(defaults.input.swipe_seek);
+        assert!(defaults.input.pinch_zoom);
+        assert!(defaults.input.right_drag_gestures);
+        assert!(defaults.advanced.extra_mpv_options.is_empty());
+
+        let text = r#"
+            library_auto_watch = false
+            desktop_notifications = true
+
+            [appearance]
+            close_to_tray = true
+
+            [input]
+            swipe_seek = false
+            pinch_zoom = false
+            right_drag_gestures = false
+
+            [advanced.extra_mpv_options]
+            "volume-max" = "200"
+            "vo" = "gpu"
+        "#;
+        let config = Config::from_toml_str(text).unwrap();
+        assert!(!config.library_auto_watch);
+        assert!(config.desktop_notifications);
+        assert!(config.appearance.close_to_tray);
+        assert!(!config.input.swipe_seek);
+        assert!(!config.input.pinch_zoom);
+        assert!(!config.input.right_drag_gestures);
+        assert_eq!(
+            config
+                .advanced
+                .extra_mpv_options
+                .get("volume-max")
+                .map(String::as_str),
+            Some("200")
+        );
+        // Maybe + other core-managed options remain blocked; blocked entries are
+        // preserved in config for a non-fatal startup warning.
+        assert!(config.advanced.extra_mpv_options.contains_key("vo"));
+        let serialized = config.to_toml_string().unwrap();
+        let reparsed = Config::from_toml_str(&serialized).unwrap();
+        assert_eq!(config, reparsed);
+
+        // Legacy configs without the new blocks load with defaults.
+        let legacy = Config::from_toml_str("volume = 50.0").unwrap();
+        assert!(legacy.library_auto_watch);
+        assert!(!legacy.desktop_notifications);
+        assert!(!legacy.appearance.close_to_tray);
+        assert_eq!(legacy.input, InputConfig::default());
+        assert!(legacy.advanced.extra_mpv_options.is_empty());
+    }
+
+    #[test]
+    fn extra_mpv_option_blocklist_and_editor_helpers() {
+        for blocked in [
+            "vo",
+            "VID",
+            " idle ",
+            "keep-open",
+            "--osc",
+            "input-default-bindings",
+        ] {
+            assert!(
+                is_blocked_mpv_option(blocked),
+                "{blocked} should be blocked"
+            );
+        }
+        assert!(!is_blocked_mpv_option("volume-max"));
+        assert!(!is_blocked_mpv_option("hwdec"));
+
+        let mut options = BTreeMap::new();
+        options.insert("volume-max".to_string(), " 180 ".to_string());
+        options.insert("vo".to_string(), "gpu".to_string());
+        options.insert("--osc".to_string(), "yes".to_string());
+        options.insert("".to_string(), "x".to_string());
+        options.insert("keep-open".to_string(), "no".to_string());
+        let (accepted, warnings) = sanitize_extra_mpv_options(&options);
+        assert_eq!(accepted.len(), 1);
+        assert_eq!(accepted.get("volume-max").map(String::as_str), Some("180"));
+        assert_eq!(warnings.len(), 4);
+        assert!(warnings.iter().any(|warning| warning.contains("vo")));
+        assert!(warnings.iter().any(|warning| warning.contains("keep-open")));
+
+        let parsed =
+            parse_extra_mpv_options("volume-max = 170\n# comment\nhwdec=auto-safe;bad line");
+        assert_eq!(parsed.get("volume-max").map(String::as_str), Some("170"));
+        assert_eq!(parsed.get("hwdec").map(String::as_str), Some("auto-safe"));
+        assert_eq!(parsed.len(), 2);
+        let formatted = format_extra_mpv_options(&parsed);
+        assert!(formatted.contains("volume-max = 170"));
+        assert_eq!(parse_extra_mpv_options(&formatted), parsed);
     }
 }

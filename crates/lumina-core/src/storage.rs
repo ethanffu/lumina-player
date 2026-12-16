@@ -21,9 +21,10 @@ pub(crate) const SAVED_QUEUE_NAME: &str = "__lumina_saved_queue__";
 const QUEUE_CURSOR_KEY: &str = "saved_queue.current_index";
 /// Current schema version stored in `PRAGMA user_version`.
 ///
-/// Subtitle study tools bump this to 5 with additive columns only; if a rebase
-/// later bumps it again the column-presence helper keeps migration lossless.
-const SCHEMA_VERSION: i64 = 5;
+/// v5 adds the subtitle study bookmark segment columns; v6 adds `media_tags`
+/// from the library-watch/grid branch. Both migrations are idempotent and
+/// preserve data from v1–v4.
+const SCHEMA_VERSION: i64 = 6;
 
 /// Persisted resume data for a media source.
 #[derive(Debug, Clone, PartialEq)]
@@ -250,6 +251,29 @@ pub fn ensure_bookmark_segment_columns(conn: &Connection) -> Result<(), CoreErro
     Ok(())
 }
 
+// --- Library Watch, Grid, Gestures & Tray ---
+/// Idempotently create the `media_tags` table and lookup index. Safe to call
+/// on every startup, including after parallel schema migrations.
+pub fn ensure_media_tags_table(conn: &Connection) -> Result<(), CoreError> {
+    conn.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS media_tags (
+            uri TEXT NOT NULL,
+            tag TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            PRIMARY KEY (uri, tag)
+        );
+        CREATE INDEX IF NOT EXISTS idx_media_tags_tag
+            ON media_tags(tag, created_at);
+        "#,
+    )?;
+    Ok(())
+}
+
+fn normalize_media_tag(tag: &str) -> String {
+    tag.trim().trim_start_matches('#').trim().to_string()
+}
+
 /// Handle to the SQLite library database (`$XDG_DATA_HOME/lumina-player/library.db`).
 pub struct LibraryDb {
     conn: Connection,
@@ -404,10 +428,11 @@ impl LibraryDb {
         // Unconditional column-presence migration: safe even if a parallel
         // branch already added the columns or a rebase bumps SCHEMA_VERSION.
         ensure_bookmark_segment_columns(&self.conn)?;
+        // --- Library Watch, Grid, Gestures & Tray ---
+        ensure_media_tags_table(&self.conn)?;
         if version < SCHEMA_VERSION {
-            // Additive v5 migration; rebasing can bump this version cleanly
-            // without data loss because all changes are column additions.
-            self.conn.execute_batch("PRAGMA user_version = 5;")?;
+            self.conn
+                .execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
         }
         Ok(())
     }
@@ -1091,6 +1116,155 @@ impl LibraryDb {
         self.conn
             .execute("DELETE FROM bookmarks WHERE uri = ?1", params![uri])?;
         Ok(())
+    }
+
+    // ------------------------------------------------------------------
+    // Custom media tags & watched state (Library Watch, Grid, Gestures & Tray)
+    // ------------------------------------------------------------------
+
+    /// Add a custom tag to `uri`. Returns `true` when a new tag row was added.
+    pub fn add_tag(&self, uri: &str, tag: &str) -> Result<bool, CoreError> {
+        let uri = uri.trim();
+        let tag = normalize_media_tag(tag);
+        if uri.is_empty() || tag.is_empty() {
+            return Ok(false);
+        }
+        let changed = self.conn.execute(
+            "INSERT OR IGNORE INTO media_tags (uri, tag, created_at) VALUES (?1, ?2, ?3)",
+            params![uri, tag, now_millis()],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Remove a custom tag from `uri`. Returns `true` when a row was removed.
+    pub fn remove_tag(&self, uri: &str, tag: &str) -> Result<bool, CoreError> {
+        let uri = uri.trim();
+        let tag = normalize_media_tag(tag);
+        if uri.is_empty() || tag.is_empty() {
+            return Ok(false);
+        }
+        let changed = self.conn.execute(
+            "DELETE FROM media_tags WHERE uri = ?1 AND tag = ?2",
+            params![uri, tag],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// List all distinct tags, alphabetically.
+    pub fn list_tags(&self) -> Result<Vec<String>, CoreError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT DISTINCT tag FROM media_tags ORDER BY lower(tag) ASC, tag ASC")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// List tags attached to a specific media URI.
+    pub fn tags_for_uri(&self, uri: &str) -> Result<Vec<String>, CoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT tag FROM media_tags WHERE uri = ?1 ORDER BY lower(tag) ASC, tag ASC",
+        )?;
+        let rows = stmt.query_map(params![uri], |row| row.get::<_, String>(0))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Map every tagged URI to its sorted tag list (for grid rendering).
+    pub fn all_media_tags(&self) -> Result<HashMap<String, Vec<String>>, CoreError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT uri, tag FROM media_tags ORDER BY uri ASC, lower(tag) ASC, tag ASC")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut map: HashMap<String, Vec<String>> = HashMap::new();
+        for row in rows {
+            let (uri, tag) = row?;
+            map.entry(uri).or_default().push(tag);
+        }
+        Ok(map)
+    }
+
+    /// List indexed library items carrying `tag`.
+    pub fn library_items_by_tag(&self, tag: &str) -> Result<Vec<LibraryItem>, CoreError> {
+        let tag = normalize_media_tag(tag);
+        if tag.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT i.id, i.folder_id, i.uri, i.title, i.artist, i.album,
+                   i.media_kind, i.duration_secs, i.file_size, i.modified_at,
+                   i.scanned_at
+            FROM library_items i
+            INNER JOIN media_tags t ON t.uri = i.uri
+            WHERE lower(t.tag) = lower(?1)
+            ORDER BY lower(i.title) ASC, i.id ASC
+            "#,
+        )?;
+        let rows = stmt.query_map(params![tag], |row| {
+            let media_kind: String = row.get(6)?;
+            let file_size: Option<i64> = row.get(8)?;
+            Ok(LibraryItem {
+                id: row.get(0)?,
+                folder_id: row.get(1)?,
+                uri: row.get(2)?,
+                title: row.get(3)?,
+                artist: row.get(4)?,
+                album: row.get(5)?,
+                media_kind: MediaKind::from_db_str(&media_kind),
+                duration_secs: row.get(7)?,
+                file_size: file_size.and_then(|value| u64::try_from(value).ok()),
+                modified_at: row.get(9)?,
+                scanned_at: row.get(10)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// True when `uri` has been watched to at least 90% in playback history.
+    pub fn is_watched(&self, uri: &str) -> Result<bool, CoreError> {
+        let progress: Option<f64> = self
+            .conn
+            .query_row(
+                "SELECT CASE WHEN duration_secs > 0.0 \
+                 THEN (last_position_secs / duration_secs) ELSE 0.0 END \
+                 FROM playback_history WHERE uri = ?1",
+                params![uri],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(progress.is_some_and(|value| value.is_finite() && value >= 0.9))
+    }
+
+    /// URIs whose playback history progress is at least 90%.
+    pub fn watched_uris(&self) -> Result<HashSet<String>, CoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT uri FROM playback_history \
+             WHERE duration_secs > 0.0 AND last_position_secs > 0.0 \
+               AND (last_position_secs / duration_secs) >= 0.9",
+        )?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        Ok(rows.collect::<Result<HashSet<_>, _>>()?)
+    }
+
+    /// Progress fractions (`0.0..=1.0`) for any media with playback history.
+    pub fn playback_progress_by_uri(&self) -> Result<HashMap<String, f32>, CoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT uri, CASE WHEN duration_secs > 0.0 \
+             THEN MIN(1.0, MAX(0.0, last_position_secs / duration_secs)) ELSE 0.0 END \
+             FROM playback_history",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?))
+        })?;
+        let mut map = HashMap::new();
+        for row in rows {
+            let (uri, progress) = row?;
+            if progress.is_finite() && progress > 0.0 {
+                map.insert(uri, progress.clamp(0.0, 1.0) as f32);
+            }
+        }
+        Ok(map)
     }
 
     // ------------------------------------------------------------------
@@ -2707,5 +2881,116 @@ mod tests {
         let limited = db.recent_in_progress(1).unwrap();
         assert_eq!(limited.len(), 1);
         assert_eq!(limited[0].uri, "/d.mp4");
+    }
+
+    #[test]
+    fn schema_v4_migrates_to_v6_and_media_tags_helper_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.db");
+        {
+            let db = LibraryDb::open(&path).unwrap();
+            db.record_play("/media/movie.mp4", "Movie", 100.0).unwrap();
+            db.conn
+                .execute_batch("DROP TABLE media_tags; PRAGMA user_version = 4;")
+                .unwrap();
+        }
+        let db = LibraryDb::open(&path).unwrap();
+        let version: i64 = db
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        // v4 data preserved and the table exists.
+        assert_eq!(db.history(10).unwrap().len(), 1);
+        db.add_tag("/media/movie.mp4", "favorite").unwrap();
+        // Calling the helper repeatedly is safe.
+        ensure_media_tags_table(&db.conn).unwrap();
+        ensure_media_tags_table(&db.conn).unwrap();
+        assert_eq!(
+            db.tags_for_uri("/media/movie.mp4").unwrap(),
+            vec!["favorite"]
+        );
+        drop(db);
+        // Reopening an already-migrated database stays at the current schema version.
+        let reopened = LibraryDb::open(&path).unwrap();
+        let version: i64 = reopened
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        assert_eq!(
+            reopened.tags_for_uri("/media/movie.mp4").unwrap(),
+            vec!["favorite"]
+        );
+    }
+
+    #[test]
+    fn media_tag_crud_filtering_and_watched_state() {
+        let db = LibraryDb::open_in_memory().unwrap();
+        let folder = db.add_library_folder("/media/tags").unwrap();
+        let video = scanned_item("/media/tags/a.mp4", "Alpha", MediaKind::Video);
+        let audio = scanned_item("/media/tags/b.flac", "Beta", MediaKind::Audio);
+        db.sync_folder_items(folder.id, &[video, audio]).unwrap();
+
+        assert!(db.add_tag("/media/tags/a.mp4", " #favorite ").unwrap());
+        assert!(!db.add_tag("/media/tags/a.mp4", "favorite").unwrap());
+        assert!(db.add_tag("/media/tags/a.mp4", "Anime").unwrap());
+        assert!(db.add_tag("/media/tags/b.flac", "favorite").unwrap());
+        assert!(!db.add_tag("", "empty").unwrap());
+        assert!(!db.add_tag("/media/tags/a.mp4", "  ").unwrap());
+
+        assert_eq!(db.list_tags().unwrap(), vec!["Anime", "favorite"]);
+        assert_eq!(
+            db.tags_for_uri("/media/tags/a.mp4").unwrap(),
+            vec!["Anime", "favorite"]
+        );
+        let favs = db.library_items_by_tag("favorite").unwrap();
+        assert_eq!(
+            favs.iter()
+                .map(|item| item.uri.as_str())
+                .collect::<Vec<_>>(),
+            vec!["/media/tags/a.mp4", "/media/tags/b.flac"]
+        );
+        let anime = db.library_items_by_tag("#anime").unwrap();
+        assert_eq!(anime.len(), 1);
+        assert_eq!(anime[0].uri, "/media/tags/a.mp4");
+        assert!(db.library_items_by_tag("missing").unwrap().is_empty());
+
+        let map = db.all_media_tags().unwrap();
+        assert_eq!(map.len(), 2);
+        assert_eq!(
+            map.get("/media/tags/a.mp4").unwrap(),
+            &vec!["Anime".to_string(), "favorite".to_string()]
+        );
+
+        assert!(!db.remove_tag("/media/tags/a.mp4", "anime").unwrap());
+        assert!(db.remove_tag("/media/tags/a.mp4", "Anime").unwrap());
+        assert!(!db.remove_tag("/media/tags/a.mp4", "Anime").unwrap());
+        assert_eq!(
+            db.tags_for_uri("/media/tags/a.mp4").unwrap(),
+            vec!["favorite"]
+        );
+        assert_eq!(db.list_tags().unwrap(), vec!["favorite"]);
+
+        // Watched state: progress >= 90%.
+        db.save_position("/media/tags/a.mp4", "Alpha", 89.0, 100.0, None, None, None)
+            .unwrap();
+        assert!(!db.is_watched("/media/tags/a.mp4").unwrap());
+        db.save_position("/media/tags/a.mp4", "Alpha", 90.0, 100.0, None, None, None)
+            .unwrap();
+        assert!(db.is_watched("/media/tags/a.mp4").unwrap());
+        assert!(!db.is_watched("/media/tags/missing.mp4").unwrap());
+        db.save_position("/media/tags/b.flac", "Beta", 10.0, 100.0, None, None, None)
+            .unwrap();
+        assert_eq!(
+            db.watched_uris().unwrap().into_iter().collect::<Vec<_>>(),
+            vec!["/media/tags/a.mp4".to_string()]
+        );
+        let progress = db.playback_progress_by_uri().unwrap();
+        assert!((progress.get("/media/tags/a.mp4").copied().unwrap() - 0.9).abs() < 1e-4);
+        assert!((progress.get("/media/tags/b.flac").copied().unwrap() - 0.1).abs() < 1e-4);
+        // Zero-duration history rows are never watched.
+        db.record_play("/media/tags/zero.mp4", "Zero", 0.0).unwrap();
+        assert!(!db.is_watched("/media/tags/zero.mp4").unwrap());
     }
 }

@@ -322,5 +322,77 @@ pub(crate) fn render_appearance_tab(
                         .child(i18n::translate(locale, Key::SettingsDynamicBackdropHint)),
                 ),
         )
+        // --- Library Watch, Grid, Gestures & Tray ---
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .py(px(2.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(TEXT)
+                                .child(i18n::translate(locale, Key::SettingsCloseToTray)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(TEXT_MUTED)
+                                .child(i18n::translate(locale, Key::SettingsCloseToTrayHint)),
+                        ),
+                )
+                .child(
+                    Switch::new("settings-close-to-tray")
+                        .checked(settings.close_to_tray)
+                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                            if let Some(Modal::Settings(settings)) = &mut this.modal {
+                                settings.close_to_tray = *checked;
+                            }
+                            cx.notify();
+                        })),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .py(px(2.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(TEXT)
+                                .child(i18n::translate(locale, Key::SettingsDesktopNotifications)),
+                        )
+                        .child(div().text_size(px(10.5)).text_color(TEXT_MUTED).child(
+                            i18n::translate(locale, Key::SettingsDesktopNotificationsHint),
+                        )),
+                )
+                .child(
+                    Switch::new("settings-desktop-notifications")
+                        .checked(settings.desktop_notifications)
+                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                            if let Some(Modal::Settings(settings)) = &mut this.modal {
+                                settings.desktop_notifications = *checked;
+                            }
+                            cx.notify();
+                        })),
+                ),
+        )
         .into_any_element()
 }

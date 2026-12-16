@@ -716,6 +716,126 @@ pub(crate) fn render_playback_tab(
                         })),
                 ),
         )
+        // --- Library Watch, Grid, Gestures & Tray ---
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .py(px(2.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(TEXT)
+                                .child(i18n::translate(locale, Key::SettingsLibraryAutoWatch)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(TEXT_MUTED)
+                                .child(i18n::translate(locale, Key::SettingsLibraryAutoWatchHint)),
+                        ),
+                )
+                .child(
+                    Switch::new("settings-library-auto-watch")
+                        .checked(settings.library_auto_watch)
+                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                            if let Some(Modal::Settings(settings)) = &mut this.modal {
+                                settings.library_auto_watch = *checked;
+                            }
+                            cx.notify();
+                        })),
+                ),
+        )
+        .child(section_label(i18n::translate(
+            locale,
+            Key::SettingsInputGestures,
+        )))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(TEXT)
+                                .child(i18n::translate(locale, Key::SettingsSwipeSeek)),
+                        )
+                        .child(
+                            Switch::new("settings-input-swipe-seek")
+                                .checked(settings.input_swipe_seek)
+                                .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                    if let Some(Modal::Settings(settings)) = &mut this.modal {
+                                        settings.input_swipe_seek = *checked;
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(TEXT)
+                                .child(i18n::translate(locale, Key::SettingsPinchZoom)),
+                        )
+                        .child(
+                            Switch::new("settings-input-pinch-zoom")
+                                .checked(settings.input_pinch_zoom)
+                                .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                    if let Some(Modal::Settings(settings)) = &mut this.modal {
+                                        settings.input_pinch_zoom = *checked;
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(TEXT)
+                                .child(i18n::translate(locale, Key::SettingsRightDragGestures)),
+                        )
+                        .child(
+                            Switch::new("settings-input-right-drag")
+                                .checked(settings.input_right_drag_gestures)
+                                .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                    if let Some(Modal::Settings(settings)) = &mut this.modal {
+                                        settings.input_right_drag_gestures = *checked;
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                ),
+        )
         .child(section_label(i18n::translate(locale, Key::SettingsRepeat)))
         .child(
             div()
@@ -1325,6 +1445,34 @@ pub(crate) fn render_playback_tab(
                 .children(starter_profile_chips),
         )
         .child(div().flex().flex_col().gap(px(3.)).children(profile_rows))
+        // --- Library Watch, Grid, Gestures & Tray ---
+        .child(section_label(i18n::translate(
+            locale,
+            Key::SettingsAdvancedMpv,
+        )))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(TEXT_MUTED)
+                        .child(i18n::translate(locale, Key::SettingsExtraMpvOptions)),
+                )
+                .child(
+                    Input::new(&settings.extra_mpv_options_input)
+                        .w_full()
+                        .cleanable(true),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(TEXT_MUTED)
+                        .child(i18n::translate(locale, Key::SettingsExtraMpvOptionsHint)),
+                ),
+        )
         .into_any_element()
 }
 
