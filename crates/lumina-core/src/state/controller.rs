@@ -41,9 +41,9 @@ use crate::subtitles::{
 use crate::visualizer::VisualizerMode;
 
 use super::{
-    GlobalSearchHit, GlobalSearchKind, MAX_SUBTITLE_DELAY_SECS, PlayerSnapshot, PlayerState,
-    SleepTimerAction, SleepTimerMode, SleepTimerSnapshot, StateEffect, crossfade_gain,
-    format_speed, resume_decision,
+    GlobalSearchHit, GlobalSearchKind, MAX_SUBTITLE_DELAY_SECS, OsdMessage, PlayerSnapshot,
+    PlayerState, SleepTimerAction, SleepTimerMode, SleepTimerSnapshot, StateEffect, crossfade_gain,
+    resume_decision,
 };
 
 /// Notifications delivered to the UI loop after controller operations.
@@ -62,7 +62,7 @@ pub enum ControllerEvent {
     /// Favorites changed.
     FavoritesChanged,
     /// Show a transient OSD message.
-    Osd(String),
+    Osd(OsdMessage),
     /// Non-blocking notification (e.g. automatic chapter skip).
     Notice(String),
     /// Sleep timer expired with `SleepTimerAction::Quit`; the UI should close cleanly.
@@ -584,7 +584,7 @@ impl PlaybackController {
         // --- Profiles & Workflow ---
         events.extend(profile_events);
         if let Err(err) = self.send_command(command) {
-            events.push(ControllerEvent::Osd(format!("Error: {err}")));
+            events.push(ControllerEvent::Osd(OsdMessage::Error(err.to_string())));
         }
         events
     }
@@ -651,7 +651,7 @@ impl PlaybackController {
                 if let Some(checkpoint) = rollback {
                     self.state.playlist.restore_navigation(checkpoint);
                 }
-                return vec![ControllerEvent::Osd(format!("Error: {err}"))];
+                return vec![ControllerEvent::Osd(OsdMessage::Error(err.to_string()))];
             }
             Some(target)
         };
@@ -702,7 +702,7 @@ impl PlaybackController {
         }
         if was_paused {
             if let Err(err) = self.send_command(PlaybackCommand::Play) {
-                events.push(ControllerEvent::Osd(format!("Error: {err}")));
+                events.push(ControllerEvent::Osd(OsdMessage::Error(err.to_string())));
             } else {
                 self.state.snapshot.status = PlaybackStatus::Playing;
                 self.state.last_watch_position = Some(self.state.snapshot.position);
@@ -768,21 +768,18 @@ impl PlaybackController {
                 .collect(),
             MediaSource::LocalPath(path) => {
                 if !path.exists() {
-                    return vec![ControllerEvent::Osd(format!(
-                        "File not found: {}",
-                        path.display()
+                    return vec![ControllerEvent::Osd(OsdMessage::FileNotFound(
+                        path.display().to_string(),
                     ))];
                 }
                 if !path.is_file() {
-                    return vec![ControllerEvent::Osd(format!(
-                        "Not a media file: {}",
-                        path.display()
+                    return vec![ControllerEvent::Osd(OsdMessage::NotAMediaFile(
+                        path.display().to_string(),
                     ))];
                 }
                 if !is_media_path(path) {
-                    return vec![ControllerEvent::Osd(format!(
-                        "Unsupported media file: {}",
-                        path.display()
+                    return vec![ControllerEvent::Osd(OsdMessage::UnsupportedMediaFile(
+                        path.display().to_string(),
                     ))];
                 }
                 let siblings: Vec<MediaSource> = discover_siblings(path)
@@ -798,7 +795,7 @@ impl PlaybackController {
             other => vec![other.clone()],
         };
         if sources.is_empty() {
-            return vec![ControllerEvent::Osd("No playable media found".into())];
+            return vec![ControllerEvent::Osd(OsdMessage::NoPlayableMedia)];
         }
         let target_index = sources
             .iter()
@@ -819,7 +816,7 @@ impl PlaybackController {
         }
         let items = self.expand_explicit_sources(sources);
         if items.is_empty() {
-            return vec![ControllerEvent::Osd("No playable media found".into())];
+            return vec![ControllerEvent::Osd(OsdMessage::NoPlayableMedia)];
         }
         self.state.playlist.set_items(items);
         self.load_index(0, true)
@@ -907,7 +904,7 @@ impl PlaybackController {
             items.extend(self.expand_sources_to_items(std::iter::once(source)));
         }
         if items.is_empty() {
-            return vec![ControllerEvent::Osd("No playable media found".into())];
+            return vec![ControllerEvent::Osd(OsdMessage::NoPlayableMedia)];
         }
         self.state.playlist.set_items(items);
         let index = remapped_start
@@ -927,7 +924,7 @@ impl PlaybackController {
         let first_new = self.state.playlist.len();
         let items = self.expand_explicit_sources(sources);
         if items.is_empty() {
-            return vec![ControllerEvent::Osd("No playable media found".into())];
+            return vec![ControllerEvent::Osd(OsdMessage::NoPlayableMedia)];
         }
         self.state.playlist.extend(items);
         let mut events = vec![ControllerEvent::PlaylistChanged];
@@ -943,7 +940,7 @@ impl PlaybackController {
     pub fn enqueue_and_play(&mut self, source: MediaSource) -> Vec<ControllerEvent> {
         let items = self.expand_sources_to_items(vec![source]);
         let Some(first) = items.first() else {
-            return vec![ControllerEvent::Osd("No playable media found".into())];
+            return vec![ControllerEvent::Osd(OsdMessage::NoPlayableMedia)];
         };
         let _ = first;
         let index = self.state.playlist.len();
@@ -1002,7 +999,7 @@ impl PlaybackController {
         match self.state.snapshot.status {
             PlaybackStatus::Paused => {
                 if let Err(err) = self.send_command(PlaybackCommand::Play) {
-                    return vec![ControllerEvent::Osd(format!("Error: {err}"))];
+                    return vec![ControllerEvent::Osd(OsdMessage::Error(err.to_string()))];
                 }
                 self.state.snapshot.status = PlaybackStatus::Playing;
                 vec![ControllerEvent::StateChanged]
@@ -1128,7 +1125,7 @@ impl PlaybackController {
         let display_target = self.state.snapshot.display_position();
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!("Seek {}", format_duration(display_target))),
+            ControllerEvent::Osd(OsdMessage::Seek(format_duration(display_target))),
         ]
     }
 
@@ -1151,14 +1148,12 @@ impl PlaybackController {
         let _ = self.send_command(PlaybackCommand::SeekAbsolute(target));
         self.state.note_seek(target);
         let display_target = self.state.snapshot.display_position();
-        let sign = if delta_secs >= 0.0 { "+" } else { "" };
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!(
-                "Seek {sign}{}s ({})",
-                delta_secs.round() as i64,
-                format_duration(display_target)
-            )),
+            ControllerEvent::Osd(OsdMessage::SeekRelative {
+                delta_secs: delta_secs.round() as i64,
+                target: format_duration(display_target),
+            }),
         ]
     }
 
@@ -1173,7 +1168,7 @@ impl PlaybackController {
         self.config.volume = volume;
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!("Volume {volume:.0}%")),
+            ControllerEvent::Osd(OsdMessage::Volume(volume)),
         ]
     }
 
@@ -1188,9 +1183,9 @@ impl PlaybackController {
         vec![
             ControllerEvent::StateChanged,
             ControllerEvent::Osd(if muted {
-                "Muted".into()
+                OsdMessage::Muted
             } else {
-                "Unmuted".into()
+                OsdMessage::Unmuted
             }),
         ]
     }
@@ -1206,7 +1201,7 @@ impl PlaybackController {
         self.state.snapshot.speed = speed;
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!("Speed {}", format_speed(speed))),
+            ControllerEvent::Osd(OsdMessage::Speed(speed)),
         ]
     }
 
@@ -1252,7 +1247,7 @@ impl PlaybackController {
         let label = Self::track_label(&self.state.snapshot.audio_tracks, id);
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!("Audio: {label}")),
+            ControllerEvent::Osd(OsdMessage::AudioTrack(label)),
         ]
     }
 
@@ -1286,7 +1281,7 @@ impl PlaybackController {
         let label = Self::track_label(&self.state.snapshot.subtitle_tracks, id);
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!("Subtitles: {label}")),
+            ControllerEvent::Osd(OsdMessage::SubtitleTrack(label)),
         ]
     }
 
@@ -1323,7 +1318,7 @@ impl PlaybackController {
         let label = Self::track_label(&self.state.snapshot.subtitle_tracks, id);
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!("Secondary subtitles: {label}")),
+            ControllerEvent::Osd(OsdMessage::SecondarySubtitleTrack(label)),
         ]
     }
 
@@ -1355,7 +1350,7 @@ impl PlaybackController {
         let _ = self.send_command(PlaybackCommand::AddExternalSubtitle(path));
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!("Subtitle loaded: {name}")),
+            ControllerEvent::Osd(OsdMessage::SubtitleLoaded(name)),
         ]
     }
 
@@ -1370,7 +1365,7 @@ impl PlaybackController {
         self.state.snapshot.subtitle_delay = delay;
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!("Subtitle delay {delay:+.1}s")),
+            ControllerEvent::Osd(OsdMessage::SubtitleDelay(delay)),
         ]
     }
 
@@ -1404,7 +1399,7 @@ impl PlaybackController {
         let _ = self.send_command(PlaybackCommand::UpdateSubtitleStyle(style));
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!("Subtitle scale {:.0}%", scale * 100.0)),
+            ControllerEvent::Osd(OsdMessage::SubtitleScale(f64::from(scale) * 100.0)),
         ]
     }
 
@@ -1429,7 +1424,7 @@ impl PlaybackController {
         let _ = self.send_command(PlaybackCommand::UpdateSubtitleStyle(style));
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd("Subtitle scale 100%".into()),
+            ControllerEvent::Osd(OsdMessage::SubtitleScale(100.0)),
         ]
     }
 
@@ -1442,7 +1437,7 @@ impl PlaybackController {
         self.persist_config_best_effort();
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!("Subtitle position {pos}%")),
+            ControllerEvent::Osd(OsdMessage::SubtitlePosition(i32::from(pos))),
         ]
     }
 
@@ -1454,7 +1449,7 @@ impl PlaybackController {
         self.persist_config_best_effort();
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd("Subtitle position 100%".into()),
+            ControllerEvent::Osd(OsdMessage::SubtitlePosition(100)),
         ]
     }
 
@@ -1466,9 +1461,9 @@ impl PlaybackController {
         let Some(chapter) = self.state.snapshot.chapters.get(index).cloned() else {
             return vec![ControllerEvent::Osd(
                 if self.state.snapshot.chapters.is_empty() {
-                    "No chapters".into()
+                    OsdMessage::NoChapters
                 } else {
-                    "Chapter not found".into()
+                    OsdMessage::ChapterNotFound
                 },
             )];
         };
@@ -1484,25 +1479,24 @@ impl PlaybackController {
         self.state.snapshot.current_chapter = Some(index);
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!(
-                "Chapter {}: {} ({})",
-                index + 1,
-                chapter.label(),
-                format_duration(target)
-            )),
+            ControllerEvent::Osd(OsdMessage::Chapter {
+                number: index + 1,
+                label: chapter.label(),
+                time: format_duration(target),
+            }),
         ]
     }
 
     pub fn next_chapter(&mut self) -> Vec<ControllerEvent> {
         if self.state.snapshot.chapters.is_empty() {
-            return vec![ControllerEvent::Osd("No chapters".into())];
+            return vec![ControllerEvent::Osd(OsdMessage::NoChapters)];
         }
         let target = match self.state.snapshot.active_chapter_index() {
             Some(current) => current + 1,
             None => 0,
         };
         if target >= self.state.snapshot.chapters.len() {
-            vec![ControllerEvent::Osd("Last chapter".into())]
+            vec![ControllerEvent::Osd(OsdMessage::LastChapter)]
         } else {
             self.jump_to_chapter(target)
         }
@@ -1510,11 +1504,11 @@ impl PlaybackController {
 
     pub fn previous_chapter(&mut self) -> Vec<ControllerEvent> {
         if self.state.snapshot.chapters.is_empty() {
-            return vec![ControllerEvent::Osd("No chapters".into())];
+            return vec![ControllerEvent::Osd(OsdMessage::NoChapters)];
         }
         let target = match self.state.snapshot.active_chapter_index() {
             Some(0) => {
-                return vec![ControllerEvent::Osd("First chapter".into())];
+                return vec![ControllerEvent::Osd(OsdMessage::FirstChapter)];
             }
             Some(current) => current - 1,
             None => 0,
@@ -1718,7 +1712,7 @@ impl PlaybackController {
             .clone()
             .or_else(|| self.current_chapter_skip_prompt());
         let Some(prompt) = prompt else {
-            return vec![ControllerEvent::Osd("No skippable chapter".into())];
+            return vec![ControllerEvent::Osd(OsdMessage::NoSkippableChapter)];
         };
         self.state
             .auto_skipped_chapters
@@ -1752,7 +1746,7 @@ impl PlaybackController {
         self.state.snapshot.active_skip_prompt = None;
         let mut events = vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd("Chapter skip settings updated".into()),
+            ControllerEvent::Osd(OsdMessage::ChapterSkipSettingsUpdated),
         ];
         events.extend(self.evaluate_chapter_transition());
         events
@@ -1780,7 +1774,7 @@ impl PlaybackController {
         }
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!("Debanding {}", if enabled { "on" } else { "off" })),
+            ControllerEvent::Osd(OsdMessage::Deband(enabled)),
         ]
     }
 
@@ -1807,10 +1801,7 @@ impl PlaybackController {
         }
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!(
-                "Motion interpolation {}",
-                if enabled { "on" } else { "off" }
-            )),
+            ControllerEvent::Osd(OsdMessage::Interpolation(enabled)),
         ]
     }
 
@@ -1842,7 +1833,7 @@ impl PlaybackController {
         let active = self.apply_shader_stack(shaders);
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!("Shaders active: {}", active.len())),
+            ControllerEvent::Osd(OsdMessage::ShadersActive(active.len())),
         ]
     }
 
@@ -1850,25 +1841,22 @@ impl PlaybackController {
         let path = path.into();
         let trimmed = path.trim().to_string();
         if !crate::config::is_shader_path(Path::new(&trimmed)) {
-            return vec![ControllerEvent::Osd(
-                "Unsupported shader file (expected .glsl or .hook)".into(),
-            )];
+            return vec![ControllerEvent::Osd(OsdMessage::UnsupportedShaderFile)];
         }
         let mut shaders = self.state.snapshot.active_shaders.clone();
         if shaders.iter().any(|existing| existing == &trimmed) {
-            return vec![ControllerEvent::Osd(format!(
-                "Shader already active: {trimmed}"
+            return vec![ControllerEvent::Osd(OsdMessage::ShaderAlreadyActive(
+                trimmed,
             ))];
         }
         shaders.push(trimmed.clone());
         let active = self.apply_shader_stack(shaders);
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!(
-                "Added shader: {} ({} active)",
-                trimmed,
-                active.len()
-            )),
+            ControllerEvent::Osd(OsdMessage::ShaderAdded {
+                path: trimmed,
+                active: active.len(),
+            }),
         ]
     }
 
@@ -1878,12 +1866,17 @@ impl PlaybackController {
         let before = shaders.len();
         shaders.retain(|existing| existing != path);
         if shaders.len() == before {
-            return vec![ControllerEvent::Osd(format!("Shader not active: {path}"))];
+            return vec![ControllerEvent::Osd(OsdMessage::ShaderNotActive(
+                path.to_string(),
+            ))];
         }
         let active = self.apply_shader_stack(shaders);
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!("Removed shader: {path} ({} active)", active.len())),
+            ControllerEvent::Osd(OsdMessage::ShaderRemoved {
+                path: path.to_string(),
+                active: active.len(),
+            }),
         ]
     }
 
@@ -1912,7 +1905,7 @@ impl PlaybackController {
         self.apply_shader_stack(shaders);
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd("Shader moved up".into()),
+            ControllerEvent::Osd(OsdMessage::ShaderMovedUp),
         ]
     }
 
@@ -1926,7 +1919,7 @@ impl PlaybackController {
         self.apply_shader_stack(shaders);
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd("Shader moved down".into()),
+            ControllerEvent::Osd(OsdMessage::ShaderMovedDown),
         ]
     }
 
@@ -1941,7 +1934,7 @@ impl PlaybackController {
         self.apply_shader_stack(shaders);
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd("Shader order updated".into()),
+            ControllerEvent::Osd(OsdMessage::ShaderOrderUpdated),
         ]
     }
 
@@ -1953,21 +1946,17 @@ impl PlaybackController {
         self.apply_shader_stack(Vec::new());
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd("Cleared active shaders".into()),
+            ControllerEvent::Osd(OsdMessage::ShadersCleared),
         ]
     }
 
     pub fn save_shader_preset(&mut self, name: impl Into<String>) -> Vec<ControllerEvent> {
         let name = name.into().trim().to_string();
         if name.is_empty() {
-            return vec![ControllerEvent::Osd(
-                "Shader preset name cannot be empty".into(),
-            )];
+            return vec![ControllerEvent::Osd(OsdMessage::ShaderPresetNameEmpty)];
         }
         if self.state.snapshot.active_shaders.is_empty() {
-            return vec![ControllerEvent::Osd(
-                "No active shaders to save as a preset".into(),
-            )];
+            return vec![ControllerEvent::Osd(OsdMessage::NoActiveShadersToSave)];
         }
         let mut video = self.config.video.clone();
         let shaders = self.state.snapshot.active_shaders.clone();
@@ -1989,7 +1978,7 @@ impl PlaybackController {
         self.persist_config_best_effort();
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!("Shader preset saved: {name}")),
+            ControllerEvent::Osd(OsdMessage::ShaderPresetSaved(name)),
         ]
     }
 
@@ -2003,18 +1992,17 @@ impl PlaybackController {
             .find(|preset| preset.name.eq_ignore_ascii_case(name))
             .cloned()
         else {
-            return vec![ControllerEvent::Osd(format!(
-                "Shader preset not found: {name}"
+            return vec![ControllerEvent::Osd(OsdMessage::ShaderPresetNotFound(
+                name.to_string(),
             ))];
         };
         let active = self.apply_shader_stack(preset.shaders.clone());
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!(
-                "Applied shader preset: {} ({} shaders)",
-                preset.name,
-                active.len()
-            )),
+            ControllerEvent::Osd(OsdMessage::ShaderPresetApplied {
+                name: preset.name,
+                count: active.len(),
+            }),
         ]
     }
 
@@ -2026,8 +2014,8 @@ impl PlaybackController {
             .shader_presets
             .retain(|preset| !preset.name.eq_ignore_ascii_case(name_trimmed));
         if video.shader_presets.len() == before {
-            return vec![ControllerEvent::Osd(format!(
-                "Shader preset not found: {name_trimmed}"
+            return vec![ControllerEvent::Osd(OsdMessage::ShaderPresetNotFound(
+                name_trimmed.to_string(),
             ))];
         }
         video.validate();
@@ -2035,7 +2023,7 @@ impl PlaybackController {
         self.persist_config_best_effort();
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!("Shader preset deleted: {name_trimmed}")),
+            ControllerEvent::Osd(OsdMessage::ShaderPresetDeleted(name_trimmed.to_string())),
         ]
     }
 
@@ -2048,10 +2036,7 @@ impl PlaybackController {
         self.state.snapshot.subtitle_visible = visible;
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!(
-                "Subtitles {}",
-                if visible { "shown" } else { "hidden" }
-            )),
+            ControllerEvent::Osd(OsdMessage::SubtitlesVisible(visible)),
         ]
     }
 
@@ -2062,15 +2047,13 @@ impl PlaybackController {
 
     fn seek_subtitle(&mut self, delta: i32) -> Vec<ControllerEvent> {
         if self.state.snapshot.source.is_none() {
-            return vec![ControllerEvent::Osd("No media loaded".into())];
+            return vec![ControllerEvent::Osd(OsdMessage::NoMediaLoaded)];
         }
         let _ = self.send_command(PlaybackCommand::SeekSubtitle(delta));
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(if delta < 0 {
-                "Previous subtitle".into()
-            } else {
-                "Next subtitle".into()
+            ControllerEvent::Osd(OsdMessage::SubtitleCue {
+                previous: delta < 0,
             }),
         ]
     }
@@ -2112,7 +2095,7 @@ impl PlaybackController {
         });
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd("Preferred languages updated".into()),
+            ControllerEvent::Osd(OsdMessage::PreferredLanguagesUpdated),
         ]
     }
 
@@ -2156,15 +2139,9 @@ impl PlaybackController {
         }
         self.state.playlist.sort_by(sort_by);
         self.save_queue_best_effort();
-        let label = match sort_by {
-            QueueSortBy::TitleAsc => "A–Z",
-            QueueSortBy::TitleDesc => "Z–A",
-            QueueSortBy::DurationAsc => "duration ascending",
-            QueueSortBy::DurationDesc => "duration descending",
-        };
         vec![
             ControllerEvent::PlaylistChanged,
-            ControllerEvent::Osd(format!("Queue sorted: {label}")),
+            ControllerEvent::Osd(OsdMessage::QueueSorted(sort_by)),
         ]
     }
 
@@ -2176,7 +2153,7 @@ impl PlaybackController {
         self.save_queue_best_effort();
         vec![
             ControllerEvent::PlaylistChanged,
-            ControllerEvent::Osd("Queue reversed".into()),
+            ControllerEvent::Osd(OsdMessage::QueueReversed),
         ]
     }
 
@@ -2189,12 +2166,9 @@ impl PlaybackController {
         vec![
             ControllerEvent::PlaylistChanged,
             ControllerEvent::Osd(if removed == 0 {
-                "No duplicate queue items found".into()
+                OsdMessage::NoQueueDuplicates
             } else {
-                format!(
-                    "Removed {removed} duplicate queue item{}",
-                    if removed == 1 { "" } else { "s" }
-                )
+                OsdMessage::QueueDuplicatesRemoved(removed)
             }),
         ]
     }
@@ -2266,14 +2240,15 @@ impl PlaybackController {
     // A-B loop
     // ------------------------------------------------------------------
 
-    fn ab_loop_message(a: Option<f64>, b: Option<f64>) -> String {
+    fn ab_loop_message(a: Option<f64>, b: Option<f64>) -> OsdMessage {
         match (a, b) {
-            (None, None) => "A-B loop cleared".to_string(),
-            (Some(a), None) => format!("A-B loop: A at {}", format_duration(a)),
-            (Some(a), Some(b)) => {
-                format!("A-B loop: {} – {}", format_duration(a), format_duration(b))
-            }
-            (None, Some(b)) => format!("A-B loop: B at {}", format_duration(b)),
+            (None, None) => OsdMessage::AbLoopCleared,
+            (Some(a), None) => OsdMessage::AbLoopA(format_duration(a)),
+            (Some(a), Some(b)) => OsdMessage::AbLoopRange {
+                start: format_duration(a),
+                end: format_duration(b),
+            },
+            (None, Some(b)) => OsdMessage::AbLoopB(format_duration(b)),
         }
     }
 
@@ -2333,13 +2308,11 @@ impl PlaybackController {
     // Timestamp bookmarks & seek thumbnails preference
     // ------------------------------------------------------------------
 
-    fn bookmark_message(bookmark: &Bookmark) -> String {
-        let label = bookmark.label.trim();
-        if label.is_empty() {
-            format!("Bookmark at {}", format_duration(bookmark.position_secs))
-        } else {
-            format!("{label} ({})", format_duration(bookmark.position_secs))
-        }
+    fn bookmark_osd_parts(bookmark: &Bookmark) -> (String, String) {
+        (
+            bookmark.label.trim().to_string(),
+            format_duration(bookmark.position_secs),
+        )
     }
 
     fn auto_bookmark_label(&self, position: f64) -> String {
@@ -2354,7 +2327,7 @@ impl PlaybackController {
 
     pub fn add_bookmark(&mut self, label: Option<String>) -> Vec<ControllerEvent> {
         let Some(source) = self.state.snapshot.source.clone() else {
-            return vec![ControllerEvent::Osd("No media loaded".into())];
+            return vec![ControllerEvent::Osd(OsdMessage::NoMediaLoaded)];
         };
         let duration = self.state.snapshot.duration;
         let mut position = self.state.snapshot.position;
@@ -2373,16 +2346,14 @@ impl PlaybackController {
         match self.db.add_bookmark(&uri, position, &label) {
             Ok(bookmark) => {
                 self.refresh_bookmarks();
+                let (label, time) = Self::bookmark_osd_parts(&bookmark);
                 vec![
                     ControllerEvent::StateChanged,
-                    ControllerEvent::Osd(format!(
-                        "Bookmark added: {}",
-                        Self::bookmark_message(&bookmark)
-                    )),
+                    ControllerEvent::Osd(OsdMessage::BookmarkAdded { label, time }),
                 ]
             }
-            Err(err) => vec![ControllerEvent::Osd(format!(
-                "Failed to add bookmark: {err}"
+            Err(err) => vec![ControllerEvent::Osd(OsdMessage::BookmarkAddFailed(
+                err.to_string(),
             ))],
         }
     }
@@ -2396,10 +2367,10 @@ impl PlaybackController {
             .find(|bookmark| bookmark.id == id)
             .cloned()
         else {
-            return vec![ControllerEvent::Osd("Bookmark not found".into())];
+            return vec![ControllerEvent::Osd(OsdMessage::BookmarkNotFound)];
         };
         if self.state.snapshot.source.is_none() {
-            return vec![ControllerEvent::Osd("No media loaded".into())];
+            return vec![ControllerEvent::Osd(OsdMessage::NoMediaLoaded)];
         }
         let duration = self.state.snapshot.duration;
         let target = self
@@ -2407,29 +2378,28 @@ impl PlaybackController {
             .clamp_position_to_active_range(bookmark.position_secs.max(0.0), duration);
         let _ = self.send_command(PlaybackCommand::SeekAbsolute(target));
         self.state.note_seek(target);
+        let (label, time) = Self::bookmark_osd_parts(&bookmark);
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!("Bookmark: {}", Self::bookmark_message(&bookmark))),
+            ControllerEvent::Osd(OsdMessage::BookmarkJumped { label, time }),
         ]
     }
 
     pub fn rename_bookmark(&mut self, id: i64, label: impl Into<String>) -> Vec<ControllerEvent> {
         let label = label.into().trim().to_string();
         if label.is_empty() {
-            return vec![ControllerEvent::Osd(
-                "Bookmark label cannot be empty".into(),
-            )];
+            return vec![ControllerEvent::Osd(OsdMessage::BookmarkLabelEmpty)];
         }
         match self.db.rename_bookmark(id, &label) {
             Ok(()) => {
                 self.refresh_bookmarks();
                 vec![
                     ControllerEvent::StateChanged,
-                    ControllerEvent::Osd("Bookmark renamed".into()),
+                    ControllerEvent::Osd(OsdMessage::BookmarkRenamed),
                 ]
             }
-            Err(err) => vec![ControllerEvent::Osd(format!(
-                "Failed to rename bookmark: {err}"
+            Err(err) => vec![ControllerEvent::Osd(OsdMessage::BookmarkRenameFailed(
+                err.to_string(),
             ))],
         }
     }
@@ -2440,11 +2410,11 @@ impl PlaybackController {
                 self.refresh_bookmarks();
                 vec![
                     ControllerEvent::StateChanged,
-                    ControllerEvent::Osd("Bookmark deleted".into()),
+                    ControllerEvent::Osd(OsdMessage::BookmarkDeleted),
                 ]
             }
-            Err(err) => vec![ControllerEvent::Osd(format!(
-                "Failed to delete bookmark: {err}"
+            Err(err) => vec![ControllerEvent::Osd(OsdMessage::BookmarkDeleteFailed(
+                err.to_string(),
             ))],
         }
     }
@@ -2453,10 +2423,7 @@ impl PlaybackController {
         self.config.seek_thumbnails = enabled;
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!(
-                "Seek-bar thumbnails {}",
-                if enabled { "on" } else { "off" }
-            )),
+            ControllerEvent::Osd(OsdMessage::SeekThumbnails(enabled)),
         ]
     }
 
@@ -2466,10 +2433,10 @@ impl PlaybackController {
 
     pub fn take_screenshot(&mut self, mode: ScreenshotMode) -> Vec<ControllerEvent> {
         if self.state.snapshot.source.is_none() {
-            return vec![ControllerEvent::Osd("No media loaded".into())];
+            return vec![ControllerEvent::Osd(OsdMessage::NoMediaLoaded)];
         }
         if !self.state.snapshot.has_video {
-            return vec![ControllerEvent::Osd("No video loaded".into())];
+            return vec![ControllerEvent::Osd(OsdMessage::NoVideoLoaded)];
         }
         let title = if self.state.snapshot.title.trim().is_empty() {
             "screenshot".to_string()
@@ -2479,7 +2446,9 @@ impl PlaybackController {
         let path = match reserve_next_screenshot_path(&self.config.screenshots, &title) {
             Ok(path) => path,
             Err(err) => {
-                return vec![ControllerEvent::Osd(format!("Screenshot failed: {err}"))];
+                return vec![ControllerEvent::Osd(OsdMessage::ScreenshotFailed(
+                    err.to_string(),
+                ))];
             }
         };
         let _ = self.send_command(PlaybackCommand::TakeScreenshot { path, mode });
@@ -2492,23 +2461,23 @@ impl PlaybackController {
 
     pub fn frame_step_forward(&mut self) -> Vec<ControllerEvent> {
         if !self.state.snapshot.has_video {
-            return vec![ControllerEvent::Osd("No video loaded".into())];
+            return vec![ControllerEvent::Osd(OsdMessage::NoVideoLoaded)];
         }
         let _ = self.send_command(PlaybackCommand::FrameStepForward);
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd("Frame +1".into()),
+            ControllerEvent::Osd(OsdMessage::FrameStepForward),
         ]
     }
 
     pub fn frame_step_backward(&mut self) -> Vec<ControllerEvent> {
         if !self.state.snapshot.has_video {
-            return vec![ControllerEvent::Osd("No video loaded".into())];
+            return vec![ControllerEvent::Osd(OsdMessage::NoVideoLoaded)];
         }
         let _ = self.send_command(PlaybackCommand::FrameStepBackward);
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd("Frame -1".into()),
+            ControllerEvent::Osd(OsdMessage::FrameStepBackward),
         ]
     }
 
@@ -2519,7 +2488,7 @@ impl PlaybackController {
     fn apply_video_transform(
         &mut self,
         transform: VideoTransform,
-        message: String,
+        message: OsdMessage,
     ) -> Vec<ControllerEvent> {
         let transform = transform.clamped();
         let _ = self.send_command(PlaybackCommand::SetVideoTransform(transform));
@@ -2528,55 +2497,46 @@ impl PlaybackController {
     }
 
     pub fn set_video_transform(&mut self, transform: VideoTransform) -> Vec<ControllerEvent> {
-        self.apply_video_transform(transform, "Video transform updated".to_string())
+        self.apply_video_transform(transform, OsdMessage::VideoTransformUpdated)
     }
 
     pub fn rotate_video(&mut self) -> Vec<ControllerEvent> {
         let mut transform = self.state.snapshot.video_transform;
         transform.rotation = transform.rotation.next();
-        let osd = format!("Rotation {}", transform.rotation.label());
+        let osd = OsdMessage::VideoRotation(transform.rotation);
         self.apply_video_transform(transform, osd)
     }
 
     pub fn set_video_rotation(&mut self, rotation: VideoRotation) -> Vec<ControllerEvent> {
         let mut transform = self.state.snapshot.video_transform;
         transform.rotation = rotation;
-        let osd = format!("Rotation {}", rotation.label());
+        let osd = OsdMessage::VideoRotation(rotation);
         self.apply_video_transform(transform, osd)
     }
 
     pub fn toggle_flip_horizontal(&mut self) -> Vec<ControllerEvent> {
         let mut transform = self.state.snapshot.video_transform;
         transform.flip_h = !transform.flip_h;
-        let osd = format!(
-            "Flip horizontal {}",
-            if transform.flip_h { "on" } else { "off" }
-        );
+        let osd = OsdMessage::FlipHorizontal(transform.flip_h);
         self.apply_video_transform(transform, osd)
     }
 
     pub fn toggle_flip_vertical(&mut self) -> Vec<ControllerEvent> {
         let mut transform = self.state.snapshot.video_transform;
         transform.flip_v = !transform.flip_v;
-        let osd = format!(
-            "Flip vertical {}",
-            if transform.flip_v { "on" } else { "off" }
-        );
+        let osd = OsdMessage::FlipVertical(transform.flip_v);
         self.apply_video_transform(transform, osd)
     }
 
     pub fn set_aspect_ratio(&mut self, aspect: AspectRatio) -> Vec<ControllerEvent> {
         let mut transform = self.state.snapshot.video_transform;
         transform.aspect = aspect;
-        let osd = format!("Aspect ratio {}", aspect.label());
+        let osd = OsdMessage::AspectRatio(aspect);
         self.apply_video_transform(transform, osd)
     }
 
     pub fn reset_video_transform(&mut self) -> Vec<ControllerEvent> {
-        self.apply_video_transform(
-            VideoTransform::default(),
-            "Video transform reset".to_string(),
-        )
+        self.apply_video_transform(VideoTransform::default(), OsdMessage::VideoTransformReset)
     }
 
     pub fn adjust_video_zoom(&mut self, delta: f64) -> Vec<ControllerEvent> {
@@ -2585,14 +2545,14 @@ impl PlaybackController {
         }
         let mut transform = self.state.snapshot.video_transform;
         transform.zoom = clamp_video_zoom(transform.zoom + delta);
-        let osd = format!("Zoom {}%", transform.zoom_percent());
+        let osd = OsdMessage::Zoom(f64::from(transform.zoom_percent()));
         self.apply_video_transform(transform, osd)
     }
 
     pub fn reset_video_zoom(&mut self) -> Vec<ControllerEvent> {
         let mut transform = self.state.snapshot.video_transform;
         transform.zoom = 0.0;
-        self.apply_video_transform(transform, "Zoom 100%".to_string())
+        self.apply_video_transform(transform, OsdMessage::Zoom(100.0))
     }
 
     pub fn adjust_video_pan(&mut self, dx: f64, dy: f64) -> Vec<ControllerEvent> {
@@ -2602,11 +2562,10 @@ impl PlaybackController {
         let mut transform = self.state.snapshot.video_transform;
         transform.pan_x = clamp_video_pan(transform.pan_x + dx);
         transform.pan_y = clamp_video_pan(transform.pan_y + dy);
-        let osd = format!(
-            "Pan {:+.0}%, {:+.0}%",
-            transform.pan_x * 100.0,
-            transform.pan_y * 100.0
-        );
+        let osd = OsdMessage::Pan {
+            x: transform.pan_x * 100.0,
+            y: transform.pan_y * 100.0,
+        };
         self.apply_video_transform(transform, osd)
     }
 
@@ -2614,7 +2573,7 @@ impl PlaybackController {
         let mut transform = self.state.snapshot.video_transform;
         transform.pan_x = 0.0;
         transform.pan_y = 0.0;
-        self.apply_video_transform(transform, "Pan centered".to_string())
+        self.apply_video_transform(transform, OsdMessage::PanCentered)
     }
 
     pub fn set_deinterlace(&mut self, mode: DeinterlaceMode) -> Vec<ControllerEvent> {
@@ -2635,7 +2594,7 @@ impl PlaybackController {
         }
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!("Deinterlace: {}", mode.label())),
+            ControllerEvent::Osd(OsdMessage::Deinterlace(mode)),
         ]
     }
 
@@ -2662,14 +2621,14 @@ impl PlaybackController {
         }
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!("HDR tone mapping: {}", mode.label())),
+            ControllerEvent::Osd(OsdMessage::ToneMapping(mode)),
         ]
     }
 
     fn apply_video_adjustments(
         &mut self,
         adjustments: VideoAdjustments,
-        message: String,
+        message: OsdMessage,
     ) -> Vec<ControllerEvent> {
         let adjustments = adjustments.clamped();
         let _ = self.send_command(PlaybackCommand::SetVideoAdjustments(adjustments));
@@ -2678,48 +2637,48 @@ impl PlaybackController {
     }
 
     pub fn set_video_adjustments(&mut self, adjustments: VideoAdjustments) -> Vec<ControllerEvent> {
-        self.apply_video_adjustments(adjustments, "Color adjustments updated".to_string())
+        self.apply_video_adjustments(adjustments, OsdMessage::ColorAdjustmentsUpdated)
     }
 
     pub fn adjust_video_brightness(&mut self, delta: f64) -> Vec<ControllerEvent> {
         let mut adjustments = self.state.snapshot.video_adjustments;
         adjustments.brightness = clamp_video_adjustment(adjustments.brightness + delta);
-        let message = format!("Brightness {:+.0}", adjustments.brightness);
+        let message = OsdMessage::Brightness(adjustments.brightness);
         self.apply_video_adjustments(adjustments, message)
     }
 
     pub fn adjust_video_contrast(&mut self, delta: f64) -> Vec<ControllerEvent> {
         let mut adjustments = self.state.snapshot.video_adjustments;
         adjustments.contrast = clamp_video_adjustment(adjustments.contrast + delta);
-        let message = format!("Contrast {:+.0}", adjustments.contrast);
+        let message = OsdMessage::Contrast(adjustments.contrast);
         self.apply_video_adjustments(adjustments, message)
     }
 
     pub fn adjust_video_saturation(&mut self, delta: f64) -> Vec<ControllerEvent> {
         let mut adjustments = self.state.snapshot.video_adjustments;
         adjustments.saturation = clamp_video_adjustment(adjustments.saturation + delta);
-        let message = format!("Saturation {:+.0}", adjustments.saturation);
+        let message = OsdMessage::Saturation(adjustments.saturation);
         self.apply_video_adjustments(adjustments, message)
     }
 
     pub fn adjust_video_gamma(&mut self, delta: f64) -> Vec<ControllerEvent> {
         let mut adjustments = self.state.snapshot.video_adjustments;
         adjustments.gamma = clamp_video_adjustment(adjustments.gamma + delta);
-        let message = format!("Gamma {:+.0}", adjustments.gamma);
+        let message = OsdMessage::Gamma(adjustments.gamma);
         self.apply_video_adjustments(adjustments, message)
     }
 
     pub fn adjust_video_hue(&mut self, delta: f64) -> Vec<ControllerEvent> {
         let mut adjustments = self.state.snapshot.video_adjustments;
         adjustments.hue = clamp_video_adjustment(adjustments.hue + delta);
-        let message = format!("Hue {:+.0}", adjustments.hue);
+        let message = OsdMessage::Hue(adjustments.hue);
         self.apply_video_adjustments(adjustments, message)
     }
 
     pub fn reset_video_adjustments(&mut self) -> Vec<ControllerEvent> {
         self.apply_video_adjustments(
             VideoAdjustments::default(),
-            "Color adjustments reset".to_string(),
+            OsdMessage::ColorAdjustmentsReset,
         )
     }
 
@@ -2736,7 +2695,7 @@ impl PlaybackController {
         self.state.snapshot.audio_delay = delay;
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!("Audio delay {delay:+.2}s")),
+            ControllerEvent::Osd(OsdMessage::AudioDelay(delay)),
         ]
     }
 
@@ -2752,13 +2711,11 @@ impl PlaybackController {
         self.set_audio_delay(0.0)
     }
 
-    fn eq_message(eq: &AudioEqualizer) -> String {
+    fn eq_message(eq: &AudioEqualizer) -> OsdMessage {
         if !eq.enabled {
-            "Equalizer off".to_string()
-        } else if eq.preset == AudioEqPreset::Custom {
-            "Equalizer: Custom".to_string()
+            OsdMessage::EqualizerOff
         } else {
-            format!("Equalizer: {}", eq.preset.label())
+            OsdMessage::Equalizer(eq.preset)
         }
     }
 
@@ -2827,7 +2784,7 @@ impl PlaybackController {
             .unwrap_or(target);
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!("Audio device: {label}")),
+            ControllerEvent::Osd(OsdMessage::AudioDevice(label)),
         ]
     }
 
@@ -2854,7 +2811,7 @@ impl PlaybackController {
         }
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!("Loudness normalization: {}", mode.label())),
+            ControllerEvent::Osd(OsdMessage::LoudnessNormalization(mode)),
         ]
     }
 
@@ -2892,7 +2849,7 @@ impl PlaybackController {
         self.persist_config_best_effort();
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!("ReplayGain: {} ({preamp_db:+.1} dB)", mode.label())),
+            ControllerEvent::Osd(OsdMessage::ReplayGain { mode, preamp_db }),
         ]
     }
 
@@ -2913,7 +2870,7 @@ impl PlaybackController {
         self.persist_config_best_effort();
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!("Gapless audio: {}", mode.label())),
+            ControllerEvent::Osd(OsdMessage::GaplessAudio(mode)),
         ]
     }
 
@@ -2924,7 +2881,7 @@ impl PlaybackController {
         self.persist_config_best_effort();
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!("Channel mix: {}", mix.label())),
+            ControllerEvent::Osd(OsdMessage::ChannelMix(mix)),
         ]
     }
 
@@ -2936,7 +2893,7 @@ impl PlaybackController {
         self.sync_crossfade_gain();
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!("Audio crossfade: {secs:.1}s")),
+            ControllerEvent::Osd(OsdMessage::AudioCrossfade(secs)),
         ]
     }
 
@@ -2974,7 +2931,7 @@ impl PlaybackController {
         self.persist_config_best_effort();
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!("Saved EQ preset: {name}")),
+            ControllerEvent::Osd(OsdMessage::EqPresetSaved(name)),
         ]
     }
 
@@ -2989,8 +2946,8 @@ impl PlaybackController {
             .find(|preset| preset.name.eq_ignore_ascii_case(trimmed))
             .cloned()
         else {
-            return vec![ControllerEvent::Osd(format!(
-                "EQ preset not found: {trimmed}"
+            return vec![ControllerEvent::Osd(OsdMessage::EqPresetNotFound(
+                trimmed.to_string(),
             ))];
         };
         let mut eq = self.state.snapshot.audio_eq;
@@ -3008,14 +2965,14 @@ impl PlaybackController {
             .eq_presets
             .retain(|preset| !preset.name.eq_ignore_ascii_case(trimmed));
         if self.config.audio.eq_presets.len() == before {
-            return vec![ControllerEvent::Osd(format!(
-                "EQ preset not found: {trimmed}"
+            return vec![ControllerEvent::Osd(OsdMessage::EqPresetNotFound(
+                trimmed.to_string(),
             ))];
         }
         self.persist_config_best_effort();
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!("Deleted EQ preset: {trimmed}")),
+            ControllerEvent::Osd(OsdMessage::EqPresetDeleted(trimmed.to_string())),
         ]
     }
 
@@ -3134,15 +3091,11 @@ impl PlaybackController {
                 let _ = self.send_command(PlaybackCommand::Pause);
                 mark_range_eof_paused(&mut self.state);
                 events.push(ControllerEvent::StateChanged);
-                events.push(ControllerEvent::Osd(
-                    "Sleep timer: paused at end of file".into(),
-                ));
+                events.push(ControllerEvent::Osd(OsdMessage::SleepTimerPausedAtEof));
             }
             SleepTimerAction::Quit => {
                 events.push(ControllerEvent::StateChanged);
-                events.push(ControllerEvent::Osd(
-                    "Sleep timer: quitting at end of file".into(),
-                ));
+                events.push(ControllerEvent::Osd(OsdMessage::SleepTimerQuittingAtEof));
                 events.push(ControllerEvent::SleepTimerTriggeredQuit);
             }
             // --- Profiles & Workflow ---
@@ -3150,18 +3103,14 @@ impl PlaybackController {
                 let _ = self.send_command(PlaybackCommand::Pause);
                 mark_range_eof_paused(&mut self.state);
                 events.push(ControllerEvent::StateChanged);
-                events.push(ControllerEvent::Osd(
-                    "Sleep timer: suspending system at end of file".into(),
-                ));
+                events.push(ControllerEvent::Osd(OsdMessage::SleepTimerSuspendAtEof));
                 events.push(ControllerEvent::SleepTimerTriggeredSuspend);
             }
             SleepTimerAction::LockScreen => {
                 let _ = self.send_command(PlaybackCommand::Pause);
                 mark_range_eof_paused(&mut self.state);
                 events.push(ControllerEvent::StateChanged);
-                events.push(ControllerEvent::Osd(
-                    "Sleep timer: locking screen at end of file".into(),
-                ));
+                events.push(ControllerEvent::Osd(OsdMessage::SleepTimerLockAtEof));
                 events.push(ControllerEvent::SleepTimerTriggeredLockScreen);
             }
         }
@@ -3179,10 +3128,10 @@ impl PlaybackController {
         };
         self.state.snapshot.sleep_timer = SleepTimerSnapshot { mode, action };
         let message = match mode {
-            SleepTimerMode::Off => "Sleep timer off".to_string(),
-            SleepTimerMode::EndOfFile => "Sleep timer: End of file".to_string(),
+            SleepTimerMode::Off => OsdMessage::SleepTimerOff,
+            SleepTimerMode::EndOfFile => OsdMessage::SleepTimerEndOfFile,
             SleepTimerMode::Duration { remaining_secs } => {
-                format!("Sleep timer: {}", format_duration(remaining_secs as f64))
+                OsdMessage::SleepTimerSet(format_duration(remaining_secs as f64))
             }
         };
         vec![ControllerEvent::StateChanged, ControllerEvent::Osd(message)]
@@ -3203,10 +3152,7 @@ impl PlaybackController {
         };
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!(
-                "Sleep timer: {}",
-                format_duration(next_secs as f64)
-            )),
+            ControllerEvent::Osd(OsdMessage::SleepTimerSet(format_duration(next_secs as f64))),
         ]
     }
 
@@ -3217,7 +3163,7 @@ impl PlaybackController {
         self.state.snapshot.sleep_timer.mode = SleepTimerMode::Off;
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd("Sleep timer cancelled".into()),
+            ControllerEvent::Osd(OsdMessage::SleepTimerCancelled),
         ]
     }
 
@@ -3240,15 +3186,13 @@ impl PlaybackController {
                     if !events.contains(&ControllerEvent::StateChanged) {
                         events.push(ControllerEvent::StateChanged);
                     }
-                    events.push(ControllerEvent::Osd(
-                        "Sleep timer finished: playback paused".into(),
-                    ));
+                    events.push(ControllerEvent::Osd(OsdMessage::SleepTimerFinishedPaused));
                     (events, false)
                 }
                 SleepTimerAction::Quit => (
                     vec![
                         ControllerEvent::StateChanged,
-                        ControllerEvent::Osd("Sleep timer finished: quitting".into()),
+                        ControllerEvent::Osd(OsdMessage::SleepTimerFinishedQuitting),
                         ControllerEvent::SleepTimerTriggeredQuit,
                     ],
                     true,
@@ -3261,16 +3205,16 @@ impl PlaybackController {
                     }
                     let (message, trigger) = match action {
                         SleepTimerAction::Suspend => (
-                            "Sleep timer finished: suspending system",
+                            OsdMessage::SleepTimerFinishedSuspending,
                             ControllerEvent::SleepTimerTriggeredSuspend,
                         ),
                         SleepTimerAction::LockScreen => (
-                            "Sleep timer finished: locking screen",
+                            OsdMessage::SleepTimerFinishedLocking,
                             ControllerEvent::SleepTimerTriggeredLockScreen,
                         ),
                         _ => unreachable!(),
                     };
-                    events.push(ControllerEvent::Osd(message.into()));
+                    events.push(ControllerEvent::Osd(message));
                     events.push(trigger);
                     (events, false)
                 }
@@ -3304,12 +3248,12 @@ impl PlaybackController {
         match self.db.reset_watch_stats() {
             Ok(()) => vec![
                 ControllerEvent::HistoryChanged,
-                ControllerEvent::Osd("Watch statistics reset".into()),
+                ControllerEvent::Osd(OsdMessage::WatchStatsReset),
             ],
             Err(err) => {
                 tracing::warn!(%err, "failed to reset watch statistics");
-                vec![ControllerEvent::Osd(format!(
-                    "Failed to reset statistics: {err}"
+                vec![ControllerEvent::Osd(OsdMessage::WatchStatsResetFailed(
+                    err.to_string(),
                 ))]
             }
         }
@@ -3332,7 +3276,7 @@ impl PlaybackController {
         }
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!("Hardware decoding: {mode}")),
+            ControllerEvent::Osd(OsdMessage::HardwareDecoding(mode)),
         ]
     }
 
@@ -3497,7 +3441,7 @@ impl PlaybackController {
         let mut events_out = vec![
             ControllerEvent::StateChanged,
             ControllerEvent::PlaylistChanged,
-            ControllerEvent::Osd("Settings saved".into()),
+            ControllerEvent::Osd(OsdMessage::SettingsSaved),
         ];
         events_out.extend(
             events
@@ -3520,7 +3464,7 @@ impl PlaybackController {
         }
         let _ = self.send_command(PlaybackCommand::UpdateNetworkConfig(network));
         self.config = next;
-        Ok(vec![ControllerEvent::Osd("Network settings saved".into())])
+        Ok(vec![ControllerEvent::Osd(OsdMessage::NetworkSettingsSaved)])
     }
 
     /// Validate and persist interface appearance preferences.
@@ -3542,7 +3486,7 @@ impl PlaybackController {
             let _ = self.send_command(PlaybackCommand::SetVisualizerEnabled(visualizer_enabled));
         }
         Ok(vec![ControllerEvent::Osd(
-            "Appearance settings saved".into(),
+            OsdMessage::AppearanceSettingsSaved,
         )])
     }
 
@@ -3559,7 +3503,7 @@ impl PlaybackController {
         }
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!("Visualizer: {}", mode.as_str())),
+            ControllerEvent::Osd(OsdMessage::Visualizer(mode)),
         ]
     }
 
@@ -3587,7 +3531,7 @@ impl PlaybackController {
     /// Toggle the favorite flag for the currently loaded media.
     pub fn toggle_current_favorite(&mut self) -> Vec<ControllerEvent> {
         let Some(source) = self.state.snapshot.source.clone() else {
-            return vec![ControllerEvent::Osd("No media loaded".into())];
+            return vec![ControllerEvent::Osd(OsdMessage::NoMediaLoaded)];
         };
         let uri = source.storage_uri();
         let title = if self.state.snapshot.title.trim().is_empty() {
@@ -3625,16 +3569,16 @@ impl PlaybackController {
                     events.push(ControllerEvent::StateChanged);
                 }
                 events.push(ControllerEvent::Osd(if added {
-                    "Added to favorites".into()
+                    OsdMessage::FavoriteAdded
                 } else {
-                    "Removed from favorites".into()
+                    OsdMessage::FavoriteRemoved
                 }));
                 events
             }
             Err(err) => {
                 tracing::warn!(%err, "failed to toggle favorite");
-                vec![ControllerEvent::Osd(format!(
-                    "Failed to update favorites: {err}"
+                vec![ControllerEvent::Osd(OsdMessage::FavoriteUpdateFailed(
+                    err.to_string(),
                 ))]
             }
         }
@@ -3656,14 +3600,14 @@ impl PlaybackController {
                     events.push(ControllerEvent::StateChanged);
                 }
                 if removed {
-                    events.push(ControllerEvent::Osd("Removed from favorites".into()));
+                    events.push(ControllerEvent::Osd(OsdMessage::FavoriteRemoved));
                 }
                 events
             }
             Err(err) => {
                 tracing::warn!(%err, "failed to remove favorite");
-                vec![ControllerEvent::Osd(format!(
-                    "Failed to update favorites: {err}"
+                vec![ControllerEvent::Osd(OsdMessage::FavoriteUpdateFailed(
+                    err.to_string(),
                 ))]
             }
         }
@@ -3697,21 +3641,20 @@ impl PlaybackController {
         let path =
             std::fs::canonicalize(path.as_ref()).unwrap_or_else(|_| path.as_ref().to_path_buf());
         if !path.is_dir() {
-            return vec![ControllerEvent::Osd(format!(
-                "Not a folder: {}",
-                path.display()
+            return vec![ControllerEvent::Osd(OsdMessage::NotAFolder(
+                path.display().to_string(),
             ))];
         }
         let path_string = path.to_string_lossy().into_owned();
         match self.db.add_library_folder(&path_string) {
             Ok(_) => vec![
                 ControllerEvent::LibraryChanged,
-                ControllerEvent::Osd("Library folder added".into()),
+                ControllerEvent::Osd(OsdMessage::LibraryFolderAdded),
             ],
             Err(err) => {
                 tracing::warn!(%err, "failed to add library folder");
-                vec![ControllerEvent::Osd(format!(
-                    "Failed to add library folder: {err}"
+                vec![ControllerEvent::Osd(OsdMessage::LibraryFolderAddFailed(
+                    err.to_string(),
                 ))]
             }
         }
@@ -3723,14 +3666,14 @@ impl PlaybackController {
             Ok(removed) => {
                 let mut events = vec![ControllerEvent::LibraryChanged];
                 if removed {
-                    events.push(ControllerEvent::Osd("Library folder removed".into()));
+                    events.push(ControllerEvent::Osd(OsdMessage::LibraryFolderRemoved));
                 }
                 events
             }
             Err(err) => {
                 tracing::warn!(%err, "failed to remove library folder");
-                vec![ControllerEvent::Osd(format!(
-                    "Failed to remove library folder: {err}"
+                vec![ControllerEvent::Osd(OsdMessage::LibraryFolderRemoveFailed(
+                    err.to_string(),
                 ))]
             }
         }
@@ -3757,12 +3700,12 @@ impl PlaybackController {
         match self.db.sync_folder_items(folder_id, &items) {
             Ok(()) => vec![
                 ControllerEvent::LibraryChanged,
-                ControllerEvent::Osd(format!("Library scan complete: {count} items")),
+                ControllerEvent::Osd(OsdMessage::LibraryScanComplete(count)),
             ],
             Err(err) => {
                 tracing::warn!(%err, "failed to sync library scan");
-                vec![ControllerEvent::Osd(format!(
-                    "Failed to update library: {err}"
+                vec![ControllerEvent::Osd(OsdMessage::LibraryScanFailed(
+                    err.to_string(),
                 ))]
             }
         }
@@ -4028,7 +3971,7 @@ impl PlaybackController {
         self.sync_crossfade_gain();
         vec![
             ControllerEvent::PlaylistChanged,
-            ControllerEvent::Osd(format!("Playback mode: {}", mode.label())),
+            ControllerEvent::Osd(OsdMessage::PlaybackMode(mode)),
         ]
     }
 
@@ -4039,7 +3982,7 @@ impl PlaybackController {
         self.sync_crossfade_gain();
         vec![
             ControllerEvent::PlaylistChanged,
-            ControllerEvent::Osd(format!("Playback mode: {}", mode.label())),
+            ControllerEvent::Osd(OsdMessage::PlaybackMode(mode)),
         ]
     }
 
@@ -4146,28 +4089,28 @@ impl PlaybackController {
 
     pub fn create_saved_playlist(&mut self, name: &str) -> Vec<ControllerEvent> {
         let Some(name) = Self::normalized_playlist_name(name) else {
-            return vec![ControllerEvent::Osd("Invalid playlist name".into())];
+            return vec![ControllerEvent::Osd(OsdMessage::InvalidPlaylistName)];
         };
         match self.db.playlist_by_name(&name) {
             Ok(Some(_)) => {
-                return vec![ControllerEvent::Osd(format!(
-                    "Playlist already exists: {name}"
+                return vec![ControllerEvent::Osd(OsdMessage::PlaylistAlreadyExists(
+                    name,
                 ))];
             }
             Ok(None) => {}
             Err(err) => {
-                return vec![ControllerEvent::Osd(format!(
-                    "Failed to create playlist: {err}"
+                return vec![ControllerEvent::Osd(OsdMessage::PlaylistCreateFailed(
+                    err.to_string(),
                 ))];
             }
         }
         match self.db.create_playlist(&name) {
             Ok(_) => vec![
                 ControllerEvent::SavedPlaylistsChanged,
-                ControllerEvent::Osd(format!("Playlist created: {name}")),
+                ControllerEvent::Osd(OsdMessage::PlaylistCreated(name)),
             ],
-            Err(err) => vec![ControllerEvent::Osd(format!(
-                "Failed to create playlist: {err}"
+            Err(err) => vec![ControllerEvent::Osd(OsdMessage::PlaylistCreateFailed(
+                err.to_string(),
             ))],
         }
     }
@@ -4188,19 +4131,19 @@ impl PlaybackController {
         overwrite: bool,
     ) -> Vec<ControllerEvent> {
         let Some(name) = Self::normalized_playlist_name(name) else {
-            return vec![ControllerEvent::Osd("Invalid playlist name".into())];
+            return vec![ControllerEvent::Osd(OsdMessage::InvalidPlaylistName)];
         };
         let existing = match self.db.playlist_by_name(&name) {
             Ok(existing) => existing,
             Err(err) => {
-                return vec![ControllerEvent::Osd(format!(
-                    "Failed to save playlist: {err}"
+                return vec![ControllerEvent::Osd(OsdMessage::PlaylistSaveFailed(
+                    err.to_string(),
                 ))];
             }
         };
         if existing.is_some() && !overwrite {
-            return vec![ControllerEvent::Osd(format!(
-                "Playlist already exists: {name}"
+            return vec![ControllerEvent::Osd(OsdMessage::PlaylistAlreadyExists(
+                name,
             ))];
         }
         let playlist_id = match existing {
@@ -4208,21 +4151,21 @@ impl PlaybackController {
             None => match self.db.create_playlist(&name) {
                 Ok(id) => id,
                 Err(err) => {
-                    return vec![ControllerEvent::Osd(format!(
-                        "Failed to create playlist: {err}"
+                    return vec![ControllerEvent::Osd(OsdMessage::PlaylistCreateFailed(
+                        err.to_string(),
                     ))];
                 }
             },
         };
         let items = self.state.playlist.items().to_vec();
         if let Err(err) = self.db.replace_playlist_items(playlist_id, &items) {
-            return vec![ControllerEvent::Osd(format!(
-                "Failed to save playlist: {err}"
+            return vec![ControllerEvent::Osd(OsdMessage::PlaylistSaveFailed(
+                err.to_string(),
             ))];
         }
         vec![
             ControllerEvent::SavedPlaylistsChanged,
-            ControllerEvent::Osd(format!("Saved playlist: {name}")),
+            ControllerEvent::Osd(OsdMessage::PlaylistSaved(name)),
         ]
     }
 
@@ -4230,7 +4173,7 @@ impl PlaybackController {
         let snapshot = self.state.snapshot.clone();
         let current_item = self.state.playlist.current().cloned();
         let Some(source) = snapshot.source.clone() else {
-            return vec![ControllerEvent::Osd("Nothing is playing".into())];
+            return vec![ControllerEvent::Osd(OsdMessage::NothingPlaying)];
         };
         let title = if snapshot.title.trim().is_empty() {
             title_from_source(&source)
@@ -4251,10 +4194,10 @@ impl PlaybackController {
         match self.db.add_playlist_item(playlist_id, &item) {
             Ok(()) => vec![
                 ControllerEvent::SavedPlaylistsChanged,
-                ControllerEvent::Osd("Added to playlist".into()),
+                ControllerEvent::Osd(OsdMessage::PlaylistItemAdded),
             ],
-            Err(err) => vec![ControllerEvent::Osd(format!(
-                "Failed to update playlist: {err}"
+            Err(err) => vec![ControllerEvent::Osd(OsdMessage::PlaylistUpdateFailed(
+                err.to_string(),
             ))],
         }
     }
@@ -4272,20 +4215,20 @@ impl PlaybackController {
         let items = match self.db.playlist_items(playlist_id) {
             Ok(items) => items,
             Err(err) => {
-                return vec![ControllerEvent::Osd(format!(
-                    "Failed to load playlist: {err}"
+                return vec![ControllerEvent::Osd(OsdMessage::PlaylistUpdateFailed(
+                    err.to_string(),
                 ))];
             }
         };
         if items.is_empty() {
-            return vec![ControllerEvent::Osd("Playlist is empty".into())];
+            return vec![ControllerEvent::Osd(OsdMessage::PlaylistEmpty)];
         }
         if position >= items.len() {
-            return vec![ControllerEvent::Osd("Playlist item not found".into())];
+            return vec![ControllerEvent::Osd(OsdMessage::PlaylistItemNotFound)];
         }
         self.state.playlist.set_items(items);
         let mut events = self.load_index(position, true);
-        events.push(ControllerEvent::Osd("Loaded playlist".into()));
+        events.push(ControllerEvent::Osd(OsdMessage::PlaylistLoaded));
         events
     }
 
@@ -4295,18 +4238,16 @@ impl PlaybackController {
         new_name: &str,
     ) -> Vec<ControllerEvent> {
         let Some(new_name) = Self::normalized_playlist_name(new_name) else {
-            return vec![ControllerEvent::Osd("Invalid playlist name".into())];
+            return vec![ControllerEvent::Osd(OsdMessage::InvalidPlaylistName)];
         };
         match self.db.rename_playlist(playlist_id, &new_name) {
             Ok(true) => vec![
                 ControllerEvent::SavedPlaylistsChanged,
-                ControllerEvent::Osd(format!("Renamed playlist to {new_name}")),
+                ControllerEvent::Osd(OsdMessage::PlaylistRenamed(new_name)),
             ],
-            Ok(false) => vec![ControllerEvent::Osd(
-                "Playlist not found or name is reserved".into(),
-            )],
-            Err(err) => vec![ControllerEvent::Osd(format!(
-                "Failed to rename playlist: {err}"
+            Ok(false) => vec![ControllerEvent::Osd(OsdMessage::PlaylistNameUnavailable)],
+            Err(err) => vec![ControllerEvent::Osd(OsdMessage::PlaylistRenameFailed(
+                err.to_string(),
             ))],
         }
     }
@@ -4315,11 +4256,11 @@ impl PlaybackController {
         match self.db.delete_playlist(playlist_id) {
             Ok(true) => vec![
                 ControllerEvent::SavedPlaylistsChanged,
-                ControllerEvent::Osd("Playlist deleted".into()),
+                ControllerEvent::Osd(OsdMessage::PlaylistDeleted),
             ],
-            Ok(false) => vec![ControllerEvent::Osd("Playlist not found".into())],
-            Err(err) => vec![ControllerEvent::Osd(format!(
-                "Failed to delete playlist: {err}"
+            Ok(false) => vec![ControllerEvent::Osd(OsdMessage::PlaylistNotFound)],
+            Err(err) => vec![ControllerEvent::Osd(OsdMessage::PlaylistDeleteFailed(
+                err.to_string(),
             ))],
         }
     }
@@ -4332,11 +4273,11 @@ impl PlaybackController {
         match self.db.remove_playlist_item(playlist_id, position) {
             Ok(true) => vec![
                 ControllerEvent::SavedPlaylistsChanged,
-                ControllerEvent::Osd("Removed from playlist".into()),
+                ControllerEvent::Osd(OsdMessage::PlaylistItemRemoved),
             ],
-            Ok(false) => vec![ControllerEvent::Osd("Playlist item not found".into())],
-            Err(err) => vec![ControllerEvent::Osd(format!(
-                "Failed to update playlist: {err}"
+            Ok(false) => vec![ControllerEvent::Osd(OsdMessage::PlaylistItemNotFound)],
+            Err(err) => vec![ControllerEvent::Osd(OsdMessage::PlaylistUpdateFailed(
+                err.to_string(),
             ))],
         }
     }
@@ -4366,9 +4307,9 @@ impl PlaybackController {
     pub fn open_url(&mut self, raw_url: &str, enqueue: bool) -> Vec<ControllerEvent> {
         let Some(source) = Self::parse_url(raw_url) else {
             let message = if raw_url.trim().is_empty() {
-                "URL cannot be empty".to_string()
+                OsdMessage::UrlEmpty
             } else {
-                format!("Invalid URL: {}", raw_url.trim())
+                OsdMessage::InvalidUrl(raw_url.trim().to_string())
             };
             return vec![ControllerEvent::Osd(message)];
         };
@@ -4412,18 +4353,17 @@ impl PlaybackController {
         let bytes = match std::fs::read(path) {
             Ok(bytes) => bytes,
             Err(err) => {
-                return vec![ControllerEvent::Osd(format!(
-                    "Failed to read playlist {}: {err}",
-                    path.display()
-                ))];
+                return vec![ControllerEvent::Osd(OsdMessage::PlaylistReadFailed {
+                    path: path.display().to_string(),
+                    error: err.to_string(),
+                })];
             }
         };
         let content = String::from_utf8_lossy(&bytes);
         let items = parse_m3u(&content, path.parent());
         if items.is_empty() {
-            return vec![ControllerEvent::Osd(format!(
-                "No entries found in {}",
-                path.display()
+            return vec![ControllerEvent::Osd(OsdMessage::PlaylistNoEntries(
+                path.display().to_string(),
             ))];
         }
         let count = items.len();
@@ -4444,10 +4384,7 @@ impl PlaybackController {
             self.state.playlist.set_items(items);
             self.load_index(0, true)
         };
-        events.push(ControllerEvent::Osd(format!(
-            "Imported {count} playlist item{}",
-            if count == 1 { "" } else { "s" }
-        )));
+        events.push(ControllerEvent::Osd(OsdMessage::PlaylistImported(count)));
         events
     }
 
@@ -4752,7 +4689,7 @@ impl PlaybackController {
         self.state.snapshot.video_crop = mode;
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!("Video crop: {}", mode.label())),
+            ControllerEvent::Osd(OsdMessage::VideoCrop(mode)),
         ]
     }
 
@@ -4772,14 +4709,7 @@ impl PlaybackController {
         self.persist_config_best_effort();
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!(
-                "Danmaku {}",
-                if self.config.danmaku.enabled {
-                    "on"
-                } else {
-                    "off"
-                }
-            )),
+            ControllerEvent::Osd(OsdMessage::Danmaku(self.config.danmaku.enabled)),
         ]
     }
 
@@ -4801,10 +4731,7 @@ impl PlaybackController {
     ) -> Vec<ControllerEvent> {
         self.config.export.contact_sheet_grid = grid;
         self.persist_config_best_effort();
-        vec![ControllerEvent::Osd(format!(
-            "Contact sheet grid: {}",
-            grid.label()
-        ))]
+        vec![ControllerEvent::Osd(OsdMessage::ContactSheetGrid(grid))]
     }
 
     /// Validate and persist export preferences.
@@ -4815,7 +4742,7 @@ impl PlaybackController {
         export.validate();
         self.config.export = export;
         self.persist_config_best_effort();
-        vec![ControllerEvent::Osd("Export settings saved".into())]
+        vec![ControllerEvent::Osd(OsdMessage::ExportSettingsSaved)]
     }
 
     // --- Profiles & Workflow ---
@@ -5069,19 +4996,19 @@ impl PlaybackController {
             .find(|profile| profile.name.eq_ignore_ascii_case(trimmed))
             .cloned()
         else {
-            return vec![ControllerEvent::Osd(format!(
-                "Profile not found: {trimmed}"
+            return vec![ControllerEvent::Osd(OsdMessage::ProfileNotFound(
+                trimmed.to_string(),
             ))];
         };
         profile.validate();
         if profile.name.is_empty() {
-            return vec![ControllerEvent::Osd("Profile name cannot be empty".into())];
+            return vec![ControllerEvent::Osd(OsdMessage::ProfileNameEmpty)];
         }
         self.mark_profile_manual_pin();
         let name = profile.name;
         let mut events = self.apply_profile_state(Some(profile.overrides), Some(name.clone()));
         events.extend(self.evaluate_chapter_transition());
-        events.push(ControllerEvent::Osd(format!("Profile applied: {name}")));
+        events.push(ControllerEvent::Osd(OsdMessage::ProfileApplied(name)));
         events
     }
 
@@ -5093,7 +5020,7 @@ impl PlaybackController {
         self.mark_profile_manual_pin();
         let mut events = self.apply_profile_state(None, None);
         events.extend(self.evaluate_chapter_transition());
-        events.push(ControllerEvent::Osd("Profile cleared".into()));
+        events.push(ControllerEvent::Osd(OsdMessage::ProfileCleared));
         events
     }
 
@@ -5101,9 +5028,7 @@ impl PlaybackController {
     pub fn cycle_profile(&mut self) -> Vec<ControllerEvent> {
         let profiles = self.config.profiles.clone();
         if profiles.is_empty() {
-            return vec![ControllerEvent::Osd(
-                "No playback profiles configured".into(),
-            )];
+            return vec![ControllerEvent::Osd(OsdMessage::NoPlaybackProfiles)];
         }
         let current = self
             .state
@@ -5130,7 +5055,7 @@ impl PlaybackController {
     pub fn capture_current_as_profile(&mut self, name: impl Into<String>) -> Vec<ControllerEvent> {
         let name = name.into().trim().to_string();
         if name.is_empty() {
-            return vec![ControllerEvent::Osd("Profile name cannot be empty".into())];
+            return vec![ControllerEvent::Osd(OsdMessage::ProfileNameEmpty)];
         }
         let effective = self.build_profile_effective_config(self.profile_overrides.as_ref());
         let snapshot = self.state.snapshot.clone();
@@ -5173,7 +5098,7 @@ impl PlaybackController {
         self.persist_config_best_effort();
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!("Profile saved: {name}")),
+            ControllerEvent::Osd(OsdMessage::ProfileSaved(name)),
         ]
     }
 
@@ -5193,7 +5118,7 @@ impl PlaybackController {
                 }
                 let mut events =
                     self.apply_profile_state(Some(profile.overrides), Some(name.clone()));
-                events.push(ControllerEvent::Osd(format!("Profile: {name}")));
+                events.push(ControllerEvent::Osd(OsdMessage::ProfileAuto(name)));
                 events
             }
             None => {
@@ -5202,7 +5127,7 @@ impl PlaybackController {
                     return Vec::new();
                 }
                 let mut events = self.apply_profile_state(None, None);
-                events.push(ControllerEvent::Osd("Profile cleared".into()));
+                events.push(ControllerEvent::Osd(OsdMessage::ProfileCleared));
                 events
             }
         }
@@ -5506,7 +5431,7 @@ impl PlaybackController {
         self.persist_config_best_effort();
         vec![
             ControllerEvent::StateChanged,
-            ControllerEvent::Osd(format!("Subtitle encoding: {normalized}")),
+            ControllerEvent::Osd(OsdMessage::SubtitleEncoding(normalized)),
         ]
     }
 
@@ -5520,7 +5445,7 @@ impl PlaybackController {
             let _ = self.send_command(PlaybackCommand::SetAbLoop { a: None, b: None });
             return vec![
                 ControllerEvent::StateChanged,
-                ControllerEvent::Osd("Sentence repeat off".into()),
+                ControllerEvent::Osd(OsdMessage::SentenceRepeatOff),
             ];
         }
         let cue_range = self
@@ -5530,20 +5455,17 @@ impl PlaybackController {
         let Some((start, end)) = cue_range else {
             return vec![
                 ControllerEvent::StateChanged,
-                ControllerEvent::Osd("No active subtitle cue".into()),
+                ControllerEvent::Osd(OsdMessage::NoActiveSubtitleCue),
             ];
         };
         let mut events = self.set_ab_loop(Some(start), Some(end));
         self.state.snapshot.sentence_repeat = true;
         for event in &mut events {
-            if let ControllerEvent::Osd(message) = event
-                && message.starts_with("A-B loop")
-            {
-                *message = format!(
-                    "Sentence repeat: {} – {}",
-                    format_duration(start),
-                    format_duration(end)
-                );
+            if matches!(event, ControllerEvent::Osd(_)) {
+                *event = ControllerEvent::Osd(OsdMessage::SentenceRepeatRange {
+                    start: format_duration(start),
+                    end: format_duration(end),
+                });
             }
         }
         events
@@ -5587,7 +5509,7 @@ impl PlaybackController {
     /// the current subtitle cue interval.
     pub fn add_segment_bookmark(&mut self, label: Option<String>) -> Vec<ControllerEvent> {
         let Some(source) = self.state.snapshot.source.clone() else {
-            return vec![ControllerEvent::Osd("No media loaded".into())];
+            return vec![ControllerEvent::Osd(OsdMessage::NoMediaLoaded)];
         };
         let duration = self.state.snapshot.duration;
         let clamp_time = |value: f64| {
@@ -5610,9 +5532,7 @@ impl PlaybackController {
         } else if let Some((start, end, text)) = self.active_subtitle_cue_range() {
             (clamp_time(start), clamp_time(end), Some(text))
         } else {
-            return vec![ControllerEvent::Osd(
-                "No A-B loop or active subtitle cue".into(),
-            )];
+            return vec![ControllerEvent::Osd(OsdMessage::NoAbLoopOrSubtitleCue)];
         };
         if end < start {
             std::mem::swap(&mut start, &mut end);
@@ -5631,16 +5551,15 @@ impl PlaybackController {
                 self.refresh_bookmarks();
                 vec![
                     ControllerEvent::StateChanged,
-                    ControllerEvent::Osd(format!(
-                        "Segment bookmark added: {} [{} - {}]",
-                        bookmark.label,
-                        format_duration(bookmark.position_secs),
-                        format_duration(bookmark.end_secs.unwrap_or(bookmark.position_secs))
-                    )),
+                    ControllerEvent::Osd(OsdMessage::SegmentBookmarkAdded {
+                        label: bookmark.label,
+                        start: format_duration(bookmark.position_secs),
+                        end: format_duration(bookmark.end_secs.unwrap_or(bookmark.position_secs)),
+                    }),
                 ]
             }
-            Err(err) => vec![ControllerEvent::Osd(format!(
-                "Failed to add segment bookmark: {err}"
+            Err(err) => vec![ControllerEvent::Osd(OsdMessage::SegmentBookmarkAddFailed(
+                err.to_string(),
             ))],
         }
     }
@@ -5655,13 +5574,13 @@ impl PlaybackController {
             .find(|bookmark| bookmark.id == id)
             .cloned()
         else {
-            return vec![ControllerEvent::Osd("Bookmark not found".into())];
+            return vec![ControllerEvent::Osd(OsdMessage::BookmarkNotFound)];
         };
         let Some(end_secs) = bookmark.end_secs else {
-            return vec![ControllerEvent::Osd("Bookmark is not a segment".into())];
+            return vec![ControllerEvent::Osd(OsdMessage::BookmarkNotSegment)];
         };
         if self.state.snapshot.source.is_none() {
-            return vec![ControllerEvent::Osd("No media loaded".into())];
+            return vec![ControllerEvent::Osd(OsdMessage::NoMediaLoaded)];
         }
         self.set_ab_loop(Some(bookmark.position_secs), Some(end_secs))
     }
@@ -5682,29 +5601,29 @@ impl PlaybackController {
     pub fn save_subtitle_delay_to_file(&mut self) -> Vec<ControllerEvent> {
         let delay = self.state.snapshot.subtitle_delay;
         if delay.abs() <= 1e-9 {
-            return vec![ControllerEvent::Osd("Subtitle delay is zero".into())];
+            return vec![ControllerEvent::Osd(OsdMessage::SubtitleDelayZero)];
         }
         let Some(path) = self
             .selected_external_subtitle_path()
             .map(Path::to_path_buf)
         else {
-            return vec![ControllerEvent::Osd("No external subtitle selected".into())];
+            return vec![ControllerEvent::Osd(OsdMessage::NoExternalSrtSelected)];
         };
         let Some(format) = SubtitleFormat::from_path(&path) else {
-            return vec![ControllerEvent::Osd(
+            return vec![ControllerEvent::Osd(OsdMessage::Custom(
                 "Save delay is only available for .srt, .vtt, .ass, and .ssa subtitles".into(),
-            )];
+            ))];
         };
         if is_extracted_subtitle_cache_path(&path) {
-            return vec![ControllerEvent::Osd(
+            return vec![ControllerEvent::Osd(OsdMessage::Custom(
                 "Refusing to write subtitle delay to extracted subtitle cache".into(),
-            )];
+            ))];
         }
         let codepage = self.config.subtitles.codepage.clone();
         match shift_subtitle_file(&path, delay, Some(&codepage)) {
-            Ok(0) => vec![ControllerEvent::Osd(
+            Ok(0) => vec![ControllerEvent::Osd(OsdMessage::Custom(
                 "No subtitle cues found; subtitle delay unchanged".into(),
-            )],
+            ))],
             Ok(shifted) => {
                 self.state.snapshot.subtitle_delay = 0.0;
                 let _ = self.send_command(PlaybackCommand::SetSubtitleDelay(0.0));
@@ -5712,14 +5631,14 @@ impl PlaybackController {
                 self.reload_selected_subtitle_document();
                 vec![
                     ControllerEvent::StateChanged,
-                    ControllerEvent::Osd(format!(
+                    ControllerEvent::Osd(OsdMessage::Custom(format!(
                         "Subtitle delay {delay:+.1}s saved to .{} ({shifted} cues)",
                         format.as_str()
-                    )),
+                    ))),
                 ]
             }
-            Err(err) => vec![ControllerEvent::Osd(format!(
-                "Failed to save subtitle delay: {err}"
+            Err(err) => vec![ControllerEvent::Osd(OsdMessage::SubtitleDelaySaveFailed(
+                err.to_string(),
             ))],
         }
     }

@@ -10,7 +10,7 @@ use crate::config::Config;
 use crate::playlist::{Playlist, PlaylistItem, title_from_source};
 
 use super::{
-    MAX_WATCH_TIME_DELTA_SECS, PlayerSnapshot, RESUME_SAVE_INTERVAL_SECS,
+    MAX_WATCH_TIME_DELTA_SECS, OsdMessage, PlayerSnapshot, RESUME_SAVE_INTERVAL_SECS,
     WATCH_TIME_FLUSH_INTERVAL_SECS,
 };
 
@@ -20,7 +20,7 @@ pub enum StateEffect {
     /// The snapshot changed in a way the UI should render.
     Changed,
     /// Short feedback message for the OSD layer.
-    Osd(String),
+    Osd(OsdMessage),
     /// Persist the resume position (throttled to every 5 seconds, plus
     /// pause/stop/EOF).
     PersistPosition {
@@ -487,10 +487,9 @@ impl PlayerState {
                     self.snapshot.position = start;
                     self.last_persisted_position = start;
                     if is_user_resume {
-                        effects.push(StateEffect::Osd(format!(
-                            "Resumed at {}",
-                            format_duration(start)
-                        )));
+                        effects.push(StateEffect::Osd(OsdMessage::ResumedAt(format_duration(
+                            start,
+                        ))));
                     }
                 } else {
                     self.pending_resume_is_user_resume = false;
@@ -662,14 +661,13 @@ impl PlayerState {
                 effects.push(StateEffect::Changed);
             }
             PlaybackEvent::ScreenshotSaved(path) => {
-                effects.push(StateEffect::Osd(format!(
-                    "Screenshot saved: {}",
-                    path.display()
+                effects.push(StateEffect::Osd(OsdMessage::ScreenshotSaved(
+                    path.display().to_string(),
                 )));
             }
             PlaybackEvent::ScreenshotFailed(message) => {
                 tracing::warn!(%message, "screenshot failed");
-                effects.push(StateEffect::Osd(format!("Screenshot failed: {message}")));
+                effects.push(StateEffect::Osd(OsdMessage::ScreenshotFailed(message)));
             }
             PlaybackEvent::AudioDevicesUpdated { devices, active } => {
                 self.snapshot.audio_devices = devices;
@@ -684,7 +682,7 @@ impl PlayerState {
                 self.clear_live_subtitle_cue();
                 self.snapshot.last_error = Some(message.clone());
                 self.snapshot.status = PlaybackStatus::Stopped;
-                effects.push(StateEffect::Osd(format!("Error: {message}")));
+                effects.push(StateEffect::Osd(OsdMessage::Error(message)));
                 effects.push(StateEffect::Changed);
             }
         }

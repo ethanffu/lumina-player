@@ -1675,9 +1675,7 @@ impl PlayerView {
                     events.extend(self.controller.add_external_subtitle(subtitle));
                 }
             } else {
-                events.push(ControllerEvent::Osd(
-                    i18n::translate(self.locale, Key::OpenMediaBeforeSubtitles).to_string(),
-                ));
+                events.push(ControllerEvent::Osd(OsdMessage::OpenMediaBeforeSubtitles));
             }
             self.apply_and_show(events, cx);
             if had_danmaku && had_source {
@@ -2318,10 +2316,10 @@ mod tests {
     fn scan_result_success_is_only_reported_when_library_changed() {
         assert!(library_scan_events_succeeded(&[
             ControllerEvent::LibraryChanged,
-            ControllerEvent::Osd("Library scan complete: 1 items".into()),
+            ControllerEvent::Osd(OsdMessage::LibraryScanComplete(1)),
         ]));
         assert!(!library_scan_events_succeeded(&[ControllerEvent::Osd(
-            "Failed to update library: boom".into()
+            OsdMessage::LibraryScanFailed("boom".into())
         ),]));
     }
 

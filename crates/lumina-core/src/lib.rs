@@ -118,9 +118,9 @@ pub use profiles::{
     starter_templates,
 };
 pub use state::{
-    ControllerEvent, GlobalSearchHit, GlobalSearchKind, PlaybackController, PlayerSnapshot,
-    PlayerState, SleepTimerAction, SleepTimerMode, SleepTimerSnapshot, crossfade_gain,
-    format_speed, resume_decision,
+    ControllerEvent, GlobalSearchHit, GlobalSearchKind, OsdMessage, PlaybackController,
+    PlayerSnapshot, PlayerState, SleepTimerAction, SleepTimerMode, SleepTimerSnapshot,
+    crossfade_gain, format_speed, resume_decision,
 };
 pub use storage::{
     AudioLibraryGroup, Bookmark, FavoriteEntry, HistoryEntry, LibraryDb, LibraryFolder,

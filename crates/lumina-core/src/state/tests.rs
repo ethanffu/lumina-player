@@ -454,9 +454,9 @@ fn error_event_records_message_and_stops() {
     assert_eq!(state.snapshot().status, PlaybackStatus::Stopped);
     assert_eq!(state.snapshot().last_error.as_deref(), Some("boom"));
     assert!(
-        effects
-            .iter()
-            .any(|e| matches!(e, StateEffect::Osd(msg) if msg.contains("boom")))
+        effects.iter().any(
+            |e| matches!(e, StateEffect::Osd(msg) if msg.to_english_string().contains("boom"))
+        )
     );
 }
 
@@ -505,7 +505,7 @@ fn open_source_scans_siblings_and_resumes() {
     let events = h
         .controller
         .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("b.mkv", 300.0, true)));
-    assert!(events.contains(&ControllerEvent::Osd("Resumed at 0:42".into())));
+    assert!(events.contains(&ControllerEvent::Osd(OsdMessage::ResumedAt("0:42".into()))));
     assert_eq!(h.controller.snapshot().status, PlaybackStatus::Playing);
     assert_eq!(h.controller.snapshot().position, 42.0);
     let restore: Vec<_> = h.drain_commands();
@@ -742,9 +742,9 @@ fn volume_speed_and_mute_commands_clamp() {
     assert_eq!(h.take_command(), Some(PlaybackCommand::SetVolume(150.0)));
     assert_eq!(h.controller.snapshot().volume, 150.0);
     assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, ControllerEvent::Osd(m) if m == "Volume 150%"))
+        events.iter().any(
+            |e| matches!(e, ControllerEvent::Osd(m) if m.to_english_string() == "Volume 150%")
+        )
     );
 
     h.controller.adjust_volume(-15.0);
@@ -771,7 +771,7 @@ fn volume_speed_and_mute_commands_clamp() {
     assert!(
         events
             .iter()
-            .any(|e| matches!(e, ControllerEvent::Osd(m) if m == "Speed 4.0x"))
+            .any(|e| matches!(e, ControllerEvent::Osd(m) if m.to_english_string() == "Speed 4.0x"))
     );
     h.controller.reset_speed();
     assert_eq!(h.take_command(), Some(PlaybackCommand::SetSpeed(1.0)));
@@ -871,11 +871,9 @@ fn track_cycling_for_audio_and_dual_subtitles() {
         h.take_command(),
         Some(PlaybackCommand::SetSubtitleDelay(60.0))
     );
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, ControllerEvent::Osd(m) if m == "Subtitle delay +60.0s"))
-    );
+    assert!(events.iter().any(
+        |e| matches!(e, ControllerEvent::Osd(m) if m.to_english_string() == "Subtitle delay +60.0s")
+    ));
 
     // External subtitle.
     h.controller
@@ -1122,7 +1120,7 @@ fn open_empty_directory_reports_osd() {
         .open_source(MediaSource::LocalPath(dir.path().to_path_buf()));
     assert_eq!(
         events,
-        vec![ControllerEvent::Osd("No playable media found".into())]
+        vec![ControllerEvent::Osd(OsdMessage::NoPlayableMedia)]
     );
     assert!(h.take_command().is_none());
 }
@@ -1184,7 +1182,7 @@ fn backend_errors_are_reported_through_commands() {
     assert!(
         events
             .iter()
-            .any(|e| matches!(e, ControllerEvent::Osd(m) if m.contains("engine unavailable")))
+            .any(|e| matches!(e, ControllerEvent::Osd(m) if m.to_english_string().contains("engine unavailable")))
     );
     assert!(controller.snapshot().last_error.is_some());
 }
@@ -1261,11 +1259,9 @@ fn update_config_persists_and_emits_live_commands() {
     };
     let events = h.controller.update_config(next.clone()).unwrap();
     assert!(events.contains(&ControllerEvent::StateChanged));
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, ControllerEvent::Osd(m) if m.contains("Settings")))
-    );
+    assert!(events.iter().any(
+        |e| matches!(e, ControllerEvent::Osd(m) if m.to_english_string().contains("Settings"))
+    ));
     assert_eq!(
         h.drain_commands(),
         vec![
@@ -1372,7 +1368,7 @@ fn open_url_validates_and_supports_play_now_and_enqueue() {
         let events = h.controller.open_url(invalid, false);
         assert!(
             events.iter().any(
-                |event| matches!(event, ControllerEvent::Osd(message) if message.contains("URL"))
+                |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("URL"))
             ),
             "expected URL error for {invalid:?}, got {events:?}"
         );
@@ -1526,11 +1522,9 @@ fn m3u_import_and_export_through_controller() {
     let mut h = Harness::new(config());
     let events = h.controller.import_m3u_file(&playlist_path, false);
     assert!(events.contains(&ControllerEvent::PlaylistChanged));
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, ControllerEvent::Osd(m) if m.contains("Imported 2")))
-    );
+    assert!(events.iter().any(
+        |e| matches!(e, ControllerEvent::Osd(m) if m.to_english_string().contains("Imported 2"))
+    ));
     let items = h.controller.playlist().items().to_vec();
     assert_eq!(items.len(), 2);
     assert_eq!(items[0].source, MediaSource::LocalPath(a.clone()));
@@ -1711,7 +1705,7 @@ fn chapter_active_index_and_navigation_boundaries() {
     assert_eq!(h.controller.snapshot().position, 30.0);
     assert_eq!(h.controller.snapshot().current_chapter, Some(1));
     assert!(events.iter().any(
-        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("Chapter 2"))
+        |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("Chapter 2"))
     ));
 
     h.controller.next_chapter();
@@ -1720,7 +1714,7 @@ fn chapter_active_index_and_navigation_boundaries() {
     let events = h.controller.next_chapter();
     assert!(h.take_command().is_none());
     assert!(events.iter().any(
-        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("Last chapter"))
+        |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("Last chapter"))
     ));
 
     h.controller.jump_to_chapter(0);
@@ -1728,7 +1722,7 @@ fn chapter_active_index_and_navigation_boundaries() {
     let events = h.controller.previous_chapter();
     assert!(h.take_command().is_none());
     assert!(events.iter().any(
-        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("First chapter"))
+        |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("First chapter"))
     ));
     let events = h.controller.jump_to_chapter(99);
     assert!(h.take_command().is_none());
@@ -1788,7 +1782,7 @@ fn ab_loop_cycles_swaps_clears_and_resets_on_load() {
     assert_eq!(h.controller.snapshot().ab_loop_a, Some(5.0));
     assert_eq!(h.controller.snapshot().ab_loop_b, Some(12.0));
     assert!(events.iter().any(
-        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("A-B loop"))
+        |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("A-B loop"))
     ));
 
     h.controller.cycle_ab_loop();
@@ -1813,7 +1807,7 @@ fn ab_loop_cycles_swaps_clears_and_resets_on_load() {
         Some(PlaybackCommand::SetAbLoop { a: None, b: None })
     );
     assert!(events.iter().any(
-        |event| matches!(event, ControllerEvent::Osd(message) if message == "A-B loop cleared")
+        |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string() == "A-B loop cleared")
     ));
 
     h.controller.set_ab_loop(Some(1.0), Some(50.0));
@@ -2050,11 +2044,9 @@ fn load_resets_per_file_state_but_retains_session_adjustments_and_eq() {
 fn bookmarks_add_jump_rename_delete_and_reload_on_track_switch() {
     let mut h = Harness::new(config());
     let events = h.controller.add_bookmark(None);
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, ControllerEvent::Osd(m) if m.contains("No media")))
-    );
+    assert!(events.iter().any(
+        |e| matches!(e, ControllerEvent::Osd(m) if m.to_english_string().contains("No media"))
+    ));
 
     let first = MediaSource::Uri("https://x/one.mkv".into());
     let second = MediaSource::Uri("https://x/two.mkv".into());
@@ -2115,26 +2107,22 @@ fn bookmarks_add_jump_rename_delete_and_reload_on_track_switch() {
     let events = h.controller.jump_to_bookmark(bookmarks[1].id);
     assert_eq!(h.take_command(), Some(PlaybackCommand::SeekAbsolute(12.5)));
     assert_eq!(h.controller.snapshot().position, 12.5);
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, ControllerEvent::Osd(m) if m.contains("Bookmark")))
-    );
+    assert!(events.iter().any(
+        |e| matches!(e, ControllerEvent::Osd(m) if m.to_english_string().contains("Bookmark"))
+    ));
     let events = h.controller.jump_to_bookmark(9999);
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, ControllerEvent::Osd(m) if m.contains("not found")))
-    );
+    assert!(events.iter().any(
+        |e| matches!(e, ControllerEvent::Osd(m) if m.to_english_string().contains("not found"))
+    ));
 
     let events = h.controller.rename_bookmark(bookmarks[1].id, "Opening");
     assert!(events.contains(&ControllerEvent::StateChanged));
     assert_eq!(h.controller.snapshot().bookmarks[1].label, "Opening");
     let events = h.controller.rename_bookmark(bookmarks[1].id, "   ");
     assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, ControllerEvent::Osd(m) if m.contains("empty")))
+        events.iter().any(
+            |e| matches!(e, ControllerEvent::Osd(m) if m.to_english_string().contains("empty"))
+        )
     );
     h.controller.rename_bookmark(bookmarks[0].id, "Checkpoint");
 
@@ -2187,7 +2175,7 @@ fn bookmarks_add_jump_rename_delete_and_reload_on_track_switch() {
     assert!(
         events
             .iter()
-            .any(|e| matches!(e, ControllerEvent::Osd(m) if m.contains("off")))
+            .any(|e| matches!(e, ControllerEvent::Osd(m) if m.to_english_string().contains("off")))
     );
 }
 
@@ -2245,13 +2233,13 @@ fn screenshot_controller_and_events() {
             "/tmp/shot.png",
         )));
     assert!(events.iter().any(
-            |event| matches!(event, ControllerEvent::Osd(message) if message.contains("Screenshot saved"))
+            |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("Screenshot saved"))
         ));
     let events = h
         .controller
         .handle_backend_event(PlaybackEvent::ScreenshotFailed("boom".into()));
     assert!(events.iter().any(
-            |event| matches!(event, ControllerEvent::Osd(message) if message.contains("Screenshot failed"))
+            |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("Screenshot failed"))
         ));
 }
 
@@ -2310,7 +2298,7 @@ fn favorite_toggle_syncs_snapshot_and_remove_clears_it() {
     assert!(
         h.controller
             .toggle_current_favorite()
-            .contains(&ControllerEvent::Osd("Removed from favorites".into()))
+            .contains(&ControllerEvent::Osd(OsdMessage::FavoriteRemoved))
     );
 }
 
@@ -2694,9 +2682,9 @@ fn sleep_timer_countdown_extend_cancel_and_expiry_actions() {
     assert_eq!(h.controller.snapshot().status, PlaybackStatus::Paused);
     assert_eq!(h.take_command(), Some(PlaybackCommand::Pause));
     assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, ControllerEvent::Osd(m) if m.contains("paused")))
+        events.iter().any(
+            |e| matches!(e, ControllerEvent::Osd(m) if m.to_english_string().contains("paused"))
+        )
     );
 
     // Expire with Quit action: returns should_quit = true and SleepTimerTriggeredQuit.
@@ -2741,11 +2729,9 @@ fn sleep_timer_end_of_file_intercepts_auto_advance() {
             .any(|cmd| matches!(cmd, PlaybackCommand::Load { .. })),
         "EOF sleep timer must suppress auto-advance"
     );
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, ControllerEvent::Osd(m) if m.contains("end of file")))
-    );
+    assert!(events.iter().any(
+        |e| matches!(e, ControllerEvent::Osd(m) if m.to_english_string().contains("end of file"))
+    ));
 
     // EOF with Quit emits SleepTimerTriggeredQuit and suppresses AutoAdvance.
     h.controller
@@ -3195,7 +3181,7 @@ fn phase_6_controller_queue_sort_reverse_and_deduplicate_persist() {
     assert!(
         events
             .iter()
-            .any(|event| matches!(event, ControllerEvent::Osd(message) if message.contains("1")))
+            .any(|event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("1")))
     );
     assert_eq!(h.controller.playlist().len(), 2);
     assert_eq!(h.controller.playlist().current().unwrap().title, "z.mp4");
@@ -3284,7 +3270,7 @@ fn audiophile_replaygain_gapless_channel_mix_and_custom_eq_presets() {
     let events = h.controller.save_custom_eq_preset("  Warm  ");
     assert!(
         events.iter().any(
-            |event| matches!(event, ControllerEvent::Osd(message) if message.contains("Warm"))
+            |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("Warm"))
         )
     );
     assert_eq!(h.controller.config().audio.eq_presets.len(), 1);
@@ -3313,7 +3299,7 @@ fn audiophile_replaygain_gapless_channel_mix_and_custom_eq_presets() {
         .controller
         .apply_custom_eq_preset("does-not-exist")
         .iter()
-        .any(|event| matches!(event, ControllerEvent::Osd(message) if message.contains("not found"))));
+        .any(|event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("not found"))));
     h.controller.delete_custom_eq_preset("WARM");
     assert_eq!(h.controller.config().audio.eq_presets.len(), 1);
     assert_eq!(h.controller.config().audio.eq_presets[0].name, generated);
@@ -3725,7 +3711,7 @@ fn subtitle_study_transcript_sentence_repeat_encoding_and_delay_writeback() {
     assert!(
         events
             .iter()
-            .any(|event| matches!(event, ControllerEvent::Osd(message) if message.contains("Sentence repeat")))
+            .any(|event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("Sentence repeat")))
     );
     let commands = h.drain_commands();
     assert_eq!(commands.len(), 1);
@@ -3754,7 +3740,7 @@ fn subtitle_study_transcript_sentence_repeat_encoding_and_delay_writeback() {
     assert!(h.controller.can_save_subtitle_delay());
     let events = h.controller.save_subtitle_delay_to_srt();
     assert!(events.iter().any(
-        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("saved to .srt"))
+        |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("saved to .srt"))
     ));
     assert_eq!(h.controller.snapshot().subtitle_delay, 0.0);
     let commands = h.drain_commands();
@@ -3787,7 +3773,7 @@ fn subtitle_study_transcript_sentence_repeat_encoding_and_delay_writeback() {
             .contains(&PlaybackCommand::SetSubtitleCodepage("gb18030".into()))
     );
     assert!(events.iter().any(
-        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("encoding"))
+        |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("encoding"))
     ));
 }
 
@@ -3908,7 +3894,7 @@ fn subtitle_transcript_and_delay_writeback_bind_to_selected_mpv_external_track()
     assert!(
         events
             .iter()
-            .any(|event| matches!(event, ControllerEvent::Osd(message) if message.contains("Failed") || message.contains("No external")))
+            .any(|event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("Failed") || message.to_english_string().contains("No external")))
     );
     assert_eq!(std::fs::read(&srt_b).unwrap(), before);
 
@@ -3954,7 +3940,7 @@ fn subtitle_transcript_and_delay_writeback_bind_to_selected_mpv_external_track()
     let _ = h.drain_commands();
     let events = h.controller.save_subtitle_delay_to_srt();
     assert!(events.iter().any(
-        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("saved to .srt"))
+        |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("saved to .srt"))
     ));
     assert!(
         std::fs::read_to_string(&srt_b)
@@ -4772,7 +4758,7 @@ fn segment_bookmarks_from_ab_loop_and_cue_load_as_ab_loop() {
         .controller
         .load_segment_bookmark_as_ab_loop(loop_bookmark.id);
     assert!(events.iter().any(
-        |event| matches!(event, ControllerEvent::Osd(message) if message.starts_with("A-B loop"))
+        |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().starts_with("A-B loop"))
     ));
     assert_eq!(h.controller.snapshot().ab_loop_a, Some(11.0));
     assert_eq!(h.controller.snapshot().ab_loop_b, Some(19.0));
@@ -4798,7 +4784,7 @@ fn segment_bookmarks_from_ab_loop_and_cue_load_as_ab_loop() {
     assert_ne!(point.id, point_now.id);
     let events = h.controller.load_segment_bookmark_as_ab_loop(point_now.id);
     assert!(events.iter().any(
-        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("not a segment"))
+        |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("not a segment"))
     ));
 }
 
@@ -4809,7 +4795,9 @@ fn phase_7_controller_crop_danmaku_and_contact_sheet_settings() {
     let config_path = dir.path().join("config.toml");
     let mut h = Harness::with_config_path(config(), config_path.clone());
     let events = h.controller.set_video_crop(VideoCropMode::Ratio43);
-    assert!(events.contains(&ControllerEvent::Osd("Video crop: 4:3".into())));
+    assert!(events.contains(&ControllerEvent::Osd(OsdMessage::VideoCrop(
+        VideoCropMode::Ratio43
+    ))));
     assert_eq!(h.controller.snapshot().video_crop, VideoCropMode::Ratio43);
     assert_eq!(
         h.drain_commands(),
@@ -4840,7 +4828,7 @@ fn phase_7_controller_crop_danmaku_and_contact_sheet_settings() {
     assert!(events.iter().any(|e| matches!(e, ControllerEvent::Osd(_))));
     let toggle = h.controller.toggle_danmaku();
     assert!(h.controller.config().danmaku.enabled);
-    assert!(toggle.contains(&ControllerEvent::Osd("Danmaku on".into())));
+    assert!(toggle.contains(&ControllerEvent::Osd(OsdMessage::Danmaku(true))));
     let persisted = Config::load_from(&config_path).unwrap();
     assert!(persisted.danmaku.enabled);
     assert_eq!(persisted.danmaku.opacity, 1.0);
@@ -4952,7 +4940,7 @@ fn profile_apply_overrides_without_mutating_base_and_clears_cleanly() {
     h.drain_commands();
     let events = h.controller.clear_active_profile();
     assert!(events.iter().any(
-        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("cleared"))
+        |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("cleared"))
     ));
     assert_eq!(h.controller.snapshot().active_profile, None);
     assert_eq!(h.controller.config(), &base_snapshot);
@@ -5033,7 +5021,7 @@ fn auto_profile_matching_uses_media_loaded_then_hdr_stats_and_manual_pin() {
     let load_events = h.controller.load_playlist_and_play(vec![source.clone()], 0);
     assert!(
         load_events.iter().any(
-            |event| matches!(event, ControllerEvent::Osd(message) if message.contains("Path Match"))
+            |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("Path Match"))
         ),
         "path profile should apply before Load: {load_events:?}"
     );
@@ -5091,7 +5079,7 @@ fn auto_profile_matching_uses_media_loaded_then_hdr_stats_and_manual_pin() {
         }));
     assert!(
         events.iter().any(
-            |event| matches!(event, ControllerEvent::Osd(message) if message.contains("HDR 4K"))
+            |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("HDR 4K"))
         )
     );
     assert_eq!(
@@ -5118,7 +5106,7 @@ fn auto_profile_matching_uses_media_loaded_then_hdr_stats_and_manual_pin() {
         Some("HDR 4K")
     );
     assert!(!events.iter().any(
-        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("Profile"))
+        |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("Profile"))
     ));
     let _ = h.drain_commands();
 
@@ -5215,7 +5203,7 @@ fn profile_cycle_capture_and_chapter_skip_override() {
     let events = h.controller.capture_current_as_profile("  Saved  ");
     assert!(
         events.iter().any(
-            |event| matches!(event, ControllerEvent::Osd(message) if message.contains("Saved"))
+            |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("Saved"))
         )
     );
     let saved = h
@@ -5322,7 +5310,7 @@ fn loading_ignores_stale_position_and_eof_events() {
 
     let effects = state.on_event(PlaybackEvent::MediaLoaded(metadata("Track", 240.0, false)));
     assert!(effects.iter().any(
-        |effect| matches!(effect, StateEffect::Osd(message) if message.contains("Resumed at 0:30"))
+        |effect| matches!(effect, StateEffect::Osd(message) if message.to_english_string().contains("Resumed at 0:30"))
     ));
     assert_eq!(state.snapshot().status, PlaybackStatus::Playing);
     assert_eq!(state.snapshot().position, 30.0);
@@ -5705,7 +5693,7 @@ fn late_hdr_stats_re_evaluate_auto_profiles() {
     assert!(
         events
             .iter()
-            .any(|event| matches!(event, ControllerEvent::Osd(message) if message.contains("HDR")))
+            .any(|event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("HDR")))
     );
 }
 
@@ -5984,7 +5972,7 @@ fn explicit_missing_or_unrecognized_file_never_opens_siblings() {
     assert!(
         events
             .iter()
-            .any(|event| matches!(event, ControllerEvent::Osd(message) if message.contains("File not found"))),
+            .any(|event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("File not found"))),
         "expected missing-file OSD, got {events:?}"
     );
     assert!(h.controller.playlist().is_empty());
@@ -5994,7 +5982,7 @@ fn explicit_missing_or_unrecognized_file_never_opens_siblings() {
     let events = h.controller.open_source(MediaSource::LocalPath(notes));
     assert!(
         events.iter().any(
-            |event| matches!(event, ControllerEvent::Osd(message) if message.contains("Unsupported"))
+            |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("Unsupported"))
         ),
         "expected unsupported-file OSD, got {events:?}"
     );
@@ -6602,12 +6590,12 @@ fn sequenced_backend_ignores_stale_events_until_load_marker() {
     )));
     assert!(events.iter().any(|event| matches!(
         event,
-        ControllerEvent::Osd(message) if message.contains("Screenshot saved")
+        ControllerEvent::Osd(message) if message.to_english_string().contains("Screenshot saved")
     )));
     let events = controller.handle_backend_event(PlaybackEvent::ScreenshotFailed("boom".into()));
     assert!(events.iter().any(|event| matches!(
         event,
-        ControllerEvent::Osd(message) if message.contains("Screenshot failed")
+        ControllerEvent::Osd(message) if message.to_english_string().contains("Screenshot failed")
     )));
 
     controller.handle_backend_event(PlaybackEvent::LoadStarted {
@@ -6660,7 +6648,7 @@ fn save_queue_overwrite_requires_confirmation_and_duplicate_create_reports_exist
     let events = h.controller.save_queue_as_playlist("Mix");
     assert!(!events.contains(&ControllerEvent::SavedPlaylistsChanged));
     assert!(events.iter().any(
-        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("already exists"))
+        |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("already exists"))
     ));
     let items = h.controller.saved_playlist_items(id);
     assert_eq!(items.first().map(|item| item.title.clone()), first_title);
@@ -6678,7 +6666,7 @@ fn save_queue_overwrite_requires_confirmation_and_duplicate_create_reports_exist
     let events = h.controller.create_saved_playlist("Mix");
     assert!(!events.contains(&ControllerEvent::SavedPlaylistsChanged));
     assert!(events.iter().any(
-        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("already exists"))
+        |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("already exists"))
     ));
     assert_eq!(h.controller.saved_playlists().len(), 1);
 }
@@ -6734,7 +6722,7 @@ fn preload_auto_profile_applies_languages_and_hwdec_before_load() {
     );
     assert!(
         events.iter().any(
-            |event| matches!(event, ControllerEvent::Osd(message) if message.contains("Anime"))
+            |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("Anime"))
         )
     );
     assert_eq!(
@@ -6859,7 +6847,7 @@ fn check_profile_track_order(tracks_first: bool) {
             ..MediaStats::default()
         }));
     assert!(events.iter().any(
-        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("HDR Anime"))
+        |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("HDR Anime"))
     ));
     if !tracks_first {
         h.controller.handle_backend_event(tracks.clone());
@@ -6940,7 +6928,7 @@ fn update_config_diffs_unchanged_fields_and_preserves_active_auto_profile() {
     assert!(h.controller.snapshot().deband);
     assert!((h.controller.snapshot().speed - 1.25).abs() < 1e-6);
     assert!(events.iter().all(
-        |event| !matches!(event, ControllerEvent::Osd(message) if message.contains("cleared"))
+        |event| !matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("cleared"))
     ));
     let commands = h.drain_commands();
     assert!(commands.contains(&PlaybackCommand::SetVolume(70.0)));
@@ -7177,7 +7165,7 @@ fn take_screenshot_rejects_audio_only_playback() {
     let _ = h.drain_commands();
     let events = h.controller.take_screenshot(ScreenshotMode::Video);
     assert!(events.iter().any(
-    |event| matches!(event, ControllerEvent::Osd(message) if message.contains("No video loaded"))
+    |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("No video loaded"))
 ));
     assert!(
         !h.drain_commands()
@@ -7282,12 +7270,12 @@ fn two_queued_backend_markers_fence_file_events_but_process_all_global_events() 
     )));
     assert!(result.iter().any(|event| matches!(
         event,
-        ControllerEvent::Osd(message) if message.contains("Screenshot saved")
+        ControllerEvent::Osd(message) if message.to_english_string().contains("Screenshot saved")
     )));
     let result = controller.handle_backend_event(PlaybackEvent::ScreenshotFailed("failed".into()));
     assert!(result.iter().any(|event| matches!(
         event,
-        ControllerEvent::Osd(message) if message.contains("Screenshot failed")
+        ControllerEvent::Osd(message) if message.to_english_string().contains("Screenshot failed")
     )));
 
     // Consume one marker: one marker remains pending.
@@ -7394,7 +7382,7 @@ fn manual_skip_final_outro_marks_watched_clears_resume_and_honors_timer() {
     assert!(events.contains(&ControllerEvent::StateChanged));
     assert!(events.iter().any(|event| matches!(
         event,
-        ControllerEvent::Osd(message) if message.contains("paused at end of file")
+        ControllerEvent::Osd(message) if message.to_english_string().contains("paused at end of file")
     )));
     assert_eq!(h.controller.playlist().current_index(), Some(0));
     assert!(h.controller.db().is_watched(&first_uri).unwrap());
@@ -7747,7 +7735,7 @@ fn update_config_removing_auto_profile_restores_base_and_unchanged_hwdec() {
     let events = h.controller.update_config(next).unwrap();
     assert!(
         events.iter().all(
-            |event| !matches!(event, ControllerEvent::Osd(message) if message.contains("Movie"))
+            |event| !matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("Movie"))
         )
     );
     assert_eq!(h.controller.snapshot().active_profile, None);
@@ -7976,7 +7964,7 @@ fn cue_track_start_suppresses_resumed_osd_while_user_resume_emits() {
     assert!(
         events
             .iter()
-            .all(|event| !matches!(event, ControllerEvent::Osd(message) if message.contains("Resumed at"))),
+            .all(|event| !matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("Resumed at"))),
         "CUE track start must not emit a resume OSD: {events:?}"
     );
     assert_eq!(h.controller.snapshot().position, 60.0);
@@ -8002,7 +7990,7 @@ fn cue_track_start_suppresses_resumed_osd_while_user_resume_emits() {
     let events = resume
         .controller
         .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("movie", 300.0, true)));
-    assert!(events.contains(&ControllerEvent::Osd("Resumed at 0:42".into())));
+    assert!(events.contains(&ControllerEvent::Osd(OsdMessage::ResumedAt("0:42".into()))));
 }
 
 #[test]
@@ -8041,7 +8029,7 @@ fn sleep_timer_end_of_file_at_cue_boundary_advances_on_resume() {
         assert!(
             events
                 .iter()
-                .any(|event| matches!(event, ControllerEvent::Osd(message) if message.contains("end of file")))
+                .any(|event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("end of file")))
         );
 
         // Resuming advances to track 2 seamlessly and unpauses.
@@ -8236,7 +8224,7 @@ fn rapid_cue_next_while_loading_falls_back_to_load_with_new_start() {
     // start instead of issuing a seek mpv would ignore while loading.
     let events = h.controller.next_track();
     assert!(!events.iter().any(
-        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("Resumed at"))
+        |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("Resumed at"))
     ));
     assert_eq!(
         h.take_command(),
@@ -8260,7 +8248,7 @@ fn rapid_cue_next_while_loading_falls_back_to_load_with_new_start() {
             false,
         )));
     assert!(events.iter().all(
-        |event| !matches!(event, ControllerEvent::Osd(message) if message.contains("Resumed at"))
+        |event| !matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("Resumed at"))
     ));
     assert_eq!(h.controller.snapshot().status, PlaybackStatus::Playing);
     assert_eq!(h.controller.snapshot().position, 60.0);
@@ -8329,7 +8317,7 @@ fn same_source_cue_jump_clears_ab_and_sentence_loops_without_osd() {
     assert!(
         events
             .iter()
-            .any(|event| matches!(event, ControllerEvent::Osd(message) if message.contains("Sentence repeat")))
+            .any(|event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("Sentence repeat")))
     );
     assert!(h.controller.snapshot().sentence_repeat);
     assert!(h.controller.snapshot().ab_loop_a.is_some());
@@ -8400,7 +8388,7 @@ fn failed_same_source_cue_seek_does_not_commit_queue_selection() {
 
     let events = controller.play_index(1);
     assert!(events.iter().any(
-        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("seek rejected"))
+        |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("seek rejected"))
     ));
     assert!(events.iter().all(|event| !matches!(
         event,
@@ -8420,7 +8408,7 @@ fn failed_same_source_cue_seek_does_not_commit_queue_selection() {
     // previous queue selection too.
     let events = controller.next_track();
     assert!(events.iter().any(
-        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("seek rejected"))
+        |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("seek rejected"))
     ));
     assert_eq!(controller.playlist().current_index(), Some(0));
     assert_eq!(controller.snapshot().title, "Track 1");
@@ -8445,8 +8433,8 @@ fn seek_osd_shows_track_relative_time_for_cue_and_absolute_for_regular_files() {
     let _ = h.drain_commands();
 
     let events = h.controller.seek_absolute(90.0);
-    assert!(events.contains(&ControllerEvent::Osd("Seek 0:30".into())));
-    assert!(!events.contains(&ControllerEvent::Osd("Seek 1:30".into())));
+    assert!(events.contains(&ControllerEvent::Osd(OsdMessage::Seek("0:30".into()))));
+    assert!(!events.contains(&ControllerEvent::Osd(OsdMessage::Seek("1:30".into()))));
     assert_eq!(
         h.drain_commands(),
         vec![PlaybackCommand::SeekAbsolute(90.0)]
@@ -8455,14 +8443,19 @@ fn seek_osd_shows_track_relative_time_for_cue_and_absolute_for_regular_files() {
     assert_eq!(h.controller.snapshot().display_position(), 30.0);
 
     let events = h.controller.seek_track_relative(45.0);
-    assert!(events.contains(&ControllerEvent::Osd("Seek 0:45".into())));
+    assert!(events.contains(&ControllerEvent::Osd(OsdMessage::Seek("0:45".into()))));
     assert_eq!(
         h.drain_commands(),
         vec![PlaybackCommand::SeekAbsolute(105.0)]
     );
 
     let events = h.controller.seek_relative(5.0);
-    assert!(events.contains(&ControllerEvent::Osd("Seek +5s (0:50)".into())));
+    assert!(
+        events.contains(&ControllerEvent::Osd(OsdMessage::SeekRelative {
+            delta_secs: 5,
+            target: "0:50".into(),
+        }))
+    );
     assert_eq!(
         h.drain_commands(),
         vec![PlaybackCommand::SeekAbsolute(110.0)]
@@ -8481,13 +8474,18 @@ fn seek_osd_shows_track_relative_time_for_cue_and_absolute_for_regular_files() {
         .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("regular", 120.0, true)));
     let _ = regular.drain_commands();
     let events = regular.controller.seek_absolute(90.0);
-    assert!(events.contains(&ControllerEvent::Osd("Seek 1:30".into())));
+    assert!(events.contains(&ControllerEvent::Osd(OsdMessage::Seek("1:30".into()))));
     assert_eq!(
         regular.drain_commands(),
         vec![PlaybackCommand::SeekAbsolute(90.0)]
     );
     let events = regular.controller.seek_relative(-30.0);
-    assert!(events.contains(&ControllerEvent::Osd("Seek -30s (1:00)".into())));
+    assert!(
+        events.contains(&ControllerEvent::Osd(OsdMessage::SeekRelative {
+            delta_secs: -30,
+            target: "1:00".into(),
+        }))
+    );
     assert_eq!(
         regular.drain_commands(),
         vec![PlaybackCommand::SeekAbsolute(60.0)]
@@ -8556,7 +8554,7 @@ fn shuffle_previous_cue_seek_failure_preserves_navigation_history() {
     fail_seek.store(true, Ordering::SeqCst);
     let events = controller.previous_track();
     assert!(events.iter().any(
-        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("seek rejected"))
+        |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("seek rejected"))
     ));
     assert_eq!(controller.playlist().current_index(), Some(2));
     assert_eq!(controller.snapshot().title, "Track 3");
@@ -8569,7 +8567,7 @@ fn shuffle_previous_cue_seek_failure_preserves_navigation_history() {
     fail_seek.store(false, Ordering::SeqCst);
     let events = controller.previous_track();
     assert!(events.iter().all(
-        |event| !matches!(event, ControllerEvent::Osd(message) if message.contains("seek rejected"))
+        |event| !matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("seek rejected"))
     ));
     assert_eq!(
         commands.try_recv().ok(),
@@ -8620,7 +8618,7 @@ fn sleep_timer_cue_resume_failure_preserves_range_eof_paused_flag() {
     fail_seek.store(true, Ordering::SeqCst);
     let events = controller.play();
     assert!(events.iter().any(
-        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("seek rejected"))
+        |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("seek rejected"))
     ));
     assert_eq!(controller.playlist().current_index(), Some(0));
     assert_eq!(controller.snapshot().status, PlaybackStatus::Paused);
@@ -8631,7 +8629,7 @@ fn sleep_timer_cue_resume_failure_preserves_range_eof_paused_flag() {
     fail_seek.store(false, Ordering::SeqCst);
     let events = controller.play();
     assert!(events.iter().all(
-        |event| !matches!(event, ControllerEvent::Osd(message) if message.contains("seek rejected"))
+        |event| !matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("seek rejected"))
     ));
     assert_eq!(
         commands.try_recv().ok(),

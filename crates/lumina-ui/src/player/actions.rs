@@ -703,7 +703,12 @@ impl PlayerView {
                         forced = true;
                     }
                 }
-                ControllerEvent::Osd(message) | ControllerEvent::Notice(message) => {
+                ControllerEvent::Osd(message) => {
+                    let message = i18n::format_osd(self.locale, &message);
+                    self.osd.show(message, Instant::now());
+                    forced = true;
+                }
+                ControllerEvent::Notice(message) => {
                     self.osd.show(message, Instant::now());
                     forced = true;
                 }
@@ -1386,6 +1391,36 @@ mod tests {
     fn close_request_policy_respects_close_to_tray() {
         assert_eq!(close_request_action(true), CloseRequest::HideToTray);
         assert_eq!(close_request_action(false), CloseRequest::Exit);
+    }
+
+    #[test]
+    fn controller_osd_messages_are_localized_for_the_active_locale() {
+        assert_eq!(
+            i18n::format_osd(Locale::En, &OsdMessage::Volume(75.0)),
+            "Volume 75%"
+        );
+        assert_eq!(
+            i18n::format_osd(Locale::ZhCn, &OsdMessage::Volume(75.0)),
+            "音量 75%"
+        );
+        assert_eq!(
+            i18n::format_osd(
+                Locale::ZhCn,
+                &OsdMessage::SeekRelative {
+                    delta_secs: 5,
+                    target: "0:50".into(),
+                },
+            ),
+            "跳转 +5 秒（0:50）"
+        );
+        assert_eq!(
+            i18n::format_osd(Locale::En, &OsdMessage::ProfileApplied("Anime".into())),
+            "Profile applied: Anime"
+        );
+        assert_eq!(
+            i18n::format_osd(Locale::ZhCn, &OsdMessage::ProfileApplied("Anime".into())),
+            "已应用配置：Anime"
+        );
     }
 
     #[test]
