@@ -39,6 +39,15 @@ pub(crate) fn lyrics_fetch_is_current(
     current_token == expected_token && current_key == expected_key
 }
 
+pub(crate) fn embedded_transcript_request_is_current(
+    current_token: u64,
+    expected_token: u64,
+    current_key: Option<&EmbeddedTranscriptKey>,
+    expected_key: &EmbeddedTranscriptKey,
+) -> bool {
+    current_token == expected_token && current_key == Some(expected_key)
+}
+
 /// Validate the fetch token/active track *before* touching the filesystem so
 /// late network results can never write lyrics after a track switch.
 pub(crate) fn save_fetched_lyrics_if_current(
@@ -467,6 +476,171 @@ impl PlayerView {
                 }
                 let events = this.controller.toggle_pause();
                 this.apply_and_show(events, cx);
+            });
+        })
+        .detach();
+    }
+
+    // ------------------------------------------------------------------
+    // Embedded subtitle transcript extraction lifecycle
+    // ------------------------------------------------------------------
+
+    /// Invalidate an in-flight embedded subtitle extraction and ask `ffmpeg`
+    /// to terminate promptly via its cooperative cancellation flag.
+    pub(crate) fn cancel_embedded_transcript(&mut self) {
+        self.embedded_transcript_token = self.embedded_transcript_token.wrapping_add(1);
+        if let Some(cancel) = self.embedded_transcript_cancel.take() {
+            cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.embedded_transcript_status = EmbeddedTranscriptStatus::Idle;
+    }
+
+    /// Keep the Transcript extraction lifecycle synchronized with the active
+    /// embedded track. Track changes cancel/discard stale work; when `auto` is
+    /// true extraction starts only while the Transcript tab is visible.
+    pub(crate) fn sync_embedded_transcript(&mut self, cx: &mut Context<Self>, auto: bool) -> bool {
+        let mut dirty = false;
+        let target = current_embedded_transcript_target(&self.controller);
+        let target_key = target.as_ref().map(|target| target.key.clone());
+        if self.embedded_transcript_key != target_key {
+            self.cancel_embedded_transcript();
+            self.embedded_transcript_key = target_key;
+            self.embedded_transcript_ffmpeg_setting = None;
+            self.embedded_transcript_ffmpeg_checked = false;
+            dirty = true;
+        }
+        let Some(target) = target else {
+            return dirty;
+        };
+        if !target.is_extractable() {
+            if !matches!(
+                self.embedded_transcript_status,
+                EmbeddedTranscriptStatus::Idle
+            ) || self.embedded_transcript_cancel.is_some()
+            {
+                self.cancel_embedded_transcript();
+                dirty = true;
+            }
+            return dirty;
+        }
+        if self.controller.embedded_subtitle_document_loaded() {
+            return dirty;
+        }
+        let configured = self.controller.config().export.ffmpeg_path.clone();
+        match &self.embedded_transcript_status {
+            EmbeddedTranscriptStatus::Extracting => return dirty,
+            EmbeddedTranscriptStatus::Failed(_) if auto => return dirty,
+            EmbeddedTranscriptStatus::Failed(_) => {
+                self.embedded_transcript_status = EmbeddedTranscriptStatus::Idle;
+                dirty = true;
+            }
+            EmbeddedTranscriptStatus::FfmpegMissing
+                if auto
+                    && self.embedded_transcript_ffmpeg_checked
+                    && self.embedded_transcript_ffmpeg_setting == configured =>
+            {
+                return dirty;
+            }
+            EmbeddedTranscriptStatus::FfmpegMissing => {
+                self.embedded_transcript_status = EmbeddedTranscriptStatus::Idle;
+                dirty = true;
+            }
+            EmbeddedTranscriptStatus::Idle => {}
+        }
+        if auto
+            && !(self.sidebar_visible && self.sidebar_tab == crate::sidebar::SidebarTab::Transcript)
+        {
+            return dirty;
+        }
+        let ffmpeg = lumina_core::detect_ffmpeg_binary(configured.as_deref());
+        self.embedded_transcript_ffmpeg_checked = true;
+        self.embedded_transcript_ffmpeg_setting = configured;
+        let Some(ffmpeg) = ffmpeg else {
+            if self.embedded_transcript_status != EmbeddedTranscriptStatus::FfmpegMissing {
+                self.embedded_transcript_status = EmbeddedTranscriptStatus::FfmpegMissing;
+                dirty = true;
+            }
+            return dirty;
+        };
+        self.begin_embedded_transcript_extraction(target, ffmpeg, cx);
+        true
+    }
+
+    /// Manual Transcript action / retry for embedded subtitle extraction.
+    pub(crate) fn retry_embedded_transcript_extraction(&mut self, cx: &mut Context<Self>) {
+        let dirty = self.sync_embedded_transcript(cx, false);
+        if dirty {
+            cx.notify();
+        }
+    }
+
+    fn begin_embedded_transcript_extraction(
+        &mut self,
+        target: EmbeddedTranscriptTarget,
+        ffmpeg: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        self.embedded_transcript_token = self.embedded_transcript_token.wrapping_add(1);
+        let token = self.embedded_transcript_token;
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        if let Some(previous) = self.embedded_transcript_cancel.replace(cancel.clone()) {
+            previous.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.embedded_transcript_status = EmbeddedTranscriptStatus::Extracting;
+        let key = target.key;
+        let media_path = target.media_path;
+        let stream_ordinal = target.stream_ordinal;
+        let track_id = target.track_id;
+        let cache_dir = lumina_core::extracted_subtitle_cache_dir();
+        cx.spawn(async move |this, cx| {
+            let task_cancel = cancel.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let cached = lumina_core::extract_embedded_subtitle_to_cache(
+                        &ffmpeg,
+                        &media_path,
+                        stream_ordinal,
+                        &cache_dir,
+                        &task_cancel,
+                    )?;
+                    lumina_core::SubtitleDocument::from_path(&cached, Some("utf-8"))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let current_key =
+                    current_embedded_transcript_target(&this.controller).map(|target| target.key);
+                if !embedded_transcript_request_is_current(
+                    this.embedded_transcript_token,
+                    token,
+                    current_key.as_ref(),
+                    &key,
+                ) {
+                    return;
+                }
+                this.embedded_transcript_cancel = None;
+                match result {
+                    Ok(document) => {
+                        let events = this
+                            .controller
+                            .set_embedded_subtitle_document(track_id, document);
+                        this.embedded_transcript_status = EmbeddedTranscriptStatus::Idle;
+                        if !events.is_empty() {
+                            this.last_active_transcript_cue = None;
+                            let _ = this.apply_controller_events(events, cx);
+                        }
+                    }
+                    Err(err) => {
+                        let message = err.to_string();
+                        if message.contains("cancelled") {
+                            this.embedded_transcript_status = EmbeddedTranscriptStatus::Idle;
+                        } else {
+                            this.embedded_transcript_status =
+                                EmbeddedTranscriptStatus::Failed(message);
+                        }
+                    }
+                }
+                cx.notify();
             });
         })
         .detach();
@@ -1374,6 +1548,85 @@ mod tests {
                 Some(std::path::Path::new("/music/fallback.flac"))
             ),
             "fallback"
+        );
+    }
+
+    #[test]
+    fn embedded_transcript_request_identity_rejects_stale_tokens_and_tracks() {
+        let key = EmbeddedTranscriptKey {
+            media_path: PathBuf::from("/video/movie.mkv"),
+            track_id: 10,
+            stream_ordinal: 0,
+        };
+        let other_track = EmbeddedTranscriptKey {
+            stream_ordinal: 1,
+            ..key.clone()
+        };
+        assert!(embedded_transcript_request_is_current(
+            3,
+            3,
+            Some(&key),
+            &key
+        ));
+        assert!(!embedded_transcript_request_is_current(
+            4,
+            3,
+            Some(&key),
+            &key
+        ));
+        assert!(!embedded_transcript_request_is_current(
+            3,
+            3,
+            Some(&other_track),
+            &key
+        ));
+        assert!(!embedded_transcript_request_is_current(3, 3, None, &key));
+    }
+
+    #[test]
+    fn embedded_transcript_view_states_cover_supported_track_outcomes() {
+        let target = EmbeddedTranscriptTarget {
+            key: EmbeddedTranscriptKey {
+                media_path: PathBuf::from("/video/movie.mkv"),
+                track_id: 10,
+                stream_ordinal: 0,
+            },
+            media_path: PathBuf::from("/video/movie.mkv"),
+            track_id: 10,
+            stream_ordinal: 0,
+            codec: Some("subrip".into()),
+        };
+        assert_eq!(
+            embedded_transcript_view_state(&target, true, &EmbeddedTranscriptStatus::Idle),
+            EmbeddedTranscriptViewState::ReadyToExtract
+        );
+        assert_eq!(
+            embedded_transcript_view_state(&target, false, &EmbeddedTranscriptStatus::Extracting),
+            EmbeddedTranscriptViewState::ReadyToExtract
+        );
+        assert_eq!(
+            embedded_transcript_view_state(&target, true, &EmbeddedTranscriptStatus::Extracting),
+            EmbeddedTranscriptViewState::Extracting
+        );
+        assert_eq!(
+            embedded_transcript_view_state(&target, true, &EmbeddedTranscriptStatus::FfmpegMissing),
+            EmbeddedTranscriptViewState::FfmpegMissing
+        );
+        assert_eq!(
+            embedded_transcript_view_state(
+                &target,
+                true,
+                &EmbeddedTranscriptStatus::Failed("exit status 1".into())
+            ),
+            EmbeddedTranscriptViewState::Failed("exit status 1".into())
+        );
+        let bitmap = EmbeddedTranscriptTarget {
+            codec: Some("hdmv_pgs_subtitle".into()),
+            ..target
+        };
+        assert_eq!(
+            embedded_transcript_view_state(&bitmap, true, &EmbeddedTranscriptStatus::Extracting),
+            EmbeddedTranscriptViewState::Unsupported
         );
     }
 }

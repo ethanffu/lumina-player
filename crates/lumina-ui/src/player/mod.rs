@@ -90,6 +90,97 @@ struct PendingDropLyrics {
     path: PathBuf,
 }
 
+/// Stable identity for one embedded subtitle extraction request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EmbeddedTranscriptKey {
+    pub(crate) media_path: PathBuf,
+    pub(crate) track_id: i64,
+    pub(crate) stream_ordinal: usize,
+}
+
+/// Active embedded local subtitle track suitable for transcript extraction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EmbeddedTranscriptTarget {
+    pub(crate) key: EmbeddedTranscriptKey,
+    pub(crate) media_path: PathBuf,
+    pub(crate) track_id: i64,
+    pub(crate) stream_ordinal: usize,
+    pub(crate) codec: Option<String>,
+}
+
+impl EmbeddedTranscriptTarget {
+    pub(crate) fn is_extractable(&self) -> bool {
+        lumina_core::is_extractable_text_subtitle_codec(self.codec.as_deref())
+    }
+}
+
+/// Background extraction status for the current embedded subtitle target.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) enum EmbeddedTranscriptStatus {
+    #[default]
+    Idle,
+    Extracting,
+    FfmpegMissing,
+    Failed(String),
+}
+
+/// User-visible state for the Transcript panel when no document is ready yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum EmbeddedTranscriptViewState {
+    Unsupported,
+    Extracting,
+    FfmpegMissing,
+    Failed(String),
+    ReadyToExtract,
+}
+
+pub(crate) fn embedded_transcript_view_state(
+    target: &EmbeddedTranscriptTarget,
+    key_matches: bool,
+    status: &EmbeddedTranscriptStatus,
+) -> EmbeddedTranscriptViewState {
+    if !target.is_extractable() {
+        return EmbeddedTranscriptViewState::Unsupported;
+    }
+    if !key_matches {
+        return EmbeddedTranscriptViewState::ReadyToExtract;
+    }
+    match status {
+        EmbeddedTranscriptStatus::Idle => EmbeddedTranscriptViewState::ReadyToExtract,
+        EmbeddedTranscriptStatus::Extracting => EmbeddedTranscriptViewState::Extracting,
+        EmbeddedTranscriptStatus::FfmpegMissing => EmbeddedTranscriptViewState::FfmpegMissing,
+        EmbeddedTranscriptStatus::Failed(message) => {
+            EmbeddedTranscriptViewState::Failed(message.clone())
+        }
+    }
+}
+
+pub(crate) fn current_embedded_transcript_target(
+    controller: &PlaybackController,
+) -> Option<EmbeddedTranscriptTarget> {
+    let snapshot = controller.snapshot();
+    let source = snapshot.source.as_ref()?;
+    let media_path = source.local_path()?.to_path_buf();
+    let track_id = snapshot.active_subtitle_track?;
+    let track = snapshot.subtitle_tracks.iter().find(|track| {
+        track.id == track_id
+            && track.track_type == lumina_core::TrackType::Subtitle
+            && !track.external
+    })?;
+    let stream_ordinal = controller.embedded_subtitle_stream_ordinal(track_id)?;
+    Some(EmbeddedTranscriptTarget {
+        key: EmbeddedTranscriptKey {
+            media_path: media_path.clone(),
+            track_id,
+            stream_ordinal,
+        },
+        media_path,
+        track_id,
+        stream_ordinal,
+        codec: track.codec.clone(),
+    })
+}
+
 const VIEWPORT_DEBOUNCE: Duration = Duration::from_millis(120);
 /// Initial/step row page size for the filtered Library tab; the `Load more`
 /// action pages beyond this limit instead of hiding items past 500.
@@ -228,6 +319,12 @@ pub struct PlayerView {
     pub(crate) pending_subtitle_search_modal: bool,
     pub(crate) subtitle_search_generation: u64,
     pub(crate) subtitle_operation_token: u64,
+    pub(crate) embedded_transcript_token: u64,
+    pub(crate) embedded_transcript_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    pub(crate) embedded_transcript_key: Option<EmbeddedTranscriptKey>,
+    pub(crate) embedded_transcript_status: EmbeddedTranscriptStatus,
+    pub(crate) embedded_transcript_ffmpeg_setting: Option<PathBuf>,
+    pub(crate) embedded_transcript_ffmpeg_checked: bool,
     // --- Video Crop, Export & Danmaku ---
     pub(crate) danmaku: crate::danmaku_overlay::DanmakuOverlayState,
     pub(crate) danmaku_load_token: u64,
@@ -531,6 +628,12 @@ impl PlayerView {
             pending_subtitle_search_modal: false,
             subtitle_search_generation: 0,
             subtitle_operation_token: 0,
+            embedded_transcript_token: 0,
+            embedded_transcript_cancel: None,
+            embedded_transcript_key: None,
+            embedded_transcript_status: EmbeddedTranscriptStatus::Idle,
+            embedded_transcript_ffmpeg_setting: None,
+            embedded_transcript_ffmpeg_checked: false,
             // --- Video Crop, Export & Danmaku ---
             danmaku: crate::danmaku_overlay::DanmakuOverlayState::new(),
             danmaku_load_token: 0,
@@ -1082,6 +1185,7 @@ impl PlayerView {
 
 impl Drop for PlayerView {
     fn drop(&mut self) {
+        self.cancel_embedded_transcript();
         self.controller.shutdown();
     }
 }

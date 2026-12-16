@@ -52,7 +52,10 @@ release artifacts when triggered by a `v*` tag or manual dispatch.
   context-menu clamping/size estimation and shortcut hint formatting, export time parsing, Media
   Info plain-text formatting (including local metadata file-size fallback), and transcript
   copy-all filtering, empty-query/all-cue output, no-match clipboard guard and multiline cue
-  preservation.
+  preservation. Embedded subtitle extraction tests cover text-codec detection, local `ffmpeg`
+  muxed-MKV extraction/ordinal selection and cache hits, cancellation/timeout process cleanup,
+  controller zero-based ordinal/read-only embedded document lifecycle, and localized Transcript
+  extraction states.
 
 ### Manual verification checklist (Linux Wayland, e.g. niri/sway/GNOME)
 

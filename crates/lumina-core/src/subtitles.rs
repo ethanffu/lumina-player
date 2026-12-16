@@ -18,6 +18,12 @@ use encoding_rs::{
 
 use crate::backend::CoreError;
 
+mod extraction;
+pub use extraction::{
+    EMBEDDED_SUBTITLE_EXTRACTION_TIMEOUT_SECS, extract_embedded_subtitle_to_cache,
+    is_extractable_text_subtitle_codec,
+};
+
 /// Codepage value selecting automatic encoding detection.
 pub const SUBTITLE_CODEPAGE_AUTO: &str = "auto";
 

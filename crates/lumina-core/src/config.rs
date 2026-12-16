@@ -80,6 +80,11 @@ pub fn thumb_cache_dir() -> PathBuf {
     data_dir().join("thumb-cache")
 }
 
+/// Directory holding extracted embedded subtitle `.srt` cache files.
+pub fn extracted_subtitle_cache_dir() -> PathBuf {
+    data_dir().join("subtitles").join("extracted")
+}
+
 /// Directory holding user GLSL shaders and shader hooks.
 pub fn shaders_dir() -> PathBuf {
     config_dir().join("shaders")

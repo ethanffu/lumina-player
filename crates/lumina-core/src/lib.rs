@@ -59,10 +59,10 @@ pub use config::{
     Config, ExportConfig, InputConfig, Language, NetworkConfig, ScreenshotConfig, ShaderPreset,
     SubtitleConfig, VideoConfig, artwork_cache_dir, bg_opacity_to_mpv_color, cache_audio_artwork,
     config_file_path, data_dir, default_export_dir, default_screenshot_dir, discover_shader_files,
-    export_dir, format_extra_mpv_options, is_blocked_mpv_option, is_shader_path,
-    next_screenshot_path, normalize_hex_color, normalize_language_codes, parse_extra_mpv_options,
-    sanitize_extra_mpv_options, sanitize_screenshot_title, screenshot_dir, screenshot_file_path,
-    screenshot_timestamp, shaders_dir, thumb_cache_dir,
+    export_dir, extracted_subtitle_cache_dir, format_extra_mpv_options, is_blocked_mpv_option,
+    is_shader_path, next_screenshot_path, normalize_hex_color, normalize_language_codes,
+    parse_extra_mpv_options, sanitize_extra_mpv_options, sanitize_screenshot_title, screenshot_dir,
+    screenshot_file_path, screenshot_timestamp, shaders_dir, thumb_cache_dir,
 };
 pub use cue::{
     CueSheet, CueTrack, cue_sheet_to_playlist_items, cue_sheet_total_duration,
@@ -149,10 +149,11 @@ pub use sub_search::{
     parse_subtitle_search_response, subtitle_download_dir,
 };
 pub use subtitles::{
-    SUBTITLE_CODEPAGE_AUTO, SUBTITLE_CODEPAGE_OPTIONS, SubtitleCue, SubtitleDocument,
-    SubtitleFormat, active_cue_index, decode_subtitle_bytes, format_ass_timestamp,
-    format_srt_timestamp, format_vtt_timestamp, load_subtitle_file, normalize_codepage, parse_ass,
-    parse_srt, parse_subtitle_timestamp, parse_vtt, save_shifted_srt,
+    EMBEDDED_SUBTITLE_EXTRACTION_TIMEOUT_SECS, SUBTITLE_CODEPAGE_AUTO, SUBTITLE_CODEPAGE_OPTIONS,
+    SubtitleCue, SubtitleDocument, SubtitleFormat, active_cue_index, decode_subtitle_bytes,
+    extract_embedded_subtitle_to_cache, format_ass_timestamp, format_srt_timestamp,
+    format_vtt_timestamp, is_extractable_text_subtitle_codec, load_subtitle_file,
+    normalize_codepage, parse_ass, parse_srt, parse_subtitle_timestamp, parse_vtt, save_shifted_srt,
     save_shifted_srt_with_encoding, search_cues, shift_ass_timestamps, shift_srt_timestamps,
     shift_subtitle_file, shift_vtt_timestamps, strip_ass_tags,
 };

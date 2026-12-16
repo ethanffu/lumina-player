@@ -1138,6 +1138,11 @@ impl PlayerView {
             dirty = true;
         }
         // --- Subtitle Study Tools ---
+        // Keep embedded subtitle extraction in sync with the active track and
+        // start on-demand extraction while the Transcript tab is visible.
+        if self.sync_embedded_transcript(cx, true) {
+            dirty = true;
+        }
         // Auto-scroll the Transcript tab to the active cue only while the
         // Transcript tab is actually visible; leaving the tab resets the
         // cached cue so switching back re-syncs once.
@@ -1628,6 +1633,7 @@ impl PlayerView {
             return;
         }
         self.shut_down = true;
+        self.cancel_embedded_transcript();
         self.pending_drop_lyrics = None;
         if let Some(window) = window.as_deref()
             && !window.is_fullscreen()

@@ -5,6 +5,7 @@ use crate::config::*;
 use crate::library::*;
 use crate::playlist::*;
 use crate::storage::*;
+use crate::subtitles::{SubtitleDocument, SubtitleFormat};
 use crossbeam_channel::Receiver;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -4087,6 +4088,193 @@ fn update_config_codepage_change_reparses_selected_transcript() {
         "你好"
     );
     assert_eq!(h.controller.active_subtitle_cue_index(), Some(0));
+}
+
+#[test]
+fn embedded_subtitle_stream_ordinal_excludes_external_tracks() {
+    let dir = tempfile::tempdir().unwrap();
+    let media = media_file(dir.path(), "multi.mkv");
+    let external = dir.path().join("external.srt");
+    std::fs::write(&external, "1\n00:00:00,000 --> 00:00:01,000\nExt\n").unwrap();
+    let mut h = Harness::new(config());
+    h.controller
+        .load_playlist_and_play(vec![MediaSource::LocalPath(media)], 0);
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "multi.mkv",
+            120.0,
+            true,
+        )));
+    let _ = h.drain_commands();
+
+    let embedded_track = |id: i64, codec: &str, selected: bool| TrackInfo {
+        id,
+        track_type: TrackType::Subtitle,
+        title: None,
+        lang: None,
+        codec: Some(codec.into()),
+        selected,
+        external: false,
+        external_filename: None,
+        default: false,
+    };
+    h.controller
+        .handle_backend_event(PlaybackEvent::TracksUpdated {
+            audio: Vec::new(),
+            subtitle: vec![
+                embedded_track(10, "subrip", false),
+                subtitle_track_info(11, Some(&external), false),
+                embedded_track(12, "ass", true),
+                embedded_track(13, "hdmv_pgs_subtitle", false),
+            ],
+        });
+    assert_eq!(h.controller.embedded_subtitle_stream_ordinal(10), Some(0));
+    assert_eq!(h.controller.embedded_subtitle_stream_ordinal(12), Some(1));
+    assert_eq!(h.controller.embedded_subtitle_stream_ordinal(13), Some(2));
+    assert_eq!(h.controller.embedded_subtitle_stream_ordinal(11), None);
+    assert_eq!(h.controller.embedded_subtitle_stream_ordinal(99), None);
+}
+
+#[test]
+fn embedded_subtitle_document_populates_transcript_and_sentence_repeat_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let media = media_file(dir.path(), "embedded.mkv");
+    let external = dir.path().join("external.srt");
+    std::fs::write(&external, "1\n00:00:00,000 --> 00:00:01,000\nExt\n").unwrap();
+    let mut h = Harness::new(config());
+    h.controller
+        .load_playlist_and_play(vec![MediaSource::LocalPath(media)], 0);
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "embedded.mkv",
+            120.0,
+            true,
+        )));
+    let _ = h.drain_commands();
+    let embedded = TrackInfo {
+        id: 10,
+        track_type: TrackType::Subtitle,
+        title: Some("English".into()),
+        lang: Some("eng".into()),
+        codec: Some("subrip".into()),
+        selected: true,
+        external: false,
+        external_filename: None,
+        default: false,
+    };
+    let external_track = subtitle_track_info(11, Some(&external), false);
+    h.controller
+        .handle_backend_event(PlaybackEvent::TracksUpdated {
+            audio: Vec::new(),
+            subtitle: vec![embedded.clone(), external_track.clone()],
+        });
+    let _ = h.drain_commands();
+    assert!(h.controller.subtitle_document().is_none());
+
+    // Only the active embedded track can accept an extracted document.
+    let document = SubtitleDocument::parse(
+        SubtitleFormat::Srt,
+        "1\n00:00:01,000 --> 00:00:02,500\nEmbedded line\n\n2\n00:00:05,000 --> 00:00:06,000\nSecond\n",
+    );
+    assert!(
+        h.controller
+            .set_embedded_subtitle_document(11, document.clone())
+            .is_empty()
+    );
+    assert!(
+        h.controller
+            .set_embedded_subtitle_document(10, document.clone())
+            .contains(&ControllerEvent::StateChanged)
+    );
+    assert!(h.controller.embedded_subtitle_document_loaded());
+    assert_eq!(h.controller.subtitle_document().unwrap().cues.len(), 2);
+    assert_eq!(
+        h.controller.subtitle_document().unwrap().cues[0].text,
+        "Embedded line"
+    );
+    // Embedded transcripts are read-only and never exposed as writable paths.
+    assert!(h.controller.loaded_subtitle_path().is_none());
+    h.controller.set_subtitle_delay(0.5);
+    let _ = h.drain_commands();
+    assert!(!h.controller.can_save_subtitle_delay());
+    h.controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 1.8,
+            duration: 120.0,
+        });
+    assert_eq!(h.controller.active_subtitle_cue_index(), Some(0));
+    let events = h.controller.toggle_sentence_repeat();
+    assert!(events.iter().any(
+        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("Sentence repeat"))
+    ));
+    assert!(h.controller.snapshot().sentence_repeat);
+    let commands = h.drain_commands();
+    assert!(commands.iter().any(|command| matches!(
+        command,
+        PlaybackCommand::SetAbLoop {
+            a: Some(_),
+            b: Some(_)
+        }
+    )));
+    let _ = h.controller.toggle_sentence_repeat();
+    let _ = h.drain_commands();
+
+    // Selecting an external track clears the embedded transcript and binds the
+    // external document instead.
+    h.controller
+        .handle_backend_event(PlaybackEvent::TracksUpdated {
+            audio: Vec::new(),
+            subtitle: vec![
+                TrackInfo {
+                    selected: false,
+                    ..embedded.clone()
+                },
+                TrackInfo {
+                    selected: true,
+                    ..external_track
+                },
+            ],
+        });
+    assert!(!h.controller.embedded_subtitle_document_loaded());
+    assert_eq!(
+        h.controller.loaded_subtitle_path(),
+        Some(external.as_path())
+    );
+    assert_eq!(
+        h.controller.subtitle_document().unwrap().cues[0].text,
+        "Ext"
+    );
+
+    // Returning to the embedded track requires a fresh extraction result.
+    h.controller
+        .handle_backend_event(PlaybackEvent::TracksUpdated {
+            audio: Vec::new(),
+            subtitle: vec![TrackInfo {
+                selected: true,
+                ..embedded
+            }],
+        });
+    assert!(h.controller.subtitle_document().is_none());
+    assert!(
+        h.controller
+            .set_embedded_subtitle_document(10, document)
+            .contains(&ControllerEvent::StateChanged)
+    );
+    // Switching away again clears it and keeps stale results out.
+    h.controller.set_subtitle_track(None);
+    let _ = h.drain_commands();
+    assert!(h.controller.subtitle_document().is_none());
+    assert!(
+        h.controller
+            .set_embedded_subtitle_document(
+                10,
+                SubtitleDocument::parse(
+                    SubtitleFormat::Srt,
+                    "1\n00:00:00,000 --> 00:00:01,000\nStale\n",
+                )
+            )
+            .is_empty()
+    );
 }
 
 #[test]

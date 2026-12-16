@@ -763,6 +763,16 @@ catalog! {
     TranscriptCopyAll => "Copy all", "复制全部";
     TranscriptCopiedOne => "Copied 1 subtitle line", "已复制 1 条字幕";
     TranscriptCopiedCount => "Copied {0} subtitle lines", "已复制 {0} 条字幕";
+    TranscriptExtracting => "Extracting embedded subtitle…", "正在提取内嵌字幕…";
+    TranscriptExtractEmbedded => "Extract embedded transcript", "提取内嵌字幕文本";
+    TranscriptEmbeddedTrack => "Embedded subtitle selected", "已选择内嵌字幕";
+    TranscriptEmbeddedTrackHint => "Extract it to search lines, click to seek and use sentence repeat.", "提取后可搜索字幕行、点击跳转并使用单句循环。";
+    TranscriptRetryExtract => "Retry extraction", "重试提取";
+    TranscriptEmbeddedUnsupported => "Bitmap or unsupported subtitle formats cannot be extracted to text", "位图或不支持的字幕格式无法提取为文本";
+    TranscriptFfmpegMissing => "ffmpeg is required to extract embedded subtitles", "提取内嵌字幕需要 ffmpeg";
+    TranscriptFfmpegMissingHint => "Install ffmpeg or configure its path in Settings.", "请安装 ffmpeg 或在设置中配置其路径。";
+    TranscriptExtractFailed => "Embedded subtitle extraction failed: {0}", "内嵌字幕提取失败：{0}";
+    TranscriptExtractFailedHint => "Check that the media file is still readable, then retry.", "请确认媒体文件仍可读取，然后重试。";
     SubtitleEncoding => "Subtitle Encoding", "字幕编码";
     SaveDelayToSrt => "Write Delay to Subtitle File ({0})", "将延迟写入字幕文件（{0}）";
     OnlineSubtitleSearch => "Online Subtitle Search…", "在线搜索字幕…";

@@ -16,10 +16,14 @@ use gpui::{
 use gpui_component::ActiveTheme as _;
 use gpui_component::Sizable;
 use gpui_component::input::Input;
+use gpui_kit_assets::IconName;
 use lumina_core::{SubtitleDocument, format_duration};
 
 use crate::i18n::{self, Key};
-use crate::player::PlayerView;
+use crate::player::{
+    EmbeddedTranscriptViewState, PlayerView, current_embedded_transcript_target,
+    embedded_transcript_view_state,
+};
 use crate::theme;
 
 /// Fixed row height for the virtualized transcript list. Long cue text is
@@ -235,6 +239,107 @@ pub(crate) fn render_transcript_tab(view: &PlayerView, cx: &mut Context<PlayerVi
 
     let Some(document) = view.controller.subtitle_document() else {
         view.transcript_search_cache.borrow_mut().invalidate();
+        let embedded_target = current_embedded_transcript_target(&view.controller);
+        let embedded = embedded_target.as_ref().map(|target| {
+            let key_matches = view.embedded_transcript_key.as_ref() == Some(&target.key);
+            embedded_transcript_view_state(target, key_matches, &view.embedded_transcript_status)
+        });
+        if let Some(ref state) = embedded {
+            let (title, hint, action) = match state {
+                EmbeddedTranscriptViewState::Unsupported => (
+                    i18n::translate(locale, Key::TranscriptEmbeddedUnsupported).to_string(),
+                    String::new(),
+                    None,
+                ),
+                EmbeddedTranscriptViewState::Extracting => (
+                    i18n::translate(locale, Key::TranscriptExtracting).to_string(),
+                    String::new(),
+                    None,
+                ),
+                EmbeddedTranscriptViewState::FfmpegMissing => (
+                    i18n::translate(locale, Key::TranscriptFfmpegMissing).to_string(),
+                    i18n::translate(locale, Key::TranscriptFfmpegMissingHint).to_string(),
+                    Some((
+                        "transcript-retry-extract",
+                        i18n::translate(locale, Key::TranscriptRetryExtract),
+                    )),
+                ),
+                EmbeddedTranscriptViewState::Failed(message) => (
+                    locale.fmt(Key::TranscriptExtractFailed, &[message]),
+                    i18n::translate(locale, Key::TranscriptExtractFailedHint).to_string(),
+                    Some((
+                        "transcript-retry-extract",
+                        i18n::translate(locale, Key::TranscriptRetryExtract),
+                    )),
+                ),
+                EmbeddedTranscriptViewState::ReadyToExtract => (
+                    i18n::translate(locale, Key::TranscriptEmbeddedTrack).to_string(),
+                    i18n::translate(locale, Key::TranscriptEmbeddedTrackHint).to_string(),
+                    Some((
+                        "transcript-extract-embedded",
+                        i18n::translate(locale, Key::TranscriptExtractEmbedded),
+                    )),
+                ),
+            };
+            let action_element = action.map(|(id, label)| {
+                div()
+                    .id(id)
+                    .mt(px(4.))
+                    .px(px(11.))
+                    .py(px(5.))
+                    .rounded_md()
+                    .bg(accent_soft)
+                    .border_1()
+                    .border_color(border)
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(accent)
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(hsla(0.0, 0.0, 1.0, 0.12)))
+                    .child(label.to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.retry_embedded_transcript_extraction(cx);
+                    }))
+                    .into_any_element()
+            });
+            let body = if matches!(state, EmbeddedTranscriptViewState::Extracting) {
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(5.))
+                    .px(px(18.))
+                    .py(px(32.))
+                    .text_center()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.))
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(fg)
+                            .child(IconName::LoaderCircle)
+                            .child(title),
+                    )
+                    .children(action_element)
+                    .into_any_element()
+            } else {
+                transcript_empty(&title, &hint, fg, muted, action_element)
+            };
+            return div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h(px(0.))
+                .child(filter)
+                .child(body)
+                .into_any_element();
+        }
+
         let load_button = div()
             .id("transcript-load-subtitle")
             .mt(px(4.))
@@ -755,6 +860,32 @@ mod tests {
         assert_eq!(
             Locale::ZhCn.fmt(Key::TranscriptCopiedCount, &["3"]),
             "已复制 3 条字幕"
+        );
+    }
+
+    #[test]
+    fn embedded_transcript_states_are_localized() {
+        for key in [
+            Key::TranscriptExtracting,
+            Key::TranscriptExtractEmbedded,
+            Key::TranscriptRetryExtract,
+            Key::TranscriptEmbeddedUnsupported,
+            Key::TranscriptFfmpegMissing,
+            Key::TranscriptFfmpegMissingHint,
+            Key::TranscriptExtractFailed,
+            Key::TranscriptExtractFailedHint,
+            Key::TranscriptEmbeddedTrack,
+            Key::TranscriptEmbeddedTrackHint,
+        ] {
+            let en = i18n::translate(Locale::En, key);
+            let zh = i18n::translate(Locale::ZhCn, key);
+            assert!(!en.trim().is_empty(), "{key:?}");
+            assert!(!zh.trim().is_empty(), "{key:?}");
+            assert_ne!(en, zh, "{key:?}");
+        }
+        assert_eq!(
+            Locale::ZhCn.fmt(Key::TranscriptExtractFailed, &["exit status 1"]),
+            "内嵌字幕提取失败：exit status 1"
         );
     }
 }

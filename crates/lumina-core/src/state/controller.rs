@@ -94,6 +94,7 @@ pub struct PlaybackController {
     // --- Subtitle Study Tools ---
     loaded_subtitle: Option<LoadedSubtitle>,
     subtitle_document_revision: u64,
+    embedded_subtitle: Option<EmbeddedSubtitle>,
     // --- Profiles & Workflow ---
     profile_overrides: Option<ProfileOverrides>,
     profile_manual_pin_uri: Option<String>,
@@ -109,6 +110,21 @@ pub struct PlaybackController {
 struct LoadedSubtitle {
     path: PathBuf,
     document: SubtitleDocument,
+}
+
+/// Parsed transcript for the selected embedded text subtitle. Kept separate
+/// from [`LoadedSubtitle`] because embedded documents have no writable
+/// external path.
+struct EmbeddedSubtitle {
+    track_id: i64,
+    document: SubtitleDocument,
+}
+
+fn embedded_stream_ordinal(tracks: &[TrackInfo], track_id: i64) -> Option<usize> {
+    tracks
+        .iter()
+        .filter(|track| track.track_type == TrackType::Subtitle && !track.external)
+        .position(|track| track.id == track_id)
 }
 
 fn canonical_language_code(code: &str) -> String {
@@ -197,6 +213,7 @@ impl PlaybackController {
             // --- Subtitle Study Tools ---
             loaded_subtitle: None,
             subtitle_document_revision: 0,
+            embedded_subtitle: None,
             // --- Profiles & Workflow ---
             profile_overrides: None,
             profile_manual_pin_uri: None,
@@ -399,6 +416,7 @@ impl PlaybackController {
         snapshot.live_subtitle_text = None;
         snapshot.live_subtitle_start_secs = None;
         snapshot.live_subtitle_end_secs = None;
+        self.embedded_subtitle = None;
         self.state.pending_resume = None;
         self.state.pending_resume_is_user_resume = false;
         self.state.last_persisted_position = 0.0;
@@ -533,6 +551,7 @@ impl PlaybackController {
         self.sync_crossfade_gain();
         // --- Subtitle Study Tools ---
         self.replace_loaded_subtitle(None);
+        self.embedded_subtitle = None;
         self.state.snapshot.sentence_repeat = false;
         self.reload_bookmarks_for_source(&item.source);
         self.refresh_current_favorite();
@@ -5124,6 +5143,7 @@ impl PlaybackController {
             path: path.to_path_buf(),
             document,
         }));
+        self.embedded_subtitle = None;
     }
 
     /// Path of the external subtitle currently selected by libmpv, taken from
@@ -5142,6 +5162,18 @@ impl PlaybackController {
             .filter(|path| !path.as_os_str().is_empty())
     }
 
+    fn selected_embedded_subtitle_track_id(&self) -> Option<i64> {
+        let snapshot = &self.state.snapshot;
+        let id = snapshot.active_subtitle_track?;
+        snapshot
+            .subtitle_tracks
+            .iter()
+            .find(|track| {
+                track.id == id && track.track_type == TrackType::Subtitle && !track.external
+            })
+            .map(|track| track.id)
+    }
+
     fn sync_loaded_subtitle_with_track(&mut self) {
         let selected = self
             .selected_external_subtitle_path()
@@ -5150,6 +5182,14 @@ impl PlaybackController {
             (Some(path), Some(loaded)) if loaded.path == path => {}
             (Some(path), _) => self.load_external_subtitle_document(&path),
             (None, _) => self.replace_loaded_subtitle(None),
+        }
+        let active_embedded = self.selected_embedded_subtitle_track_id();
+        if self
+            .embedded_subtitle
+            .as_ref()
+            .is_none_or(|embedded| Some(embedded.track_id) != active_embedded)
+        {
+            self.embedded_subtitle = None;
         }
     }
 
@@ -5161,6 +5201,14 @@ impl PlaybackController {
             self.load_external_subtitle_document(&path);
         } else {
             self.replace_loaded_subtitle(None);
+            let active_embedded = self.selected_embedded_subtitle_track_id();
+            if self
+                .embedded_subtitle
+                .as_ref()
+                .is_none_or(|embedded| Some(embedded.track_id) != active_embedded)
+            {
+                self.embedded_subtitle = None;
+            }
         }
     }
 
@@ -5170,11 +5218,49 @@ impl PlaybackController {
         self.subtitle_document_revision
     }
 
-    /// Parsed document of the currently loaded external subtitle, if any.
+    /// Zero-based embedded subtitle stream ordinal for `track_id`, excluding
+    /// external subtitle tracks. Returns `None` for unknown or external tracks.
+    pub fn embedded_subtitle_stream_ordinal(&self, track_id: i64) -> Option<usize> {
+        embedded_stream_ordinal(&self.state.snapshot.subtitle_tracks, track_id)
+    }
+
+    /// Attach a parsed embedded subtitle transcript for `track_id`. Returns an
+    /// empty event list when the track is no longer the active embedded
+    /// subtitle so stale extraction results are rejected.
+    pub fn set_embedded_subtitle_document(
+        &mut self,
+        track_id: i64,
+        document: SubtitleDocument,
+    ) -> Vec<ControllerEvent> {
+        let is_active_embedded = self.state.snapshot.active_subtitle_track == Some(track_id)
+            && self.state.snapshot.subtitle_tracks.iter().any(|track| {
+                track.id == track_id && track.track_type == TrackType::Subtitle && !track.external
+            })
+            && self.selected_external_subtitle_path().is_none();
+        if !is_active_embedded {
+            return Vec::new();
+        }
+        self.loaded_subtitle = None;
+        self.embedded_subtitle = Some(EmbeddedSubtitle { track_id, document });
+        vec![ControllerEvent::StateChanged]
+    }
+
+    /// True when an extracted embedded subtitle document is attached.
+    pub fn embedded_subtitle_document_loaded(&self) -> bool {
+        self.embedded_subtitle.is_some()
+    }
+
+    /// Parsed document of the currently loaded external or embedded
+    /// subtitle, if any.
     pub fn subtitle_document(&self) -> Option<&SubtitleDocument> {
         self.loaded_subtitle
             .as_ref()
             .map(|subtitle| &subtitle.document)
+            .or_else(|| {
+                self.embedded_subtitle
+                    .as_ref()
+                    .map(|subtitle| &subtitle.document)
+            })
     }
 
     /// Path of the currently loaded external subtitle, if any.
