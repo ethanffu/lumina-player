@@ -854,8 +854,9 @@ impl PlayerView {
             .and_then(|meta| meta.artist.clone())
             .unwrap_or_default();
         let album = metadata.as_ref().and_then(|meta| meta.album.clone());
-        let duration = if snapshot.duration > 0.0 {
-            Some(snapshot.duration)
+        let track_duration = snapshot.display_duration();
+        let duration = if track_duration.is_finite() && track_duration > 0.0 {
+            Some(track_duration)
         } else {
             metadata
                 .as_ref()
@@ -983,10 +984,10 @@ impl PlayerView {
         }
         self.show_lyrics = !self.show_lyrics;
         if self.show_lyrics {
-            let active = self
-                .audio_lyrics
-                .as_ref()
-                .and_then(|lyrics| lyrics.active_index(self.controller.snapshot().position));
+            let active = crate::audio_view::active_lyric_index(
+                self.audio_lyrics.as_ref(),
+                self.controller.snapshot(),
+            );
             self.last_lyric_index = active;
             if let Some(index) = active {
                 self.lyrics_scroll_handle.scroll_to_item(index);

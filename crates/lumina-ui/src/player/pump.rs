@@ -29,6 +29,51 @@ fn audio_lyrics_load_is_current(current_revision: u64, load_revision: u64) -> bo
     current_revision == load_revision
 }
 
+/// Track-relative position shown in HUD/mini-player labels, using the drag
+/// preview fraction while scrubbing.
+fn preview_displayed_position(snapshot: &lumina_core::PlayerSnapshot, preview: Option<f64>) -> f64 {
+    match preview {
+        Some(preview) => {
+            let duration = snapshot.display_duration();
+            if preview.is_finite() && duration.is_finite() && duration > 0.0 {
+                (preview * duration).clamp(0.0, duration)
+            } else {
+                0.0
+            }
+        }
+        None => snapshot.display_position(),
+    }
+}
+
+/// Map a 0..=1000 seek-slider value to a track-relative seek target.
+fn slider_seek_target_secs(snapshot: &lumina_core::PlayerSnapshot, value: f32) -> Option<f64> {
+    let duration = snapshot.display_duration();
+    if !duration.is_finite() || duration <= 0.0 {
+        return None;
+    }
+    Some((value as f64 / 1000.0).clamp(0.0, 1.0) * duration)
+}
+
+/// Derive both the track-relative preview position and the absolute backend
+/// position (used for video thumbnails) from a seek-bar fraction.
+fn seek_hover_for_fraction(
+    snapshot: &lumina_core::PlayerSnapshot,
+    fraction: f32,
+) -> Option<SeekHover> {
+    let duration = snapshot.display_duration();
+    if !duration.is_finite() || duration <= 0.0 {
+        return None;
+    }
+    let fraction = fraction.clamp(0.0, 1.0);
+    let position_secs = fraction as f64 * duration;
+    let absolute_position_secs = snapshot.display_to_absolute_position(position_secs);
+    Some(SeekHover {
+        fraction,
+        position_secs,
+        absolute_position_secs,
+    })
+}
+
 impl PlayerView {
     pub(super) fn video_active(&self) -> bool {
         let snapshot = self.controller.snapshot();
@@ -498,14 +543,9 @@ impl PlayerView {
     }
 
     /// Position shown on the seek bar: drag preview while scrubbing, otherwise
-    /// the live playback position.
+    /// the live track-relative playback position.
     pub(crate) fn displayed_position(&self) -> f64 {
-        if let Some(preview) = self.seek_preview {
-            let duration = self.controller.snapshot().duration;
-            (preview * duration).clamp(0.0, duration.max(0.0))
-        } else {
-            self.controller.snapshot().position
-        }
+        preview_displayed_position(self.controller.snapshot(), self.seek_preview)
     }
 
     // ------------------------------------------------------------------
@@ -527,10 +567,9 @@ impl PlayerView {
                 if let SliderValue::Single(value) = value {
                     self.seek_dragging = false;
                     self.seek_preview = None;
-                    let duration = self.controller.snapshot().duration;
-                    if duration > 0.0 {
-                        let target = (*value as f64 / 1000.0).clamp(0.0, 1.0) * duration;
-                        let events = self.controller.seek_absolute(target);
+                    let target = slider_seek_target_secs(self.controller.snapshot(), *value);
+                    if let Some(target) = target {
+                        let events = self.controller.seek_track_relative(target);
                         self.apply_and_show(events, cx);
                     } else {
                         cx.notify();
@@ -564,7 +603,7 @@ impl PlayerView {
     pub(super) fn sync_sliders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (progress, volume) = {
             let snapshot = self.controller.snapshot();
-            (snapshot.progress(), snapshot.volume)
+            (display_progress(snapshot), snapshot.volume)
         };
         if !self.seek_dragging {
             let target = (progress * 1000.0).round();
@@ -871,16 +910,11 @@ impl PlayerView {
     ) {
         let snapshot = self.controller.snapshot().clone();
         let duration = snapshot.duration;
-        if !duration.is_finite() || duration <= 0.0 {
+        let Some(hover) = seek_hover_for_fraction(&snapshot, fraction) else {
             self.clear_seek_hover(window, cx);
             return;
-        }
-        let fraction = fraction.clamp(0.0, 1.0);
-        let position_secs = fraction as f64 * duration;
-        self.seek_hover = Some(SeekHover {
-            fraction,
-            position_secs,
-        });
+        };
+        self.seek_hover = Some(hover);
 
         let target = if self.controller.config().seek_thumbnails && snapshot.has_video {
             snapshot
@@ -889,7 +923,7 @@ impl PlayerView {
                 .filter(|source| source.local_path().is_some())
                 .map(|source| {
                     let uri = source.storage_uri();
-                    let bucket = thumbnail_bucket_secs(position_secs, duration);
+                    let bucket = thumbnail_bucket_secs(hover.absolute_position_secs, duration);
                     (source.clone(), (uri, bucket))
                 })
         } else {
@@ -900,10 +934,11 @@ impl PlayerView {
             Some((source, key)) => {
                 if self.hover_thumbnail_request_key.as_ref() != Some(&key) {
                     self.hover_thumbnail_request_key = Some(key.clone());
-                    match self
-                        .thumbnail_service
-                        .request(&source, position_secs, duration)
-                    {
+                    match self.thumbnail_service.request(
+                        &source,
+                        hover.absolute_position_secs,
+                        duration,
+                    ) {
                         Some(frame) => self.install_hover_thumbnail(frame, window),
                         None => {
                             if self.hover_thumbnail_key.as_ref() != Some(&key) {
@@ -953,7 +988,7 @@ impl PlayerView {
         if source.storage_uri() != frame.uri {
             return false;
         }
-        let expected_bucket = thumbnail_bucket_secs(hover.position_secs, duration);
+        let expected_bucket = thumbnail_bucket_secs(hover.absolute_position_secs, duration);
         if expected_bucket != frame.bucket_secs {
             return false;
         }
@@ -1081,11 +1116,10 @@ impl PlayerView {
         }
 
         // 3b. Follow the active lyric line, scrolling only when it changes.
-        let lyric_position = self.controller.snapshot().position;
-        let active_lyric = self
-            .audio_lyrics
-            .as_ref()
-            .and_then(|lyrics| lyrics.active_index(lyric_position));
+        let active_lyric = crate::audio_view::active_lyric_index(
+            self.audio_lyrics.as_ref(),
+            self.controller.snapshot(),
+        );
         if active_lyric != self.last_lyric_index {
             self.last_lyric_index = active_lyric;
             if let Some(index) = active_lyric {
@@ -1337,9 +1371,9 @@ impl PlayerView {
             PlatformCommand::SeekRelativeMicros(micros) => {
                 self.controller.seek_relative(micros as f64 / 1_000_000.0)
             }
-            PlatformCommand::SetPositionMicros(micros) => {
-                self.controller.seek_absolute(micros as f64 / 1_000_000.0)
-            }
+            PlatformCommand::SetPositionMicros(micros) => self
+                .controller
+                .seek_track_relative(micros as f64 / 1_000_000.0),
             PlatformCommand::SetPositionForTrackMicros {
                 track_id,
                 position_micros,
@@ -2023,5 +2057,60 @@ mod tests {
         assert!(!library_scan_events_succeeded(&[ControllerEvent::Osd(
             "Failed to update library: boom".into()
         ),]));
+    }
+
+    #[test]
+    fn relative_seek_bar_and_hover_keep_absolute_thumbnail_coordinates() {
+        let snapshot = lumina_core::PlayerSnapshot {
+            position: 75.0,
+            duration: 240.0,
+            track_range_start: Some(60.0),
+            track_range_end: Some(120.0),
+            ..lumina_core::PlayerSnapshot::default()
+        };
+        assert_eq!(preview_displayed_position(&snapshot, None), 15.0);
+        assert_eq!(preview_displayed_position(&snapshot, Some(0.5)), 30.0);
+        assert_eq!(preview_displayed_position(&snapshot, Some(2.0)), 60.0);
+
+        let hover = seek_hover_for_fraction(&snapshot, 0.5).unwrap();
+        assert_eq!(hover.position_secs, 30.0);
+        assert_eq!(hover.absolute_position_secs, 90.0);
+        assert_eq!(
+            thumbnail_bucket_secs(hover.absolute_position_secs, snapshot.duration),
+            90
+        );
+        assert_ne!(
+            thumbnail_bucket_secs(hover.absolute_position_secs, snapshot.duration),
+            thumbnail_bucket_secs(hover.position_secs, snapshot.duration)
+        );
+
+        assert_eq!(slider_seek_target_secs(&snapshot, 500.0), Some(30.0));
+        assert_eq!(slider_seek_target_secs(&snapshot, 1000.0), Some(60.0));
+        let mpris_relative_secs = 30_000_000_f64 / 1_000_000.0;
+        assert_eq!(
+            snapshot.display_to_absolute_position(mpris_relative_secs),
+            90.0
+        );
+
+        let ordinary = lumina_core::PlayerSnapshot {
+            position: 30.0,
+            duration: 120.0,
+            ..lumina_core::PlayerSnapshot::default()
+        };
+        assert_eq!(preview_displayed_position(&ordinary, None), 30.0);
+        let ordinary_hover = seek_hover_for_fraction(&ordinary, 0.5).unwrap();
+        assert_eq!(ordinary_hover.position_secs, 60.0);
+        assert_eq!(ordinary_hover.absolute_position_secs, 60.0);
+        assert_eq!(slider_seek_target_secs(&ordinary, 250.0), Some(30.0));
+
+        assert!(seek_hover_for_fraction(&lumina_core::PlayerSnapshot::default(), 0.5).is_none());
+        assert_eq!(
+            slider_seek_target_secs(&lumina_core::PlayerSnapshot::default(), 500.0),
+            None
+        );
+        assert_eq!(
+            preview_displayed_position(&lumina_core::PlayerSnapshot::default(), Some(0.5)),
+            0.0
+        );
     }
 }

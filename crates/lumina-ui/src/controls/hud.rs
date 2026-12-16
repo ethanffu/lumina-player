@@ -7,12 +7,75 @@ use gpui::{
 };
 use gpui_component::slider::Slider;
 use gpui_kit_assets::IconName;
-use lumina_core::{PlaybackStatus, RepeatMode, ScreenshotMode, format_duration, format_speed};
+use lumina_core::{
+    Bookmark, PlaybackStatus, PlayerSnapshot, RepeatMode, ScreenshotMode, format_duration,
+    format_speed,
+};
 
 use super::{BOOKMARK_COLOR, TEXT, TEXT_MUTED, compact_icon_button, icon_button, text_button};
 use crate::i18n::{self, Key};
 use crate::player::{MenuKind, PlayerView};
 use crate::theme::{UiPalette, palette};
+
+/// Map an absolute media timestamp onto the active track's relative timeline.
+fn track_marker_fraction(snapshot: &PlayerSnapshot, absolute_secs: f64) -> Option<f32> {
+    if !absolute_secs.is_finite() {
+        return None;
+    }
+    let duration = snapshot.display_duration();
+    if !duration.is_finite() || duration <= 0.0 {
+        return None;
+    }
+    let track_start = snapshot.track_range_start.unwrap_or(0.0);
+    let relative = absolute_secs - track_start;
+    if relative < 0.0 || relative > duration {
+        return None;
+    }
+    Some((relative / duration).clamp(0.0, 1.0) as f32)
+}
+
+/// Chapter active at a track-relative position, matching absolute chapter
+/// timestamps against the active track range.
+fn preview_chapter_title(snapshot: &PlayerSnapshot, relative_position: f64) -> Option<String> {
+    let track_start = snapshot.track_range_start.unwrap_or(0.0);
+    snapshot
+        .chapters
+        .iter()
+        .rposition(|chapter| {
+            let relative = chapter.start_secs - track_start;
+            relative >= 0.0 && relative <= relative_position + 1e-3
+        })
+        .and_then(|index| snapshot.chapters.get(index))
+        .map(|chapter| chapter.label())
+        .filter(|label| !label.trim().is_empty())
+}
+
+/// Closest bookmark to a track-relative preview position, returning the
+/// bookmark and its track-relative timestamp.
+fn nearest_bookmark_relative(
+    snapshot: &PlayerSnapshot,
+    relative_position: f64,
+) -> Option<(&Bookmark, f64)> {
+    let duration = snapshot.display_duration();
+    if !duration.is_finite() || duration <= 0.0 {
+        return None;
+    }
+    let tolerance = (duration * 0.015).max(2.0);
+    let track_start = snapshot.track_range_start.unwrap_or(0.0);
+    snapshot
+        .bookmarks
+        .iter()
+        .filter_map(|bookmark| {
+            let relative = bookmark.position_secs - track_start;
+            if relative < 0.0 || relative > duration {
+                return None;
+            }
+            let distance = (relative - relative_position).abs();
+            (distance <= tolerance).then_some((bookmark, relative, distance))
+        })
+        .min_by(|a, b| a.2.total_cmp(&b.2))
+        .map(|(bookmark, relative, _)| (bookmark, relative))
+}
 
 fn render_seek_preview(
     view: &PlayerView,
@@ -20,29 +83,13 @@ fn render_seek_preview(
     palette: UiPalette,
 ) -> Option<AnyElement> {
     let hover = view.seek_hover?;
-    let duration = snapshot.duration;
+    let duration = snapshot.display_duration();
     if !duration.is_finite() || duration <= 0.0 {
         return None;
     }
     let position = hover.position_secs.clamp(0.0, duration);
-    let chapter_title = snapshot
-        .chapters
-        .iter()
-        .rposition(|chapter| chapter.start_secs <= position + 1e-3)
-        .and_then(|index| snapshot.chapters.get(index))
-        .map(|chapter| chapter.label())
-        .filter(|label| !label.trim().is_empty());
-    let tolerance = (duration * 0.015).max(2.0);
-    let nearest_bookmark = snapshot
-        .bookmarks
-        .iter()
-        .filter(|bookmark| (bookmark.position_secs - position).abs() <= tolerance)
-        .min_by(|a, b| {
-            (a.position_secs - position)
-                .abs()
-                .total_cmp(&(b.position_secs - position).abs())
-        });
-    let bookmark_label = nearest_bookmark.map(|bookmark| {
+    let chapter_title = preview_chapter_title(snapshot, position);
+    let bookmark_label = nearest_bookmark_relative(snapshot, position).map(|(bookmark, _)| {
         let label = bookmark.label.trim();
         if label.is_empty() {
             format_duration(bookmark.position_secs)
@@ -154,7 +201,8 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
         PlaybackStatus::Playing | PlaybackStatus::Loading
     );
     let displayed = view.displayed_position();
-    let duration = snapshot.duration;
+    let duration = snapshot.display_duration();
+    let track_start = snapshot.track_range_start.unwrap_or(0.0);
     let time_now = format_duration(displayed);
     let time_total = format_duration(duration);
 
@@ -179,8 +227,8 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
         let mut wrapper = div().id("seek-wrap").relative().flex_1().min_w(px(120.));
         if duration > 0.0 {
             if let (Some(a), Some(b)) = (snapshot.ab_loop_a, snapshot.ab_loop_b) {
-                let start = (a / duration).clamp(0.0, 1.0) as f32;
-                let end = (b / duration).clamp(0.0, 1.0) as f32;
+                let start = ((a - track_start) / duration).clamp(0.0, 1.0) as f32;
+                let end = ((b - track_start) / duration).clamp(0.0, 1.0) as f32;
                 if end > start {
                     wrapper = wrapper.child(
                         div()
@@ -194,7 +242,7 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
                     );
                 }
             } else if let Some(a) = snapshot.ab_loop_a {
-                let position = (a / duration).clamp(0.0, 1.0) as f32;
+                let position = ((a - track_start) / duration).clamp(0.0, 1.0) as f32;
                 wrapper = wrapper.child(
                     div()
                         .absolute()
@@ -213,36 +261,35 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
                 .accessibility_label(i18n::translate(locale, Key::Seek)),
         );
         if duration > 0.0 {
-            for chapter in snapshot
-                .chapters
-                .iter()
-                .filter(|chapter| chapter.start_secs > 0.0 && chapter.start_secs < duration)
-            {
-                let fraction = (chapter.start_secs / duration).clamp(0.0, 1.0) as f32;
-                wrapper = wrapper.child(
-                    div()
-                        .absolute()
-                        .left(relative(fraction))
-                        .top(px(5.))
-                        .h(px(14.))
-                        .w(px(1.5))
-                        .bg(hsla(0.0, 0.0, 1.0, 0.45)),
-                );
-            }
-            for bookmark in snapshot.bookmarks.iter().filter(|bookmark| {
-                bookmark.position_secs >= 0.0 && bookmark.position_secs <= duration
+            for chapter in snapshot.chapters.iter().filter(|chapter| {
+                let relative = chapter.start_secs - track_start;
+                relative > 0.0 && relative < duration
             }) {
-                let fraction = (bookmark.position_secs / duration).clamp(0.0, 1.0) as f32;
-                wrapper = wrapper.child(
-                    div()
-                        .absolute()
-                        .left(relative(fraction))
-                        .top(px(2.))
-                        .h(px(18.))
-                        .w(px(2.5))
-                        .rounded_full()
-                        .bg(BOOKMARK_COLOR),
-                );
+                if let Some(fraction) = track_marker_fraction(snapshot, chapter.start_secs) {
+                    wrapper = wrapper.child(
+                        div()
+                            .absolute()
+                            .left(relative(fraction))
+                            .top(px(5.))
+                            .h(px(14.))
+                            .w(px(1.5))
+                            .bg(hsla(0.0, 0.0, 1.0, 0.45)),
+                    );
+                }
+            }
+            for bookmark in &snapshot.bookmarks {
+                if let Some(fraction) = track_marker_fraction(snapshot, bookmark.position_secs) {
+                    wrapper = wrapper.child(
+                        div()
+                            .absolute()
+                            .left(relative(fraction))
+                            .top(px(2.))
+                            .h(px(18.))
+                            .w(px(2.5))
+                            .rounded_full()
+                            .bg(BOOKMARK_COLOR),
+                    );
+                }
             }
         }
         if let Some(preview) = render_seek_preview(view, snapshot, palette) {
@@ -544,4 +591,79 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
                 .child(extras),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lumina_core::ChapterInfo;
+
+    fn bookmark(id: i64, position_secs: f64, label: &str) -> Bookmark {
+        Bookmark {
+            id,
+            uri: "file:///music/album.flac".into(),
+            position_secs,
+            label: label.into(),
+            created_at: 0,
+            end_secs: None,
+            note: String::new(),
+        }
+    }
+
+    #[test]
+    fn hud_preview_and_markers_use_track_relative_coordinates() {
+        let snapshot = PlayerSnapshot {
+            position: 75.0,
+            duration: 240.0,
+            track_range_start: Some(60.0),
+            track_range_end: Some(120.0),
+            chapters: vec![
+                ChapterInfo {
+                    index: 0,
+                    title: "Before track".into(),
+                    start_secs: 30.0,
+                },
+                ChapterInfo {
+                    index: 1,
+                    title: "Active".into(),
+                    start_secs: 70.0,
+                },
+            ],
+            bookmarks: vec![
+                bookmark(1, 30.0, "outside"),
+                bookmark(2, 90.0, ""),
+                bookmark(3, 180.0, "outside"),
+            ],
+            ..PlayerSnapshot::default()
+        };
+
+        assert_eq!(snapshot.display_position(), 15.0);
+        assert_eq!(snapshot.display_duration(), 60.0);
+        assert_eq!(track_marker_fraction(&snapshot, 60.0), Some(0.0));
+        assert_eq!(track_marker_fraction(&snapshot, 90.0), Some(0.5));
+        assert_eq!(track_marker_fraction(&snapshot, 120.0), Some(1.0));
+        assert_eq!(track_marker_fraction(&snapshot, 30.0), None);
+        assert_eq!(track_marker_fraction(&snapshot, 180.0), None);
+
+        assert_eq!(preview_chapter_title(&snapshot, 0.0), None);
+        assert_eq!(
+            preview_chapter_title(&snapshot, 10.0),
+            Some("Active".to_string())
+        );
+
+        let (matched_bookmark, relative) = nearest_bookmark_relative(&snapshot, 30.0).unwrap();
+        assert_eq!(matched_bookmark.id, 2);
+        assert_eq!(relative, 30.0);
+        assert!(nearest_bookmark_relative(&snapshot, 0.0).is_none());
+
+        let ordinary = PlayerSnapshot {
+            position: 90.0,
+            duration: 120.0,
+            bookmarks: vec![bookmark(4, 60.0, "Mid")],
+            ..PlayerSnapshot::default()
+        };
+        assert_eq!(track_marker_fraction(&ordinary, 60.0), Some(0.5));
+        assert!(nearest_bookmark_relative(&ordinary, 59.0).is_some());
+        assert!(preview_chapter_title(&ordinary, 0.0).is_none());
+    }
 }

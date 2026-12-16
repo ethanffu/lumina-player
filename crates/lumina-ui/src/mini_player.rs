@@ -11,7 +11,7 @@ use lumina_core::{MediaSource, PlaybackStatus, PlayerSnapshot, format_duration};
 use std::time::Instant;
 
 use crate::i18n::Key;
-use crate::player::PlayerView;
+use crate::player::{PlayerView, display_progress};
 use crate::theme::{UiPalette, palette};
 use crate::video_canvas;
 
@@ -167,6 +167,16 @@ fn render_controls_header(
         .into_any_element()
 }
 
+/// Convert a seek-bar fraction into track-relative seconds for the active
+/// snapshot. Returns `None` when the track has no known duration.
+fn mini_seek_target_secs(snapshot: &PlayerSnapshot, fraction: f32) -> Option<f64> {
+    let duration = snapshot.display_duration();
+    if !duration.is_finite() || duration <= 0.0 {
+        return None;
+    }
+    Some(fraction.clamp(0.0, 1.0) as f64 * duration)
+}
+
 fn mini_seek_bar(
     view: &PlayerView,
     progress: f32,
@@ -194,10 +204,12 @@ fn mini_seek_bar(
                 }
                 let fraction = ((event.position.x.as_f32() - bounds.origin.x.as_f32()) / width)
                     .clamp(0.0, 1.0);
-                let duration = this.controller.snapshot().duration;
-                if duration > 0.0 {
-                    let target = fraction as f64 * duration;
-                    let events = this.controller.seek_absolute(target);
+                let target = {
+                    let snapshot = this.controller.snapshot();
+                    mini_seek_target_secs(snapshot, fraction)
+                };
+                if let Some(target) = target {
+                    let events = this.controller.seek_track_relative(target);
                     this.apply_and_show(events, cx);
                 }
             }),
@@ -305,9 +317,9 @@ fn render_video_mini(
         snapshot.title.clone()
     };
     let controls = view.controls_visible;
-    let progress = snapshot.progress();
+    let progress = display_progress(snapshot);
     let elapsed = format_duration(view.displayed_position());
-    let total = format_duration(snapshot.duration);
+    let total = format_duration(snapshot.display_duration());
 
     let mut root = div()
         .id("mini-player-video")
@@ -475,7 +487,7 @@ fn render_audio_mini(
             .into_any_element(),
     };
     let favorite = snapshot.is_favorite;
-    let progress = snapshot.progress();
+    let progress = display_progress(snapshot);
     let header = render_controls_header(view, palette, None, cx);
     let root = div()
         .id("mini-player-audio")
@@ -579,7 +591,7 @@ fn render_audio_mini(
                                         .child(format!(
                                             "{} / {}",
                                             format_duration(view.displayed_position()),
-                                            format_duration(snapshot.duration)
+                                            format_duration(snapshot.display_duration())
                                         )),
                                 ),
                         ),
@@ -631,6 +643,33 @@ mod tests {
             size(px(400.), px(124.))
         );
         assert_eq!(mini_window_size(false, None), size(px(400.), px(124.)));
+    }
+
+    #[test]
+    fn ranged_mini_player_displays_and_seeks_track_relative_time() {
+        let snapshot = PlayerSnapshot {
+            position: 75.0,
+            duration: 240.0,
+            track_range_start: Some(60.0),
+            track_range_end: Some(120.0),
+            ..PlayerSnapshot::default()
+        };
+        assert_eq!(snapshot.display_position(), 15.0);
+        assert_eq!(snapshot.display_duration(), 60.0);
+        assert!((display_progress(&snapshot) - 0.25).abs() < 1e-6);
+        assert_eq!(mini_seek_target_secs(&snapshot, 0.5), Some(30.0));
+        assert_eq!(mini_seek_target_secs(&snapshot, 1.5), Some(60.0));
+        assert_eq!(mini_seek_target_secs(&snapshot, -0.5), Some(0.0));
+        assert_eq!(snapshot.display_to_absolute_position(30.0), 90.0);
+
+        let ordinary = PlayerSnapshot {
+            position: 30.0,
+            duration: 120.0,
+            ..PlayerSnapshot::default()
+        };
+        assert!((display_progress(&ordinary) - 0.25).abs() < 1e-6);
+        assert_eq!(mini_seek_target_secs(&ordinary, 0.5), Some(60.0));
+        assert_eq!(mini_seek_target_secs(&PlayerSnapshot::default(), 0.5), None);
     }
 
     #[test]

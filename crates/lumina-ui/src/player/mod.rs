@@ -64,7 +64,20 @@ pub enum MenuKind {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SeekHover {
     pub fraction: f32,
+    /// Track-relative position shown in the preview card.
     pub position_secs: f64,
+    /// Absolute position in the backing media file used for thumbnails.
+    pub absolute_position_secs: f64,
+}
+
+/// Track-relative progress fraction for timeline widgets.
+pub(crate) fn display_progress(snapshot: &lumina_core::PlayerSnapshot) -> f32 {
+    let duration = snapshot.display_duration();
+    if duration.is_finite() && duration > 0.0 {
+        (snapshot.display_position() / duration).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    }
 }
 
 /// A manually dropped `.lrc` waiting to attach to the exact source being
@@ -743,15 +756,11 @@ impl PlayerView {
                     .into_any_element()
             }
             Some(_) => {
-                let active_lyric_index = self
-                    .audio_lyrics
-                    .as_ref()
-                    .and_then(|lyrics| lyrics.active_index(snapshot.position));
                 let weak_seek = cx.weak_entity();
                 let on_seek_lyric: audio_view::LyricSeekCallback =
                     Rc::new(move |seconds, _window, cx| {
                         let _ = weak_seek.update(cx, |this, cx| {
-                            let events = this.controller.seek_absolute(seconds);
+                            let events = this.controller.seek_track_relative(seconds);
                             this.apply_and_show(events, cx);
                         });
                     });
@@ -798,7 +807,6 @@ impl PlayerView {
                     snapshot,
                     lyrics: self.audio_lyrics.as_ref(),
                     show_lyrics: self.show_lyrics,
-                    active_lyric_index,
                     lyrics_scroll: &self.lyrics_scroll_handle,
                     on_seek_lyric: Some(on_seek_lyric),
                     on_toggle_lyrics: Some(on_toggle_lyrics),

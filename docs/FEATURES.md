@@ -232,6 +232,10 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
   automatically at its end boundary; M3U export/import preserves CUE ranges through VLC-compatible
   `#EXTVLCOPT:start-time` / `stop-time` comments, and CUE sheets are also indexed by the library
   scanner. Multi-file CUE albums report the summed duration of all referenced backing files.
+- **True gapless CUE switching & track-relative timeline**: same-source CUE tracks advance seamlessly
+  without reloading the backing file, while the HUD, Mini Player, synchronized audio lyrics and MPRIS
+  expose track-relative position/duration and map relative seeks back to absolute file time; backend
+  seeks, video thumbnails, subtitles and bookmarks keep absolute file coordinates.
 - **Live LRC offset & online lyrics**: `Lyrics` tracks `source_path` with `adjust_offset`,
   `reset_offset`, `update_lrc_offset_tag` and atomic `save_lrc_offset`; the audio view toolbar
   (`crates/lumina-ui/src/lyrics_bar.rs`) renders `-0.5s`, click-to-reset offset pill, `+0.5s`,

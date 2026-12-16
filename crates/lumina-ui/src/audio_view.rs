@@ -84,7 +84,6 @@ pub struct AudioViewProps<'a> {
     pub snapshot: &'a PlayerSnapshot,
     pub lyrics: Option<&'a Lyrics>,
     pub show_lyrics: bool,
-    pub active_lyric_index: Option<usize>,
     pub lyrics_scroll: &'a ScrollHandle,
     pub on_seek_lyric: Option<LyricSeekCallback>,
     pub on_toggle_lyrics: Option<AudioCallback>,
@@ -339,8 +338,17 @@ fn edit_tags_button(
     )
 }
 
+/// Track-relative active lyric index for the current snapshot.
+pub(crate) fn active_lyric_index(
+    lyrics: Option<&Lyrics>,
+    snapshot: &PlayerSnapshot,
+) -> Option<usize> {
+    lyrics.and_then(|lyrics| lyrics.active_index(snapshot.display_position()))
+}
+
 fn render_lyrics_pane(props: &AudioViewProps<'_>) -> AnyElement {
     let lyrics = props.lyrics.expect("lyrics pane requires lyrics");
+    let active_lyric_index = active_lyric_index(Some(lyrics), props.snapshot);
     let mut container = div()
         .id("audio-lyrics-scroll")
         .flex()
@@ -356,7 +364,7 @@ fn render_lyrics_pane(props: &AudioViewProps<'_>) -> AnyElement {
         .px(px(6.))
         .py(px(8.));
     for (index, line) in lyrics.lines.iter().enumerate() {
-        let is_active = props.active_lyric_index == Some(index);
+        let is_active = active_lyric_index == Some(index);
         let clickable = lyrics.synced && props.on_seek_lyric.is_some();
         let text_color = if is_active {
             hsla(0.0, 0.0, 1.0, 1.0)
@@ -461,8 +469,8 @@ pub fn render_audio_view(props: AudioViewProps<'_>) -> AnyElement {
     if let Some(replaygain) = replaygain_badge(snapshot) {
         badges.push(replaygain);
     }
-    if snapshot.duration > 0.0 {
-        badges.push(format_duration(snapshot.duration));
+    if snapshot.display_duration() > 0.0 {
+        badges.push(format_duration(snapshot.display_duration()));
     }
 
     let lyrics_visible = props.lyrics.is_some() && props.show_lyrics;
@@ -743,6 +751,55 @@ mod tests {
             source_path: None,
         };
         assert!(show_lyrics_toggle(Some(&lyrics)));
+    }
+
+    #[test]
+    fn lyrics_match_track_relative_position() {
+        let lyrics = Lyrics {
+            lines: vec![
+                lumina_core::LyricLine {
+                    time_secs: 5.0,
+                    text: "first".into(),
+                    translation: None,
+                },
+                lumina_core::LyricLine {
+                    time_secs: 20.0,
+                    text: "second".into(),
+                    translation: None,
+                },
+                lumina_core::LyricLine {
+                    time_secs: 80.0,
+                    text: "late".into(),
+                    translation: None,
+                },
+            ],
+            offset_secs: 0.0,
+            synced: true,
+            source: lumina_core::LyricsSource::SidecarFile,
+            source_path: None,
+        };
+        let snapshot = PlayerSnapshot {
+            position: 85.0,
+            duration: 240.0,
+            track_range_start: Some(60.0),
+            track_range_end: Some(120.0),
+            ..PlayerSnapshot::default()
+        };
+        // Absolute position 85s would match the 80s line; the track-relative
+        // position 25s must match the 20s line.
+        assert_eq!(active_lyric_index(Some(&lyrics), &snapshot), Some(1));
+        assert_eq!(snapshot.display_duration(), 60.0);
+
+        let earlier = PlayerSnapshot {
+            position: 65.0,
+            ..snapshot.clone()
+        };
+        assert_eq!(active_lyric_index(Some(&lyrics), &earlier), Some(0));
+
+        let mut unsynced = lyrics.clone();
+        unsynced.synced = false;
+        assert_eq!(active_lyric_index(Some(&unsynced), &snapshot), None);
+        assert_eq!(active_lyric_index(None, &snapshot), None);
     }
 
     #[test]
