@@ -597,33 +597,9 @@ impl PlayerView {
     /// Replace the displayed video frame, strictly releasing the previous
     /// `RenderImage` from GPUI's sprite atlas.
     pub(super) fn install_frame(&mut self, frame: VideoFrame, window: &mut Window) {
-        let width = frame.width;
-        let height = frame.height;
-        if width == 0 || height == 0 {
-            return;
-        }
-        let row_bytes = width as usize * 4;
-        let expected = row_bytes * height as usize;
-        let pixels = if frame.stride as usize == row_bytes && frame.pixels.len() == expected {
-            frame.pixels
-        } else {
-            let mut compact = vec![0u8; expected];
-            for row in 0..height as usize {
-                let start = row * frame.stride as usize;
-                if start + row_bytes <= frame.pixels.len() {
-                    compact[row * row_bytes..(row + 1) * row_bytes]
-                        .copy_from_slice(&frame.pixels[start..start + row_bytes]);
-                }
-            }
-            compact
-        };
-        let Some(buffer) = image::RgbaImage::from_raw(width, height, pixels) else {
+        let Some(render_image) = video_canvas::render_image_from_frame(frame, &self.frames) else {
             return;
         };
-        let render_image = Arc::new(RenderImage::new(SmallVec::from_elem(
-            image::Frame::new(buffer),
-            1,
-        )));
         if let Some(previous) = self.current_frame.replace(render_image) {
             let _ = window.drop_image(previous);
         }

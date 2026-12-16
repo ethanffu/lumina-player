@@ -403,11 +403,15 @@ impl PlayerView {
                 cx.stop_propagation();
             }
         });
+        let initial_hits = self.controller.global_search("");
         self.modal = Some(Modal::GlobalSearch(GlobalSearchModal {
             input: input.clone(),
             filter: None,
             selected: 0,
-            results: GlobalSearchResults::default(),
+            results: GlobalSearchResults {
+                query: String::new(),
+                hits: initial_hits,
+            },
             scroll_handle: ScrollHandle::new(),
             _subscription: subscription,
             _keystroke_subscription: keystroke_subscription,
