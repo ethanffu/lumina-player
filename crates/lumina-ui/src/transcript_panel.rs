@@ -4,12 +4,14 @@
 //! auto-scroll to the active cue, click-to-seek, per-line clipboard copy and
 //! one-click copy of all matching cues.
 
+use std::ops::Range;
+use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, ClipboardItem, Context, FontWeight, Hsla, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, div, hsla, px,
+    AnyElement, ClipboardItem, Context, FontWeight, Hsla, IntoElement, ListSizingBehavior,
+    ParentElement, StatefulInteractiveElement, Styled, div, hsla, px, uniform_list,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::Sizable;
@@ -19,6 +21,58 @@ use lumina_core::{SubtitleDocument, format_duration};
 use crate::i18n::{self, Key};
 use crate::player::PlayerView;
 use crate::theme;
+
+/// Fixed row height for the virtualized transcript list. Long cue text is
+/// clamped to two lines while the full cue remains available for copying.
+pub(crate) const TRANSCRIPT_ROW_HEIGHT: f32 = 44.0;
+
+/// One row materialized from a filtered transcript position. `cue_index`
+/// always refers to the source document cue so active highlighting, IDs,
+/// seeking and copying stay stable when a search filter is applied.
+#[derive(Debug, Clone, PartialEq)]
+struct TranscriptRow {
+    cue_index: usize,
+    timestamp: String,
+    text: String,
+    seek_target_secs: f64,
+    is_active: bool,
+}
+
+fn transcript_matching_indices(document: &SubtitleDocument, query: &str) -> Vec<usize> {
+    document.search(query.trim())
+}
+
+fn transcript_row(
+    document: &SubtitleDocument,
+    matching: &[usize],
+    list_index: usize,
+    active_cue: Option<usize>,
+    subtitle_delay: f64,
+) -> Option<TranscriptRow> {
+    let cue_index = *matching.get(list_index)?;
+    let cue = document.cues.get(cue_index)?;
+    Some(TranscriptRow {
+        cue_index,
+        timestamp: format_duration(cue.start_secs),
+        text: cue.text.clone(),
+        seek_target_secs: (cue.start_secs + subtitle_delay).max(0.0),
+        is_active: active_cue == Some(cue_index),
+    })
+}
+
+fn transcript_rows_in_range(
+    document: &SubtitleDocument,
+    matching: &[usize],
+    range: Range<usize>,
+    active_cue: Option<usize>,
+    subtitle_delay: f64,
+) -> Vec<TranscriptRow> {
+    range
+        .filter_map(|list_index| {
+            transcript_row(document, matching, list_index, active_cue, subtitle_delay)
+        })
+        .collect()
+}
 
 /// Build the clipboard payload for every cue matching `query`, in subtitle
 /// order. Cues are separated by a newline while newlines inside a cue are
@@ -85,6 +139,7 @@ pub(crate) fn render_transcript_tab(view: &PlayerView, cx: &mut Context<PlayerVi
     };
     let accent = theme_palette.accent;
     let accent_soft = theme_palette.accent_soft_bg;
+    let surface_hover = theme_palette.surface_hover;
 
     let query = view.transcript_filter.read(cx).value().trim().to_string();
     let filter = div().px(px(12.)).pb(px(8.)).child(
@@ -108,7 +163,7 @@ pub(crate) fn render_transcript_tab(view: &PlayerView, cx: &mut Context<PlayerVi
             .font_weight(FontWeight::MEDIUM)
             .text_color(accent)
             .cursor_pointer()
-            .hover(move |style| style.bg(hsla(0.0, 0.0, 1.0, 0.12)))
+            .hover(move |style| style.bg(surface_hover))
             .child(i18n::translate(locale, Key::TranscriptLoadSubtitle))
             .on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
@@ -131,7 +186,7 @@ pub(crate) fn render_transcript_tab(view: &PlayerView, cx: &mut Context<PlayerVi
             .into_any_element();
     };
 
-    let matching = document.search(&query);
+    let matching = Rc::new(transcript_matching_indices(document, &query));
     let copy_all_bar = (!matching.is_empty()).then(|| {
         div()
             .flex()
@@ -154,7 +209,7 @@ pub(crate) fn render_transcript_tab(view: &PlayerView, cx: &mut Context<PlayerVi
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(accent)
                     .cursor_pointer()
-                    .hover(move |style| style.bg(hsla(0.0, 0.0, 1.0, 0.12)))
+                    .hover(move |style| style.bg(surface_hover))
                     .child(i18n::translate(locale, Key::TranscriptCopyAll))
                     .on_click(cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
@@ -179,8 +234,6 @@ pub(crate) fn render_transcript_tab(view: &PlayerView, cx: &mut Context<PlayerVi
             )
             .into_any_element()
     });
-    let active_cue = view.controller.active_subtitle_cue_index();
-    let delay = view.controller.snapshot().subtitle_delay;
     let content: AnyElement = if document.is_empty() {
         transcript_empty(
             i18n::translate(locale, Key::TranscriptEmpty),
@@ -198,27 +251,46 @@ pub(crate) fn render_transcript_tab(view: &PlayerView, cx: &mut Context<PlayerVi
             None,
         )
     } else {
-        let rows = matching
-            .iter()
-            .filter_map(|&index| {
-                let cue = document.cues.get(index)?;
-                let is_active = active_cue == Some(index);
-                let timestamp = format_duration(cue.start_secs);
-                let text = cue.text.clone();
-                let copy_text = cue.text.clone();
-                let seek_target = (cue.start_secs + delay).max(0.0);
-                let row_bg = if is_active {
-                    accent_soft
-                } else {
-                    hsla(0.0, 0.0, 0.0, 0.0)
+        let render_matching = Rc::clone(&matching);
+        let render = cx.processor(move |this, visible_range: Range<usize>, _window, cx| {
+            let active_cue = this.controller.active_subtitle_cue_index();
+            let delay = this.controller.snapshot().subtitle_delay;
+            let rows = {
+                let Some(document) = this.controller.subtitle_document() else {
+                    return Vec::new();
                 };
-                Some(
+                transcript_rows_in_range(
+                    document,
+                    &render_matching,
+                    visible_range,
+                    active_cue,
+                    delay,
+                )
+            };
+            rows.into_iter()
+                .map(|row| {
+                    let TranscriptRow {
+                        cue_index,
+                        timestamp,
+                        text,
+                        seek_target_secs,
+                        is_active,
+                    } = row;
+                    let copy_text = text.clone();
+                    let row_bg = if is_active {
+                        accent_soft
+                    } else {
+                        hsla(0.0, 0.0, 0.0, 0.0)
+                    };
                     div()
-                        .id(("transcript-cue", index))
+                        .id(("transcript-cue", cue_index))
                         .flex()
                         .flex_row()
                         .items_start()
                         .gap(px(7.))
+                        .w_full()
+                        .h(px(TRANSCRIPT_ROW_HEIGHT))
+                        .overflow_hidden()
                         .px(px(8.))
                         .py(px(6.))
                         .rounded_md()
@@ -227,7 +299,7 @@ pub(crate) fn render_transcript_tab(view: &PlayerView, cx: &mut Context<PlayerVi
                         .hover(move |style| style.bg(hover))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            let events = this.controller.seek_absolute(seek_target);
+                            let events = this.controller.seek_absolute(seek_target_secs);
                             this.apply_and_show(events, cx);
                         }))
                         .child(
@@ -249,12 +321,13 @@ pub(crate) fn render_transcript_tab(view: &PlayerView, cx: &mut Context<PlayerVi
                                 .min_w(px(0.))
                                 .text_size(px(11.5))
                                 .line_height(px(16.))
+                                .line_clamp(2)
                                 .text_color(if is_active { accent } else { fg })
                                 .child(text),
                         )
                         .child(
                             div()
-                                .id(("transcript-copy", index))
+                                .id(("transcript-copy", cue_index))
                                 .flex_shrink_0()
                                 .px(px(5.))
                                 .py(px(2.))
@@ -264,7 +337,7 @@ pub(crate) fn render_transcript_tab(view: &PlayerView, cx: &mut Context<PlayerVi
                                 .text_size(px(9.5))
                                 .text_color(muted)
                                 .cursor_pointer()
-                                .hover(move |style| style.bg(hsla(0.0, 0.0, 1.0, 0.12)))
+                                .hover(move |style| style.bg(surface_hover))
                                 .child(i18n::translate(locale, Key::TranscriptCopyLine))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
@@ -278,22 +351,25 @@ pub(crate) fn render_transcript_tab(view: &PlayerView, cx: &mut Context<PlayerVi
                                     cx.notify();
                                 })),
                         )
-                        .into_any_element(),
-                )
-            })
-            .collect::<Vec<_>>();
+                        .into_any_element()
+                })
+                .collect::<Vec<_>>()
+        });
+        let list = uniform_list("transcript-cue-list", matching.len(), render)
+            .flex_grow_1()
+            .size_full()
+            .with_sizing_behavior(ListSizingBehavior::Auto)
+            .track_scroll(&view.transcript_scroll_handle);
         div()
             .id("transcript-scroll")
             .flex_1()
             .min_h(px(0.))
-            .overflow_y_scroll()
-            .track_scroll(&view.transcript_scroll_handle)
+            .w_full()
             .flex()
             .flex_col()
-            .gap(px(2.))
             .px(px(8.))
             .pb(px(10.))
-            .children(rows)
+            .child(list)
             .into_any_element()
     };
 
@@ -334,6 +410,23 @@ mod tests {
                     text: "Third α".into(),
                 },
             ],
+        }
+    }
+
+    fn large_document(count: usize) -> SubtitleDocument {
+        SubtitleDocument {
+            format: SubtitleFormat::Srt,
+            cues: (0..count)
+                .map(|index| SubtitleCue {
+                    start_secs: index as f64,
+                    end_secs: index as f64 + 1.0,
+                    text: if index % 100 == 0 {
+                        format!("marker cue {index}")
+                    } else {
+                        format!("plain cue {index}")
+                    },
+                })
+                .collect(),
         }
     }
 
@@ -380,6 +473,72 @@ mod tests {
         let (text, count) = transcript_copy_all_text(&document, "second").unwrap();
         assert_eq!(count, 1);
         assert_eq!(text, "Second α\nsecond β");
+    }
+
+    #[test]
+    fn large_filtered_rows_preserve_source_indices_and_active_mapping() {
+        let document = large_document(2_500);
+        let filtered = transcript_matching_indices(&document, "  marker ");
+        assert_eq!(filtered.len(), 25);
+        assert_eq!(filtered.first(), Some(&0));
+        assert_eq!(filtered.last(), Some(&2_400));
+
+        let row = transcript_row(&document, &filtered, 15, Some(1_500), 0.25).unwrap();
+        assert_eq!(row.cue_index, 1_500);
+        assert_eq!(row.timestamp, format_duration(1_500.0));
+        assert_eq!(row.text, "marker cue 1500");
+        assert_eq!(row.seek_target_secs, 1_500.25);
+        assert!(row.is_active);
+
+        let detached_active = transcript_row(&document, &filtered, 15, Some(1_501), 0.0).unwrap();
+        assert!(!detached_active.is_active);
+
+        let visible = transcript_rows_in_range(&document, &filtered, 15..18, Some(1_600), 0.0);
+        assert_eq!(
+            visible
+                .iter()
+                .map(|row| (row.cue_index, row.is_active))
+                .collect::<Vec<_>>(),
+            vec![(1_500, false), (1_600, true), (1_700, false)]
+        );
+
+        let all = transcript_matching_indices(&document, "");
+        assert_eq!(all.len(), 2_500);
+        assert_eq!(
+            transcript_row(&document, &all, 2_499, None, 0.0)
+                .unwrap()
+                .cue_index,
+            2_499
+        );
+        assert!(transcript_row(&document, &all, 2_500, None, 0.0).is_none());
+        assert_eq!(
+            transcript_row(&document, &all, 0, None, -2.0)
+                .unwrap()
+                .seek_target_secs,
+            0.0
+        );
+
+        let (copy_text, count) = transcript_copy_all_text(&document, "marker").unwrap();
+        assert_eq!(count, 25);
+        assert_eq!(copy_text.lines().count(), 25);
+        assert!(copy_text.starts_with("marker cue 0\nmarker cue 100"));
+    }
+
+    #[test]
+    fn empty_transcript_states_materialize_no_rows() {
+        let empty = SubtitleDocument {
+            format: SubtitleFormat::Srt,
+            cues: Vec::new(),
+        };
+        let matching = transcript_matching_indices(&empty, "");
+        assert!(matching.is_empty());
+        assert!(transcript_rows_in_range(&empty, &matching, 0..10, None, 0.0).is_empty());
+
+        let document = large_document(200);
+        let no_matches = transcript_matching_indices(&document, "not present");
+        assert!(no_matches.is_empty());
+        assert!(transcript_rows_in_range(&document, &no_matches, 0..10, Some(0), 0.0).is_empty());
+        assert!(transcript_copy_all_text(&document, "not present").is_none());
     }
 
     #[test]

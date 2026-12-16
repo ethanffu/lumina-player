@@ -12,8 +12,8 @@ use gpui::prelude::*;
 use gpui::{
     AnyElement, AppContext, Bounds, ClickEvent, Context, FocusHandle, FontWeight, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Render, RenderImage, ScrollEvent,
-    ScrollHandle, Size, StatefulInteractiveElement, Styled, Subscription, Window, WindowAppearance,
-    div, hsla, linear_color_stop, linear_gradient, point, px, rgba,
+    ScrollHandle, Size, StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle,
+    Window, WindowAppearance, div, hsla, linear_color_stop, linear_gradient, point, px, rgba,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::input::{InputEvent, InputState};
@@ -221,7 +221,7 @@ pub struct PlayerView {
     // --- Subtitle Study Tools ---
     pub(crate) transcript_filter: gpui::Entity<InputState>,
     _transcript_filter_subscription: Subscription,
-    pub(crate) transcript_scroll_handle: ScrollHandle,
+    pub(crate) transcript_scroll_handle: UniformListScrollHandle,
     pub(crate) last_active_transcript_cue: Option<usize>,
     pub(crate) pending_subtitle_search_modal: bool,
     pub(crate) subtitle_search_generation: u64,
@@ -523,7 +523,7 @@ impl PlayerView {
             // --- Subtitle Study Tools ---
             transcript_filter,
             _transcript_filter_subscription: transcript_filter_sub,
-            transcript_scroll_handle: ScrollHandle::new(),
+            transcript_scroll_handle: UniformListScrollHandle::new(),
             last_active_transcript_cue: None,
             pending_subtitle_search_modal: false,
             subtitle_search_generation: 0,

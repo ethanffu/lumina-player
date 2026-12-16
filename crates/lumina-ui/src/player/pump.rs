@@ -1,4 +1,5 @@
 use super::*;
+use gpui::ScrollStrategy;
 
 struct AudioViewLoadResult {
     token: u64,
@@ -1147,14 +1148,13 @@ impl PlayerView {
             };
             let transcript_query = self.transcript_filter.read(cx).value().to_string();
             let active_transcript = self.controller.subtitle_document().and_then(|document| {
-                let active = document.active_cue_index(transcript_position)?;
-                let visible = document.search(&transcript_query);
-                visible.iter().position(|index| *index == active)
+                active_transcript_row_index(document, &transcript_query, transcript_position)
             });
             if active_transcript != self.last_active_transcript_cue {
                 self.last_active_transcript_cue = active_transcript;
                 if let Some(index) = active_transcript {
-                    self.transcript_scroll_handle.scroll_to_item(index);
+                    self.transcript_scroll_handle
+                        .scroll_to_item(index, ScrollStrategy::Nearest);
                 }
                 dirty = true;
             }
@@ -1751,6 +1751,19 @@ fn transcript_tracking_enabled(sidebar_visible: bool, tab: SidebarTab) -> bool {
     sidebar_visible && tab == SidebarTab::Transcript
 }
 
+/// Map the active cue in a transcript document to its row index inside the
+/// currently filtered transcript list, or `None` when there is no active cue
+/// or the search filter hides it.
+fn active_transcript_row_index(
+    document: &lumina_core::SubtitleDocument,
+    query: &str,
+    position_secs: f64,
+) -> Option<usize> {
+    let active = document.active_cue_index(position_secs)?;
+    let visible = document.search(query);
+    visible.iter().position(|index| *index == active)
+}
+
 fn is_lyrics_path(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
@@ -1901,6 +1914,52 @@ mod tests {
         assert!(transcript_tracking_enabled(true, SidebarTab::Transcript));
         assert!(!transcript_tracking_enabled(false, SidebarTab::Transcript));
         assert!(!transcript_tracking_enabled(true, SidebarTab::History));
+    }
+
+    #[test]
+    fn active_transcript_row_maps_filtered_large_lists_and_empty_states() {
+        let document = lumina_core::SubtitleDocument {
+            format: lumina_core::SubtitleFormat::Srt,
+            cues: (0..2_500)
+                .map(|index| lumina_core::SubtitleCue {
+                    start_secs: index as f64,
+                    end_secs: index as f64 + 1.0,
+                    text: if index % 100 == 0 {
+                        format!("marker cue {index}")
+                    } else {
+                        format!("plain cue {index}")
+                    },
+                })
+                .collect(),
+        };
+        assert_eq!(
+            active_transcript_row_index(&document, "", 1_500.5),
+            Some(1_500)
+        );
+        assert_eq!(
+            active_transcript_row_index(&document, "   ", 1_500.5),
+            Some(1_500)
+        );
+        assert_eq!(
+            active_transcript_row_index(&document, "marker", 1_500.5),
+            Some(15)
+        );
+        assert_eq!(
+            active_transcript_row_index(&document, "plain cue 50", 50.5),
+            Some(0)
+        );
+        assert_eq!(active_transcript_row_index(&document, "marker", 50.5), None);
+        assert_eq!(
+            active_transcript_row_index(&document, "not-present", 1_500.5),
+            None
+        );
+        assert_eq!(active_transcript_row_index(&document, "", 2_500.5), None);
+
+        let empty = lumina_core::SubtitleDocument {
+            format: lumina_core::SubtitleFormat::Srt,
+            cues: Vec::new(),
+        };
+        assert_eq!(active_transcript_row_index(&empty, "", 0.0), None);
     }
 
     #[test]
