@@ -13,6 +13,7 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -25,7 +26,7 @@ use gpui::{
 use gpui_component::Sizable;
 use gpui_component::input::Input;
 use gpui_kit_assets::IconName;
-use lumina_backend_mpv::ThumbnailService;
+use lumina_backend_mpv::{ThumbnailFrame, ThumbnailService};
 use lumina_core::{
     LibraryItem, MediaKind, MediaSource, extract_artwork, format_duration, thumb_cache_dir,
 };
@@ -210,7 +211,11 @@ struct GridThumbnailResult {
     generation: u64,
 }
 
+const GRID_THUMBNAIL_FRAME_TIMEOUT: Duration = Duration::from_secs(15);
+const GRID_THUMBNAIL_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
 struct GridThumbnailWorker {
+    cancel: Arc<AtomicBool>,
     requests: StdMutex<Option<Sender<ThumbRequest>>>,
     results: Receiver<GridThumbnailResult>,
     thread: StdMutex<Option<JoinHandle<()>>>,
@@ -220,11 +225,14 @@ impl GridThumbnailWorker {
     fn start() -> Self {
         let (request_tx, request_rx) = unbounded::<ThumbRequest>();
         let (result_tx, result_rx) = unbounded::<GridThumbnailResult>();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = cancel.clone();
         let thread = thread::Builder::new()
             .name("lumina-grid-thumbs".into())
-            .spawn(move || thumbnail_worker(request_rx, result_tx))
+            .spawn(move || thumbnail_worker(request_rx, result_tx, worker_cancel))
             .ok();
         Self {
+            cancel,
             requests: StdMutex::new(Some(request_tx)),
             results: result_rx,
             thread: StdMutex::new(thread),
@@ -247,12 +255,12 @@ impl GridThumbnailWorker {
     }
 
     fn shutdown(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
         if let Ok(mut guard) = self.requests.lock() {
             guard.take();
         }
-        if let Ok(mut guard) = self.thread.lock()
-            && let Some(handle) = guard.take()
-        {
+        let handle = self.thread.lock().ok().and_then(|mut guard| guard.take());
+        if let Some(handle) = handle {
             let _ = handle.join();
         }
     }
@@ -264,79 +272,180 @@ impl Drop for GridThumbnailWorker {
     }
 }
 
-fn thumbnail_worker(rx: Receiver<ThumbRequest>, tx: Sender<GridThumbnailResult>) {
-    let cache_dir = thumb_cache_dir();
-    let mut video_service: Option<ThumbnailService> = None;
+enum ThumbnailProcessing {
+    Cancelled,
+    Ready(Option<ThumbnailPixels>),
+}
+
+fn run_thumbnail_loop(
+    rx: Receiver<ThumbRequest>,
+    cancel: &AtomicBool,
+    mut process: impl FnMut(&ThumbRequest) -> ThumbnailProcessing,
+    mut send_result: impl FnMut(GridThumbnailResult) -> bool,
+) {
     while let Ok(request) = rx.recv() {
-        let cache_path = thumbnail_cache_path(&cache_dir, &request.cache_key);
-        let cached = std::fs::read(&cache_path)
-            .ok()
-            .and_then(|bytes| decode_cached_png(&bytes));
-        let cache_hit = cached.is_some();
-        let pixels = if let Some(cached) = cached {
-            Some(cached)
-        } else if request.is_audio {
-            extract_artwork(&request.path)
-                .ok()
-                .flatten()
-                .and_then(|artwork| {
-                    let image = image::load_from_memory(&artwork.data).ok()?;
-                    let thumbnail = image.thumbnail(320, 180).to_rgba8();
-                    let (width, height) = thumbnail.dimensions();
-                    if width == 0 || height == 0 {
-                        return None;
-                    }
-                    Some(ThumbnailPixels {
-                        width,
-                        height,
-                        bgra: rgba_bytes_to_bgra(thumbnail.into_raw()),
-                    })
-                })
-        } else {
-            let service = video_service.get_or_insert_with(ThumbnailService::new);
-            // Drop any late frame left over from an earlier timed-out request.
-            while service.try_recv().is_some() {}
-            let source = MediaSource::LocalPath(request.path.clone());
-            let expected_uri = source.storage_uri();
-            let frame = service.request(&source, 0.0, 0.0).or_else(|| {
-                let deadline = Instant::now() + Duration::from_secs(15);
-                loop {
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    if remaining.is_zero() {
-                        break None;
-                    }
-                    match service.recv_timeout(remaining) {
-                        Some(frame) if frame.uri == expected_uri => break Some(frame),
-                        Some(_) => continue,
-                        None => break None,
-                    }
-                }
-            });
-            frame.and_then(|frame| {
-                if frame.uri != expected_uri || frame.width == 0 || frame.height == 0 {
-                    return None;
-                }
-                Some(ThumbnailPixels {
-                    width: frame.width,
-                    height: frame.height,
-                    bgra: frame.pixels,
-                })
-            })
-        };
-        if !cache_hit && let Some(pixels) = &pixels {
-            store_disk_thumbnail(&cache_dir, &request.cache_key, pixels);
+        if cancel.load(Ordering::SeqCst) {
+            break;
         }
-        if tx
-            .send(GridThumbnailResult {
-                uri: request.uri,
-                pixels,
-                generation: request.generation,
-            })
-            .is_err()
-        {
+        let ThumbnailProcessing::Ready(pixels) = process(&request) else {
+            break;
+        };
+        if cancel.load(Ordering::SeqCst) {
+            break;
+        }
+        let result = GridThumbnailResult {
+            uri: request.uri,
+            pixels,
+            generation: request.generation,
+        };
+        if !send_result(result) {
             break;
         }
     }
+}
+
+fn wait_for_thumbnail_frame_impl<N, R>(
+    expected_uri: &str,
+    deadline: Instant,
+    cancel: &AtomicBool,
+    poll_interval: Duration,
+    mut now: N,
+    mut recv_timeout: R,
+) -> Option<ThumbnailFrame>
+where
+    N: FnMut() -> Instant,
+    R: FnMut(Duration) -> Option<ThumbnailFrame>,
+{
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return None;
+        }
+        let remaining = deadline.saturating_duration_since(now());
+        if remaining.is_zero() {
+            return None;
+        }
+        let wait = remaining.min(poll_interval);
+        if let Some(frame) = recv_timeout(wait)
+            && frame.uri == expected_uri
+        {
+            return Some(frame);
+        }
+    }
+}
+
+fn wait_for_thumbnail_frame(
+    expected_uri: &str,
+    deadline: Instant,
+    cancel: &AtomicBool,
+    recv_timeout: impl FnMut(Duration) -> Option<ThumbnailFrame>,
+) -> Option<ThumbnailFrame> {
+    wait_for_thumbnail_frame_impl(
+        expected_uri,
+        deadline,
+        cancel,
+        GRID_THUMBNAIL_POLL_INTERVAL,
+        Instant::now,
+        recv_timeout,
+    )
+}
+
+fn process_thumbnail_request(
+    request: &ThumbRequest,
+    cache_dir: &Path,
+    video_service: &mut Option<ThumbnailService>,
+    cancel: &AtomicBool,
+) -> ThumbnailProcessing {
+    if cancel.load(Ordering::SeqCst) {
+        return ThumbnailProcessing::Cancelled;
+    }
+    let cache_path = thumbnail_cache_path(cache_dir, &request.cache_key);
+    let cached = std::fs::read(&cache_path).ok().and_then(|bytes| {
+        if cancel.load(Ordering::SeqCst) {
+            None
+        } else {
+            decode_cached_png(&bytes)
+        }
+    });
+    if cancel.load(Ordering::SeqCst) {
+        return ThumbnailProcessing::Cancelled;
+    }
+    let cache_hit = cached.is_some();
+    let pixels = if let Some(cached) = cached {
+        Some(cached)
+    } else if request.is_audio {
+        extract_artwork(&request.path)
+            .ok()
+            .flatten()
+            .and_then(|artwork| {
+                if cancel.load(Ordering::SeqCst) {
+                    return None;
+                }
+                let image = image::load_from_memory(&artwork.data).ok()?;
+                let thumbnail = image.thumbnail(320, 180).to_rgba8();
+                let (width, height) = thumbnail.dimensions();
+                if width == 0 || height == 0 {
+                    return None;
+                }
+                Some(ThumbnailPixels {
+                    width,
+                    height,
+                    bgra: rgba_bytes_to_bgra(thumbnail.into_raw()),
+                })
+            })
+    } else {
+        if cancel.load(Ordering::SeqCst) {
+            return ThumbnailProcessing::Cancelled;
+        }
+        let service = video_service.get_or_insert_with(ThumbnailService::new);
+        // Drop any late frame left over from an earlier timed-out request.
+        while service.try_recv().is_some() {}
+        let source = MediaSource::LocalPath(request.path.clone());
+        let expected_uri = source.storage_uri();
+        let deadline = Instant::now() + GRID_THUMBNAIL_FRAME_TIMEOUT;
+        let frame = service.request(&source, 0.0, 0.0).or_else(|| {
+            wait_for_thumbnail_frame(&expected_uri, deadline, cancel, |wait| {
+                service.recv_timeout(wait)
+            })
+        });
+        if cancel.load(Ordering::SeqCst) {
+            return ThumbnailProcessing::Cancelled;
+        }
+        frame.and_then(|frame| {
+            if frame.uri != expected_uri || frame.width == 0 || frame.height == 0 {
+                return None;
+            }
+            Some(ThumbnailPixels {
+                width: frame.width,
+                height: frame.height,
+                bgra: frame.pixels,
+            })
+        })
+    };
+    if cancel.load(Ordering::SeqCst) {
+        return ThumbnailProcessing::Cancelled;
+    }
+    if !cache_hit && let Some(pixels) = &pixels {
+        store_disk_thumbnail(cache_dir, &request.cache_key, pixels);
+    }
+    if cancel.load(Ordering::SeqCst) {
+        return ThumbnailProcessing::Cancelled;
+    }
+    ThumbnailProcessing::Ready(pixels)
+}
+
+fn thumbnail_worker(
+    rx: Receiver<ThumbRequest>,
+    tx: Sender<GridThumbnailResult>,
+    cancel: Arc<AtomicBool>,
+) {
+    let cache_dir = thumb_cache_dir();
+    let mut video_service: Option<ThumbnailService> = None;
+    run_thumbnail_loop(
+        rx,
+        &cancel,
+        |request| process_thumbnail_request(request, &cache_dir, &mut video_service, &cancel),
+        |result| tx.send(result).is_ok(),
+    );
     if let Some(service) = video_service {
         service.shutdown();
     }
@@ -1235,5 +1344,167 @@ mod tests {
     #[test]
     fn grid_request_window_matches_lru_capacity() {
         assert_eq!(MAX_GRID_THUMBNAIL_REQUESTS, GRID_THUMBNAIL_LRU_CAPACITY);
+    }
+
+    fn request(index: usize) -> ThumbRequest {
+        ThumbRequest {
+            uri: format!("/library/{index}.mp4"),
+            path: PathBuf::from(format!("/library/{index}.mp4")),
+            cache_key: format!("key-{index}"),
+            is_audio: false,
+            generation: 1,
+        }
+    }
+
+    fn frame(uri: &str) -> ThumbnailFrame {
+        ThumbnailFrame {
+            uri: uri.to_string(),
+            bucket_secs: 0,
+            timestamp_secs: 0.0,
+            width: 2,
+            height: 2,
+            pixels: vec![0; 16],
+        }
+    }
+
+    #[test]
+    fn frame_wait_exits_promptly_on_cancellation() {
+        let base = Instant::now();
+        let deadline = base + Duration::from_secs(15);
+        let poll = Duration::from_millis(50);
+
+        let cancelled = AtomicBool::new(true);
+        let mut pre_cancelled_polls = 0;
+        let result = wait_for_thumbnail_frame_impl(
+            "/library/a.mp4",
+            deadline,
+            &cancelled,
+            poll,
+            || base,
+            |_| {
+                pre_cancelled_polls += 1;
+                Some(frame("/library/a.mp4"))
+            },
+        );
+        assert!(result.is_none());
+        assert_eq!(pre_cancelled_polls, 0);
+
+        let cancel = AtomicBool::new(false);
+        let now = Cell::new(base);
+        let mut waits = Vec::new();
+        let result = wait_for_thumbnail_frame_impl(
+            "/library/a.mp4",
+            deadline,
+            &cancel,
+            poll,
+            || now.get(),
+            |wait| {
+                waits.push(wait);
+                now.set(now.get() + wait);
+                cancel.store(true, Ordering::SeqCst);
+                None
+            },
+        );
+        assert!(result.is_none());
+        assert_eq!(waits, vec![poll]);
+    }
+
+    #[test]
+    fn cancelled_loop_skips_queued_requests() {
+        let (tx, rx) = unbounded::<ThumbRequest>();
+        for index in 0..3 {
+            tx.send(request(index)).unwrap();
+        }
+        drop(tx);
+        let cancelled = AtomicBool::new(true);
+        let mut processed = 0;
+        let mut sent = 0;
+        run_thumbnail_loop(
+            rx,
+            &cancelled,
+            |_| {
+                processed += 1;
+                ThumbnailProcessing::Ready(None)
+            },
+            |_| {
+                sent += 1;
+                true
+            },
+        );
+        assert_eq!(processed, 0);
+        assert_eq!(sent, 0);
+
+        let (tx, rx) = unbounded::<ThumbRequest>();
+        for index in 0..3 {
+            tx.send(request(index)).unwrap();
+        }
+        drop(tx);
+        let cancel = AtomicBool::new(false);
+        let mut processed = Vec::new();
+        let mut sent = 0;
+        run_thumbnail_loop(
+            rx,
+            &cancel,
+            |request| {
+                processed.push(request.uri.clone());
+                cancel.store(true, Ordering::SeqCst);
+                ThumbnailProcessing::Ready(None)
+            },
+            |_| {
+                sent += 1;
+                true
+            },
+        );
+        assert_eq!(processed, vec!["/library/0.mp4"]);
+        assert_eq!(sent, 0);
+    }
+
+    #[test]
+    fn worker_shutdown_is_repeatable_and_sets_cancel_flag() {
+        let worker = GridThumbnailWorker::start();
+        let cancel = worker.cancel.clone();
+        assert!(!cancel.load(Ordering::SeqCst));
+        worker.shutdown();
+        worker.shutdown();
+        assert!(cancel.load(Ordering::SeqCst));
+        drop(worker);
+        assert!(cancel.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn frame_wait_uses_single_deadline_across_timeout_stale_and_valid() {
+        let base = Instant::now();
+        let deadline = base + Duration::from_millis(120);
+        let poll = Duration::from_millis(50);
+        let cancel = AtomicBool::new(false);
+        let now = Cell::new(base);
+        let mut waits = Vec::new();
+        let mut responses: VecDeque<Option<ThumbnailFrame>> = VecDeque::from([
+            None,
+            Some(frame("/library/stale.mp4")),
+            Some(frame("/library/a.mp4")),
+        ]);
+        let result = wait_for_thumbnail_frame_impl(
+            "/library/a.mp4",
+            deadline,
+            &cancel,
+            poll,
+            || now.get(),
+            |wait| {
+                waits.push(wait);
+                now.set(now.get() + wait);
+                responses.pop_front().flatten()
+            },
+        );
+        let result = result.expect("valid frame should be returned within deadline");
+        assert_eq!(result.uri, "/library/a.mp4");
+        assert_eq!(
+            waits,
+            vec![
+                Duration::from_millis(50),
+                Duration::from_millis(50),
+                Duration::from_millis(20),
+            ]
+        );
     }
 }
