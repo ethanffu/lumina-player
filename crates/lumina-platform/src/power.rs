@@ -40,27 +40,11 @@ pub async fn suspend() -> Result<(), PlatformError> {
 }
 
 /// Lock the current desktop session. Tries `org.freedesktop.ScreenSaver.Lock`
-/// on the session bus first and then `org.freedesktop.login1.Session.Lock` on
-/// the system bus.
+/// on the session bus first and only connects to the system bus to try
+/// `org.freedesktop.login1.Session.Lock` if that fails or is unavailable.
 #[cfg(target_os = "linux")]
 pub async fn lock_screen() -> Result<(), PlatformError> {
-    let (session_connection, session_error) = match zbus::Connection::session().await {
-        Ok(connection) => (Some(connection), None),
-        Err(err) => {
-            tracing::debug!(%err, "no D-Bus session bus available for lock screen");
-            (None, Some(format!("no D-Bus session bus available: {err}")))
-        }
-    };
-    let system_connection = zbus::Connection::system().await.map_err(|err| {
-        let session_note = session_error
-            .as_deref()
-            .map(|note| format!("{note}; "))
-            .unwrap_or_default();
-        PlatformError::Dbus(format!(
-            "{session_note}no D-Bus system bus available for lock screen: {err}"
-        ))
-    })?;
-    lock_screen_with_connections(session_connection.as_ref(), &system_connection).await
+    linux::lock_screen_lazy().await
 }
 
 /// Suspend the machine (non-Linux stub returns a clean non-fatal error).
@@ -218,21 +202,70 @@ mod linux {
         })
     }
 
-    /// Lock using separate session/system bus connections. `session` is only
-    /// used for the desktop ScreenSaver service; logind always runs over the
+    pub(super) async fn lock_screen_lazy() -> Result<(), PlatformError> {
+        lock_screen_with_lazy_buses(
+            || async {
+                zbus::Connection::session().await.map_err(|err| {
+                    tracing::debug!(%err, "no D-Bus session bus available for lock screen");
+                    format!("no D-Bus session bus available: {err}")
+                })
+            },
+            |connection| async move { lock_screen_via_session_bus(&connection).await },
+            || async {
+                zbus::Connection::system()
+                    .await
+                    .map_err(|err| err.to_string())
+            },
+            |connection, last_error| async move {
+                lock_screen_via_system_bus(&connection, &last_error).await
+            },
+        )
+        .await
+    }
+
+    /// Tries the session-bus lock first and invokes `connect_system` only
+    /// after that fails, so a successful ScreenSaver lock never touches the
     /// system bus.
-    pub(super) async fn lock_screen_with_connections(
-        session: Option<&zbus::Connection>,
-        system: &zbus::Connection,
-    ) -> Result<(), PlatformError> {
-        let last_error = match session {
-            Some(connection) => match lock_screen_via_session_bus(connection).await {
+    pub(super) async fn lock_screen_with_lazy_buses<
+        Session,
+        System,
+        ConnectSession,
+        ConnectSessionFuture,
+        LockSession,
+        LockSessionFuture,
+        ConnectSystem,
+        ConnectSystemFuture,
+        LockSystem,
+        LockSystemFuture,
+    >(
+        connect_session: ConnectSession,
+        lock_session: LockSession,
+        connect_system: ConnectSystem,
+        lock_system: LockSystem,
+    ) -> Result<(), PlatformError>
+    where
+        ConnectSession: FnOnce() -> ConnectSessionFuture,
+        ConnectSessionFuture: std::future::Future<Output = Result<Session, String>>,
+        LockSession: FnOnce(Session) -> LockSessionFuture,
+        LockSessionFuture: std::future::Future<Output = Result<(), String>>,
+        ConnectSystem: FnOnce() -> ConnectSystemFuture,
+        ConnectSystemFuture: std::future::Future<Output = Result<System, String>>,
+        LockSystem: FnOnce(System, String) -> LockSystemFuture,
+        LockSystemFuture: std::future::Future<Output = Result<(), PlatformError>>,
+    {
+        let last_error = match connect_session().await {
+            Ok(session) => match lock_session(session).await {
                 Ok(()) => return Ok(()),
                 Err(err) => err,
             },
-            None => "no D-Bus session bus available".to_string(),
+            Err(err) => err,
         };
-        lock_screen_via_system_bus(system, &last_error).await
+        let system = connect_system().await.map_err(|err| {
+            PlatformError::Dbus(format!(
+                "{last_error}; no D-Bus system bus available for lock screen: {err}"
+            ))
+        })?;
+        lock_system(system, last_error).await
     }
 
     #[cfg(test)]
@@ -247,12 +280,12 @@ mod linux {
 }
 
 #[cfg(target_os = "linux")]
-use linux::{lock_screen_with_connections, suspend_with_connection};
+use linux::suspend_with_connection;
 
 #[cfg(test)]
 mod tests {
     #[cfg(target_os = "linux")]
-    use super::linux::connect_bus_address;
+    use super::linux::{connect_bus_address, lock_screen_with_lazy_buses};
     use super::*;
 
     #[test]
@@ -284,6 +317,80 @@ mod tests {
         let message = err.to_string();
         assert!(matches!(err, PlatformError::Dbus(_)));
         assert!(!message.trim().is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn lock_screen_success_does_not_connect_system_bus() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let runtime = single_thread_runtime().expect("tokio runtime");
+        let system_connects = Arc::new(AtomicUsize::new(0));
+        let system_locks = Arc::new(AtomicUsize::new(0));
+        let connects = Arc::clone(&system_connects);
+        let locks = Arc::clone(&system_locks);
+        let result = runtime.block_on(lock_screen_with_lazy_buses(
+            || async { Ok::<(), String>(()) },
+            |()| async { Ok::<(), String>(()) },
+            || {
+                connects.fetch_add(1, Ordering::SeqCst);
+                async { Ok::<(), String>(()) }
+            },
+            |(), _last_error| {
+                locks.fetch_add(1, Ordering::SeqCst);
+                async { Ok::<(), PlatformError>(()) }
+            },
+        ));
+        assert!(result.is_ok());
+        assert_eq!(system_connects.load(Ordering::SeqCst), 0);
+        assert_eq!(system_locks.load(Ordering::SeqCst), 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn lock_screen_falls_back_to_lazy_system_bus_after_session_failure() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let runtime = single_thread_runtime().expect("tokio runtime");
+        let system_connects = Arc::new(AtomicUsize::new(0));
+        let system_locks = Arc::new(AtomicUsize::new(0));
+        let connects = Arc::clone(&system_connects);
+        let locks = Arc::clone(&system_locks);
+        let result = runtime.block_on(lock_screen_with_lazy_buses(
+            || async { Ok::<&str, String>("session-bus") },
+            |_| async { Err::<(), String>("ScreenSaver.Lock denied".into()) },
+            || {
+                connects.fetch_add(1, Ordering::SeqCst);
+                async { Ok::<&str, String>("system-bus") }
+            },
+            |_, last_error| {
+                locks.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    assert!(last_error.contains("ScreenSaver.Lock denied"));
+                    Ok::<(), PlatformError>(())
+                }
+            },
+        ));
+        assert!(result.is_ok());
+        assert_eq!(system_connects.load(Ordering::SeqCst), 1);
+        assert_eq!(system_locks.load(Ordering::SeqCst), 1);
+
+        // An unavailable session bus also falls back lazily and reports both failures.
+        let result = runtime.block_on(lock_screen_with_lazy_buses(
+            || async { Err::<(), String>("no session bus".into()) },
+            |()| async { Ok::<(), String>(()) },
+            || async { Err::<(), String>("no system bus".into()) },
+            |(), _| async { Err::<(), PlatformError>(PlatformError::Dbus("unexpected".into())) },
+        ));
+        let error = result.expect_err("both buses unavailable").to_string();
+        assert!(error.contains("no session bus"));
+        assert!(error.contains("no system bus"));
     }
 
     #[test]

@@ -579,22 +579,48 @@ pub fn parse_vtt(content: &str) -> Vec<SubtitleCue> {
     cues
 }
 
-/// Strip ASS/SSA override tags (`{\...}`) and resolve `\N`, `\n`, `\h`.
-pub fn strip_ass_tags(text: &str) -> String {
-    let mut without_tags = String::with_capacity(text.len());
-    let mut in_tag = false;
-    for ch in text.chars() {
-        if ch == '{' {
-            in_tag = true;
+fn update_ass_drawing_mode(tag: &str, drawing_mode: &mut bool) {
+    for command in tag.split('\\').skip(1) {
+        let command = command.trim_start();
+        let Some(scale) = command.strip_prefix(['p', 'P']) else {
+            continue;
+        };
+        let digits: String = scale.chars().take_while(char::is_ascii_digit).collect();
+        if digits.is_empty() {
             continue;
         }
+        if let Ok(scale) = digits.parse::<u8>() {
+            *drawing_mode = scale > 0;
+        }
+    }
+}
+
+/// Strip ASS/SSA override tags (`{\...}`), discard vector drawing commands
+/// (`\p1`..`\p9` until `\p0`), and resolve `\N`, `\n`, `\h`.
+pub fn strip_ass_tags(text: &str) -> String {
+    let mut without_tags = String::with_capacity(text.len());
+    let mut tag_content = String::new();
+    let mut in_tag = false;
+    let mut drawing_mode = false;
+    for ch in text.chars() {
         if in_tag {
             if ch == '}' {
                 in_tag = false;
+                update_ass_drawing_mode(&tag_content, &mut drawing_mode);
+                tag_content.clear();
+            } else {
+                tag_content.push(ch);
             }
             continue;
         }
-        without_tags.push(ch);
+        if ch == '{' {
+            in_tag = true;
+            tag_content.clear();
+            continue;
+        }
+        if !drawing_mode {
+            without_tags.push(ch);
+        }
     }
     let mut unescaped = String::with_capacity(without_tags.len());
     let mut chars = without_tags.chars().peekable();
@@ -687,6 +713,7 @@ pub fn parse_ass(content: &str) -> Vec<SubtitleCue> {
             });
         }
     }
+    cues.sort_by(|left, right| left.start_secs.total_cmp(&right.start_secs));
     cues
 }
 
@@ -1087,6 +1114,45 @@ mod tests {
             decode_subtitle_bytes(&saved, None)
         );
     }
+    #[test]
+    fn strip_ass_drawing_mode_transitions_and_sorts_cues_stably() {
+        assert_eq!(
+            strip_ass_tags("{\\p1}m 0 0 l 100 0 100 100{\\p0}Caption"),
+            "Caption"
+        );
+        assert_eq!(
+            strip_ass_tags("Before{\\p2}m 0 0 l 10 10{\\p0} after{\\pos(4,5)}!"),
+            "Before after!"
+        );
+        assert_eq!(strip_ass_tags("{\\p1}m 0 0 l 10 10"), "");
+        assert_eq!(
+            strip_ass_tags("{\\p1\\b1}m 0 0{\\b0\\p0}Shown\\NNext"),
+            "Shown\nNext"
+        );
+
+        let ass = "[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:05.00,0:00:06.00,Default,,0,0,0,,Second
+Dialogue: 0,0:00:02.00,0:00:03.00,Default,,0,0,0,,First A
+Dialogue: 0,0:00:02.00,0:00:03.50,Default,,0,0,0,,First B
+Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\p1}m 0 0 l 5 5{\\p0}Drawn then text
+";
+        let cues = parse_ass(ass);
+        assert_eq!(
+            cues.iter().map(|cue| cue.text.as_str()).collect::<Vec<_>>(),
+            vec!["Drawn then text", "First A", "First B", "Second"]
+        );
+        assert!((cues[0].start_secs - 1.0).abs() < 1e-6);
+        assert!((cues[1].start_secs - 2.0).abs() < 1e-6);
+        assert!((cues[2].start_secs - 2.0).abs() < 1e-6);
+        assert!((cues[3].start_secs - 5.0).abs() < 1e-6);
+
+        let drawing_only = "[Events]
+Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\p1}m 0 0 l 10 10
+";
+        assert!(parse_ass(drawing_only).is_empty());
+    }
+
     #[test]
     fn parse_ass_truncated_dialogue_does_not_emit_metadata_as_text() {
         let cues = parse_ass("[Events]\nDialogue: 0,0:00:01.00,0:00:02.00,Default\n");
