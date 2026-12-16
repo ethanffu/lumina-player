@@ -18,6 +18,7 @@
 //! `libmpv::render` frames are only produced when mpv's update callback
 //! fires, so paused or idle playback performs zero uploads/renders.
 
+mod analysis;
 pub mod engine;
 pub mod frame;
 pub mod renderer_egl;

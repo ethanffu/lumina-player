@@ -153,6 +153,27 @@ pub(crate) fn render_appearance_tab(
         })
         .collect::<Vec<_>>();
 
+    // --- Audio Visuals, Tags & Groups ---
+    let visualizer_chips = VisualizerMode::ALL
+        .into_iter()
+        .enumerate()
+        .map(|(index, mode)| {
+            let selected = settings.visualizer_mode == mode;
+            choice_button(
+                ("settings-visualizer-mode", index),
+                i18n::visualizer_mode_label(locale, mode),
+                selected,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(Modal::Settings(settings)) = &mut this.modal {
+                    settings.visualizer_mode = mode;
+                }
+                cx.notify();
+            }))
+        })
+        .collect::<Vec<_>>();
+
     div()
         .id("settings-panel-appearance")
         .flex_1()
@@ -243,6 +264,62 @@ pub(crate) fn render_appearance_tab(
                             }
                             cx.notify();
                         })),
+                ),
+        )
+        // --- Audio Visuals, Tags & Groups ---
+        .child(section_label(i18n::translate(
+            locale,
+            Key::SettingsVisualizer,
+        )))
+        .child(
+            div()
+                .text_size(px(10.5))
+                .text_color(TEXT_MUTED)
+                .child(i18n::translate(locale, Key::SettingsVisualizerHint)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(visualizer_chips),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .py(px(2.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(TEXT)
+                                .child(i18n::translate(locale, Key::SettingsDynamicBackdrop)),
+                        )
+                        .child(
+                            Switch::new("settings-dynamic-backdrop")
+                                .checked(settings.dynamic_audio_backdrop)
+                                .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                    if let Some(Modal::Settings(settings)) = &mut this.modal {
+                                        settings.dynamic_audio_backdrop = *checked;
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(TEXT_MUTED)
+                        .child(i18n::translate(locale, Key::SettingsDynamicBackdropHint)),
                 ),
         )
         .into_any_element()

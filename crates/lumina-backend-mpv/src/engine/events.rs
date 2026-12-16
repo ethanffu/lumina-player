@@ -47,6 +47,12 @@ pub(super) fn handle_mpv_event(
                     } else {
                         PlaybackStatus::Playing
                     }));
+                    // --- Audio Visuals, Tags & Groups ---
+                    if !state.has_video
+                        && let Some(analysis) = &state.analysis
+                    {
+                        analysis.set_paused(paused);
+                    }
                 }
             }
             (OBS_TIME_POS, PropertyData::Double(position)) => {
@@ -118,6 +124,10 @@ pub(super) fn handle_mpv_event(
                     state.media_loaded = false;
                     state.has_video = false;
                     state.force_redraw = false;
+                    // --- Audio Visuals, Tags & Groups ---
+                    if let Some(analysis) = &state.analysis {
+                        analysis.stop();
+                    }
                     set_buffering(state, false, None, event_hub);
                     event_hub.publish(&PlaybackEvent::EndOfFile {
                         reason: EofReason::Eof,
@@ -208,6 +218,25 @@ pub(super) fn handle_mpv_event(
                 state.force_redraw = true;
             }
             let has_audio = !tracks.audio.is_empty() || audio_codec.is_some();
+            // --- Audio Visuals, Tags & Groups ---
+            if !has_video && has_audio {
+                let path = state
+                    .loaded_source
+                    .as_ref()
+                    .and_then(|source| super::commands::source_to_mpv_path(source).ok());
+                if let (Some(analysis), Some(path)) = (&state.analysis, path) {
+                    let position = mpv
+                        .get_property::<f64>("time-pos")
+                        .ok()
+                        .filter(|value| value.is_finite())
+                        .unwrap_or(0.0)
+                        .max(0.0);
+                    analysis.load(&path, position, paused);
+                }
+            } else if let Some(analysis) = &state.analysis {
+                // Video playback never starts the audio visualizer decoder.
+                analysis.stop();
+            }
             let title = mpv
                 .get_property::<String>("media-title")
                 .unwrap_or_default();
@@ -239,6 +268,10 @@ pub(super) fn handle_mpv_event(
         Event::EndFile(reason) => {
             let was_loaded = state.media_loaded;
             let eof_already_emitted = state.eof_emitted;
+            // --- Audio Visuals, Tags & Groups ---
+            if let Some(analysis) = &state.analysis {
+                analysis.stop();
+            }
             set_buffering(state, false, None, event_hub);
             state.media_loaded = false;
             state.has_video = false;

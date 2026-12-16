@@ -179,6 +179,8 @@ fn run(cli: Cli) -> Result<()> {
     apply_cli_media(&mut controller, &cli);
 
     let frames = backend.frames();
+    // --- Audio Visuals, Tags & Groups ---
+    let analysis = backend.analysis();
     let event_rx = controller.subscribe_backend_events();
     let (initial_width, initial_height) = initial_window_size(&config);
     let ui_config = config;
@@ -239,6 +241,8 @@ fn run(cli: Cli) -> Result<()> {
                 let view = cx.new(|cx| {
                     PlayerView::new(window, cx, controller, frames, event_rx, Some(platform))
                 });
+                // --- Audio Visuals, Tags & Groups ---
+                view.update(cx, |view, _cx| view.set_audio_analysis(analysis));
                 cx.new(|cx| Root::new(view, window, cx))
             })
             .detach_and_log_err(cx);

@@ -16,6 +16,8 @@ use crate::chapters::ChapterSkipConfig;
 use crate::metadata::AudioArtwork;
 use crate::playlist::RepeatMode;
 use crate::stream::StreamQuality;
+// --- Audio Visuals, Tags & Groups ---
+use crate::visualizer::VisualizerMode;
 
 /// Application directory name under the user's config/data directories.
 pub const APP_DIR_NAME: &str = "lumina-player";
@@ -556,6 +558,13 @@ pub struct AppearanceConfig {
     pub hud_auto_hide_secs: f32,
     /// Automatically pin the Mini Player on top when entering on X11.
     pub mini_player_always_on_top: bool,
+    // --- Audio Visuals, Tags & Groups ---
+    /// Audio-only real-time visualizer mode.
+    #[serde(default)]
+    pub visualizer_mode: VisualizerMode,
+    /// Derive the audio-view backdrop gradient from cover artwork colors.
+    #[serde(default = "default_true")]
+    pub dynamic_audio_backdrop: bool,
 }
 
 impl Default for AppearanceConfig {
@@ -567,6 +576,9 @@ impl Default for AppearanceConfig {
             hud_opacity: 0.85,
             hud_auto_hide_secs: 2.5,
             mini_player_always_on_top: true,
+            // --- Audio Visuals, Tags & Groups ---
+            visualizer_mode: VisualizerMode::SpectrumBars,
+            dynamic_audio_backdrop: true,
         }
     }
 }
@@ -1360,6 +1372,33 @@ mod tests {
         let count = std::fs::read_dir(dir.path()).unwrap().flatten().count();
         assert_eq!(count, ARTWORK_CACHE_LIMIT);
     }
+    // --- Audio Visuals, Tags & Groups ---
+    #[test]
+    fn audio_visuals_and_dynamic_backdrop_defaults_and_legacy_load() {
+        let config = Config::default();
+        assert_eq!(
+            config.appearance.visualizer_mode,
+            VisualizerMode::SpectrumBars
+        );
+        assert!(config.appearance.dynamic_audio_backdrop);
+        let legacy = Config::from_toml_str("[appearance]\naccent_color = \"rose\"\n").unwrap();
+        assert_eq!(legacy.appearance.accent_color, AccentColor::Rose);
+        assert_eq!(
+            legacy.appearance.visualizer_mode,
+            VisualizerMode::SpectrumBars
+        );
+        assert!(legacy.appearance.dynamic_audio_backdrop);
+        let custom = Config::from_toml_str(
+            "[appearance]\nvisualizer_mode = \"waveform\"\ndynamic_audio_backdrop = false\n",
+        )
+        .unwrap();
+        assert_eq!(custom.appearance.visualizer_mode, VisualizerMode::Waveform);
+        assert!(!custom.appearance.dynamic_audio_backdrop);
+        let serialized = custom.to_toml_string().unwrap();
+        let reparsed = Config::from_toml_str(&serialized).unwrap();
+        assert_eq!(reparsed, custom);
+    }
+
     #[test]
     fn phase_4_defaults_and_keybindings() {
         let config = Config::default();

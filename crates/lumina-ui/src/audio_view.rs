@@ -19,6 +19,9 @@ use smallvec::SmallVec;
 
 use crate::i18n::{Key, Locale, translate};
 use crate::theme::UiPalette;
+// --- Audio Visuals, Tags & Groups ---
+use crate::visualizer_view;
+use lumina_core::{ArtworkColors, VisualizerMode};
 
 /// Callback for toggling the lyrics pane.
 pub type AudioCallback = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -57,6 +60,12 @@ pub struct AudioViewProps<'a> {
     pub on_toggle_favorite: Option<AudioCallback>,
     pub palette: UiPalette,
     pub locale: Locale,
+    // --- Audio Visuals, Tags & Groups ---
+    pub visualizer_mode: VisualizerMode,
+    pub analysis: Option<&'a lumina_core::AnalysisFrame>,
+    pub backdrop: Option<ArtworkColors>,
+    pub dynamic_backdrop: bool,
+    pub on_edit_tags: Option<AudioCallback>,
 }
 
 fn badge(label: impl Into<SharedString>) -> AnyElement {
@@ -244,6 +253,41 @@ fn favorite_button(
     )
 }
 
+// --- Audio Visuals, Tags & Groups ---
+fn edit_tags_button(
+    callback: Option<AudioCallback>,
+    palette: UiPalette,
+    locale: Locale,
+) -> Option<AnyElement> {
+    let callback = callback?;
+    Some(
+        div()
+            .id("audio-edit-tags")
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(5.))
+            .px(px(11.))
+            .py(px(5.))
+            .rounded_full()
+            .bg(hsla(0.0, 0.0, 1.0, 0.08))
+            .border_1()
+            .border_color(hsla(0.0, 0.0, 1.0, 0.14))
+            .text_size(px(11.5))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(hsla(0.0, 0.0, 1.0, 0.82))
+            .cursor_pointer()
+            .hover(move |style| style.bg(palette.accent_soft_bg))
+            .child(IconName::PencilLine)
+            .child(translate(locale, Key::EditTags))
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                callback(window, cx);
+            })
+            .into_any_element(),
+    )
+}
+
 fn render_lyrics_pane(props: &AudioViewProps<'_>) -> AnyElement {
     let lyrics = props.lyrics.expect("lyrics pane requires lyrics");
     let mut container = div()
@@ -381,6 +425,12 @@ pub fn render_audio_view(props: AudioViewProps<'_>) -> AnyElement {
         props.palette,
         props.locale,
     );
+    // --- Audio Visuals, Tags & Groups ---
+    let (backdrop_start, backdrop_end) = visualizer_view::audio_backdrop_stops(
+        props.palette.accent,
+        props.backdrop,
+        props.dynamic_backdrop,
+    );
 
     let mut root = div()
         .size_full()
@@ -392,8 +442,8 @@ pub fn render_audio_view(props: AudioViewProps<'_>) -> AnyElement {
         .gap(px(18.))
         .bg(linear_gradient(
             135.0,
-            linear_color_stop(rgb(0x161a33), 0.0),
-            linear_color_stop(rgb(0x2a1440), 1.0),
+            linear_color_stop(backdrop_start, 0.0),
+            linear_color_stop(backdrop_end, 1.0),
         ))
         .child(
             div()
@@ -458,7 +508,13 @@ pub fn render_audio_view(props: AudioViewProps<'_>) -> AnyElement {
                     .items_center()
                     .gap(px(8.))
                     .children(toggle)
-                    .children(favorite),
+                    .children(favorite)
+                    // --- Audio Visuals, Tags & Groups ---
+                    .children(edit_tags_button(
+                        props.on_edit_tags.clone(),
+                        props.palette,
+                        props.locale,
+                    )),
             );
 
         let right = div()
@@ -532,7 +588,9 @@ pub fn render_audio_view(props: AudioViewProps<'_>) -> AnyElement {
                     .children(badges.into_iter().map(badge)),
             )
             .child(status_row(snapshot, props.locale));
-        if toggle.is_some() || favorite.is_some() {
+        // --- Audio Visuals, Tags & Groups ---
+        let edit_tags = edit_tags_button(props.on_edit_tags.clone(), props.palette, props.locale);
+        if toggle.is_some() || favorite.is_some() || edit_tags.is_some() {
             column = column.child(
                 div()
                     .flex()
@@ -540,10 +598,21 @@ pub fn render_audio_view(props: AudioViewProps<'_>) -> AnyElement {
                     .items_center()
                     .gap(px(8.))
                     .children(toggle)
-                    .children(favorite),
+                    .children(favorite)
+                    .children(edit_tags),
             );
         }
         root = root.child(column);
+    }
+
+    // --- Audio Visuals, Tags & Groups ---
+    if let Some(visualizer) = visualizer_view::render_visualizer(visualizer_view::VisualizerProps {
+        mode: props.visualizer_mode,
+        analysis: props.analysis,
+        accent: props.palette.accent,
+        backdrop: props.backdrop,
+    }) {
+        root = root.child(visualizer);
     }
 
     root.into_any_element()

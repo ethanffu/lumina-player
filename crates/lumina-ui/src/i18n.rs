@@ -668,6 +668,39 @@ catalog! {
     ActionToggleDeband => "Toggle Debanding", "切换去色带";
     ActionOpenMediaInfo => "Open Media Info", "打开媒体信息";
     ActionSkipChapter => "Skip Intro / Outro Chapter", "跳过片头 / 片尾章节";
+
+    // --- Audio Visuals, Tags & Groups ---
+    SettingsVisualizer => "Audio Visualizer", "音频可视化";
+    SettingsVisualizerHint => "Real-time spectrum or waveform while playing audio-only media", "播放纯音频时显示实时频谱或波形";
+    VisualizerSpectrumBars => "Spectrum Bars", "频谱柱";
+    VisualizerWaveform => "Waveform", "波形";
+    SettingsDynamicBackdrop => "Dynamic cover-art backdrop", "封面动态背景";
+    SettingsDynamicBackdropHint => "Derive the audio-view gradient from cover artwork colors", "根据封面配色生成音频视图渐变背景";
+    LibraryGroupItems => "Items", "项目";
+    LibraryGroupArtists => "Artists", "艺术家";
+    LibraryGroupAlbums => "Albums", "专辑";
+    UnknownAlbum => "Unknown Album", "未知专辑";
+    EnqueueAll => "Enqueue All", "全部加入队列";
+    LibraryGroupTracksOne => "{0} track · {1}", "{0} 首 · {1}";
+    LibraryGroupTracksMany => "{0} tracks · {1}", "{0} 首 · {1}";
+    EditTags => "Edit Tags", "编辑标签";
+    EditTagsTitle => "Edit Audio Tags", "编辑音频标签";
+    EditTagsSubtitle => "Update title, artist, album, year, track number and cover art", "修改标题、艺术家、专辑、年份、音轨号和封面";
+    TagTitle => "Title", "标题";
+    TagArtist => "Artist", "艺术家";
+    TagAlbum => "Album", "专辑";
+    TagYear => "Year", "年份";
+    TagTrackNumber => "Track number", "音轨号";
+    TagCover => "Cover art", "封面";
+    ChooseCover => "Choose Cover…", "选择封面…";
+    CoverEmbedded => "Embedded cover art (kept unless replaced)", "已有内嵌封面（未替换时保留）";
+    CoverNone => "No cover art", "无封面";
+    CoverSelected => "New cover selected: {0}", "已选择新封面：{0}";
+    CoverLoadFailed => "Failed to load cover image", "加载封面图片失败";
+    TagInvalidNumber => "Year and track number must be numbers", "年份和音轨号必须是数字";
+    TagsSaved => "Audio tags saved", "音频标签已保存";
+    TagsSaveFailed => "Failed to save tags: {0}", "保存标签失败：{0}";
+    CtxEditTags => "Edit Tags…", "编辑标签…";
 }
 
 /// Convenience alias for [`translate`].
@@ -805,6 +838,17 @@ pub fn skip_chapter_kind_label(locale: Locale, kind: ChapterSkipKind) -> &'stati
     match kind {
         ChapterSkipKind::Intro => translate(locale, Key::SkipIntro),
         ChapterSkipKind::Outro => translate(locale, Key::SkipOutro),
+    }
+}
+
+// --- Audio Visuals, Tags & Groups ---
+
+/// Localized audio visualizer mode label.
+pub fn visualizer_mode_label(locale: Locale, mode: lumina_core::VisualizerMode) -> &'static str {
+    match mode {
+        lumina_core::VisualizerMode::Off => translate(locale, Key::Off),
+        lumina_core::VisualizerMode::SpectrumBars => translate(locale, Key::VisualizerSpectrumBars),
+        lumina_core::VisualizerMode::Waveform => translate(locale, Key::VisualizerWaveform),
     }
 }
 

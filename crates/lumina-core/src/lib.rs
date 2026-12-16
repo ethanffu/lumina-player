@@ -22,6 +22,8 @@ pub mod playlist;
 pub mod state;
 pub mod storage;
 pub mod stream;
+// --- Audio Visuals, Tags & Groups ---
+pub mod visualizer;
 
 pub use backend::{
     AUDIO_DELAY_STEP_SECS, AspectRatio, AudioDeviceInfo, AudioEqPreset, AudioEqualizer,
@@ -54,7 +56,10 @@ pub use lyrics::{
     LyricLine, Lyrics, LyricsSource, decode_lyrics_bytes, discover_sidecar_lrc,
     load_lyrics_for_audio, parse_lrc,
 };
-pub use metadata::{AudioArtwork, AudioMetadata, extract_artwork, extract_audio_metadata};
+pub use metadata::{
+    AudioArtwork, AudioMetadata, AudioTagEdit, extract_artwork, extract_audio_metadata,
+    write_audio_metadata,
+};
 pub use playlist::{
     AUDIO_EXTENSIONS, MEDIA_EXTENSIONS, PLAYLIST_EXTENSIONS, Playlist, PlaylistItem, QueueSortBy,
     RepeatMode, SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS, discover_external_subtitles,
@@ -67,11 +72,17 @@ pub use state::{
     resume_decision,
 };
 pub use storage::{
-    Bookmark, FavoriteEntry, HistoryEntry, LibraryDb, LibraryFolder, LibraryItem, LibrarySortBy,
-    PlaybackStatsSummary, PlaylistRecord, ResumeEntry, TopPlayedItem,
+    AudioLibraryGroup, Bookmark, FavoriteEntry, HistoryEntry, LibraryDb, LibraryFolder,
+    LibraryItem, LibrarySortBy, PlaybackStatsSummary, PlaylistRecord, ResumeEntry, TopPlayedItem,
+    group_audio_by_album, group_audio_by_artist,
 };
 pub use stream::{
     StreamQuality, YTDL_TIMEOUT, build_mpv_http_headers, build_ytdl_raw_options,
     detect_ytdl_binary, format_custom_headers, parse_custom_headers, parse_ytdl_json,
     resolve_ytdl_playlist,
+};
+// --- Audio Visuals, Tags & Groups ---
+pub use visualizer::{
+    AnalysisFrame, ArtworkColors, AudioAnalysisExchange, AudioAnalyzer, FFT_SIZE, SPECTRUM_BANDS,
+    VisualizerMode, WAVEFORM_SAMPLES, extract_dominant_colors,
 };

@@ -3189,6 +3189,47 @@ impl PlaybackController {
         events
     }
 
+    // --- Audio Visuals, Tags & Groups ---
+
+    /// Apply edited audio tag metadata to the matching SQLite library row and,
+    /// when the edited local file is currently loaded, refresh the snapshot
+    /// title/artist/album used by the window title and MPRIS2.
+    pub fn apply_audio_tag_metadata(
+        &mut self,
+        uri: &str,
+        title: &str,
+        artist: Option<&str>,
+        album: Option<&str>,
+    ) -> Vec<ControllerEvent> {
+        let _ = self
+            .db
+            .update_library_item_metadata(uri, title, artist, album);
+        let current_uri = self
+            .state
+            .snapshot
+            .source
+            .as_ref()
+            .map(MediaSource::storage_uri);
+        if current_uri.as_deref() == Some(uri) {
+            self.state.snapshot.title = title.to_string();
+            if let Some(metadata) = self.state.snapshot.metadata.as_mut() {
+                metadata.title = title.to_string();
+                metadata.artist = artist
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string);
+                metadata.album = album
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string);
+            }
+        }
+        vec![
+            ControllerEvent::StateChanged,
+            ControllerEvent::LibraryChanged,
+        ]
+    }
+
     // ------------------------------------------------------------------
     // Shutdown
     // ------------------------------------------------------------------

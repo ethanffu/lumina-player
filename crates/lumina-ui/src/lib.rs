@@ -22,6 +22,8 @@ pub mod context_menu;
 pub mod controls;
 pub mod i18n;
 pub mod keymap;
+// --- Audio Visuals, Tags & Groups ---
+pub mod library_groups;
 pub mod mini_player;
 pub mod modals;
 pub mod osd;
@@ -30,6 +32,8 @@ pub mod sidebar;
 pub mod stats_overlay;
 pub mod theme;
 pub mod video_canvas;
+// --- Audio Visuals, Tags & Groups ---
+pub mod visualizer_view;
 
 pub use player::{MenuKind, PlayerView};
 pub use sidebar::SidebarTab;
