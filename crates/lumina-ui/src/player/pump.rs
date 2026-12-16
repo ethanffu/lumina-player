@@ -1391,16 +1391,17 @@ impl PlayerView {
 
         // 9. Mirror state to OS integrations (MPRIS2 / idle inhibitor).
         if let Some(platform) = &mut self.platform {
-            let artist = self
+            let tag_artist = self
                 .audio_metadata
                 .as_ref()
                 .and_then(|meta| meta.artist.as_deref());
-            let album = self
+            let tag_album = self
                 .audio_metadata
                 .as_ref()
                 .and_then(|meta| meta.album.as_deref());
             let art_url = self.art_url.as_deref();
             let snapshot = self.controller.snapshot();
+            let (artist, album) = resolved_track_metadata(snapshot, tag_artist, tag_album);
             if self.controller.config().desktop_notifications {
                 let audio_only = snapshot
                     .metadata
@@ -1956,14 +1957,46 @@ fn notification_title(
         .unwrap_or_default()
 }
 
+fn clean_metadata_text(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|value| !value.is_empty())
+}
+
+/// Prefer embedded/local tags, falling back to backend-reported container or
+/// ICY metadata from the snapshot. Empty values are treated as absent so
+/// cleared metadata never leaks stale artist/album strings.
+fn resolved_track_metadata<'a>(
+    snapshot: &'a lumina_core::PlayerSnapshot,
+    tag_artist: Option<&'a str>,
+    tag_album: Option<&'a str>,
+) -> (Option<&'a str>, Option<&'a str>) {
+    let metadata = snapshot.metadata.as_ref();
+    (
+        clean_metadata_text(tag_artist)
+            .or_else(|| clean_metadata_text(metadata.and_then(|meta| meta.artist.as_deref()))),
+        clean_metadata_text(tag_album)
+            .or_else(|| clean_metadata_text(metadata.and_then(|meta| meta.album.as_deref()))),
+    )
+}
+
 /// Notify once per track identity so gapless same-source CUE switches with
 /// identical titles still trigger a track-change notification.
 fn notification_key(snapshot: &lumina_core::PlayerSnapshot, title: &str) -> Option<String> {
+    let metadata = snapshot.metadata.as_ref();
+    let artist = metadata
+        .and_then(|meta| meta.artist.as_deref())
+        .map(str::trim)
+        .unwrap_or_default();
+    let album = metadata
+        .and_then(|meta| meta.album.as_deref())
+        .map(str::trim)
+        .unwrap_or_default();
     snapshot.source.as_ref().map(|source| {
         format!(
-            "{}\0{}\0{}",
+            "{}\0{}\0{}\0{}\0{}",
             source.storage_uri(),
             title,
+            artist,
+            album,
             lumina_platform::snapshot_track_identity(snapshot)
         )
     })
@@ -2262,6 +2295,37 @@ mod tests {
             Some(RepeatMode::Shuffle)
         );
         assert_eq!(shuffle_repeat_target(RepeatMode::Shuffle, true), None);
+    }
+
+    #[test]
+    fn snapshot_metadata_supplies_stream_and_video_artist_album_fallbacks() {
+        let mut snapshot = lumina_core::PlayerSnapshot {
+            metadata: Some(lumina_core::MediaMetadata {
+                title: "Live Song".into(),
+                artist: Some("Radio Artist".into()),
+                album: Some("Radio Album".into()),
+                ..lumina_core::MediaMetadata::default()
+            }),
+            ..lumina_core::PlayerSnapshot::default()
+        };
+        assert_eq!(
+            resolved_track_metadata(&snapshot, None, None),
+            (Some("Radio Artist"), Some("Radio Album"))
+        );
+        assert_eq!(
+            resolved_track_metadata(&snapshot, Some("Tag Artist"), None),
+            (Some("Tag Artist"), Some("Radio Album"))
+        );
+        assert_eq!(
+            resolved_track_metadata(&snapshot, Some("  "), Some("")),
+            (Some("Radio Artist"), Some("Radio Album"))
+        );
+
+        // Clearing live metadata clears the resolved artist/album as well.
+        let metadata = snapshot.metadata.as_mut().unwrap();
+        metadata.artist = None;
+        metadata.album = Some("   ".into());
+        assert_eq!(resolved_track_metadata(&snapshot, None, None), (None, None));
     }
 
     #[test]

@@ -377,6 +377,7 @@ catalog! {
     OpenUrlHint => "Enter a network stream URL (http, https, rtsp, rtmp, mms…).", "输入网络流地址（http、https、rtsp、rtmp、mms…）。";
     OpenUrlPlaceholder => "https://example.com/stream.m3u8", "https://example.com/stream.m3u8";
     StreamQualityLabel => "Default stream quality", "默认串流画质";
+    StreamQuality => "Stream Quality", "串流画质";
     ResolvePlaylistButton => "Resolve Playlist (yt-dlp)", "解析播放列表（yt-dlp）";
     ResolvePlaylistEnqueueButton => "Resolve & Enqueue (yt-dlp)", "解析并加入队列（yt-dlp）";
     QualityBest => "Best", "最佳";

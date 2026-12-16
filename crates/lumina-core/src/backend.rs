@@ -1452,6 +1452,15 @@ pub enum PlaybackEvent {
         duration: f64,
     },
     MediaLoaded(MediaMetadata),
+    /// Live metadata changed mid-stream (for example ICY radio tags).
+    ///
+    /// `None` fields explicitly clear stale values; `title` only replaces the
+    /// displayed title when it carries a non-empty value.
+    MetadataUpdated {
+        title: Option<String>,
+        artist: Option<String>,
+        album: Option<String>,
+    },
     TracksUpdated {
         audio: Vec<TrackInfo>,
         subtitle: Vec<TrackInfo>,

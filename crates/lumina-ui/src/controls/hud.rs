@@ -233,6 +233,29 @@ pub(crate) fn seek_time_label(
 }
 
 /// Bottom auto-hiding HUD: seek slider with live time labels and transport /
+fn clean_metadata_text(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|value| !value.is_empty())
+}
+
+/// Compact now-playing metadata line for radio streams and tagged media.
+fn hud_metadata_summary(snapshot: &PlayerSnapshot) -> Option<String> {
+    let title = clean_metadata_text(Some(&snapshot.title));
+    let metadata = snapshot.metadata.as_ref();
+    let artist = clean_metadata_text(metadata.and_then(|meta| meta.artist.as_deref()));
+    let album = clean_metadata_text(metadata.and_then(|meta| meta.album.as_deref()));
+    let mut parts = Vec::new();
+    if let Some(title) = title {
+        parts.push(title);
+    }
+    if let Some(artist) = artist {
+        parts.push(artist);
+    }
+    if let Some(album) = album {
+        parts.push(album);
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
 /// volume / speed / track / subtitle / repeat / sidebar buttons.
 pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement {
     let snapshot = view.controller.snapshot();
@@ -698,7 +721,7 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
             ),
         ));
 
-    div()
+    let mut hud = div()
         .id("hud-root")
         .absolute()
         .bottom_0()
@@ -720,8 +743,19 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
             if *hovered {
                 this.last_mouse_activity = Instant::now();
             }
-        }))
-        .child(seek_row)
+        }));
+    if let Some(summary) = hud_metadata_summary(snapshot) {
+        hud = hud.child(
+            div()
+                .id("hud-metadata")
+                .w_full()
+                .truncate()
+                .text_size(px(11.))
+                .text_color(TEXT_MUTED)
+                .child(summary),
+        );
+    }
+    hud.child(seek_row)
         .child(
             div()
                 .flex()
@@ -739,7 +773,31 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lumina_core::ChapterInfo;
+    use lumina_core::{ChapterInfo, MediaMetadata};
+
+    #[test]
+    fn hud_metadata_summary_includes_stream_artist_and_album() {
+        let snapshot = PlayerSnapshot {
+            title: "Live Song".into(),
+            metadata: Some(MediaMetadata {
+                artist: Some("Artist".into()),
+                album: Some("Album".into()),
+                ..MediaMetadata::default()
+            }),
+            ..PlayerSnapshot::default()
+        };
+        assert_eq!(
+            hud_metadata_summary(&snapshot).as_deref(),
+            Some("Live Song · Artist · Album")
+        );
+        let cleared = PlayerSnapshot {
+            title: "Live Song".into(),
+            metadata: Some(MediaMetadata::default()),
+            ..PlayerSnapshot::default()
+        };
+        assert_eq!(hud_metadata_summary(&cleared).as_deref(), Some("Live Song"));
+        assert_eq!(hud_metadata_summary(&PlayerSnapshot::default()), None);
+    }
 
     fn bookmark(id: i64, position_secs: f64, label: &str) -> Bookmark {
         Bookmark {

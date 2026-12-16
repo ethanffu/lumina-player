@@ -7331,6 +7331,11 @@ fn two_queued_backend_markers_fence_file_events_but_process_all_global_events() 
 
     for stale in [
         PlaybackEvent::MediaLoaded(metadata("stale", 100.0, true)),
+        PlaybackEvent::MetadataUpdated {
+            title: Some("stale icy".into()),
+            artist: Some("stale artist".into()),
+            album: Some("stale album".into()),
+        },
         PlaybackEvent::PositionChanged {
             position: 99.0,
             duration: 100.0,
@@ -9139,4 +9144,307 @@ fn stale_live_subtitle_cue_events_are_dropped_during_backend_markers() {
     assert_eq!(controller.snapshot().live_subtitle_start_secs, None);
     controller.handle_backend_event(PlaybackEvent::StopApplied);
     assert_eq!(controller.snapshot().live_subtitle_start_secs, None);
+}
+
+#[test]
+fn metadata_updated_replaces_and_clears_live_tags() {
+    let mut h = Harness::new(config());
+    let source = MediaSource::Uri("https://stream.example/radio".into());
+    h.controller.load_playlist_and_play(vec![source.clone()], 0);
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(MediaMetadata {
+            title: "Station".into(),
+            artist: Some("Old Artist".into()),
+            album: Some("Old Album".into()),
+            has_audio: true,
+            ..MediaMetadata::default()
+        }));
+    assert_eq!(
+        h.controller
+            .snapshot()
+            .metadata
+            .as_ref()
+            .unwrap()
+            .artist
+            .as_deref(),
+        Some("Old Artist")
+    );
+
+    let events = h
+        .controller
+        .handle_backend_event(PlaybackEvent::MetadataUpdated {
+            title: Some("New Song".into()),
+            artist: Some("New Artist".into()),
+            album: None,
+        });
+    assert!(events.contains(&ControllerEvent::StateChanged));
+    assert_eq!(h.controller.snapshot().title, "New Song");
+    let metadata = h.controller.snapshot().metadata.as_ref().unwrap();
+    assert_eq!(metadata.title, "New Song");
+    assert_eq!(metadata.artist.as_deref(), Some("New Artist"));
+    assert_eq!(metadata.album, None);
+
+    // A blank title must not wipe a valid title, while missing artist/album
+    // explicitly clear previously reported tags.
+    h.controller
+        .handle_backend_event(PlaybackEvent::MetadataUpdated {
+            title: Some("   ".into()),
+            artist: None,
+            album: None,
+        });
+    assert_eq!(h.controller.snapshot().title, "New Song");
+    let metadata = h.controller.snapshot().metadata.as_ref().unwrap();
+    assert_eq!(metadata.title, "New Song");
+    assert_eq!(metadata.artist, None);
+    assert_eq!(metadata.album, None);
+}
+
+#[test]
+fn set_stream_quality_reloads_active_stream_at_position_and_persists_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("config.toml");
+    let mut h = Harness::with_config_path(config(), config_path.clone());
+    let source = MediaSource::Uri("https://example.com/live.m3u8".into());
+    h.controller.load_playlist_and_play(vec![source.clone()], 0);
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(MediaMetadata {
+            title: "Live Stream".into(),
+            artist: Some("Old Artist".into()),
+            album: Some("Old Album".into()),
+            duration_secs: 120.0,
+            has_video: true,
+            has_audio: true,
+            ..MediaMetadata::default()
+        }));
+    h.controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 37.5,
+            duration: 120.0,
+        });
+    let _ = h.drain_commands();
+
+    let events = h
+        .controller
+        .set_stream_quality(crate::StreamQuality::Max720p);
+    assert!(events.iter().any(
+        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("max720p"))
+    ));
+    assert_eq!(
+        h.controller.config().network.ytdl_quality,
+        crate::StreamQuality::Max720p
+    );
+    assert_eq!(
+        Config::load_from(&config_path)
+            .unwrap()
+            .network
+            .ytdl_quality,
+        crate::StreamQuality::Max720p
+    );
+    let commands = h.drain_commands();
+    assert!(matches!(
+        commands.first(),
+        Some(PlaybackCommand::UpdateNetworkConfig(network))
+            if network.ytdl_quality == crate::StreamQuality::Max720p
+    ));
+    assert_eq!(
+        commands.get(1),
+        Some(&PlaybackCommand::Load {
+            source: source.clone(),
+            start_position_secs: Some(37.5),
+        })
+    );
+    // Reloading clears stale metadata immediately while the new load starts.
+    assert_eq!(h.controller.snapshot().status, PlaybackStatus::Loading);
+    assert!(h.controller.snapshot().metadata.is_none());
+    assert_eq!(h.controller.snapshot().position, 37.5);
+
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "Reloaded Stream",
+            120.0,
+            true,
+        )));
+    assert_eq!(h.controller.snapshot().status, PlaybackStatus::Playing);
+    assert_eq!(h.controller.snapshot().position, 37.5);
+    let metadata = h.controller.snapshot().metadata.as_ref().unwrap();
+    assert_eq!(metadata.artist, None);
+    assert_eq!(metadata.album, None);
+}
+
+#[test]
+fn set_stream_quality_paused_reload_restores_pause_and_position() {
+    let mut h = Harness::new(config());
+    let source = MediaSource::Uri("https://example.com/live.m3u8".into());
+    h.controller.load_playlist_and_play(vec![source.clone()], 0);
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(MediaMetadata {
+            title: "Live Stream".into(),
+            artist: Some("Old Artist".into()),
+            album: Some("Old Album".into()),
+            duration_secs: 120.0,
+            has_video: true,
+            has_audio: true,
+            ..MediaMetadata::default()
+        }));
+    h.controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 42.0,
+            duration: 120.0,
+        });
+    h.controller.pause();
+    assert_eq!(h.controller.snapshot().status, PlaybackStatus::Paused);
+    let _ = h.drain_commands();
+
+    let _ = h
+        .controller
+        .set_stream_quality(crate::StreamQuality::Max480p);
+    let commands = h.drain_commands();
+    assert!(matches!(
+        commands.first(),
+        Some(PlaybackCommand::UpdateNetworkConfig(network))
+            if network.ytdl_quality == crate::StreamQuality::Max480p
+    ));
+    assert_eq!(
+        commands.get(1),
+        Some(&PlaybackCommand::Load {
+            source,
+            start_position_secs: Some(42.0),
+        })
+    );
+    assert_eq!(commands.get(2), Some(&PlaybackCommand::Pause));
+    assert_eq!(h.controller.snapshot().status, PlaybackStatus::Paused);
+    assert!(h.controller.snapshot().metadata.is_none());
+
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "Reloaded Stream",
+            120.0,
+            true,
+        )));
+    assert_eq!(h.controller.snapshot().status, PlaybackStatus::Paused);
+    assert_eq!(h.controller.snapshot().position, 42.0);
+    assert_eq!(
+        h.controller.snapshot().metadata.as_ref().unwrap().artist,
+        None
+    );
+    assert_eq!(
+        h.controller.snapshot().metadata.as_ref().unwrap().album,
+        None
+    );
+
+    // A late paused state notification from the backend stays idempotent.
+    h.controller
+        .handle_backend_event(PlaybackEvent::StateChanged(PlaybackStatus::Paused));
+    assert_eq!(h.controller.snapshot().status, PlaybackStatus::Paused);
+    assert_eq!(h.controller.snapshot().position, 42.0);
+}
+
+#[test]
+fn set_stream_quality_paused_cue_reload_preserves_title_range_and_clears_metadata() {
+    let source = MediaSource::Uri("https://x/cue-album.flac".into());
+    let item = PlaylistItem {
+        source: source.clone(),
+        title: "Track Two".into(),
+        duration_secs: Some(60.0),
+        start_secs: Some(60.0),
+        end_secs: Some(120.0),
+    };
+    let mut h = Harness::new(config());
+    h.controller.open_resolved_items(vec![item], false);
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(MediaMetadata {
+            title: "Full Album".into(),
+            artist: Some("Album Artist".into()),
+            album: Some("Album".into()),
+            duration_secs: 240.0,
+            has_audio: true,
+            ..MediaMetadata::default()
+        }));
+    h.controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 75.0,
+            duration: 240.0,
+        });
+    h.controller.pause();
+    let _ = h.drain_commands();
+
+    let _ = h
+        .controller
+        .set_stream_quality(crate::StreamQuality::Max1080p);
+    assert_eq!(h.controller.snapshot().title, "Track Two");
+    assert_eq!(h.controller.snapshot().track_range_start, Some(60.0));
+    assert_eq!(h.controller.snapshot().track_range_end, Some(120.0));
+    assert_eq!(h.controller.snapshot().position, 75.0);
+    assert!(h.controller.snapshot().metadata.is_none());
+    let commands = h.drain_commands();
+    assert_eq!(
+        commands.get(1),
+        Some(&PlaybackCommand::Load {
+            source: source.clone(),
+            start_position_secs: Some(75.0),
+        })
+    );
+    assert_eq!(commands.get(2), Some(&PlaybackCommand::Pause));
+
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "Full Album",
+            240.0,
+            false,
+        )));
+    assert_eq!(h.controller.snapshot().title, "Track Two");
+    assert_eq!(h.controller.snapshot().status, PlaybackStatus::Paused);
+    assert_eq!(h.controller.snapshot().position, 75.0);
+    assert_eq!(h.controller.snapshot().display_position(), 15.0);
+    assert_eq!(h.controller.snapshot().track_range_start, Some(60.0));
+    assert_eq!(h.controller.snapshot().track_range_end, Some(120.0));
+    let metadata = h.controller.snapshot().metadata.as_ref().unwrap();
+    assert_eq!(metadata.artist, None);
+    assert_eq!(metadata.album, None);
+
+    // Live metadata updates must not overwrite the CUE track title.
+    h.controller
+        .handle_backend_event(PlaybackEvent::MetadataUpdated {
+            title: Some("Backing ICY Title".into()),
+            artist: Some("Live Artist".into()),
+            album: Some("Live Album".into()),
+        });
+    assert_eq!(h.controller.snapshot().title, "Track Two");
+    assert_eq!(
+        h.controller.playlist().current().unwrap().title,
+        "Track Two"
+    );
+    let metadata = h.controller.snapshot().metadata.as_ref().unwrap();
+    assert_eq!(metadata.title, "Full Album");
+    assert_eq!(metadata.artist.as_deref(), Some("Live Artist"));
+    assert_eq!(metadata.album.as_deref(), Some("Live Album"));
+}
+
+#[test]
+fn set_stream_quality_without_active_uri_only_updates_backend_network() {
+    let mut h = Harness::new(config());
+    let _ = h
+        .controller
+        .set_stream_quality(crate::StreamQuality::AudioOnly);
+    let commands = h.drain_commands();
+    assert_eq!(commands.len(), 1);
+    assert!(matches!(
+        &commands[0],
+        PlaybackCommand::UpdateNetworkConfig(network)
+            if network.ytdl_quality == crate::StreamQuality::AudioOnly
+    ));
+    assert_eq!(
+        h.controller.config().network.ytdl_quality,
+        crate::StreamQuality::AudioOnly
+    );
+
+    // Same value is a no-op for the backend command stream.
+    let _ = h
+        .controller
+        .set_stream_quality(crate::StreamQuality::AudioOnly);
+    assert!(h.drain_commands().is_empty());
 }

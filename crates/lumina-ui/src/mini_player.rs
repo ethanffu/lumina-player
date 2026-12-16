@@ -42,6 +42,33 @@ fn preferred_audio_title_with_preference(
         .unwrap_or_default()
 }
 
+fn clean_metadata_text(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|value| !value.is_empty())
+}
+
+fn preferred_audio_artist<'a>(
+    metadata_artist: Option<&'a str>,
+    snapshot: &'a PlayerSnapshot,
+) -> Option<&'a str> {
+    clean_metadata_text(metadata_artist)
+        .or_else(|| {
+            clean_metadata_text(
+                snapshot
+                    .metadata
+                    .as_ref()
+                    .and_then(|meta| meta.artist.as_deref()),
+            )
+        })
+        .or_else(|| {
+            clean_metadata_text(
+                snapshot
+                    .metadata
+                    .as_ref()
+                    .and_then(|meta| meta.album.as_deref()),
+            )
+        })
+}
+
 /// Prefer embedded metadata title, then the controller snapshot title, and
 /// only fall back to the raw source display name when both are empty.
 #[cfg(test)]
@@ -541,9 +568,11 @@ fn render_audio_mini(
     } else {
         title
     };
-    let artist = metadata
-        .and_then(|meta| meta.artist.clone())
-        .or_else(|| metadata.and_then(|meta| meta.album.clone()))
+    let tag_artist = metadata
+        .and_then(|meta| meta.artist.as_deref())
+        .or_else(|| metadata.and_then(|meta| meta.album.as_deref()));
+    let artist = preferred_audio_artist(tag_artist, snapshot)
+        .map(str::to_string)
         .unwrap_or_else(|| view.locale.fmt(Key::UnknownArtist, &[]));
     let artwork = match view.audio_artwork.as_ref() {
         Some(image) => div()
@@ -829,6 +858,27 @@ mod tests {
             MiniStageClick::TogglePlayback
         );
         assert_eq!(mini_stage_click_action(1, false), MiniStageClick::Ignore);
+    }
+
+    #[test]
+    fn audio_mini_artist_falls_back_to_stream_metadata() {
+        let snapshot = PlayerSnapshot {
+            metadata: Some(lumina_core::MediaMetadata {
+                artist: Some("Stream Artist".into()),
+                ..lumina_core::MediaMetadata::default()
+            }),
+            ..PlayerSnapshot::default()
+        };
+        assert_eq!(
+            preferred_audio_artist(None, &snapshot),
+            Some("Stream Artist")
+        );
+        assert_eq!(
+            preferred_audio_artist(Some("Tag Artist"), &snapshot),
+            Some("Tag Artist")
+        );
+        let cleared = PlayerSnapshot::default();
+        assert_eq!(preferred_audio_artist(None, &cleared), None);
     }
 
     #[test]

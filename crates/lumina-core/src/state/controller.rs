@@ -34,6 +34,7 @@ use crate::storage::{
     PlaybackStatsSummary, PlaylistRecord, ResumeEntry, SAVED_QUEUE_NAME, VideoMetadataProbeCursor,
     VideoMetadataUpdateOutcome,
 };
+use crate::stream::StreamQuality;
 // --- Subtitle Study Tools ---
 use crate::subtitles::{
     SubtitleCue, SubtitleDocument, SubtitleFormat, normalize_codepage, shift_subtitle_file,
@@ -106,6 +107,8 @@ pub struct PlaybackController {
     /// still expected before events are known to belong to the current state.
     pending_backend_markers: usize,
     backend_sequences_events: bool,
+    /// Preserve the paused state across a live stream quality reload.
+    pending_reload_pause: bool,
 }
 
 // --- Subtitle Study Tools ---
@@ -224,6 +227,7 @@ impl PlaybackController {
             pre_profile_audio_eq: None,
             pending_backend_markers: 0,
             backend_sequences_events,
+            pending_reload_pause: false,
         }
     }
 
@@ -424,6 +428,7 @@ impl PlaybackController {
         self.state.last_persisted_position = 0.0;
         self.state.last_watch_position = None;
         self.state.pending_watch_secs = 0.0;
+        self.pending_reload_pause = false;
         self.state.auto_skipped_chapters.clear();
         self.state.dismissed_skip_chapters.clear();
         self.state.last_evaluated_chapter = None;
@@ -484,6 +489,7 @@ impl PlaybackController {
         let Some(item) = self.state.playlist.get(index).cloned() else {
             return Vec::new();
         };
+        self.pending_reload_pause = false;
         if self.can_switch_same_source_cue(&item) {
             return self.switch_same_source_cue(index, item, natural_advance, rollback);
         }
@@ -1099,6 +1105,7 @@ impl PlaybackController {
         let _ = self.send_command(PlaybackCommand::Stop);
         self.pending_audio_languages = None;
         self.pending_subtitle_languages = None;
+        self.pending_reload_pause = false;
         self.state.snapshot.status = PlaybackStatus::Stopped;
         self.state.snapshot.position = 0.0;
         self.state.clear_live_subtitle_cue();
@@ -3467,6 +3474,99 @@ impl PlaybackController {
         Ok(vec![ControllerEvent::Osd(OsdMessage::NetworkSettingsSaved)])
     }
 
+    /// Change the requested stream quality, persist it, apply `ytdl-format`
+    /// to the backend, and reload an active network URI at its current
+    /// position (preserving the paused state when applicable).
+    pub fn set_stream_quality(&mut self, quality: StreamQuality) -> Vec<ControllerEvent> {
+        let changed = self.config.network.ytdl_quality != quality;
+        self.config.network.ytdl_quality = quality;
+        if changed {
+            self.persist_config_best_effort();
+            let network = self.config.network.clone();
+            let _ = self.send_command(PlaybackCommand::UpdateNetworkConfig(network));
+        }
+        let mut events = Vec::new();
+        if changed {
+            let status = self.state.snapshot.status;
+            let source = self.state.snapshot.source.clone();
+            if status != PlaybackStatus::Stopped
+                && let Some(source @ MediaSource::Uri(_)) = source
+            {
+                let position = self.state.snapshot.position;
+                let position = if position.is_finite() {
+                    position.max(0.0)
+                } else {
+                    0.0
+                };
+                let was_paused = status == PlaybackStatus::Paused;
+                events.extend(self.reload_active_uri_at(source, position, was_paused));
+            }
+        }
+        if !events.contains(&ControllerEvent::StateChanged) {
+            events.push(ControllerEvent::StateChanged);
+        }
+        events.push(ControllerEvent::Osd(format!(
+            "Stream quality: {}",
+            quality.as_str()
+        )));
+        events
+    }
+
+    fn reload_active_uri_at(
+        &mut self,
+        source: MediaSource,
+        position: f64,
+        was_paused: bool,
+    ) -> Vec<ControllerEvent> {
+        let Some(index) = self.state.playlist.current_index() else {
+            return Vec::new();
+        };
+        let Some(item) = self
+            .state
+            .playlist
+            .get(index)
+            .filter(|item| item.source == source)
+            .cloned()
+        else {
+            return Vec::new();
+        };
+        self.pending_external_subtitles.clear();
+        self.flush_watch_time();
+        self.state.playlist.select(index);
+        let command = self.state.begin_load(item.source.clone(), Some(position));
+        self.pending_audio_languages = None;
+        self.pending_subtitle_languages = None;
+        self.pending_reload_pause = false;
+        self.state
+            .set_playback_range(item.start_secs, item.end_secs);
+        // This is a seamless quality reload, not a saved-position resume.
+        self.state.pending_resume_is_user_resume = false;
+        self.sync_crossfade_gain();
+        self.loaded_subtitle = None;
+        self.state.snapshot.sentence_repeat = false;
+        self.reload_bookmarks_for_source(&item.source);
+        self.refresh_current_favorite();
+        self.pending_track_restore = None;
+        let mut events = vec![
+            ControllerEvent::PlaylistChanged,
+            ControllerEvent::StateChanged,
+        ];
+        if let Err(err) = self.send_command(command) {
+            events.push(ControllerEvent::Osd(format!("Error: {err}")));
+            return events;
+        }
+        if was_paused {
+            if let Err(err) = self.send_command(PlaybackCommand::Pause) {
+                events.push(ControllerEvent::Osd(format!("Error: {err}")));
+            } else {
+                self.pending_reload_pause = true;
+                self.state.snapshot.status = PlaybackStatus::Paused;
+                self.state.last_watch_position = None;
+            }
+        }
+        events
+    }
+
     /// Validate and persist interface appearance preferences.
     pub fn update_appearance_config(
         &mut self,
@@ -4515,7 +4615,15 @@ impl PlaybackController {
             }
             Some((source.storage_uri(), duration, width, height))
         });
+        let restore_paused_after_reload = is_media_loaded && self.pending_reload_pause;
+        if is_media_loaded || load_failed {
+            self.pending_reload_pause = false;
+        }
         let effects = self.state.on_event(event);
+        if restore_paused_after_reload {
+            self.state.snapshot.status = PlaybackStatus::Paused;
+            self.state.last_watch_position = None;
+        }
         // --- Audiophile Engine ---
         self.sync_crossfade_gain();
         let mut events = Vec::new();

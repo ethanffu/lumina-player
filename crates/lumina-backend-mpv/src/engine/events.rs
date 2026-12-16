@@ -12,9 +12,9 @@ use lumina_core::{
 use super::filters::{apply_audio_eq_filter, apply_audio_norm_filter, apply_color_properties};
 use super::{EngineState, EventHub, sync_audio_analysis};
 use super::{
-    OBS_AUDIO_DEVICE, OBS_CACHE_BUFFERING, OBS_CHAPTER, OBS_DURATION, OBS_EOF_REACHED, OBS_MUTE,
-    OBS_PAUSE, OBS_PAUSED_FOR_CACHE, OBS_SPEED, OBS_SUB_END, OBS_SUB_START, OBS_SUB_TEXT,
-    OBS_TIME_POS, OBS_VOLUME, set_buffering,
+    OBS_AUDIO_DEVICE, OBS_CACHE_BUFFERING, OBS_CHAPTER, OBS_DURATION, OBS_EOF_REACHED,
+    OBS_METADATA, OBS_MUTE, OBS_PAUSE, OBS_PAUSED_FOR_CACHE, OBS_SPEED, OBS_SUB_END, OBS_SUB_START,
+    OBS_SUB_TEXT, OBS_TIME_POS, OBS_VOLUME, set_buffering,
 };
 
 /// Read an `MPV_FORMAT_FLAG` property into a 4-byte `c_int`. libmpv's
@@ -398,6 +398,26 @@ fn handle_property_change(
             };
             state.set_live_subtitle_end(end);
         }
+        OBS_METADATA if property.format == sys::mpv_format_MPV_FORMAT_NODE => {
+            if property.data.is_null() {
+                return;
+            }
+            // SAFETY: MPV_FORMAT_NODE property changes carry an event-owned mpv_node.
+            let node = unsafe { &*(property.data as *const sys::mpv_node) };
+            let parsed = unsafe { parse_metadata_node(node) };
+            if state.media_loaded {
+                if state.last_metadata.as_ref() != Some(&parsed) {
+                    state.last_metadata = Some(parsed.clone());
+                    event_hub.publish(&PlaybackEvent::MetadataUpdated {
+                        title: parsed.title,
+                        artist: parsed.artist,
+                        album: parsed.album,
+                    });
+                }
+            } else {
+                state.last_metadata = Some(parsed);
+            }
+        }
         OBS_EOF_REACHED if property.format == sys::mpv_format_MPV_FORMAT_FLAG => {
             // With keep-open=yes mpv keeps the last frame on screen and
             // defers MPV_EVENT_END_FILE; report EOF as soon as the
@@ -516,13 +536,20 @@ fn handle_file_loaded(mpv: &Mpv, state: &mut EngineState, event_hub: &EventHub<P
     // decoder; network streams reuse the main playback connection instead of
     // opening a second one.
     sync_audio_analysis(mpv, state);
-    let title = mpv
+    let parsed_metadata = query_raw_metadata(mpv);
+    state.last_metadata = Some(parsed_metadata.clone());
+    let media_title = mpv
         .get_property::<String>("media-title")
         .unwrap_or_default();
+    let title = if media_title.trim().is_empty() {
+        parsed_metadata.title.clone().unwrap_or_default()
+    } else {
+        media_title
+    };
     let metadata = MediaMetadata {
         title,
-        artist: None,
-        album: None,
+        artist: parsed_metadata.artist,
+        album: parsed_metadata.album,
         duration_secs: state.last_duration,
         has_video,
         has_audio,
@@ -558,6 +585,7 @@ pub(super) fn handle_end_file(
     state.eof_emitted = false;
     state.force_redraw = false;
     state.clear_live_subtitle_cue(event_hub);
+    state.last_metadata = None;
     let is_error = error < 0 || reason == sys::mpv_end_file_reason_MPV_END_FILE_REASON_ERROR;
     let mapped = if is_error {
         EofReason::Error
@@ -652,7 +680,10 @@ struct TrackSnapshot {
     video_height: Option<u32>,
 }
 
-unsafe fn node_map_get<'a>(list: &'a sys::mpv_node_list, key: &str) -> Option<&'a sys::mpv_node> {
+pub(super) unsafe fn node_map_get<'a>(
+    list: &'a sys::mpv_node_list,
+    key: &str,
+) -> Option<&'a sys::mpv_node> {
     if list.num <= 0 || list.keys.is_null() || list.values.is_null() {
         return None;
     }
@@ -662,12 +693,105 @@ unsafe fn node_map_get<'a>(list: &'a sys::mpv_node_list, key: &str) -> Option<&'
         if key_ptr.is_null() {
             continue;
         }
-        let key_str = unsafe { CStr::from_ptr(key_ptr) }.to_str().ok()?;
+        let Ok(key_str) = (unsafe { CStr::from_ptr(key_ptr) }).to_str() else {
+            continue;
+        };
         if key_str == key {
             return Some(unsafe { &*list.values.add(index) });
         }
     }
     None
+}
+
+pub(super) unsafe fn node_map_get_case_insensitive<'a>(
+    list: &'a sys::mpv_node_list,
+    key: &str,
+) -> Option<&'a sys::mpv_node> {
+    if list.num <= 0 || list.keys.is_null() || list.values.is_null() {
+        return None;
+    }
+    for index in 0..list.num as usize {
+        // SAFETY: keys/values have `num` valid entries for NODE_MAP.
+        let key_ptr = unsafe { *list.keys.add(index) };
+        if key_ptr.is_null() {
+            continue;
+        }
+        let Ok(key_str) = (unsafe { CStr::from_ptr(key_ptr) }).to_str() else {
+            continue;
+        };
+        if key_str.eq_ignore_ascii_case(key) {
+            return Some(unsafe { &*list.values.add(index) });
+        }
+    }
+    None
+}
+
+/// Metadata fields extracted from libmpv's `metadata` map.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct ParsedMetadata {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+}
+
+fn clean_metadata_value(value: String) -> Option<String> {
+    let trimmed = value.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+unsafe fn metadata_value(list: &sys::mpv_node_list, keys: &[&str]) -> Option<String> {
+    for key in keys {
+        if let Some(node) = unsafe { node_map_get_case_insensitive(list, key) }
+            && let Some(value) = unsafe { node_as_string(node) }
+            && let Some(value) = clean_metadata_value(value)
+        {
+            return Some(value);
+        }
+    }
+    None
+}
+
+pub(super) unsafe fn parse_metadata_map(list: &sys::mpv_node_list) -> ParsedMetadata {
+    ParsedMetadata {
+        title: unsafe { metadata_value(list, &["title", "icy-title", "icy-name"]) },
+        artist: unsafe { metadata_value(list, &["artist", "album_artist"]) },
+        album: unsafe { metadata_value(list, &["album"]) },
+    }
+}
+
+pub(super) unsafe fn parse_metadata_node(node: &sys::mpv_node) -> ParsedMetadata {
+    if node.format != sys::mpv_format_MPV_FORMAT_NODE_MAP {
+        return ParsedMetadata::default();
+    }
+    // SAFETY: NODE_MAP guarantees `u.list` is a valid map.
+    let list_ptr = unsafe { node.u.list };
+    if list_ptr.is_null() {
+        return ParsedMetadata::default();
+    }
+    let list = unsafe { &*list_ptr };
+    unsafe { parse_metadata_map(list) }
+}
+
+/// Query `metadata` as a raw `mpv_node`.
+fn query_raw_metadata(mpv: &Mpv) -> ParsedMetadata {
+    let mut node = std::mem::MaybeUninit::<sys::mpv_node>::zeroed();
+    // SAFETY: valid handle, static property name, node is owned by us until
+    // mpv_free_node_contents.
+    let err = unsafe {
+        sys::mpv_get_property(
+            mpv.ctx.as_ptr(),
+            c"metadata".as_ptr(),
+            sys::mpv_format_MPV_FORMAT_NODE,
+            node.as_mut_ptr() as *mut c_void,
+        )
+    };
+    if err < 0 {
+        return ParsedMetadata::default();
+    }
+    let mut node = unsafe { node.assume_init() };
+    let parsed = unsafe { parse_metadata_node(&node) };
+    unsafe { sys::mpv_free_node_contents(&mut node) };
+    parsed
 }
 
 unsafe fn node_as_string(node: &sys::mpv_node) -> Option<String> {

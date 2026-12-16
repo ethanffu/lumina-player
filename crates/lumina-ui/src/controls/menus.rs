@@ -9,9 +9,9 @@ use gpui_component::switch::Switch;
 use gpui_kit_assets::IconName;
 use lumina_core::{
     AspectRatio, AudioChannelMix, AudioEqPreset, AudioNormalization, BookmarkExportFormat,
-    DeinterlaceMode, EQ_BAND_FREQS, GaplessAudioMode, HwDecMode, ReplayGainMode, ScreenshotMode,
-    SleepTimerAction, SleepTimerMode, ToneMappingMode, VIDEO_PAN_STEP, VIDEO_ZOOM_STEP,
-    backend::{AUDIO_DELAY_STEP_SECS, CROSSFADE_STEP_SECS, SPEED_PRESETS},
+    DeinterlaceMode, EQ_BAND_FREQS, GaplessAudioMode, HwDecMode, MediaSource, PlaybackStatus,
+    PlayerSnapshot, ReplayGainMode, ScreenshotMode, SleepTimerAction, SleepTimerMode,
+    StreamQuality, ToneMappingMode, VIDEO_PAN_STEP, VIDEO_ZOOM_STEP,    backend::{AUDIO_DELAY_STEP_SECS, CROSSFADE_STEP_SECS, SPEED_PRESETS},
     format_duration, format_speed,
 };
 // --- Video Crop, Export & Danmaku ---
@@ -103,6 +103,11 @@ const DANMAKU_MENU_HEADER: Key = Key::Danmaku;
 
 fn sleep_timer_can_extend(mode: SleepTimerMode) -> bool {
     matches!(mode, SleepTimerMode::Duration { .. })
+}
+
+fn stream_quality_selector_visible(snapshot: &PlayerSnapshot) -> bool {
+    matches!(snapshot.source, Some(MediaSource::Uri(_)))
+        && snapshot.status != PlaybackStatus::Stopped
 }
 
 /// Render the currently open popup menu (speed / audio / subtitles), anchored
@@ -1534,6 +1539,41 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
             let adjustments = snapshot.video_adjustments;
             let geometry_modified = !transform.is_default();
 
+            if stream_quality_selector_visible(&snapshot) {
+                rows.push(menu_header(i18n::translate(locale, Key::StreamQuality)));
+                let current_quality = config.network.ytdl_quality;
+                let quality_chips = StreamQuality::ALL
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, quality)| {
+                        let active = current_quality == quality;
+                        chip_button(
+                            ("video-stream-quality", index),
+                            i18n::quality_label(locale, quality),
+                            active,
+                            palette,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.set_stream_quality(quality);
+                            this.apply_and_show(events, cx);
+                        }))
+                    })
+                    .collect::<Vec<_>>();
+                rows.push(
+                    div()
+                        .mx(px(4.))
+                        .px(px(8.))
+                        .pb(px(4.))
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(4.))
+                        .children(quality_chips)
+                        .into_any_element(),
+                );
+            }
+
             rows.push(menu_header(i18n::translate(locale, Key::Geometry)));
             rows.push(
                 div()
@@ -2779,5 +2819,33 @@ mod tests {
             i18n::translate(crate::i18n::Locale::ZhCn, DANMAKU_MENU_HEADER),
             "弹幕"
         );
+    }
+
+    #[test]
+    fn video_stream_quality_selector_only_shows_for_active_uris() {
+        let playing_uri = PlayerSnapshot {
+            source: Some(MediaSource::Uri("https://example.com/live.m3u8".into())),
+            status: PlaybackStatus::Playing,
+            ..PlayerSnapshot::default()
+        };
+        assert!(stream_quality_selector_visible(&playing_uri));
+        let paused_uri = PlayerSnapshot {
+            status: PlaybackStatus::Paused,
+            ..playing_uri.clone()
+        };
+        assert!(stream_quality_selector_visible(&paused_uri));
+        let stopped_uri = PlayerSnapshot {
+            status: PlaybackStatus::Stopped,
+            ..playing_uri.clone()
+        };
+        assert!(!stream_quality_selector_visible(&stopped_uri));
+        let local = PlayerSnapshot {
+            source: Some(MediaSource::LocalPath(std::path::PathBuf::from(
+                "/tmp/movie.mkv",
+            ))),
+            status: PlaybackStatus::Playing,
+            ..PlayerSnapshot::default()
+        };
+        assert!(!stream_quality_selector_visible(&local));
     }
 }

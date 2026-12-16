@@ -360,6 +360,25 @@ fn preferred_audio_view_title(
         .or_else(|| (!snapshot_title.is_empty()).then(|| snapshot.title.clone()))
 }
 
+fn resolved_audio_view_tags(
+    snapshot: &PlayerSnapshot,
+    metadata: Option<&AudioMetadata>,
+) -> (Option<String>, Option<String>) {
+    let clean = |value: Option<&str>| {
+        value
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    let backend = snapshot.metadata.as_ref();
+    (
+        clean(metadata.and_then(|meta| meta.artist.as_deref()))
+            .or_else(|| clean(backend.and_then(|meta| meta.artist.as_deref()))),
+        clean(metadata.and_then(|meta| meta.album.as_deref()))
+            .or_else(|| clean(backend.and_then(|meta| meta.album.as_deref()))),
+    )
+}
+
 fn render_lyrics_pane(props: &AudioViewProps<'_>) -> AnyElement {
     let lyrics = props.lyrics.expect("lyrics pane requires lyrics");
     let active_lyric_index = active_lyric_index(Some(lyrics), props.snapshot);
@@ -453,8 +472,7 @@ pub fn render_audio_view(props: AudioViewProps<'_>) -> AnyElement {
 
     let title = preferred_audio_view_title(snapshot, metadata.and_then(|m| m.title.as_deref()))
         .unwrap_or(fallback_title);
-    let artist = metadata.and_then(|m| m.artist.clone());
-    let album = metadata.and_then(|m| m.album.clone());
+    let (artist, album) = resolved_audio_view_tags(snapshot, metadata);
     let album_artist = metadata.and_then(|m| m.album_artist.clone());
     let subtitle_line = match (&artist, &album) {
         (Some(artist), Some(album)) => format!("{artist} · {album}"),
@@ -872,6 +890,29 @@ mod tests {
         );
         let off = PlayerSnapshot::default();
         assert_eq!(replaygain_badge(&off, Locale::En), None);
+    }
+
+    #[test]
+    fn audio_view_tags_fall_back_to_stream_metadata_and_clear_when_absent() {
+        let mut snapshot = PlayerSnapshot {
+            metadata: Some(lumina_core::MediaMetadata {
+                title: "Live Song".into(),
+                artist: Some("Stream Artist".into()),
+                album: Some("Stream Album".into()),
+                ..lumina_core::MediaMetadata::default()
+            }),
+            ..PlayerSnapshot::default()
+        };
+        assert_eq!(
+            resolved_audio_view_tags(&snapshot, None),
+            (
+                Some("Stream Artist".to_string()),
+                Some("Stream Album".to_string())
+            )
+        );
+        snapshot.metadata.as_mut().unwrap().artist = None;
+        snapshot.metadata.as_mut().unwrap().album = Some("  ".into());
+        assert_eq!(resolved_audio_view_tags(&snapshot, None), (None, None));
     }
 
     #[test]

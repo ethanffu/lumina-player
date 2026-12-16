@@ -39,7 +39,8 @@ use crate::renderer_sw::SwRenderer;
 
 use commands::handle_command;
 use events::{
-    drain_mpv_events, get_flag_property, publish_stats, refresh_audio_devices, refresh_tracks,
+    ParsedMetadata, drain_mpv_events, get_flag_property, publish_stats, refresh_audio_devices,
+    refresh_tracks,
 };
 use filters::{
     YtdlHeadersConfig, apply_audio_channel_mix_filter, apply_audio_norm_filter, apply_glsl_shaders,
@@ -48,9 +49,8 @@ use filters::{
 };
 pub use filters::{
     build_audio_channel_mix_filter, build_audio_eq_filter, build_audio_mix_filter,
-    build_audio_norm_filter, build_crossfade_filter, build_gapless_option,
-    build_replaygain_options, build_software_rotate_filter, build_video_crop_filter,
-    encode_bgra_frame,
+    build_audio_norm_filter, build_gapless_option, build_replaygain_options,
+    build_software_rotate_filter, build_video_crop_filter, encode_bgra_frame,
 };
 
 const OBS_PAUSE: u64 = 1;
@@ -76,6 +76,8 @@ const OBS_SUB_TEXT: u64 = 12;
 const OBS_SUB_START: u64 = 13;
 /// `sub-end` reports the active subtitle cue end in media seconds.
 const OBS_SUB_END: u64 = 14;
+/// `metadata` reports container tags and live ICY stream metadata.
+const OBS_METADATA: u64 = 15;
 
 /// How often diagnostics are polled while a file is loaded.
 const STATS_INTERVAL: Duration = Duration::from_millis(250);
@@ -447,6 +449,7 @@ struct EngineState {
     muted: bool,
     speed: f64,
     last_tracks: Option<(Vec<TrackInfo>, Vec<TrackInfo>)>,
+    last_metadata: Option<ParsedMetadata>,
     last_stats: Option<MediaStats>,
     last_stats_at: Option<Instant>,
     force_redraw: bool,
@@ -508,6 +511,7 @@ impl EngineState {
             muted: false,
             speed: clamp_speed(config.speed),
             last_tracks: None,
+            last_metadata: None,
             last_stats: None,
             last_stats_at: None,
             force_redraw: false,
@@ -1123,6 +1127,7 @@ fn engine_thread(
         ("sub-text", Format::String, OBS_SUB_TEXT),
         ("sub-start", Format::Double, OBS_SUB_START),
         ("sub-end", Format::Double, OBS_SUB_END),
+        ("metadata", Format::Node, OBS_METADATA),
     ] {
         if let Err(err) = mpv.observe_property(name, format, id) {
             tracing::warn!(%err, property = name, "failed to observe libmpv property");

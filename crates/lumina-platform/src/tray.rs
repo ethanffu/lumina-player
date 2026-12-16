@@ -19,6 +19,58 @@ use zbus::{OwnedObjectPath, OwnedVariant};
 
 use crate::{PlatformCommand, TrayLabels};
 
+/// Track metadata mirrored to the StatusNotifierItem tooltip.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct TrayDisplayMetadata {
+    title: String,
+    artist: Option<String>,
+    album: Option<String>,
+}
+
+impl TrayDisplayMetadata {
+    pub(crate) fn from_parts(title: &str, artist: Option<&str>, album: Option<&str>) -> Self {
+        let clean = |value: Option<&str>| {
+            value
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+        };
+        let title = title.trim();
+        Self {
+            title: if title.is_empty() {
+                String::new()
+            } else {
+                title.to_string()
+            },
+            artist: clean(artist),
+            album: clean(album),
+        }
+    }
+
+    pub(crate) fn title(&self) -> String {
+        if self.title.is_empty() {
+            "Lumina Player".to_string()
+        } else {
+            self.title.clone()
+        }
+    }
+
+    pub(crate) fn description(&self) -> String {
+        let mut parts = Vec::new();
+        if let Some(artist) = &self.artist {
+            parts.push(artist.as_str());
+        }
+        if let Some(album) = &self.album {
+            parts.push(album.as_str());
+        }
+        if parts.is_empty() {
+            "Media player".to_string()
+        } else {
+            parts.join(" · ")
+        }
+    }
+}
+
 /// Object path of the StatusNotifierItem interface.
 pub const ITEM_PATH: &str = "/StatusNotifierItem";
 /// Object path of the DBusMenu interface.
@@ -878,6 +930,25 @@ mod tests {
         let errors: Vec<i32> = menu.event_group(events);
         assert_eq!(errors, vec![999]);
         assert_eq!(rx.try_recv().ok(), Some(PlatformCommand::Next));
+    }
+
+    #[test]
+    fn tray_metadata_formats_title_and_tooltip_and_clears_tags() {
+        let tagged = TrayDisplayMetadata::from_parts(
+            "  Live Song  ",
+            Some(" Radio Artist "),
+            Some(" Station Album "),
+        );
+        assert_eq!(tagged.title(), "Live Song");
+        assert_eq!(tagged.description(), "Radio Artist · Station Album");
+
+        let cleared = TrayDisplayMetadata::from_parts("Live Song", None, Some("  "));
+        assert_eq!(cleared.title(), "Live Song");
+        assert_eq!(cleared.description(), "Media player");
+
+        let empty = TrayDisplayMetadata::from_parts("  ", None, None);
+        assert_eq!(empty.title(), "Lumina Player");
+        assert_eq!(empty.description(), "Media player");
     }
 
     #[test]

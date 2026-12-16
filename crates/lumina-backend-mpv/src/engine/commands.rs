@@ -130,6 +130,7 @@ pub(super) fn handle_command(
             state.last_position = 0.0;
             state.last_duration = 0.0;
             state.last_tracks = None;
+            state.last_metadata = None;
             state.loaded_video_size = None;
             state.last_stats = None;
             state.last_stats_at = None;
@@ -210,6 +211,7 @@ pub(super) fn handle_command(
                 analysis.stop();
             }
             state.loaded_source = None;
+            state.last_metadata = None;
             state.has_audio = false;
             state.crossfade_gain = 1.0;
             apply_effective_volume(mpv, state.volume, 1.0, event_hub);

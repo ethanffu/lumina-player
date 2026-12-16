@@ -508,6 +508,37 @@ impl PlayerState {
                 }
                 effects.push(StateEffect::Changed);
             }
+            PlaybackEvent::MetadataUpdated {
+                title,
+                artist,
+                album,
+            } => {
+                let is_ranged = self.snapshot.has_track_range()
+                    || self
+                        .playlist
+                        .current()
+                        .is_some_and(PlaylistItem::has_playback_range);
+                let new_title = title
+                    .map(|value| value.trim().to_string())
+                    .filter(|value| !value.is_empty());
+                if let Some(metadata) = self.snapshot.metadata.as_mut() {
+                    if !is_ranged && let Some(title) = new_title.as_deref() {
+                        metadata.title = title.to_string();
+                        self.snapshot.title = title.to_string();
+                        if let Some(item) = self
+                            .playlist
+                            .current_index()
+                            .and_then(|index| self.playlist.items_mut().get_mut(index))
+                            && !item.has_playback_range()
+                        {
+                            item.title = title.to_string();
+                        }
+                    }
+                    metadata.artist = artist;
+                    metadata.album = album;
+                    effects.push(StateEffect::Changed);
+                }
+            }
             PlaybackEvent::TracksUpdated { audio, subtitle } => {
                 let selected_audio = audio.iter().find(|t| t.selected).map(|t| t.id);
                 let selected_subtitle_track = subtitle.iter().find(|t| t.selected);

@@ -356,21 +356,6 @@ pub(super) fn apply_audio_channel_mix_filter(
     );
 }
 
-/// Build the labeled crossfade gain filter (`@lumina_crossfade`). A gain of
-/// `1.0` removes the filter so normal playback is bit-identical.
-pub fn build_crossfade_filter(gain: f32) -> Option<String> {
-    let gain = if gain.is_finite() {
-        gain.clamp(0.0, 1.0)
-    } else {
-        1.0
-    };
-    if gain >= 0.999 {
-        None
-    } else {
-        Some(format!("@lumina_crossfade:lavfi=[volume={gain:.3}]"))
-    }
-}
-
 /// Normalize a crossfade gain multiplier into `0.0..=1.0`.
 pub fn normalize_crossfade_gain(gain: f32) -> f32 {
     if gain.is_finite() {

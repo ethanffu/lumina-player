@@ -2,7 +2,10 @@ use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
 
 use super::commands::{apply_hwdec_mode, source_to_mpv_path};
-use super::events::{accept_mpv_event, get_flag_property, handle_end_file, refresh_audio_devices};
+use super::events::{
+    ParsedMetadata, accept_mpv_event, get_flag_property, handle_end_file, node_map_get,
+    node_map_get_case_insensitive, parse_metadata_map, refresh_audio_devices,
+};
 use super::filters::{
     YtdlHeadersConfig, effective_crossfade_volume, interpolation_tscale, interpolation_video_sync,
     network_options, normalize_crossfade_gain, set_http_header_fields, shader_append_path,
@@ -241,11 +244,6 @@ fn audiophile_replaygain_gapless_mix_and_crossfade_builders() {
         build_audio_channel_mix_filter(AudioChannelMix::StereoDownmix),
         build_audio_mix_filter(AudioChannelMix::StereoDownmix)
     );
-    assert_eq!(build_crossfade_filter(1.0), None);
-    assert_eq!(build_crossfade_filter(2.0), None);
-    let half = build_crossfade_filter(0.5).unwrap();
-    assert!(half.starts_with("@lumina_crossfade:lavfi=[volume="));
-    assert!(half.contains("0.500"));
 }
 
 #[test]
@@ -899,6 +897,112 @@ fn flag_property_reads_four_byte_mpv_flag() {
     mpv.set_property("pause", true).unwrap();
     assert_eq!(get_flag_property(&mpv, "pause"), Some(true));
     assert_eq!(get_flag_property(&mpv, "lumina-no-such-property"), None);
+}
+
+fn with_metadata_map(entries: &[(&[u8], &str)], f: impl FnOnce(&sys::mpv_node_list)) {
+    use std::os::raw::{c_char, c_int};
+
+    let keys: Vec<CString> = entries
+        .iter()
+        .map(|(key, _)| CString::new(*key).unwrap())
+        .collect();
+    let values: Vec<CString> = entries
+        .iter()
+        .map(|(_, value)| CString::new(*value).unwrap())
+        .collect();
+    let mut key_ptrs: Vec<*mut c_char> =
+        keys.iter().map(|key| key.as_ptr() as *mut c_char).collect();
+    let mut nodes: Vec<sys::mpv_node> = values
+        .iter()
+        .map(|value| sys::mpv_node {
+            u: sys::mpv_node__bindgen_ty_1 {
+                string: value.as_ptr() as *mut c_char,
+            },
+            format: sys::mpv_format_MPV_FORMAT_STRING,
+        })
+        .collect();
+    let list = sys::mpv_node_list {
+        num: entries.len() as c_int,
+        values: nodes.as_mut_ptr(),
+        keys: key_ptrs.as_mut_ptr(),
+    };
+    f(&list);
+}
+
+#[test]
+fn node_map_get_skips_non_utf8_keys_instead_of_aborting_lookup() {
+    with_metadata_map(
+        &[(b"\xffbad-key", "ignored"), (b"Album", "Station Album")],
+        |list| {
+            let node = unsafe { node_map_get(list, "Album") }.expect("later key must be found");
+            assert_eq!(node.format, sys::mpv_format_MPV_FORMAT_STRING);
+            let ci = unsafe { node_map_get_case_insensitive(list, "album") }
+                .expect("case-insensitive lookup must skip invalid UTF-8 keys");
+            assert_eq!(ci.format, sys::mpv_format_MPV_FORMAT_STRING);
+            assert!(unsafe { node_map_get(list, "Missing") }.is_none());
+        },
+    );
+}
+
+#[test]
+fn metadata_map_parses_container_and_icy_fields_case_insensitively() {
+    with_metadata_map(
+        &[
+            (b"\xffinvalid", "ignored"),
+            (b"ARTIST", "  Radio Artist  "),
+            (b"Album", "Station Album"),
+            (b"icy-title", "Live Song"),
+            (b"icy-name", "Station Name"),
+        ],
+        |list| {
+            let parsed = unsafe { parse_metadata_map(list) };
+            assert_eq!(
+                parsed,
+                ParsedMetadata {
+                    title: Some("Live Song".into()),
+                    artist: Some("Radio Artist".into()),
+                    album: Some("Station Album".into()),
+                }
+            );
+        },
+    );
+
+    with_metadata_map(
+        &[
+            (b"album_artist", "Fallback Artist"),
+            (b"TITLE", "Tagged Title"),
+            (b"icy-title", "Ignored ICY Title"),
+            (b"ICY-NAME", "Ignored Station"),
+        ],
+        |list| {
+            let parsed = unsafe { parse_metadata_map(list) };
+            assert_eq!(
+                parsed,
+                ParsedMetadata {
+                    title: Some("Tagged Title".into()),
+                    artist: Some("Fallback Artist".into()),
+                    album: None,
+                }
+            );
+        },
+    );
+
+    with_metadata_map(&[(b"Icy-Title", "Only ICY Title")], |list| {
+        let parsed = unsafe { parse_metadata_map(list) };
+        assert_eq!(
+            parsed,
+            ParsedMetadata {
+                title: Some("Only ICY Title".into()),
+                artist: None,
+                album: None,
+            }
+        );
+    });
+
+    with_metadata_map(&[(b"ICY-Name", "Only Station")], |list| {
+        let parsed = unsafe { parse_metadata_map(list) };
+        assert_eq!(parsed.title.as_deref(), Some("Only Station"));
+    });
 }
 
 #[test]
