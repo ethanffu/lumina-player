@@ -22,10 +22,10 @@ use crossbeam_channel::{Receiver, Sender, TryRecvError, unbounded};
 use libmpv2::{Format, Mpv, MpvInitializer};
 use libmpv2_sys as sys;
 use lumina_core::{
-    AudioConfig, AudioDeviceInfo, AudioEqualizer, AudioNormalization, ChapterInfo, Config,
-    CoreError, DeinterlaceMode, HwDecMode, MediaStats, NetworkConfig, PlaybackBackend,
+    AudioChannelMix, AudioConfig, AudioDeviceInfo, AudioEqualizer, AudioNormalization, ChapterInfo,
+    Config, CoreError, DeinterlaceMode, HwDecMode, MediaStats, NetworkConfig, PlaybackBackend,
     PlaybackCommand, PlaybackEvent, SubtitleConfig, ToneMappingMode, TrackInfo, VideoAdjustments,
-    VideoConfig, VideoTransform, clamp_speed, clamp_volume,
+    VideoConfig, VideoCropMode, VideoTransform, clamp_speed, clamp_volume,
 };
 // --- Audio Visuals, Tags & Groups ---
 use lumina_core::{AudioAnalysisExchange, MediaSource};
@@ -38,10 +38,14 @@ use crate::renderer_sw::SwRenderer;
 use commands::handle_command;
 use events::{handle_mpv_event, publish_stats, refresh_audio_devices, refresh_tracks};
 use filters::{
-    apply_audio_norm_filter, apply_glsl_shaders, interpolation_tscale, interpolation_video_sync,
-    network_options, startup_language_options,
+    apply_audio_channel_mix_filter, apply_audio_norm_filter, apply_glsl_shaders,
+    interpolation_tscale, interpolation_video_sync, network_options, startup_language_options,
 };
-pub use filters::{build_audio_eq_filter, build_audio_norm_filter, encode_bgra_frame};
+pub use filters::{
+    build_audio_channel_mix_filter, build_audio_eq_filter, build_audio_mix_filter,
+    build_audio_norm_filter, build_crossfade_filter, build_gapless_option,
+    build_replaygain_options, build_video_crop_filter, encode_bgra_frame,
+};
 
 const OBS_PAUSE: u64 = 1;
 const OBS_TIME_POS: u64 = 2;
@@ -179,6 +183,7 @@ impl<T: Clone> EventHub<T> {
 }
 
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)]
 enum EngineMessage {
     Command(PlaybackCommand),
     Shutdown,
@@ -416,6 +421,13 @@ struct EngineState {
     // --- Audio Visuals, Tags & Groups ---
     loaded_source: Option<MediaSource>,
     analysis: Option<crate::analysis::AnalysisControl>,
+    // --- Audiophile Engine ---
+    audio_channel_mix: AudioChannelMix,
+    // --- Subtitle Study Tools ---
+    last_external_subtitle: Option<std::path::PathBuf>,
+    // --- Video Crop, Export & Danmaku ---
+    video_crop: VideoCropMode,
+    auto_crop_pending: bool,
 }
 
 impl EngineState {
@@ -448,6 +460,13 @@ impl EngineState {
             // --- Audio Visuals, Tags & Groups ---
             loaded_source: None,
             analysis: None,
+            // --- Audiophile Engine ---
+            audio_channel_mix: config.audio.channel_mix,
+            // --- Subtitle Study Tools ---
+            last_external_subtitle: None,
+            // --- Video Crop, Export & Danmaku ---
+            video_crop: VideoCropMode::Off,
+            auto_crop_pending: false,
         }
     }
 }
@@ -553,9 +572,11 @@ fn configure_mpv(init: &MpvInitializer, config: &EngineConfig) -> Result<(), lib
     let subtitle_font = detect_subtitle_font(&subtitles.font);
     let scale = if subtitles.font_size > 0.0 {
         (subtitles.secondary_font_size / subtitles.font_size).clamp(0.1, 10.0)
+            * subtitles.secondary_scale
     } else {
-        1.0
+        subtitles.secondary_scale
     };
+    let scale = scale.clamp(0.0, 100.0);
     let mut options: Vec<(&str, String)> = vec![
         ("config", "no".to_string()),
         ("vo", "libmpv".to_string()),
@@ -604,6 +625,18 @@ fn configure_mpv(init: &MpvInitializer, config: &EngineConfig) -> Result<(), lib
         ("sub-font", subtitle_font),
         ("sub-font-size", format!("{:.1}", subtitles.font_size)),
         ("secondary-sub-scale", format!("{scale:.3}")),
+        // --- Subtitle Study Tools ---
+        ("secondary-sub-color", subtitles.secondary_color.clone()),
+        ("secondary-sub-pos", subtitles.secondary_pos.to_string()),
+        (
+            "secondary-sub-bold",
+            if subtitles.secondary_bold {
+                "yes"
+            } else {
+                "no"
+            }
+            .to_string(),
+        ),
         ("sub-scale", format!("{:.2}", subtitles.scale)),
         ("sub-pos", subtitles.pos.to_string()),
         ("sub-color", subtitles.color.clone()),
@@ -655,6 +688,12 @@ fn configure_mpv(init: &MpvInitializer, config: &EngineConfig) -> Result<(), lib
     {
         options.push(("audio-device", device.to_string()));
     }
+    // --- Audiophile Engine ---
+    options.extend(build_replaygain_options(
+        config.audio.replaygain_mode,
+        config.audio.replaygain_preamp_db,
+    ));
+    options.push(build_gapless_option(config.audio.gapless_audio_mode));
     options.extend(network_options(&config.network));
     for (name, value) in options {
         if init.set_option(name, value).is_err() {
@@ -816,6 +855,7 @@ fn engine_thread(
         .map(clamp_speed)
         .unwrap_or(state.speed);
     apply_audio_norm_filter(&mpv, state.audio_normalization, &event_hub);
+    apply_audio_channel_mix_filter(&mpv, state.audio_channel_mix, &event_hub);
     let initial_shaders: Vec<std::path::PathBuf> = config
         .video
         .active_shaders
@@ -867,6 +907,18 @@ fn engine_thread(
                 }
                 None => break,
             }
+        }
+
+        // 2b. Resolve auto-crop metadata into a concrete numeric crop filter.
+        // --- Video Crop, Export & Danmaku ---
+        if state.media_loaded
+            && state.has_video
+            && state.video_crop == VideoCropMode::AutoDetect
+            && state.auto_crop_pending
+            && filters::resolve_auto_crop(&mpv, &event_hub)
+        {
+            state.auto_crop_pending = false;
+            state.force_redraw = true;
         }
 
         // 3. Publish the in-flight PBO frame once its DMA grace period elapsed.

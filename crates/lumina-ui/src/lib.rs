@@ -20,10 +20,13 @@
 pub mod audio_view;
 pub mod context_menu;
 pub mod controls;
+// --- Video Crop, Export & Danmaku ---
+pub mod danmaku_overlay;
 pub mod i18n;
 pub mod keymap;
 // --- Audio Visuals, Tags & Groups ---
 pub mod library_groups;
+pub mod lyrics_bar;
 pub mod mini_player;
 pub mod modals;
 pub mod osd;
@@ -31,6 +34,8 @@ pub mod player;
 pub mod sidebar;
 pub mod stats_overlay;
 pub mod theme;
+// --- Subtitle Study Tools ---
+pub mod transcript_panel;
 pub mod video_canvas;
 // --- Audio Visuals, Tags & Groups ---
 pub mod visualizer_view;

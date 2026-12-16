@@ -98,6 +98,90 @@ pub(crate) fn render_playback_tab(
         })
         .collect::<Vec<_>>();
 
+    // --- Audiophile Engine ---
+    let replaygain_modes = ReplayGainMode::ALL
+        .into_iter()
+        .enumerate()
+        .map(|(index, mode)| {
+            let selected = settings.replaygain_mode == mode;
+            choice_button(
+                ("settings-replaygain-mode", index),
+                i18n::replaygain_label(locale, mode),
+                selected,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(Modal::Settings(settings)) = &mut this.modal {
+                    settings.replaygain_mode = mode;
+                }
+                cx.notify();
+            }))
+        })
+        .collect::<Vec<_>>();
+
+    let gapless_modes = GaplessAudioMode::ALL
+        .into_iter()
+        .enumerate()
+        .map(|(index, mode)| {
+            let selected = settings.gapless_audio_mode == mode;
+            choice_button(
+                ("settings-gapless-mode", index),
+                i18n::gapless_label(locale, mode),
+                selected,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(Modal::Settings(settings)) = &mut this.modal {
+                    settings.gapless_audio_mode = mode;
+                }
+                cx.notify();
+            }))
+        })
+        .collect::<Vec<_>>();
+
+    let channel_mix_modes = AudioChannelMix::ALL
+        .into_iter()
+        .enumerate()
+        .map(|(index, mix)| {
+            let selected = settings.channel_mix == mix;
+            choice_button(
+                ("settings-channel-mix", index),
+                i18n::channel_mix_label(locale, mix),
+                selected,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(Modal::Settings(settings)) = &mut this.modal {
+                    settings.channel_mix = mix;
+                }
+                cx.notify();
+            }))
+        })
+        .collect::<Vec<_>>();
+
+    let replaygain_preamp_stepper = render_audiophile_stepper(
+        "settings-replaygain-preamp",
+        settings.replaygain_preamp_db,
+        1.0,
+        -12.0,
+        12.0,
+        " dB",
+        palette,
+        cx,
+        |settings, value| settings.replaygain_preamp_db = value,
+    );
+    let crossfade_stepper = render_audiophile_stepper(
+        "settings-crossfade",
+        settings.crossfade_secs,
+        0.5,
+        0.0,
+        12.0,
+        " s",
+        palette,
+        cx,
+        |settings, value| settings.crossfade_secs = value,
+    );
+
     let repeat_modes = RepeatMode::ALL
         .into_iter()
         .enumerate()
@@ -429,6 +513,124 @@ pub(crate) fn render_playback_tab(
             })
             .collect::<Vec<_>>()
     };
+
+    // --- Profiles & Workflow ---
+    let starter_profile_chips = lumina_core::starter_templates()
+        .into_iter()
+        .enumerate()
+        .map(|(index, template)| {
+            let exists = settings
+                .profiles
+                .iter()
+                .any(|profile| profile.name.eq_ignore_ascii_case(&template.name));
+            let label = locale.fmt(Key::ProfileAddStarter, &[&template.name]);
+            choice_button(("settings-profile-starter", index), label, exists, palette).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    if let Some(Modal::Settings(settings)) = &mut this.modal
+                        && !settings
+                            .profiles
+                            .iter()
+                            .any(|profile| profile.name.eq_ignore_ascii_case(&template.name))
+                    {
+                        settings.profiles.push(template.clone());
+                    }
+                    cx.notify();
+                }),
+            )
+        })
+        .collect::<Vec<_>>();
+    let profile_rows = if settings.profiles.is_empty() {
+        vec![
+            div()
+                .text_size(px(11.))
+                .text_color(TEXT_MUTED)
+                .px(px(8.))
+                .py(px(4.))
+                .child(i18n::translate(locale, Key::ProfilesNone))
+                .into_any_element(),
+        ]
+    } else {
+        settings
+            .profiles
+            .iter()
+            .enumerate()
+            .map(|(index, profile)| {
+                let name = profile.name.clone();
+                let detail = if profile.is_manual_only() {
+                    i18n::translate(locale, Key::ProfileManualOnly).to_string()
+                } else {
+                    locale.fmt(
+                        Key::ProfileConditionsCount,
+                        &[&profile.specificity().to_string()],
+                    )
+                };
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(8.))
+                    .py(px(3.))
+                    .rounded_md()
+                    .bg(hsla(0.0, 0.0, 1.0, 0.05))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .text_size(px(11.5))
+                            .text_color(TEXT)
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(10.))
+                            .text_color(TEXT_MUTED)
+                            .child(detail),
+                    )
+                    .child(
+                        modal_button(
+                            ("settings-profile-remove", index),
+                            i18n::translate(locale, Key::ProfileRemove),
+                            false,
+                            palette,
+                        )
+                        .h(px(22.))
+                        .px(px(6.))
+                        .text_size(px(10.))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(Modal::Settings(settings)) = &mut this.modal
+                                && index < settings.profiles.len()
+                            {
+                                settings.profiles.remove(index);
+                            }
+                            cx.notify();
+                        })),
+                    )
+                    .into_any_element()
+            })
+            .collect::<Vec<_>>()
+    };
+    let hold_speed_chips = [1.25_f64, 1.5, 2.0, 2.5, 3.0, 4.0]
+        .into_iter()
+        .enumerate()
+        .map(|(index, preset)| {
+            let selected = (settings.hold_speed - preset).abs() < 0.005;
+            choice_button(
+                ("settings-hold-speed", index),
+                format_speed(preset),
+                selected,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(Modal::Settings(settings)) = &mut this.modal {
+                    settings.hold_speed = preset;
+                }
+                cx.notify();
+            }))
+        })
+        .collect::<Vec<_>>();
 
     div()
         .id("settings-panel-playback")
@@ -935,6 +1137,243 @@ pub(crate) fn render_playback_tab(
                         ),
                 )
                 .children(preset_rows),
+        )
+        // --- Audiophile Engine ---
+        .child(section_label(i18n::translate(locale, Key::ReplayGain)))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(replaygain_modes),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(TEXT)
+                        .child(i18n::translate(locale, Key::ReplayGainPreamp)),
+                )
+                .child(replaygain_preamp_stepper),
+        )
+        .child(section_label(i18n::translate(locale, Key::GaplessAudio)))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(gapless_modes),
+        )
+        .child(section_label(i18n::translate(locale, Key::AudioChannelMix)))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(channel_mix_modes),
+        )
+        .child(section_label(i18n::translate(locale, Key::AudioCrossfade)))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(TEXT_MUTED)
+                        .child(i18n::translate(locale, Key::AudioCrossfadeHint)),
+                )
+                .child(crossfade_stepper),
+        )
+        // --- Profiles & Workflow ---
+        .child(section_label(i18n::translate(locale, Key::Profiles)))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .py(px(2.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(TEXT)
+                                .child(i18n::translate(locale, Key::ProfilesAuto)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(TEXT_MUTED)
+                                .child(i18n::translate(locale, Key::ProfilesAutoHint)),
+                        ),
+                )
+                .child(
+                    Switch::new("settings-auto-profiles")
+                        .checked(settings.auto_profiles_enabled)
+                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                            if let Some(Modal::Settings(settings)) = &mut this.modal {
+                                settings.auto_profiles_enabled = *checked;
+                            }
+                            cx.notify();
+                        })),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .py(px(2.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(TEXT)
+                                .child(i18n::translate(locale, Key::SettingsHoldSpace2x)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(TEXT_MUTED)
+                                .child(i18n::translate(locale, Key::SettingsHoldSpace2xHint)),
+                        ),
+                )
+                .child(
+                    Switch::new("settings-hold-space")
+                        .checked(settings.hold_space_2x)
+                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                            if let Some(Modal::Settings(settings)) = &mut this.modal {
+                                settings.hold_space_2x = *checked;
+                            }
+                            cx.notify();
+                        })),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(TEXT_MUTED)
+                        .child(i18n::translate(locale, Key::SettingsHoldSpeed)),
+                )
+                .children(hold_speed_chips),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(TEXT)
+                        .child(i18n::translate(locale, Key::ProfilesStarters)),
+                )
+                .child(
+                    modal_button(
+                        "settings-profile-save-current",
+                        i18n::translate(locale, Key::ProfileSaveCurrent),
+                        false,
+                        palette,
+                    )
+                    .h(px(22.))
+                    .px(px(6.))
+                    .text_size(px(10.))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.open_save_profile_modal(window, cx);
+                    })),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .gap(px(4.))
+                .children(starter_profile_chips),
+        )
+        .child(div().flex().flex_col().gap(px(3.)).children(profile_rows))
+        .into_any_element()
+}
+
+// --- Audiophile Engine ---
+#[allow(clippy::too_many_arguments)]
+fn render_audiophile_stepper(
+    id: &'static str,
+    value: f32,
+    step: f32,
+    min: f32,
+    max: f32,
+    suffix: &'static str,
+    palette: UiPalette,
+    cx: &mut Context<PlayerView>,
+    apply: impl Fn(&mut SettingsModal, f32) + Copy + 'static,
+) -> AnyElement {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.))
+        .child(
+            modal_button((id, 0usize), "−", false, palette).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    if let Some(Modal::Settings(settings)) = &mut this.modal {
+                        apply(settings, (value - step).clamp(min, max));
+                    }
+                    cx.notify();
+                },
+            )),
+        )
+        .child(
+            div()
+                .w(px(62.))
+                .flex()
+                .justify_center()
+                .text_size(px(12.))
+                .text_color(palette.accent)
+                .child(format!("{value:+.1}{suffix}")),
+        )
+        .child(
+            modal_button((id, 1usize), "+", false, palette).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    if let Some(Modal::Settings(settings)) = &mut this.modal {
+                        apply(settings, (value + step).clamp(min, max));
+                    }
+                    cx.notify();
+                },
+            )),
         )
         .into_any_element()
 }

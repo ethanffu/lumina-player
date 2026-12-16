@@ -197,6 +197,21 @@ impl PlayerView {
                 .placeholder("zh,chs,chi,sc,en")
                 .default_value(config.subtitles.preferred_languages.clone())
         });
+        // --- Subtitle Study Tools ---
+        let opensubtitles_api_key_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(i18n::translate(
+                    locale,
+                    Key::SettingsOpenSubtitlesPlaceholder,
+                ))
+                .default_value(
+                    config
+                        .subtitles
+                        .opensubtitles_api_key
+                        .clone()
+                        .unwrap_or_default(),
+                )
+        });
         for input in [
             &ytdl_path_input,
             &proxy_input,
@@ -207,9 +222,21 @@ impl PlayerView {
             &chapter_skip_outro,
             &preferred_audio_input,
             &preferred_subtitle_input,
+            &opensubtitles_api_key_input,
         ] {
             subscriptions.push(cx.subscribe(input, |_this, _, _: &InputEvent, cx| cx.notify()));
         }
+        // --- Video Crop, Export & Danmaku ---
+        let danmaku_blocklist_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("spoiler, 剧透")
+                .default_value(config.danmaku.blocked_keywords.join(", "))
+        });
+        subscriptions.push(
+            cx.subscribe(&danmaku_blocklist_input, |_this, _, _: &InputEvent, cx| {
+                cx.notify()
+            }),
+        );
 
         let resolved = config.resolved_keybindings();
         let shortcut_inputs = ACTION_LABELS
@@ -238,6 +265,12 @@ impl PlayerView {
             preferred_audio_input,
             preferred_subtitle_input,
             audio_normalization: config.audio.normalization,
+            // --- Audiophile Engine ---
+            replaygain_mode: config.audio.replaygain_mode,
+            replaygain_preamp_db: config.audio.replaygain_preamp_db,
+            gapless_audio_mode: config.audio.gapless_audio_mode,
+            channel_mix: config.audio.channel_mix,
+            crossfade_secs: config.audio.crossfade_secs,
             resume_playback: config.resume_playback,
             seek_thumbnails: config.seek_thumbnails,
             repeat_mode: config.default_repeat_mode,
@@ -279,6 +312,25 @@ impl PlayerView {
             confirm_reset_stats: false,
             shortcut_inputs,
             _subscriptions: subscriptions,
+            // --- Subtitle Study Tools ---
+            subtitle_secondary_color: config.subtitles.secondary_color.clone(),
+            subtitle_secondary_pos: config.subtitles.secondary_pos,
+            subtitle_secondary_scale: config.subtitles.secondary_scale,
+            subtitle_secondary_bold: config.subtitles.secondary_bold,
+            opensubtitles_api_key_input,
+            // --- Video Crop, Export & Danmaku ---
+            danmaku_enabled: config.danmaku.enabled,
+            danmaku_auto_discover: config.danmaku.auto_discover,
+            danmaku_opacity: config.danmaku.opacity,
+            danmaku_font_scale: config.danmaku.font_scale,
+            danmaku_region: config.danmaku.region,
+            danmaku_scroll_duration: config.danmaku.scroll_duration_secs,
+            danmaku_blocklist_input,
+            // --- Profiles & Workflow ---
+            auto_profiles_enabled: config.auto_profiles_enabled,
+            profiles: config.profiles.clone(),
+            hold_space_2x: config.hold_space_2x,
+            hold_speed: config.hold_speed,
         })));
         window.focus(&self.modal_focus_handle, cx);
         cx.notify();
@@ -391,6 +443,12 @@ impl PlayerView {
         settings.discovered_shaders = discover_shader_files(&shaders_dir());
         settings.chapter_skip_mode = defaults.chapter_skip.mode;
         settings.audio_normalization = defaults.audio.normalization;
+        // --- Audiophile Engine ---
+        settings.replaygain_mode = defaults.audio.replaygain_mode;
+        settings.replaygain_preamp_db = defaults.audio.replaygain_preamp_db;
+        settings.gapless_audio_mode = defaults.audio.gapless_audio_mode;
+        settings.channel_mix = defaults.audio.channel_mix;
+        settings.crossfade_secs = defaults.audio.crossfade_secs;
         settings.resume_playback = defaults.resume_playback;
         settings.seek_thumbnails = defaults.seek_thumbnails;
         settings.repeat_mode = defaults.default_repeat_mode;
@@ -408,6 +466,11 @@ impl PlayerView {
         settings.subtitle_bg_opacity = defaults.subtitles.bg_opacity;
         settings.subtitle_bold = defaults.subtitles.bold;
         settings.subtitle_override_ass = defaults.subtitles.override_ass;
+        // --- Subtitle Study Tools ---
+        settings.subtitle_secondary_color = defaults.subtitles.secondary_color.clone();
+        settings.subtitle_secondary_pos = defaults.subtitles.secondary_pos;
+        settings.subtitle_secondary_scale = defaults.subtitles.secondary_scale;
+        settings.subtitle_secondary_bold = defaults.subtitles.secondary_bold;
         settings.screenshot_directory = defaults.screenshots.directory.clone();
         settings.screenshot_format = defaults.screenshots.format;
         settings.ytdl_enabled = defaults.network.ytdl_enabled;
@@ -423,6 +486,11 @@ impl PlayerView {
         // --- Audio Visuals, Tags & Groups ---
         settings.visualizer_mode = defaults.appearance.visualizer_mode;
         settings.dynamic_audio_backdrop = defaults.appearance.dynamic_audio_backdrop;
+        // --- Profiles & Workflow ---
+        settings.auto_profiles_enabled = defaults.auto_profiles_enabled;
+        settings.profiles = defaults.profiles.clone();
+        settings.hold_space_2x = defaults.hold_space_2x;
+        settings.hold_speed = defaults.hold_speed;
         settings.subtitle_font.update(cx, |state, cx| {
             state.set_value(defaults.subtitles.font.clone(), window, cx);
         });
@@ -474,11 +542,27 @@ impl PlayerView {
         settings.preferred_subtitle_input.update(cx, |state, cx| {
             state.set_value(defaults.subtitles.preferred_languages.clone(), window, cx);
         });
+        // --- Subtitle Study Tools ---
+        settings
+            .opensubtitles_api_key_input
+            .update(cx, |state, cx| {
+                state.set_value(String::new(), window, cx);
+            });
         let resolved = defaults.resolved_keybindings();
         for (action, _label, input) in &settings.shortcut_inputs {
             let chord = resolved.get(action).cloned().unwrap_or_default();
             input.update(cx, |state, cx| state.set_value(chord, window, cx));
         }
+        // --- Video Crop, Export & Danmaku ---
+        settings.danmaku_enabled = defaults.danmaku.enabled;
+        settings.danmaku_auto_discover = defaults.danmaku.auto_discover;
+        settings.danmaku_opacity = defaults.danmaku.opacity;
+        settings.danmaku_font_scale = defaults.danmaku.font_scale;
+        settings.danmaku_region = defaults.danmaku.region;
+        settings.danmaku_scroll_duration = defaults.danmaku.scroll_duration_secs;
+        settings.danmaku_blocklist_input.update(cx, |state, cx| {
+            state.set_value(defaults.danmaku.blocked_keywords.join(", "), window, cx);
+        });
         let next_locale = Locale::from_language(settings.language);
         if next_locale != locale {
             self.locale = next_locale;
@@ -542,6 +626,12 @@ impl PlayerView {
                     .value()
                     .to_string();
                 next.audio.normalization = settings.audio_normalization;
+                // --- Audiophile Engine ---
+                next.audio.replaygain_mode = settings.replaygain_mode;
+                next.audio.replaygain_preamp_db = settings.replaygain_preamp_db;
+                next.audio.gapless_audio_mode = settings.gapless_audio_mode;
+                next.audio.channel_mix = settings.channel_mix;
+                next.audio.crossfade_secs = settings.crossfade_secs;
                 next.resume_playback = settings.resume_playback;
                 next.seek_thumbnails = settings.seek_thumbnails;
                 next.default_repeat_mode = settings.repeat_mode;
@@ -560,6 +650,19 @@ impl PlayerView {
                 next.subtitles.bg_opacity = settings.subtitle_bg_opacity;
                 next.subtitles.bold = settings.subtitle_bold;
                 next.subtitles.override_ass = settings.subtitle_override_ass;
+                // --- Subtitle Study Tools ---
+                next.subtitles.secondary_color = settings.subtitle_secondary_color.clone();
+                next.subtitles.secondary_pos = settings.subtitle_secondary_pos;
+                next.subtitles.secondary_scale = settings.subtitle_secondary_scale;
+                next.subtitles.secondary_bold = settings.subtitle_secondary_bold;
+                let opensubtitles_key = settings
+                    .opensubtitles_api_key_input
+                    .read(cx)
+                    .value()
+                    .trim()
+                    .to_string();
+                next.subtitles.opensubtitles_api_key =
+                    (!opensubtitles_key.is_empty()).then_some(opensubtitles_key);
                 next.screenshots.directory = settings.screenshot_directory.clone();
                 next.screenshots.format = settings.screenshot_format;
                 next.keybindings = keybindings;
@@ -598,6 +701,26 @@ impl PlayerView {
                 // --- Audio Visuals, Tags & Groups ---
                 next.appearance.visualizer_mode = settings.visualizer_mode;
                 next.appearance.dynamic_audio_backdrop = settings.dynamic_audio_backdrop;
+                // --- Video Crop, Export & Danmaku ---
+                next.danmaku.enabled = settings.danmaku_enabled;
+                next.danmaku.auto_discover = settings.danmaku_auto_discover;
+                next.danmaku.opacity = settings.danmaku_opacity;
+                next.danmaku.font_scale = settings.danmaku_font_scale;
+                next.danmaku.region = settings.danmaku_region;
+                next.danmaku.scroll_duration_secs = settings.danmaku_scroll_duration;
+                next.danmaku.blocked_keywords = settings
+                    .danmaku_blocklist_input
+                    .read(cx)
+                    .value()
+                    .split(',')
+                    .map(|part| part.trim().to_string())
+                    .filter(|part| !part.is_empty())
+                    .collect();
+                // --- Profiles & Workflow ---
+                next.auto_profiles_enabled = settings.auto_profiles_enabled;
+                next.profiles = settings.profiles.clone();
+                next.hold_space_2x = settings.hold_space_2x;
+                next.hold_speed = settings.hold_speed;
             }
             error
         };
@@ -616,8 +739,11 @@ impl PlayerView {
                 keymap::register(cx, &config);
                 let software_shader_note =
                     !config.video.active_shaders.is_empty() && self.is_software_renderer();
+                // --- Video Crop, Export & Danmaku ---
+                let danmaku_enabled = config.danmaku.enabled;
                 self.close_modal(window, cx);
                 self.apply_and_show(events, cx);
+                self.refresh_danmaku_after_settings(danmaku_enabled, cx);
                 if software_shader_note {
                     self.osd.show(
                         i18n::translate(self.locale, Key::ShadersSoftwareNote),

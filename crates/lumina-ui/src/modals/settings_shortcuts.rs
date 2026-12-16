@@ -59,6 +59,17 @@ pub(crate) const ACTION_LABELS: &[(&str, &str)] = &[
     ("toggle_deband", "Toggle Debanding"),
     ("open_media_info", "Open Media Info"),
     ("skip_chapter", "Skip Intro / Outro Chapter"),
+    // --- Audiophile Engine ---
+    ("lyrics_offset_down", "Lyrics Offset Down"),
+    ("lyrics_offset_up", "Lyrics Offset Up"),
+    // --- Subtitle Study Tools ---
+    ("toggle_sentence_repeat", "Toggle Sentence Repeat"),
+    // --- Video Crop, Export & Danmaku ---
+    ("cycle_video_crop", "Cycle Video Crop"),
+    ("toggle_danmaku", "Toggle Danmaku"),
+    // --- Profiles & Workflow ---
+    ("cycle_profile", "Cycle Playback Profile"),
+    ("open_command_palette", "Command Palette"),
 ];
 
 pub(crate) fn render_shortcuts_tab(

@@ -50,12 +50,26 @@ pub const MIN_VIDEO_PAN: f64 = -1.0;
 pub const MAX_VIDEO_PAN: f64 = 1.0;
 /// Pan adjustment step used by menu controls.
 pub const VIDEO_PAN_STEP: f64 = 0.05;
-/// Center frequencies of the five-band audio equalizer, in Hz.
-pub const EQ_BAND_FREQS: [f32; 5] = [60.0, 230.0, 910.0, 3600.0, 14000.0];
+/// Center frequencies of the ten-band ISO audio equalizer, in Hz.
+pub const EQ_BAND_FREQS: [f32; 10] = [
+    31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0,
+];
+/// Legacy five-band equalizer center frequencies used by older configs.
+pub const LEGACY_EQ_BAND_FREQS: [f32; 5] = [60.0, 230.0, 910.0, 3600.0, 14000.0];
+/// Number of equalizer bands.
+pub const EQ_BAND_COUNT: usize = 10;
 /// Minimum equalizer band gain in dB.
 pub const EQ_MIN_GAIN_DB: f32 = -12.0;
 /// Maximum equalizer band gain in dB.
 pub const EQ_MAX_GAIN_DB: f32 = 12.0;
+/// Minimum ReplayGain preamp in dB.
+pub const MIN_REPLAYGAIN_PREAMP_DB: f32 = -12.0;
+/// Maximum ReplayGain preamp in dB.
+pub const MAX_REPLAYGAIN_PREAMP_DB: f32 = 12.0;
+/// Maximum crossfade duration in seconds.
+pub const MAX_CROSSFADE_SECS: f32 = 12.0;
+/// Crossfade duration step in seconds.
+pub const CROSSFADE_STEP_SECS: f32 = 0.5;
 
 /// Platform-neutral description of something that can be played.
 ///
@@ -636,6 +650,101 @@ pub fn clamp_video_pan(pan: f64) -> f64 {
     if rounded == 0.0 { 0.0 } else { rounded }
 }
 
+// --- Video Crop, Export & Danmaku ---
+
+/// How video black bars are cropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoCropMode {
+    #[default]
+    Off,
+    /// Detect black bars automatically with cropdetect and apply the result.
+    AutoDetect,
+    Ratio235,
+    Ratio169,
+    Ratio43,
+    /// Manual pixel crop (`w`, `h`, `x`, `y`).
+    Custom {
+        w: u32,
+        h: u32,
+        x: u32,
+        y: u32,
+    },
+}
+
+impl VideoCropMode {
+    /// Preset cycle used by the `cycle_video_crop` shortcut.
+    pub const CYCLE: [Self; 5] = [
+        Self::Off,
+        Self::AutoDetect,
+        Self::Ratio235,
+        Self::Ratio169,
+        Self::Ratio43,
+    ];
+
+    /// All ratio/preset modes shown in the Video menu.
+    pub const ALL: [Self; 5] = [
+        Self::Off,
+        Self::AutoDetect,
+        Self::Ratio235,
+        Self::Ratio169,
+        Self::Ratio43,
+    ];
+
+    /// Clamp custom pixel values into a safe range.
+    pub fn sanitized(self) -> Self {
+        match self {
+            Self::Custom { w, h, x, y } => Self::Custom {
+                w: w.clamp(1, 16_384),
+                h: h.clamp(1, 16_384),
+                x: x.min(16_384),
+                y: y.min(16_384),
+            },
+            other => other,
+        }
+    }
+
+    /// Next mode in the preset cycle (`Custom` resets to `Off`).
+    pub fn next(self) -> Self {
+        match self {
+            Self::Off => Self::AutoDetect,
+            Self::AutoDetect => Self::Ratio235,
+            Self::Ratio235 => Self::Ratio169,
+            Self::Ratio169 => Self::Ratio43,
+            Self::Ratio43 | Self::Custom { .. } => Self::Off,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::AutoDetect => "auto",
+            Self::Ratio235 => "2.35:1",
+            Self::Ratio169 => "16:9",
+            Self::Ratio43 => "4:3",
+            Self::Custom { .. } => "custom",
+        }
+    }
+
+    /// Human-readable label used in menus and OSD feedback.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::AutoDetect => "Auto",
+            Self::Ratio235 => "2.35:1",
+            Self::Ratio169 => "16:9",
+            Self::Ratio43 => "4:3",
+            Self::Custom { .. } => "Custom",
+        }
+    }
+}
+
+impl fmt::Display for VideoCropMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Deinterlacing mode applied via libmpv's `deinterlace` property.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -837,7 +946,7 @@ pub fn clamp_audio_delay(delay_secs: f64) -> f64 {
     (clamped * 100.0).round() / 100.0
 }
 
-/// Built-in five-band equalizer presets.
+/// Built-in ten-band equalizer presets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AudioEqPreset {
@@ -848,17 +957,21 @@ pub enum AudioEqPreset {
     Treble,
     Cinema,
     Rock,
+    Classical,
+    Electronic,
     Custom,
 }
 
 impl AudioEqPreset {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::Flat,
         Self::BassBoost,
         Self::Vocal,
         Self::Treble,
         Self::Cinema,
         Self::Rock,
+        Self::Classical,
+        Self::Electronic,
         Self::Custom,
     ];
 
@@ -870,31 +983,97 @@ impl AudioEqPreset {
             Self::Treble => "Treble",
             Self::Cinema => "Cinema",
             Self::Rock => "Rock",
+            Self::Classical => "Classical",
+            Self::Electronic => "Electronic",
             Self::Custom => "Custom",
         }
     }
 
-    /// Band gains in dB for `[60, 230, 910, 3600, 14000]` Hz.
-    pub fn bands(self) -> Option<[f32; 5]> {
+    /// Band gains in dB for the ten ISO bands (31 Hz .. 16 kHz).
+    pub fn bands(self) -> Option<[f32; 10]> {
         match self {
-            Self::Flat => Some([0.0; 5]),
-            Self::BassBoost => Some([6.0, 4.0, 0.0, -1.0, -2.0]),
-            Self::Vocal => Some([-2.0, 0.0, 3.0, 4.0, 1.0]),
-            Self::Treble => Some([-2.0, -1.0, 0.0, 3.0, 5.0]),
-            Self::Cinema => Some([3.0, 1.0, -1.0, 2.0, 4.0]),
-            Self::Rock => Some([4.0, 2.0, -1.0, 2.0, 4.0]),
+            Self::Flat => Some([0.0; 10]),
+            Self::BassBoost => Some([5.5, 5.0, 4.0, 2.5, 0.5, 0.0, -0.5, -1.0, -1.5, -2.0]),
+            Self::Vocal => Some([-2.0, -1.5, -0.5, 1.0, 3.0, 4.0, 2.5, 1.0, 0.0, -1.0]),
+            Self::Treble => Some([-2.0, -1.5, -1.0, -0.5, 0.0, 0.5, 1.5, 3.0, 4.5, 5.5]),
+            Self::Cinema => Some([3.0, 2.5, 2.0, 0.5, -1.0, -0.5, 1.5, 2.5, 3.0, 3.5]),
+            Self::Rock => Some([4.0, 3.5, 2.5, 1.0, -0.5, -0.5, 0.5, 2.0, 3.0, 3.5]),
+            Self::Classical => Some([3.0, 2.5, 1.5, 0.0, -1.0, -0.5, 0.0, 1.5, 2.5, 3.0]),
+            Self::Electronic => Some([5.0, 4.5, 3.5, 1.0, -1.0, 0.0, 1.5, 2.5, 3.5, 4.0]),
             Self::Custom => None,
         }
     }
 }
 
-/// Five-band audio equalizer state (session-scoped).
+fn default_eq_bands() -> [f32; 10] {
+    [0.0; 10]
+}
+
+/// Interpolate a legacy five-band equalizer curve onto the ten ISO bands.
+pub fn migrate_legacy_eq_bands(legacy: &[f32; 5]) -> [f32; 10] {
+    let mut out = [0.0f32; 10];
+    for (index, freq) in EQ_BAND_FREQS.iter().copied().enumerate() {
+        let mut value = legacy[0];
+        if freq <= LEGACY_EQ_BAND_FREQS[0] {
+            value = legacy[0];
+        } else if freq >= *LEGACY_EQ_BAND_FREQS.last().unwrap_or(&14000.0) {
+            value = legacy[4];
+        } else {
+            for pair in LEGACY_EQ_BAND_FREQS.windows(2).enumerate() {
+                let (left_freq, right_freq) = (pair.1[0], pair.1[1]);
+                if freq >= left_freq && freq <= right_freq {
+                    let a = left_freq.ln();
+                    let b = right_freq.ln();
+                    let t = if (b - a).abs() < 1e-6 {
+                        0.0
+                    } else {
+                        ((freq.ln() - a) / (b - a)).clamp(0.0, 1.0)
+                    };
+                    let left_gain = legacy[pair.0];
+                    let right_gain = legacy[pair.0 + 1];
+                    value = left_gain + (right_gain - left_gain) * t;
+                    break;
+                }
+            }
+        }
+        out[index] = clamp_eq_gain(value);
+    }
+    out
+}
+
+fn deserialize_eq_bands<'de, D>(deserializer: D) -> Result<[f32; 10], D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::Error as _;
+    let values = Vec::<f32>::deserialize(deserializer)?;
+    match values.len() {
+        10 => {
+            let mut bands = [0.0f32; 10];
+            bands.copy_from_slice(&values);
+            Ok(bands)
+        }
+        5 => {
+            let mut legacy = [0.0f32; 5];
+            legacy.copy_from_slice(&values);
+            Ok(migrate_legacy_eq_bands(&legacy))
+        }
+        other => Err(D::Error::invalid_length(
+            other,
+            &"an equalizer band array with 5 (legacy) or 10 values",
+        )),
+    }
+}
+
+/// Ten-band audio equalizer state (session-scoped).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AudioEqualizer {
     pub enabled: bool,
     pub preset: AudioEqPreset,
-    pub bands: [f32; 5],
+    #[serde(deserialize_with = "deserialize_eq_bands")]
+    #[serde(default = "default_eq_bands")]
+    pub bands: [f32; 10],
 }
 
 impl Default for AudioEqualizer {
@@ -902,7 +1081,7 @@ impl Default for AudioEqualizer {
         Self {
             enabled: false,
             preset: AudioEqPreset::Flat,
-            bands: [0.0; 5],
+            bands: default_eq_bands(),
         }
     }
 }
@@ -945,6 +1124,182 @@ pub fn clamp_eq_gain(gain: f32) -> f32 {
         return 0.0;
     }
     gain.clamp(EQ_MIN_GAIN_DB, EQ_MAX_GAIN_DB)
+}
+
+// --- Audiophile Engine ---
+
+/// ReplayGain loudness adjustment mode (`replaygain` in libmpv).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplayGainMode {
+    #[default]
+    Off,
+    Track,
+    Album,
+}
+
+impl ReplayGainMode {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Track, Self::Album];
+
+    pub fn as_mpv_value(self) -> &'static str {
+        match self {
+            Self::Off => "no",
+            Self::Track => "track",
+            Self::Album => "album",
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Track => "track",
+            Self::Album => "album",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Track => "Track",
+            Self::Album => "Album",
+        }
+    }
+}
+
+impl fmt::Display for ReplayGainMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Gapless playback preference (`gapless-audio` in libmpv).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GaplessAudioMode {
+    Off,
+    #[default]
+    Weak,
+    On,
+}
+
+impl GaplessAudioMode {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Weak, Self::On];
+
+    pub fn as_mpv_value(self) -> &'static str {
+        match self {
+            Self::Off => "no",
+            Self::Weak => "weak",
+            Self::On => "yes",
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Weak => "weak",
+            Self::On => "on",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Weak => "Weak",
+            Self::On => "On",
+        }
+    }
+}
+
+impl fmt::Display for GaplessAudioMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Audio channel layout / downmix mode applied via `@lumina_mix`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioChannelMix {
+    #[default]
+    Auto,
+    StereoDownmix,
+    Mono,
+    NightMode,
+}
+
+impl AudioChannelMix {
+    pub const ALL: [Self; 4] = [Self::Auto, Self::StereoDownmix, Self::Mono, Self::NightMode];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::StereoDownmix => "stereo_downmix",
+            Self::Mono => "mono",
+            Self::NightMode => "night_mode",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::StereoDownmix => "Stereo Downmix",
+            Self::Mono => "Mono",
+            Self::NightMode => "Night Mode",
+        }
+    }
+}
+
+impl fmt::Display for AudioChannelMix {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// User-defined ten-band equalizer preset stored under `[[audio.eq_presets]]`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CustomEqPreset {
+    pub name: String,
+    #[serde(deserialize_with = "deserialize_eq_bands")]
+    #[serde(default = "default_eq_bands")]
+    pub bands: [f32; 10],
+}
+
+impl Default for CustomEqPreset {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            bands: default_eq_bands(),
+        }
+    }
+}
+
+impl CustomEqPreset {
+    pub fn clamped(mut self) -> Self {
+        self.name = self.name.trim().to_string();
+        for gain in &mut self.bands {
+            *gain = clamp_eq_gain(*gain);
+        }
+        self
+    }
+}
+
+/// Clamp ReplayGain preamp into `-12.0..=12.0` dB.
+pub fn clamp_replaygain_preamp_db(preamp_db: f32) -> f32 {
+    if !preamp_db.is_finite() {
+        return 0.0;
+    }
+    let clamped = preamp_db.clamp(MIN_REPLAYGAIN_PREAMP_DB, MAX_REPLAYGAIN_PREAMP_DB);
+    (clamped * 10.0).round() / 10.0
+}
+
+/// Clamp crossfade duration into `0.0..=12.0` seconds.
+pub fn clamp_crossfade_secs(secs: f32) -> f32 {
+    if !secs.is_finite() {
+        return 0.0;
+    }
+    let clamped = secs.clamp(0.0, MAX_CROSSFADE_SECS);
+    (clamped * 10.0).round() / 10.0
 }
 
 /// Metadata reported once a media file has been loaded.
@@ -1060,6 +1415,25 @@ pub enum PlaybackCommand {
         audio: String,
         subtitle: String,
     },
+    // --- Audiophile Engine ---
+    /// Configure ReplayGain mode (`replaygain`) and preamp (`replaygain-preamp`).
+    SetReplayGain {
+        mode: ReplayGainMode,
+        preamp_db: f32,
+    },
+    /// Configure gapless audio handling (`gapless-audio`).
+    SetGaplessAudio(GaplessAudioMode),
+    /// Configure the channel mix / night mode filter (`@lumina_mix`).
+    SetAudioChannelMix(AudioChannelMix),
+    /// Internal crossfade gain multiplier (`0.0..=1.0`) applied by the backend
+    /// via the `@lumina_crossfade` audio filter.
+    SetCrossfadeGain(f32),
+    // --- Subtitle Study Tools ---
+    /// Override the subtitle text codepage and reload external subtitles live.
+    SetSubtitleCodepage(String),
+    // --- Video Crop, Export & Danmaku ---
+    /// Apply or clear the labeled `@lumina_crop` video filter.
+    SetVideoCrop(VideoCropMode),
 }
 
 /// Events produced by a [`PlaybackBackend`].
@@ -1361,5 +1735,62 @@ mod tests {
             let back: AudioNormalization = serde_json::from_str(&json).unwrap();
             assert_eq!(back, mode);
         }
+    }
+
+    // --- Video Crop, Export & Danmaku ---
+    #[test]
+    fn video_crop_mode_cycle_sanitizes_and_round_trips() {
+        assert_eq!(VideoCropMode::Off.next(), VideoCropMode::AutoDetect);
+        assert_eq!(VideoCropMode::AutoDetect.next(), VideoCropMode::Ratio235);
+        assert_eq!(VideoCropMode::Ratio235.next(), VideoCropMode::Ratio169);
+        assert_eq!(VideoCropMode::Ratio169.next(), VideoCropMode::Ratio43);
+        assert_eq!(VideoCropMode::Ratio43.next(), VideoCropMode::Off);
+        assert_eq!(
+            VideoCropMode::Custom {
+                w: 160,
+                h: 90,
+                x: 0,
+                y: 0
+            }
+            .next(),
+            VideoCropMode::Off
+        );
+        assert_eq!(
+            VideoCropMode::Custom {
+                w: 0,
+                h: 99_999,
+                x: 99_999,
+                y: 0
+            }
+            .sanitized(),
+            VideoCropMode::Custom {
+                w: 1,
+                h: 16_384,
+                x: 16_384,
+                y: 0
+            }
+        );
+        for mode in VideoCropMode::ALL {
+            let json = serde_json::to_string(&mode).unwrap();
+            let back: VideoCropMode = serde_json::from_str(&json).unwrap();
+            assert_eq!(back, mode);
+        }
+        let custom = VideoCropMode::Custom {
+            w: 640,
+            h: 360,
+            x: 0,
+            y: 0,
+        };
+        let json = serde_json::to_string(&custom).unwrap();
+        assert_eq!(
+            serde_json::from_str::<VideoCropMode>(&json).unwrap(),
+            custom
+        );
+        let command = PlaybackCommand::SetVideoCrop(VideoCropMode::Ratio43);
+        let json = serde_json::to_string(&command).unwrap();
+        assert_eq!(
+            serde_json::from_str::<PlaybackCommand>(&json).unwrap(),
+            command
+        );
     }
 }

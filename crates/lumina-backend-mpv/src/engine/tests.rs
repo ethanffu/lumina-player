@@ -4,7 +4,7 @@ use super::filters::{
 };
 use super::*;
 use crate::frame::VideoFrame;
-use lumina_core::{MediaSource, SubtitleConfig};
+use lumina_core::{MediaSource, SubtitleConfig, VideoCropMode};
 
 #[test]
 fn subtitle_font_detection_returns_installed_font() {
@@ -50,24 +50,86 @@ fn audio_eq_filter_builds_labeled_lavfi_only_when_active() {
     let mut eq = AudioEqualizer {
         enabled: false,
         preset: lumina_core::AudioEqPreset::BassBoost,
-        bands: [6.0, 4.0, 0.0, -1.0, -2.0],
+        bands: [5.5, 5.0, 4.0, 2.5, 0.5, 0.0, -0.5, -1.0, -1.5, -2.0],
     };
     assert_eq!(build_audio_eq_filter(&eq), None);
     eq.enabled = true;
     let filter = build_audio_eq_filter(&eq).expect("active filter");
     assert!(filter.starts_with("@lumina_eq:lavfi=["));
-    assert!(filter.contains("equalizer=f=60:t=q:w=1.4:g=6"));
-    assert!(filter.contains("equalizer=f=230:t=q:w=1.4:g=4"));
-    assert!(filter.contains("equalizer=f=3600:t=q:w=1.4:g=-1"));
-    assert!(!filter.contains("f=910"));
+    assert!(filter.contains("equalizer=f=31:t=q:w=1.4:g=5.5"));
+    assert!(filter.contains("equalizer=f=62:t=q:w=1.4:g=5"));
+    assert!(filter.contains("equalizer=f=4000:t=q:w=1.4:g=-1"));
+    assert!(filter.contains("equalizer=f=16000:t=q:w=1.4:g=-2"));
+    assert!(!filter.contains("f=1000"));
     assert!(filter.ends_with(']'));
 
     let flat = AudioEqualizer {
         enabled: true,
         preset: lumina_core::AudioEqPreset::Flat,
-        bands: [0.0; 5],
+        bands: [0.0; 10],
     };
     assert_eq!(build_audio_eq_filter(&flat), None);
+    assert_eq!(lumina_core::EQ_BAND_FREQS.len(), 10);
+    assert!(lumina_core::AudioEqPreset::Classical.bands().is_some());
+    assert!(lumina_core::AudioEqPreset::Electronic.bands().is_some());
+}
+
+#[test]
+fn audiophile_replaygain_gapless_mix_and_crossfade_builders() {
+    use lumina_core::{AudioChannelMix, GaplessAudioMode, ReplayGainMode};
+
+    assert_eq!(
+        build_replaygain_options(ReplayGainMode::Off, 0.0),
+        vec![
+            ("replaygain", "no".to_string()),
+            ("replaygain-preamp", "0.0".to_string())
+        ]
+    );
+    assert_eq!(
+        build_replaygain_options(ReplayGainMode::Track, 99.0),
+        vec![
+            ("replaygain", "track".to_string()),
+            ("replaygain-preamp", "12.0".to_string())
+        ]
+    );
+    assert_eq!(
+        build_replaygain_options(ReplayGainMode::Album, -99.0),
+        vec![
+            ("replaygain", "album".to_string()),
+            ("replaygain-preamp", "-12.0".to_string())
+        ]
+    );
+    assert_eq!(
+        build_gapless_option(GaplessAudioMode::Off),
+        ("gapless-audio", "no".to_string())
+    );
+    assert_eq!(
+        build_gapless_option(GaplessAudioMode::Weak),
+        ("gapless-audio", "weak".to_string())
+    );
+    assert_eq!(
+        build_gapless_option(GaplessAudioMode::On),
+        ("gapless-audio", "yes".to_string())
+    );
+    assert_eq!(build_audio_channel_mix_filter(AudioChannelMix::Auto), None);
+    for mix in [
+        AudioChannelMix::StereoDownmix,
+        AudioChannelMix::Mono,
+        AudioChannelMix::NightMode,
+    ] {
+        let filter = build_audio_channel_mix_filter(mix).expect("mix filter");
+        assert!(filter.starts_with("@lumina_mix:lavfi=["));
+        assert!(filter.ends_with(']'));
+    }
+    assert_eq!(
+        build_audio_channel_mix_filter(AudioChannelMix::StereoDownmix),
+        build_audio_mix_filter(AudioChannelMix::StereoDownmix)
+    );
+    assert_eq!(build_crossfade_filter(1.0), None);
+    assert_eq!(build_crossfade_filter(2.0), None);
+    let half = build_crossfade_filter(0.5).unwrap();
+    assert!(half.starts_with("@lumina_crossfade:lavfi=[volume="));
+    assert!(half.contains("0.500"));
 }
 
 #[test]
@@ -171,4 +233,53 @@ fn engine_config_from_config_copies_phase6_preferences() {
     assert_eq!(engine.video.active_shaders, vec!["/tmp/a.glsl"]);
     assert_eq!(engine.audio.preferred_languages, "ja,en");
     assert_eq!(engine.subtitles.preferred_languages, "zh,en");
+}
+
+// --- Video Crop, Export & Danmaku ---
+
+#[test]
+fn video_crop_filter_generation_and_composition_labels() {
+    assert_eq!(build_video_crop_filter(VideoCropMode::Off), None);
+
+    let auto = build_video_crop_filter(VideoCropMode::AutoDetect).unwrap();
+    assert!(auto.starts_with("@lumina_crop:lavfi=[cropdetect="));
+    assert!(auto.contains("limit=24"));
+    assert!(auto.contains("round=2"));
+
+    let ratio235 = build_video_crop_filter(VideoCropMode::Ratio235).unwrap();
+    assert!(ratio235.starts_with("@lumina_crop:lavfi=[crop="));
+    assert!(ratio235.contains("235/100"));
+    assert!(ratio235.contains("iw-ow"));
+    assert!(ratio235.contains("ih-oh"));
+
+    let ratio169 = build_video_crop_filter(VideoCropMode::Ratio169).unwrap();
+    assert!(ratio169.contains("16/9"));
+    assert!(ratio169.contains("9/16"));
+    let ratio43 = build_video_crop_filter(VideoCropMode::Ratio43).unwrap();
+    assert!(ratio43.contains("4/3"));
+    assert!(ratio43.contains("3/4"));
+
+    let custom = build_video_crop_filter(VideoCropMode::Custom {
+        w: 1280,
+        h: 720,
+        x: 0,
+        y: 140,
+    })
+    .unwrap();
+    assert_eq!(custom, "@lumina_crop:lavfi=[crop=w=1280:h=720:x=0:y=140]");
+    let zero = build_video_crop_filter(VideoCropMode::Custom {
+        w: 0,
+        h: 0,
+        x: 0,
+        y: 0,
+    })
+    .unwrap();
+    assert!(zero.contains("w=1:h=1"));
+
+    // Crop is a labeled vf filter alongside independent flip labels.
+    for filter in [auto, ratio235, ratio169, ratio43, custom] {
+        assert!(filter.starts_with("@lumina_crop:"));
+        assert_ne!(filter, "@lumina_hflip:hflip");
+        assert_ne!(filter, "@lumina_vflip:vflip");
+    }
 }

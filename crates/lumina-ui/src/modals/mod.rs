@@ -19,12 +19,15 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::switch::Switch;
 use lumina_core::backend::SPEED_PRESETS;
 use lumina_core::config::{ScreenshotConfig, default_keybindings, screenshot_dir};
+// --- Profiles & Workflow ---
+use lumina_core::PlaybackProfile;
 use lumina_core::{
-    AccentColor, AppThemeMode, AudioNormalization, ChapterSkipConfig, Config, DeinterlaceMode,
-    GlobalSearchHit, GlobalSearchKind, HwDecMode, Language, MediaSource, NetworkConfig, RepeatMode,
-    ScreenshotFormat, ShaderPreset, SkipChapterMode, StreamQuality, ToneMappingMode,
-    detect_ytdl_binary, discover_shader_files, format_duration, format_speed, is_shader_path,
-    parse_custom_headers, resolve_ytdl_playlist, shaders_dir,
+    AccentColor, AppThemeMode, AudioChannelMix, AudioNormalization, ChapterSkipConfig, Config,
+    DeinterlaceMode, GaplessAudioMode, GlobalSearchHit, GlobalSearchKind, HwDecMode, Language,
+    MediaSource, NetworkConfig, RepeatMode, ReplayGainMode, ScreenshotFormat, ShaderPreset,
+    SkipChapterMode, StreamQuality, ToneMappingMode, detect_ytdl_binary, discover_shader_files,
+    format_duration, format_speed, is_shader_path, parse_custom_headers, resolve_ytdl_playlist,
+    shaders_dir,
 };
 
 use crate::i18n::{self, Key, Locale, quality_label, shortcut_label};
@@ -41,6 +44,8 @@ mod dialogs;
 // --- Audio Visuals, Tags & Groups ---
 use lumina_core::VisualizerMode;
 mod edit_tags;
+// --- Video Crop, Export & Danmaku ---
+mod export_clip;
 mod global_search;
 mod settings;
 mod settings_appearance;
@@ -49,6 +54,11 @@ mod settings_playback;
 mod settings_shortcuts;
 mod settings_stats;
 mod settings_subtitles;
+// --- Subtitle Study Tools ---
+mod subtitle_search;
+// --- Profiles & Workflow ---
+mod command_palette;
+mod save_profile;
 
 pub(crate) use dialogs::{
     render_bookmark_label, render_media_info, render_open_url, render_playlist_name,
@@ -56,6 +66,8 @@ pub(crate) use dialogs::{
 };
 // --- Audio Visuals, Tags & Groups ---
 pub(crate) use edit_tags::render_edit_tags;
+// --- Video Crop, Export & Danmaku ---
+pub(crate) use export_clip::{ExportClipModal, render_export_clip};
 pub(crate) use global_search::render_global_search;
 pub(crate) use settings::render_settings;
 pub(crate) use settings_appearance::render_appearance_tab;
@@ -64,6 +76,11 @@ pub(crate) use settings_playback::render_playback_tab;
 pub(crate) use settings_shortcuts::{ACTION_LABELS, render_shortcuts_tab};
 pub(crate) use settings_stats::render_stats_tab;
 pub(crate) use settings_subtitles::render_subtitles_tab;
+// --- Subtitle Study Tools ---
+pub(crate) use subtitle_search::{SubtitleSearchModal, render_subtitle_search};
+// --- Profiles & Workflow ---
+pub(crate) use command_palette::{CommandPaletteModal, render_command_palette};
+pub(crate) use save_profile::{SaveProfileModal, render_save_profile};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PlaylistNamePurpose {
@@ -117,6 +134,12 @@ pub(crate) struct SettingsModal {
     pub preferred_audio_input: Entity<InputState>,
     pub preferred_subtitle_input: Entity<InputState>,
     pub audio_normalization: AudioNormalization,
+    // --- Audiophile Engine ---
+    pub replaygain_mode: ReplayGainMode,
+    pub replaygain_preamp_db: f32,
+    pub gapless_audio_mode: GaplessAudioMode,
+    pub channel_mix: AudioChannelMix,
+    pub crossfade_secs: f32,
     pub resume_playback: bool,
     pub seek_thumbnails: bool,
     pub repeat_mode: RepeatMode,
@@ -161,6 +184,25 @@ pub(crate) struct SettingsModal {
     pub confirm_reset_stats: bool,
     pub shortcut_inputs: Vec<(String, String, Entity<InputState>)>,
     pub _subscriptions: Vec<Subscription>,
+    // --- Subtitle Study Tools ---
+    pub subtitle_secondary_color: String,
+    pub subtitle_secondary_pos: u8,
+    pub subtitle_secondary_scale: f32,
+    pub subtitle_secondary_bold: bool,
+    pub opensubtitles_api_key_input: Entity<InputState>,
+    // --- Video Crop, Export & Danmaku ---
+    pub danmaku_enabled: bool,
+    pub danmaku_auto_discover: bool,
+    pub danmaku_opacity: f32,
+    pub danmaku_font_scale: f32,
+    pub danmaku_region: lumina_core::DanmakuRegion,
+    pub danmaku_scroll_duration: f64,
+    pub danmaku_blocklist_input: Entity<InputState>,
+    // --- Profiles & Workflow ---
+    pub auto_profiles_enabled: bool,
+    pub profiles: Vec<PlaybackProfile>,
+    pub hold_space_2x: bool,
+    pub hold_speed: f64,
 }
 
 pub(crate) struct GlobalSearchModal {
@@ -202,6 +244,13 @@ pub(crate) enum ModalKind {
     SaveShaderPreset(SaveShaderPresetModal),
     // --- Audio Visuals, Tags & Groups ---
     EditAudioTags(Box<EditTagsModal>),
+    // --- Subtitle Study Tools ---
+    SubtitleSearch(SubtitleSearchModal),
+    // --- Video Crop, Export & Danmaku ---
+    ExportClip(ExportClipModal),
+    // --- Profiles & Workflow ---
+    CommandPalette(CommandPaletteModal),
+    SaveProfile(SaveProfileModal),
 }
 
 pub(crate) type Modal = ModalKind;
@@ -417,6 +466,13 @@ pub(crate) fn render_modal(view: &PlayerView, cx: &mut Context<PlayerView>) -> O
         Modal::SaveShaderPreset(modal) => render_save_shader_preset(view, modal, cx),
         // --- Audio Visuals, Tags & Groups ---
         Modal::EditAudioTags(modal) => render_edit_tags(view, modal, cx),
+        // --- Subtitle Study Tools ---
+        Modal::SubtitleSearch(modal) => render_subtitle_search(view, modal, cx),
+        // --- Video Crop, Export & Danmaku ---
+        Modal::ExportClip(modal) => render_export_clip(view, modal, cx),
+        // --- Profiles & Workflow ---
+        Modal::CommandPalette(modal) => render_command_palette(view, modal, cx),
+        Modal::SaveProfile(modal) => render_save_profile(view, modal, cx),
     };
     let overlay = div()
         .id("lumina-modal-overlay")
@@ -448,6 +504,14 @@ pub(crate) fn render_modal(view: &PlayerView, cx: &mut Context<PlayerView>) -> O
 impl PlayerView {
     pub(crate) fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let was_settings = matches!(self.modal, Some(Modal::Settings(_)));
+        // --- Video Crop, Export & Danmaku ---
+        if let Some(Modal::ExportClip(modal)) = self.modal.as_ref() {
+            if modal.exporting {
+                modal
+                    .cancel
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
         if self.modal.take().is_some() {
             if was_settings {
                 let saved_locale =

@@ -17,7 +17,7 @@ pub use controller::{ControllerEvent, PlaybackController};
 pub use player_state::{PlayerState, StateEffect};
 pub use snapshot::{
     GlobalSearchHit, GlobalSearchKind, PlayerSnapshot, SleepTimerAction, SleepTimerMode,
-    SleepTimerSnapshot, format_speed, resume_decision,
+    SleepTimerSnapshot, crossfade_gain, format_speed, resume_decision,
 };
 
 /// Positions inside the first 5 seconds are never treated as resumable.

@@ -62,6 +62,8 @@ pub enum SidebarTab {
     Favorites,
     Saved,
     History,
+    // --- Subtitle Study Tools ---
+    Transcript,
 }
 
 struct SidebarPalette {
@@ -1692,6 +1694,8 @@ pub fn render_sidebar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyEle
         .flex_row()
         .items_center()
         .gap(px(2.))
+        // --- Subtitle Study Tools ---
+        .flex_wrap()
         .child(tab_button(
             "sidebar-tab-playlist",
             i18n::translate(locale, Key::Playlist),
@@ -1746,6 +1750,18 @@ pub fn render_sidebar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyEle
                 cx.stop_propagation();
                 this.set_sidebar_tab(SidebarTab::History, cx);
             }),
+        ))
+        // --- Subtitle Study Tools ---
+        .child(tab_button(
+            "sidebar-tab-transcript",
+            i18n::translate(locale, Key::Transcript),
+            IconName::FileText,
+            tab == SidebarTab::Transcript,
+            &colors,
+            cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.set_sidebar_tab(SidebarTab::Transcript, cx);
+            }),
         ));
 
     let close = small_action(
@@ -1765,6 +1781,8 @@ pub fn render_sidebar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyEle
         SidebarTab::Favorites => render_favorites_tab(view, &colors, cx),
         SidebarTab::Saved => render_saved_tab(view, &colors, cx),
         SidebarTab::History => render_history_tab(view, &colors, cx),
+        // --- Subtitle Study Tools ---
+        SidebarTab::Transcript => crate::transcript_panel::render_transcript_tab(view, cx),
     };
 
     div()

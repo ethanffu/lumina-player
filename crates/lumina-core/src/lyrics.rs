@@ -5,6 +5,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::backend::CoreError;
+
 /// A single lyric line. Synced lines carry a timestamp in seconds.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LyricLine {
@@ -28,6 +30,8 @@ pub struct Lyrics {
     pub offset_secs: f64,
     pub synced: bool,
     pub source: LyricsSource,
+    /// Path of the backing `.lrc` file when loaded from disk or fetched.
+    pub source_path: Option<PathBuf>,
 }
 
 impl Lyrics {
@@ -45,6 +49,123 @@ impl Lyrics {
             .partition_point(|line| line.time_secs <= target + 1e-6);
         if count == 0 { None } else { Some(count - 1) }
     }
+
+    /// Adjust the live lyric offset by `delta_secs` (positive delays lyrics).
+    pub fn adjust_offset(&mut self, delta_secs: f64) {
+        if !delta_secs.is_finite() {
+            return;
+        }
+        let next = self.offset_secs + delta_secs;
+        if next.is_finite() {
+            self.offset_secs = (next * 1000.0).round() / 1000.0;
+        }
+    }
+
+    /// Reset the live lyric offset to zero.
+    pub fn reset_offset(&mut self) {
+        self.offset_secs = 0.0;
+    }
+
+    /// Return LRC content with its `[offset:]` tag updated to match
+    /// `self.offset_secs` (milliseconds, replacing any existing tag).
+    pub fn update_lrc_offset_tag(&self, raw: &str) -> String {
+        update_lrc_offset_tag(raw, self.offset_secs)
+    }
+
+    /// Atomically write the current offset back to `source_path`.
+    pub fn save_lrc_offset(&self) -> Result<(), CoreError> {
+        let path = self.source_path.as_ref().ok_or_else(|| {
+            CoreError::InvalidInput("lyrics have no backing LRC file to save".to_string())
+        })?;
+        let bytes = std::fs::read(path)?;
+        let raw = decode_lyrics_bytes(&bytes);
+        let updated = self.update_lrc_offset_tag(&raw);
+        write_atomic(path, updated.as_bytes())
+    }
+}
+
+/// Rewrite or insert the LRC `[offset:ms]` metadata tag in `raw`.
+pub fn update_lrc_offset_tag(raw: &str, offset_secs: f64) -> String {
+    let offset = if offset_secs.is_finite() {
+        offset_secs
+    } else {
+        0.0
+    };
+    let millis = (offset * 1000.0).round() as i64;
+    let tag = if millis == 0 {
+        "[offset:0]".to_string()
+    } else {
+        format!("[offset:{millis:+}]")
+    };
+    if raw.is_empty() {
+        return format!("{tag}\n");
+    }
+    let mut lines = Vec::new();
+    let mut replaced = false;
+    for line in raw.lines() {
+        let trimmed = line.trim_start();
+        if !replaced && let Some(after_open) = trimmed.strip_prefix('[') {
+            if let Some(end) = after_open.find(']') {
+                let tag_body = &after_open[..end];
+                if let Some((key, _)) = tag_body.split_once(':')
+                    && key.trim().eq_ignore_ascii_case("offset")
+                {
+                    let indent = &line[..line.len() - trimmed.len()];
+                    let remainder = &after_open[end + 1..];
+                    lines.push(format!("{indent}{tag}{remainder}"));
+                    replaced = true;
+                    continue;
+                }
+            }
+        }
+        lines.push(line.to_string());
+    }
+    if !replaced {
+        lines.insert(0, tag);
+    }
+    let mut out = lines.join("\n");
+    if raw.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
+/// Write bytes atomically via a sibling temporary file + rename.
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
+    use std::io::Write as _;
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "lyrics.lrc".to_string());
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let temp = parent.join(format!(".{file_name}.{}.{}.tmp", std::process::id(), nonce));
+    let write_result = (|| -> std::io::Result<()> {
+        let mut file = std::fs::File::create(&temp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_result {
+        let _ = std::fs::remove_file(&temp);
+        return Err(err.into());
+    }
+    if let Err(err) = std::fs::rename(&temp, path) {
+        let _ = std::fs::remove_file(&temp);
+        // Fallback for filesystems where rename over an existing file fails.
+        if let Err(write_err) = std::fs::write(path, bytes) {
+            return Err(CoreError::Io(write_err));
+        }
+        tracing::debug!(%err, path = %path.display(), "atomic rename failed; wrote in place");
+    }
+    Ok(())
 }
 
 /// Decode raw lyric bytes, handling UTF-8 BOM, UTF-16 LE/BE BOM, strict UTF-8
@@ -246,6 +367,7 @@ pub fn parse_lrc(raw: &str, source: LyricsSource) -> Option<Lyrics> {
             offset_secs,
             synced: true,
             source,
+            source_path: None,
         });
     }
 
@@ -265,6 +387,7 @@ pub fn parse_lrc(raw: &str, source: LyricsSource) -> Option<Lyrics> {
         offset_secs,
         synced: false,
         source,
+        source_path: None,
     })
 }
 
@@ -299,7 +422,19 @@ pub fn load_lyrics_for_audio(path: &Path, embedded: Option<&str>) -> Option<Lyri
         && let Ok(bytes) = std::fs::read(&sidecar)
     {
         let raw = decode_lyrics_bytes(&bytes);
-        if let Some(lyrics) = parse_lrc(&raw, LyricsSource::SidecarFile) {
+        if let Some(mut lyrics) = parse_lrc(&raw, LyricsSource::SidecarFile) {
+            lyrics.source_path = Some(sidecar);
+            return Some(lyrics);
+        }
+    }
+    // Check the online-lyrics cache (`$XDG_DATA_HOME/lumina-player/lyrics-cache`).
+    let cached = crate::lyrics_online::lyrics_cache_path_for_audio(path);
+    if cached.is_file()
+        && let Ok(bytes) = std::fs::read(&cached)
+    {
+        let raw = decode_lyrics_bytes(&bytes);
+        if let Some(mut lyrics) = parse_lrc(&raw, LyricsSource::SidecarFile) {
+            lyrics.source_path = Some(cached);
             return Some(lyrics);
         }
     }
@@ -384,6 +519,55 @@ mod tests {
     }
 
     #[test]
+    fn offset_tuning_updates_tag_and_saves_atomically() {
+        let dir = tempfile::tempdir().unwrap();
+        let lrc = dir.path().join("song.lrc");
+        let raw = "[ti:Song]\n[offset:+100]\n[00:01.00]Line\n";
+        std::fs::write(&lrc, raw).unwrap();
+        let mut lyrics = parse_lrc(raw, LyricsSource::SidecarFile).unwrap();
+        lyrics.source_path = Some(lrc.clone());
+        assert_eq!(lyrics.offset_secs, 0.1);
+
+        lyrics.adjust_offset(0.5);
+        assert!((lyrics.offset_secs - 0.6).abs() < 1e-9);
+        let updated = lyrics.update_lrc_offset_tag(raw);
+        assert!(updated.contains("[offset:+600]"));
+        assert!(!updated.contains("[offset:+100]"));
+        assert!(updated.contains("[00:01.00]Line"));
+
+        lyrics.reset_offset();
+        assert_eq!(lyrics.offset_secs, 0.0);
+        assert_eq!(
+            lyrics.update_lrc_offset_tag(&updated),
+            "[ti:Song]\n[offset:0]\n[00:01.00]Line\n"
+        );
+
+        // Insert a tag when none exists, and format negative offsets.
+        lyrics.adjust_offset(-0.25);
+        let inserted = lyrics.update_lrc_offset_tag("[00:01.00]Line\n");
+        assert_eq!(inserted, "[offset:-250]\n[00:01.00]Line\n");
+        lyrics.save_lrc_offset().unwrap();
+        let saved = std::fs::read_to_string(&lrc).unwrap();
+        assert_eq!(saved, "[ti:Song]\n[offset:-250]\n[00:01.00]Line\n");
+        let reparsed = parse_lrc(&saved, LyricsSource::SidecarFile).unwrap();
+        assert!((reparsed.offset_secs + 0.25).abs() < 1e-9);
+        // Atomic write leaves no temporary files behind.
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "temporary files left behind: {leftovers:?}"
+        );
+
+        let mut unsaved = parse_lrc("[00:01.00]x", LyricsSource::EmbeddedTag).unwrap();
+        unsaved.source_path = None;
+        assert!(unsaved.save_lrc_offset().is_err());
+    }
+
+    #[test]
     fn decode_handles_utf8_bom_utf16_and_gb18030() {
         let utf8 = b"hello";
         assert_eq!(decode_lyrics_bytes(utf8), "hello");
@@ -412,6 +596,7 @@ mod tests {
 
         let lyrics = load_lyrics_for_audio(&audio, Some("[00:01.00]Embedded line")).unwrap();
         assert_eq!(lyrics.source, LyricsSource::SidecarFile);
+        assert_eq!(lyrics.source_path.as_deref(), Some(lrc.as_path()));
         assert_eq!(lyrics.lines[0].text, "Sidecar line");
 
         let dir2 = tempfile::tempdir().unwrap();
