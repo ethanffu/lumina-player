@@ -266,6 +266,7 @@ impl PlayerView {
         if self.library_query_signature.as_deref() != Some(signature.as_str()) {
             self.library_query_signature = Some(signature);
             self.library_page_limit = LIBRARY_PAGE_SIZE;
+            self.library_grid.note_filter_changed();
         }
         let (tags, watched_uris, progress, item_tags) = {
             let db = self.controller.db();

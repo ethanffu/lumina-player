@@ -120,6 +120,7 @@ pub enum SidebarTab {
     Transcript,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct SidebarPalette {
     pub(crate) bg: Hsla,
     pub(crate) fg: Hsla,

@@ -10,10 +10,11 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Cursor;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -21,7 +22,7 @@ use crossbeam_channel::{Receiver, Sender, TryRecvError, unbounded};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, ClickEvent, Context, FontWeight, IntoElement, ParentElement, RenderImage,
-    StatefulInteractiveElement, Styled, Window, div, hsla, img, px, relative,
+    StatefulInteractiveElement, Styled, Window, div, hsla, img, px, relative, uniform_list,
 };
 use gpui_component::Sizable;
 use gpui_component::input::Input;
@@ -44,6 +45,9 @@ pub const GRID_THUMBNAIL_LRU_CAPACITY: usize = 24;
 pub const MAX_GRID_THUMBNAIL_REQUESTS: usize = GRID_THUMBNAIL_LRU_CAPACITY;
 /// Maximum files kept in the on-disk thumbnail cache.
 pub const GRID_THUMBNAIL_DISK_CACHE_LIMIT: usize = 512;
+/// Extra rows above and below the visible viewport whose thumbnails are
+/// prefetched within `MAX_GRID_THUMBNAIL_REQUESTS`.
+pub const GRID_THUMBNAIL_PREFETCH_ROWS: usize = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LibraryViewMode {
@@ -222,14 +226,16 @@ struct GridThumbnailWorker {
 }
 
 impl GridThumbnailWorker {
-    fn start() -> Self {
+    fn start(current_generation: Arc<AtomicU64>) -> Self {
         let (request_tx, request_rx) = unbounded::<ThumbRequest>();
         let (result_tx, result_rx) = unbounded::<GridThumbnailResult>();
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = cancel.clone();
         let thread = thread::Builder::new()
             .name("lumina-grid-thumbs".into())
-            .spawn(move || thumbnail_worker(request_rx, result_tx, worker_cancel))
+            .spawn(move || {
+                thumbnail_worker(request_rx, result_tx, worker_cancel, current_generation)
+            })
             .ok();
         Self {
             cancel,
@@ -277,9 +283,31 @@ enum ThumbnailProcessing {
     Ready(Option<ThumbnailPixels>),
 }
 
+struct ThumbnailTaskCancel<'a> {
+    cancel: &'a AtomicBool,
+    current_generation: &'a AtomicU64,
+    generation: u64,
+}
+
+impl<'a> ThumbnailTaskCancel<'a> {
+    fn new(cancel: &'a AtomicBool, current_generation: &'a AtomicU64, generation: u64) -> Self {
+        Self {
+            cancel,
+            current_generation,
+            generation,
+        }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
+            || self.generation != self.current_generation.load(Ordering::SeqCst)
+    }
+}
+
 fn run_thumbnail_loop(
     rx: Receiver<ThumbRequest>,
     cancel: &AtomicBool,
+    current_generation: &AtomicU64,
     mut process: impl FnMut(&ThumbRequest) -> ThumbnailProcessing,
     mut send_result: impl FnMut(GridThumbnailResult) -> bool,
 ) {
@@ -287,11 +315,20 @@ fn run_thumbnail_loop(
         if cancel.load(Ordering::SeqCst) {
             break;
         }
+        if request.generation != current_generation.load(Ordering::SeqCst) {
+            continue;
+        }
         let ThumbnailProcessing::Ready(pixels) = process(&request) else {
-            break;
+            if cancel.load(Ordering::SeqCst) {
+                break;
+            }
+            continue;
         };
         if cancel.load(Ordering::SeqCst) {
             break;
+        }
+        if request.generation != current_generation.load(Ordering::SeqCst) {
+            continue;
         }
         let result = GridThumbnailResult {
             uri: request.uri,
@@ -307,7 +344,7 @@ fn run_thumbnail_loop(
 fn wait_for_thumbnail_frame_impl<N, R>(
     expected_uri: &str,
     deadline: Instant,
-    cancel: &AtomicBool,
+    mut is_cancelled: impl FnMut() -> bool,
     poll_interval: Duration,
     mut now: N,
     mut recv_timeout: R,
@@ -317,7 +354,7 @@ where
     R: FnMut(Duration) -> Option<ThumbnailFrame>,
 {
     loop {
-        if cancel.load(Ordering::SeqCst) {
+        if is_cancelled() {
             return None;
         }
         let remaining = deadline.saturating_duration_since(now());
@@ -336,13 +373,13 @@ where
 fn wait_for_thumbnail_frame(
     expected_uri: &str,
     deadline: Instant,
-    cancel: &AtomicBool,
+    cancel: &ThumbnailTaskCancel<'_>,
     recv_timeout: impl FnMut(Duration) -> Option<ThumbnailFrame>,
 ) -> Option<ThumbnailFrame> {
     wait_for_thumbnail_frame_impl(
         expected_uri,
         deadline,
-        cancel,
+        || cancel.is_cancelled(),
         GRID_THUMBNAIL_POLL_INTERVAL,
         Instant::now,
         recv_timeout,
@@ -353,20 +390,20 @@ fn process_thumbnail_request(
     request: &ThumbRequest,
     cache_dir: &Path,
     video_service: &mut Option<ThumbnailService>,
-    cancel: &AtomicBool,
+    cancel: &ThumbnailTaskCancel<'_>,
 ) -> ThumbnailProcessing {
-    if cancel.load(Ordering::SeqCst) {
+    if cancel.is_cancelled() {
         return ThumbnailProcessing::Cancelled;
     }
     let cache_path = thumbnail_cache_path(cache_dir, &request.cache_key);
     let cached = std::fs::read(&cache_path).ok().and_then(|bytes| {
-        if cancel.load(Ordering::SeqCst) {
+        if cancel.is_cancelled() {
             None
         } else {
             decode_cached_png(&bytes)
         }
     });
-    if cancel.load(Ordering::SeqCst) {
+    if cancel.is_cancelled() {
         return ThumbnailProcessing::Cancelled;
     }
     let cache_hit = cached.is_some();
@@ -377,7 +414,7 @@ fn process_thumbnail_request(
             .ok()
             .flatten()
             .and_then(|artwork| {
-                if cancel.load(Ordering::SeqCst) {
+                if cancel.is_cancelled() {
                     return None;
                 }
                 let image = image::load_from_memory(&artwork.data).ok()?;
@@ -393,7 +430,7 @@ fn process_thumbnail_request(
                 })
             })
     } else {
-        if cancel.load(Ordering::SeqCst) {
+        if cancel.is_cancelled() {
             return ThumbnailProcessing::Cancelled;
         }
         let service = video_service.get_or_insert_with(ThumbnailService::new);
@@ -407,7 +444,7 @@ fn process_thumbnail_request(
                 service.recv_timeout(wait)
             })
         });
-        if cancel.load(Ordering::SeqCst) {
+        if cancel.is_cancelled() {
             return ThumbnailProcessing::Cancelled;
         }
         frame.and_then(|frame| {
@@ -421,13 +458,13 @@ fn process_thumbnail_request(
             })
         })
     };
-    if cancel.load(Ordering::SeqCst) {
+    if cancel.is_cancelled() {
         return ThumbnailProcessing::Cancelled;
     }
     if !cache_hit && let Some(pixels) = &pixels {
         store_disk_thumbnail(cache_dir, &request.cache_key, pixels);
     }
-    if cancel.load(Ordering::SeqCst) {
+    if cancel.is_cancelled() {
         return ThumbnailProcessing::Cancelled;
     }
     ThumbnailProcessing::Ready(pixels)
@@ -437,13 +474,19 @@ fn thumbnail_worker(
     rx: Receiver<ThumbRequest>,
     tx: Sender<GridThumbnailResult>,
     cancel: Arc<AtomicBool>,
+    current_generation: Arc<AtomicU64>,
 ) {
     let cache_dir = thumb_cache_dir();
     let mut video_service: Option<ThumbnailService> = None;
     run_thumbnail_loop(
         rx,
         &cancel,
-        |request| process_thumbnail_request(request, &cache_dir, &mut video_service, &cancel),
+        &current_generation,
+        |request| {
+            let task_cancel =
+                ThumbnailTaskCancel::new(&cancel, &current_generation, request.generation);
+            process_thumbnail_request(request, &cache_dir, &mut video_service, &task_cancel)
+        },
         |result| tx.send(result).is_ok(),
     );
     if let Some(service) = video_service {
@@ -513,6 +556,58 @@ impl ThumbnailLru {
     }
 }
 
+fn grid_row_count(item_count: usize) -> usize {
+    item_count.div_ceil(2)
+}
+
+/// Ordered item indices to request for a grid viewport. Visible rows come
+/// first, followed by up to `GRID_THUMBNAIL_PREFETCH_ROWS` rows above/below
+/// (nearest rows first), with the total capped at
+/// `MAX_GRID_THUMBNAIL_REQUESTS`.
+fn grid_request_indices(item_count: usize, visible_rows: Range<usize>) -> Vec<usize> {
+    if item_count == 0 {
+        return Vec::new();
+    }
+    let row_count = grid_row_count(item_count);
+    let mut row_start = visible_rows.start.min(row_count);
+    let mut row_end = visible_rows.end.min(row_count);
+    if row_start >= row_end {
+        row_start = 0;
+        row_end = 1.min(row_count);
+    }
+
+    let mut indices = Vec::with_capacity(MAX_GRID_THUMBNAIL_REQUESTS);
+    let visible_item_start = row_start * 2;
+    let visible_item_end = (row_end * 2).min(item_count);
+    for index in visible_item_start..visible_item_end {
+        if indices.len() >= MAX_GRID_THUMBNAIL_REQUESTS {
+            return indices;
+        }
+        indices.push(index);
+    }
+
+    let above_start = row_start.saturating_sub(GRID_THUMBNAIL_PREFETCH_ROWS);
+    for row in (above_start..row_start).rev() {
+        for index in row * 2..((row + 1) * 2).min(item_count) {
+            if indices.len() >= MAX_GRID_THUMBNAIL_REQUESTS {
+                return indices;
+            }
+            indices.push(index);
+        }
+    }
+
+    let below_end = (row_end + GRID_THUMBNAIL_PREFETCH_ROWS).min(row_count);
+    for row in row_end..below_end {
+        for index in row * 2..((row + 1) * 2).min(item_count) {
+            if indices.len() >= MAX_GRID_THUMBNAIL_REQUESTS {
+                return indices;
+            }
+            indices.push(index);
+        }
+    }
+    indices
+}
+
 /// Per-player library grid view state.
 pub struct LibraryGridState {
     pub mode: LibraryViewMode,
@@ -522,7 +617,9 @@ pub struct LibraryGridState {
     thumbnails: RefCell<ThumbnailLru>,
     requested: RefCell<HashSet<String>>,
     failed: RefCell<HashSet<String>>,
-    generation: Cell<u64>,
+    generation: Arc<AtomicU64>,
+    visible_rows: Cell<(usize, usize)>,
+    visible_window_anchor: Cell<Option<usize>>,
     worker: GridThumbnailWorker,
 }
 
@@ -534,6 +631,8 @@ impl Default for LibraryGridState {
 
 impl LibraryGridState {
     pub fn new() -> Self {
+        let generation = Arc::new(AtomicU64::new(0));
+        let worker = GridThumbnailWorker::start(generation.clone());
         Self {
             mode: LibraryViewMode::List,
             watched_filter: LibraryWatchedFilter::All,
@@ -542,8 +641,10 @@ impl LibraryGridState {
             thumbnails: RefCell::new(ThumbnailLru::new(GRID_THUMBNAIL_LRU_CAPACITY)),
             requested: RefCell::new(HashSet::new()),
             failed: RefCell::new(HashSet::new()),
-            generation: Cell::new(0),
-            worker: GridThumbnailWorker::start(),
+            generation,
+            visible_rows: Cell::new((0, 0)),
+            visible_window_anchor: Cell::new(None),
+            worker,
         }
     }
 
@@ -551,25 +652,62 @@ impl LibraryGridState {
         self.thumbnails.borrow_mut().get(uri)
     }
 
-    /// Queue async thumbnail work for the visible top of the library grid.
-    /// Only the first `MAX_GRID_THUMBNAIL_REQUESTS` items (matching the LRU
-    /// capacity) are considered, and stale in-flight bookkeeping for items
-    /// that scrolled out of that window is released so it can be re-requested
-    /// later.
-    pub fn request_missing(&self, items: &[LibraryItem]) -> bool {
-        let visible = &items[..items.len().min(MAX_GRID_THUMBNAIL_REQUESTS)];
-        let visible_uris: HashSet<&str> = visible.iter().map(|item| item.uri.as_str()).collect();
+    pub(crate) fn set_visible_rows(&self, rows: Range<usize>) {
+        self.visible_rows.set((rows.start, rows.end));
+    }
+
+    pub(crate) fn note_filter_changed(&self) {
+        self.bump_generation();
+    }
+
+    fn bump_generation(&self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.requested.borrow_mut().clear();
+        self.visible_window_anchor.set(None);
+    }
+
+    #[cfg(test)]
+    fn request_generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    /// Build the ordered list of missing thumbnail requests for the current
+    /// viewport without sending them to the worker. Visible items come first,
+    /// followed by prefetched rows, and the total window stays bounded by
+    /// `MAX_GRID_THUMBNAIL_REQUESTS`.
+    fn prepare_missing_requests(&self, items: &[LibraryItem]) -> Vec<ThumbRequest> {
+        if items.is_empty() {
+            return Vec::new();
+        }
+        let (start_row, end_row) = self.visible_rows.get();
+        let visible_rows = start_row..end_row;
+        let row_count = grid_row_count(items.len());
+        let effective_start = start_row.min(row_count);
+        match self.visible_window_anchor.get() {
+            Some(anchor) if effective_start.abs_diff(anchor) > GRID_THUMBNAIL_PREFETCH_ROWS => {
+                self.bump_generation();
+                self.visible_window_anchor.set(Some(effective_start));
+            }
+            Some(_) => {}
+            None => self.visible_window_anchor.set(Some(effective_start)),
+        }
+
+        let indices = grid_request_indices(items.len(), visible_rows);
+        let allowed_uris: HashSet<&str> = indices
+            .iter()
+            .filter_map(|&index| items.get(index))
+            .map(|item| item.uri.as_str())
+            .collect();
         let mut requested = self.requested.borrow_mut();
         let failed = self.failed.borrow();
         let thumbnails = self.thumbnails.borrow();
-        let mut changed = false;
-        let before = requested.len();
-        requested.retain(|uri| visible_uris.contains(uri.as_str()));
-        if requested.len() != before {
-            changed = true;
-        }
-        let generation = self.generation.get();
-        for item in visible {
+        requested.retain(|uri| allowed_uris.contains(uri.as_str()));
+        let generation = self.generation.load(Ordering::SeqCst);
+        let mut requests = Vec::with_capacity(indices.len());
+        for index in indices {
+            let Some(item) = items.get(index) else {
+                continue;
+            };
             if requested.contains(&item.uri)
                 || failed.contains(&item.uri)
                 || thumbnails.contains(&item.uri)
@@ -581,14 +719,26 @@ impl LibraryGridState {
             };
             requested.insert(item.uri.clone());
             let cache_key = thumbnail_cache_key(&item.uri, item.modified_at);
-            self.worker.send(ThumbRequest {
+            requests.push(ThumbRequest {
                 uri: item.uri.clone(),
                 path,
                 cache_key,
                 is_audio: item.media_kind == MediaKind::Audio,
                 generation,
             });
-            changed = true;
+        }
+        requests
+    }
+
+    /// Queue async thumbnail work for the visible viewport (plus a small
+    /// prefetch margin), prioritizing visible items first. The request window
+    /// is capped at `MAX_GRID_THUMBNAIL_REQUESTS` and stale in-flight
+    /// bookkeeping is released when the window shifts significantly.
+    pub fn request_missing(&self, items: &[LibraryItem]) -> bool {
+        let requests = self.prepare_missing_requests(items);
+        let changed = !requests.is_empty();
+        for request in requests {
+            self.worker.send(request);
         }
         changed
     }
@@ -597,7 +747,7 @@ impl LibraryGridState {
     /// and returning evicted images for `window.drop_image`.
     pub fn drain_results(&self, window: &mut Window) -> bool {
         let mut changed = false;
-        let generation = self.generation.get();
+        let generation = self.generation.load(Ordering::SeqCst);
         while let Some(result) = self.worker.try_recv() {
             if result.generation != generation {
                 continue;
@@ -630,7 +780,7 @@ impl LibraryGridState {
 
     /// Drop every cached `RenderImage` (must be called on view switch/reset).
     pub fn clear_thumbnails(&self, window: &mut Window) {
-        self.generation.set(self.generation.get().wrapping_add(1));
+        self.bump_generation();
         let images = self.thumbnails.borrow_mut().clear();
         for image in images {
             let _ = window.drop_image(image);
@@ -638,16 +788,18 @@ impl LibraryGridState {
         // Allow a subsequent Grid switch to reload from the disk cache.
         self.requested.borrow_mut().clear();
         self.failed.borrow_mut().clear();
+        self.visible_rows.set((0, 0));
     }
 
     /// Drop cached in-memory/on-disk thumbnail state for an edited media URI.
     pub fn invalidate_uri(&self, window: &mut Window, uri: &str, modified_ats: &[Option<i64>]) {
-        self.generation.set(self.generation.get().wrapping_add(1));
+        self.bump_generation();
         if let Some(previous) = self.thumbnails.borrow_mut().remove(uri) {
             let _ = window.drop_image(previous);
         }
         self.requested.borrow_mut().clear();
         self.failed.borrow_mut().clear();
+        self.visible_rows.set((0, 0));
         let cache_dir = thumb_cache_dir();
         let mut keys = HashSet::new();
         for modified_at in modified_ats {
@@ -1160,9 +1312,17 @@ fn render_grid_card(
                                 })),
                         ),
                 )
-                .when(!tags.is_empty(), |el| {
-                    el.child(div().flex().flex_row().flex_wrap().gap(px(2.)).children(
-                        tags.iter().take(3).map(|tag| {
+                .child(
+                    // Reserve a consistent tag row height so every uniform_list
+                    // row has the same intrinsic height even without tags.
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(2.))
+                        .h(px(12.))
+                        .children(tags.iter().take(3).map(|tag| {
                             div()
                                 .px(px(3.))
                                 .rounded_sm()
@@ -1171,9 +1331,8 @@ fn render_grid_card(
                                 .text_color(colors.accent)
                                 .child(format!("#{tag}"))
                                 .into_any_element()
-                        }),
-                    ))
-                }),
+                        })),
+                ),
         )
         .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
             cx.stop_propagation();
@@ -1191,54 +1350,63 @@ fn grid_row_spacer_needed(row_len: usize) -> bool {
     row_len == 1
 }
 
-/// Render the 2-column poster grid content for the Library tab.
+/// Render the 2-column poster grid content for the Library tab using a
+/// virtualized `uniform_list` over rows of two cards each.
 pub(crate) fn render_library_grid(
     view: &PlayerView,
     colors: &SidebarPalette,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
     let locale = view.locale;
-    let items = view.library_items.clone();
-    let rows = items
-        .chunks(2)
-        .enumerate()
-        .map(|(row_index, chunk)| {
-            let mut cells = chunk
-                .iter()
-                .enumerate()
-                .map(|(column, item)| {
-                    let index = row_index * 2 + column;
+    let colors = *colors;
+    let row_count = grid_row_count(view.library_items.len());
+    uniform_list(
+        "library-grid-rows",
+        row_count,
+        cx.processor(move |this, range: Range<usize>, _window, cx| {
+            this.library_grid.set_visible_rows(range.clone());
+            let item_count = this.library_items.len();
+            let mut rows = Vec::with_capacity(range.end.saturating_sub(range.start));
+            for row_index in range {
+                let start = row_index * 2;
+                if start >= item_count {
+                    break;
+                }
+                let row_len = (item_count - start).min(2);
+                let mut cells = Vec::with_capacity(2);
+                for column in 0..row_len {
+                    let index = start + column;
+                    let item = &this.library_items[index];
+                    cells.push(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .child(render_grid_card(this, item, index, &colors, locale, cx))
+                            .into_any_element(),
+                    );
+                }
+                if grid_row_spacer_needed(row_len) {
+                    cells.push(div().flex_1().min_w(px(0.)).into_any_element());
+                }
+                rows.push(
                     div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .child(render_grid_card(view, item, index, colors, locale, cx))
-                        .into_any_element()
-                })
-                .collect::<Vec<_>>();
-            if grid_row_spacer_needed(chunk.len()) {
-                cells.push(div().flex_1().min_w(px(0.)).into_any_element());
+                        .id(("library-grid-row", row_index))
+                        .flex()
+                        .flex_row()
+                        .items_start()
+                        .gap(px(6.))
+                        .px(px(8.))
+                        .pb(px(6.))
+                        .children(cells)
+                        .into_any_element(),
+                );
             }
-            div()
-                .flex()
-                .flex_row()
-                .items_start()
-                .gap(px(6.))
-                .children(cells)
-                .into_any_element()
-        })
-        .collect::<Vec<_>>();
-    div()
-        .id("library-grid-scroll")
-        .flex_1()
-        .min_h(px(0.))
-        .overflow_y_scroll()
-        .flex()
-        .flex_col()
-        .gap(px(6.))
-        .px(px(8.))
-        .pb(px(10.))
-        .children(rows)
-        .into_any_element()
+            rows
+        }),
+    )
+    .flex_1()
+    .min_h(px(0.))
+    .into_any_element()
 }
 
 impl PlayerView {
@@ -1425,7 +1593,7 @@ mod tests {
         let result = wait_for_thumbnail_frame_impl(
             "/library/a.mp4",
             deadline,
-            &cancelled,
+            || cancelled.load(Ordering::SeqCst),
             poll,
             || base,
             |_| {
@@ -1442,7 +1610,7 @@ mod tests {
         let result = wait_for_thumbnail_frame_impl(
             "/library/a.mp4",
             deadline,
-            &cancel,
+            || cancel.load(Ordering::SeqCst),
             poll,
             || now.get(),
             |wait| {
@@ -1464,11 +1632,13 @@ mod tests {
         }
         drop(tx);
         let cancelled = AtomicBool::new(true);
+        let current_generation = AtomicU64::new(1);
         let mut processed = 0;
         let mut sent = 0;
         run_thumbnail_loop(
             rx,
             &cancelled,
+            &current_generation,
             |_| {
                 processed += 1;
                 ThumbnailProcessing::Ready(None)
@@ -1492,6 +1662,7 @@ mod tests {
         run_thumbnail_loop(
             rx,
             &cancel,
+            &current_generation,
             |request| {
                 processed.push(request.uri.clone());
                 cancel.store(true, Ordering::SeqCst);
@@ -1507,8 +1678,61 @@ mod tests {
     }
 
     #[test]
+    fn stale_generation_requests_are_skipped_and_results_dropped() {
+        let (tx, rx) = unbounded::<ThumbRequest>();
+        let mut stale = request(0);
+        stale.generation = 1;
+        let mut fresh = request(1);
+        fresh.generation = 2;
+        tx.send(stale).unwrap();
+        tx.send(fresh).unwrap();
+        drop(tx);
+        let cancel = AtomicBool::new(false);
+        let current_generation = AtomicU64::new(2);
+        let mut processed = Vec::new();
+        let mut sent = Vec::new();
+        run_thumbnail_loop(
+            rx,
+            &cancel,
+            &current_generation,
+            |request| {
+                processed.push(request.uri.clone());
+                ThumbnailProcessing::Ready(None)
+            },
+            |result| {
+                sent.push(result.generation);
+                true
+            },
+        );
+        assert_eq!(processed, vec!["/library/1.mp4"]);
+        assert_eq!(sent, vec![2]);
+
+        let (tx, rx) = unbounded::<ThumbRequest>();
+        let mut request = request(0);
+        request.generation = 5;
+        tx.send(request).unwrap();
+        drop(tx);
+        let current_generation = AtomicU64::new(5);
+        let mut sent = 0;
+        run_thumbnail_loop(
+            rx,
+            &cancel,
+            &current_generation,
+            |_| {
+                current_generation.store(6, Ordering::SeqCst);
+                ThumbnailProcessing::Ready(None)
+            },
+            |_| {
+                sent += 1;
+                true
+            },
+        );
+        assert_eq!(sent, 0);
+    }
+
+    #[test]
     fn worker_shutdown_is_repeatable_and_sets_cancel_flag() {
-        let worker = GridThumbnailWorker::start();
+        let worker = GridThumbnailWorker::start(Arc::new(AtomicU64::new(0)));
         let cancel = worker.cancel.clone();
         assert!(!cancel.load(Ordering::SeqCst));
         worker.shutdown();
@@ -1516,6 +1740,89 @@ mod tests {
         assert!(cancel.load(Ordering::SeqCst));
         drop(worker);
         assert!(cancel.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn grid_scroll_requests_visible_window_past_24_and_bumps_generation() {
+        let state = LibraryGridState::new();
+        let items: Vec<_> = (0..60)
+            .map(|index| {
+                item(
+                    index as i64,
+                    &format!("/library/{index}.mp4"),
+                    MediaKind::Video,
+                )
+            })
+            .collect();
+
+        // 8 visible rows (16 items) + 2 prefetch rows above/below = 24 items
+        // spanning indices 24..48.
+        state.set_visible_rows(14..22);
+        let requests = state.prepare_missing_requests(&items);
+        assert_eq!(requests.len(), MAX_GRID_THUMBNAIL_REQUESTS);
+        let requested_indices: std::collections::BTreeSet<usize> = requests
+            .iter()
+            .filter_map(|request| {
+                request
+                    .uri
+                    .strip_prefix("/library/")?
+                    .strip_suffix(".mp4")?
+                    .parse()
+                    .ok()
+            })
+            .collect();
+        assert_eq!(requested_indices, (24..48).collect());
+        assert_eq!(requests[0].uri, "/library/28.mp4");
+        let generation = state.request_generation();
+
+        // A one-row scroll stays within the prefetch threshold and keeps the
+        // generation stable while only newly exposed items are requested.
+        state.set_visible_rows(15..23);
+        let requests = state.prepare_missing_requests(&items);
+        assert_eq!(state.request_generation(), generation);
+        let newly_requested: Vec<_> = requests.iter().map(|r| r.uri.as_str()).collect();
+        assert_eq!(newly_requested, vec!["/library/48.mp4", "/library/49.mp4"]);
+
+        // A larger viewport shift invalidates stale requests.
+        state.set_visible_rows(20..28);
+        let requests = state.prepare_missing_requests(&items);
+        assert_eq!(state.request_generation(), generation + 1);
+        assert_eq!(requests.len(), MAX_GRID_THUMBNAIL_REQUESTS);
+        assert!(requests.iter().all(|r| r.generation == generation + 1));
+
+        // Filter changes also invalidate in-flight requests.
+        state.note_filter_changed();
+        assert_eq!(state.request_generation(), generation + 2);
+        assert!(state.requested.borrow().is_empty());
+
+        // Small libraries with an odd final row still return valid indices.
+        assert_eq!(grid_request_indices(3, 1..2), vec![2, 0, 1]);
+        assert!(grid_request_indices(0, 0..0).is_empty());
+    }
+
+    #[test]
+    fn thumbnail_lru_stays_bounded_at_24_for_48_inserts() {
+        let mut lru = ThumbnailLru::new(GRID_THUMBNAIL_LRU_CAPACITY);
+        let image = || {
+            let buffer = image::RgbaImage::new(1, 1);
+            Arc::new(RenderImage::new(SmallVec::from_elem(
+                image::Frame::new(buffer),
+                1,
+            )))
+        };
+        let mut evicted = 0;
+        for index in 0..48 {
+            let removed = lru.insert(format!("k{index}"), image());
+            evicted += removed.len();
+            assert!(lru.entries.len() <= GRID_THUMBNAIL_LRU_CAPACITY);
+        }
+        assert_eq!(lru.entries.len(), GRID_THUMBNAIL_LRU_CAPACITY);
+        assert_eq!(evicted, 24);
+        assert!(!lru.contains("k0"));
+        assert!(!lru.contains("k23"));
+        assert!(lru.contains("k24"));
+        assert!(lru.contains("k47"));
+        assert_eq!(lru.clear().len(), GRID_THUMBNAIL_LRU_CAPACITY);
     }
 
     #[test]
@@ -1534,7 +1841,7 @@ mod tests {
         let result = wait_for_thumbnail_frame_impl(
             "/library/a.mp4",
             deadline,
-            &cancel,
+            || cancel.load(Ordering::SeqCst),
             poll,
             || now.get(),
             |wait| {
