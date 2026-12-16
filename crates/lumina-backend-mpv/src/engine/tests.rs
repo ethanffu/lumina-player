@@ -3,8 +3,8 @@ use std::ffi::{CStr, CString};
 
 use super::commands::{apply_hwdec_mode, source_to_mpv_path};
 use super::events::{
-    ParsedMetadata, accept_mpv_event, get_flag_property, handle_end_file, node_map_get,
-    node_map_get_case_insensitive, parse_metadata_map, refresh_audio_devices,
+    ParsedMetadata, accept_mpv_event, get_flag_property, handle_end_file, handle_property_change,
+    node_map_get, node_map_get_case_insensitive, parse_metadata_map, refresh_audio_devices,
 };
 use super::filters::{
     YtdlHeadersConfig, effective_crossfade_volume, interpolation_tscale, interpolation_video_sync,
@@ -970,8 +970,8 @@ fn metadata_map_parses_container_and_icy_fields_case_insensitively() {
     with_metadata_map(
         &[
             (b"album_artist", "Fallback Artist"),
-            (b"TITLE", "Tagged Title"),
-            (b"icy-title", "Ignored ICY Title"),
+            (b"TITLE", "Static Station Title"),
+            (b"icy-title", "Live ICY Title"),
             (b"ICY-NAME", "Ignored Station"),
         ],
         |list| {
@@ -979,11 +979,22 @@ fn metadata_map_parses_container_and_icy_fields_case_insensitively() {
             assert_eq!(
                 parsed,
                 ParsedMetadata {
-                    title: Some("Tagged Title".into()),
+                    title: Some("Live ICY Title".into()),
                     artist: Some("Fallback Artist".into()),
                     album: None,
                 }
             );
+        },
+    );
+
+    with_metadata_map(
+        &[
+            (b"TITLE", "Static Container Title"),
+            (b"ICY-NAME", "Station"),
+        ],
+        |list| {
+            let parsed = unsafe { parse_metadata_map(list) };
+            assert_eq!(parsed.title.as_deref(), Some("Static Container Title"));
         },
     );
 
@@ -1003,6 +1014,150 @@ fn metadata_map_parses_container_and_icy_fields_case_insensitively() {
         let parsed = unsafe { parse_metadata_map(list) };
         assert_eq!(parsed.title.as_deref(), Some("Only Station"));
     });
+}
+
+fn send_metadata_node(
+    mpv: &Mpv,
+    state: &mut EngineState,
+    hub: &EventHub<PlaybackEvent>,
+    entries: &[(&[u8], &str)],
+) {
+    with_metadata_map(entries, |list| {
+        let mut node = sys::mpv_node {
+            u: sys::mpv_node__bindgen_ty_1 {
+                list: list as *const sys::mpv_node_list as *mut sys::mpv_node_list,
+            },
+            format: sys::mpv_format_MPV_FORMAT_NODE_MAP,
+        };
+        let property = sys::mpv_event_property {
+            name: c"metadata".as_ptr(),
+            format: sys::mpv_format_MPV_FORMAT_NODE,
+            data: (&mut node as *mut sys::mpv_node).cast(),
+        };
+        handle_property_change(mpv, state, &property, OBS_METADATA, hub);
+    });
+}
+
+#[test]
+fn live_icy_title_changes_and_metadata_clear_emit_once() {
+    let mpv = test_mpv();
+    let mut state = EngineState::new(&EngineConfig::default());
+    state.media_loaded = true;
+    let hub = EventHub::new();
+    let events = hub.subscribe();
+
+    send_metadata_node(
+        &mpv,
+        &mut state,
+        &hub,
+        &[
+            (b"TITLE", "Static Station"),
+            (b"icy-title", "Song A"),
+            (b"artist", "Artist A"),
+            (b"album", "Album A"),
+        ],
+    );
+    assert_eq!(
+        events.try_recv().expect("initial metadata update"),
+        PlaybackEvent::MetadataUpdated {
+            title: Some("Song A".into()),
+            artist: Some("Artist A".into()),
+            album: Some("Album A".into()),
+        }
+    );
+
+    // Identical metadata maps must not emit duplicate events.
+    send_metadata_node(
+        &mpv,
+        &mut state,
+        &hub,
+        &[
+            (b"TITLE", "Static Station"),
+            (b"icy-title", "Song A"),
+            (b"artist", "Artist A"),
+            (b"album", "Album A"),
+        ],
+    );
+    assert!(events.try_recv().is_err());
+
+    // A live icy-title change surfaces even while the static title is unchanged.
+    send_metadata_node(
+        &mpv,
+        &mut state,
+        &hub,
+        &[
+            (b"TITLE", "Static Station"),
+            (b"icy-title", "Song B"),
+            (b"artist", "Artist A"),
+            (b"album", "Album A"),
+        ],
+    );
+    assert_eq!(
+        events.try_recv().expect("live icy-title update"),
+        PlaybackEvent::MetadataUpdated {
+            title: Some("Song B".into()),
+            artist: Some("Artist A".into()),
+            album: Some("Album A".into()),
+        }
+    );
+
+    // Removing the live title falls back to the static title and clears tags.
+    send_metadata_node(&mpv, &mut state, &hub, &[(b"TITLE", "Static Station")]);
+    assert_eq!(
+        events.try_recv().expect("static title fallback"),
+        PlaybackEvent::MetadataUpdated {
+            title: Some("Static Station".into()),
+            artist: None,
+            album: None,
+        }
+    );
+
+    // An empty map clears all metadata and repeated clears stay silent.
+    send_metadata_node(&mpv, &mut state, &hub, &[]);
+    assert_eq!(
+        events.try_recv().expect("metadata clear"),
+        PlaybackEvent::MetadataUpdated {
+            title: None,
+            artist: None,
+            album: None,
+        }
+    );
+    send_metadata_node(&mpv, &mut state, &hub, &[]);
+
+    // MPV_FORMAT_NONE (property unavailable) also clears and does not duplicate.
+    let unavailable = sys::mpv_event_property {
+        name: c"metadata".as_ptr(),
+        format: sys::mpv_format_MPV_FORMAT_NONE,
+        data: std::ptr::null_mut(),
+    };
+    handle_property_change(&mpv, &mut state, &unavailable, OBS_METADATA, &hub);
+    assert!(events.try_recv().is_err());
+
+    send_metadata_node(
+        &mpv,
+        &mut state,
+        &hub,
+        &[(b"icy-title", "Song C"), (b"artist", "Artist C")],
+    );
+    assert_eq!(
+        events.try_recv().expect("metadata after clear"),
+        PlaybackEvent::MetadataUpdated {
+            title: Some("Song C".into()),
+            artist: Some("Artist C".into()),
+            album: None,
+        }
+    );
+
+    // Clear once more via property-unavailable and consume the emitted event.
+    handle_property_change(&mpv, &mut state, &unavailable, OBS_METADATA, &hub);
+    assert_eq!(
+        events.try_recv().expect("property unavailable clear"),
+        PlaybackEvent::MetadataUpdated {
+            title: None,
+            artist: None,
+            album: None,
+        }
+    );
 }
 
 #[test]

@@ -9448,3 +9448,65 @@ fn set_stream_quality_without_active_uri_only_updates_backend_network() {
         .set_stream_quality(crate::StreamQuality::AudioOnly);
     assert!(h.drain_commands().is_empty());
 }
+
+#[test]
+fn metadata_updated_live_icy_title_static_fallback_and_clear() {
+    let mut h = Harness::new(config());
+    let source = MediaSource::Uri("https://stream.example/radio".into());
+    h.controller.load_playlist_and_play(vec![source], 0);
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(MediaMetadata {
+            title: "Static Station".into(),
+            artist: Some("Old Artist".into()),
+            album: Some("Old Album".into()),
+            has_audio: true,
+            ..MediaMetadata::default()
+        }));
+
+    // Live ICY song title overrides the static title and updates tags.
+    h.controller
+        .handle_backend_event(PlaybackEvent::MetadataUpdated {
+            title: Some("Live Song A".into()),
+            artist: Some("Live Artist".into()),
+            album: Some("Live Album".into()),
+        });
+    assert_eq!(h.controller.snapshot().title, "Live Song A");
+    let metadata = h.controller.snapshot().metadata.as_ref().unwrap();
+    assert_eq!(metadata.title, "Live Song A");
+    assert_eq!(metadata.artist.as_deref(), Some("Live Artist"));
+    assert_eq!(metadata.album.as_deref(), Some("Live Album"));
+
+    // Removing the live title falls back to the static title and clears tags.
+    h.controller
+        .handle_backend_event(PlaybackEvent::MetadataUpdated {
+            title: Some("Static Station".into()),
+            artist: None,
+            album: None,
+        });
+    assert_eq!(h.controller.snapshot().title, "Static Station");
+    let metadata = h.controller.snapshot().metadata.as_ref().unwrap();
+    assert_eq!(metadata.title, "Static Station");
+    assert_eq!(metadata.artist, None);
+    assert_eq!(metadata.album, None);
+
+    // A full metadata clear removes tags without blanking the station title.
+    h.controller
+        .handle_backend_event(PlaybackEvent::MetadataUpdated {
+            title: Some("Live Song B".into()),
+            artist: Some("Live Artist B".into()),
+            album: Some("Live Album B".into()),
+        });
+    assert_eq!(h.controller.snapshot().title, "Live Song B");
+    h.controller
+        .handle_backend_event(PlaybackEvent::MetadataUpdated {
+            title: None,
+            artist: None,
+            album: None,
+        });
+    assert_eq!(h.controller.snapshot().title, "Live Song B");
+    let metadata = h.controller.snapshot().metadata.as_ref().unwrap();
+    assert_eq!(metadata.title, "Live Song B");
+    assert_eq!(metadata.artist, None);
+    assert_eq!(metadata.album, None);
+}

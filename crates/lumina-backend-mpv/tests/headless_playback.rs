@@ -294,6 +294,75 @@ where
     }
 }
 
+fn pump_controller_until<F>(
+    controller: &mut PlaybackController,
+    events: &Receiver<PlaybackEvent>,
+    timeout: Duration,
+    mut predicate: F,
+) -> bool
+where
+    F: FnMut(&PlaybackController) -> bool,
+{
+    let deadline = Instant::now() + timeout;
+    loop {
+        if predicate(controller) {
+            return true;
+        }
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            return predicate(controller);
+        };
+        match events.recv_timeout(remaining.min(Duration::from_millis(50))) {
+            Ok(event) => {
+                let _ = controller.handle_backend_event(event);
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return predicate(controller),
+        }
+    }
+}
+
+fn pump_controller_for_event<F>(
+    controller: &mut PlaybackController,
+    events: &Receiver<PlaybackEvent>,
+    timeout: Duration,
+    mut predicate: F,
+) -> Option<PlaybackEvent>
+where
+    F: FnMut(&PlaybackEvent) -> bool,
+{
+    let deadline = Instant::now() + timeout;
+    loop {
+        let remaining = deadline.checked_duration_since(Instant::now())?;
+        match events.recv_timeout(remaining) {
+            Ok(event) => {
+                let matched = predicate(&event);
+                let _ = controller.handle_backend_event(event.clone());
+                if matched {
+                    return Some(event);
+                }
+            }
+            Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => return None,
+        }
+    }
+}
+
+fn pump_controller_for(
+    controller: &mut PlaybackController,
+    events: &Receiver<PlaybackEvent>,
+    duration: Duration,
+) {
+    let deadline = Instant::now() + duration;
+    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+        match events.recv_timeout(remaining.min(Duration::from_millis(50))) {
+            Ok(event) => {
+                let _ = controller.handle_backend_event(event);
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+}
+
 fn wait_for_frame(
     backend: &MpvBackend,
     frame_rx: &Receiver<u64>,
@@ -2593,5 +2662,121 @@ fn embedded_subtitle_repeat_applies_sub_delay_once_with_headless_mpv() {
     }
     assert!(delay_set, "MediaLoaded should set the subtitle delay");
     assert!(toggled, "live embedded subtitle cue was not observed");
+}
+
+#[test]
+fn paused_stream_quality_reload_stays_paused_at_captured_position() {
+    init_tracing();
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let audio = dir.path().join("quality-reload.m4a");
+    generate_test_audio_with_duration(&audio, "6");
+
+    let config = Config::default();
+    let mut engine_config = headless_engine_config(&config);
+    engine_config.initial_viewport = (160, 90);
+    engine_config.force_software_renderer = true;
+    let backend = Arc::new(MpvBackend::spawn(engine_config).expect("spawn software backend"));
+    let db = LibraryDb::open_in_memory().unwrap();
+    let mut controller = PlaybackController::new(backend.clone(), db, config);
+    let events = controller.subscribe_backend_events();
+    let uri = MediaSource::LocalPath(audio.clone())
+        .file_uri()
+        .expect("local file URI");
+    let source = MediaSource::Uri(uri);
+    let _ = controller.open_source(source.clone());
+    assert!(
+        pump_controller_until(
+            &mut controller,
+            &events,
+            Duration::from_secs(10),
+            |controller| controller.snapshot().metadata.is_some()
+        ),
+        "initial MediaLoaded"
+    );
+    assert!(
+        pump_controller_until(
+            &mut controller,
+            &events,
+            Duration::from_secs(8),
+            |controller| controller.snapshot().position > 0.5
+        ),
+        "initial position advancement"
+    );
+
+    let _ = controller.seek_absolute(2.0);
+    pump_controller_for_event(&mut controller, &events, Duration::from_secs(8), |event| {
+        matches!(
+            event,
+            PlaybackEvent::PositionChanged { position, .. }
+                if (*position - 2.0).abs() < 0.4
+        )
+    })
+    .expect("seek to captured position");
+    let _ = controller.pause();
+    pump_controller_for_event(&mut controller, &events, Duration::from_secs(8), |event| {
+        matches!(event, PlaybackEvent::StateChanged(PlaybackStatus::Paused))
+    })
+    .expect("backend paused state");
+    pump_controller_for(&mut controller, &events, Duration::from_millis(150));
+    let captured = controller.snapshot().position;
+    assert!(
+        (1.5..3.0).contains(&captured),
+        "unexpected captured paused position: {captured}"
+    );
+
+    let _ = controller.set_stream_quality(StreamQuality::Max480p);
+    assert_eq!(controller.snapshot().status, PlaybackStatus::Paused);
+    assert!(controller.snapshot().metadata.is_none());
+    assert!((controller.snapshot().position - captured).abs() < 1e-6);
+
+    pump_controller_for_event(&mut controller, &events, Duration::from_secs(10), |event| {
+        matches!(event, PlaybackEvent::MediaLoaded(_))
+    })
+    .expect("MediaLoaded after paused quality reload");
+    assert_eq!(
+        controller.config().network.ytdl_quality,
+        StreamQuality::Max480p
+    );
+    assert_eq!(
+        controller.snapshot().status,
+        PlaybackStatus::Paused,
+        "paused quality reload must stay paused after MediaLoaded"
+    );
+    assert!(controller.snapshot().metadata.is_some());
+
+    pump_controller_for_event(&mut controller, &events, Duration::from_secs(10), |event| {
+        matches!(
+            event,
+            PlaybackEvent::PositionChanged { position, .. }
+                if (*position - captured).abs() < 0.6
+        )
+    })
+    .expect("backend position restored after quality reload");
+    let settled = controller.snapshot().position;
+    assert!(
+        (settled - captured).abs() < 0.6,
+        "position not restored: captured={captured}, settled={settled}"
+    );
+    pump_controller_for(&mut controller, &events, Duration::from_millis(700));
+    assert_eq!(
+        controller.snapshot().status,
+        PlaybackStatus::Paused,
+        "paused quality reload must not resume playback"
+    );
+    let final_position = controller.snapshot().position;
+    assert!(
+        (final_position - settled).abs() < 0.25,
+        "position advanced while paused reload: settled={settled}, final={final_position}"
+    );
+    assert!(
+        (final_position - captured).abs() < 0.7,
+        "paused reload drifted from captured position: captured={captured}, final={final_position}"
+    );
+
+    drop(controller);
     backend.shutdown();
 }

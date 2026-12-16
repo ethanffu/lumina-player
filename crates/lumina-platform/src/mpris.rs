@@ -529,7 +529,7 @@ fn connect_commands(player: &Player, commands: Sender<PlatformCommand>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lumina_core::{HwDecMode, PlaybackStatus, PlaylistItem};
+    use lumina_core::{HwDecMode, MediaMetadata, PlaybackStatus, PlaylistItem};
 
     fn snapshot() -> PlayerSnapshot {
         PlayerSnapshot {
@@ -581,6 +581,25 @@ mod tests {
         let mut same_artwork = artwork.clone();
         same_artwork.position_secs += 0.5;
         assert!(artwork.same_significant(&same_artwork));
+
+        // Same-URI artist/title/album updates and clearing are significant so
+        // the bridge pushes them without waiting for the periodic refresh.
+        let mut tagged = base.clone();
+        tagged.artist = Some("Artist A".into());
+        tagged.album = Some("Album".into());
+        let mut artist_updated = tagged.clone();
+        artist_updated.artist = Some("Artist B".into());
+        assert!(!tagged.same_significant(&artist_updated));
+        let mut title_updated = tagged.clone();
+        title_updated.title = "Next Song".into();
+        assert!(!tagged.same_significant(&title_updated));
+        let mut cleared = tagged.clone();
+        cleared.artist = None;
+        cleared.album = None;
+        assert!(!tagged.same_significant(&cleared));
+        let mut same_tags = tagged.clone();
+        same_tags.position_secs += 0.5;
+        assert!(tagged.same_significant(&same_tags));
     }
 
     #[test]
@@ -841,6 +860,36 @@ mod tests {
         assert!(same_track(&next_equal, &second));
         assert_ne!(track_id_for(&next_equal), track_id_for(&shifted));
         assert!(!same_track(&next_equal, &shifted));
+    }
+
+    #[test]
+    fn cue_track_identity_survives_live_metadata_updates() {
+        let playlist = Playlist::new();
+        let mut ranged = cue_snapshot(60.0, Some(120.0), 75.0);
+        ranged.metadata = Some(MediaMetadata {
+            title: "Backing Album".into(),
+            artist: Some("Old Artist".into()),
+            album: Some("Old Album".into()),
+            ..MediaMetadata::default()
+        });
+        let before = MprisState::from_snapshot(&ranged, &playlist);
+        let id_before = track_id_for(&before);
+        assert!(
+            id_before
+                .as_str()
+                .starts_with("/io/github/lumina_player/track/")
+        );
+
+        ranged.metadata.as_mut().unwrap().artist = Some("New Artist".into());
+        ranged.metadata.as_mut().unwrap().album = None;
+        let after = MprisState::from_snapshot(&ranged, &playlist);
+        assert_eq!(track_id_for(&after), id_before);
+        assert!(same_track(&before, &after));
+        assert!(!before.same_significant(&after));
+        let metadata = build_metadata(&after);
+        assert_eq!(metadata.title(), Some("CUE Track"));
+        assert_eq!(metadata.artist(), Some(vec!["New Artist".to_string()]));
+        assert_eq!(metadata.album(), None);
     }
 
     #[test]

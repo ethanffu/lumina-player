@@ -244,7 +244,7 @@ fn property_i64(data: *mut c_void) -> Option<i64> {
     Some(unsafe { *(data as *const i64) })
 }
 
-fn handle_property_change(
+pub(super) fn handle_property_change(
     mpv: &Mpv,
     state: &mut EngineState,
     property: &sys::mpv_event_property,
@@ -398,13 +398,19 @@ fn handle_property_change(
             };
             state.set_live_subtitle_end(end);
         }
-        OBS_METADATA if property.format == sys::mpv_format_MPV_FORMAT_NODE => {
-            if property.data.is_null() {
-                return;
-            }
-            // SAFETY: MPV_FORMAT_NODE property changes carry an event-owned mpv_node.
-            let node = unsafe { &*(property.data as *const sys::mpv_node) };
-            let parsed = unsafe { parse_metadata_node(node) };
+        OBS_METADATA
+            if property.format == sys::mpv_format_MPV_FORMAT_NODE
+                || property.format == sys::mpv_format_MPV_FORMAT_NONE
+                || property.data.is_null() =>
+        {
+            let parsed =
+                if property.format == sys::mpv_format_MPV_FORMAT_NODE && !property.data.is_null() {
+                    // SAFETY: MPV_FORMAT_NODE property changes carry an event-owned mpv_node.
+                    let node = unsafe { &*(property.data as *const sys::mpv_node) };
+                    unsafe { parse_metadata_node(node) }
+                } else {
+                    ParsedMetadata::default()
+                };
             if state.media_loaded {
                 if state.last_metadata.as_ref() != Some(&parsed) {
                     state.last_metadata = Some(parsed.clone());
@@ -541,11 +547,13 @@ fn handle_file_loaded(mpv: &Mpv, state: &mut EngineState, event_hub: &EventHub<P
     let media_title = mpv
         .get_property::<String>("media-title")
         .unwrap_or_default();
-    let title = if media_title.trim().is_empty() {
-        parsed_metadata.title.clone().unwrap_or_default()
-    } else {
-        media_title
-    };
+    let title = parsed_metadata.title.clone().unwrap_or_else(|| {
+        if media_title.trim().is_empty() {
+            String::new()
+        } else {
+            media_title
+        }
+    });
     let metadata = MediaMetadata {
         title,
         artist: parsed_metadata.artist,
@@ -753,7 +761,9 @@ unsafe fn metadata_value(list: &sys::mpv_node_list, keys: &[&str]) -> Option<Str
 
 pub(super) unsafe fn parse_metadata_map(list: &sys::mpv_node_list) -> ParsedMetadata {
     ParsedMetadata {
-        title: unsafe { metadata_value(list, &["title", "icy-title", "icy-name"]) },
+        // Live ICY song titles take precedence over a static container/station
+        // title so mid-stream song changes surface even when `title` is fixed.
+        title: unsafe { metadata_value(list, &["icy-title", "title", "icy-name"]) },
         artist: unsafe { metadata_value(list, &["artist", "album_artist"]) },
         album: unsafe { metadata_value(list, &["album"]) },
     }
