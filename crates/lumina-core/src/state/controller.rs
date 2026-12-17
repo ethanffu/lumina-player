@@ -4264,7 +4264,7 @@ impl PlaybackController {
     }
 
     // ------------------------------------------------------------------
-    // Custom smart playlists (schema v10)
+    // Custom smart playlists (schema v10, extended in v11)
     // ------------------------------------------------------------------
 
     /// List user-defined dynamic smart playlist rules.
@@ -4289,8 +4289,23 @@ impl PlaybackController {
         }
     }
 
+    /// Evaluate an unsaved rule draft for the editor's match preview.
+    pub fn preview_custom_smart_playlist(
+        &self,
+        draft: &CustomSmartPlaylistDraft,
+    ) -> Vec<LibraryItem> {
+        match self.db.preview_custom_smart_playlist(draft) {
+            Ok(items) => items,
+            Err(err) => {
+                tracing::warn!(%err, "failed to preview custom smart playlist");
+                Vec::new()
+            }
+        }
+    }
+
     /// Validate a rule draft, mapping storage/input errors to localized OSD
-    /// events with distinct messages for empty names and out-of-range limits.
+    /// events with distinct messages for empty names, out-of-range limits and
+    /// invalid duration/date ranges.
     fn custom_smart_playlist_validation_error(
         err: &CoreError,
         create_failed: fn(String) -> OsdMessage,
@@ -4300,6 +4315,10 @@ impl PlaybackController {
             OsdMessage::SmartPlaylistNameEmpty
         } else if message.contains("limit must be between") {
             OsdMessage::SmartPlaylistInvalidLimit
+        } else if message.contains("minimum duration cannot exceed maximum duration") {
+            OsdMessage::SmartPlaylistInvalidDurationRange
+        } else if message.contains("added within days must be a positive whole number") {
+            OsdMessage::SmartPlaylistInvalidAddedWithin
         } else {
             create_failed(message)
         }

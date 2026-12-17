@@ -4,8 +4,8 @@
 use lumina_core::{
     AspectRatio, AudioNormalization, BookmarkExportFormat, ChapterSkipKind, DanmakuRegion,
     DeinterlaceMode, ExportFormat, HwDecMode, Language, OsdMessage, QueueSortBy, RepeatMode,
-    SkipChapterMode, SmartPlaylistMediaKind, SmartPlaylistSort, SmartPlaylistWatched,
-    StreamQuality, ToneMappingMode, VideoCropMode, format_speed,
+    SkipChapterMode, SmartPlaylistMediaKind, SmartPlaylistResume, SmartPlaylistSort,
+    SmartPlaylistWatched, StreamQuality, ToneMappingMode, VideoCropMode, format_speed,
 };
 
 /// Resolved display locale.
@@ -362,6 +362,8 @@ catalog! {
     SmartPlaylistNamePlaceholder => "Smart playlist name", "智能播放列表名称";
     SmartPlaylistQueryLabel => "Search query", "搜索关键词";
     SmartPlaylistQueryPlaceholder => "Search title, artist, album or URI", "搜索标题、艺术家、专辑或 URI";
+    SmartPlaylistTagLabel => "Tag", "标签";
+    SmartPlaylistTagPlaceholder => "Tag name (optional)", "标签名（可选）";
     SmartPlaylistMediaKindLabel => "Media kind", "媒体类型";
     SmartPlaylistMediaAny => "Any", "任意";
     SmartPlaylistMediaVideo => "Video", "视频";
@@ -370,6 +372,10 @@ catalog! {
     SmartPlaylistWatchedAny => "Any", "任意";
     SmartPlaylistWatchedWatched => "Watched", "已观看";
     SmartPlaylistWatchedUnwatched => "Unwatched", "未观看";
+    SmartPlaylistResumeLabel => "Resume state", "续播状态";
+    SmartPlaylistResumeAny => "Any", "任意";
+    SmartPlaylistResumeInProgress => "In progress", "进行中";
+    SmartPlaylistResumeNotInProgress => "Not in progress", "未在进行中";
     SmartPlaylistSortLabel => "Sort", "排序";
     SmartPlaylistSortRecentlyAdded => "Recently Added", "最近添加";
     SmartPlaylistSortMostPlayed => "Most Played", "播放最多";
@@ -378,8 +384,23 @@ catalog! {
     SmartPlaylistLimitLabel => "Item limit (1–500)", "项目上限（1–500）";
     SmartPlaylistMinPlayCountLabel => "Minimum play count (optional)", "最少播放次数（可选）";
     SmartPlaylistMinPlayCountPlaceholder => "Any", "不限";
+    SmartPlaylistMinDurationLabel => "Min duration (seconds, optional)", "最短时长（秒，可选）";
+    SmartPlaylistMaxDurationLabel => "Max duration (seconds, optional)", "最长时长（秒，可选）";
+    SmartPlaylistDurationPlaceholder => "Seconds", "秒";
+    SmartPlaylistAddedWithinLabel => "Added within days (optional)", "添加于最近几天内（可选）";
+    SmartPlaylistAddedWithinPlaceholder => "Days", "天";
+    SmartPlaylistPreview => "Preview matches", "预览匹配";
+    SmartPlaylistPreviewCount => "{0} matching items", "{0} 个匹配项目";
+    SmartPlaylistPreviewList => "{0}: {1}", "{0}：{1}";
+    SmartPlaylistPreviewMore => "+{0} more", "另有 {0} 个";
     SmartPlaylistNameEmpty => "Smart playlist name cannot be empty", "智能播放列表名称不能为空";
     SmartPlaylistInvalidMinPlayCount => "Minimum play count must be a whole number", "最少播放次数必须是整数";
+    SmartPlaylistInvalidMinDuration => "Minimum duration must be a whole number of seconds", "最短时长必须是整数秒";
+    SmartPlaylistInvalidMaxDuration => "Maximum duration must be a whole number of seconds", "最长时长必须是整数秒";
+    SmartPlaylistInvalidDurationRange => "Minimum duration cannot exceed maximum duration", "最短时长不能大于最长时长";
+    SmartPlaylistInvalidAddedWithin => "Added-within days must be a positive whole number", "添加天数必须是正整数";
+    SmartPlaylistCopyName => "{0} (copy)", "{0}（副本）";
+    SmartPlaylistCopyNameNumbered => "{0} (copy {1})", "{0}（副本 {1}）";
     EmptyPlaylist => "Empty playlist", "空播放列表";
     ItemCountOne => "{0} item", "{0} 个项目";
     ItemCountMany => "{0} items", "{0} 个项目";
@@ -1179,6 +1200,8 @@ catalog! {
     OsdSmartPlaylistNameEmpty => "Smart playlist name cannot be empty", "智能播放列表名称不能为空";
     OsdSmartPlaylistAlreadyExists => "Smart playlist already exists: {0}", "智能播放列表已存在：{0}";
     OsdSmartPlaylistInvalidLimit => "Smart playlist limit must be between 1 and 500", "智能播放列表数量限制必须在 1 到 500 之间";
+    OsdSmartPlaylistInvalidDurationRange => "Smart playlist minimum duration cannot exceed maximum duration", "智能播放列表最短时长不能大于最长时长";
+    OsdSmartPlaylistInvalidAddedWithin => "Smart playlist added-within days must be a positive whole number", "智能播放列表添加天数必须是正整数";
     OsdSmartPlaylistCreated => "Smart playlist created: {0}", "已创建智能播放列表：{0}";
     OsdSmartPlaylistUpdated => "Smart playlist updated: {0}", "已更新智能播放列表：{0}";
     OsdSmartPlaylistCreateFailed => "Failed to create smart playlist: {0}", "创建智能播放列表失败：{0}";
@@ -1565,6 +1588,17 @@ pub fn smart_playlist_watched_label(locale: Locale, watched: SmartPlaylistWatche
     }
 }
 
+/// Localized resume-state label for custom smart playlists.
+pub fn smart_playlist_resume_label(locale: Locale, resume: SmartPlaylistResume) -> &'static str {
+    match resume {
+        SmartPlaylistResume::Any => translate(locale, Key::SmartPlaylistResumeAny),
+        SmartPlaylistResume::InProgress => translate(locale, Key::SmartPlaylistResumeInProgress),
+        SmartPlaylistResume::NotInProgress => {
+            translate(locale, Key::SmartPlaylistResumeNotInProgress)
+        }
+    }
+}
+
 /// Localized sort-order label for custom smart playlists.
 pub fn smart_playlist_sort_label(locale: Locale, sort: SmartPlaylistSort) -> &'static str {
     match sort {
@@ -1875,6 +1909,12 @@ pub fn format_osd(locale: Locale, message: &OsdMessage) -> String {
         SmartPlaylistInvalidLimit => {
             translate(locale, Key::OsdSmartPlaylistInvalidLimit).to_string()
         }
+        SmartPlaylistInvalidDurationRange => {
+            translate(locale, Key::OsdSmartPlaylistInvalidDurationRange).to_string()
+        }
+        SmartPlaylistInvalidAddedWithin => {
+            translate(locale, Key::OsdSmartPlaylistInvalidAddedWithin).to_string()
+        }
         SmartPlaylistCreated(name) => locale.fmt(Key::OsdSmartPlaylistCreated, &[name]),
         SmartPlaylistUpdated(name) => locale.fmt(Key::OsdSmartPlaylistUpdated, &[name]),
         SmartPlaylistCreateFailed(error) => locale.fmt(Key::OsdSmartPlaylistCreateFailed, &[error]),
@@ -2094,6 +2134,13 @@ mod tests {
             assert!(!zh.trim().is_empty());
             assert_ne!(en, zh, "{watched:?} watched label should be localized");
         }
+        for resume in SmartPlaylistResume::ALL {
+            let en = smart_playlist_resume_label(Locale::En, resume);
+            let zh = smart_playlist_resume_label(Locale::ZhCn, resume);
+            assert!(!en.trim().is_empty());
+            assert!(!zh.trim().is_empty());
+            assert_ne!(en, zh, "{resume:?} resume label should be localized");
+        }
         for sort in SmartPlaylistSort::ALL {
             let en = smart_playlist_sort_label(Locale::En, sort);
             let zh = smart_playlist_sort_label(Locale::ZhCn, sort);
@@ -2117,6 +2164,24 @@ mod tests {
             Key::SmartPlaylistMinPlayCountPlaceholder,
             Key::SmartPlaylistNameEmpty,
             Key::SmartPlaylistInvalidMinPlayCount,
+            Key::SmartPlaylistTagLabel,
+            Key::SmartPlaylistTagPlaceholder,
+            Key::SmartPlaylistResumeLabel,
+            Key::SmartPlaylistMinDurationLabel,
+            Key::SmartPlaylistMaxDurationLabel,
+            Key::SmartPlaylistDurationPlaceholder,
+            Key::SmartPlaylistAddedWithinLabel,
+            Key::SmartPlaylistAddedWithinPlaceholder,
+            Key::SmartPlaylistPreview,
+            Key::SmartPlaylistPreviewCount,
+            Key::SmartPlaylistPreviewList,
+            Key::SmartPlaylistPreviewMore,
+            Key::SmartPlaylistInvalidMinDuration,
+            Key::SmartPlaylistInvalidMaxDuration,
+            Key::SmartPlaylistInvalidDurationRange,
+            Key::SmartPlaylistInvalidAddedWithin,
+            Key::SmartPlaylistCopyName,
+            Key::SmartPlaylistCopyNameNumbered,
         ] {
             let en = translate(Locale::En, key);
             let zh = translate(Locale::ZhCn, key);
@@ -2128,6 +2193,8 @@ mod tests {
             OsdMessage::SmartPlaylistNameEmpty,
             OsdMessage::SmartPlaylistAlreadyExists("Road".into()),
             OsdMessage::SmartPlaylistInvalidLimit,
+            OsdMessage::SmartPlaylistInvalidDurationRange,
+            OsdMessage::SmartPlaylistInvalidAddedWithin,
             OsdMessage::SmartPlaylistCreated("Road".into()),
             OsdMessage::SmartPlaylistUpdated("Road".into()),
             OsdMessage::SmartPlaylistCreateFailed("boom".into()),

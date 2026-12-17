@@ -913,6 +913,7 @@ fn render_smart_playlists_section(
         let id = state.playlist.id;
         let name = state.playlist.name.clone();
         let rule = state.playlist.clone();
+        let duplicate_rule = state.playlist.clone();
         let expanded = state.expanded;
         let items = state.items.clone();
         let count = if items.len() == 1 {
@@ -1004,6 +1005,22 @@ fn render_smart_playlists_section(
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     cx.stop_propagation();
                     this.open_custom_smart_playlist_modal(Some(rule.clone()), window, cx);
+                })),
+            )
+            .child(
+                small_action(
+                    ("custom-smart-playlist-duplicate", id as usize),
+                    IconName::Copy,
+                    colors.subtle,
+                    colors.fg,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.open_duplicate_custom_smart_playlist_modal(
+                        duplicate_rule.clone(),
+                        window,
+                        cx,
+                    );
                 })),
             )
             .child(
@@ -2605,6 +2622,13 @@ mod tests {
         for watched in lumina_core::SmartPlaylistWatched::ALL {
             let en = i18n::smart_playlist_watched_label(Locale::En, watched);
             let zh = i18n::smart_playlist_watched_label(Locale::ZhCn, watched);
+            assert!(!en.trim().is_empty());
+            assert!(!zh.trim().is_empty());
+            assert_ne!(en, zh);
+        }
+        for resume in lumina_core::SmartPlaylistResume::ALL {
+            let en = i18n::smart_playlist_resume_label(Locale::En, resume);
+            let zh = i18n::smart_playlist_resume_label(Locale::ZhCn, resume);
             assert!(!en.trim().is_empty());
             assert!(!zh.trim().is_empty());
             assert_ne!(en, zh);
