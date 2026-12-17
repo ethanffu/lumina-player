@@ -33,12 +33,15 @@ use same_file::Handle as FileHandle;
 use serde::{Deserialize, Serialize};
 
 use crate::backend::VideoRotation;
-use crate::config::screenshot_timestamp;
+use crate::config::{
+    SubtitleConfig, bg_opacity_to_mpv_color, normalize_hex_color, screenshot_timestamp,
+};
 use crate::contact_sheet_text::draw_text;
 use crate::process::{
     PIPE_DRAIN_TIMEOUT, PIPE_KILLED_DRAIN_TIMEOUT, STDERR_CAPTURE_LIMIT, isolate_process_group,
     kill_process_tree, spawn_bounded_reader,
 };
+use crate::subtitles::{SUBTITLE_CODEPAGE_AUTO, normalize_codepage};
 
 /// Maximum stdout bytes buffered from ffmpeg (frame extraction pipes PNG data).
 const MAX_STDOUT_BYTES: usize = 32 * 1024 * 1024;
@@ -135,6 +138,81 @@ impl FromStr for ExportFormat {
     }
 }
 
+/// Subtitle styling carried into ffmpeg/libass burn-in.
+///
+/// This is a deliberate subset of [`SubtitleConfig`] that ffmpeg's
+/// `subtitles` filter can apply through `force_style`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExportSubtitleStyle {
+    pub font: String,
+    pub font_size: f32,
+    pub scale: f32,
+    pub pos: u8,
+    pub color: String,
+    pub border_size: f32,
+    pub border_color: String,
+    pub bg_opacity: f32,
+    pub bold: bool,
+}
+
+impl ExportSubtitleStyle {
+    /// Capture the active subtitle appearance from the user configuration.
+    pub fn from_config(config: &SubtitleConfig) -> Self {
+        Self {
+            font: config.font.clone(),
+            font_size: config.font_size,
+            scale: config.scale,
+            pos: config.pos,
+            color: config.color.clone(),
+            border_size: config.border_size,
+            border_color: config.border_color.clone(),
+            bg_opacity: config.bg_opacity,
+            bold: config.bold,
+        }
+    }
+}
+
+/// Subtitle burn-in settings for re-encoded exports.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExportSubtitle {
+    /// Subtitle file path (an external subtitle or an extracted embedded track).
+    pub path: PathBuf,
+    /// Active subtitle delay in seconds; positive values display cues later.
+    pub delay_secs: f64,
+    /// Optional styling mapped to libass `force_style`.
+    pub style: Option<ExportSubtitleStyle>,
+    /// Optional input encoding label (for example `gbk` or `utf-8`); auto
+    /// detection/chardet omits ffmpeg's `charenc` option.
+    pub encoding: Option<String>,
+}
+
+impl ExportSubtitle {
+    /// Create subtitle burn-in settings for an ordinary external file with no
+    /// delay, styling overrides or explicit encoding.
+    pub fn external(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            delay_secs: 0.0,
+            style: None,
+            encoding: None,
+        }
+    }
+}
+
+/// Temporary `.srt` file extracted from an embedded subtitle track for an
+/// export. Dropping it removes the owned temporary file.
+#[derive(Debug)]
+pub struct ExtractedExportSubtitle {
+    path: tempfile::TempPath,
+}
+
+impl ExtractedExportSubtitle {
+    /// Path of the extracted subtitle file while the guard is alive.
+    pub fn path(&self) -> &Path {
+        self.path.as_ref()
+    }
+}
+
 /// A single clip export request.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExportRequest {
@@ -143,8 +221,8 @@ pub struct ExportRequest {
     pub start_secs: f64,
     pub end_secs: f64,
     pub format: ExportFormat,
-    /// Optional external subtitle file to burn into re-encoded formats.
-    pub burn_subtitle: Option<PathBuf>,
+    /// Optional subtitle burn-in settings for re-encoded formats.
+    pub burn_subtitle: Option<ExportSubtitle>,
     /// Optional active numeric crop geometry (`w:h:x:y`) for re-encoded formats.
     pub video_crop: Option<String>,
     /// Active playback rotation carried into re-encoded formats.
@@ -445,14 +523,13 @@ fn normalize_crop_geometry(crop: &str) -> Result<String, ExportError> {
     ))
 }
 
-/// Escape a subtitle path for the `subtitles=` ffmpeg filter option.
+/// Escape a value for an ffmpeg filter option.
 ///
-/// The filter option is parsed twice: first as a filtergraph token, then as a
+/// Filter options are parsed twice: first as a filtergraph token, then as a
 /// filter option value. Escaping must therefore be applied at both levels,
 /// with backslashes introduced by the option-level pass escaped again for the
 /// filtergraph parser.
-fn escape_subtitles_filter_path(path: &Path) -> String {
-    let raw = path.to_string_lossy();
+fn escape_filter_option_value(raw: &str) -> String {
     let mut option_escaped = String::with_capacity(raw.len());
     for ch in raw.chars() {
         if matches!(ch, '\\' | '\'' | ':') {
@@ -470,6 +547,160 @@ fn escape_subtitles_filter_path(path: &Path) -> String {
     graph_escaped
 }
 
+/// Escape a subtitle path for the `subtitles=` ffmpeg filter option.
+fn escape_subtitles_filter_path(path: &Path) -> String {
+    escape_filter_option_value(&path.to_string_lossy())
+}
+
+fn format_style_number(value: f32) -> String {
+    let rounded = (f64::from(value) * 10.0).round() / 10.0;
+    if (rounded - rounded.round()).abs() < 1e-6 {
+        format!("{:.0}", rounded.round())
+    } else {
+        format!("{rounded:.1}")
+    }
+}
+
+/// Convert `#RRGGBB` / `#AARRGGBB` (alpha `00` transparent) into libass
+/// `&HAABBGGRR` (alpha `00` opaque).
+fn ass_color_from_hex(value: &str, fallback: &str) -> String {
+    let normalized = normalize_hex_color(value, fallback);
+    let hex = normalized.trim_start_matches('#');
+    let (alpha, rgb) = if hex.len() == 8 {
+        (u8::from_str_radix(&hex[..2], 16).unwrap_or(0xFF), &hex[2..])
+    } else {
+        (0xFF, hex)
+    };
+    let ass_alpha = u8::MAX - alpha;
+    format!("&H{ass_alpha:02X}{}{}{}", &rgb[4..6], &rgb[2..4], &rgb[..2])
+}
+
+fn build_export_subtitle_force_style(style: &ExportSubtitleStyle) -> String {
+    let mut parts = Vec::new();
+    let font: String = style
+        .font
+        .trim()
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .collect();
+    if !font.is_empty() {
+        parts.push(format!("FontName={font}"));
+    }
+    let font_size = if style.font_size.is_finite() {
+        style.font_size.clamp(12.0, 160.0)
+    } else {
+        42.0
+    };
+    let scale = if style.scale.is_finite() {
+        style.scale.clamp(0.5, 2.5)
+    } else {
+        1.0
+    };
+    parts.push(format!(
+        "FontSize={}",
+        format_style_number((font_size * scale).clamp(12.0, 400.0))
+    ));
+    parts.push(format!(
+        "PrimaryColour={}",
+        ass_color_from_hex(&style.color, "#FFFFFF")
+    ));
+    parts.push(format!(
+        "OutlineColour={}",
+        ass_color_from_hex(&style.border_color, "#CC000000")
+    ));
+    let border_size = if style.border_size.is_finite() {
+        style.border_size.clamp(0.0, 6.0)
+    } else {
+        2.5
+    };
+    parts.push(format!("Outline={}", format_style_number(border_size)));
+    parts.push(format!("Bold={}", if style.bold { -1 } else { 0 }));
+    let alignment = if style.pos >= 75 {
+        2
+    } else if style.pos <= 25 {
+        8
+    } else {
+        5
+    };
+    parts.push(format!("Alignment={alignment}"));
+    if style.bg_opacity.is_finite() && style.bg_opacity > 0.0 {
+        parts.push("BorderStyle=3".to_string());
+        parts.push(format!(
+            "BackColour={}",
+            ass_color_from_hex(&bg_opacity_to_mpv_color(style.bg_opacity), "#00000000")
+        ));
+    }
+    parts.join(",")
+}
+
+fn ffmpeg_subtitle_charenc(codepage: &str) -> Option<String> {
+    let normalized = normalize_codepage(codepage);
+    match normalized.as_str() {
+        SUBTITLE_CODEPAGE_AUTO => None,
+        "utf-8" => Some("UTF-8".to_string()),
+        "gb18030" => Some("GB18030".to_string()),
+        "big5" => Some("BIG5".to_string()),
+        "shift_jis" => Some("SHIFT_JIS".to_string()),
+        "euc-kr" => Some("EUC-KR".to_string()),
+        "windows-1252" => Some("CP1252".to_string()),
+        "utf-16le" => Some("UTF-16LE".to_string()),
+        "utf-16be" => Some("UTF-16BE".to_string()),
+        "" => None,
+        other => Some(other.to_string()),
+    }
+}
+
+fn subtitle_delay_filters(delay_secs: f64) -> Result<Option<(String, String)>, ExportError> {
+    if !delay_secs.is_finite() {
+        return Err(ExportError::InvalidRequest(
+            "subtitle delay must be finite".to_string(),
+        ));
+    }
+    if delay_secs.abs() < 0.0005 {
+        return Ok(None);
+    }
+    let magnitude = format!("{:.3}", delay_secs.abs());
+    // Positive delays display subtitles later, so the subtitles filter must
+    // see an earlier PTS while the output timeline is restored afterwards.
+    let (enter, leave) = if delay_secs > 0.0 {
+        (
+            format!("setpts=PTS-{magnitude}/TB"),
+            format!("setpts=PTS+{magnitude}/TB"),
+        )
+    } else {
+        (
+            format!("setpts=PTS+{magnitude}/TB"),
+            format!("setpts=PTS-{magnitude}/TB"),
+        )
+    };
+    Ok(Some((enter, leave)))
+}
+
+fn build_subtitle_filter(subtitle: &ExportSubtitle) -> Result<String, ExportError> {
+    if subtitle.path.as_os_str().is_empty() {
+        return Err(ExportError::InvalidRequest(
+            "subtitle path is required for burn-in".to_string(),
+        ));
+    }
+    let mut filter = format!("subtitles={}", escape_subtitles_filter_path(&subtitle.path));
+    if let Some(encoding) = subtitle
+        .encoding
+        .as_deref()
+        .and_then(ffmpeg_subtitle_charenc)
+    {
+        filter.push_str(":charenc=");
+        filter.push_str(&escape_filter_option_value(&encoding));
+    }
+    if let Some(style) = subtitle.style.as_ref() {
+        let force_style = build_export_subtitle_force_style(style);
+        if !force_style.is_empty() {
+            filter.push_str(":force_style=");
+            filter.push_str(&escape_filter_option_value(&force_style));
+        }
+    }
+    Ok(filter)
+}
+
 fn build_effect_filters(request: &ExportRequest) -> Result<Vec<String>, ExportError> {
     let mut filters = Vec::new();
     // The player applies its vf chain (including @lumina_crop) before the
@@ -481,16 +712,16 @@ fn build_effect_filters(request: &ExportRequest) -> Result<Vec<String>, ExportEr
     if let Some(rotation) = rotation_filter(request.rotation) {
         filters.push(rotation.to_string());
     }
-    if let Some(subtitle) = request.burn_subtitle.as_deref() {
-        if subtitle.as_os_str().is_empty() {
-            return Err(ExportError::InvalidRequest(
-                "subtitle path is required for burn-in".to_string(),
-            ));
+    if let Some(subtitle) = request.burn_subtitle.as_ref() {
+        let delay = subtitle_delay_filters(subtitle.delay_secs)?;
+        let subtitle_filter = build_subtitle_filter(subtitle)?;
+        if let Some((enter, _)) = delay.as_ref() {
+            filters.push(enter.clone());
         }
-        filters.push(format!(
-            "subtitles={}",
-            escape_subtitles_filter_path(subtitle)
-        ));
+        filters.push(subtitle_filter);
+        if let Some((_, leave)) = delay {
+            filters.push(leave);
+        }
     }
     Ok(filters)
 }
@@ -617,6 +848,72 @@ pub fn build_ffmpeg_args(request: &ExportRequest) -> Result<Vec<OsString>, Expor
     }
     args.push(output);
     Ok(args)
+}
+
+/// Build the pure `ffmpeg` argv for extracting one embedded subtitle stream
+/// to an `.srt` file. `stream_ordinal` is zero-based across embedded subtitle
+/// streams only (ffmpeg's `0:s:<ordinal>` selector).
+pub fn build_embedded_subtitle_extract_args(
+    input: &Path,
+    stream_ordinal: usize,
+    output: &Path,
+) -> Vec<OsString> {
+    vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-nostdin".into(),
+        "-y".into(),
+        "-protocol_whitelist".into(),
+        "file".into(),
+        "-i".into(),
+        local_file_arg(input),
+        "-map".into(),
+        format!("0:s:{stream_ordinal}").into(),
+        "-c:s".into(),
+        "srt".into(),
+        local_file_arg(output),
+    ]
+}
+
+/// Extract embedded subtitle stream `stream_ordinal` into a private temporary
+/// `.srt` file for export burn-in.
+///
+/// The returned guard owns the temporary file and removes it on drop, so
+/// success, failure, timeout and cancellation all clean up the extraction.
+pub fn extract_embedded_subtitle_for_export(
+    ffmpeg: &Path,
+    input: &Path,
+    stream_ordinal: usize,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Result<ExtractedExportSubtitle, ExportError> {
+    if cancel.load(Ordering::SeqCst) {
+        return Err(ExportError::Cancelled);
+    }
+    let placeholder = tempfile::Builder::new()
+        .prefix(".lumina-export-subtitle-")
+        .suffix(".srt")
+        .tempfile_in(std::env::temp_dir())?;
+    let path = placeholder.into_temp_path();
+    let args = build_embedded_subtitle_extract_args(input, stream_ordinal, &path);
+    let output = run_command_with_control(ffmpeg, &args, timeout, Some(cancel), false)?;
+    if cancel.load(Ordering::SeqCst) {
+        return Err(ExportError::Cancelled);
+    }
+    if !output.status.success() {
+        return Err(ExportError::FfmpegFailed(format!(
+            "embedded subtitle extraction failed: {}",
+            stderr_summary(&output.stderr, output.status)
+        )));
+    }
+    let extracted_path: &Path = path.as_ref();
+    if !extracted_path.is_file() {
+        return Err(ExportError::FfmpegFailed(
+            "ffmpeg did not produce an extracted subtitle file".to_string(),
+        ));
+    }
+    Ok(ExtractedExportSubtitle { path })
 }
 
 type ProgressCallback = Box<dyn Fn(f32) + Send + Sync + 'static>;
@@ -1564,7 +1861,7 @@ mod tests {
             r"/tmp/burn\\: \\\'quote\\\' \[brackets\]\, semi\; space/sub.srt"
         );
         let mut req = request(ExportFormat::EncodeMp4);
-        req.burn_subtitle = Some(path.to_path_buf());
+        req.burn_subtitle = Some(ExportSubtitle::external(path.to_path_buf()));
         let args = arg_strings(&build_ffmpeg_args(&req).unwrap());
         let vf = args
             .windows(2)
@@ -1590,11 +1887,248 @@ mod tests {
     }
 
     #[test]
+    fn subtitle_burn_in_applies_delay_around_subtitles_filter() {
+        let mut req = request(ExportFormat::EncodeMp4);
+        req.burn_subtitle = Some(ExportSubtitle {
+            path: PathBuf::from("/tmp/subs.srt"),
+            delay_secs: 0.5,
+            style: None,
+            encoding: None,
+        });
+        let vf = arg_strings(&build_ffmpeg_args(&req).unwrap())
+            .windows(2)
+            .find(|w| w[0] == "-vf")
+            .map(|w| w[1].clone())
+            .expect("-vf");
+        assert_eq!(
+            vf,
+            "setpts=PTS-0.500/TB,subtitles=/tmp/subs.srt,setpts=PTS+0.500/TB"
+        );
+
+        req.burn_subtitle = Some(ExportSubtitle {
+            path: PathBuf::from("/tmp/subs.srt"),
+            delay_secs: -0.25,
+            style: None,
+            encoding: None,
+        });
+        let vf = arg_strings(&build_ffmpeg_args(&req).unwrap())
+            .windows(2)
+            .find(|w| w[0] == "-vf")
+            .map(|w| w[1].clone())
+            .unwrap();
+        assert_eq!(
+            vf,
+            "setpts=PTS+0.250/TB,subtitles=/tmp/subs.srt,setpts=PTS-0.250/TB"
+        );
+
+        req.burn_subtitle = Some(ExportSubtitle {
+            path: PathBuf::from("/tmp/subs.srt"),
+            delay_secs: 0.0,
+            style: None,
+            encoding: None,
+        });
+        let vf = arg_strings(&build_ffmpeg_args(&req).unwrap())
+            .windows(2)
+            .find(|w| w[0] == "-vf")
+            .map(|w| w[1].clone())
+            .unwrap();
+        assert_eq!(vf, "subtitles=/tmp/subs.srt");
+
+        req.burn_subtitle = Some(ExportSubtitle {
+            path: PathBuf::from("/tmp/subs.srt"),
+            delay_secs: f64::NAN,
+            style: None,
+            encoding: None,
+        });
+        assert!(matches!(
+            build_ffmpeg_args(&req),
+            Err(ExportError::InvalidRequest(_))
+        ));
+    }
+
+    #[test]
+    fn subtitle_burn_in_maps_style_and_encoding_to_filter_options() {
+        let mut style = ExportSubtitleStyle::from_config(&SubtitleConfig::default());
+        style.color = "#FFFF0000".to_string();
+        style.bold = true;
+        style.bg_opacity = 0.85;
+        let mut req = request(ExportFormat::EncodeMp4);
+        req.burn_subtitle = Some(ExportSubtitle {
+            path: PathBuf::from("/tmp/subs.srt"),
+            delay_secs: 0.0,
+            style: Some(style),
+            encoding: Some("GBK".to_string()),
+        });
+        let vf = arg_strings(&build_ffmpeg_args(&req).unwrap())
+            .windows(2)
+            .find(|w| w[0] == "-vf")
+            .map(|w| w[1].clone())
+            .unwrap();
+        assert!(
+            vf.starts_with("subtitles=/tmp/subs.srt:charenc=GB18030:force_style="),
+            "{vf}"
+        );
+        assert!(
+            vf.contains(
+                r"FontName=Noto Sans CJK SC\,FontSize=42\,PrimaryColour=&H000000FF\,OutlineColour=&H33000000\,Outline=2.5\,Bold=-1\,Alignment=2\,BorderStyle=3\,BackColour=&H26000000"
+            ),
+            "{vf}"
+        );
+
+        let mut req_auto = request(ExportFormat::EncodeMp4);
+        let mut default_style = ExportSubtitleStyle::from_config(&SubtitleConfig::default());
+        default_style.pos = 10;
+        req_auto.burn_subtitle = Some(ExportSubtitle {
+            path: PathBuf::from("/tmp/subs.srt"),
+            delay_secs: 0.0,
+            style: Some(default_style),
+            encoding: Some("uchardet".to_string()),
+        });
+        let vf_auto = arg_strings(&build_ffmpeg_args(&req_auto).unwrap())
+            .windows(2)
+            .find(|w| w[0] == "-vf")
+            .map(|w| w[1].clone())
+            .unwrap();
+        assert!(!vf_auto.contains("charenc="), "{vf_auto}");
+        assert!(vf_auto.contains("Alignment=8"), "{vf_auto}");
+        assert!(vf_auto.contains("PrimaryColour=&H00FFFFFF"), "{vf_auto}");
+        assert!(!vf_auto.contains("BorderStyle=3"), "{vf_auto}");
+    }
+
+    #[test]
+    fn subtitle_style_values_are_escaped_for_the_filtergraph() {
+        assert_eq!(ass_color_from_hex("#FFFFFF", "#000000"), "&H00FFFFFF");
+        assert_eq!(ass_color_from_hex("#CC000000", "#FFFFFF"), "&H33000000");
+        assert_eq!(ass_color_from_hex("#80FF8040", "#FFFFFF"), "&H7F4080FF");
+        assert_eq!(ass_color_from_hex("bogus", "#FFFFFF"), "&H00FFFFFF");
+
+        let mut style = ExportSubtitleStyle::from_config(&SubtitleConfig::default());
+        style.font = "Bad,Font: 'X'".to_string();
+        let mut req = request(ExportFormat::EncodeMp4);
+        req.burn_subtitle = Some(ExportSubtitle {
+            path: PathBuf::from("/tmp/subs.srt"),
+            delay_secs: 0.0,
+            style: Some(style),
+            encoding: None,
+        });
+        let vf = arg_strings(&build_ffmpeg_args(&req).unwrap())
+            .windows(2)
+            .find(|w| w[0] == "-vf")
+            .map(|w| w[1].clone())
+            .unwrap();
+        assert!(
+            vf.contains(r"FontName=Bad\,Font\\: \\\'X\\\'\,FontSize=42"),
+            "{vf}"
+        );
+    }
+
+    #[test]
+    fn embedded_subtitle_extract_args_map_stream_ordinal_and_escape_paths() {
+        let args = arg_strings(&build_embedded_subtitle_extract_args(
+            Path::new("/tmp/in put: 'a'.mkv"),
+            2,
+            Path::new("/tmp/out.srt"),
+        ));
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["-protocol_whitelist", "file"])
+        );
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["-i", "file:/tmp/in put: 'a'.mkv"])
+        );
+        assert!(args.windows(2).any(|w| w == ["-map", "0:s:2"]));
+        assert!(args.windows(2).any(|w| w == ["-c:s", "srt"]));
+        assert_eq!(args.last().map(String::as_str), Some("file:/tmp/out.srt"));
+
+        let first = arg_strings(&build_embedded_subtitle_extract_args(
+            Path::new("input.mkv"),
+            0,
+            Path::new("extracted.srt"),
+        ));
+        assert!(first.windows(2).any(|w| w == ["-map", "0:s:0"]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn embedded_subtitle_export_extraction_owns_and_cleans_temporary_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-extract.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nprev=''\nmap=''\nout=''\nfor arg in \"$@\"; do\n\
+             if [ \"$prev\" = \"-map\" ]; then map=\"$arg\"; fi\n\
+             prev=\"$arg\"\nout=\"$arg\"\ndone\n\
+             if [ \"$map\" != \"0:s:1\" ]; then echo \"bad map $map\" >&2; exit 9; fi\n\
+             printf '1\\n00:00:00,000 --> 00:00:01,000\\nExtracted\\n' > \"${out#file:}\"\n",
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+        let extracted = extract_embedded_subtitle_for_export(
+            &script,
+            &dir.path().join("muxed.mkv"),
+            1,
+            Duration::from_secs(5),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let path = extracted.path().to_path_buf();
+        assert!(path.is_file());
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("Extracted")
+        );
+        drop(extracted);
+        assert!(!path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn embedded_subtitle_export_extraction_reports_failure_and_cleans_up() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fail-extract.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\necho 'no subtitle stream' >&2\nexit 7\n",
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+        let result = extract_embedded_subtitle_for_export(
+            &script,
+            &dir.path().join("muxed.mkv"),
+            0,
+            Duration::from_secs(5),
+            &AtomicBool::new(false),
+        );
+        match result {
+            Err(ExportError::FfmpegFailed(message)) => {
+                assert!(message.contains("no subtitle stream"), "{message}");
+            }
+            other => panic!("expected FfmpegFailed, got {other:?}"),
+        }
+        let result = extract_embedded_subtitle_for_export(
+            &script,
+            &dir.path().join("muxed.mkv"),
+            0,
+            Duration::from_secs(5),
+            &AtomicBool::new(true),
+        );
+        assert!(matches!(result, Err(ExportError::Cancelled)));
+    }
+
+    #[test]
     fn configured_filters_compose_crop_rotation_subtitle_and_scaling() {
         let mut req = request(ExportFormat::EncodeMp4);
         req.video_crop = Some("640:360:0:40".to_string());
         req.rotation = VideoRotation::Deg90;
-        req.burn_subtitle = Some(PathBuf::from("/tmp/a:b/subs.srt"));
+        req.burn_subtitle = Some(ExportSubtitle::external("/tmp/a:b/subs.srt"));
         let args = arg_strings(&build_ffmpeg_args(&req).unwrap());
         let vf = args
             .windows(2)
@@ -1663,7 +2197,7 @@ mod tests {
         let mut req = request(ExportFormat::CopyVideo);
         req.video_crop = Some("320:180:0:0".to_string());
         req.rotation = VideoRotation::Deg90;
-        req.burn_subtitle = Some(PathBuf::from("/tmp/subs.srt"));
+        req.burn_subtitle = Some(ExportSubtitle::external("/tmp/subs.srt"));
         let args = arg_strings(&build_ffmpeg_args(&req).unwrap());
         assert!(args.windows(2).any(|w| w == ["-c", "copy"]));
         assert!(!args.contains(&"-vf".to_string()));
@@ -2532,7 +3066,7 @@ mod tests {
             start_secs: 1.5,
             end_secs: 2.5,
             format: ExportFormat::EncodeMp4,
-            burn_subtitle: Some(subtitle.clone()),
+            burn_subtitle: Some(ExportSubtitle::external(subtitle.clone())),
             video_crop: None,
             rotation: VideoRotation::Deg0,
         };
@@ -2570,6 +3104,129 @@ mod tests {
             frame.iter().all(|&pixel| pixel <= 60),
             "subtitle should not be burned into the cue gap after seeking"
         );
+    }
+
+    #[test]
+    fn real_ffmpeg_delayed_and_styled_subtitle_burn_in_shifts_cue_timing() {
+        let Some(ffmpeg) = detect_ffmpeg_binary(None) else {
+            eprintln!("skipping: ffmpeg is not installed");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("source.mp4");
+        generate_real_export_source(&ffmpeg, &input);
+        let subtitle = dir.path().join("delayed.srt");
+        std::fs::write(&subtitle, "1\n00:00:00,500 --> 00:00:01,000\nDELAYED\n").unwrap();
+        let style = ExportSubtitleStyle::from_config(&SubtitleConfig::default());
+        let build_request = |output: PathBuf, delay_secs: f64| ExportRequest {
+            input: input.clone(),
+            output,
+            start_secs: 1.3,
+            end_secs: 1.8,
+            format: ExportFormat::EncodeMp4,
+            burn_subtitle: Some(ExportSubtitle {
+                path: subtitle.clone(),
+                delay_secs,
+                style: Some(style.clone()),
+                encoding: Some("UTF-8".to_string()),
+            }),
+            video_crop: None,
+            rotation: VideoRotation::Deg0,
+        };
+
+        let delayed = dir.path().join("delayed.mp4");
+        run_ffmpeg_export(
+            &ffmpeg,
+            &build_request(delayed.clone(), 0.6),
+            Duration::from_secs(60),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let frame = extract_gray_frame(&ffmpeg, &delayed);
+        let bright = frame.iter().filter(|&&pixel| pixel > 100).count();
+        assert!(
+            bright > 20,
+            "expected delayed cue at +0.6s in 1.3..1.8s window, got {bright} bright pixels"
+        );
+
+        let undelayed = dir.path().join("undelayed.mp4");
+        run_ffmpeg_export(
+            &ffmpeg,
+            &build_request(undelayed.clone(), 0.0),
+            Duration::from_secs(60),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let frame = extract_gray_frame(&ffmpeg, &undelayed);
+        assert!(
+            frame.iter().all(|&pixel| pixel <= 60),
+            "cue should be absent without the delay shift"
+        );
+    }
+
+    #[test]
+    fn real_ffmpeg_extracts_and_burns_embedded_subtitle_track() {
+        let Some(ffmpeg) = detect_ffmpeg_binary(None) else {
+            eprintln!("skipping: ffmpeg is not installed");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("source.mp4");
+        generate_real_export_source(&ffmpeg, &input);
+        let subtitle = dir.path().join("embedded.srt");
+        std::fs::write(&subtitle, "1\n00:00:01,500 --> 00:00:02,500\nEMBEDDED\n").unwrap();
+        let muxed = dir.path().join("muxed.mkv");
+        let status = Command::new(&ffmpeg)
+            .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
+            .arg(&input)
+            .arg("-i")
+            .arg(&subtitle)
+            .args(["-map", "0", "-map", "1", "-c", "copy", "-c:s", "srt"])
+            .arg(&muxed)
+            .status()
+            .unwrap();
+        assert!(status.success(), "failed to mux embedded subtitle fixture");
+
+        let extracted = extract_embedded_subtitle_for_export(
+            &ffmpeg,
+            &muxed,
+            0,
+            Duration::from_secs(30),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let extracted_path = extracted.path().to_path_buf();
+        assert!(
+            std::fs::read_to_string(&extracted_path)
+                .unwrap()
+                .contains("EMBEDDED")
+        );
+        let output = dir.path().join("embedded.mp4");
+        let request = ExportRequest {
+            input: muxed,
+            output: output.clone(),
+            start_secs: 1.5,
+            end_secs: 2.5,
+            format: ExportFormat::EncodeMp4,
+            burn_subtitle: Some(ExportSubtitle::external(extracted_path.clone())),
+            video_crop: None,
+            rotation: VideoRotation::Deg0,
+        };
+        run_ffmpeg_export(
+            &ffmpeg,
+            &request,
+            Duration::from_secs(60),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let frame = extract_gray_frame(&ffmpeg, &output);
+        let bright = frame.iter().filter(|&&pixel| pixel > 100).count();
+        assert!(
+            bright > 20,
+            "expected extracted embedded cue burn-in, got {bright} bright pixels"
+        );
+        drop(extracted);
+        assert!(!extracted_path.exists());
     }
 
     #[test]
@@ -2639,7 +3296,7 @@ mod tests {
             start_secs: 0.5,
             end_secs: 1.5,
             format: ExportFormat::EncodeMp4,
-            burn_subtitle: Some(subtitle),
+            burn_subtitle: Some(ExportSubtitle::external(subtitle)),
             video_crop: Some("160:120:80:30".to_string()),
             rotation: VideoRotation::Deg90,
         };
@@ -2727,7 +3384,7 @@ mod tests {
             start_secs: 0.5,
             end_secs: 1.5,
             format: ExportFormat::CopyVideo,
-            burn_subtitle: Some(subtitle.clone()),
+            burn_subtitle: Some(ExportSubtitle::external(subtitle.clone())),
             video_crop: Some("150:200:0:0".to_string()),
             rotation: VideoRotation::Deg90,
         };

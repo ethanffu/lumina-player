@@ -74,6 +74,14 @@ reuse the state machine, playlist, SQLite storage, metadata and configuration un
   Ownership verification and the following unlink/rename are separate filesystem operations, so a
   concurrent replacement racing between verification and publication/cleanup remains a residual
   check-to-rename race.
+- Subtitle burn-in is carried on `ExportRequest::burn_subtitle` as an `ExportSubtitle`
+  (`path`, `delay_secs`, optional libass-mapped `style` and `encoding`). `build_ffmpeg_args` wraps
+  the `subtitles` filter with paired `setpts` filters for non-zero delays so cue timing stays in
+  the original media timeline; style/encoding become escaped `force_style`/`charenc` filter
+  options. Embedded text subtitle tracks are extracted by `extract_embedded_subtitle_for_export`
+  using a private temporary `.srt` owned by `ExtractedExportSubtitle` (removed on drop on success,
+  error, timeout or cancellation) before burning that file. Embedded extraction never touches the
+  reserved export output; `ExportReservation` remains the sole owner of the published clip path.
 - Migration note: the public `export_file_path` and `contact_sheet_file_path` helpers were removed
   because they returned unowned empty placeholders that could leak and were incompatible with the
   raw noclobber runners. Use `reserve_export_file_path` with

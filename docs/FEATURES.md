@@ -255,11 +255,16 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
   `[export].ffmpeg_path`), exports stream ffmpeg `-progress pipe:1` updates into a live percentage
   progress bar and run on GPUI's background executor with bounded timeout, cooperative cancel and
   OSD completion/error feedback, writing sanitized collision-free paths under
-  `[export].directory`. Clips and contact sheets reserve empty placeholders atomically through
-  `ExportReservation` (`reserve_export_file_path` / `reserve_contact_sheet_file_path` paired with
-  the reserved runners) and write through temporary files without replacing existing
-  destinations; the removed `export_file_path` / `contact_sheet_file_path` helpers and their
-  migration are documented in `docs/ARCHITECTURE.md`. Contact sheets (`3x3`, `4x4`, `5x5`) sample
+  `[export].directory`. Re-encoded formats can burn in the active external subtitle or an
+  embedded text subtitle track (extracted to an owned temporary `.srt` with cancellation and
+  cleanup), honoring the active subtitle delay as a timed filter offset plus configured font,
+  size/scale, colors, outline, bold, position, background opacity and explicit codepage/encoding
+  where ffmpeg/libass supports them; stream-copy and audio-only exports ignore burn-in. Clips and
+  contact sheets reserve empty placeholders atomically through `ExportReservation`
+  (`reserve_export_file_path` / `reserve_contact_sheet_file_path` paired with the reserved
+  runners) and write through temporary files without replacing existing destinations; the removed
+  `export_file_path` / `contact_sheet_file_path` helpers and their migration are documented in
+  `docs/ARCHITECTURE.md`. Contact sheets (`3x3`, `4x4`, `5x5`) sample
   evenly spaced frames with ffmpeg and composite a PNG with header info and per-tile timestamps
   via the `image` crate.
 - **Local danmaku overlay**: parses Bilibili XML (`<d p="time,mode,size,color,...">text</d>`)
