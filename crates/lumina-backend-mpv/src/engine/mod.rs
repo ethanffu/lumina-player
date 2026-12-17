@@ -34,6 +34,7 @@ use lumina_core::{AudioAnalysisExchange, MediaSource};
 use parking_lot::Mutex;
 
 use crate::frame::FrameExchange;
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 use crate::renderer_egl::EglRenderer;
 use crate::renderer_sw::SwRenderer;
 
@@ -376,22 +377,33 @@ impl Drop for MpvBackend {
 // ---------------------------------------------------------------------------
 
 enum Renderer<'a> {
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     Gpu(EglRenderer<'a>),
     Sw(SwRenderer),
+    // Keeps `'a` used when the EGL renderer variant is compiled out.
+    #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
+    #[allow(dead_code)]
+    Lifetime(std::marker::PhantomData<&'a ()>),
 }
 
 impl Renderer<'_> {
     fn kind(&self) -> RendererKind {
         match self {
+            #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
             Self::Gpu(_) => RendererKind::EglPbo,
             Self::Sw(_) => RendererKind::Software,
+            #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
+            Self::Lifetime(_) => unreachable!("EGL renderer variant is unavailable on this target"),
         }
     }
 
     fn resize(&mut self, width: u32, height: u32) -> Result<(), String> {
         match self {
+            #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
             Self::Gpu(renderer) => renderer.resize(width, height),
             Self::Sw(renderer) => renderer.resize(width, height),
+            #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
+            Self::Lifetime(_) => unreachable!("EGL renderer variant is unavailable on this target"),
         }
     }
 
@@ -401,8 +413,11 @@ impl Renderer<'_> {
         notify: &mut dyn FnMut(u64),
     ) -> Result<(), String> {
         match self {
+            #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
             Self::Gpu(renderer) => renderer.render(frames, notify),
             Self::Sw(renderer) => renderer.render(frames, notify),
+            #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
+            Self::Lifetime(_) => unreachable!("EGL renderer variant is unavailable on this target"),
         }
     }
 
@@ -412,22 +427,31 @@ impl Renderer<'_> {
         notify: &mut dyn FnMut(u64),
     ) -> Result<(), String> {
         match self {
+            #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
             Self::Gpu(renderer) => renderer.flush_pending(frames, notify),
             Self::Sw(renderer) => renderer.flush_pending(frames, notify),
+            #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
+            Self::Lifetime(_) => unreachable!("EGL renderer variant is unavailable on this target"),
         }
     }
 
     fn has_pending(&self) -> bool {
         match self {
+            #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
             Self::Gpu(renderer) => renderer.has_pending(),
             Self::Sw(renderer) => renderer.has_pending(),
+            #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
+            Self::Lifetime(_) => unreachable!("EGL renderer variant is unavailable on this target"),
         }
     }
 
     fn discard_pending(&mut self) {
         match self {
+            #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
             Self::Gpu(renderer) => renderer.discard_pending(),
             Self::Sw(renderer) => renderer.discard_pending(),
+            #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
+            Self::Lifetime(_) => unreachable!("EGL renderer variant is unavailable on this target"),
         }
     }
 }
@@ -1047,8 +1071,9 @@ fn make_render_notifier(
     }
 }
 
-/// Try the headless EGL/OpenGL path first, falling back to the libmpv
-/// software renderer when EGL is unavailable or forced off.
+/// Try the headless EGL/OpenGL path first on Linux desktop, falling back to
+/// the libmpv software renderer when EGL is unavailable or forced off. Other
+/// targets (including HarmonyOS) use the software renderer directly.
 fn create_renderer<'a>(
     mpv: &'a Mpv,
     config: &EngineConfig,
@@ -1056,31 +1081,13 @@ fn create_renderer<'a>(
     wake_tx: Sender<()>,
 ) -> Result<Renderer<'a>, String> {
     let (width, height) = config.initial_viewport;
-    if config.force_software_renderer {
-        tracing::info!("LUMINA_RENDERER=sw: using libmpv software renderer");
-        // SAFETY: `mpv` is borrowed for `'a` and the caller drops the
-        // renderer before `mpv`.
-        return unsafe {
-            SwRenderer::new(
-                mpv,
-                width,
-                height,
-                make_render_notifier(update_flag, wake_tx),
-            )
-        }
-        .map(Renderer::Sw);
-    }
-    match EglRenderer::new(
-        mpv,
-        width,
-        height,
-        make_render_notifier(update_flag.clone(), wake_tx.clone()),
-    ) {
-        Ok(gpu) => Ok(Renderer::Gpu(gpu)),
-        Err(gpu_error) => {
-            tracing::warn!(%gpu_error, "EGL/OpenGL unavailable; falling back to software renderer");
-            // SAFETY: same lifetime argument as above.
-            unsafe {
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+    {
+        if config.force_software_renderer {
+            tracing::info!("LUMINA_RENDERER=sw: using libmpv software renderer");
+            // SAFETY: `mpv` is borrowed for `'a` and the caller drops the
+            // renderer before `mpv`.
+            return unsafe {
                 SwRenderer::new(
                     mpv,
                     width,
@@ -1088,13 +1095,58 @@ fn create_renderer<'a>(
                     make_render_notifier(update_flag, wake_tx),
                 )
             }
-            .map(Renderer::Sw)
-            .map_err(|sw_error| {
-                format!(
-                    "no usable video renderer: EGL/OpenGL failed ({gpu_error}); software fallback failed ({sw_error})"
-                )
-            })
+            .map(Renderer::Sw);
         }
+        match EglRenderer::new(
+            mpv,
+            width,
+            height,
+            make_render_notifier(update_flag.clone(), wake_tx.clone()),
+        ) {
+            Ok(gpu) => Ok(Renderer::Gpu(gpu)),
+            Err(gpu_error) => {
+                tracing::warn!(
+                    %gpu_error,
+                    "EGL/OpenGL unavailable; falling back to software renderer"
+                );
+                // SAFETY: same lifetime argument as above.
+                unsafe {
+                    SwRenderer::new(
+                        mpv,
+                        width,
+                        height,
+                        make_render_notifier(update_flag, wake_tx),
+                    )
+                }
+                .map(Renderer::Sw)
+                .map_err(|sw_error| {
+                    format!(
+                        "no usable video renderer: EGL/OpenGL failed ({gpu_error}); software fallback failed ({sw_error})"
+                    )
+                })
+            }
+        }
+    }
+    #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
+    {
+        let _ = config.force_software_renderer;
+        tracing::debug!(
+            "headless EGL/OpenGL is Linux-desktop only; using libmpv software renderer"
+        );
+        // SAFETY: `mpv` is borrowed for `'a` and the caller drops the
+        // renderer before `mpv`.
+        unsafe {
+            SwRenderer::new(
+                mpv,
+                width,
+                height,
+                make_render_notifier(update_flag, wake_tx),
+            )
+        }
+        .map(Renderer::Sw)
+        .map_err(|sw_error| {
+            format!("no usable video renderer: software renderer failed ({sw_error})")
+        })
     }
 }
 
