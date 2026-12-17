@@ -613,7 +613,7 @@ impl PlayerView {
         if self.window_hidden_in_tray {
             return;
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
         if let Some(socket) = lumina_platform::niri::socket_for_window(window) {
             match lumina_platform::niri::ParkedWindow::hide(socket) {
                 Ok(parked) => self.niri_parked_window = Some(parked),
@@ -628,7 +628,7 @@ impl PlayerView {
         self.controls_visible = false;
         self.title_bar_hovered = false;
         self.mini_player_hovered = false;
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
         if self.niri_parked_window.is_some() {
             cx.notify();
             return;
@@ -637,7 +637,7 @@ impl PlayerView {
         cx.notify();
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     fn show_tray_window_error(&mut self, key: Key, cx: &mut Context<Self>) {
         self.osd
             .show(i18n::translate(self.locale, key), Instant::now());
@@ -647,7 +647,7 @@ impl PlayerView {
     }
 
     pub(crate) fn show_from_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
         if let Some(parked) = &self.niri_parked_window {
             if let Err(err) = parked.show() {
                 tracing::warn!(%err, "could not restore the player on Niri");
@@ -1136,7 +1136,7 @@ impl PlayerView {
     }
 
     pub(crate) fn toggle_always_on_top(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use lumina_platform::window::{AlwaysOnTopOutcome, set_always_on_top};
+        use lumina_platform::{AlwaysOnTopOutcome, set_always_on_top};
         let target = !self.always_on_top;
         match set_always_on_top(window, target) {
             AlwaysOnTopOutcome::Applied(applied) => {
