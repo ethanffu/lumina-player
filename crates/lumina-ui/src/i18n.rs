@@ -954,6 +954,8 @@ catalog! {
     SettingsDesktopNotifications => "Track desktop notifications", "曲目切换桌面通知";
     SettingsDesktopNotificationsHint => "Send a system notification when the playing track changes", "播放曲目变化时发送系统通知";
     SettingsCloseToTray => "Close to system tray", "关闭时最小化到托盘";
+    TrayHideFailed => "Could not hide the player. The window is still open.", "无法隐藏播放器，窗口仍保持打开。";
+    TrayRestoreFailed => "Could not restore the player window.", "无法恢复播放器窗口。";
     SettingsCloseToTrayHint => "Hide the window instead of quitting; use the tray menu to show or quit", "关闭窗口时隐藏到托盘，可通过托盘菜单显示或退出";
     SettingsInputGestures => "Input Gestures", "输入手势";
     SettingsSwipeSeek => "Horizontal swipe to seek", "水平滑动跳转";

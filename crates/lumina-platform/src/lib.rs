@@ -28,6 +28,8 @@ pub mod ipc;
 #[cfg(target_os = "linux")]
 pub mod mpris;
 #[cfg(target_os = "linux")]
+pub mod niri;
+#[cfg(target_os = "linux")]
 pub mod window;
 
 // --- Library Watch, Grid, Gestures & Tray ---

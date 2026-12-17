@@ -3642,6 +3642,7 @@ name = "lumina-platform"
 version = "0.1.0"
 dependencies = [
  "crossbeam-channel",
+ "image",
  "libc",
  "lumina-core",
  "mpris-server",

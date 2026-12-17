@@ -355,7 +355,9 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
   shutdown or owner replacement), the item title stays stable while tooltips update separately,
   and menu layout revision signals follow visibility/playback/label changes. `close_to_tray` in
   Settings → Appearance hides to the tray on close only when a registered tray can restore the
-  window. `lumina-platform::notify_desktop` sends track-change notifications via
+  window. On Niri the player moves to an unused workspace on the same monitor and returns when
+  shown from the tray. The tray icon is embedded for hosts without the installed icon theme.
+  `lumina-platform::notify_desktop` sends track-change notifications via
   `org.freedesktop.Notifications` (`desktop_notifications`, default `false`).
 - **Advanced `mpv` options**: `[advanced] extra_mpv_options` (TOML map) is applied at engine
   startup with a safety blocklist (`vo`, `vid`, `idle`, `keep-open`, `osc`,

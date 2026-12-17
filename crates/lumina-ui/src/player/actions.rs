@@ -443,15 +443,53 @@ impl PlayerView {
         }
     }
 
-    pub(crate) fn hide_to_tray(&mut self, window: &mut Window, _cx: &mut Context<Self>) {
+    pub(crate) fn hide_to_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.window_hidden_in_tray {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(socket) = lumina_platform::niri::socket_for_window(window) {
+            match lumina_platform::niri::ParkedWindow::hide(socket) {
+                Ok(parked) => self.niri_parked_window = Some(parked),
+                Err(err) => {
+                    tracing::warn!(%err, "could not hide the player on Niri");
+                    self.show_tray_window_error(Key::TrayHideFailed, cx);
+                    return;
+                }
+            }
+        }
         self.window_hidden_in_tray = true;
         self.controls_visible = false;
         self.title_bar_hovered = false;
         self.mini_player_hovered = false;
+        #[cfg(target_os = "linux")]
+        if self.niri_parked_window.is_some() {
+            cx.notify();
+            return;
+        }
         window.minimize_window();
+        cx.notify();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn show_tray_window_error(&mut self, key: Key, cx: &mut Context<Self>) {
+        self.osd
+            .show(i18n::translate(self.locale, key), Instant::now());
+        self.controls_visible = true;
+        self.last_mouse_activity = Instant::now();
+        cx.notify();
     }
 
     pub(crate) fn show_from_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        if let Some(parked) = &self.niri_parked_window {
+            if let Err(err) = parked.show() {
+                tracing::warn!(%err, "could not restore the player on Niri");
+                self.show_tray_window_error(Key::TrayRestoreFailed, cx);
+                return;
+            }
+            self.niri_parked_window = None;
+        }
         self.window_hidden_in_tray = false;
         window.activate_window();
         window.focus(&self.focus_handle, cx);

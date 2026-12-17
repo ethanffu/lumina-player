@@ -310,6 +310,32 @@ type MenuLayout = (i32, MenuProperties, MenuChildren);
 type TrayPixmap = (i32, i32, Vec<u8>);
 type TrayToolTip = (String, Vec<TrayPixmap>, String, String);
 
+fn tray_icon_pixmaps() -> Vec<TrayPixmap> {
+    static ICONS: std::sync::OnceLock<Vec<TrayPixmap>> = std::sync::OnceLock::new();
+    ICONS
+        .get_or_init(|| {
+            [
+                include_bytes!("../../../assets/icons/lumina-player-tray-32.png").as_slice(),
+                include_bytes!("../../../assets/icons/lumina-player-tray-64.png").as_slice(),
+            ]
+            .into_iter()
+            .filter_map(|png| {
+                let image = image::load_from_memory_with_format(png, image::ImageFormat::Png)
+                    .ok()?
+                    .into_rgba8();
+                let (width, height) = image.dimensions();
+                let mut bytes = image.into_raw();
+                // StatusNotifierItem pixmaps use ARGB32 in network byte order.
+                for pixel in bytes.as_chunks_mut::<4>().0 {
+                    pixel.rotate_right(1);
+                }
+                Some((width as i32, height as i32, bytes))
+            })
+            .collect()
+        })
+        .clone()
+}
+
 fn root_layout(state: &TrayState) -> MenuLayout {
     let mut properties = HashMap::new();
     properties.insert("children-display".to_string(), string_variant("submenu"));
@@ -491,12 +517,13 @@ impl StatusNotifierItem {
 
     #[zbus(property)]
     fn icon_name(&self) -> &str {
-        "lumina-player"
+        // Use the embedded icon even when the host cannot find a theme asset.
+        ""
     }
 
     #[zbus(property)]
     fn icon_pixmap(&self) -> Vec<TrayPixmap> {
-        Vec::new()
+        tray_icon_pixmaps()
     }
 
     #[zbus(property)]
@@ -836,6 +863,26 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn embedded_tray_icons_supply_big_endian_argb_pixels() {
+        let pixmaps = tray_icon_pixmaps();
+        assert_eq!(pixmaps.len(), 2);
+        for ((width, height, bytes), expected) in pixmaps.iter().zip([32, 64]) {
+            assert_eq!((*width, *height), (expected, expected));
+            assert_eq!(bytes.len(), (4 * expected * expected) as usize);
+            assert_eq!(bytes[bytes.len() - 4], 0, "transparent corner");
+            let center = (4 * (expected * (expected / 2) + expected / 2)) as usize;
+            assert_eq!(&bytes[center..center + 4], &[255, 255, 255, 255]);
+            assert!(
+                bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|p| p[0] == 255 && p[1] != p[3])
+            );
+        }
+    }
 
     #[test]
     fn tray_menu_payload_formatting_and_commands() {

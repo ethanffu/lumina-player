@@ -266,6 +266,8 @@ pub struct PlayerView {
     video_probe_queue: probe_queue::VideoProbeQueue,
     pub(crate) stage_gestures: crate::gestures::StageGestures,
     pub(crate) window_hidden_in_tray: bool,
+    #[cfg(target_os = "linux")]
+    niri_parked_window: Option<lumina_platform::niri::ParkedWindow>,
     _window_activation_subscription: Subscription,
     last_notified_source: Option<String>,
     last_watched_folders: Vec<PathBuf>,
@@ -495,6 +497,10 @@ impl PlayerView {
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() && this.window_hidden_in_tray {
                     this.window_hidden_in_tray = false;
+                    #[cfg(target_os = "linux")]
+                    {
+                        this.niri_parked_window = None;
+                    }
                     cx.notify();
                 }
             });
@@ -588,6 +594,8 @@ impl PlayerView {
             video_probe_queue: probe_queue::VideoProbeQueue::new(),
             stage_gestures: crate::gestures::StageGestures::default(),
             window_hidden_in_tray: false,
+            #[cfg(target_os = "linux")]
+            niri_parked_window: None,
             _window_activation_subscription: window_activation_subscription,
             last_notified_source: None,
             last_watched_folders: Vec::new(),
