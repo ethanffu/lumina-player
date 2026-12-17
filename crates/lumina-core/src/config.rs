@@ -3,6 +3,8 @@
 use std::collections::BTreeMap;
 use std::fs::OpenOptions;
 use std::io::Write as _;
+#[cfg(unix)]
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::time::SystemTime;
@@ -33,6 +35,18 @@ pub const APP_DIR_NAME: &str = "lumina-player";
 pub const CONFIG_FILE_NAME: &str = "config.toml";
 /// File name of the bundled SQLite library database.
 pub const DATABASE_FILE_NAME: &str = "library.db";
+
+/// Normalize a profile name for case-insensitive duplicate comparison.
+/// Shared by config validation and the Settings profile editor so both use the
+/// same Unicode-aware lowercase mapping.
+pub fn profile_name_key(name: &str) -> String {
+    name.trim().to_lowercase()
+}
+
+/// True when two profile names are duplicates under [`profile_name_key`].
+pub fn profile_names_equal(a: &str, b: &str) -> bool {
+    profile_name_key(a) == profile_name_key(b)
+}
 
 /// Override config directory (primarily for tests and portable installs).
 pub const ENV_CONFIG_DIR: &str = "LUMINA_CONFIG_DIR";
@@ -1554,6 +1568,25 @@ fn resolve_config_write_target(path: &Path) -> Result<PathBuf, CoreError> {
     )))
 }
 
+fn open_config_temp_file(candidate: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        // Create the temp file owner-only before any bytes (including API keys,
+        // proxy credentials and Authorization headers) are written to it.
+        options.mode(0o600);
+    }
+    let file = options.open(candidate)?;
+    #[cfg(unix)]
+    if let Err(err) = file.set_permissions(std::fs::Permissions::from_mode(0o600)) {
+        drop(file);
+        let _ = std::fs::remove_file(candidate);
+        return Err(err);
+    }
+    Ok(file)
+}
+
 fn write_config_atomic(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
     let target = resolve_config_write_target(path)?;
     let parent = target
@@ -1561,6 +1594,7 @@ fn write_config_atomic(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(parent)?;
+    #[cfg(not(unix))]
     let existing_permissions = match std::fs::metadata(&target) {
         Ok(metadata) => Some(metadata.permissions()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
@@ -1573,11 +1607,7 @@ fn write_config_atomic(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
     let (temp_path, mut file) = loop {
         let nonce = CONFIG_TEMP_NONCE.fetch_add(1, AtomicOrdering::Relaxed);
         let candidate = parent.join(format!(".{file_name}.{}.{}.tmp", std::process::id(), nonce));
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-        {
+        match open_config_temp_file(&candidate) {
             Ok(file) => break (candidate, file),
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(err) => return Err(err.into()),
@@ -1585,6 +1615,7 @@ fn write_config_atomic(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
     };
     let write_result = (|| -> Result<(), CoreError> {
         file.write_all(bytes)?;
+        #[cfg(not(unix))]
         if let Some(permissions) = existing_permissions {
             file.set_permissions(permissions)?;
         }
@@ -1635,6 +1666,7 @@ impl Config {
             config.keybindings = default_keybindings();
         }
         config.validate();
+        config.validate_profile_names()?;
         Ok(config)
     }
 
@@ -1651,10 +1683,14 @@ impl Config {
 
     /// Persist to an explicit path, creating parent directories.
     ///
-    /// Writes go through a same-directory temporary file followed by an
-    /// atomic rename. Existing file permissions are preserved, and a symlink
-    /// at `path` stays a symlink while its target is replaced atomically.
+    /// Writes go through a same-directory temporary file opened owner-only
+    /// (`0600` on Unix) before any bytes are written, followed by an atomic
+    /// rename. On Unix the saved config is always `0600` (owner read/write),
+    /// including when hardening an older group/world-readable file, and a
+    /// symlink at `path` stays a symlink while its target is replaced
+    /// atomically.
     pub fn save_to(&self, path: impl AsRef<Path>) -> Result<(), CoreError> {
+        self.validate_profile_names()?;
         let text = self.to_toml_string()?;
         write_config_atomic(path.as_ref(), text.as_bytes())
     }
@@ -1685,15 +1721,33 @@ impl Config {
         for profile in &mut self.profiles {
             profile.validate();
         }
-        let mut seen_names = std::collections::HashSet::new();
-        self.profiles.retain(|profile| {
-            !profile.name.is_empty() && seen_names.insert(profile.name.to_lowercase())
-        });
         // --- Library Watch, Grid, Gestures & Tray ---
         self.advanced.validate();
         debug_assert!((MIN_SPEED..=MAX_SPEED).contains(&self.speed));
         debug_assert!((MIN_VOLUME..=MAX_VOLUME).contains(&self.volume));
         debug_assert!((MIN_HOLD_SPEED..=MAX_HOLD_SPEED).contains(&self.hold_speed));
+    }
+
+    /// Reject empty or duplicate profile names instead of silently dropping
+    /// profiles during load/save. Comparison matches the Settings editor and
+    /// is Unicode-aware (`to_lowercase`) after trimming surrounding whitespace.
+    pub fn validate_profile_names(&self) -> Result<(), CoreError> {
+        let mut seen = std::collections::HashSet::new();
+        for profile in &self.profiles {
+            if profile.name.trim().is_empty() {
+                return Err(CoreError::Config(
+                    "profile name cannot be empty".to_string(),
+                ));
+            }
+            let key = profile_name_key(&profile.name);
+            if !seen.insert(key) {
+                return Err(CoreError::Config(format!(
+                    "duplicate profile name: {}",
+                    profile.name.trim()
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Look up the configured chord for a logical action.
@@ -2692,11 +2746,6 @@ mod tests {
             profiles: crate::profiles::starter_templates(),
             ..Config::default()
         };
-        config.profiles.push(crate::profiles::PlaybackProfile::new(
-            "  ",
-            crate::profiles::ProfileConditions::default(),
-            crate::profiles::ProfileOverrides::default(),
-        ));
         config.validate();
         assert_eq!(config.profiles.len(), 3);
         let serialized = config.to_toml_string().unwrap();
@@ -2705,6 +2754,157 @@ mod tests {
         assert!(!reparsed.auto_profiles_enabled);
         assert_eq!(reparsed.hold_speed, 2.5);
         assert_eq!(reparsed.profiles.len(), 3);
+    }
+
+    #[test]
+    fn profile_names_reject_empty_and_unicode_case_duplicates_without_silent_loss() {
+        let duplicate_toml = r#"
+            [[profiles]]
+            name = "Ä"
+
+            [[profiles]]
+            name = "ä"
+        "#;
+        let err = Config::from_toml_str(duplicate_toml).unwrap_err();
+        assert!(
+            err.to_string().contains("duplicate profile name"),
+            "unexpected error: {err}"
+        );
+
+        let blank_toml = r#"
+            [[profiles]]
+            name = "  "
+        "#;
+        let err = Config::from_toml_str(blank_toml).unwrap_err();
+        assert!(
+            err.to_string().contains("cannot be empty"),
+            "unexpected error: {err}"
+        );
+
+        let mut config = Config {
+            profiles: vec![crate::profiles::PlaybackProfile::new(
+                "Ä",
+                crate::profiles::ProfileConditions::default(),
+                crate::profiles::ProfileOverrides::default(),
+            )],
+            ..Config::default()
+        };
+        assert!(profile_names_equal("Ä", " ä "));
+        config.profiles.push(crate::profiles::PlaybackProfile::new(
+            "ä",
+            crate::profiles::ProfileConditions::default(),
+            crate::profiles::ProfileOverrides::default(),
+        ));
+        config.validate();
+        assert_eq!(
+            config.profiles.len(),
+            2,
+            "validate must not silently drop duplicate profiles"
+        );
+        let err = config.validate_profile_names().unwrap_err();
+        assert!(err.to_string().contains("duplicate profile name"));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let err = config.save_to(&path).unwrap_err();
+        assert!(err.to_string().contains("duplicate profile name"));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn profile_name_dedup_is_unicode_aware_and_preserves_config_order() {
+        let make = |name: &str| {
+            crate::profiles::PlaybackProfile::new(
+                name,
+                crate::profiles::ProfileConditions::default(),
+                crate::profiles::ProfileOverrides::default(),
+            )
+        };
+        let mut config = Config {
+            profiles: vec![
+                make(" Änime "),
+                make("änime"),
+                make("Anime"),
+                make("anime"),
+                make("Music"),
+            ],
+            ..Config::default()
+        };
+        config.validate();
+        assert_eq!(
+            config.profiles.len(),
+            5,
+            "validate must not silently drop duplicate profiles"
+        );
+        let err = config.validate_profile_names().unwrap_err();
+        assert!(
+            err.to_string().contains("duplicate profile name"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(profile_name_key(" Änime "), "änime");
+        assert_eq!(profile_name_key("Änime"), profile_name_key("änime"));
+
+        // Unique profiles preserve configured order (earliest wins ties).
+        let mut unique = Config {
+            profiles: vec![make("Anime"), make("Music")],
+            ..Config::default()
+        };
+        unique.validate();
+        unique.validate_profile_names().unwrap();
+        let names: Vec<&str> = unique
+            .profiles
+            .iter()
+            .map(|profile| profile.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["Anime", "Music"]);
+    }
+
+    #[test]
+    fn profile_overrides_round_trip_clamps_and_defaults_missing_fields() {
+        let legacy = Config::from_toml_str(
+            r#"
+                [[profiles]]
+                name = "Legacy"
+
+                [profiles.conditions]
+                path_patterns = ["anime"]
+            "#,
+        )
+        .unwrap();
+        assert_eq!(legacy.profiles.len(), 1);
+        assert_eq!(legacy.profiles[0].name, "Legacy");
+        assert!(legacy.profiles[0].overrides.is_empty());
+
+        let parsed = Config::from_toml_str(
+            r#"
+                [[profiles]]
+                name = "Overrides"
+
+                [profiles.overrides]
+                speed = 99.0
+                subtitle_scale = 9.0
+                eq_preset = "cinema"
+                shaders = [" /tmp/a.glsl ", "/tmp/a.glsl", "/tmp/bad.txt"]
+                preferred_audio_langs = " JA, zh,ja "
+                preferred_subtitle_langs = " ZH, chs,zh "
+            "#,
+        )
+        .unwrap();
+        let overrides = &parsed.profiles[0].overrides;
+        assert_eq!(overrides.speed, Some(4.0));
+        assert_eq!(overrides.subtitle_scale, Some(2.5));
+        assert_eq!(
+            overrides.eq_preset,
+            Some(crate::backend::AudioEqPreset::Cinema)
+        );
+        assert_eq!(overrides.shaders, Some(vec!["/tmp/a.glsl".to_string()]));
+        assert_eq!(overrides.preferred_audio_langs.as_deref(), Some("ja,zh"));
+        assert_eq!(
+            overrides.preferred_subtitle_langs.as_deref(),
+            Some("zh,chs")
+        );
+        let serialized = parsed.to_toml_string().unwrap();
+        let reparsed = Config::from_toml_str(&serialized).unwrap();
+        assert_eq!(parsed, reparsed);
     }
 
     #[test]
@@ -3014,6 +3214,45 @@ mod tests {
             })
             .collect();
         assert!(leftovers.is_empty(), "unexpected temp files: {leftovers:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn config_files_and_temp_files_are_owner_only_and_existing_modes_are_hardened() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let config = Config {
+            volume: 55.0,
+            ..Config::default()
+        };
+        config.save_to(&path).unwrap();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "new config file must be owner-only"
+        );
+
+        // An older group/world-readable config is hardened on the next save.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        config.save_to(&path).unwrap();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "existing config permissions must be hardened"
+        );
+
+        // The temp file is created owner-only before bytes are written.
+        let temp = dir.path().join(".config.tmp");
+        let file = open_config_temp_file(&temp).unwrap();
+        assert_eq!(
+            std::fs::metadata(&temp).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "temp config file must be owner-only"
+        );
+        drop(file);
+        std::fs::remove_file(&temp).unwrap();
     }
 
     #[cfg(unix)]

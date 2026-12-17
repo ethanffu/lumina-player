@@ -195,6 +195,30 @@ fn classify_forward_result(result: Result<(), ipc::IpcError>) -> Result<ForwardO
     }
 }
 
+fn build_ipc_request(cli: &Cli) -> IpcRequest {
+    IpcRequest::new(cli.paths.clone(), cli.enqueue)
+        .with_launch_flags(cli.hwdec.clone(), cli.software_render)
+}
+
+/// Startup-only CLI flags cannot be applied to an already running instance;
+/// report them explicitly instead of silently dropping them while forwarding.
+fn launch_flags_rejection(request: &IpcRequest) -> Option<String> {
+    if !request.has_launch_flags() {
+        return None;
+    }
+    let mut flags = Vec::new();
+    if request.hwdec.is_some() {
+        flags.push("--hwdec");
+    }
+    if request.software_render {
+        flags.push("--software-render");
+    }
+    Some(format!(
+        "cannot apply {} while another Lumina Player instance is running; quit it and start lumina-player with the flag again",
+        flags.join(" and ")
+    ))
+}
+
 fn run(mut cli: Cli) -> Result<()> {
     // Resolve relative CLI paths against this invocation's working directory
     // before they are forwarded to a primary instance.
@@ -203,14 +227,21 @@ fn run(mut cli: Cli) -> Result<()> {
     // Single-instance guard: forward paths to the already running primary
     // instance before touching the database or spawning an engine.
     if !ipc_disabled() {
-        let request = IpcRequest::new(cli.paths.clone(), cli.enqueue);
-        match classify_forward_result(ipc::send_request(&request))? {
-            ForwardOutcome::Forwarded => {
-                tracing::info!("forwarded media to the running Lumina Player instance");
-                return Ok(());
+        let request = build_ipc_request(&cli);
+        if let Some(rejection) = launch_flags_rejection(&request) {
+            if ipc::is_running() {
+                return Err(anyhow::anyhow!(rejection));
             }
-            ForwardOutcome::NoPrimary => {
-                // No primary instance yet: become the primary below.
+            // No primary detected: become the primary so the flags apply.
+        } else {
+            match classify_forward_result(ipc::send_request(&request))? {
+                ForwardOutcome::Forwarded => {
+                    tracing::info!("forwarded media to the running Lumina Player instance");
+                    return Ok(());
+                }
+                ForwardOutcome::NoPrimary => {
+                    // No primary instance yet: become the primary below.
+                }
             }
         }
     }
@@ -218,12 +249,15 @@ fn run(mut cli: Cli) -> Result<()> {
     // Create the platform command channel before binding IPC so requests that
     // arrive during initialization are buffered instead of dropped.
     let (platform_sender, platform_commands) = crossbeam_channel::unbounded::<PlatformCommand>();
-    let request = IpcRequest::new(cli.paths.clone(), cli.enqueue);
+    let request = build_ipc_request(&cli);
     let _ipc_server = if ipc_disabled() {
         None
     } else {
         let sender = platform_sender.clone();
         match IpcServer::bind_with_handler(move |request: IpcRequest| {
+            if let Some(rejection) = launch_flags_rejection(&request) {
+                return Err(rejection);
+            }
             if !request.paths.is_empty() {
                 sender
                     .send(PlatformCommand::OpenPaths {
@@ -240,6 +274,9 @@ fn run(mut cli: Cli) -> Result<()> {
             Ok(server) => Some(server),
             Err(ipc::IpcError::AlreadyRunning) => {
                 tracing::info!("another Lumina Player instance already owns the IPC socket");
+                if let Some(rejection) = launch_flags_rejection(&request) {
+                    return Err(anyhow::anyhow!(rejection));
+                }
                 return match classify_forward_result(ipc::send_request(&request))? {
                     ForwardOutcome::Forwarded => {
                         tracing::info!("forwarded media to the running Lumina Player instance");
@@ -445,5 +482,37 @@ mod tests {
         ] {
             assert!(classify_forward_result(Err(error)).is_err());
         }
+    }
+
+    #[test]
+    fn ipc_request_carries_cli_launch_flags_and_reports_unsupported_forwarding() {
+        let cli = Cli {
+            paths: vec!["/tmp/movie.mkv".into()],
+            enqueue: true,
+            hwdec: Some("vaapi".into()),
+            software_render: true,
+        };
+        let request = build_ipc_request(&cli);
+        assert_eq!(request.paths, vec!["/tmp/movie.mkv".to_string()]);
+        assert!(request.enqueue);
+        assert_eq!(request.hwdec.as_deref(), Some("vaapi"));
+        assert!(request.software_render);
+
+        let rejection = launch_flags_rejection(&request).expect("flags rejected");
+        assert!(rejection.contains("--hwdec"));
+        assert!(rejection.contains("--software-render"));
+        assert!(rejection.contains("running"));
+        assert!(launch_flags_rejection(&IpcRequest::new(vec![], false)).is_none());
+
+        let software_only = IpcRequest::new(vec![], false).with_launch_flags(None, true);
+        let rejection = launch_flags_rejection(&software_only).expect("flag rejected");
+        assert!(rejection.contains("--software-render"));
+        assert!(!rejection.contains("--hwdec"));
+
+        let hwdec_only =
+            IpcRequest::new(vec![], false).with_launch_flags(Some("off".into()), false);
+        let rejection = launch_flags_rejection(&hwdec_only).expect("flag rejected");
+        assert!(rejection.contains("--hwdec"));
+        assert!(!rejection.contains("--software-render"));
     }
 }

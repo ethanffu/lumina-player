@@ -598,7 +598,8 @@ pub(crate) fn render_subtitles_tab(
             div().w_full().child(
                 Input::new(&settings.opensubtitles_api_key_input)
                     .w_full()
-                    .cleanable(true),
+                    .cleanable(true)
+                    .mask_toggle(),
             ),
         )
         .child(
@@ -607,6 +608,7 @@ pub(crate) fn render_subtitles_tab(
                 .text_color(TEXT_MUTED)
                 .child(i18n::translate(locale, Key::SettingsOpenSubtitlesHint)),
         )
+        .child(secret_storage_note(locale))
         // --- Video Crop, Export & Danmaku ---
         .child(section_label(i18n::translate(locale, Key::DanmakuOverlay)))
         .child(

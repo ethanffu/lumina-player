@@ -13,14 +13,16 @@ workspace tests on Ubuntu 24.04 for pushes to `main` and pull requests.
 release artifacts when triggered by a `v*` tag or manual dispatch.
 
 - `lumina-core`: unit tests covering state machine, auto-advance, resume boundaries, storage
-  upserts, queue persistence, schema migrations from v1 through v9, watch-time
+  upserts, queue persistence, schema migrations from v1 through v11, watch-time
   accumulation/seek filtering, `playback_stats` / `reset_watch_stats`, library folder
   sync/cascade and nested membership, favorites CRUD, cross-table search, global search merging,
   `is_favorite` sync, appearance/network/video/audio/extended subtitle config persistence and
   clamping (including legacy config defaults), chapter classification (EN/CJK + word-boundary
   false-positive guards), Prompt/Auto-Skip/dismiss/anti-loop state tests, shader stack CRUD and
   presets, queue sort/reverse/deduplicate cursor preservation, schema v8→v9 video metadata
-  migration/backfill, stale probe-write rejection (including NULL `modified_at`), rescan
+  migration/backfill, v9→v10 custom smart playlist table migration/idempotency and
+  v10→v11 smart playlist rule-column migration/idempotency (defaults preserving existing rules), stale
+  probe-write rejection (including NULL `modified_at`), rescan
   preservation, probed duration re-sorting across `DurationDesc`/`DurationAsc`, missing-metadata
   keyset paging and all five library sort orders, library scan skipping dangling media,
   non-media and directory symlinks while indexing valid symlinks and still failing atomically on
@@ -32,7 +34,8 @@ release artifacts when triggered by a `v*` tag or manual dispatch.
   reference must cover the default keybindings and active `Config` keys), chapters, A-B loop,
   bookmarks, video transforms (zoom/pan/rotate/flip/aspect), deinterlace/HDR tone mapping,
   color adjustments, audio delay/10-band EQ/devices/normalization and screenshot paths, video crop
-  mode cycle/sanitization, export argv/filename sanitization, contact-sheet grid/timestamp math
+  mode cycle/sanitization, export argv/filename sanitization, subtitle burn-in delay/style/
+  encoding/escaping and embedded-track extraction argv/cleanup, contact-sheet grid/timestamp math
   and PNG composition, export collision handling, concurrent subtitle downloads, local file URI
   encoding, danmaku XML/JSON parsing, XML entity unescaping, GB18030 decoding,
   blocklist filtering and deterministic lane collision scheduling.
@@ -57,8 +60,9 @@ release artifacts when triggered by a `v*` tag or manual dispatch.
   messages),
   `Language::resolve_from_env`, all six accent palettes and HUD opacity clamping, Mini Player
   window sizing across aspect ratios, OSD expiry, aspect-ratio contain math, artwork decoding,
-  context-menu clamping/size estimation and shortcut hint formatting, export time parsing, Media
-  Info plain-text formatting (including local metadata file-size fallback), and transcript
+  context-menu clamping/size estimation and shortcut hint formatting, export time parsing and
+  active external/embedded subtitle target resolution, Media Info plain-text formatting
+  (including local metadata file-size fallback), and transcript
   copy-all filtering, empty-query/all-cue output, no-match clipboard guard and multiline cue
   preservation. Embedded subtitle extraction tests cover text-codec detection, local `ffmpeg`
   muxed-MKV extraction/ordinal selection and cache hits, cancellation/timeout process cleanup,
@@ -142,8 +146,10 @@ release artifacts when triggered by a `v*` tag or manual dispatch.
     switches preserve probed metadata and discard stale thumbnails); use `H`/heart buttons to
     favorite/unfavorite from title bar, audio view, audio mini player and context menu; verify
     Favorites Play All and search; open Global Search (`Ctrl+F`) and test category chips, Up/Down
-    selection, Enter play, Shift+Enter enqueue and Esc close; test opening an existing v1–v8
-    `library.db` migrates to v9 without history/bookmark loss.
+    selection, Enter play, Shift+Enter enqueue and Esc close; test opening an existing v1–v10
+    `library.db` migrates to v11 without history/bookmark loss or losing existing rows while
+    adding `custom_smart_playlists` (v10) and its v11 rule columns, with existing rules keeping
+    their behavior.
 20. **Advanced A/V, subtitle styling, audio devices, sleep timer & stats**: test video zoom
     (`Ctrl+=` / `Ctrl+-` / `Ctrl+0`), pan (`←`/`↑`/`↓`/`→`/Center), deinterlace (`D`), and HDR tone
     mapping in the Video menu and Settings → Playback; adjust subtitle scale (`Shift+G` / `Shift+F`)

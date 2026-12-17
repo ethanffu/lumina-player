@@ -167,23 +167,30 @@ impl ParkedWindow {
             .output
             .clone()
             .ok_or_else(|| io::Error::other("player workspace is not on an output"))?;
-        let target = park_target(&workspaces, &windows_before, origin)
-            .ok_or_else(|| io::Error::other("no unused Niri workspace on the player output"))?;
-        move_window(&socket, window.id, target.id)?;
+        let target_id = park_target(&workspaces, &windows_before, origin)
+            .ok_or_else(|| io::Error::other("no unused Niri workspace on the player output"))?
+            .id;
+        move_window(&socket, window.id, target_id)?;
         let parked = Self {
             socket,
             id: window.id,
             origin: origin.id,
             output,
         };
+        // The move already succeeded, so a lagging or failed follow-up query
+        // must not turn a parked window into an error that loses its handle.
         if let Ok(windows_after) = windows(&parked.socket)
             && !windows_after.iter().any(|window| {
                 window.id == parked.id
                     && is_player(window, pid)
-                    && window.workspace_id == Some(target.id)
+                    && window.workspace_id == Some(target_id)
             })
         {
-            return Err(io::Error::other("Niri did not move the player window"));
+            tracing::debug!(
+                window_id = parked.id,
+                target_workspace = target_id,
+                "Niri did not report the player window on the target workspace after move"
+            );
         }
         Ok(parked)
     }
@@ -210,6 +217,9 @@ impl ParkedWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::net::UnixListener;
+    use std::thread;
 
     fn workspace(id: u64, output: &str, active: bool, focused: bool) -> Workspace {
         Workspace {
@@ -219,6 +229,91 @@ mod tests {
             is_focused: focused,
             active_window_id: None,
         }
+    }
+
+    struct MockNiri {
+        _dir: tempfile::TempDir,
+        socket: PathBuf,
+        handle: Option<thread::JoinHandle<Vec<Value>>>,
+    }
+
+    impl MockNiri {
+        fn start(responses: Vec<Value>) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let socket = dir.path().join("niri.sock");
+            let listener = UnixListener::bind(&socket).unwrap();
+            let handle = thread::spawn(move || {
+                let mut requests = Vec::new();
+                for response in responses {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let mut line = String::new();
+                    BufReader::new(stream.try_clone().unwrap())
+                        .read_line(&mut line)
+                        .unwrap();
+                    let request: Value = serde_json::from_str(&line).unwrap();
+                    requests.push(request);
+                    serde_json::to_writer(&mut stream, &response).unwrap();
+                    stream.write_all(b"\n").unwrap();
+                    stream.flush().unwrap();
+                }
+                requests
+            });
+            Self {
+                _dir: dir,
+                socket,
+                handle: Some(handle),
+            }
+        }
+
+        fn finish(mut self) -> Vec<Value> {
+            self.handle.take().unwrap().join().unwrap()
+        }
+    }
+
+    fn player_windows_reply(windows: &[(u64, Option<u64>)]) -> Value {
+        let pid = std::process::id();
+        let windows = windows
+            .iter()
+            .map(|(id, workspace_id)| {
+                json!({
+                    "id": id,
+                    "pid": pid,
+                    "app_id": APP_ID,
+                    "workspace_id": workspace_id,
+                })
+            })
+            .collect::<Vec<_>>();
+        json!({ "Ok": { "Windows": windows } })
+    }
+
+    fn workspaces_reply() -> Value {
+        json!({
+            "Ok": {
+                "Workspaces": [
+                    {
+                        "id": 1,
+                        "output": "DP-1",
+                        "is_active": true,
+                        "is_focused": true,
+                        "active_window_id": 10
+                    },
+                    {
+                        "id": 2,
+                        "output": "DP-1",
+                        "is_active": false,
+                        "is_focused": false,
+                        "active_window_id": null
+                    },
+                    {
+                        "id": 3,
+                        "output": "HDMI-A-1",
+                        "is_active": true,
+                        "is_focused": false,
+                        "active_window_id": null
+                    }
+                ]
+            }
+        })
     }
 
     #[test]
@@ -253,5 +348,50 @@ mod tests {
         assert_eq!(restore_target(&workspaces, 1, "left"), Some(1));
         assert_eq!(restore_target(&workspaces, 9, "left"), Some(2));
         assert_eq!(restore_target(&workspaces, 9, "missing"), Some(3));
+    }
+
+    #[test]
+    fn hide_returns_parked_window_when_follow_up_query_lags() {
+        let mock = MockNiri::start(vec![
+            player_windows_reply(&[(10, Some(1))]),
+            workspaces_reply(),
+            json!({ "Ok": "Handled" }),
+            player_windows_reply(&[(10, Some(1))]),
+        ]);
+        let parked = ParkedWindow::hide(mock.socket.clone())
+            .expect("a successful move must still return the parked window");
+        assert_eq!(parked.id, 10);
+        assert_eq!(parked.origin, 1);
+        assert_eq!(parked.output, "DP-1");
+
+        let requests = mock.finish();
+        assert_eq!(requests.len(), 4);
+        assert_eq!(requests[0], json!("Windows"));
+        assert_eq!(requests[1], json!("Workspaces"));
+        assert_eq!(
+            requests[2],
+            json!({
+                "Action": {
+                    "MoveWindowToWorkspace": {
+                        "window_id": 10,
+                        "reference": { "Id": 2 },
+                        "focus": false
+                    }
+                }
+            })
+        );
+        assert_eq!(requests[3], json!("Windows"));
+    }
+
+    #[test]
+    fn hide_fails_when_move_action_is_rejected() {
+        let mock = MockNiri::start(vec![
+            player_windows_reply(&[(10, Some(1))]),
+            workspaces_reply(),
+            json!({ "Err": "workspace unavailable" }),
+        ]);
+        assert!(ParkedWindow::hide(mock.socket.clone()).is_err());
+        let requests = mock.finish();
+        assert_eq!(requests.len(), 3);
     }
 }

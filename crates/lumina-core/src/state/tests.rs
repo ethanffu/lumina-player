@@ -10004,8 +10004,13 @@ fn custom_smart_playlist_controller_crud_play_and_enqueue() {
         name: "Keep Videos".into(),
         media_kind: SmartPlaylistMediaKind::Video,
         query: "keep".into(),
+        tag: String::new(),
         watched: SmartPlaylistWatched::Any,
+        resume: SmartPlaylistResume::Any,
         min_play_count: None,
+        min_duration_secs: Some(30),
+        max_duration_secs: Some(120),
+        added_within_days: None,
         sort: SmartPlaylistSort::Title,
         limit: 50,
     };
@@ -10026,6 +10031,19 @@ fn custom_smart_playlist_controller_crud_play_and_enqueue() {
             .map(|item| item.title)
             .collect::<Vec<_>>(),
         vec!["Keep One", "Keep Two"]
+    );
+    // Unsaved drafts can be previewed with the same query semantics.
+    assert_eq!(
+        h.controller
+            .preview_custom_smart_playlist(&CustomSmartPlaylistDraft {
+                name: "Preview Only".into(),
+                min_duration_secs: Some(80),
+                ..draft.clone()
+            })
+            .into_iter()
+            .map(|item| item.title)
+            .collect::<Vec<_>>(),
+        vec!["Keep Two"]
     );
 
     // Duplicate, empty-name and invalid-limit inputs emit localized OSDs.
@@ -10059,6 +10077,29 @@ fn custom_smart_playlist_controller_crud_play_and_enqueue() {
             vec![ControllerEvent::Osd(OsdMessage::SmartPlaylistInvalidLimit)]
         );
     }
+    let bad_range = CustomSmartPlaylistDraft {
+        name: "Bad Range".into(),
+        min_duration_secs: Some(90),
+        max_duration_secs: Some(30),
+        ..draft.clone()
+    };
+    assert_eq!(
+        h.controller.create_custom_smart_playlist(&bad_range),
+        vec![ControllerEvent::Osd(
+            OsdMessage::SmartPlaylistInvalidDurationRange
+        )]
+    );
+    let bad_days = CustomSmartPlaylistDraft {
+        name: "Bad Days".into(),
+        added_within_days: Some(0),
+        ..draft.clone()
+    };
+    assert_eq!(
+        h.controller.create_custom_smart_playlist(&bad_days),
+        vec![ControllerEvent::Osd(
+            OsdMessage::SmartPlaylistInvalidAddedWithin
+        )]
+    );
     assert_eq!(h.controller.custom_smart_playlists().len(), 1);
 
     // Play All replaces the queue and starts the first item.
@@ -10084,8 +10125,13 @@ fn custom_smart_playlist_controller_crud_play_and_enqueue() {
         name: "Keep Two".into(),
         media_kind: SmartPlaylistMediaKind::Video,
         query: "two".into(),
+        tag: String::new(),
         watched: SmartPlaylistWatched::Any,
+        resume: SmartPlaylistResume::Any,
         min_play_count: Some(0),
+        min_duration_secs: None,
+        max_duration_secs: None,
+        added_within_days: None,
         sort: SmartPlaylistSort::Duration,
         limit: 1,
     };
@@ -10101,6 +10147,8 @@ fn custom_smart_playlist_controller_crud_play_and_enqueue() {
     let rules = h.controller.custom_smart_playlists();
     assert_eq!(rules[0].name, "Keep Two");
     assert_eq!(rules[0].min_play_count, Some(0));
+    assert_eq!(rules[0].tag, "");
+    assert_eq!(rules[0].resume, SmartPlaylistResume::Any);
     assert_eq!(
         h.controller
             .custom_smart_playlist_items(id)

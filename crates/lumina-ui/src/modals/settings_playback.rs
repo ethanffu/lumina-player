@@ -701,11 +701,7 @@ pub(crate) fn render_playback_tab(
                         .text_color(TEXT_MUTED)
                         .child(i18n::translate(locale, Key::SettingsExtraMpvOptions)),
                 )
-                .child(
-                    Input::new(&settings.extra_mpv_options_input)
-                        .w_full()
-                        .cleanable(true),
-                )
+                .child(Textarea::new(&settings.extra_mpv_options_input).w_full())
                 .child(
                     div()
                         .text_size(px(10.5))

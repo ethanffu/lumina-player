@@ -271,7 +271,7 @@ pub(crate) fn build_command_palette_entries(
         };
         entries.push(CommandPaletteEntry {
             category: audio_category,
-            title: track.label(),
+            title: i18n::track_label(locale, track),
             subtitle,
             shortcut: String::new(),
             search_text: format!(
@@ -298,7 +298,7 @@ pub(crate) fn build_command_palette_entries(
         };
         entries.push(CommandPaletteEntry {
             category: subtitle_category,
-            title: track.label(),
+            title: i18n::track_label(locale, track),
             subtitle,
             shortcut: String::new(),
             search_text: format!(

@@ -1,9 +1,22 @@
 # Configuration and data
 
 - Config: `$XDG_CONFIG_HOME/lumina-player/config.toml` (or `$LUMINA_CONFIG_DIR/config.toml`)
-  - Saves are atomic (same-directory temp file + rename), preserve existing file permissions and
-    follow symlinks without replacing them. If the existing config is invalid or unreadable, the
-    app runs with in-memory defaults and never overwrites that file on autosave or exit.
+  - Saves are atomic (same-directory temp file + rename) and follow symlinks without replacing
+    them. On Unix the temporary file is created owner-only (`0600`) before any bytes are written,
+    and the saved config is always `0600` (existing group/world-readable modes are hardened), so
+    API keys, proxy credentials and Authorization headers have no world-readable window. If the
+    existing config is invalid or unreadable, the app runs with in-memory defaults and never
+    overwrites that file on autosave or exit.
+  - Secrets are stored locally in plain text in `config.toml`: the OpenSubtitles API key
+    (`[subtitles] opensubtitles_api_key`), proxy URLs/credentials (`[network] proxy`), custom HTTP
+    headers (`[network.headers]`) and extra libmpv options (`[advanced.extra_mpv_options]`, which
+    can embed headers or proxy options). These values are never logged. Settings masks the API key
+    and proxy URL by default with a reveal/hide toggle; custom HTTP headers and extra libmpv
+    options are edited as multiline textareas. On Unix the saved `config.toml` is owner-only
+    (`0600`).
+  - Credentials passed to yt-dlp (proxy, User-Agent, Referer and custom HTTP headers) are written to
+    a private temporary config file referenced with `--config-locations` instead of appearing on
+    the yt-dlp command line or in `ytdl-raw-options`, and are never logged.
 - Data directory: `$XDG_DATA_HOME/lumina-player/` (or `$LUMINA_DATA_DIR/`)
   - `library.db` — SQLite library, history, playlists, bookmarks, tags, favorites and app state
   - `artwork-cache/` — cached embedded album artwork for MPRIS2 (`mpris:artUrl`, 64 most recent)
@@ -28,8 +41,14 @@ hold_speed = 2.0            # temporary speed while Space is held, clamped 1.25.
 library_auto_watch = true   # auto-rescan watched library folders
 desktop_notifications = false
 
-# Profiles can also be created and edited from Settings → Playback; editing
-# conditions keeps the profile's existing overrides.
+# Profiles can also be created, reordered, duplicated and edited from
+# Settings → Playback. The inline editor edits both match conditions and
+# overrides; fields left on Inherit (or empty speed/subtitle scale) use the
+# base setting, and overrides not changed by the editor are preserved.
+# Profile names must be non-empty and unique case-insensitively (Unicode-aware,
+# including non-ASCII case variants); duplicates are rejected with a validation
+# error instead of being silently dropped. Profile order is preserved because
+# the earliest profile wins specificity ties.
 [[profiles]]
 name = "Anime"
 
@@ -115,6 +134,10 @@ format = "png"              # png | jpeg
 # directory = "/path/to/exports"      # optional; default ~/Videos/Lumina Player
 # ffmpeg_path = "/usr/bin/ffmpeg"     # optional; auto-detected on PATH (exports and video probes)
 contact_sheet_grid = "3x3"            # 3x3 | 4x4 | 5x5
+# Re-encoded clip exports can burn in the active subtitle. Subtitle burn-in maps the active
+# delay and the [subtitles] styling (font, scale, pos, colors, border, bg_opacity, bold) and
+# codepage (as ffmpeg `charenc` when not auto) into the ffmpeg subtitles filter; embedded text
+# tracks are extracted to an owned temporary file first.
 
 [danmaku]
 enabled = false
@@ -159,9 +182,10 @@ right_drag_gestures = true  # right-button drag brightness/volume/seek gestures
 # volume-max = "180"        # extra libmpv options (managed/blocklisted keys rejected)
 
 # In the Settings editor, `[network.headers]` and
-# `[advanced.extra_mpv_options]` use one `Name: Value` / `key = value` entry per
-# line. Legacy semicolon-separated input is still accepted when the next entry
-# is unambiguous: header names followed by `:` or mpv options shaped like
+# `[advanced.extra_mpv_options]` are edited in multiline text areas using one
+# `Name: Value` / `key = value` entry per line, so multiple entries round-trip
+# on Save. Legacy semicolon-separated input is still accepted when the next
+# entry is unambiguous: header names followed by `:` or mpv options shaped like
 # `name = value` outside quotes. Semicolons inside header values, quoted mpv
 # values, and (non-entry) unquoted mpv values are preserved.
 
@@ -188,7 +212,7 @@ directory, falling back to `$XDG_DATA_HOME/lumina-player/screenshots`; filenames
 and collision-free (`<title>-<timestamp>.<ext>`). Embedded audio artwork is cached under
 `$XDG_DATA_HOME/lumina-player/artwork-cache/` (64 most recent files) for MPRIS2 `mpris:artUrl`.
 
-`library.db` (schema v10) stores `playback_history` (resume position, preferred tracks, play
+`library.db` (schema v11) stores `playback_history` (resume position, preferred tracks, play
 count, watched state and accumulated `total_watch_secs`), `playlists` / `playlist_items` (saved
 queue and user playlists with CUE range boundaries), `bookmarks` (per-media timestamp bookmarks
 with optional segment ranges/notes), `library_folders` (`id`, `path` unique, `added_at`,
@@ -198,11 +222,15 @@ first-seen `added_at`, indexed by folder and `(media_kind, title)`), `library_fo
 (many-to-many memberships for nested/overlapping roots, idempotently backfilled from older
 databases), `media_tags`, `favorites` (`uri` primary key, title, `media_kind`, `added_at`, indexed
 newest-first), `custom_smart_playlists` and app state. `custom_smart_playlists` (added in v10 by
-the idempotent `ensure_custom_smart_playlists_table` migration) stores user-defined dynamic smart
-playlist rules: unique `name`, `media_kind` (`any`/`video`/`audio`), `search_query` matched
-case-insensitively against title/artist/album/URI with `%` and `_` escaped as literals,
-`watched` (`any`/`unwatched`/`watched` using the same 90%-progress predicate as the Library),
-nullable `min_play_count`, allowlisted `sort` (`recently_added`/`most_played`/`title`/`duration`),
-`item_limit` (`1..=500`, default `50`), and `created_at` / `updated_at` timestamps. Existing v1–v9
-databases migrate automatically to v10 without data loss; the v9 → v10 migration is purely
-additive and idempotent.
+the idempotent `ensure_custom_smart_playlists_table` migration and extended in v11 by
+`ensure_custom_smart_playlist_rule_columns`) stores user-defined dynamic smart playlist rules:
+unique `name`, `media_kind` (`any`/`video`/`audio`), `search_query` matched case-insensitively
+against title/artist/album/URI with `%` and `_` escaped as literals, `watched`
+(`any`/`unwatched`/`watched` using the same 90%-progress predicate as the Library), nullable
+`min_play_count`, allowlisted `sort` (`recently_added`/`most_played`/`title`/`duration`),
+`item_limit` (`1..=500`, default `50`), `tag` matched case-insensitively against `media_tags`,
+nullable `min_duration_secs`/`max_duration_secs`, nullable `added_within_days` (relative window
+over `COALESCE(added_at, scanned_at)`), `resume` (`any`/`in_progress`/`not_in_progress` using the
+same resume predicate as History), and `created_at` / `updated_at` timestamps. Existing v1–v10
+databases migrate automatically to v11 without data loss; the v10 → v11 migration is purely
+additive and idempotent, with defaults preserving existing rules.

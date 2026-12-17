@@ -8,10 +8,10 @@ use crate::backend::{
     AspectRatio, AudioChannelMix, AudioEqPreset, AudioEqualizer, AudioNormalization, CoreError,
     CustomEqPreset, DeinterlaceMode, EofReason, GaplessAudioMode, HwDecMode, MediaSource,
     MediaStats, PlaybackBackend, PlaybackCommand, PlaybackEvent, PlaybackStatus, ReplayGainMode,
-    ScreenshotMode, ToneMappingMode, TrackInfo, TrackType, VideoAdjustments, VideoRotation,
-    VideoTransform, clamp_audio_delay, clamp_crossfade_secs, clamp_replaygain_preamp_db,
-    clamp_speed, clamp_video_adjustment, clamp_video_pan, clamp_video_zoom, clamp_volume,
-    format_duration,
+    ScreenshotMode, ToneMappingMode, TrackInfo, TrackLabel, TrackType, VideoAdjustments,
+    VideoRotation, VideoTransform, clamp_audio_delay, clamp_crossfade_secs,
+    clamp_replaygain_preamp_db, clamp_speed, clamp_video_adjustment, clamp_video_pan,
+    clamp_video_zoom, clamp_volume, format_duration,
 };
 use crate::chapters::{
     ActiveSkipPrompt, ChapterSkipConfig, ChapterSkipKind, SkipChapterMode, classify_chapter,
@@ -1222,15 +1222,18 @@ impl PlaybackController {
         self.set_speed(1.0)
     }
 
-    fn track_label(tracks: &[TrackInfo], id: Option<i64>) -> String {
-        match id {
-            None => "Off".to_string(),
-            Some(id) => tracks
+    fn track_label(tracks: &[TrackInfo], id: Option<i64>) -> Option<TrackLabel> {
+        id.map(|id| {
+            tracks
                 .iter()
                 .find(|track| track.id == id)
-                .map(TrackInfo::label)
-                .unwrap_or_else(|| format!("Track {id}")),
-        }
+                .map(TrackInfo::label_info)
+                .unwrap_or(TrackLabel {
+                    parts: Vec::new(),
+                    id,
+                    external: false,
+                })
+        })
     }
 
     /// Pick the next entry in the cycle `[Off, id1, id2, ...]`, skipping
@@ -1489,7 +1492,7 @@ impl PlaybackController {
             ControllerEvent::StateChanged,
             ControllerEvent::Osd(OsdMessage::Chapter {
                 number: index + 1,
-                label: chapter.label(),
+                label: chapter.title_text().unwrap_or_default().to_string(),
                 time: format_duration(target),
             }),
         ]
@@ -4264,7 +4267,7 @@ impl PlaybackController {
     }
 
     // ------------------------------------------------------------------
-    // Custom smart playlists (schema v10)
+    // Custom smart playlists (schema v10, extended in v11)
     // ------------------------------------------------------------------
 
     /// List user-defined dynamic smart playlist rules.
@@ -4289,8 +4292,23 @@ impl PlaybackController {
         }
     }
 
+    /// Evaluate an unsaved rule draft for the editor's match preview.
+    pub fn preview_custom_smart_playlist(
+        &self,
+        draft: &CustomSmartPlaylistDraft,
+    ) -> Vec<LibraryItem> {
+        match self.db.preview_custom_smart_playlist(draft) {
+            Ok(items) => items,
+            Err(err) => {
+                tracing::warn!(%err, "failed to preview custom smart playlist");
+                Vec::new()
+            }
+        }
+    }
+
     /// Validate a rule draft, mapping storage/input errors to localized OSD
-    /// events with distinct messages for empty names and out-of-range limits.
+    /// events with distinct messages for empty names, out-of-range limits and
+    /// invalid duration/date ranges.
     fn custom_smart_playlist_validation_error(
         err: &CoreError,
         create_failed: fn(String) -> OsdMessage,
@@ -4300,6 +4318,10 @@ impl PlaybackController {
             OsdMessage::SmartPlaylistNameEmpty
         } else if message.contains("limit must be between") {
             OsdMessage::SmartPlaylistInvalidLimit
+        } else if message.contains("minimum duration cannot exceed maximum duration") {
+            OsdMessage::SmartPlaylistInvalidDurationRange
+        } else if message.contains("added within days must be a positive whole number") {
+            OsdMessage::SmartPlaylistInvalidAddedWithin
         } else {
             create_failed(message)
         }

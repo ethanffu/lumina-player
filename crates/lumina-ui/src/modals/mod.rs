@@ -15,7 +15,7 @@ use gpui::{
     Window, div, hsla, px, rgb, rgba,
 };
 use gpui_component::Sizable;
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::switch::Switch;
 use lumina_core::backend::SPEED_PRESETS;
 use lumina_core::config::{ScreenshotConfig, default_keybindings, screenshot_dir};
@@ -155,17 +155,28 @@ pub(crate) struct PlaylistNameModal {
     pub _subscription: Subscription,
 }
 
+/// Match preview computed from the current (unsaved) editor fields.
+pub(crate) struct CustomSmartPlaylistPreview {
+    pub titles: Vec<String>,
+}
+
 /// Create/edit modal for a custom dynamic smart playlist rule.
 pub(crate) struct CustomSmartPlaylistModal {
     /// `None` creates a new rule; `Some(id)` edits an existing rule.
     pub editing_id: Option<i64>,
     pub name_input: Entity<InputState>,
     pub query_input: Entity<InputState>,
+    pub tag_input: Entity<InputState>,
+    pub min_duration_input: Entity<InputState>,
+    pub max_duration_input: Entity<InputState>,
+    pub added_within_input: Entity<InputState>,
     pub min_play_count_input: Entity<InputState>,
     pub limit_input: Entity<InputState>,
     pub media_kind: lumina_core::SmartPlaylistMediaKind,
     pub watched: lumina_core::SmartPlaylistWatched,
+    pub resume: lumina_core::SmartPlaylistResume,
     pub sort: lumina_core::SmartPlaylistSort,
+    pub preview: Option<CustomSmartPlaylistPreview>,
     pub _subscriptions: Vec<Subscription>,
 }
 
@@ -230,7 +241,7 @@ pub(crate) struct SettingsModal {
     pub proxy_input: Entity<InputState>,
     pub user_agent_input: Entity<InputState>,
     pub referrer_input: Entity<InputState>,
-    pub headers_input: Entity<InputState>,
+    pub headers_input: Entity<TextareaState>,
     pub cache_max_mib: u32,
     pub readahead_secs: u32,
     // Appearance tab
@@ -276,7 +287,7 @@ pub(crate) struct SettingsModal {
     pub input_right_drag_gestures: bool,
     pub desktop_notifications: bool,
     pub close_to_tray: bool,
-    pub extra_mpv_options_input: Entity<InputState>,
+    pub extra_mpv_options_input: Entity<TextareaState>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -514,6 +525,21 @@ fn section_label(title: &str) -> AnyElement {
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(TEXT_MUTED)
         .child(title.to_uppercase())
+        .into_any_element()
+}
+
+/// Localized notice explaining where credential-bearing settings are stored.
+fn secret_storage_note(locale: Locale) -> AnyElement {
+    div()
+        .rounded_md()
+        .border_1()
+        .border_color(BORDER)
+        .bg(hsla(0.4, 0.35, 0.55, 0.10))
+        .px(px(10.))
+        .py(px(8.))
+        .text_size(px(10.5))
+        .text_color(TEXT_MUTED)
+        .child(i18n::translate(locale, Key::SettingsSecretStorageNote))
         .into_any_element()
 }
 

@@ -74,6 +74,14 @@ reuse the state machine, playlist, SQLite storage, metadata and configuration un
   Ownership verification and the following unlink/rename are separate filesystem operations, so a
   concurrent replacement racing between verification and publication/cleanup remains a residual
   check-to-rename race.
+- Subtitle burn-in is carried on `ExportRequest::burn_subtitle` as an `ExportSubtitle`
+  (`path`, `delay_secs`, optional libass-mapped `style` and `encoding`). `build_ffmpeg_args` wraps
+  the `subtitles` filter with paired `setpts` filters for non-zero delays so cue timing stays in
+  the original media timeline; style/encoding become escaped `force_style`/`charenc` filter
+  options. Embedded text subtitle tracks are extracted by `extract_embedded_subtitle_for_export`
+  using a private temporary `.srt` owned by `ExtractedExportSubtitle` (removed on drop on success,
+  error, timeout or cancellation) before burning that file. Embedded extraction never touches the
+  reserved export output; `ExportReservation` remains the sole owner of the published clip path.
 - Migration note: the public `export_file_path` and `contact_sheet_file_path` helpers were removed
   because they returned unowned empty placeholders that could leak and were incompatible with the
   raw noclobber runners. Use `reserve_export_file_path` with
@@ -93,7 +101,10 @@ reuse the state machine, playlist, SQLite storage, metadata and configuration un
   `org.freedesktop.portal.Inhibit` fallback; acquired while playing with a loaded source and
   released on pause/stop/EOF.
 - **Single instance**: secondary invocations forward paths/`--enqueue` to the primary instance over
-  `$XDG_RUNTIME_DIR/lumina-player.sock` and exit.
+  `$XDG_RUNTIME_DIR/lumina-player.sock` and exit. The request JSON carries optional startup-only
+  `--hwdec`/`--software-render` flags with serde defaults for older peers; because a running
+  instance cannot apply them, secondary invocations report a clear error instead of silently
+  dropping those flags (and the primary rejects flagged requests defensively).
 - **Dialogs**: `rfd` xdg-desktop-portal async file/folder/subtitle pickers (no GTK dependency).
 - **Always on top**: on X11 (Xcb/Xlib) an EWMH `_NET_WM_STATE` ClientMessage toggles
   `_NET_WM_STATE_ABOVE` via `x11rb` + `raw-window-handle`. Wayland has no client-side
@@ -115,6 +126,13 @@ reuse the state machine, playlist, SQLite storage, metadata and configuration un
 - **Lyrics**: `lumina-core::lyrics` is pure Rust (`encoding_rs` GB18030 fallback), prefers sidecar
   `.lrc` files over embedded tags and feeds `audio_view`'s synchronized split view; the scroll
   handle auto-scrolls only when the active line index changes.
+- **Config writes & credentials**: `Config::save_to` validates profile names (non-empty and
+  Unicode case-insensitive unique) before writing, then publishes via a same-directory temp file
+  opened owner-only (`0600` on Unix) and atomic rename while preserving symlinks; the final file
+  is always `0600` on Unix. Invalid/unreadable existing configs are never overwritten. Credentials
+  forwarded to yt-dlp (proxy, User-Agent, Referer, custom headers) are written to a private
+  temporary config file referenced via `--config-locations`, never argv or `ytdl-raw-options`, and
+  are never logged.
 
 ## Multi-platform roadmap (Phase 2+)
 

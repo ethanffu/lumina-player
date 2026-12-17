@@ -150,6 +150,23 @@ impl PlayerView {
                     modal.min_play_count_input.update(cx, |state, cx| {
                         state.set_placeholder(min_play_count_placeholder, window, cx);
                     });
+                    let tag_placeholder = i18n::translate(locale, Key::SmartPlaylistTagPlaceholder);
+                    modal.tag_input.update(cx, |state, cx| {
+                        state.set_placeholder(tag_placeholder, window, cx);
+                    });
+                    let duration_placeholder =
+                        i18n::translate(locale, Key::SmartPlaylistDurationPlaceholder);
+                    modal.min_duration_input.update(cx, |state, cx| {
+                        state.set_placeholder(duration_placeholder, window, cx);
+                    });
+                    modal.max_duration_input.update(cx, |state, cx| {
+                        state.set_placeholder(duration_placeholder, window, cx);
+                    });
+                    let added_placeholder =
+                        i18n::translate(locale, Key::SmartPlaylistAddedWithinPlaceholder);
+                    modal.added_within_input.update(cx, |state, cx| {
+                        state.set_placeholder(added_placeholder, window, cx);
+                    });
                 }
                 Modal::BookmarkLabel(modal) => {
                     let label_placeholder = i18n::translate(locale, Key::BookmarkLabelPlaceholder);
@@ -163,7 +180,10 @@ impl PlayerView {
                 }
                 Modal::Settings(modal) => {
                     let updates = [
-                        (&modal.subtitle_font, "Noto Sans CJK SC"),
+                        (
+                            &modal.subtitle_font,
+                            i18n::translate(locale, Key::SettingsSubtitleFontPlaceholder),
+                        ),
                         (
                             &modal.ytdl_path_input,
                             i18n::translate(locale, Key::SettingsYtdlPathPlaceholder),
@@ -181,22 +201,20 @@ impl PlayerView {
                             i18n::translate(locale, Key::SettingsReferrerPlaceholder),
                         ),
                         (
-                            &modal.headers_input,
-                            i18n::translate(locale, Key::SettingsHeadersPlaceholder),
-                        ),
-                        (
                             &modal.chapter_skip_intro,
-                            "op, opening, intro, prologue, 片头, 片头曲, 主题曲",
+                            i18n::translate(locale, Key::SettingsChapterIntroPatternsPlaceholder),
                         ),
                         (
                             &modal.chapter_skip_outro,
-                            "ed, ending, outro, credits, preview, next episode, 片尾, 片尾曲, 下集预告",
+                            i18n::translate(locale, Key::SettingsChapterOutroPatternsPlaceholder),
                         ),
-                        (&modal.preferred_audio_input, "ja,zh,en"),
-                        (&modal.preferred_subtitle_input, "zh,chs,chi,sc,en"),
                         (
-                            &modal.extra_mpv_options_input,
-                            i18n::translate(locale, Key::SettingsExtraMpvOptionsPlaceholder),
+                            &modal.preferred_audio_input,
+                            i18n::translate(locale, Key::SettingsPreferredAudioPlaceholder),
+                        ),
+                        (
+                            &modal.preferred_subtitle_input,
+                            i18n::translate(locale, Key::SettingsPreferredSubtitlePlaceholder),
                         ),
                         (
                             &modal.subtitle_border_color_input,
@@ -212,6 +230,22 @@ impl PlayerView {
                         ),
                     ];
                     for (input, placeholder) in updates {
+                        let placeholder = placeholder.to_string();
+                        input.update(cx, |state, cx| {
+                            state.set_placeholder(placeholder, window, cx);
+                        });
+                    }
+                    let textarea_updates = [
+                        (
+                            &modal.headers_input,
+                            i18n::translate(locale, Key::SettingsHeadersPlaceholder),
+                        ),
+                        (
+                            &modal.extra_mpv_options_input,
+                            i18n::translate(locale, Key::SettingsExtraMpvOptionsPlaceholder),
+                        ),
+                    ];
+                    for (input, placeholder) in textarea_updates {
                         let placeholder = placeholder.to_string();
                         input.update(cx, |state, cx| {
                             state.set_placeholder(placeholder, window, cx);
@@ -920,6 +954,7 @@ impl PlayerView {
                                 .and_then(|metadata| metadata.lyrics.as_deref());
                             let cached_track = ranged
                                 .then(|| lumina_core::lyrics_cache_path_for_query(&key_string, ""));
+                            let fallback = load_lyrics_for_audio(&load_path, embedded_lyrics);
                             let lyrics = cached_track
                                 .and_then(|path| {
                                     let bytes = std::fs::read(&path).ok()?;
@@ -930,7 +965,20 @@ impl PlayerView {
                                     lyrics.source_path = Some(path);
                                     Some(lyrics)
                                 })
-                                .or_else(|| load_lyrics_for_audio(&load_path, embedded_lyrics));
+                                .or_else(|| {
+                                    if fallback.as_ref().is_some_and(|lyrics| lyrics.synced) {
+                                        return fallback;
+                                    }
+                                    if ranged
+                                        && let Some(plain) = lumina_core::lyrics_online::load_cached_plain_lyrics_for_query(
+                                            &key_string,
+                                            "",
+                                        )
+                                    {
+                                        return Some(plain);
+                                    }
+                                    fallback
+                                });
                             AudioViewLoadResult {
                                 token: load_token,
                                 key: key_string,

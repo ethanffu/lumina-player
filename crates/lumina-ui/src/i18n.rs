@@ -1,11 +1,12 @@
 //! Compile-time-checked, zero-dependency internationalization (English /
 //! 简体中文).
 
+use lumina_core::backend::TrackLabel;
 use lumina_core::{
-    AspectRatio, AudioNormalization, BookmarkExportFormat, ChapterSkipKind, DanmakuRegion,
-    DeinterlaceMode, ExportFormat, HwDecMode, Language, OsdMessage, QueueSortBy, RepeatMode,
-    SkipChapterMode, SmartPlaylistMediaKind, SmartPlaylistSort, SmartPlaylistWatched,
-    StreamQuality, ToneMappingMode, VideoCropMode, format_speed,
+    AspectRatio, AudioNormalization, BookmarkExportFormat, ChapterInfo, ChapterSkipKind,
+    DanmakuRegion, DeinterlaceMode, ExportFormat, HwDecMode, Language, OsdMessage, QueueSortBy,
+    RepeatMode, SkipChapterMode, SmartPlaylistMediaKind, SmartPlaylistResume, SmartPlaylistSort,
+    SmartPlaylistWatched, StreamQuality, ToneMappingMode, TrackInfo, VideoCropMode, format_speed,
 };
 
 /// Resolved display locale.
@@ -248,8 +249,11 @@ catalog! {
     AudioDelayUnit => "{0} Hz", "{0} Hz";
     AbStateOff => "Off", "关闭";
     TrackNumberPrefix => "#{0} {1}", "#{0} {1}";
+    TrackFallback => "Track {0}", "曲目 {0}";
+    TrackExternalSuffix => "{0} (external)", "{0}（外部）";
     ChapterPosition => "{0} / {1}", "{0} / {1}";
     ChapterUnknownPosition => "– / {0}", "– / {0}";
+    ChapterFallback => "Chapter {0}", "章节 {0}";
 
     // Context menu
     CtxTransport => "Transport", "播放控制";
@@ -362,6 +366,8 @@ catalog! {
     SmartPlaylistNamePlaceholder => "Smart playlist name", "智能播放列表名称";
     SmartPlaylistQueryLabel => "Search query", "搜索关键词";
     SmartPlaylistQueryPlaceholder => "Search title, artist, album or URI", "搜索标题、艺术家、专辑或 URI";
+    SmartPlaylistTagLabel => "Tag", "标签";
+    SmartPlaylistTagPlaceholder => "Tag name (optional)", "标签名（可选）";
     SmartPlaylistMediaKindLabel => "Media kind", "媒体类型";
     SmartPlaylistMediaAny => "Any", "任意";
     SmartPlaylistMediaVideo => "Video", "视频";
@@ -370,6 +376,10 @@ catalog! {
     SmartPlaylistWatchedAny => "Any", "任意";
     SmartPlaylistWatchedWatched => "Watched", "已观看";
     SmartPlaylistWatchedUnwatched => "Unwatched", "未观看";
+    SmartPlaylistResumeLabel => "Resume state", "续播状态";
+    SmartPlaylistResumeAny => "Any", "任意";
+    SmartPlaylistResumeInProgress => "In progress", "进行中";
+    SmartPlaylistResumeNotInProgress => "Not in progress", "未在进行中";
     SmartPlaylistSortLabel => "Sort", "排序";
     SmartPlaylistSortRecentlyAdded => "Recently Added", "最近添加";
     SmartPlaylistSortMostPlayed => "Most Played", "播放最多";
@@ -378,8 +388,23 @@ catalog! {
     SmartPlaylistLimitLabel => "Item limit (1–500)", "项目上限（1–500）";
     SmartPlaylistMinPlayCountLabel => "Minimum play count (optional)", "最少播放次数（可选）";
     SmartPlaylistMinPlayCountPlaceholder => "Any", "不限";
+    SmartPlaylistMinDurationLabel => "Min duration (seconds, optional)", "最短时长（秒，可选）";
+    SmartPlaylistMaxDurationLabel => "Max duration (seconds, optional)", "最长时长（秒，可选）";
+    SmartPlaylistDurationPlaceholder => "Seconds", "秒";
+    SmartPlaylistAddedWithinLabel => "Added within days (optional)", "添加于最近几天内（可选）";
+    SmartPlaylistAddedWithinPlaceholder => "Days", "天";
+    SmartPlaylistPreview => "Preview matches", "预览匹配";
+    SmartPlaylistPreviewCount => "{0} matching items", "{0} 个匹配项目";
+    SmartPlaylistPreviewList => "{0}: {1}", "{0}：{1}";
+    SmartPlaylistPreviewMore => "+{0} more", "另有 {0} 个";
     SmartPlaylistNameEmpty => "Smart playlist name cannot be empty", "智能播放列表名称不能为空";
     SmartPlaylistInvalidMinPlayCount => "Minimum play count must be a whole number", "最少播放次数必须是整数";
+    SmartPlaylistInvalidMinDuration => "Minimum duration must be a whole number of seconds", "最短时长必须是整数秒";
+    SmartPlaylistInvalidMaxDuration => "Maximum duration must be a whole number of seconds", "最长时长必须是整数秒";
+    SmartPlaylistInvalidDurationRange => "Minimum duration cannot exceed maximum duration", "最短时长不能大于最长时长";
+    SmartPlaylistInvalidAddedWithin => "Added-within days must be a positive whole number", "添加天数必须是正整数";
+    SmartPlaylistCopyName => "{0} (copy)", "{0}（副本）";
+    SmartPlaylistCopyNameNumbered => "{0} (copy {1})", "{0}（副本 {1}）";
     EmptyPlaylist => "Empty playlist", "空播放列表";
     ItemCountOne => "{0} item", "{0} 个项目";
     ItemCountMany => "{0} items", "{0} 个项目";
@@ -462,6 +487,7 @@ catalog! {
     SettingsScreenshots => "Screenshots", "截图";
     SettingsAutoLoadSubs => "Auto-load sibling subtitles", "自动加载同目录字幕";
     SettingsSubtitleFont => "Subtitle font", "字幕字体";
+    SettingsSubtitleFontPlaceholder => "Noto Sans CJK SC", "Noto Sans CJK SC";
     SettingsFontSizes => "Font sizes", "字号";
     SettingsPrimary => "Primary", "主字幕";
     SettingsSecondary => "Secondary (bilingual)", "次字幕（双语）";
@@ -509,7 +535,7 @@ catalog! {
     SettingsReferrer => "Referer", "Referer";
     SettingsReferrerPlaceholder => "Optional Referer URL", "可选的 Referer 地址";
     SettingsHeaders => "Custom HTTP headers", "自定义 HTTP 请求头";
-    SettingsHeadersPlaceholder => "Key: Value; Key2: Value2", "键: 值；键2: 值2";
+    SettingsHeadersPlaceholder => "Key: Value (one per line)", "键: 值（每行一项）";
     SettingsCacheSize => "Cache size", "缓存大小";
     SettingsReadahead => "Readahead", "预读";
     SettingsCachePreset => "{0} MiB", "{0} MiB";
@@ -681,13 +707,17 @@ catalog! {
     MotionInterpolationHint => "Smooth motion with display-resample and oversample tscale", "使用 display-resample 与 oversample 实现平滑运动";
     SettingsPreferredAudioLanguage => "Preferred audio language", "首选音频语言";
     SettingsPreferredAudioLanguageHint => "Comma-separated codes passed to libmpv alang (e.g. ja,zh,en)", "传递给 libmpv alang 的逗号分隔语言代码（如 ja,zh,en）";
+    SettingsPreferredAudioPlaceholder => "ja,zh,en", "ja,zh,en";
     SettingsPreferredSubtitleLanguage => "Preferred subtitle language", "首选字幕语言";
     SettingsPreferredSubtitleLanguageHint => "Comma-separated codes passed to libmpv slang (e.g. zh,chs,chi,sc,en)", "传递给 libmpv slang 的逗号分隔语言代码（如 zh,chs,chi,sc,en）";
+    SettingsPreferredSubtitlePlaceholder => "zh,chs,chi,sc,en", "zh,chs,chi,sc,en";
     SettingsChapterSkip => "Smart Chapter Skip", "智能章节跳过";
     SkipModePrompt => "Prompt", "提示";
     SkipModeAutoSkip => "Auto-Skip", "自动跳过";
     SettingsChapterIntroPatterns => "Intro patterns", "片头匹配模式";
+    SettingsChapterIntroPatternsPlaceholder => "op, opening, intro, prologue, 片头, 片头曲, 主题曲", "片头, 片头曲, 主题曲, op, opening, intro, prologue";
     SettingsChapterOutroPatterns => "Outro patterns", "片尾匹配模式";
+    SettingsChapterOutroPatternsPlaceholder => "ed, ending, outro, credits, preview, next episode, 片尾, 片尾曲, 下集预告", "片尾, 片尾曲, 下集预告, ed, ending, outro, credits, preview, next episode";
     SettingsChapterPatternsHint => "Comma-separated, case-insensitive chapter title patterns", "逗号分隔的章节标题匹配模式（不区分大小写）";
     SkipIntro => "Skip Intro", "跳过片头";
     SkipOutro => "Skip Outro", "跳过片尾";
@@ -791,6 +821,14 @@ catalog! {
     LyricsPlainLoaded => "Plain lyrics loaded (unsynced)", "已加载纯文本歌词（未同步）";
     LyricsPlainKeptSynced => "Online lyrics are unsynced; keeping existing synced lyrics", "在线歌词未同步，已保留现有同步歌词";
     LyricsUnsynced => "Unsynced", "未同步";
+    SavePlainLyrics => "Save Plain Lyrics", "保存纯文本歌词";
+    ClearPlainLyrics => "Clear Cached Plain Lyrics", "清除缓存的纯文本歌词";
+    LyricsPlainSaved => "Plain lyrics saved: {0}", "纯文本歌词已保存：{0}";
+    LyricsPlainSaveFailed => "Failed to save plain lyrics: {0}", "保存纯文本歌词失败：{0}";
+    LyricsPlainSaveSynced => "Synced lyrics are saved as LRC instead", "同步歌词请保存为 LRC";
+    LyricsPlainCleared => "Cached plain lyrics cleared", "已清除缓存的纯文本歌词";
+    LyricsPlainClearFailed => "Failed to clear cached plain lyrics: {0}", "清除缓存纯文本歌词失败：{0}";
+    LyricsPlainNotCached => "No cached plain lyrics to clear", "没有可清除的缓存纯文本歌词";
     ActionLyricsOffsetDown => "Lyrics Offset Down", "歌词偏移减";
     ActionLyricsOffsetUp => "Lyrics Offset Up", "歌词偏移加";
     InfoReplayGain => "ReplayGain", "ReplayGain";
@@ -833,8 +871,9 @@ catalog! {
     SettingsSecondaryScale => "Secondary scale", "次字幕缩放";
     SettingsSecondaryBold => "Secondary bold", "次字幕粗体";
     SettingsOpenSubtitles => "OpenSubtitles API key", "OpenSubtitles API 密钥";
-    SettingsOpenSubtitlesHint => "Stored in config.toml under [subtitles]; never logged.", "保存在 config.toml 的 [subtitles] 下；不会记录日志。";
+    SettingsOpenSubtitlesHint => "Stored in plain text in config.toml under [subtitles]; never logged.", "以明文保存在 config.toml 的 [subtitles] 下；不会记录日志。";
     SettingsOpenSubtitlesPlaceholder => "Paste your OpenSubtitles API key", "粘贴 OpenSubtitles API 密钥";
+    SettingsSecretStorageNote => "API keys, proxy URLs/credentials, custom HTTP headers, and extra libmpv options are stored locally in plain text in config.toml and are never logged. On Unix, config.toml is saved owner-only (0600). Credentials are passed to yt-dlp through a private temporary config file instead of command-line arguments.", "API 密钥、代理地址/凭据、自定义 HTTP 请求头和额外 libmpv 选项会以明文保存在本机的 config.toml 中，且不会记录到日志。在 Unix 上，config.toml 以仅当前用户可读写的 0600 权限保存。传递给 yt-dlp 的凭据通过私有临时配置文件提供，而不是命令行参数。";
     SubtitleSearchTitle => "Online Subtitle Search", "在线字幕搜索";
     SubtitleSearchSubtitle => "Search OpenSubtitles by movie hash or filename", "通过影片哈希或文件名搜索 OpenSubtitles";
     SubtitleSearchQueryPlaceholder => "Movie name or filename…", "影片名称或文件名…";
@@ -872,7 +911,7 @@ catalog! {
     ExportFormatAudioOnly => "Audio Only (MKA)", "仅音频（MKA）";
     ExportFormatGif => "Animated GIF", "动态 GIF";
     ExportFormatWebP => "Animated WebP", "动态 WebP";
-    ExportBurnSubtitleToggle => "Burn active external subtitle", "烧录当前外挂字幕";
+    ExportBurnSubtitleToggle => "Burn active subtitle (external or embedded)", "烧录当前字幕（外挂或内嵌）";
     ExportApplyCropRotationToggle => "Apply active crop & rotation", "应用当前裁切与旋转";
     ExportCropUnresolvedNoRotation => "Active crop can't be carried into this export (auto-detect or unknown video dimensions); set a rotation or use a numeric crop", "当前裁切无法带入导出（自动检测或未知视频尺寸）；请设置旋转或改用数值裁切";
     ExportCropUnresolvedRotationOnly => "Active crop can't be carried into this export (auto-detect or unknown video dimensions); only rotation will be applied", "当前裁切无法带入导出（自动检测或未知视频尺寸）；将仅应用旋转";
@@ -952,7 +991,27 @@ catalog! {
     ProfileHdrOnly => "HDR only", "仅 HDR";
     ProfileNetworkOnly => "Network streams only", "仅网络流";
     ProfileConditionsHint => "Leave every condition empty to create a manual-only profile", "留空所有条件将创建仅手动应用的配置";
-    ProfileOverridesKept => "Existing overrides (speed, EQ, shaders, ...) are preserved when editing conditions", "编辑条件时会保留已有覆盖项（速度、均衡器、着色器等）";
+    ProfileOverridesKept => "Changing conditions keeps the existing overrides unchanged", "修改条件会保留已有覆盖项不变";
+    ProfileOverrides => "Overrides", "覆盖项";
+    ProfileOverridesHint => "Fields left on Inherit use the base configuration. Empty speed and subtitle scale fields also inherit.", "保持“继承”的字段使用基础配置。速度和字幕缩放留空也会继承。";
+    ProfileInherit => "Inherit", "继承";
+    ProfileOverride => "Override", "覆盖";
+    ProfileSpeed => "Speed", "速度";
+    ProfileSpeedPlaceholder => "Inherit (e.g. 1.25)", "继承（例如 1.25）";
+    ProfileSpeedInvalid => "Speed must be a finite number", "速度必须为有限数字";
+    ProfileSubtitleScale => "Subtitle scale", "字幕缩放";
+    ProfileSubtitleScalePlaceholder => "Inherit (e.g. 1.0)", "继承（例如 1.0）";
+    ProfileSubtitleScaleInvalid => "Subtitle scale must be a finite number", "字幕缩放必须为有限数字";
+    ProfileShaders => "Shaders", "着色器";
+    ProfileShadersPlaceholder => "One .glsl or .hook path per line", "每行一个 .glsl 或 .hook 路径";
+    ProfilePreferredAudioLangs => "Preferred audio languages", "首选音频语言";
+    ProfilePreferredSubtitleLangs => "Preferred subtitle languages", "首选字幕语言";
+    ProfilePreferredLangsPlaceholder => "Inherit (e.g. ja,zh)", "继承（例如 ja,zh）";
+    ProfileMoveUp => "Move Up", "上移";
+    ProfileMoveDown => "Move Down", "下移";
+    ProfileDuplicate => "Duplicate", "复制";
+    ProfileDuplicated => "Profile duplicated: {0}", "已复制配置：{0}";
+    ProfileOrderUpdated => "Profile order updated", "已更新配置顺序";
     ProfileNameDuplicate => "A profile named \"{0}\" already exists", "已存在名为“{0}”的配置";
     ProfileMinHeightInvalid => "Minimum height must be a positive whole number", "最小高度必须为正整数";
     ProfileCycleHint => "Cycle profiles: {0}", "切换配置：{0}";
@@ -1056,6 +1115,7 @@ catalog! {
     OsdNoChapters => "No chapters", "没有章节";
     OsdChapterNotFound => "Chapter not found", "未找到章节";
     OsdChapter => "Chapter {0}: {1} ({2})", "章节 {0}：{1}（{2}）";
+    OsdChapterUntitled => "Chapter {0} ({1})", "章节 {0}（{1}）";
     OsdFirstChapter => "First chapter", "已是第一章";
     OsdLastChapter => "Last chapter", "已是最后一章";
     OsdNoSkippableChapter => "No skippable chapter", "没有可跳过的章节";
@@ -1179,6 +1239,8 @@ catalog! {
     OsdSmartPlaylistNameEmpty => "Smart playlist name cannot be empty", "智能播放列表名称不能为空";
     OsdSmartPlaylistAlreadyExists => "Smart playlist already exists: {0}", "智能播放列表已存在：{0}";
     OsdSmartPlaylistInvalidLimit => "Smart playlist limit must be between 1 and 500", "智能播放列表数量限制必须在 1 到 500 之间";
+    OsdSmartPlaylistInvalidDurationRange => "Smart playlist minimum duration cannot exceed maximum duration", "智能播放列表最短时长不能大于最长时长";
+    OsdSmartPlaylistInvalidAddedWithin => "Smart playlist added-within days must be a positive whole number", "智能播放列表添加天数必须是正整数";
     OsdSmartPlaylistCreated => "Smart playlist created: {0}", "已创建智能播放列表：{0}";
     OsdSmartPlaylistUpdated => "Smart playlist updated: {0}", "已更新智能播放列表：{0}";
     OsdSmartPlaylistCreateFailed => "Failed to create smart playlist: {0}", "创建智能播放列表失败：{0}";
@@ -1250,7 +1312,7 @@ catalog! {
     DialogBookmarkTsvFilter => "Anki TSV", "Anki TSV 文件";
     DialogBookmarkCsvFilter => "CSV", "CSV 文件";
     DialogBookmarkMarkdownFilter => "Markdown", "Markdown 文件";
-    SettingsExtraMpvOptionsRestartHint => "Restart required: extra libmpv options take effect after restarting playback.", "需要重启：额外 libmpv 选项将在重新启动播放后生效。";
+    SettingsExtraMpvOptionsRestartHint => "Restart Lumina Player to apply: extra libmpv options take effect when the playback engine restarts.", "请重启 Lumina Player：额外 libmpv 选项会在播放引擎重新启动后生效。";
     SettingsExport => "Export", "导出";
     SettingsExportDirectory => "Export folder", "导出文件夹";
     SettingsFfmpegPath => "ffmpeg binary path", "ffmpeg 可执行文件路径";
@@ -1565,6 +1627,17 @@ pub fn smart_playlist_watched_label(locale: Locale, watched: SmartPlaylistWatche
     }
 }
 
+/// Localized resume-state label for custom smart playlists.
+pub fn smart_playlist_resume_label(locale: Locale, resume: SmartPlaylistResume) -> &'static str {
+    match resume {
+        SmartPlaylistResume::Any => translate(locale, Key::SmartPlaylistResumeAny),
+        SmartPlaylistResume::InProgress => translate(locale, Key::SmartPlaylistResumeInProgress),
+        SmartPlaylistResume::NotInProgress => {
+            translate(locale, Key::SmartPlaylistResumeNotInProgress)
+        }
+    }
+}
+
 /// Localized sort-order label for custom smart playlists.
 pub fn smart_playlist_sort_label(locale: Locale, sort: SmartPlaylistSort) -> &'static str {
     match sort {
@@ -1618,6 +1691,44 @@ fn bookmark_entry(locale: Locale, label: &str, time: &str) -> String {
     }
 }
 
+fn format_track_parts(locale: Locale, parts: &[String], id: i64, external: bool) -> String {
+    let base = if parts.is_empty() {
+        locale.fmt(Key::TrackFallback, &[&id.to_string()])
+    } else {
+        parts.join(" · ")
+    };
+    if external {
+        locale.fmt(Key::TrackExternalSuffix, &[&base])
+    } else {
+        base
+    }
+}
+
+/// Localized short track label, e.g. `English · eng (external)` or `Track 2`.
+pub fn track_label(locale: Locale, track: &TrackInfo) -> String {
+    format_track_parts(locale, &track.label_parts(), track.id, track.external)
+}
+
+/// Localized track label for structured core track OSD messages.
+pub fn track_osd_label(locale: Locale, label: &TrackLabel) -> String {
+    format_track_parts(locale, &label.parts, label.id, label.external)
+}
+
+/// Localized chapter label, falling back to `Chapter N` / `章节 N`.
+pub fn chapter_label(locale: Locale, chapter: &ChapterInfo) -> String {
+    match chapter.title_text() {
+        Some(title) => title.to_string(),
+        None => locale.fmt(Key::ChapterFallback, &[&(chapter.index + 1).to_string()]),
+    }
+}
+
+fn track_osd_label_or_off(locale: Locale, label: Option<&TrackLabel>) -> String {
+    match label {
+        Some(label) => track_osd_label(locale, label),
+        None => translate(locale, Key::Off).to_string(),
+    }
+}
+
 /// Format a structured core OSD message in the active UI locale.
 pub fn format_osd(locale: Locale, message: &OsdMessage) -> String {
     use OsdMessage::*;
@@ -1642,9 +1753,18 @@ pub fn format_osd(locale: Locale, message: &OsdMessage) -> String {
         StreamQuality(quality) => {
             locale.fmt(Key::OsdStreamQuality, &[quality_label(locale, *quality)])
         }
-        AudioTrack(label) => locale.fmt(Key::OsdAudioTrack, &[label]),
-        SubtitleTrack(label) => locale.fmt(Key::OsdSubtitleTrack, &[label]),
-        SecondarySubtitleTrack(label) => locale.fmt(Key::OsdSecondarySubtitleTrack, &[label]),
+        AudioTrack(label) => {
+            let label = track_osd_label_or_off(locale, label.as_ref());
+            locale.fmt(Key::OsdAudioTrack, &[&label])
+        }
+        SubtitleTrack(label) => {
+            let label = track_osd_label_or_off(locale, label.as_ref());
+            locale.fmt(Key::OsdSubtitleTrack, &[&label])
+        }
+        SecondarySubtitleTrack(label) => {
+            let label = track_osd_label_or_off(locale, label.as_ref());
+            locale.fmt(Key::OsdSecondarySubtitleTrack, &[&label])
+        }
         SubtitleLoaded(name) => locale.fmt(Key::OsdSubtitleLoaded, &[name]),
         SubtitleDelay(delay) => locale.fmt(Key::OsdSubtitleDelay, &[&format!("{delay:+.1}s")]),
         SubtitleScale(scale) => locale.fmt(Key::OsdSubtitleScale, &[&format!("{scale:.0}")]),
@@ -1704,7 +1824,14 @@ pub fn format_osd(locale: Locale, message: &OsdMessage) -> String {
             number,
             label,
             time,
-        } => locale.fmt(Key::OsdChapter, &[&number.to_string(), label, time]),
+        } => {
+            let number = number.to_string();
+            if label.trim().is_empty() {
+                locale.fmt(Key::OsdChapterUntitled, &[&number, time])
+            } else {
+                locale.fmt(Key::OsdChapter, &[&number, label, time])
+            }
+        }
         FirstChapter => translate(locale, Key::OsdFirstChapter).to_string(),
         LastChapter => translate(locale, Key::OsdLastChapter).to_string(),
         NoSkippableChapter => translate(locale, Key::OsdNoSkippableChapter).to_string(),
@@ -1875,6 +2002,12 @@ pub fn format_osd(locale: Locale, message: &OsdMessage) -> String {
         SmartPlaylistInvalidLimit => {
             translate(locale, Key::OsdSmartPlaylistInvalidLimit).to_string()
         }
+        SmartPlaylistInvalidDurationRange => {
+            translate(locale, Key::OsdSmartPlaylistInvalidDurationRange).to_string()
+        }
+        SmartPlaylistInvalidAddedWithin => {
+            translate(locale, Key::OsdSmartPlaylistInvalidAddedWithin).to_string()
+        }
         SmartPlaylistCreated(name) => locale.fmt(Key::OsdSmartPlaylistCreated, &[name]),
         SmartPlaylistUpdated(name) => locale.fmt(Key::OsdSmartPlaylistUpdated, &[name]),
         SmartPlaylistCreateFailed(error) => locale.fmt(Key::OsdSmartPlaylistCreateFailed, &[error]),
@@ -1998,6 +2131,57 @@ mod tests {
     }
 
     #[test]
+    fn unsynced_lyrics_lifecycle_keys_are_localized() {
+        for key in [
+            Key::LyricsUnsynced,
+            Key::SavePlainLyrics,
+            Key::ClearPlainLyrics,
+            Key::LyricsPlainSaved,
+            Key::LyricsPlainSaveFailed,
+            Key::LyricsPlainSaveSynced,
+            Key::LyricsPlainCleared,
+            Key::LyricsPlainClearFailed,
+            Key::LyricsPlainNotCached,
+        ] {
+            let en = translate(Locale::En, key);
+            let zh = translate(Locale::ZhCn, key);
+            assert!(!en.trim().is_empty(), "{key:?} English is empty");
+            assert!(!zh.trim().is_empty(), "{key:?} Chinese is empty");
+            assert_ne!(en, zh, "{key:?} should be localized");
+        }
+        assert_eq!(translate(Locale::En, Key::LyricsUnsynced), "Unsynced");
+        assert_eq!(translate(Locale::ZhCn, Key::LyricsUnsynced), "未同步");
+    }
+
+    #[test]
+    fn secret_storage_note_and_subtitle_key_hints_are_localized() {
+        for key in [
+            Key::SettingsSecretStorageNote,
+            Key::SettingsOpenSubtitlesHint,
+        ] {
+            let en = translate(Locale::En, key);
+            let zh = translate(Locale::ZhCn, key);
+            assert!(en.contains("config.toml"), "{key:?}: {en}");
+            assert!(zh.contains("config.toml"), "{key:?}: {zh}");
+            assert_ne!(en, zh, "{key:?} should be localized");
+        }
+        let en = translate(Locale::En, Key::SettingsSecretStorageNote);
+        assert!(en.contains("plain text"), "{en}");
+        assert!(en.contains("0600"), "{en}");
+        assert!(en.contains("yt-dlp"), "{en}");
+        assert!(en.contains("config file"), "{en}");
+        assert!(
+            !en.contains("argv"),
+            "the note should describe the private config file, not argv"
+        );
+        let zh = translate(Locale::ZhCn, Key::SettingsSecretStorageNote);
+        assert!(zh.contains("明文"), "{zh}");
+        assert!(zh.contains("0600"), "{zh}");
+        assert!(zh.contains("yt-dlp"), "{zh}");
+        assert!(zh.contains("配置文件"), "{zh}");
+    }
+
+    #[test]
     fn bookmark_export_copy_and_labels_are_localized() {
         for key in [
             Key::ExportBookmarks,
@@ -2094,6 +2278,13 @@ mod tests {
             assert!(!zh.trim().is_empty());
             assert_ne!(en, zh, "{watched:?} watched label should be localized");
         }
+        for resume in SmartPlaylistResume::ALL {
+            let en = smart_playlist_resume_label(Locale::En, resume);
+            let zh = smart_playlist_resume_label(Locale::ZhCn, resume);
+            assert!(!en.trim().is_empty());
+            assert!(!zh.trim().is_empty());
+            assert_ne!(en, zh, "{resume:?} resume label should be localized");
+        }
         for sort in SmartPlaylistSort::ALL {
             let en = smart_playlist_sort_label(Locale::En, sort);
             let zh = smart_playlist_sort_label(Locale::ZhCn, sort);
@@ -2117,6 +2308,24 @@ mod tests {
             Key::SmartPlaylistMinPlayCountPlaceholder,
             Key::SmartPlaylistNameEmpty,
             Key::SmartPlaylistInvalidMinPlayCount,
+            Key::SmartPlaylistTagLabel,
+            Key::SmartPlaylistTagPlaceholder,
+            Key::SmartPlaylistResumeLabel,
+            Key::SmartPlaylistMinDurationLabel,
+            Key::SmartPlaylistMaxDurationLabel,
+            Key::SmartPlaylistDurationPlaceholder,
+            Key::SmartPlaylistAddedWithinLabel,
+            Key::SmartPlaylistAddedWithinPlaceholder,
+            Key::SmartPlaylistPreview,
+            Key::SmartPlaylistPreviewCount,
+            Key::SmartPlaylistPreviewList,
+            Key::SmartPlaylistPreviewMore,
+            Key::SmartPlaylistInvalidMinDuration,
+            Key::SmartPlaylistInvalidMaxDuration,
+            Key::SmartPlaylistInvalidDurationRange,
+            Key::SmartPlaylistInvalidAddedWithin,
+            Key::SmartPlaylistCopyName,
+            Key::SmartPlaylistCopyNameNumbered,
         ] {
             let en = translate(Locale::En, key);
             let zh = translate(Locale::ZhCn, key);
@@ -2128,6 +2337,8 @@ mod tests {
             OsdMessage::SmartPlaylistNameEmpty,
             OsdMessage::SmartPlaylistAlreadyExists("Road".into()),
             OsdMessage::SmartPlaylistInvalidLimit,
+            OsdMessage::SmartPlaylistInvalidDurationRange,
+            OsdMessage::SmartPlaylistInvalidAddedWithin,
             OsdMessage::SmartPlaylistCreated("Road".into()),
             OsdMessage::SmartPlaylistUpdated("Road".into()),
             OsdMessage::SmartPlaylistCreateFailed("boom".into()),
@@ -2143,6 +2354,120 @@ mod tests {
             assert_ne!(en, zh, "{message:?} should be localized");
             assert!(!en.contains('{') && !zh.contains('{'), "{en} / {zh}");
         }
+    }
+
+    #[test]
+    fn track_and_chapter_fallbacks_are_localized() {
+        let plain = TrackInfo {
+            id: 2,
+            track_type: lumina_core::TrackType::Audio,
+            title: None,
+            lang: None,
+            codec: None,
+            selected: false,
+            external: true,
+            external_filename: None,
+            default: false,
+        };
+        assert_eq!(track_label(Locale::En, &plain), "Track 2 (external)");
+        assert_eq!(track_label(Locale::ZhCn, &plain), "曲目 2（外部）");
+
+        let titled = TrackInfo {
+            id: 1,
+            title: Some("English".into()),
+            lang: Some("eng".into()),
+            external: true,
+            ..plain.clone()
+        };
+        assert_eq!(track_label(Locale::En, &titled), "English · eng (external)");
+        assert_eq!(track_label(Locale::ZhCn, &titled), "English · eng（外部）");
+
+        let untitled = ChapterInfo {
+            index: 0,
+            title: "   ".into(),
+            start_secs: 0.0,
+        };
+        assert_eq!(chapter_label(Locale::En, &untitled), "Chapter 1");
+        assert_eq!(chapter_label(Locale::ZhCn, &untitled), "章节 1");
+        let named = ChapterInfo {
+            index: 1,
+            title: "  Intro  ".into(),
+            start_secs: 10.0,
+        };
+        assert_eq!(chapter_label(Locale::ZhCn, &named), "Intro");
+
+        let fallback = TrackLabel {
+            parts: Vec::new(),
+            id: 2,
+            external: true,
+        };
+        assert_eq!(
+            format_osd(Locale::ZhCn, &OsdMessage::AudioTrack(Some(fallback))),
+            "音轨：曲目 2（外部）"
+        );
+        assert_eq!(
+            format_osd(Locale::En, &OsdMessage::AudioTrack(None)),
+            "Audio: Off"
+        );
+        assert_eq!(
+            format_osd(Locale::ZhCn, &OsdMessage::AudioTrack(None)),
+            "音轨：关闭"
+        );
+        assert_eq!(
+            format_osd(
+                Locale::ZhCn,
+                &OsdMessage::Chapter {
+                    number: 1,
+                    label: String::new(),
+                    time: "0:10".into(),
+                }
+            ),
+            "章节 1（0:10）"
+        );
+    }
+
+    #[test]
+    fn settings_placeholders_and_engine_restart_hint_are_localized() {
+        for key in [
+            Key::SettingsSubtitleFontPlaceholder,
+            Key::SettingsChapterIntroPatternsPlaceholder,
+            Key::SettingsChapterOutroPatternsPlaceholder,
+            Key::SettingsPreferredAudioPlaceholder,
+            Key::SettingsPreferredSubtitlePlaceholder,
+            Key::SettingsHeadersPlaceholder,
+        ] {
+            for locale in Locale::ALL {
+                assert!(
+                    !translate(locale, key).trim().is_empty(),
+                    "{locale:?} {key:?} is empty"
+                );
+            }
+        }
+        assert_eq!(
+            translate(Locale::En, Key::SettingsSubtitleFontPlaceholder),
+            "Noto Sans CJK SC"
+        );
+        assert!(
+            translate(Locale::ZhCn, Key::SettingsChapterIntroPatternsPlaceholder)
+                .starts_with("片头")
+        );
+        assert_eq!(
+            translate(Locale::En, Key::SettingsPreferredAudioPlaceholder),
+            "ja,zh,en"
+        );
+        assert_eq!(
+            translate(Locale::ZhCn, Key::SettingsPreferredSubtitlePlaceholder),
+            "zh,chs,chi,sc,en"
+        );
+
+        let en_hint = translate(Locale::En, Key::SettingsExtraMpvOptionsRestartHint);
+        let zh_hint = translate(Locale::ZhCn, Key::SettingsExtraMpvOptionsRestartHint);
+        assert!(en_hint.contains("Lumina Player"), "{en_hint}");
+        assert!(en_hint.contains("playback engine"), "{en_hint}");
+        assert!(!en_hint.contains("restarting playback"), "{en_hint}");
+        assert!(zh_hint.contains("Lumina Player"), "{zh_hint}");
+        assert!(zh_hint.contains("播放引擎"), "{zh_hint}");
+        assert!(!zh_hint.contains("重新启动播放"), "{zh_hint}");
     }
 
     #[test]
@@ -2286,7 +2611,54 @@ mod tests {
     }
 
     #[test]
+    fn profile_override_and_management_labels_are_localized() {
+        for key in [
+            Key::ProfileOverrides,
+            Key::ProfileOverridesHint,
+            Key::ProfileInherit,
+            Key::ProfileOverride,
+            Key::ProfileSpeed,
+            Key::ProfileSpeedPlaceholder,
+            Key::ProfileSpeedInvalid,
+            Key::ProfileSubtitleScale,
+            Key::ProfileSubtitleScalePlaceholder,
+            Key::ProfileSubtitleScaleInvalid,
+            Key::ProfileShaders,
+            Key::ProfileShadersPlaceholder,
+            Key::ProfilePreferredAudioLangs,
+            Key::ProfilePreferredSubtitleLangs,
+            Key::ProfilePreferredLangsPlaceholder,
+            Key::ProfileMoveUp,
+            Key::ProfileMoveDown,
+            Key::ProfileDuplicate,
+            Key::ProfileDuplicated,
+            Key::ProfileOrderUpdated,
+        ] {
+            let en = translate(Locale::En, key);
+            let zh = translate(Locale::ZhCn, key);
+            assert!(!en.trim().is_empty(), "{key:?} English is empty");
+            assert!(!zh.trim().is_empty(), "{key:?} Chinese is empty");
+            assert_ne!(en, zh, "{key:?} should be localized");
+        }
+        assert_eq!(
+            Locale::En.fmt(Key::ProfileDuplicated, &["Anime Copy"]),
+            "Profile duplicated: Anime Copy"
+        );
+        assert_eq!(
+            Locale::ZhCn.fmt(Key::ProfileDuplicated, &["Anime Copy"]),
+            "已复制配置：Anime Copy"
+        );
+    }
+
+    #[test]
     fn osd_messages_format_in_english_and_simplified_chinese() {
+        let track = |parts: &[&str]| {
+            Some(TrackLabel {
+                parts: parts.iter().map(|part| (*part).to_string()).collect(),
+                id: 1,
+                external: false,
+            })
+        };
         let samples = vec![
             OsdMessage::Error("backend offline".into()),
             OsdMessage::ResumedAt("0:42".into()),
@@ -2302,9 +2674,9 @@ mod tests {
             OsdMessage::PlaybackMode(RepeatMode::RepeatAll),
             OsdMessage::HardwareDecoding(HwDecMode::VaApi),
             OsdMessage::Visualizer(lumina_core::VisualizerMode::SpectrumBars),
-            OsdMessage::AudioTrack("English".into()),
-            OsdMessage::SubtitleTrack("Chinese".into()),
-            OsdMessage::SecondarySubtitleTrack("English".into()),
+            OsdMessage::AudioTrack(track(&["English"])),
+            OsdMessage::SubtitleTrack(track(&["Chinese"])),
+            OsdMessage::SecondarySubtitleTrack(track(&["English"])),
             OsdMessage::SubtitleLoaded("movie.srt".into()),
             OsdMessage::SubtitleDelay(0.5),
             OsdMessage::SubtitleScale(125.0),

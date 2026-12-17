@@ -20,6 +20,8 @@ pub enum LyricsBarAction {
     Offset(f64),
     ResetOffset,
     Save,
+    SavePlain,
+    ClearPlain,
     FetchOnline,
 }
 
@@ -198,6 +200,30 @@ pub fn render_lyrics_bar(props: LyricsBarProps<'_>) -> AnyElement {
                 .child(i18n::translate(locale, Key::LyricsUnsynced)),
         );
     }
+    if show_plain_cache_controls(props.lyrics) {
+        let cached = plain_lyrics_cached(props.lyrics);
+        let (id, label, action) = if cached {
+            (
+                "lyrics-clear-plain",
+                i18n::translate(locale, Key::ClearPlainLyrics),
+                LyricsBarAction::ClearPlain,
+            )
+        } else {
+            (
+                "lyrics-save-plain",
+                i18n::translate(locale, Key::SavePlainLyrics),
+                LyricsBarAction::SavePlain,
+            )
+        };
+        toolbar = toolbar.child(lyrics_button(
+            id,
+            label,
+            cached,
+            palette,
+            on_action.clone(),
+            action,
+        ));
+    }
     toolbar
         .child(lyrics_button(
             "lyrics-fetch-online",
@@ -216,6 +242,20 @@ fn show_offset_controls(lyrics: Option<&Lyrics>) -> bool {
 
 fn show_unsynced_badge(lyrics: Option<&Lyrics>) -> bool {
     lyrics.is_some_and(|lyrics| !lyrics.synced)
+}
+
+fn show_plain_cache_controls(lyrics: Option<&Lyrics>) -> bool {
+    lyrics.is_some_and(|lyrics| !lyrics.synced)
+}
+
+fn plain_lyrics_cached(lyrics: Option<&Lyrics>) -> bool {
+    lyrics.is_some_and(|lyrics| {
+        !lyrics.synced
+            && lyrics
+                .source_path
+                .as_deref()
+                .is_some_and(lumina_core::lyrics_online::is_plain_lyrics_cache_path)
+    })
 }
 
 #[cfg(test)]
@@ -259,5 +299,31 @@ mod tests {
         assert!(show_unsynced_badge(Some(&lyrics)));
         lyrics.synced = true;
         assert!(!show_unsynced_badge(Some(&lyrics)));
+    }
+
+    #[test]
+    fn plain_cache_controls_show_for_unsynced_and_detect_cached_state() {
+        assert!(!show_plain_cache_controls(None));
+        let mut lyrics = Lyrics {
+            lines: Vec::new(),
+            offset_secs: 0.0,
+            synced: false,
+            source: lumina_core::LyricsSource::ManualFile,
+            source_path: None,
+        };
+        assert!(show_plain_cache_controls(Some(&lyrics)));
+        assert!(!plain_lyrics_cached(Some(&lyrics)));
+
+        lyrics.source_path = Some(std::path::PathBuf::from(
+            "/data/lumina-player/lyrics-cache/plain/song-0123456789abcdef.txt",
+        ));
+        assert!(plain_lyrics_cached(Some(&lyrics)));
+        // Sidecar `.lrc` files are never treated as saved plain lyrics.
+        lyrics.source_path = Some(std::path::PathBuf::from("/music/song.lrc"));
+        assert!(!plain_lyrics_cached(Some(&lyrics)));
+
+        lyrics.synced = true;
+        assert!(!show_plain_cache_controls(Some(&lyrics)));
+        assert!(!plain_lyrics_cached(Some(&lyrics)));
     }
 }

@@ -160,7 +160,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                 let id = track.id;
                 let label = locale.fmt(
                     Key::TrackNumberPrefix,
-                    &[&track.id.to_string(), &track.label()],
+                    &[&track.id.to_string(), &i18n::track_label(locale, track)],
                 );
                 let selected = snapshot.active_audio_track == Some(id);
                 rows.push(menu_row(
@@ -839,7 +839,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                 let id = track.id;
                 let label = locale.fmt(
                     Key::TrackNumberPrefix,
-                    &[&track.id.to_string(), &track.label()],
+                    &[&track.id.to_string(), &i18n::track_label(locale, track)],
                 );
                 rows.push(menu_row(
                     ("sub-track", index),
@@ -875,7 +875,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                 let id = track.id;
                 let label = locale.fmt(
                     Key::TrackNumberPrefix,
-                    &[&track.id.to_string(), &track.label()],
+                    &[&track.id.to_string(), &i18n::track_label(locale, track)],
                 );
                 rows.push(menu_row(
                     ("sub2-track", index),

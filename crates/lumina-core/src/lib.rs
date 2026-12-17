@@ -135,9 +135,10 @@ pub use storage::{
     CUSTOM_SMART_PLAYLIST_MAX_LIMIT, CUSTOM_SMART_PLAYLIST_MIN_LIMIT, CustomSmartPlaylist,
     CustomSmartPlaylistDraft, FavoriteEntry, HistoryEntry, LibraryDb, LibraryFolder, LibraryItem,
     LibrarySortBy, PlaybackStatsSummary, PlaylistRecord, ResumeEntry, SmartPlaylistKind,
-    SmartPlaylistMediaKind, SmartPlaylistSort, SmartPlaylistWatched, TopPlayedItem,
-    VideoMetadataProbeCursor, VideoMetadataUpdateOutcome, ensure_custom_smart_playlists_table,
-    ensure_media_tags_table, group_audio_by_album, group_audio_by_artist,
+    SmartPlaylistMediaKind, SmartPlaylistResume, SmartPlaylistSort, SmartPlaylistWatched,
+    TopPlayedItem, VideoMetadataProbeCursor, VideoMetadataUpdateOutcome,
+    ensure_custom_smart_playlist_rule_columns, ensure_custom_smart_playlists_table,
+    ensure_media_tags_table, group_audio_by_album, group_audio_by_artist, normalize_media_tag,
 };
 // --- Subtitle Study Tools ---
 pub use storage::ensure_bookmark_segment_columns;

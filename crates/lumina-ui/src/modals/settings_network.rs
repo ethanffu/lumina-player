@@ -81,7 +81,9 @@ pub(crate) fn render_network_tab(
         })
         .collect::<Vec<_>>();
 
-    let input_row = |label: &str, input: &Entity<InputState>| -> AnyElement {
+    let input_row = |label: &str, input: &Entity<InputState>, secret: bool| -> AnyElement {
+        let field = Input::new(input).small().w_full().cleanable(true);
+        let field = if secret { field.mask_toggle() } else { field };
         div()
             .flex()
             .flex_col()
@@ -93,11 +95,22 @@ pub(crate) fn render_network_tab(
                     .text_color(TEXT)
                     .child(label.to_string()),
             )
+            .child(div().w_full().child(field))
+            .into_any_element()
+    };
+    let textarea_row = |label: &str, input: &Entity<TextareaState>| -> AnyElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
             .child(
                 div()
-                    .w_full()
-                    .child(Input::new(input).small().w_full().cleanable(true)),
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(TEXT)
+                    .child(label.to_string()),
             )
+            .child(div().w_full().child(Textarea::new(input).w_full()))
             .into_any_element()
     };
 
@@ -164,6 +177,7 @@ pub(crate) fn render_network_tab(
         .child(input_row(
             i18n::translate(locale, Key::SettingsYtdlPath),
             &settings.ytdl_path_input,
+            false,
         ))
         .child(section_label(i18n::translate(locale, Key::SettingsQuality)))
         .child(
@@ -177,19 +191,23 @@ pub(crate) fn render_network_tab(
         .child(input_row(
             i18n::translate(locale, Key::SettingsProxy),
             &settings.proxy_input,
+            true,
         ))
         .child(input_row(
             i18n::translate(locale, Key::SettingsUserAgent),
             &settings.user_agent_input,
+            false,
         ))
         .child(input_row(
             i18n::translate(locale, Key::SettingsReferrer),
             &settings.referrer_input,
+            false,
         ))
-        .child(input_row(
+        .child(textarea_row(
             i18n::translate(locale, Key::SettingsHeaders),
             &settings.headers_input,
         ))
+        .child(secret_storage_note(locale))
         .child(section_label(i18n::translate(
             locale,
             Key::SettingsCacheSize,
