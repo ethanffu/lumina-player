@@ -198,7 +198,7 @@ pub fn parse_m3u(content: &str, base_dir: Option<&Path>) -> Vec<PlaylistItem> {
             continue;
         }
 
-        let source = if line.contains("://") {
+        let source = if has_uri_scheme(line) {
             if let Some(rest) = strip_file_scheme(line)
                 && let Some(file_path) = local_file_uri_path(rest)
             {
@@ -293,6 +293,21 @@ fn local_file_uri_path(rest: &str) -> Option<&str> {
     None
 }
 
+/// True when `raw` begins with a valid RFC 3986 scheme followed by `://`.
+/// Paths such as `/tmp/a://b.mp3` do not start with an ASCII alpha scheme and
+/// therefore remain local paths instead of being mistaken for URIs.
+pub(crate) fn has_uri_scheme(raw: &str) -> bool {
+    let Some((scheme, _)) = raw.split_once("://") else {
+        return false;
+    };
+    let mut bytes = scheme.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    first.is_ascii_alphabetic()
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
+}
+
 fn strip_file_scheme(raw: &str) -> Option<&str> {
     let prefix = b"file://";
     if raw.len() >= prefix.len() && raw.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix) {
@@ -334,7 +349,7 @@ fn format_local_path(path: &Path) -> String {
     let bytes = absolute.as_os_str().as_encoded_bytes();
     let needs_uri = bytes.iter().any(|&byte| byte == b'\r' || byte == b'\n')
         || match absolute.to_str() {
-            Some(text) => text.trim() != text,
+            Some(text) => text.trim() != text || text.contains("://"),
             None => true,
         };
     if needs_uri {
@@ -1400,6 +1415,41 @@ file://localhost\n";
         assert_eq!(parsed[1].title, "Radio");
         assert_eq!(parsed[1].duration_secs, None);
     }
+    #[test]
+    fn local_paths_containing_scheme_separator_round_trip_as_file_uris() {
+        let raw = parse_m3u("/tmp/a://b.mp3\n", None);
+        assert_eq!(raw.len(), 1);
+        assert_eq!(
+            raw[0].source,
+            MediaSource::LocalPath(PathBuf::from("/tmp/a://b.mp3"))
+        );
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(temp.path()).unwrap();
+        let path = root.join("a://b.mp3");
+        let item = PlaylistItem::with_title(MediaSource::LocalPath(path.clone()), "Nested");
+        let text = format_m3u(&[item]);
+        let location = text.lines().nth(2).unwrap();
+        assert!(location.starts_with("file://"), "{location:?}");
+        assert!(location.contains("a%3A//b.mp3"), "{location:?}");
+        let parsed = parse_m3u(&text, None);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].source, MediaSource::LocalPath(path));
+
+        let remote = parse_m3u(
+            "file://media.example.com/share/song.mp3\nfile:///tmp/a%3A//b.mp3\n",
+            None,
+        );
+        assert_eq!(
+            remote[0].source,
+            MediaSource::Uri("file://media.example.com/share/song.mp3".into())
+        );
+        assert_eq!(
+            remote[1].source,
+            MediaSource::LocalPath(PathBuf::from("/tmp/a://b.mp3"))
+        );
+    }
+
     #[test]
     fn format_m3u_round_trips_local_paths_with_line_breaks_as_file_uris() {
         let temp = tempfile::tempdir().unwrap();

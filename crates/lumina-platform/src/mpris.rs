@@ -162,8 +162,17 @@ pub(crate) fn same_track(previous: &MprisState, next: &MprisState) -> bool {
         && previous.track_range_end == next.track_range_end
 }
 
+fn is_active_playback(status: PlaybackStatus) -> bool {
+    matches!(status, PlaybackStatus::Playing | PlaybackStatus::Paused)
+}
+
 /// True when playback jumped on the same track beyond expected playback drift.
 pub(crate) fn is_seek_jump(previous: &MprisState, next: &MprisState, elapsed_secs: f64) -> bool {
+    // Stop/EOF/idle/loading transitions reset the core position to zero; only
+    // seekable Playing/Paused transitions should emit MPRIS Seeked signals.
+    if !is_active_playback(previous.playback_status) || !is_active_playback(next.playback_status) {
+        return false;
+    }
     if !same_track(previous, next) {
         return false;
     }
@@ -216,21 +225,32 @@ pub fn secs_to_time(secs: f64) -> Time {
 }
 
 const TRACK_ID_PREFIX: &str = "/io/github/lumina_player/track/";
+const TRACK_ID_ELEMENT_PREFIX: char = 't';
 
-/// Stable D-Bus object path for the current track (`/io/github/lumina_player/track/<hash>`).
+fn is_idle_state(state: &MprisState) -> bool {
+    state.source.is_none() && state.title.trim().is_empty()
+}
+
+/// Stable D-Bus object path for the current track
+/// (`/io/github/lumina_player/track/t<hash>`). The `t` prefix keeps the
+/// object-path element valid when the hash starts with a digit.
 pub fn track_id_for(state: &MprisState) -> TrackId {
+    if is_idle_state(state) {
+        return TrackId::NO_TRACK;
+    }
     let hash = track_identity(
         state.source.as_ref(),
         &state.title,
         state.track_range_start,
         state.track_range_end,
     );
-    let path = format!("{TRACK_ID_PREFIX}{hash:016x}");
+    let path = format!("{TRACK_ID_PREFIX}{TRACK_ID_ELEMENT_PREFIX}{hash:016x}");
     TrackId::try_from(path.as_str()).unwrap_or(TrackId::NO_TRACK)
 }
 
 fn track_identity_from_id(track_id: &TrackId) -> Option<u64> {
-    let hex = track_id.as_str().strip_prefix(TRACK_ID_PREFIX)?;
+    let element = track_id.as_str().strip_prefix(TRACK_ID_PREFIX)?;
+    let hex = element.strip_prefix(TRACK_ID_ELEMENT_PREFIX)?;
     if hex.len() != 16 {
         return None;
     }
@@ -239,6 +259,9 @@ fn track_identity_from_id(track_id: &TrackId) -> Option<u64> {
 
 /// Build the MPRIS metadata map for the current state.
 pub fn build_metadata(state: &MprisState) -> Metadata {
+    if is_idle_state(state) {
+        return Metadata::builder().trackid(TrackId::NO_TRACK).build();
+    }
     let mut builder = Metadata::builder().trackid(track_id_for(state));
     if !state.title.trim().is_empty() {
         builder = builder.title(state.title.clone());
@@ -268,6 +291,32 @@ pub fn build_metadata(state: &MprisState) -> Metadata {
 
 enum MprisUpdate {
     State { state: MprisState, seeked: bool },
+}
+
+enum ServiceEvent {
+    Shutdown,
+    ServerDone,
+    Update(Box<MprisUpdate>),
+    Closed,
+}
+
+async fn next_service_event<S>(
+    update_rx: &mut mpsc::UnboundedReceiver<MprisUpdate>,
+    shutdown_rx: &mut tokio::sync::oneshot::Receiver<()>,
+    server: std::pin::Pin<&mut S>,
+) -> ServiceEvent
+where
+    S: std::future::Future<Output = ()>,
+{
+    tokio::select! {
+        biased;
+        _ = shutdown_rx => ServiceEvent::Shutdown,
+        _ = server => ServiceEvent::ServerDone,
+        update = update_rx.recv() => match update {
+            Some(update) => ServiceEvent::Update(Box::new(update)),
+            None => ServiceEvent::Closed,
+        },
+    }
 }
 
 async fn apply_state(player: &Player, state: &MprisState, seeked: bool) -> ZbusResult<()> {
@@ -304,6 +353,7 @@ async fn apply_state(player: &Player, state: &MprisState, seeked: bool) -> ZbusR
 /// stops the D-Bus thread and releases `org.mpris.MediaPlayer2.lumina_player`.
 pub struct MprisService {
     update_tx: Option<mpsc::UnboundedSender<MprisUpdate>>,
+    shutdown_tx: Option<tokio::sync::oneshot::Sender<()>>,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -312,6 +362,7 @@ impl MprisService {
     /// no D-Bus session is available or the bus name cannot be acquired.
     pub fn start(commands: Sender<PlatformCommand>) -> Result<Self, PlatformError> {
         let (update_tx, mut update_rx) = mpsc::unbounded_channel::<MprisUpdate>();
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
 
         let thread = thread::Builder::new()
@@ -366,22 +417,33 @@ impl MprisService {
 
                     connect_commands(&player, commands);
 
-                    let server = player.run();
-                    tokio::pin!(server);
+                    let mut server = std::pin::pin!(player.run());
+                    let mut shutdown_rx = shutdown_rx;
                     let _ = ready_tx.send(Ok(()));
                     loop {
-                        tokio::select! {
-                            _ = &mut server => {
+                        match next_service_event(&mut update_rx, &mut shutdown_rx, server.as_mut())
+                            .await
+                        {
+                            ServiceEvent::Shutdown => {
+                                tracing::debug!("MPRIS shutdown requested");
+                                break;
+                            }
+                            ServiceEvent::ServerDone => {
                                 tracing::debug!("MPRIS server task ended");
                                 break;
                             }
-                            update = update_rx.recv() => match update {
-                                Some(MprisUpdate::State { state, seeked }) => {
-                                    if let Err(err) = apply_state(&player, &state, seeked).await {
-                                        tracing::debug!(%err, "MPRIS state update failed");
+                            ServiceEvent::Closed => break,
+                            ServiceEvent::Update(update) => {
+                                let MprisUpdate::State { state, seeked } = *update;
+                                tokio::select! {
+                                    biased;
+                                    _ = &mut shutdown_rx => break,
+                                    result = apply_state(&player, &state, seeked) => {
+                                        if let Err(err) = result {
+                                            tracing::debug!(%err, "MPRIS state update failed");
+                                        }
                                     }
                                 }
-                                None => break,
                             }
                         }
                     }
@@ -393,6 +455,7 @@ impl MprisService {
         match ready_rx.recv() {
             Ok(Ok(())) => Ok(Self {
                 update_tx: Some(update_tx),
+                shutdown_tx: Some(shutdown_tx),
                 thread: Mutex::new(Some(thread)),
             }),
             Ok(Err(message)) => {
@@ -421,6 +484,9 @@ impl MprisService {
 
     /// Stop the service and join its thread.
     pub fn shutdown(&mut self) {
+        if let Some(shutdown_tx) = self.shutdown_tx.take() {
+            let _ = shutdown_tx.send(());
+        }
         self.update_tx.take();
         if let Some(thread) = self.thread.lock().take() {
             let _ = thread.join();
@@ -733,6 +799,148 @@ mod tests {
 
         state.title = "Other".into();
         assert_ne!(track_id_for(&state), first);
+    }
+
+    fn is_valid_dbus_object_path(path: &str) -> bool {
+        let Some(rest) = path.strip_prefix('/') else {
+            return false;
+        };
+        !rest.is_empty()
+            && rest.split('/').all(|element| {
+                let mut chars = element.chars();
+                let Some(first) = chars.next() else {
+                    return false;
+                };
+                (first.is_ascii_alphabetic() || first == '_')
+                    && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            })
+    }
+
+    #[test]
+    fn track_ids_are_valid_dbus_paths_for_many_identities() {
+        let playlist = Playlist::new();
+        for index in 0..64 {
+            let mut snap = snapshot();
+            snap.title = format!("Track {index}");
+            snap.source = Some(MediaSource::Uri(format!(
+                "https://example.com/track-{index}.mp3"
+            )));
+            let state = MprisState::from_snapshot(&snap, &playlist);
+            let id = track_id_for(&state);
+            assert_ne!(id, TrackId::NO_TRACK);
+            assert!(
+                is_valid_dbus_object_path(id.as_str()),
+                "invalid D-Bus object path for track {index}: {}",
+                id.as_str()
+            );
+            let element = id
+                .as_str()
+                .strip_prefix(TRACK_ID_PREFIX)
+                .expect("track id prefix");
+            assert!(element.starts_with('t'));
+            assert_eq!(element.len(), 17);
+            assert_eq!(
+                track_identity_from_id(&id),
+                Some(crate::snapshot_track_identity(&snap))
+            );
+            assert_eq!(build_metadata(&state).trackid(), Some(id));
+        }
+    }
+
+    #[test]
+    fn idle_state_uses_no_track_metadata() {
+        let playlist = Playlist::new();
+        let idle_snapshot = PlayerSnapshot {
+            status: PlaybackStatus::Idle,
+            ..PlayerSnapshot::default()
+        };
+        let mut state = MprisState::from_snapshot(&idle_snapshot, &playlist);
+        state.artist = Some("Stale Artist".into());
+        state.album = Some("Stale Album".into());
+        state.art_url = Some("file:///tmp/stale.png".into());
+
+        assert_eq!(track_id_for(&state), TrackId::NO_TRACK);
+        let metadata = build_metadata(&state);
+        assert_eq!(metadata.trackid(), Some(TrackId::NO_TRACK));
+        assert_eq!(metadata.title(), None);
+        assert_eq!(metadata.artist(), None);
+        assert_eq!(metadata.album(), None);
+        assert_eq!(metadata.url(), None);
+        assert_eq!(metadata.length(), None);
+        assert_eq!(metadata.art_url(), None);
+    }
+
+    #[test]
+    fn stop_and_idle_position_reset_is_not_a_seek_jump() {
+        let playlist = Playlist::new();
+        let mut playing = snapshot();
+        playing.position = 100.0;
+        let playing_state = MprisState::from_snapshot(&playing, &playlist);
+        for status in [
+            PlaybackStatus::Stopped,
+            PlaybackStatus::Idle,
+            PlaybackStatus::Loading,
+        ] {
+            let mut reset_snapshot = playing.clone();
+            reset_snapshot.status = status;
+            reset_snapshot.position = 0.0;
+            let reset_state = MprisState::from_snapshot(&reset_snapshot, &playlist);
+            assert!(!is_seek_jump(&playing_state, &reset_state, 0.1));
+            assert!(!is_seek_jump(&reset_state, &playing_state, 0.1));
+        }
+    }
+
+    #[test]
+    fn queued_updates_do_not_delay_mpris_shutdown() {
+        let (update_tx, mut update_rx) = mpsc::unbounded_channel::<MprisUpdate>();
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<()>(1);
+        let processed = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let processed_thread = processed.clone();
+        let thread = std::thread::Builder::new()
+            .name("lumina-mpris-shutdown-test".into())
+            .spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("build test runtime");
+                runtime.block_on(async move {
+                    let server = std::future::pending::<()>();
+                    let mut server = std::pin::pin!(server);
+                    let mut shutdown_rx = shutdown_rx;
+                    let _ = ready_tx.send(());
+                    while let ServiceEvent::Update(_) =
+                        next_service_event(&mut update_rx, &mut shutdown_rx, server.as_mut()).await
+                    {
+                        processed_thread.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    }
+                });
+            })
+            .expect("spawn test service thread");
+        ready_rx.recv().expect("service thread ready");
+        let state = MprisState::from_snapshot(&snapshot(), &Playlist::new());
+        for _ in 0..200 {
+            update_tx
+                .send(MprisUpdate::State {
+                    state: state.clone(),
+                    seeked: false,
+                })
+                .expect("queue update");
+        }
+        let mut service = MprisService {
+            update_tx: Some(update_tx),
+            shutdown_tx: Some(shutdown_tx),
+            thread: Mutex::new(Some(thread)),
+        };
+        let started = std::time::Instant::now();
+        service.shutdown();
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_millis(500),
+            "shutdown took {elapsed:?}"
+        );
+        assert!(processed.load(std::sync::atomic::Ordering::SeqCst) < 200);
     }
 
     #[test]

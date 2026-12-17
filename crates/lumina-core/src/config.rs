@@ -800,8 +800,11 @@ impl std::fmt::Debug for NetworkConfig {
                 "proxy",
                 &self.proxy.as_deref().map(redact_proxy_credentials),
             )
-            .field("user_agent", &self.user_agent)
-            .field("referrer", &self.referrer)
+            .field(
+                "user_agent",
+                &self.user_agent.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("referrer", &self.referrer.as_ref().map(|_| "[REDACTED]"))
             .field("headers", &redacted_headers)
             .field("cache_max_mib", &self.cache_max_mib)
             .field("readahead_secs", &self.readahead_secs)
@@ -1322,11 +1325,24 @@ pub fn format_extra_mpv_options(options: &BTreeMap<String, String>) -> String {
 }
 
 /// Advanced playback overrides stored under `[advanced]` in `config.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AdvancedConfig {
     /// Extra libmpv options applied at startup (blocklisted options rejected).
     pub extra_mpv_options: BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for AdvancedConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted_options: BTreeMap<&str, &str> = self
+            .extra_mpv_options
+            .keys()
+            .map(|name| (name.as_str(), "[REDACTED]"))
+            .collect();
+        f.debug_struct("AdvancedConfig")
+            .field("extra_mpv_options", &redacted_options)
+            .finish()
+    }
 }
 
 impl AdvancedConfig {
@@ -2619,6 +2635,8 @@ mod tests {
         headers.insert("X-Api-Key".to_string(), "another-secret".to_string());
         let network = NetworkConfig {
             proxy: Some("http://alice:hunter2@proxy.example:8080".to_string()),
+            user_agent: Some("SecretAgent/1.0 token=ua-token".to_string()),
+            referrer: Some("https://referrer.example/watch?key=ref-secret".to_string()),
             headers,
             ..NetworkConfig::default()
         };
@@ -2627,6 +2645,10 @@ mod tests {
         assert!(!debug.contains("hunter2"));
         assert!(!debug.contains("Bearer top-secret"));
         assert!(!debug.contains("another-secret"));
+        assert!(!debug.contains("SecretAgent/1.0"));
+        assert!(!debug.contains("ua-token"));
+        assert!(!debug.contains("referrer.example"));
+        assert!(!debug.contains("ref-secret"));
         assert!(debug.contains("http://[REDACTED]@proxy.example:8080"));
         assert!(debug.contains("Authorization"));
         assert!(debug.contains("X-Api-Key"));
@@ -2654,6 +2676,65 @@ mod tests {
         .unwrap();
         let reparsed = Config::from_toml_str(&serialized).unwrap();
         assert_eq!(reparsed.network, network);
+    }
+
+    #[test]
+    fn advanced_config_and_composed_config_debug_redact_secret_values() {
+        let mut extra_mpv_options = BTreeMap::new();
+        extra_mpv_options.insert(
+            "http-header-fields".to_string(),
+            "Authorization: Bearer mpv-secret-header".to_string(),
+        );
+        extra_mpv_options.insert(
+            "stream-lavf-o".to_string(),
+            "api_key=mpv-secret-option".to_string(),
+        );
+        let advanced = AdvancedConfig {
+            extra_mpv_options: extra_mpv_options.clone(),
+        };
+        let debug = format!("{advanced:?}");
+        assert!(!debug.contains("mpv-secret-header"));
+        assert!(!debug.contains("mpv-secret-option"));
+        assert!(debug.contains("http-header-fields"));
+        assert!(debug.contains("stream-lavf-o"));
+        assert!(debug.contains("[REDACTED]"));
+        assert_eq!(advanced, AdvancedConfig { extra_mpv_options });
+
+        let config = Config {
+            subtitles: SubtitleConfig {
+                opensubtitles_api_key: Some("config-secret-api-key".to_string()),
+                ..SubtitleConfig::default()
+            },
+            network: NetworkConfig {
+                proxy: Some("http://user:proxy-secret@proxy.example:8080".to_string()),
+                user_agent: Some("Config-secret-agent".to_string()),
+                referrer: Some("https://secret-referrer.example/path".to_string()),
+                headers: BTreeMap::from([(
+                    "Authorization".to_string(),
+                    "Bearer config-secret-header".to_string(),
+                )]),
+                ..NetworkConfig::default()
+            },
+            advanced,
+            ..Config::default()
+        };
+        let debug = format!("{config:?}");
+        for secret in [
+            "config-secret-api-key",
+            "proxy-secret",
+            "Config-secret-agent",
+            "secret-referrer.example",
+            "config-secret-header",
+            "mpv-secret-header",
+            "mpv-secret-option",
+        ] {
+            assert!(
+                !debug.contains(secret),
+                "Config Debug leaked {secret}: {debug}"
+            );
+        }
+        assert!(debug.contains("[REDACTED]"));
+        assert!(debug.contains("extra_mpv_options"));
     }
 
     // --- Video Crop, Export & Danmaku ---

@@ -140,9 +140,13 @@ pub(crate) const fn manage_shaders_settings_tab() -> SettingsTab {
 
 pub(crate) struct OpenUrlModal {
     pub input: Entity<InputState>,
+    /// Draft quality selected in the modal; committed only on confirm.
     pub quality: StreamQuality,
     pub resolving: bool,
+    /// Modal instance token used to discard resolvers after close/reopen.
     pub token: u64,
+    /// Per-modal generation bumped by URL edits to discard stale resolver results.
+    pub resolve_generation: u64,
     pub ytdl_binary: Option<PathBuf>,
     pub _subscription: Subscription,
 }

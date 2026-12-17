@@ -705,13 +705,7 @@ impl PlayerView {
                         &uri,
                         &[old_modified_at, new_modified_at],
                     );
-                    let ui_events = events
-                        .into_iter()
-                        .filter(|event| {
-                            !matches!(event, lumina_core::ControllerEvent::LibraryChanged)
-                        })
-                        .collect::<Vec<_>>();
-                    let _ = this.apply_controller_events(ui_events, cx);
+                    let _ = this.apply_controller_events(events, cx);
                     this.osd
                         .show(i18n::translate(this.locale, Key::TagsSaved), Instant::now());
                     this.controls_visible = true;

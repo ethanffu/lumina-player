@@ -32,13 +32,23 @@ struct PrivateBus {
 }
 
 impl PrivateBus {
-    fn start() -> Self {
-        let mut child = Command::new("dbus-daemon")
+    /// Starts an isolated session bus. Returns `None` only when `dbus-daemon`
+    /// is not installed so the test can skip in minimal containers; once the
+    /// process has spawned, startup failures still panic.
+    fn start() -> Option<Self> {
+        let mut child = match Command::new("dbus-daemon")
             .args(["--session", "--nofork", "--nopidfile", "--print-address=1"])
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .expect("spawn private dbus-daemon");
+        {
+            Ok(child) => child,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                eprintln!("skipping MPRIS metadata signal test: dbus-daemon is not installed");
+                return None;
+            }
+            Err(err) => panic!("spawn private dbus-daemon: {err}"),
+        };
         let stdout = child.stdout.take().expect("dbus-daemon stdout");
         let mut reader = BufReader::new(stdout);
         let mut address = String::new();
@@ -56,11 +66,11 @@ impl PrivateBus {
         unsafe {
             std::env::set_var("DBUS_SESSION_BUS_ADDRESS", &address);
         }
-        Self {
+        Some(Self {
             address,
             child,
             previous_address,
-        }
+        })
     }
 }
 
@@ -178,7 +188,9 @@ fn field_track_id(fields: &HashMap<String, OwnedVariant>) -> Option<String> {
 
 #[tokio::test]
 async fn mpris_emits_same_uri_metadata_changes_without_redundant_signals() {
-    let bus = PrivateBus::start();
+    let Some(bus) = PrivateBus::start() else {
+        return;
+    };
     let (commands_tx, _commands_rx) = crossbeam_channel::unbounded();
     let mut service = MprisService::start(commands_tx).expect("start MPRIS on private bus");
 

@@ -30,6 +30,60 @@ fn kind_label(locale: Locale, kind: GlobalSearchKind) -> &'static str {
     i18n::translate(locale, kind_key(kind))
 }
 
+fn media_kind_label(locale: Locale, kind: MediaKind) -> &'static str {
+    match kind {
+        MediaKind::Video => i18n::translate(locale, Key::Video),
+        MediaKind::Audio => i18n::translate(locale, Key::Audio),
+    }
+}
+
+fn raw_media_kind_token(value: &str) -> Option<MediaKind> {
+    match value.trim() {
+        "Video" => Some(MediaKind::Video),
+        "Audio" => Some(MediaKind::Audio),
+        _ => None,
+    }
+}
+
+fn saved_playlist_item_count(subtitle: &str) -> Option<usize> {
+    let count = subtitle
+        .trim()
+        .strip_suffix(" items")
+        .or_else(|| subtitle.trim().strip_suffix(" item"))?;
+    count.parse().ok()
+}
+
+/// Core search hits carry display-ready English subtitles for media-kind
+/// fallbacks and saved-playlist item counts. Localize those tokens on the UI
+/// side while keeping free-form subtitles (paths, tags, history positions).
+fn localized_hit_subtitle(locale: Locale, hit: &GlobalSearchHit) -> String {
+    match hit.kind {
+        GlobalSearchKind::Library | GlobalSearchKind::Favorite => {
+            if let Some(media_kind) = raw_media_kind_token(&hit.subtitle) {
+                return media_kind_label(locale, media_kind).to_string();
+            }
+            if hit.kind == GlobalSearchKind::Favorite
+                && let Some(media_kind) = hit.media_kind
+            {
+                return media_kind_label(locale, media_kind).to_string();
+            }
+            hit.subtitle.clone()
+        }
+        GlobalSearchKind::SavedPlaylist => {
+            let Some(count) = saved_playlist_item_count(&hit.subtitle) else {
+                return hit.subtitle.clone();
+            };
+            let key = if count == 1 {
+                Key::ItemCountOne
+            } else {
+                Key::ItemCountMany
+            };
+            locale.fmt(key, &[&count.to_string()])
+        }
+        GlobalSearchKind::Queue | GlobalSearchKind::History => hit.subtitle.clone(),
+    }
+}
+
 const GLOBAL_SEARCH_FILTERS: [Option<GlobalSearchKind>; 6] = [
     None,
     Some(GlobalSearchKind::Queue),
@@ -162,7 +216,7 @@ pub(crate) fn render_global_search(
                                 .truncate()
                                 .text_size(px(10.5))
                                 .text_color(TEXT_MUTED)
-                                .child(hit.subtitle.clone()),
+                                .child(localized_hit_subtitle(locale, &hit)),
                         ),
                 );
             let hit_play = hit.clone();
@@ -473,6 +527,84 @@ mod tests {
             );
         }
         assert!(GLOBAL_SEARCH_FILTERS.contains(&Some(GlobalSearchKind::SavedPlaylist)));
+    }
+
+    #[test]
+    fn search_subtitles_localize_media_kind_and_playlist_counts() {
+        let library_video = GlobalSearchHit {
+            subtitle: "Video".to_string(),
+            media_kind: Some(MediaKind::Video),
+            ..hit(GlobalSearchKind::Library, "Clip")
+        };
+        assert_eq!(localized_hit_subtitle(Locale::En, &library_video), "Video");
+        assert_eq!(localized_hit_subtitle(Locale::ZhCn, &library_video), "视频");
+
+        let library_audio = GlobalSearchHit {
+            subtitle: "Audio".to_string(),
+            media_kind: Some(MediaKind::Audio),
+            ..hit(GlobalSearchKind::Library, "Song")
+        };
+        assert_eq!(localized_hit_subtitle(Locale::ZhCn, &library_audio), "音频");
+
+        let library_artist = GlobalSearchHit {
+            subtitle: "夜曲".to_string(),
+            media_kind: Some(MediaKind::Audio),
+            ..hit(GlobalSearchKind::Library, "Song")
+        };
+        assert_eq!(
+            localized_hit_subtitle(Locale::ZhCn, &library_artist),
+            "夜曲"
+        );
+
+        let favorite = GlobalSearchHit {
+            subtitle: "Audio".to_string(),
+            media_kind: Some(MediaKind::Audio),
+            ..hit(GlobalSearchKind::Favorite, "Song")
+        };
+        assert_eq!(localized_hit_subtitle(Locale::En, &favorite), "Audio");
+        assert_eq!(localized_hit_subtitle(Locale::ZhCn, &favorite), "音频");
+
+        let playlist = GlobalSearchHit {
+            subtitle: "3 items".to_string(),
+            ..hit(GlobalSearchKind::SavedPlaylist, "Mix")
+        };
+        assert_eq!(localized_hit_subtitle(Locale::En, &playlist), "3 items");
+        assert_eq!(localized_hit_subtitle(Locale::ZhCn, &playlist), "3 个项目");
+        let single_playlist = GlobalSearchHit {
+            subtitle: "1 items".to_string(),
+            ..hit(GlobalSearchKind::SavedPlaylist, "Single")
+        };
+        assert_eq!(
+            localized_hit_subtitle(Locale::En, &single_playlist),
+            "1 item"
+        );
+        assert_eq!(
+            localized_hit_subtitle(Locale::ZhCn, &single_playlist),
+            "1 个项目"
+        );
+
+        let queue = GlobalSearchHit {
+            subtitle: "movie.mkv".to_string(),
+            media_kind: Some(MediaKind::Video),
+            ..hit(GlobalSearchKind::Queue, "movie")
+        };
+        assert_eq!(localized_hit_subtitle(Locale::ZhCn, &queue), "movie.mkv");
+        let history = GlobalSearchHit {
+            subtitle: "0:10 / 1:00".to_string(),
+            ..hit(GlobalSearchKind::History, "Episode")
+        };
+        assert_eq!(
+            localized_hit_subtitle(Locale::ZhCn, &history),
+            "0:10 / 1:00"
+        );
+        let unknown_playlist = GlobalSearchHit {
+            subtitle: "custom summary".to_string(),
+            ..hit(GlobalSearchKind::SavedPlaylist, "Custom")
+        };
+        assert_eq!(
+            localized_hit_subtitle(Locale::ZhCn, &unknown_playlist),
+            "custom summary"
+        );
     }
 
     #[test]

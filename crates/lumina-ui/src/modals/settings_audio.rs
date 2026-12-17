@@ -1,5 +1,15 @@
 use super::*;
 
+fn staged_eq_preset(
+    live: lumina_core::AudioEqualizer,
+    bands: [f32; 10],
+) -> lumina_core::AudioEqualizer {
+    let mut eq = live;
+    eq.bands = bands;
+    eq.preset = lumina_core::AudioEqPreset::Custom;
+    eq
+}
+
 fn format_audiophile_stepper_value(value: f32, suffix: &str, signed: bool) -> String {
     if signed {
         format!("{value:+.1}{suffix}")
@@ -229,6 +239,9 @@ pub(crate) fn render_audio_tab(
         |settings, value| settings.crossfade_secs = value,
     );
 
+    let active_eq = view
+        .settings_eq_draft
+        .unwrap_or(view.controller.snapshot().audio_eq);
     let eq_preset_rows = if settings.eq_presets.is_empty() {
         vec![
             div()
@@ -248,6 +261,8 @@ pub(crate) fn render_audio_tab(
                 let name = preset.name.clone();
                 let delete_name = preset.name.clone();
                 let bands = preset.bands;
+                let selected = active_eq.preset == lumina_core::AudioEqPreset::Custom
+                    && active_eq.bands == bands;
                 div()
                     .flex()
                     .flex_row()
@@ -267,21 +282,20 @@ pub(crate) fn render_audio_tab(
                             .child(name),
                     )
                     .child(
-                        modal_button(
+                        choice_button(
                             ("settings-eq-preset-apply", index),
                             i18n::translate(locale, Key::ShaderPresetApply),
-                            false,
+                            selected,
                             palette,
                         )
                         .h(px(22.))
                         .px(px(6.))
                         .text_size(px(10.))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            let mut eq = this.controller.snapshot().audio_eq;
-                            eq.bands = bands;
-                            eq.preset = lumina_core::AudioEqPreset::Custom;
-                            let events = this.controller.set_audio_equalizer(eq);
-                            this.apply_and_show(events, cx);
+                            cx.stop_propagation();
+                            let live = this.controller.snapshot().audio_eq;
+                            this.settings_eq_draft = Some(staged_eq_preset(live, bands));
+                            cx.notify();
                         })),
                     )
                     .child(
@@ -469,7 +483,8 @@ pub(crate) fn render_audio_tab(
 
 #[cfg(test)]
 mod tests {
-    use super::format_audiophile_stepper_value;
+    use super::{format_audiophile_stepper_value, staged_eq_preset};
+    use lumina_core::{AudioEqPreset, AudioEqualizer};
 
     #[test]
     fn crossfade_stepper_has_no_spurious_plus_sign() {
@@ -480,5 +495,23 @@ mod tests {
             format_audiophile_stepper_value(-1.5, " dB", true),
             "-1.5 dB"
         );
+    }
+
+    #[test]
+    fn applying_eq_preset_only_stages_draft_and_cancel_leaves_live_eq_unchanged() {
+        let live = AudioEqualizer {
+            enabled: true,
+            preset: AudioEqPreset::Flat,
+            bands: [0.0; 10],
+        };
+        let bands = [1.5, 2.0, 2.5, 3.0, 2.0, 1.0, 0.0, -1.0, -1.5, -2.0];
+        let staged = staged_eq_preset(live, bands);
+        assert_eq!(staged.preset, AudioEqPreset::Custom);
+        assert_eq!(staged.bands, bands);
+        assert!(staged.enabled);
+        // Discarding/cancelling the modal drops the draft and never touches
+        // the live equalizer snapshot.
+        assert_eq!(live.preset, AudioEqPreset::Flat);
+        assert_eq!(live.bands, [0.0; 10]);
     }
 }

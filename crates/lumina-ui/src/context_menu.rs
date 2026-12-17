@@ -52,10 +52,10 @@ pub fn clamp_menu_position(
 
 /// Conservative menu-size estimate used for viewport clamping. The rendered
 /// panel is additionally capped to the viewport height and scrolls if needed.
-pub fn estimated_menu_size(audio_mode: bool) -> Size<Pixels> {
+pub fn estimated_menu_size(audio_mode: bool, has_skip_prompt: bool) -> Size<Pixels> {
     // Audio-only playback hides video/subtitle/capture actions and adds
     // Load Lyrics + Edit Tags, leaving fewer rows than the video menu.
-    let rows: f32 = if audio_mode { 24.0 } else { 30.0 };
+    let rows: f32 = if audio_mode { 24.0 } else { 30.0 } + if has_skip_prompt { 1.0 } else { 0.0 };
     let headers: f32 = 5.0;
     let separators: f32 = 4.0;
     let height = CONTEXT_MENU_PADDING * 2.0
@@ -65,44 +65,8 @@ pub fn estimated_menu_size(audio_mode: bool) -> Size<Pixels> {
     size(px(CONTEXT_MENU_WIDTH), px(height))
 }
 
-fn format_chord(chord: &str) -> String {
-    chord
-        .split('-')
-        .filter(|part| !part.trim().is_empty())
-        .map(|part| match part.trim().to_ascii_lowercase().as_str() {
-            "ctrl" | "control" => "Ctrl".to_string(),
-            "shift" => "Shift".to_string(),
-            "alt" | "option" => "Alt".to_string(),
-            "cmd" | "super" | "meta" => "Super".to_string(),
-            "space" => "Space".to_string(),
-            "escape" | "esc" => "Esc".to_string(),
-            "backspace" => "Backspace".to_string(),
-            "pageup" => "PageUp".to_string(),
-            "pagedown" => "PageDown".to_string(),
-            "left" => "Left".to_string(),
-            "right" => "Right".to_string(),
-            "up" => "Up".to_string(),
-            "down" => "Down".to_string(),
-            other if other.chars().count() == 1 => other.to_ascii_uppercase(),
-            other => {
-                let mut chars = other.chars();
-                match chars.next() {
-                    Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
-                    None => String::new(),
-                }
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("+")
-}
-
 fn shortcut_hint(view: &PlayerView, action: &str) -> String {
-    view.controller
-        .config()
-        .resolved_keybindings()
-        .get(action)
-        .map(|chord| format_chord(chord))
-        .unwrap_or_default()
+    crate::keymap::display_chord_for(view.controller.config(), action).unwrap_or_default()
 }
 
 fn context_header(title: &str) -> AnyElement {
@@ -580,13 +544,17 @@ impl PlayerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let audio_mode = self
-            .controller
-            .snapshot()
-            .metadata
-            .as_ref()
-            .is_some_and(|meta| !meta.has_video);
-        let menu_size = estimated_menu_size(audio_mode);
+        let (audio_mode, has_skip_prompt) = {
+            let snapshot = self.controller.snapshot();
+            (
+                snapshot
+                    .metadata
+                    .as_ref()
+                    .is_some_and(|meta| !meta.has_video),
+                snapshot.active_skip_prompt.is_some(),
+            )
+        };
+        let menu_size = estimated_menu_size(audio_mode, has_skip_prompt);
         let position = clamp_menu_position(anchor, menu_size, window.viewport_size());
         self.open_menu = None;
         self.context_menu = Some(ContextMenuState { position });
@@ -628,8 +596,10 @@ mod tests {
 
     #[test]
     fn estimated_menu_size_hides_video_only_rows_for_audio() {
-        let video = estimated_menu_size(false);
-        let audio = estimated_menu_size(true);
+        let video = estimated_menu_size(false, false);
+        let video_skip = estimated_menu_size(false, true);
+        let audio = estimated_menu_size(true, false);
+        let audio_skip = estimated_menu_size(true, true);
         assert_eq!(video.width, px(CONTEXT_MENU_WIDTH));
         assert!(audio.height < video.height);
         assert!(video.height > px(600.));
@@ -643,14 +613,34 @@ mod tests {
             + 4.0 * CONTEXT_MENU_SEPARATOR_HEIGHT;
         assert_eq!(video.height, px(expected_video_height));
         assert_eq!(audio.height, px(expected_audio_height));
+        assert_eq!(
+            video_skip.height,
+            px(expected_video_height + CONTEXT_MENU_ROW_HEIGHT)
+        );
+        assert_eq!(
+            audio_skip.height,
+            px(expected_audio_height + CONTEXT_MENU_ROW_HEIGHT)
+        );
+    }
+
+    #[test]
+    fn menu_size_with_skip_prompt_keeps_last_row_above_bottom_edge() {
+        let viewport = size(px(1000.), px(1200.));
+        let menu = estimated_menu_size(false, true);
+        let clamped = clamp_menu_position(point(px(950.), px(1150.)), menu, viewport);
+        assert_eq!(
+            clamped.y.as_f32() + menu.height.as_f32(),
+            viewport.height.as_f32() - CONTEXT_MENU_MARGIN
+        );
     }
 
     #[test]
     fn shortcut_hints_format_modifiers_and_keys() {
-        assert_eq!(format_chord("ctrl-d"), "Ctrl+D");
-        assert_eq!(format_chord("shift-v"), "Shift+V");
-        assert_eq!(format_chord("space"), "Space");
-        assert_eq!(format_chord("ctrl-,"), "Ctrl+,");
-        assert_eq!(format_chord("pageup"), "PageUp");
+        use crate::keymap::display_chord;
+        assert_eq!(display_chord("ctrl-d"), "Ctrl+D");
+        assert_eq!(display_chord("shift-v"), "Shift+V");
+        assert_eq!(display_chord("space"), "Space");
+        assert_eq!(display_chord("ctrl-,"), "Ctrl+,");
+        assert_eq!(display_chord("pageup"), "PageUp");
     }
 }

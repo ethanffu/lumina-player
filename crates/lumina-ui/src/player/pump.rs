@@ -100,6 +100,31 @@ fn seek_hover_for_fraction(
     })
 }
 
+fn clear_unavailable_selected_tag(selected_tag: &mut Option<String>, available_tags: &[String]) {
+    if selected_tag
+        .as_ref()
+        .is_some_and(|selected| !available_tags.iter().any(|tag| tag == selected))
+    {
+        *selected_tag = None;
+    }
+}
+
+fn library_page_counts(total_count: usize, loaded_count: usize) -> (usize, bool) {
+    let total_count = total_count.max(loaded_count);
+    (total_count, total_count > loaded_count)
+}
+
+fn clear_seek_hover_state(
+    seek_hover: &mut Option<SeekHover>,
+    hover_thumbnail_request_key: &mut Option<(String, u64)>,
+    hover_thumbnail_key: &mut Option<(String, u64)>,
+) -> bool {
+    let had_seek_hover = seek_hover.take().is_some();
+    let had_request_key = hover_thumbnail_request_key.take().is_some();
+    let had_thumbnail_key = hover_thumbnail_key.take().is_some();
+    had_seek_hover || had_request_key || had_thumbnail_key
+}
+
 impl PlayerView {
     pub(super) fn video_active(&self) -> bool {
         let snapshot = self.controller.snapshot();
@@ -358,6 +383,16 @@ impl PlayerView {
     pub(crate) fn reload_library(&mut self, cx: &mut Context<Self>) {
         let folders = self.controller.library_folders();
         let query = self.library_filter.read(cx).value().trim().to_string();
+        let (tags, watched_uris, progress, item_tags) = {
+            let db = self.controller.db();
+            (
+                db.list_tags().unwrap_or_default(),
+                db.watched_uris().unwrap_or_default(),
+                db.playback_progress_by_uri().unwrap_or_default(),
+                db.all_media_tags().unwrap_or_default(),
+            )
+        };
+        clear_unavailable_selected_tag(&mut self.library_grid.selected_tag, &tags);
         let signature = format!(
             "{:?}|{:?}|{:?}|{}|{:?}",
             self.library_kind_filter,
@@ -371,15 +406,6 @@ impl PlayerView {
             self.library_page_limit = LIBRARY_PAGE_SIZE;
             self.library_grid.note_filter_changed();
         }
-        let (tags, watched_uris, progress, item_tags) = {
-            let db = self.controller.db();
-            (
-                db.list_tags().unwrap_or_default(),
-                db.watched_uris().unwrap_or_default(),
-                db.playback_progress_by_uri().unwrap_or_default(),
-                db.all_media_tags().unwrap_or_default(),
-            )
-        };
         let watched_filter = match self.library_grid.watched_filter {
             crate::library_grid::LibraryWatchedFilter::All => None,
             crate::library_grid::LibraryWatchedFilter::Unwatched => Some(false),
@@ -413,8 +439,10 @@ impl PlayerView {
         self.library_watched_uris = watched_uris;
         self.library_progress = progress;
         self.library_item_tags = item_tags;
-        self.library_total_count = total_count.max(filtered.len());
-        self.library_has_more = self.library_total_count > filtered.len();
+        let loaded_count = items.len();
+        let (total_count, has_more) = library_page_counts(total_count, loaded_count);
+        self.library_total_count = total_count;
+        self.library_has_more = has_more;
         self.library_items = filtered;
         self.library_dirty = false;
     }
@@ -1156,11 +1184,14 @@ impl PlayerView {
     }
 
     pub(crate) fn clear_seek_hover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let changed = self.seek_hover.take().is_some()
-            || self.hover_thumbnail.is_some()
-            || self.hover_thumbnail_request_key.take().is_some();
-        if changed {
-            self.clear_hover_thumbnail(window);
+        let keys_changed = clear_seek_hover_state(
+            &mut self.seek_hover,
+            &mut self.hover_thumbnail_request_key,
+            &mut self.hover_thumbnail_key,
+        );
+        let thumbnail_changed = self.hover_thumbnail.is_some();
+        self.clear_hover_thumbnail(window);
+        if keys_changed || thumbnail_changed {
             self.thumbnail_service.cancel_pending();
             cx.notify();
         }
@@ -1680,11 +1711,7 @@ impl PlayerView {
             PlatformCommand::SetVolumePercent(percent) => self.controller.set_volume(percent),
             PlatformCommand::SetRate(rate) => self.controller.set_speed(rate),
             PlatformCommand::SetLoopStatus(status) => {
-                let mode = match status {
-                    PlatformLoopStatus::None => RepeatMode::Off,
-                    PlatformLoopStatus::Track => RepeatMode::RepeatOne,
-                    PlatformLoopStatus::Playlist => RepeatMode::RepeatAll,
-                };
+                let mode = loop_status_repeat_target(repeat, status);
                 self.controller.set_repeat_mode(mode)
             }
             PlatformCommand::SetShuffle(shuffle) => match shuffle_repeat_target(repeat, shuffle) {
@@ -2057,6 +2084,18 @@ fn shuffle_repeat_target(current: RepeatMode, shuffle: bool) -> Option<RepeatMod
         (current != RepeatMode::Shuffle).then_some(RepeatMode::Shuffle)
     } else {
         (current == RepeatMode::Shuffle).then_some(RepeatMode::Off)
+    }
+}
+
+/// Target repeat mode for MPRIS `SetLoopStatus`. MPRIS reports Shuffle as
+/// `LoopStatus::None` plus `Shuffle=true`, so setting `None` must preserve an
+/// active Shuffle mode instead of clearing it.
+fn loop_status_repeat_target(current: RepeatMode, status: PlatformLoopStatus) -> RepeatMode {
+    match status {
+        PlatformLoopStatus::None if current == RepeatMode::Shuffle => RepeatMode::Shuffle,
+        PlatformLoopStatus::None => RepeatMode::Off,
+        PlatformLoopStatus::Track => RepeatMode::RepeatOne,
+        PlatformLoopStatus::Playlist => RepeatMode::RepeatAll,
     }
 }
 
@@ -2482,6 +2521,100 @@ mod tests {
             Some(RepeatMode::Shuffle)
         );
         assert_eq!(shuffle_repeat_target(RepeatMode::Shuffle, true), None);
+    }
+
+    #[test]
+    fn mpris_set_loop_status_none_preserves_shuffle_mode() {
+        assert_eq!(
+            loop_status_repeat_target(RepeatMode::Shuffle, PlatformLoopStatus::None),
+            RepeatMode::Shuffle
+        );
+        assert_eq!(
+            loop_status_repeat_target(RepeatMode::RepeatAll, PlatformLoopStatus::None),
+            RepeatMode::Off
+        );
+        assert_eq!(
+            loop_status_repeat_target(RepeatMode::RepeatOne, PlatformLoopStatus::None),
+            RepeatMode::Off
+        );
+        assert_eq!(
+            loop_status_repeat_target(RepeatMode::Off, PlatformLoopStatus::None),
+            RepeatMode::Off
+        );
+        assert_eq!(
+            loop_status_repeat_target(RepeatMode::Shuffle, PlatformLoopStatus::Track),
+            RepeatMode::RepeatOne
+        );
+        assert_eq!(
+            loop_status_repeat_target(RepeatMode::Shuffle, PlatformLoopStatus::Playlist),
+            RepeatMode::RepeatAll
+        );
+    }
+
+    #[test]
+    fn clearing_seek_hover_resets_request_key_even_when_seek_hover_existed() {
+        let key = ("file:///video.mp4".to_string(), 2u64);
+        let mut seek_hover = Some(SeekHover {
+            fraction: 0.5,
+            position_secs: 3.0,
+            absolute_position_secs: 3.0,
+        });
+        let mut request_key = Some(key.clone());
+        let mut thumbnail_key = Some(key.clone());
+
+        assert!(clear_seek_hover_state(
+            &mut seek_hover,
+            &mut request_key,
+            &mut thumbnail_key
+        ));
+        assert!(seek_hover.is_none());
+        assert!(request_key.is_none());
+        assert!(thumbnail_key.is_none());
+        assert_ne!(request_key.as_ref(), Some(&key));
+
+        assert!(!clear_seek_hover_state(
+            &mut seek_hover,
+            &mut request_key,
+            &mut thumbnail_key
+        ));
+
+        // A stale request key alone is still reported as state to clear.
+        request_key = Some(key);
+        assert!(clear_seek_hover_state(
+            &mut seek_hover,
+            &mut request_key,
+            &mut thumbnail_key
+        ));
+        assert!(request_key.is_none());
+    }
+
+    #[test]
+    fn removing_selected_last_tag_clears_stale_tag_filter() {
+        let mut selected = Some("Road".to_string());
+        clear_unavailable_selected_tag(&mut selected, &["Action".to_string(), "Chill".to_string()]);
+        assert_eq!(selected, None);
+
+        let mut selected = Some("Road".to_string());
+        clear_unavailable_selected_tag(&mut selected, &["Road".to_string()]);
+        assert_eq!(selected.as_deref(), Some("Road"));
+
+        let mut selected = Some("Road".to_string());
+        clear_unavailable_selected_tag(&mut selected, &[]);
+        assert_eq!(selected, None);
+
+        let mut selected = None;
+        clear_unavailable_selected_tag(&mut selected, &[]);
+        assert_eq!(selected, None);
+    }
+
+    #[test]
+    fn library_page_counts_track_sql_total_against_loaded_items() {
+        assert_eq!(library_page_counts(3, 2), (3, true));
+        assert_eq!(library_page_counts(3, 3), (3, false));
+        // All SQL rows are loaded, so a smaller in-memory filtered list must
+        // not keep "Load more" visible forever.
+        assert_eq!(library_page_counts(2, 2), (2, false));
+        assert_eq!(library_page_counts(0, 1), (1, false));
     }
 
     #[test]

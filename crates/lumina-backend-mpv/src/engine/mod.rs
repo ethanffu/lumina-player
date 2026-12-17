@@ -423,6 +423,13 @@ impl Renderer<'_> {
             Self::Sw(renderer) => renderer.has_pending(),
         }
     }
+
+    fn discard_pending(&mut self) {
+        match self {
+            Self::Gpu(renderer) => renderer.discard_pending(),
+            Self::Sw(renderer) => renderer.discard_pending(),
+        }
+    }
 }
 
 /// Combined live subtitle cue state published to the core.
@@ -443,6 +450,15 @@ struct EngineState {
     /// Whether the EOF of the current file was already reported through the
     /// `eof-reached` property (so a deferred END_FILE is not reported twice).
     eof_emitted: bool,
+    /// True while libmpv still has the current file resident but parked at
+    /// natural EOF (`keep-open=yes` keeps the ended file loaded). Unlike
+    /// `media_loaded`, this allows post-EOF seeks/frame steps to resume the
+    /// file rather than being silently dropped.
+    at_eof: bool,
+    /// Track availability of the file parked at natural EOF so resuming it
+    /// restores active video/audio state.
+    eof_has_video: bool,
+    eof_has_audio: bool,
     last_position: f64,
     last_duration: f64,
     volume: f64,
@@ -505,6 +521,9 @@ impl EngineState {
             has_video: false,
             loaded_video_size: None,
             eof_emitted: false,
+            at_eof: false,
+            eof_has_video: false,
+            eof_has_audio: false,
             last_position: 0.0,
             last_duration: 0.0,
             volume: clamp_volume(config.volume),
@@ -558,6 +577,38 @@ fn sanitize_subtitle_time(value: Option<f64>) -> Option<f64> {
 }
 
 impl EngineState {
+    /// True when libmpv holds a file that accepts seek/frame-step commands,
+    /// including a file parked at natural EOF under keep-open.
+    fn has_loaded_file(&self) -> bool {
+        self.media_loaded || self.at_eof
+    }
+
+    /// True when the resident file (including one parked at natural EOF) has
+    /// a video track.
+    fn has_loaded_video(&self) -> bool {
+        self.has_video || (self.at_eof && self.eof_has_video)
+    }
+
+    /// Leave the natural-EOF keep-open hold before a seek or frame step so the
+    /// resumed file renders and reports progress again and can emit a later
+    /// EOF. `resume_playback` clears mpv's EOF pause for seeks.
+    fn resume_from_eof(&mut self, mpv: &Mpv, resume_playback: bool) {
+        if !self.at_eof {
+            return;
+        }
+        self.at_eof = false;
+        self.media_loaded = true;
+        self.eof_emitted = false;
+        self.has_video = self.eof_has_video;
+        self.has_audio = self.eof_has_audio;
+        self.eof_has_video = false;
+        self.eof_has_audio = false;
+        self.force_redraw = self.has_video;
+        if resume_playback {
+            let _ = mpv.set_property("pause", false);
+        }
+    }
+
     fn current_live_subtitle_cue(&self) -> ActiveSubtitleCue {
         let (start_secs, end_secs) = match (self.live_subtitle_start, self.live_subtitle_end) {
             (Some(start), Some(end)) if start >= 0.0 && end > start => (Some(start), Some(end)),

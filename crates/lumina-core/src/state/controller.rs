@@ -109,8 +109,9 @@ pub struct PlaybackController {
     /// still expected before events are known to belong to the current state.
     pending_backend_markers: usize,
     backend_sequences_events: bool,
-    /// Preserve the paused state across a live stream quality reload.
-    pending_reload_pause: bool,
+    /// Preserve an explicit pause requested while loading (or across a live
+    /// stream quality reload) once the backend reports `MediaLoaded`.
+    pending_load_pause: bool,
 }
 
 // --- Subtitle Study Tools ---
@@ -229,7 +230,7 @@ impl PlaybackController {
             pre_profile_audio_eq: None,
             pending_backend_markers: 0,
             backend_sequences_events,
-            pending_reload_pause: false,
+            pending_load_pause: false,
         }
     }
 
@@ -430,7 +431,7 @@ impl PlaybackController {
         self.state.last_persisted_position = 0.0;
         self.state.last_watch_position = None;
         self.state.pending_watch_secs = 0.0;
-        self.pending_reload_pause = false;
+        self.pending_load_pause = false;
         self.state.auto_skipped_chapters.clear();
         self.state.dismissed_skip_chapters.clear();
         self.state.last_evaluated_chapter = None;
@@ -491,7 +492,7 @@ impl PlaybackController {
         let Some(item) = self.state.playlist.get(index).cloned() else {
             return Vec::new();
         };
-        self.pending_reload_pause = false;
+        self.pending_load_pause = false;
         if self.can_switch_same_source_cue(&item) {
             return self.switch_same_source_cue(index, item, natural_advance, rollback);
         }
@@ -839,10 +840,13 @@ impl PlaybackController {
     ) -> Vec<ControllerEvent> {
         self.pending_external_subtitles.clear();
         let events = self.open_sources(sources);
-        if self.state.playlist.is_empty() || self.state.snapshot.source.is_none() {
-            self.pending_external_subtitles.clear();
-        } else {
+        let opened = events.contains(&ControllerEvent::PlaylistChanged)
+            && !self.state.playlist.is_empty()
+            && self.state.snapshot.source.is_some();
+        if opened {
             self.pending_external_subtitles = subtitles;
+        } else {
+            self.pending_external_subtitles.clear();
         }
         events
     }
@@ -1001,6 +1005,7 @@ impl PlaybackController {
     // ------------------------------------------------------------------
 
     pub fn play(&mut self) -> Vec<ControllerEvent> {
+        self.pending_load_pause = false;
         if self.state.range_eof_paused {
             return self.resume_after_range_eof();
         }
@@ -1066,6 +1071,7 @@ impl PlaybackController {
                 let _ = self.send_command(PlaybackCommand::Pause);
                 self.state.snapshot.status = PlaybackStatus::Paused;
                 self.state.last_watch_position = None;
+                self.pending_load_pause = true;
                 vec![ControllerEvent::StateChanged]
             }
             _ => Vec::new(),
@@ -1107,7 +1113,7 @@ impl PlaybackController {
         let _ = self.send_command(PlaybackCommand::Stop);
         self.pending_audio_languages = None;
         self.pending_subtitle_languages = None;
-        self.pending_reload_pause = false;
+        self.pending_load_pause = false;
         self.state.snapshot.status = PlaybackStatus::Stopped;
         self.state.snapshot.position = 0.0;
         self.state.clear_live_subtitle_cue();
@@ -1444,7 +1450,10 @@ impl PlaybackController {
         let pos = (i32::from(self.config.subtitles.pos) + delta).clamp(0, 100) as u8;
         self.config.subtitles.pos = pos;
         self.state.snapshot.subtitle_pos = pos;
-        let style = self.config.subtitles.clone();
+        let style = self
+            .build_profile_effective_config(self.profile_overrides.as_ref())
+            .subtitles;
+        self.state.snapshot.subtitle_scale = style.scale;
         let _ = self.send_command(PlaybackCommand::UpdateSubtitleStyle(style));
         self.persist_config_best_effort();
         vec![
@@ -1456,7 +1465,10 @@ impl PlaybackController {
     pub fn reset_subtitle_pos(&mut self) -> Vec<ControllerEvent> {
         self.config.subtitles.pos = 100;
         self.state.snapshot.subtitle_pos = 100;
-        let style = self.config.subtitles.clone();
+        let style = self
+            .build_profile_effective_config(self.profile_overrides.as_ref())
+            .subtitles;
+        self.state.snapshot.subtitle_scale = style.scale;
         let _ = self.send_command(PlaybackCommand::UpdateSubtitleStyle(style));
         self.persist_config_best_effort();
         vec![
@@ -2522,8 +2534,22 @@ impl PlaybackController {
                 ))];
             }
         };
-        let _ = self.send_command(PlaybackCommand::TakeScreenshot { path, mode });
-        vec![ControllerEvent::StateChanged]
+        match self.send_command(PlaybackCommand::TakeScreenshot {
+            path: path.clone(),
+            mode,
+        }) {
+            Ok(()) => vec![ControllerEvent::StateChanged],
+            Err(err) => {
+                if let Err(remove_err) = std::fs::remove_file(&path)
+                    && remove_err.kind() != std::io::ErrorKind::NotFound
+                {
+                    tracing::warn!(%remove_err, path = %path.display(), "failed to remove screenshot placeholder");
+                }
+                vec![ControllerEvent::Osd(OsdMessage::ScreenshotFailed(
+                    err.to_string(),
+                ))]
+            }
+        }
     }
 
     // ------------------------------------------------------------------
@@ -3586,6 +3612,7 @@ impl PlaybackController {
         mut network: NetworkConfig,
     ) -> Result<Vec<ControllerEvent>, CoreError> {
         network.validate();
+        let quality_changed = self.config.network.ytdl_quality != network.ytdl_quality;
         let mut next = self.config.clone();
         next.network = network.clone();
         if let Some(path) = &self.config_path {
@@ -3593,7 +3620,12 @@ impl PlaybackController {
         }
         let _ = self.send_command(PlaybackCommand::UpdateNetworkConfig(network));
         self.config = next;
-        Ok(vec![ControllerEvent::Osd(OsdMessage::NetworkSettingsSaved)])
+        let mut events = Vec::new();
+        if quality_changed {
+            events.extend(self.reload_active_uri_after_quality_change());
+        }
+        events.push(ControllerEvent::Osd(OsdMessage::NetworkSettingsSaved));
+        Ok(events)
     }
 
     /// Change the requested stream quality, persist it, apply `ytdl-format`
@@ -3660,13 +3692,15 @@ impl PlaybackController {
         let command = self.state.begin_load(item.source.clone(), Some(position));
         self.pending_audio_languages = None;
         self.pending_subtitle_languages = None;
-        self.pending_reload_pause = false;
+        self.pending_load_pause = false;
         self.state
             .set_playback_range(item.start_secs, item.end_secs);
         // This is a seamless quality reload, not a saved-position resume.
         self.state.pending_resume_is_user_resume = false;
         self.sync_crossfade_gain();
-        self.loaded_subtitle = None;
+        self.embedded_subtitle_media_generation =
+            self.embedded_subtitle_media_generation.wrapping_add(1);
+        self.clear_subtitle_document();
         self.state.snapshot.sentence_repeat = false;
         self.reload_bookmarks_for_source(&item.source);
         self.refresh_current_favorite();
@@ -3683,7 +3717,7 @@ impl PlaybackController {
             if let Err(err) = self.send_command(PlaybackCommand::Pause) {
                 events.push(ControllerEvent::Osd(OsdMessage::Error(err.to_string())));
             } else {
-                self.pending_reload_pause = true;
+                self.pending_load_pause = true;
                 self.state.snapshot.status = PlaybackStatus::Paused;
                 self.state.last_watch_position = None;
             }
@@ -4225,18 +4259,23 @@ impl PlaybackController {
         }
         let mut events = vec![ControllerEvent::PlaylistChanged];
         if removed_current {
-            match self.state.playlist.current_index() {
-                Some(next_index) => events.extend(self.load_index(next_index, true)),
-                None => {
-                    if self.state.snapshot.source.is_some()
-                        && self.state.snapshot.status != PlaybackStatus::Stopped
-                    {
-                        let _ = self.send_command(PlaybackCommand::Stop);
-                        self.pending_audio_languages = None;
-                        self.pending_subtitle_languages = None;
+            if self.state.snapshot.status == PlaybackStatus::Stopped {
+                // Removing the stopped source must not start the next queue
+                // item; drop the stale snapshot while keeping the queue cursor.
+                self.reset_snapshot_to_idle();
+                events.push(ControllerEvent::StateChanged);
+            } else {
+                match self.state.playlist.current_index() {
+                    Some(next_index) => events.extend(self.load_index(next_index, true)),
+                    None => {
+                        if self.state.snapshot.source.is_some() {
+                            let _ = self.send_command(PlaybackCommand::Stop);
+                            self.pending_audio_languages = None;
+                            self.pending_subtitle_languages = None;
+                        }
+                        self.reset_snapshot_to_idle();
+                        events.push(ControllerEvent::StateChanged);
                     }
-                    self.reset_snapshot_to_idle();
-                    events.push(ControllerEvent::StateChanged);
                 }
             }
         } else if self.state.playlist.is_empty() {
@@ -4809,7 +4848,7 @@ impl PlaybackController {
                 })];
             }
         };
-        let content = String::from_utf8_lossy(&bytes);
+        let content = crate::lyrics::decode_lyrics_bytes(&bytes);
         let items = parse_m3u(&content, path.parent());
         if items.is_empty() {
             return vec![ControllerEvent::Osd(OsdMessage::PlaylistNoEntries(
@@ -4840,14 +4879,7 @@ impl PlaybackController {
 
     pub fn export_queue_to_m3u(&self, path: &Path) -> Result<(), CoreError> {
         let content = format_m3u(self.state.playlist.items());
-        if let Some(parent) = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-        {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, content)?;
-        Ok(())
+        crate::lyrics::write_atomic(path, content.as_bytes())
     }
 
     // ------------------------------------------------------------------
@@ -4965,12 +4997,12 @@ impl PlaybackController {
             }
             Some((source.storage_uri(), duration, width, height))
         });
-        let restore_paused_after_reload = is_media_loaded && self.pending_reload_pause;
+        let restore_paused_after_load = is_media_loaded && self.pending_load_pause;
         if is_media_loaded || load_failed {
-            self.pending_reload_pause = false;
+            self.pending_load_pause = false;
         }
         let effects = self.state.on_event(event);
-        if restore_paused_after_reload {
+        if restore_paused_after_load {
             self.state.snapshot.status = PlaybackStatus::Paused;
             self.state.last_watch_position = None;
         }

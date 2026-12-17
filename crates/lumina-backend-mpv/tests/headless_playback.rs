@@ -56,10 +56,25 @@ fn headless_engine_config(config: &Config) -> EngineConfig {
 }
 
 fn ffmpeg_available() -> bool {
-    ffmpeg_command()
+    let version_ok = ffmpeg_command()
         .arg("-version")
         .output()
         .map(|out| out.status.success())
+        .unwrap_or(false);
+    if !version_ok {
+        return false;
+    }
+    // The tests encode fixtures with libx264; distro builds such as Fedora's
+    // ffmpeg-free omit it, so skip cleanly instead of failing fixture creation.
+    ffmpeg_command()
+        .args(["-hide_banner", "-encoders"])
+        .output()
+        .map(|out| {
+            out.status.success()
+                && String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .any(|line| line.split_whitespace().nth(1) == Some("libx264"))
+        })
         .unwrap_or(false)
 }
 
@@ -170,6 +185,38 @@ fn generate_quadrant_video(path: &Path) {
             "libx264",
             "-preset",
             "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+        ])
+        .arg(path)
+        .status()
+        .expect("failed to run ffmpeg");
+    assert!(
+        status.success(),
+        "ffmpeg failed to generate {}",
+        path.display()
+    );
+}
+
+fn generate_static_pattern_video(path: &Path) {
+    let status = ffmpeg_command()
+        .args([
+            "-nostdin",
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "smptebars=s=160x90:r=30:d=4",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            // Lossless encoding keeps every decoded frame of the static
+            // pattern byte-identical so its content fingerprint is stable.
+            "-crf",
+            "0",
             "-pix_fmt",
             "yuv420p",
         ])
@@ -389,6 +436,176 @@ fn load(backend: &MpvBackend, path: &Path, start: Option<f64>) {
             start_position_secs: start,
         })
         .expect("send Load");
+}
+
+fn fnv1a_feed(hash: &mut u64, byte: u8) {
+    *hash ^= u64::from(byte);
+    *hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+}
+
+/// Normalized frame content fingerprint over width, height and each pixel's
+/// RGB channels sorted ascending. Ignoring alpha and channel order makes it
+/// stable across EGL PBO and software renderer pixel layouts while still
+/// distinguishing different decoded video frames.
+fn frame_fingerprint(frame: &VideoFrame) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in frame
+        .width
+        .to_le_bytes()
+        .into_iter()
+        .chain(frame.height.to_le_bytes())
+    {
+        fnv1a_feed(&mut hash, byte);
+    }
+    let width_bytes = frame.width as usize * 4;
+    let stride = frame.stride as usize;
+    if width_bytes == 0 || stride < width_bytes {
+        return hash;
+    }
+    for row in 0..frame.height as usize {
+        let start = row * stride;
+        let Some(pixels) = frame.pixels.get(start..start + width_bytes) else {
+            break;
+        };
+        for pixel in pixels.as_chunks::<4>().0 {
+            let mut rgb = [pixel[0], pixel[1], pixel[2]];
+            rgb.sort_unstable();
+            for channel in rgb {
+                fnv1a_feed(&mut hash, channel);
+            }
+        }
+    }
+    hash
+}
+
+fn center_bgra(frame: &VideoFrame) -> (u8, u8, u8, u8) {
+    let x = frame.width / 2;
+    let y = frame.height / 2;
+    let offset = (y as usize) * (frame.stride as usize) + (x as usize) * 4;
+    (
+        frame.pixels[offset],
+        frame.pixels[offset + 1],
+        frame.pixels[offset + 2],
+        frame.pixels[offset + 3],
+    )
+}
+
+fn frame_fingerprint_diagnostic(frame: &VideoFrame) -> String {
+    let (blue, green, red, alpha) = center_bgra(frame);
+    format!(
+        "{}x{} stride {} generation {} fingerprint=0x{:016x} center BGRA=({blue}, {green}, {red}, {alpha})",
+        frame.width,
+        frame.height,
+        frame.stride,
+        frame.pts_generation,
+        frame_fingerprint(frame)
+    )
+}
+
+fn frame_has_visible_content(
+    frame: &VideoFrame,
+    expected_width: u32,
+    expected_height: u32,
+) -> bool {
+    if frame.width != expected_width
+        || frame.height != expected_height
+        || frame.stride != expected_width * 4
+        || frame.pixels.len() != (expected_width * expected_height * 4) as usize
+        || !frame.is_consistent()
+    {
+        return false;
+    }
+    let first = frame.pixels[0];
+    frame.pixels.iter().step_by(257).any(|&byte| byte != first)
+        && frame.pixels.iter().step_by(101).copied().max().unwrap_or(0) > 32
+}
+
+fn wait_for_stable_frame_fingerprint(
+    backend: &MpvBackend,
+    frame_rx: &Receiver<u64>,
+    after_generation: u64,
+    expected_width: u32,
+    expected_height: u32,
+    timeout: Duration,
+) -> (VideoFrame, u64) {
+    let deadline = Instant::now() + timeout;
+    let mut seen_generation = after_generation;
+    let mut observed_frames = 0usize;
+    let mut valid_frames = 0usize;
+    let mut previous_fingerprint: Option<u64> = None;
+    let mut last_observed: Option<String> = None;
+    loop {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            panic!(
+                "timed out waiting for stable static frame after generation {after_generation}: observed {observed_frames} frame(s), {valid_frames} with visible content; last observed={}",
+                last_observed.as_deref().unwrap_or("none")
+            );
+        };
+        let Some(frame) = wait_for_frame(backend, frame_rx, seen_generation, remaining) else {
+            panic!(
+                "no stable static frame published before timeout after generation {after_generation}: observed {observed_frames} frame(s), {valid_frames} with visible content; last observed={}",
+                last_observed.as_deref().unwrap_or("none")
+            );
+        };
+        observed_frames += 1;
+        seen_generation = frame.pts_generation;
+        let diagnostic = frame_fingerprint_diagnostic(&frame);
+        if !frame_has_visible_content(&frame, expected_width, expected_height) {
+            last_observed = Some(format!("{diagnostic} (visible content check failed)"));
+            continue;
+        }
+        let fingerprint = frame_fingerprint(&frame);
+        valid_frames += 1;
+        let stable = previous_fingerprint == Some(fingerprint);
+        previous_fingerprint = Some(fingerprint);
+        last_observed = Some(diagnostic);
+        if stable {
+            return (frame, fingerprint);
+        }
+    }
+}
+
+fn wait_for_different_frame_content(
+    backend: &MpvBackend,
+    frame_rx: &Receiver<u64>,
+    after_generation: u64,
+    old_fingerprint: u64,
+    expected_width: u32,
+    expected_height: u32,
+    timeout: Duration,
+) -> (VideoFrame, u64) {
+    let deadline = Instant::now() + timeout;
+    let mut seen_generation = after_generation;
+    let mut observed_frames = 0usize;
+    let mut last_observed: Option<String> = None;
+    loop {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            panic!(
+                "timed out waiting for new frame content after generation {after_generation}: observed {observed_frames} frame(s); old fingerprint=0x{old_fingerprint:016x}; last observed={}",
+                last_observed.as_deref().unwrap_or("none")
+            );
+        };
+        let Some(frame) = wait_for_frame(backend, frame_rx, seen_generation, remaining) else {
+            panic!(
+                "no new frame content published before timeout after generation {after_generation}: observed {observed_frames} frame(s); old fingerprint=0x{old_fingerprint:016x}; last observed={}",
+                last_observed.as_deref().unwrap_or("none")
+            );
+        };
+        observed_frames += 1;
+        seen_generation = frame.pts_generation;
+        let diagnostic = frame_fingerprint_diagnostic(&frame);
+        let fingerprint = frame_fingerprint(&frame);
+        if fingerprint != old_fingerprint
+            && frame_has_visible_content(&frame, expected_width, expected_height)
+        {
+            return (frame, fingerprint);
+        }
+        last_observed = Some(if fingerprint == old_fingerprint {
+            format!("{diagnostic} (stale old content)")
+        } else {
+            format!("{diagnostic} (visible content check failed)")
+        });
+    }
 }
 
 fn assert_frame_has_content(frame: &VideoFrame, expected_width: u32, expected_height: u32) {
@@ -2780,5 +2997,359 @@ fn paused_stream_quality_reload_stays_paused_at_captured_position() {
     );
 
     drop(controller);
+    backend.shutdown();
+}
+
+#[test]
+fn post_eof_seek_resumes_playback_and_publishes_target_frame() {
+    init_tracing();
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg with libx264 is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("eof-seek.mp4");
+    generate_test_video(&video);
+
+    let mut engine_config = headless_engine_config(&Config::default());
+    engine_config.initial_viewport = (160, 90);
+    engine_config.force_software_renderer = true;
+    engine_config.hwdec = HwDecMode::Off;
+    let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
+    let events = backend.subscribe_events();
+    let frame_rx = backend.subscribe_frames();
+
+    load(&backend, &video, None);
+    wait_for_event(&events, Duration::from_secs(10), |event| {
+        matches!(event, PlaybackEvent::MediaLoaded(_))
+    })
+    .expect("MediaLoaded event");
+
+    // Jump near the end so the natural EOF happens promptly.
+    backend
+        .send_command(PlaybackCommand::SeekAbsolute(2.6))
+        .unwrap();
+    let eof = wait_for_event(&events, Duration::from_secs(8), |event| {
+        matches!(event, PlaybackEvent::EndOfFile { .. })
+    })
+    .expect("EndOfFile event");
+    assert_eq!(
+        eof,
+        PlaybackEvent::EndOfFile {
+            reason: EofReason::Eof
+        }
+    );
+
+    // With keep-open=yes the file is still loaded at EOF; seeking back must
+    // resume playback instead of being dropped by the media_loaded guard.
+    let generation_before_seek = backend.frames().latest_generation();
+    let deadline = Instant::now() + Duration::from_millis(100);
+    while Instant::now() < deadline {
+        if let Ok(event) = events.try_recv()
+            && matches!(event, PlaybackEvent::EndOfFile { .. })
+        {
+            panic!("duplicate EndOfFile delivered before post-EOF seek: {event:?}");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    backend
+        .send_command(PlaybackCommand::SeekAbsolute(1.0))
+        .unwrap();
+    wait_for_event(&events, Duration::from_secs(8), |event| {
+        matches!(
+            event,
+            PlaybackEvent::PositionChanged { position, .. }
+                if *position >= 0.8 && *position < 2.4
+        )
+    })
+    .expect("position event after post-EOF SeekAbsolute(1.0)");
+    let frame = wait_for_frame(
+        &backend,
+        &frame_rx,
+        generation_before_seek,
+        Duration::from_secs(8),
+    )
+    .expect("frame published after post-EOF seek");
+    assert_frame_has_content(&frame, 160, 90);
+    // Playback must advance past the seek target rather than staying paused at
+    // the keep-open EOF state.
+    wait_for_event(&events, Duration::from_secs(8), |event| {
+        matches!(
+            event,
+            PlaybackEvent::PositionChanged { position, .. }
+                if *position > 1.25 && *position < 2.9
+        )
+    })
+    .expect("playback did not resume after post-EOF seek");
+
+    // Reaching EOF again must report a new EndOfFile (eof_emitted was re-armed
+    // by resuming) and post-EOF frame stepping must not be dropped either.
+    backend
+        .send_command(PlaybackCommand::SeekAbsolute(2.6))
+        .unwrap();
+    let second_eof = wait_for_event(&events, Duration::from_secs(8), |event| {
+        matches!(event, PlaybackEvent::EndOfFile { .. })
+    })
+    .expect("second EndOfFile event after post-EOF resume");
+    assert_eq!(
+        second_eof,
+        PlaybackEvent::EndOfFile {
+            reason: EofReason::Eof
+        }
+    );
+    let generation_before_step = backend.frames().latest_generation();
+    backend
+        .send_command(PlaybackCommand::FrameStepBackward)
+        .unwrap();
+    let stepped = wait_for_frame(
+        &backend,
+        &frame_rx,
+        generation_before_step,
+        Duration::from_secs(5),
+    )
+    .expect("frame step after natural EOF");
+    assert!(stepped.pts_generation > generation_before_step);
+    assert_frame_has_content(&stepped, 160, 90);
+
+    let _ = backend.send_command(PlaybackCommand::Pause);
+    backend.shutdown();
+}
+
+#[test]
+fn invalid_file_descriptor_load_after_loaded_media_stops_and_clears_playback() {
+    init_tracing();
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg with libx264 is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("fd-load.mp4");
+    generate_test_video(&video);
+
+    let mut engine_config = headless_engine_config(&Config::default());
+    engine_config.initial_viewport = (160, 90);
+    engine_config.force_software_renderer = true;
+    engine_config.hwdec = HwDecMode::Off;
+    let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
+    let events = backend.subscribe_events();
+    let frame_rx = backend.subscribe_frames();
+
+    load(&backend, &video, None);
+    wait_for_event(&events, Duration::from_secs(10), |event| {
+        matches!(event, PlaybackEvent::MediaLoaded(_))
+    })
+    .expect("MediaLoaded event");
+    let first = wait_for_frame(&backend, &frame_rx, 0, Duration::from_secs(10))
+        .expect("first frame before invalid load");
+    assert_frame_has_content(&first, 160, 90);
+
+    let invalid_source = MediaSource::FileDescriptor {
+        fd: i32::MAX,
+        display_name: "missing-descriptor".into(),
+    };
+    backend
+        .send_command(PlaybackCommand::Load {
+            source: invalid_source.clone(),
+            start_position_secs: None,
+        })
+        .unwrap();
+    wait_for_event(&events, Duration::from_secs(5), |event| {
+        matches!(
+            event,
+            PlaybackEvent::LoadStarted { source } if *source == invalid_source
+        )
+    })
+    .expect("LoadStarted for invalid FileDescriptor");
+    let failure = wait_for_event(&events, Duration::from_secs(5), |event| {
+        matches!(event, PlaybackEvent::Error(_))
+    })
+    .expect("Error for invalid FileDescriptor");
+    let PlaybackEvent::Error(message) = failure else {
+        unreachable!()
+    };
+    assert!(
+        message.contains("file descriptor"),
+        "unexpected invalid descriptor error: {message:?}"
+    );
+
+    // The previously loaded file must be stopped/reset instead of continuing
+    // to play and render invisibly behind fenced events.
+    let count_after_error = backend.frames().published_count();
+    let generation_after_error = backend.frames().latest_generation();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        backend.frames().published_count(),
+        count_after_error,
+        "previous media kept rendering after the failed Load"
+    );
+    assert_eq!(
+        backend.frames().latest_generation(),
+        generation_after_error,
+        "previous media published a frame after the failed Load"
+    );
+    assert!(
+        backend.frames().take_latest().is_none(),
+        "stale frame exchange content must be cleared on failed Load"
+    );
+
+    // The engine remains usable for a subsequent valid load.
+    load(&backend, &video, None);
+    wait_for_event(&events, Duration::from_secs(10), |event| {
+        matches!(event, PlaybackEvent::MediaLoaded(_))
+    })
+    .expect("MediaLoaded after reloading valid media");
+    let reloaded = wait_for_frame(
+        &backend,
+        &frame_rx,
+        generation_after_error,
+        Duration::from_secs(10),
+    )
+    .expect("frame after reloading valid media");
+    assert_frame_has_content(&reloaded, 160, 90);
+    backend.shutdown();
+}
+
+#[test]
+fn egl_transitions_discard_stale_pending_frames() {
+    init_tracing();
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg with libx264 is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let static_video = dir.path().join("static-pattern.mp4");
+    let new_video = dir.path().join("testsrc.mp4");
+    generate_static_pattern_video(&static_video);
+    generate_test_video(&new_video);
+
+    let mut engine_config = headless_engine_config(&Config::default());
+    engine_config.initial_viewport = (160, 90);
+    engine_config.force_software_renderer = false;
+    engine_config.hwdec = HwDecMode::Off;
+    let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
+    if backend.renderer_kind() != RendererKind::EglPbo {
+        eprintln!(
+            "skipping: headless EGL renderer unavailable (selected {:?})",
+            backend.renderer_kind()
+        );
+        backend.shutdown();
+        return;
+    }
+    let events = backend.subscribe_events();
+    let frame_rx = backend.subscribe_frames();
+
+    // 1. Stop while a frame from the static pattern PBO readback is in
+    //    flight: no frame may be published after StopApplied.
+    load(&backend, &static_video, None);
+    wait_for_event(&events, Duration::from_secs(20), |event| {
+        matches!(event, PlaybackEvent::MediaLoaded(_))
+    })
+    .expect("MediaLoaded for static pattern video");
+    let (first, _) =
+        wait_for_stable_frame_fingerprint(&backend, &frame_rx, 0, 160, 90, Duration::from_secs(30));
+    assert_frame_has_content(&first, 160, 90);
+    while frame_rx.try_recv().is_ok() {}
+    frame_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("frame notification before Stop");
+    backend.send_command(PlaybackCommand::Stop).unwrap();
+    wait_for_event(&events, Duration::from_secs(10), |event| {
+        matches!(event, PlaybackEvent::StopApplied)
+    })
+    .expect("StopApplied event");
+    let count_after_stop = backend.frames().published_count();
+    let generation_after_stop = backend.frames().latest_generation();
+    std::thread::sleep(Duration::from_millis(120));
+    assert_eq!(
+        backend.frames().published_count(),
+        count_after_stop,
+        "stale PBO frame published after StopApplied"
+    );
+    assert_eq!(
+        backend.frames().latest_generation(),
+        generation_after_stop,
+        "stale PBO frame generation advanced after StopApplied"
+    );
+    assert!(
+        backend.frames().take_latest().is_none(),
+        "frame exchange should stay clear after Stop"
+    );
+
+    // 2. Switch from the static pattern to testsrc while a static-pattern
+    //    PBO readback is in flight: no frame published after the new
+    //    LoadStarted marker may carry the old content fingerprint.
+    load(&backend, &static_video, None);
+    wait_for_event(&events, Duration::from_secs(20), |event| {
+        matches!(event, PlaybackEvent::MediaLoaded(_))
+    })
+    .expect("MediaLoaded for second static pattern load");
+    let (static_frame, old_fingerprint) = wait_for_stable_frame_fingerprint(
+        &backend,
+        &frame_rx,
+        generation_after_stop,
+        160,
+        90,
+        Duration::from_secs(30),
+    );
+    assert_frame_has_content(&static_frame, 160, 90);
+    while frame_rx.try_recv().is_ok() {}
+    frame_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("frame notification before Load");
+    let new_source = MediaSource::LocalPath(new_video.clone());
+    backend
+        .send_command(PlaybackCommand::Load {
+            source: new_source.clone(),
+            start_position_secs: None,
+        })
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut load_started = false;
+    let mut new_loaded = false;
+    let mut checked_different_frames = 0usize;
+    while Instant::now() < deadline && !(load_started && new_loaded) {
+        while let Ok(event) = events.try_recv() {
+            match event {
+                PlaybackEvent::LoadStarted { source } if source == new_source => {
+                    load_started = true;
+                }
+                PlaybackEvent::MediaLoaded(_) if load_started => {
+                    new_loaded = true;
+                }
+                PlaybackEvent::Error(message) => {
+                    panic!("unexpected error during new Load: {message}")
+                }
+                _ => {}
+            }
+        }
+        if load_started && let Some(frame) = backend.frames().take_latest() {
+            let fingerprint = frame_fingerprint(&frame);
+            assert!(
+                fingerprint != old_fingerprint,
+                "stale old-content frame published after new LoadStarted: {}",
+                frame_fingerprint_diagnostic(&frame)
+            );
+            if frame_has_visible_content(&frame, 160, 90) {
+                checked_different_frames += 1;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(load_started, "new LoadStarted not observed");
+    assert!(new_loaded, "new MediaLoaded not observed");
+    if checked_different_frames == 0 {
+        let (new_frame, new_fingerprint) = wait_for_different_frame_content(
+            &backend,
+            &frame_rx,
+            0,
+            old_fingerprint,
+            160,
+            90,
+            Duration::from_secs(30),
+        );
+        assert_ne!(new_fingerprint, old_fingerprint);
+        assert_frame_has_content(&new_frame, 160, 90);
+    }
     backend.shutdown();
 }

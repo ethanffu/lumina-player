@@ -4,7 +4,7 @@
 //! required on any target platform (Linux, Windows, macOS, HarmonyOS NEXT).
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -838,9 +838,64 @@ pub fn ensure_library_item_added_at_column(conn: &Connection) -> Result<(), Core
     Ok(())
 }
 
+/// Canonicalize the longest existing prefix of an absolute path and append any
+/// missing trailing components back unchanged.
+fn canonicalize_existing_prefix(path: &Path) -> Option<PathBuf> {
+    let mut suffix: Vec<std::ffi::OsString> = Vec::new();
+    let mut current = path;
+    loop {
+        if let Ok(canonical) = std::fs::canonicalize(current) {
+            let mut resolved = canonical;
+            for part in suffix.iter().rev() {
+                resolved.push(part);
+            }
+            return Some(resolved);
+        }
+        let parent = current.parent()?;
+        let name = current.file_name()?.to_os_string();
+        suffix.push(name);
+        if parent == current {
+            return None;
+        }
+        current = parent;
+    }
+}
+
+/// Normalize a stored local library path for containment checks.
+///
+/// Relative paths are resolved against the process working directory, `.` and
+/// `..` components are folded, trailing/repeated separators are dropped, and
+/// existing filesystem prefixes are canonicalized so symlinked roots and items
+/// compare consistently. Synthetic paths (common in tests and stale rows) keep
+/// their non-existing suffix after the canonical existing prefix.
+fn normalize_library_path(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path = Path::new(trimmed);
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(path)
+    };
+    let mut normalized = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    Some(canonicalize_existing_prefix(&normalized).unwrap_or(normalized))
+}
+
 /// Idempotently create the `library_folder_items` membership table mapping
 /// each indexed item to every monitored folder that covers it, backfilling
-/// existing rows from `library_items.folder_id`.
+/// existing rows from `library_items.folder_id` and from path containment for
+/// nested/overlapping roots.
 pub fn ensure_library_folder_items_table(conn: &Connection) -> Result<(), CoreError> {
     let table_exists = |name: &str| -> Result<bool, CoreError> {
         let exists: i64 = conn.query_row(
@@ -869,6 +924,42 @@ pub fn ensure_library_folder_items_table(conn: &Connection) -> Result<(), CoreEr
         );
         "#,
     )?;
+
+    let folders: Vec<(i64, String)> = {
+        let mut stmt = conn.prepare("SELECT id, path FROM library_folders")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    let normalized_folders: Vec<(i64, PathBuf)> = folders
+        .into_iter()
+        .filter_map(|(id, path)| normalize_library_path(&path).map(|path| (id, path)))
+        .collect();
+    if normalized_folders.is_empty() {
+        return Ok(());
+    }
+
+    let items: Vec<(i64, String)> = {
+        let mut stmt = conn.prepare("SELECT id, uri FROM library_items")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    let mut add_membership = conn.prepare(
+        "INSERT OR IGNORE INTO library_folder_items (folder_id, item_id) VALUES (?1, ?2)",
+    )?;
+    for (item_id, uri) in items {
+        let source = MediaSource::from_storage_uri(&uri);
+        if source.local_path().is_none() {
+            continue;
+        }
+        let Some(item_path) = normalize_library_path(&uri) else {
+            continue;
+        };
+        for (folder_id, folder_path) in &normalized_folders {
+            if item_path.starts_with(folder_path) {
+                add_membership.execute(params![folder_id, item_id])?;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -919,6 +1010,17 @@ pub struct LibraryDb {
     conn: Connection,
 }
 
+fn is_sqlite_busy(err: &rusqlite::Error) -> bool {
+    matches!(
+        err,
+        rusqlite::Error::SqliteFailure(code, _)
+            if matches!(
+                code.code,
+                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+            )
+    )
+}
+
 impl LibraryDb {
     /// Open (creating if necessary) the database at `path`.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, CoreError> {
@@ -946,10 +1048,23 @@ impl LibraryDb {
         // of failing here, so the same init path stays valid for tests.
         self.conn.execute_batch(
             "PRAGMA busy_timeout = 5000;
-             PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
              PRAGMA foreign_keys = ON;",
         )?;
+        // Concurrent first-time opens can race on changing the journal mode:
+        // SQLite returns SQLITE_BUSY without invoking the busy handler while
+        // another connection is already switching to WAL, so retry briefly.
+        let mut attempts = 0;
+        loop {
+            match self.conn.execute_batch("PRAGMA journal_mode = WAL;") {
+                Ok(()) => break,
+                Err(err) if is_sqlite_busy(&err) && attempts < 499 => {
+                    attempts += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(err) => return Err(err.into()),
+            }
+        }
         self.conn.create_scalar_function(
             "unicode_lower",
             1,
@@ -963,14 +1078,35 @@ impl LibraryDb {
     }
 
     /// Run all schema migrations (v1–v4 preserved verbatim, v5 additive).
+    ///
+    /// The whole migration runs inside a `BEGIN IMMEDIATE` transaction so
+    /// concurrent processes opening the same fresh/old database serialize
+    /// before reading `user_version` or issuing schema-changing DDL. Any error
+    /// rolls the transaction back, leaving the previous schema intact.
     fn migrate(&self) -> Result<(), CoreError> {
+        self.conn.execute_batch("BEGIN IMMEDIATE;")?;
+        match self.migrate_locked() {
+            Ok(()) => {
+                if let Err(error) = self.conn.execute_batch("COMMIT;") {
+                    let _ = self.conn.execute_batch("ROLLBACK;");
+                    return Err(error.into());
+                }
+                Ok(())
+            }
+            Err(error) => {
+                let _ = self.conn.execute_batch("ROLLBACK;");
+                Err(error)
+            }
+        }
+    }
+
+    fn migrate_locked(&self) -> Result<(), CoreError> {
         let version: i64 = self
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if version < 1 {
             self.conn.execute_batch(
                 r#"
-                BEGIN;
                 CREATE TABLE IF NOT EXISTS playback_history (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     uri TEXT NOT NULL UNIQUE,
@@ -1003,14 +1139,12 @@ impl LibraryDb {
                     value TEXT NOT NULL
                 );
                 PRAGMA user_version = 1;
-                COMMIT;
                 "#,
             )?;
         }
         if version < 2 {
             self.conn.execute_batch(
                 r#"
-                BEGIN;
                 CREATE TABLE IF NOT EXISTS bookmarks (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     uri TEXT NOT NULL,
@@ -1021,14 +1155,12 @@ impl LibraryDb {
                 CREATE INDEX IF NOT EXISTS idx_bookmarks_uri_pos
                     ON bookmarks(uri, position_secs);
                 PRAGMA user_version = 2;
-                COMMIT;
                 "#,
             )?;
         }
         if version < 3 {
             self.conn.execute_batch(
                 r#"
-                BEGIN;
                 CREATE TABLE IF NOT EXISTS library_folders (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     path TEXT NOT NULL UNIQUE,
@@ -1061,7 +1193,6 @@ impl LibraryDb {
                 CREATE INDEX IF NOT EXISTS idx_favorites_added
                     ON favorites(added_at DESC);
                 PRAGMA user_version = 3;
-                COMMIT;
                 "#,
             )?;
         }
@@ -1072,11 +1203,9 @@ impl LibraryDb {
             } else {
                 self.conn.execute_batch(
                     r#"
-                    BEGIN;
                     ALTER TABLE playback_history
                         ADD COLUMN total_watch_secs REAL NOT NULL DEFAULT 0.0;
                     PRAGMA user_version = 4;
-                    COMMIT;
                     "#,
                 )?;
             }
@@ -3985,6 +4114,54 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_opens_migrate_same_database_file_safely() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.db");
+        let workers = 8;
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(workers));
+        let handles: Vec<_> = (0..workers)
+            .map(|index| {
+                let path = path.clone();
+                let barrier = std::sync::Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    let db = LibraryDb::open(&path).unwrap();
+                    let version: i64 = db
+                        .conn
+                        .query_row("PRAGMA user_version", [], |row| row.get(0))
+                        .unwrap();
+                    assert_eq!(version, SCHEMA_VERSION);
+                    let uri = format!("/media/concurrent-{index}.mp4");
+                    db.record_play(&uri, "Concurrent", 10.0).unwrap();
+                    assert!(db.list_library_folders().unwrap().is_empty());
+                    db
+                })
+            })
+            .collect();
+        let connections: Vec<LibraryDb> = handles
+            .into_iter()
+            .map(|handle| handle.join().expect("worker thread panicked"))
+            .collect();
+
+        let db = &connections[0];
+        assert_eq!(db.history(100).unwrap().len(), workers);
+        let folder = db.add_library_folder("/media/concurrent").unwrap();
+        db.sync_folder_items(
+            folder.id,
+            &[scanned_item(
+                "/media/concurrent/clip.mkv",
+                "Clip",
+                MediaKind::Video,
+            )],
+        )
+        .unwrap();
+        let folders = db.list_library_folders().unwrap();
+        assert_eq!(folders.len(), 1);
+        assert_eq!(folders[0].item_count, 1);
+        drop(connections);
+    }
+
+    #[test]
     fn schema_v2_migrates_to_v3_preserving_data() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("library.db");
@@ -5767,6 +5944,78 @@ mod tests {
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
         assert_eq!(added, vec![Some(100), Some(300)]);
+    }
+
+    #[test]
+    fn schema_v7_backfills_nested_folder_memberships_before_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                r#"
+                CREATE TABLE library_folders (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    path TEXT NOT NULL UNIQUE,
+                    added_at INTEGER NOT NULL,
+                    last_scanned_at INTEGER
+                );
+                CREATE TABLE library_items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    folder_id INTEGER NOT NULL REFERENCES library_folders(id) ON DELETE CASCADE,
+                    uri TEXT NOT NULL UNIQUE,
+                    title TEXT NOT NULL DEFAULT '',
+                    artist TEXT,
+                    album TEXT,
+                    media_kind TEXT NOT NULL DEFAULT 'video',
+                    duration_secs REAL,
+                    file_size INTEGER,
+                    modified_at INTEGER,
+                    scanned_at INTEGER NOT NULL
+                );
+                INSERT INTO library_folders (path, added_at) VALUES ('/media', 10);
+                INSERT INTO library_folders (path, added_at) VALUES ('/media/movies/', 20);
+                INSERT INTO library_items (folder_id, uri, title, media_kind, scanned_at)
+                VALUES (1, '/media/movies/clip.mkv', 'Clip', 'video', 100);
+                INSERT INTO library_items (folder_id, uri, title, media_kind, scanned_at)
+                VALUES (1, 'https://example.com/stream.m3u8', 'Stream', 'video', 100);
+                PRAGMA user_version = 7;
+                "#,
+            )
+            .unwrap();
+        }
+        let db = LibraryDb::open(&path).unwrap();
+        let version: i64 = db
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+
+        let memberships: Vec<(i64, i64)> = db
+            .conn
+            .prepare(
+                "SELECT folder_id, item_id FROM library_folder_items ORDER BY folder_id, item_id",
+            )
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(memberships, vec![(1, 1), (1, 2), (2, 1)]);
+        let folders = db.list_library_folders().unwrap();
+        assert_eq!(folders.len(), 2);
+        assert_eq!(folders[0].item_count, 2);
+        assert_eq!(folders[1].item_count, 1);
+
+        assert!(db.remove_library_folder(1).unwrap());
+        let folders = db.list_library_folders().unwrap();
+        assert_eq!(folders.len(), 1);
+        assert_eq!(folders[0].id, 2);
+        assert_eq!(folders[0].item_count, 1);
+        let items = db.list_library_items(None, "", 10).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].uri, "/media/movies/clip.mkv");
+        assert_eq!(items[0].folder_id, 2);
     }
 
     #[test]

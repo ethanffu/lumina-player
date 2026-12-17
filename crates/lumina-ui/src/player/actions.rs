@@ -86,6 +86,43 @@ pub(crate) fn apply_plain_lyrics_over_existing(existing: Option<&lumina_core::Ly
     !existing.is_some_and(|lyrics| lyrics.synced)
 }
 
+/// Manual `.lrc` drops require an already loaded media source so lyrics are
+/// never stored as orphans over the empty-player view.
+pub(crate) fn manual_lyrics_load_blocked(snapshot: &lumina_core::PlayerSnapshot) -> bool {
+    snapshot.source.is_none()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ManualLyricsLoadOutcome {
+    NoMedia,
+    Unparseable,
+    Applied,
+}
+
+/// Apply a parsed manual `.lrc` load. A missing source leaves every piece of
+/// lyrics/fetch state untouched; a successful replacement invalidates any
+/// in-flight online fetch so stale callbacks cannot overwrite or cache lyrics.
+pub(crate) fn apply_manual_lyrics_state(
+    has_source: bool,
+    parsed: Option<Lyrics>,
+    audio_lyrics: &mut Option<Lyrics>,
+    audio_lyrics_revision: &mut u64,
+    lyrics_fetch_token: &mut u64,
+    lyrics_fetching: &mut bool,
+) -> ManualLyricsLoadOutcome {
+    if !has_source {
+        return ManualLyricsLoadOutcome::NoMedia;
+    }
+    let Some(lyrics) = parsed else {
+        return ManualLyricsLoadOutcome::Unparseable;
+    };
+    *audio_lyrics = Some(lyrics);
+    *audio_lyrics_revision = audio_lyrics_revision.wrapping_add(1);
+    *lyrics_fetch_token = lyrics_fetch_token.wrapping_add(1);
+    *lyrics_fetching = false;
+    ManualLyricsLoadOutcome::Applied
+}
+
 /// Result of a lyrics offset adjust/reset action.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum LyricsOffsetOutcome {
@@ -232,6 +269,22 @@ pub(crate) fn deferred_mini_click_applies(
     still_mini && current_token == scheduled_token
 }
 
+pub(crate) fn cancel_stage_click_token(token: &mut u64) {
+    *token = token.wrapping_add(1);
+}
+
+/// Whether a deferred stage single-click playback toggle should still run.
+/// Explicit playback changes, modal/menu overlays opened inside the delay
+/// window, or a media/playback state change cancel the pending toggle.
+pub(crate) fn deferred_stage_click_applies(
+    current_token: u64,
+    scheduled_token: u64,
+    overlay_open: bool,
+    state_changed: bool,
+) -> bool {
+    current_token == scheduled_token && !overlay_open && !state_changed
+}
+
 /// Overlay/layer dismissed by Escape (highest priority first). Popup menus
 /// always close before leaving fullscreen, matching the command palette's
 /// `exit_fullscreen` shortcut behavior.
@@ -321,6 +374,7 @@ impl PlayerView {
     }
 
     pub(crate) fn toggle_menu(&mut self, kind: MenuKind, cx: &mut Context<Self>) {
+        self.cancel_pending_stage_click();
         self.context_menu = None;
         let opening = self.open_menu != Some(kind);
         self.open_menu = if opening { Some(kind) } else { None };
@@ -333,6 +387,7 @@ impl PlayerView {
     }
 
     pub(crate) fn open_hud_menu(&mut self, kind: MenuKind, cx: &mut Context<Self>) {
+        self.cancel_pending_stage_click();
         self.context_menu = None;
         self.open_menu = Some(kind);
         if kind == MenuKind::Audio {
@@ -438,6 +493,7 @@ impl PlayerView {
             return;
         }
         if !self.controller.config().input.right_drag_gestures {
+            self.cancel_pending_stage_click();
             self.open_context_menu(event.position, window, cx);
             return;
         }
@@ -524,6 +580,7 @@ impl PlayerView {
         }
         match self.stage_gestures.right_drag.end() {
             crate::gestures::RightDragEnd::Click => {
+                self.cancel_pending_stage_click();
                 self.open_context_menu(event.position, window, cx);
             }
             crate::gestures::RightDragEnd::Consumed => {
@@ -616,7 +673,7 @@ impl PlayerView {
     }
 
     pub(super) fn cancel_pending_stage_click(&mut self) {
-        self.stage_click_token = self.stage_click_token.wrapping_add(1);
+        cancel_stage_click_token(&mut self.stage_click_token);
     }
 
     pub(super) fn on_stage_click(
@@ -651,12 +708,29 @@ impl PlayerView {
         // interval has elapsed so a double click only toggles fullscreen.
         self.stage_click_token = self.stage_click_token.wrapping_add(1);
         let token = self.stage_click_token;
+        let scheduled_status = self.controller.snapshot().status;
+        let scheduled_source = self
+            .controller
+            .snapshot()
+            .source
+            .as_ref()
+            .map(MediaSource::storage_uri);
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(STAGE_SINGLE_CLICK_DELAY)
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.stage_click_token != token {
+                let overlay_open =
+                    this.modal.is_some() || this.open_menu.is_some() || this.context_menu.is_some();
+                let snapshot = this.controller.snapshot();
+                let state_changed = snapshot.status != scheduled_status
+                    || snapshot.source.as_ref().map(MediaSource::storage_uri) != scheduled_source;
+                if !deferred_stage_click_applies(
+                    this.stage_click_token,
+                    token,
+                    overlay_open,
+                    state_changed,
+                ) {
                     return;
                 }
                 let events = this.controller.toggle_pause();
@@ -684,6 +758,13 @@ impl PlayerView {
             crate::mini_player::MiniStageClick::TogglePlayback => {
                 self.stage_click_token = self.stage_click_token.wrapping_add(1);
                 let token = self.stage_click_token;
+                let scheduled_status = self.controller.snapshot().status;
+                let scheduled_source = self
+                    .controller
+                    .snapshot()
+                    .source
+                    .as_ref()
+                    .map(MediaSource::storage_uri);
                 cx.spawn(async move |this, cx| {
                     cx.background_executor()
                         .timer(STAGE_SINGLE_CLICK_DELAY)
@@ -693,6 +774,21 @@ impl PlayerView {
                             this.stage_click_token,
                             token,
                             this.mini_mode,
+                        ) {
+                            return;
+                        }
+                        let overlay_open = this.modal.is_some()
+                            || this.open_menu.is_some()
+                            || this.context_menu.is_some();
+                        let snapshot = this.controller.snapshot();
+                        let state_changed = snapshot.status != scheduled_status
+                            || snapshot.source.as_ref().map(MediaSource::storage_uri)
+                                != scheduled_source;
+                        if !deferred_stage_click_applies(
+                            this.stage_click_token,
+                            token,
+                            overlay_open,
+                            state_changed,
                         ) {
                             return;
                         }
@@ -1248,32 +1344,53 @@ impl PlayerView {
 
     /// Parse and apply an external `.lrc` file to the current audio view.
     pub(crate) fn load_lyrics_from_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.pending_drop_lyrics = None;
-        let lyrics = std::fs::read(&path).ok().and_then(|bytes| {
-            let raw = decode_lyrics_bytes(&bytes);
-            parse_lrc(&raw, LyricsSource::ManualFile).map(|mut lyrics| {
-                lyrics.source_path = Some(path.clone());
-                lyrics
+        let has_source = !manual_lyrics_load_blocked(self.controller.snapshot());
+        if has_source {
+            self.pending_drop_lyrics = None;
+        }
+        let parsed = has_source
+            .then(|| {
+                std::fs::read(&path).ok().and_then(|bytes| {
+                    let raw = decode_lyrics_bytes(&bytes);
+                    parse_lrc(&raw, LyricsSource::ManualFile).map(|mut lyrics| {
+                        lyrics.source_path = Some(path.clone());
+                        lyrics
+                    })
+                })
             })
-        });
-        if let Some(lyrics) = lyrics {
-            self.audio_lyrics = Some(lyrics);
-            self.audio_lyrics_revision = self.audio_lyrics_revision.wrapping_add(1);
-            self.show_lyrics = true;
-            self.last_lyric_index = None;
-            self.lyrics_scroll_handle.set_offset(point(px(0.), px(0.)));
-            let name = path
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_else(|| path.to_string_lossy().into_owned());
-            self.osd
-                .show(self.locale.fmt(Key::LyricsLoaded, &[&name]), Instant::now());
-        } else {
-            self.osd.show(
-                self.locale
-                    .fmt(Key::NoLyricsIn, &[&path.display().to_string()]),
-                Instant::now(),
-            );
+            .flatten();
+        match apply_manual_lyrics_state(
+            has_source,
+            parsed,
+            &mut self.audio_lyrics,
+            &mut self.audio_lyrics_revision,
+            &mut self.lyrics_fetch_token,
+            &mut self.lyrics_fetching,
+        ) {
+            ManualLyricsLoadOutcome::Applied => {
+                self.show_lyrics = true;
+                self.last_lyric_index = None;
+                self.lyrics_scroll_handle.set_offset(point(px(0.), px(0.)));
+                let name = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.to_string_lossy().into_owned());
+                self.osd
+                    .show(self.locale.fmt(Key::LyricsLoaded, &[&name]), Instant::now());
+            }
+            ManualLyricsLoadOutcome::Unparseable => {
+                self.osd.show(
+                    self.locale
+                        .fmt(Key::NoLyricsIn, &[&path.display().to_string()]),
+                    Instant::now(),
+                );
+            }
+            ManualLyricsLoadOutcome::NoMedia => {
+                self.osd.show(
+                    i18n::translate(self.locale, Key::OsdNoMediaLoaded),
+                    Instant::now(),
+                );
+            }
         }
         self.controls_visible = true;
         self.last_mouse_activity = Instant::now();
@@ -1787,6 +1904,7 @@ impl PlayerView {
     }
 
     pub(super) fn action_toggle_playback(&mut self, cx: &mut Context<Self>) {
+        self.cancel_pending_stage_click();
         let events = self.controller.toggle_pause();
         self.apply_and_show(events, cx);
     }
@@ -2335,6 +2453,111 @@ mod tests {
         unsynced.reset_offset();
         assert_eq!(unsynced.offset_secs, 0.0);
         assert!(unsynced.save_lrc_offset().is_err());
+    }
+
+    #[test]
+    fn manual_lyrics_load_invalidates_older_fetch_token() {
+        let manual = Lyrics {
+            lines: vec![lumina_core::LyricLine {
+                time_secs: 2.0,
+                text: "manual line".into(),
+                translation: None,
+            }],
+            offset_secs: 0.0,
+            synced: true,
+            source: LyricsSource::ManualFile,
+            source_path: Some(PathBuf::from("/music/song.lrc")),
+        };
+        let mut audio_lyrics = Some(Lyrics {
+            lines: vec![lumina_core::LyricLine {
+                time_secs: 1.0,
+                text: "online line".into(),
+                translation: None,
+            }],
+            offset_secs: 0.0,
+            synced: true,
+            source: LyricsSource::SidecarFile,
+            source_path: None,
+        });
+        let mut revision = 3;
+        let mut fetch_token = 9;
+        let mut fetching = true;
+        let outcome = apply_manual_lyrics_state(
+            true,
+            Some(manual.clone()),
+            &mut audio_lyrics,
+            &mut revision,
+            &mut fetch_token,
+            &mut fetching,
+        );
+        assert_eq!(outcome, ManualLyricsLoadOutcome::Applied);
+        assert_eq!(audio_lyrics, Some(manual));
+        assert_eq!(revision, 4);
+        assert_eq!(fetch_token, 10);
+        assert!(!fetching);
+        let key = Some("file:///music/song.flac".to_string());
+        assert!(!lyrics_fetch_is_current(fetch_token, 9, &key, &key));
+    }
+
+    #[test]
+    fn no_source_lyrics_drop_is_blocked_without_mutating_state() {
+        let empty = lumina_core::PlayerSnapshot::default();
+        assert!(manual_lyrics_load_blocked(&empty));
+        let loaded = lumina_core::PlayerSnapshot {
+            source: Some(MediaSource::LocalPath(PathBuf::from("/music/song.flac"))),
+            ..lumina_core::PlayerSnapshot::default()
+        };
+        assert!(!manual_lyrics_load_blocked(&loaded));
+
+        let mut audio_lyrics = None;
+        let mut revision = 2;
+        let mut fetch_token = 5;
+        let mut fetching = true;
+        let parsed = Lyrics {
+            lines: vec![lumina_core::LyricLine {
+                time_secs: 1.0,
+                text: "orphan".into(),
+                translation: None,
+            }],
+            offset_secs: 0.0,
+            synced: true,
+            source: LyricsSource::ManualFile,
+            source_path: Some(PathBuf::from("/music/orphan.lrc")),
+        };
+        let outcome = apply_manual_lyrics_state(
+            false,
+            Some(parsed),
+            &mut audio_lyrics,
+            &mut revision,
+            &mut fetch_token,
+            &mut fetching,
+        );
+        assert_eq!(outcome, ManualLyricsLoadOutcome::NoMedia);
+        assert!(audio_lyrics.is_none());
+        assert_eq!(revision, 2);
+        assert_eq!(fetch_token, 5);
+        assert!(fetching);
+    }
+
+    #[test]
+    fn explicit_playback_and_overlays_cancel_deferred_stage_click() {
+        let mut token = 0u64;
+        token = token.wrapping_add(1);
+        let scheduled = token;
+        assert!(deferred_stage_click_applies(token, scheduled, false, false));
+        cancel_stage_click_token(&mut token);
+        assert!(!deferred_stage_click_applies(
+            token, scheduled, false, false
+        ));
+        assert!(!deferred_stage_click_applies(
+            scheduled, scheduled, true, false
+        ));
+        assert!(!deferred_stage_click_applies(
+            scheduled, scheduled, false, true
+        ));
+        assert!(deferred_stage_click_applies(
+            scheduled, scheduled, false, false
+        ));
     }
 
     #[test]

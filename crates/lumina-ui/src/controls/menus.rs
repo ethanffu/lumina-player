@@ -1300,12 +1300,9 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
         }
         MenuKind::Bookmarks => {
             rows.push(menu_header(i18n::translate(locale, Key::Bookmarks)));
-            let add_shortcut = view
-                .controller
-                .config()
-                .keybinding("add_bookmark")
-                .unwrap_or("ctrl-d")
-                .to_uppercase();
+            let add_shortcut =
+                crate::keymap::display_chord_for(view.controller.config(), "add_bookmark")
+                    .unwrap_or_else(|| crate::keymap::display_chord("ctrl-d"));
             rows.push(
                 div()
                     .mx(px(4.))
@@ -2518,10 +2515,8 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                         .into_any_element(),
                 );
             }
-            let cycle_hint = config
-                .keybinding("cycle_profile")
-                .unwrap_or("ctrl-p")
-                .to_uppercase();
+            let cycle_hint = crate::keymap::display_chord_for(&config, "cycle_profile")
+                .unwrap_or_else(|| crate::keymap::display_chord("ctrl-p"));
             rows.push(
                 div()
                     .mx(px(4.))

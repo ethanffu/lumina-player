@@ -29,7 +29,8 @@ use gpui_component::input::Input;
 use gpui_kit_assets::IconName;
 use lumina_backend_mpv::{ThumbnailFrame, ThumbnailService};
 use lumina_core::{
-    LibraryItem, MediaKind, MediaSource, extract_artwork, format_duration, thumb_cache_dir,
+    LibraryItem, MediaKind, MediaSource, extract_artwork, format_duration, normalize_media_tag,
+    thumb_cache_dir,
 };
 use smallvec::SmallVec;
 
@@ -73,13 +74,17 @@ pub fn filter_library_items(
     item_tags: &HashMap<String, Vec<String>>,
     watched_uris: &HashSet<String>,
 ) -> Vec<LibraryItem> {
+    let selected_tag = selected_tag.map(|tag| normalize_media_tag(tag).to_lowercase());
     items
         .iter()
         .filter(|item| {
-            if let Some(tag) = selected_tag {
-                let tagged = item_tags
-                    .get(&item.uri)
-                    .is_some_and(|tags| tags.iter().any(|candidate| candidate == tag));
+            if let Some(tag) = selected_tag.as_deref() {
+                let tagged = !tag.is_empty()
+                    && item_tags.get(&item.uri).is_some_and(|tags| {
+                        tags.iter().any(|candidate| {
+                            normalize_media_tag(candidate).to_lowercase().as_str() == tag
+                        })
+                    });
                 if !tagged {
                     return false;
                 }
@@ -1483,6 +1488,38 @@ mod tests {
         );
         assert_eq!(unwatched.len(), 1);
         assert_eq!(unwatched[0].uri, "/c.mp4");
+    }
+
+    #[test]
+    fn tag_filtering_is_case_insensitive_for_mixed_case_tags() {
+        let items = vec![
+            item(1, "/upper.mp4", MediaKind::Video),
+            item(2, "/lower.mp4", MediaKind::Video),
+            item(3, "/other.mp4", MediaKind::Video),
+        ];
+        let mut tags = HashMap::new();
+        tags.insert("/upper.mp4".to_string(), vec!["Road".to_string()]);
+        tags.insert("/lower.mp4".to_string(), vec!["road".to_string()]);
+        tags.insert("/other.mp4".to_string(), vec!["Chill".to_string()]);
+        let watched = HashSet::new();
+
+        for selected in ["road", "Road", "ROAD", "#road"] {
+            let filtered = filter_library_items(
+                &items,
+                LibraryWatchedFilter::All,
+                Some(selected),
+                &tags,
+                &watched,
+            );
+            assert_eq!(
+                filtered
+                    .iter()
+                    .map(|item| item.uri.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["/upper.mp4", "/lower.mp4"],
+                "selected tag {selected:?}"
+            );
+        }
     }
 
     #[test]

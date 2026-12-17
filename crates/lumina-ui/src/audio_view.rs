@@ -102,6 +102,19 @@ pub struct AudioViewProps<'a> {
 }
 
 // --- Audiophile Engine ---
+fn localized_audio_badges(locale: Locale, metadata: Option<&AudioMetadata>) -> Vec<String> {
+    metadata
+        .map(AudioMetadata::badges)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|token| match token.as_str() {
+            "Mono" => translate(locale, Key::StatsMono).to_string(),
+            "Stereo" => translate(locale, Key::StatsStereo).to_string(),
+            _ => token,
+        })
+        .collect()
+}
+
 fn replaygain_badge(snapshot: &PlayerSnapshot, locale: Locale) -> Option<String> {
     if snapshot.replaygain_mode == lumina_core::ReplayGainMode::Off {
         return None;
@@ -484,7 +497,7 @@ pub fn render_audio_view(props: AudioViewProps<'_>) -> AnyElement {
         },
     };
 
-    let mut badges: Vec<String> = metadata.map(AudioMetadata::badges).unwrap_or_default();
+    let mut badges = localized_audio_badges(props.locale, metadata);
     if let Some(meta) = metadata
         && meta.format.is_empty()
         && badges.is_empty()
@@ -864,6 +877,49 @@ mod tests {
             preferred_audio_view_title(&PlayerSnapshot::default(), None),
             None
         );
+    }
+
+    #[test]
+    fn audio_channel_badges_are_localized_in_place() {
+        let mono = AudioMetadata {
+            format: "FLAC".into(),
+            sample_rate: Some(96_000),
+            bit_depth: Some(24),
+            channels: Some(1),
+            bitrate_kbps: Some(1411),
+            ..AudioMetadata::default()
+        };
+        assert_eq!(
+            localized_audio_badges(Locale::En, Some(&mono)),
+            vec!["FLAC", "96kHz", "24-bit", "mono", "1411kbps"]
+        );
+        assert_eq!(
+            localized_audio_badges(Locale::ZhCn, Some(&mono)),
+            vec!["FLAC", "96kHz", "24-bit", "单声道", "1411kbps"]
+        );
+
+        let stereo = AudioMetadata {
+            channels: Some(2),
+            ..mono.clone()
+        };
+        assert_eq!(
+            localized_audio_badges(Locale::En, Some(&stereo)),
+            vec!["FLAC", "96kHz", "24-bit", "stereo", "1411kbps"]
+        );
+        assert_eq!(
+            localized_audio_badges(Locale::ZhCn, Some(&stereo)),
+            vec!["FLAC", "96kHz", "24-bit", "立体声", "1411kbps"]
+        );
+
+        let multichannel = AudioMetadata {
+            channels: Some(6),
+            ..mono
+        };
+        assert_eq!(
+            localized_audio_badges(Locale::ZhCn, Some(&multichannel)),
+            vec!["FLAC", "96kHz", "24-bit", "6ch", "1411kbps"]
+        );
+        assert!(localized_audio_badges(Locale::ZhCn, None).is_empty());
     }
 
     #[test]

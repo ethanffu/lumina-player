@@ -13,6 +13,7 @@ use crate::backend::CoreError;
 use crate::config::data_dir;
 use crate::lyrics::{
     Lyrics, LyricsSource, decode_lyrics_bytes, discover_sidecar_lrc, parse_lrc, write_atomic,
+    write_atomic_no_clobber,
 };
 
 /// Base URL for the LRCLIB API.
@@ -471,23 +472,14 @@ pub fn plain_lyrics_cache_path_for_query(title: &str, artist: &str) -> PathBuf {
     plain_lyrics_cache_path_for_query_in(&plain_lyrics_cache_dir(), title, artist)
 }
 
-/// True when `path` has the `<data>/lyrics-cache/plain/<key>.txt` cache layout
-/// used for saved unsynced lyrics.
+/// True when `path` is a `.txt` file directly inside the actual plain lyrics
+/// cache directory (`<data>/lyrics-cache/plain`).
 pub fn is_plain_lyrics_cache_path(path: &Path) -> bool {
     let is_txt = path
         .extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("txt"));
-    let parent_name = path
-        .parent()
-        .and_then(|parent| parent.file_name())
-        .and_then(|name| name.to_str());
-    let grandparent_name = path
-        .parent()
-        .and_then(|parent| parent.parent())
-        .and_then(|parent| parent.file_name())
-        .and_then(|name| name.to_str());
-    is_txt && parent_name == Some("plain") && grandparent_name == Some("lyrics-cache")
+    is_txt && path.parent() == Some(plain_lyrics_cache_dir().as_path())
 }
 
 fn validate_plain_lyrics(raw_plain: &str) -> Result<String, CoreError> {
@@ -660,11 +652,18 @@ fn save_fetched_lyrics_in(
         ) {
             // Never overwrite an existing local sidecar LRC (any case variant);
             // fall back to the cache so the user's local lyrics stay intact.
-            let has_local_sidecar = discover_sidecar_lrc(audio_path).is_some();
-            if !has_local_sidecar {
+            // Publishing uses exclusive no-clobber semantics so a sidecar
+            // created concurrently after discovery is never replaced.
+            if discover_sidecar_lrc(audio_path).is_none() {
                 let sidecar = parent.join(format!("{}.lrc", stem.to_string_lossy()));
-                if write_atomic(&sidecar, raw_lrc.as_bytes()).is_ok() {
-                    return Ok(sidecar);
+                match write_atomic_no_clobber(&sidecar, raw_lrc.as_bytes()) {
+                    Ok(true) => return Ok(sidecar),
+                    Ok(false) => {}
+                    Err(err) => tracing::debug!(
+                        %err,
+                        path = %sidecar.display(),
+                        "failed to publish lyric sidecar; falling back to cache"
+                    ),
                 }
             }
         }
@@ -1070,7 +1069,10 @@ mod tests {
         .unwrap();
         assert!(saved.starts_with(&plain_dir));
         assert_eq!(saved.extension().and_then(|ext| ext.to_str()), Some("txt"));
-        assert!(is_plain_lyrics_cache_path(&saved));
+        assert!(
+            !is_plain_lyrics_cache_path(&saved),
+            "arbitrary directories ending in lyrics-cache/plain are not the real cache"
+        );
         assert!(
             !dir.path().join("track.lrc").exists(),
             "plain lyrics must never create a sidecar .lrc"
@@ -1104,6 +1106,81 @@ mod tests {
     }
 
     #[test]
+    fn plain_lyrics_cache_path_only_matches_actual_cache_dir() {
+        let actual_dir = plain_lyrics_cache_dir();
+        assert!(is_plain_lyrics_cache_path(
+            &actual_dir.join("track-0123456789abcdef.txt")
+        ));
+        assert!(is_plain_lyrics_cache_path(
+            &actual_dir.join("track-0123456789abcdef.TXT")
+        ));
+        assert!(!is_plain_lyrics_cache_path(
+            &actual_dir.join("track-0123456789abcdef.lrc")
+        ));
+        assert!(!is_plain_lyrics_cache_path(
+            &actual_dir.join("nested").join("track.txt")
+        ));
+        assert!(!is_plain_lyrics_cache_path(&actual_dir));
+
+        let decoy = tempfile::tempdir().unwrap();
+        let fake = decoy
+            .path()
+            .join("lyrics-cache")
+            .join("plain")
+            .join("track.txt");
+        assert!(!is_plain_lyrics_cache_path(&fake));
+    }
+
+    #[test]
+    fn concurrent_fetched_lyric_saves_never_clobber_sidecar() {
+        let dir = tempfile::tempdir().unwrap();
+        let audio = dir.path().join("track.flac");
+        std::fs::write(&audio, b"audio").unwrap();
+        let cache_dir = dir.path().join("lyrics-cache");
+        let sidecar = dir.path().join("track.lrc");
+        let mut handles = Vec::new();
+        for index in 0..8 {
+            let cache_dir = cache_dir.clone();
+            let audio = audio.clone();
+            handles.push(std::thread::spawn(move || {
+                let content = format!("[00:0{index}.00]line {index}\n");
+                let saved =
+                    save_fetched_lyrics_in(&cache_dir, Some(&audio), "Track", "Artist", &content)
+                        .unwrap();
+                (saved, content)
+            }));
+        }
+        let results: Vec<(PathBuf, String)> = handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect();
+        let sidecar_winners: Vec<&(PathBuf, String)> = results
+            .iter()
+            .filter(|(saved, _)| saved == &sidecar)
+            .collect();
+        assert_eq!(
+            sidecar_winners.len(),
+            1,
+            "exactly one saver may publish the sidecar"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&sidecar).unwrap(),
+            sidecar_winners[0].1
+        );
+        for (saved, content) in results.iter().filter(|(saved, _)| saved != &sidecar) {
+            assert_eq!(saved, &cache_dir.join(saved.file_name().unwrap()));
+            assert!(saved.starts_with(&cache_dir));
+            assert!(!content.is_empty());
+        }
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+
+    #[test]
     fn plain_lyrics_cache_query_keys_and_invalid_content() {
         let dir = tempfile::tempdir().unwrap();
         let plain_dir = dir.path().join("lyrics-cache").join("plain");
@@ -1111,7 +1188,7 @@ mod tests {
             save_plain_lyrics_in(&plain_dir, None, "cue:first", "", "First\nSecond").unwrap();
         let second = save_plain_lyrics_in(&plain_dir, None, "cue:second", "", "Other").unwrap();
         assert_ne!(first, second);
-        assert!(is_plain_lyrics_cache_path(&first));
+        assert!(!is_plain_lyrics_cache_path(&first));
         assert!(load_plain_lyrics_cache_file(&first).is_some());
         assert!(clear_plain_lyrics_in(&plain_dir, None, "cue:first", "").unwrap());
         assert!(!first.exists());

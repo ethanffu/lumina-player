@@ -155,6 +155,7 @@ impl PlayerView {
     ) {
         self.open_menu = None;
         self.context_menu = None;
+        self.settings_eq_draft = None;
         if tab == SettingsTab::Audio {
             let _ = self.controller.refresh_audio_devices();
         }
@@ -568,6 +569,7 @@ impl PlayerView {
     pub(crate) fn reset_settings_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let defaults = Config::default();
         let locale = self.locale;
+        self.settings_eq_draft = None;
         let Some(Modal::Settings(settings)) = self.modal.as_mut() else {
             return;
         };
@@ -755,6 +757,7 @@ impl PlayerView {
 
     pub(crate) fn save_settings_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut next = self.controller.config().clone();
+        let previous_ffmpeg_path = next.export.ffmpeg_path.clone();
         let entries = {
             let Some(Modal::Settings(settings)) = self.modal.as_ref() else {
                 return;
@@ -773,18 +776,17 @@ impl PlayerView {
         };
         let keybindings = match validate_shortcut_draft(self.locale, &entries) {
             Ok(keybindings) => keybindings,
-            Err(ShortcutDraftError::Invalid(error)) => {
-                self.osd.show(error, Instant::now());
-                self.controls_visible = true;
-                cx.notify();
-                return;
-            }
-            Err(ShortcutDraftError::Duplicate(error)) => {
+            Err(error) => {
+                let tab = shortcut_error_tab(&error);
+                let message = match error {
+                    ShortcutDraftError::Invalid(message)
+                    | ShortcutDraftError::Duplicate(message) => message,
+                };
                 if let Some(Modal::Settings(settings)) = &mut self.modal {
-                    settings.tab = SettingsTab::Shortcuts;
+                    settings.tab = tab;
                     settings.confirm_reset_stats = false;
                 }
-                self.osd.show(error, Instant::now());
+                self.osd.show(message, Instant::now());
                 self.controls_visible = true;
                 cx.notify();
                 return;
@@ -943,8 +945,17 @@ impl PlayerView {
             &settings.extra_mpv_options_input.read(cx).value(),
         );
         match self.controller.update_config(next) {
-            Ok(events) => {
+            Ok(mut events) => {
                 let config = self.controller.config().clone();
+                if video_probe_ffmpeg_path_changed(
+                    previous_ffmpeg_path.as_deref(),
+                    config.export.ffmpeg_path.as_deref(),
+                ) {
+                    self.restart_video_probe_worker(config.export.ffmpeg_path.clone());
+                }
+                if let Some(eq) = self.settings_eq_draft.take() {
+                    events.extend(self.controller.set_audio_equalizer(eq));
+                }
                 apply_theme_mode(config.appearance.theme_mode, window, cx);
                 self.locale = Locale::from_language(config.appearance.language);
                 self.refresh_placeholders(window, cx);
@@ -1035,6 +1046,19 @@ pub(crate) fn parse_optional_path_draft(value: &str) -> Option<PathBuf> {
 pub(crate) enum ShortcutDraftError {
     Invalid(String),
     Duplicate(String),
+}
+
+pub(crate) fn shortcut_error_tab(error: &ShortcutDraftError) -> SettingsTab {
+    match error {
+        ShortcutDraftError::Invalid(_) | ShortcutDraftError::Duplicate(_) => SettingsTab::Shortcuts,
+    }
+}
+
+pub(crate) fn video_probe_ffmpeg_path_changed(
+    previous: Option<&std::path::Path>,
+    next: Option<&std::path::Path>,
+) -> bool {
+    previous != next
 }
 
 pub(crate) fn validate_shortcut_draft(
@@ -1256,5 +1280,34 @@ mod tests {
             switch_settings_tab(&mut tab, &mut confirm, manage_shaders_settings_tab());
         assert_eq!(tab, SettingsTab::Video);
         assert!(!entered_audio);
+    }
+
+    #[test]
+    fn shortcut_errors_route_settings_to_shortcuts_tab() {
+        assert_eq!(
+            shortcut_error_tab(&ShortcutDraftError::Invalid("bad".into())),
+            SettingsTab::Shortcuts
+        );
+        assert_eq!(
+            shortcut_error_tab(&ShortcutDraftError::Duplicate("duplicate".into())),
+            SettingsTab::Shortcuts
+        );
+    }
+
+    #[test]
+    fn ffmpeg_path_change_detection_triggers_probe_worker_restart() {
+        let default_path = std::path::Path::new("/usr/bin/ffmpeg");
+        let custom_path = std::path::Path::new("/opt/custom/ffmpeg");
+        assert!(!video_probe_ffmpeg_path_changed(None, None));
+        assert!(!video_probe_ffmpeg_path_changed(
+            Some(default_path),
+            Some(std::path::Path::new("/usr/bin/ffmpeg"))
+        ));
+        assert!(video_probe_ffmpeg_path_changed(None, Some(custom_path)));
+        assert!(video_probe_ffmpeg_path_changed(Some(default_path), None));
+        assert!(video_probe_ffmpeg_path_changed(
+            Some(default_path),
+            Some(custom_path)
+        ));
     }
 }

@@ -1967,6 +1967,37 @@ mod tests {
             .collect()
     }
 
+    fn ffmpeg_supports_encoder(ffmpeg: &Path, encoder: &str) -> bool {
+        let Ok(output) = Command::new(ffmpeg)
+            .args(["-hide_banner", "-encoders"])
+            .output()
+        else {
+            return false;
+        };
+        output.status.success()
+            && String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .any(|line| line.split_whitespace().nth(1) == Some(encoder))
+    }
+
+    /// Real-ffmpeg tests generate H.264 fixtures, so they need both an
+    /// `ffmpeg` binary and the `libx264` encoder (for example, Fedora's
+    /// `ffmpeg-free` package ships ffmpeg without `libx264`).
+    fn ffmpeg_with_libx264_or_skip() -> Option<PathBuf> {
+        let Some(ffmpeg) = detect_ffmpeg_binary(None) else {
+            eprintln!("skipping: ffmpeg is not installed");
+            return None;
+        };
+        if !ffmpeg_supports_encoder(&ffmpeg, "libx264") {
+            eprintln!(
+                "skipping: ffmpeg at {} does not provide the libx264 encoder",
+                ffmpeg.display()
+            );
+            return None;
+        }
+        Some(ffmpeg)
+    }
+
     #[test]
     fn export_format_round_trips_and_extensions() {
         for format in ExportFormat::ALL {
@@ -3310,8 +3341,7 @@ mod tests {
 
     #[test]
     fn real_ffmpeg_export_reports_progress_into_reserved_path() {
-        let Some(ffmpeg) = detect_ffmpeg_binary(None) else {
-            eprintln!("skipping: ffmpeg is not installed");
+        let Some(ffmpeg) = ffmpeg_with_libx264_or_skip() else {
             return;
         };
         let dir = tempfile::tempdir().unwrap();
@@ -3508,8 +3538,7 @@ mod tests {
 
     #[test]
     fn real_ffmpeg_encode_mp4_burns_special_subtitle_paths_with_correct_timing() {
-        let Some(ffmpeg) = detect_ffmpeg_binary(None) else {
-            eprintln!("skipping: ffmpeg is not installed");
+        let Some(ffmpeg) = ffmpeg_with_libx264_or_skip() else {
             return;
         };
         let dir = tempfile::tempdir().unwrap();
@@ -3575,8 +3604,7 @@ mod tests {
 
     #[test]
     fn real_ffmpeg_delayed_and_styled_subtitle_burn_in_shifts_cue_timing() {
-        let Some(ffmpeg) = detect_ffmpeg_binary(None) else {
-            eprintln!("skipping: ffmpeg is not installed");
+        let Some(ffmpeg) = ffmpeg_with_libx264_or_skip() else {
             return;
         };
         let dir = tempfile::tempdir().unwrap();
@@ -3634,8 +3662,7 @@ mod tests {
 
     #[test]
     fn real_ffmpeg_bilingual_external_burn_in_renders_styled_top_and_bottom_tracks() {
-        let Some(ffmpeg) = detect_ffmpeg_binary(None) else {
-            eprintln!("skipping: ffmpeg is not installed");
+        let Some(ffmpeg) = ffmpeg_with_libx264_or_skip() else {
             return;
         };
         let dir = tempfile::tempdir().unwrap();
@@ -3700,8 +3727,7 @@ mod tests {
 
     #[test]
     fn real_ffmpeg_mixed_embedded_and_external_bilingual_burn_in_cleans_temp_files() {
-        let Some(ffmpeg) = detect_ffmpeg_binary(None) else {
-            eprintln!("skipping: ffmpeg is not installed");
+        let Some(ffmpeg) = ffmpeg_with_libx264_or_skip() else {
             return;
         };
         let dir = tempfile::tempdir().unwrap();
@@ -3823,8 +3849,7 @@ mod tests {
 
     #[test]
     fn real_ffmpeg_embedded_primary_and_secondary_extraction_cleans_up_on_cancel() {
-        let Some(ffmpeg) = detect_ffmpeg_binary(None) else {
-            eprintln!("skipping: ffmpeg is not installed");
+        let Some(ffmpeg) = ffmpeg_with_libx264_or_skip() else {
             return;
         };
         let dir = tempfile::tempdir().unwrap();
@@ -3970,8 +3995,7 @@ mod tests {
 
     #[test]
     fn real_ffmpeg_ass_burn_in_respects_override_ass_and_preserves_embedded_ass() {
-        let Some(ffmpeg) = detect_ffmpeg_binary(None) else {
-            eprintln!("skipping: ffmpeg is not installed");
+        let Some(ffmpeg) = ffmpeg_with_libx264_or_skip() else {
             return;
         };
         let dir = tempfile::tempdir().unwrap();
@@ -4084,8 +4108,7 @@ mod tests {
 
     #[test]
     fn real_ffmpeg_extracts_and_burns_embedded_subtitle_track() {
-        let Some(ffmpeg) = detect_ffmpeg_binary(None) else {
-            eprintln!("skipping: ffmpeg is not installed");
+        let Some(ffmpeg) = ffmpeg_with_libx264_or_skip() else {
             return;
         };
         let dir = tempfile::tempdir().unwrap();
@@ -4150,8 +4173,7 @@ mod tests {
 
     #[test]
     fn real_ffmpeg_nonzero_start_cut_encodes_expected_duration() {
-        let Some(ffmpeg) = detect_ffmpeg_binary(None) else {
-            eprintln!("skipping: ffmpeg is not installed");
+        let Some(ffmpeg) = ffmpeg_with_libx264_or_skip() else {
             return;
         };
         let dir = tempfile::tempdir().unwrap();
@@ -4200,8 +4222,7 @@ mod tests {
 
     #[test]
     fn real_ffmpeg_encode_mp4_composes_rotation_crop_and_subtitle_filters() {
-        let Some(ffmpeg) = detect_ffmpeg_binary(None) else {
-            eprintln!("skipping: ffmpeg is not installed");
+        let Some(ffmpeg) = ffmpeg_with_libx264_or_skip() else {
             return;
         };
         let dir = tempfile::tempdir().unwrap();
@@ -4236,8 +4257,7 @@ mod tests {
 
     #[test]
     fn real_ffmpeg_asymmetric_rotation_crops_in_source_coordinate_space() {
-        let Some(ffmpeg) = detect_ffmpeg_binary(None) else {
-            eprintln!("skipping: ffmpeg is not installed");
+        let Some(ffmpeg) = ffmpeg_with_libx264_or_skip() else {
             return;
         };
         let dir = tempfile::tempdir().unwrap();
@@ -4289,8 +4309,7 @@ mod tests {
 
     #[test]
     fn real_ffmpeg_copy_formats_ignore_reencode_filters() {
-        let Some(ffmpeg) = detect_ffmpeg_binary(None) else {
-            eprintln!("skipping: ffmpeg is not installed");
+        let Some(ffmpeg) = ffmpeg_with_libx264_or_skip() else {
             return;
         };
         let dir = tempfile::tempdir().unwrap();

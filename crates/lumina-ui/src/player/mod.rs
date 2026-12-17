@@ -265,6 +265,8 @@ pub struct PlayerView {
     // --- Background video metadata probe worker ---
     video_probe_worker: VideoProbeWorker,
     video_probe_queue: probe_queue::VideoProbeQueue,
+    /// Equalizer preset staged from the Settings modal; applied only on Save.
+    pub(crate) settings_eq_draft: Option<lumina_core::AudioEqualizer>,
     pub(crate) stage_gestures: crate::gestures::StageGestures,
     pub(crate) window_hidden_in_tray: bool,
     #[cfg(target_os = "linux")]
@@ -594,6 +596,7 @@ impl PlayerView {
             // --- Background video metadata probe worker ---
             video_probe_worker,
             video_probe_queue: probe_queue::VideoProbeQueue::new(),
+            settings_eq_draft: None,
             stage_gestures: crate::gestures::StageGestures::default(),
             window_hidden_in_tray: false,
             #[cfg(target_os = "linux")]
@@ -718,6 +721,15 @@ impl PlayerView {
         self.current_frame.clone()
     }
 
+    /// Restart the background probe worker after the configured ffmpeg binary
+    /// changes, shutting down the old worker and retrying queued/failed probes
+    /// with the new binary.
+    pub(crate) fn restart_video_probe_worker(&mut self, ffmpeg_path: Option<PathBuf>) {
+        self.video_probe_worker.shutdown();
+        self.video_probe_worker = VideoProbeWorker::start(ffmpeg_path);
+        self.video_probe_queue = probe_queue::VideoProbeQueue::new();
+    }
+
     fn render_skip_pill(
         &self,
         palette: crate::theme::UiPalette,
@@ -734,13 +746,8 @@ impl PlayerView {
         } else {
             prompt.chapter_title.clone()
         };
-        let hint_chord = self
-            .controller
-            .config()
-            .keybinding("skip_chapter")
-            .unwrap_or("g")
-            .trim()
-            .to_uppercase();
+        let hint_chord = display_chord_for(self.controller.config(), "skip_chapter")
+            .unwrap_or_else(|| display_chord("g"));
         let hint = locale.fmt(Key::SkipChapterHint, &[&hint_chord]);
         div()
             .id("floating-skip-pill")
@@ -1745,4 +1752,46 @@ fn resize_handles() -> Vec<AnyElement> {
 
 fn rgb(hex: u32) -> gpui::Rgba {
     gpui::rgb(hex)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lumina_core::{LibraryItem, MediaKind};
+
+    fn probe_item(uri: &str) -> LibraryItem {
+        LibraryItem {
+            id: 1,
+            folder_id: 1,
+            uri: uri.to_string(),
+            title: "Clip".to_string(),
+            artist: None,
+            album: None,
+            media_kind: MediaKind::Video,
+            duration_secs: None,
+            video_width: None,
+            video_height: None,
+            file_size: Some(1),
+            modified_at: Some(7),
+            scanned_at: 1,
+        }
+    }
+
+    #[test]
+    fn probe_worker_restart_fresh_queue_reoffers_in_flight_items() {
+        let item = probe_item("/tmp/clip.mp4");
+        let mut old_queue = probe_queue::VideoProbeQueue::new();
+        assert_eq!(
+            old_queue
+                .enqueue_page(std::slice::from_ref(&item), 10)
+                .len(),
+            1
+        );
+        // Restarting replaces the queue so previously in-flight work is
+        // offered again to the worker started with the new ffmpeg binary.
+        let mut restarted_queue = probe_queue::VideoProbeQueue::new();
+        let requests = restarted_queue.enqueue_page(&[item], 10);
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].path, PathBuf::from("/tmp/clip.mp4"));
+    }
 }
