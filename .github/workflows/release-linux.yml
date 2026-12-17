@@ -185,7 +185,7 @@ jobs:
             mpv-devel wayland-devel libxkbcommon-devel libxkbcommon-x11-devel libxcb-devel \
             fontconfig-devel freetype-devel expat-devel vulkan-loader-devel \
             mesa-libEGL-devel mesa-libGL-devel librsvg2-tools patchelf \
-            ffmpeg-free rpm-build tar gzip which curl
+            ffmpeg-free dbus-daemon rpm-build tar gzip which curl
 
       - name: Install Rust toolchain (>= 1.95)
         run: |

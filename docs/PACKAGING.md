@@ -32,7 +32,8 @@ Wayland `app_id` and AppStream `<id>`) and include the Apache-2.0 `NOTICE`
 file. The AppImage resolves its bundled libraries through `$ORIGIN`-patched
 RPATHs instead of overriding `LD_LIBRARY_PATH`; the build script resolves the
 release binary from `LUMINA_BIN`, then `$CARGO_TARGET_DIR/release/lumina-player`,
-then `target/release/lumina-player`.
+then `target/release/lumina-player`. AppImage bundling fails if `ldd` exits non-zero
+or reports an unresolved (`not found`) dependency rather than emitting an incomplete AppImage.
 
 ### Verifying the artifacts
 
