@@ -120,7 +120,11 @@ reuse the state machine, playlist, SQLite storage, metadata and configuration un
   `org.freedesktop.portal.Inhibit` fallback; acquired while playing with a loaded source and
   released on pause/stop/EOF.
 - **Single instance**: secondary invocations forward paths/`--enqueue` to the primary instance over
-  `$XDG_RUNTIME_DIR/lumina-player.sock` and exit. The request JSON carries optional startup-only
+  `$XDG_RUNTIME_DIR/lumina-player.sock` (or `$TMPDIR/lumina-player-<uid>/lumina-player.sock` in an
+  owner-only `0700` directory when `XDG_RUNTIME_DIR` is unset; override with `LUMINA_SOCKET`) and
+  exit. The lock file is opened with `O_NOFOLLOW` and verified as a current-user regular file
+  without following symlinks, and client connections run on bounded worker threads so a stalled
+  client cannot block the accept loop or shutdown. The request JSON carries optional startup-only
   `--hwdec`/`--software-render` flags with serde defaults for older peers; because a running
   instance cannot apply them, secondary invocations report a clear error instead of silently
   dropping those flags (and the primary rejects flagged requests defensively).

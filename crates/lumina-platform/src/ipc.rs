@@ -1,5 +1,7 @@
 //! Single-instance IPC over a Unix domain socket at
 //! `$XDG_RUNTIME_DIR/lumina-player.sock` (override with `LUMINA_SOCKET`).
+//! Without `XDG_RUNTIME_DIR`, the socket lives in an owner-only per-UID
+//! directory under the temporary directory.
 //!
 //! The primary instance binds the socket and hands every incoming
 //! [`IpcRequest`] to a handler (the app injects `PlatformCommand::OpenPaths`
@@ -10,7 +12,7 @@
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -30,6 +32,10 @@ pub const ENV_SOCKET: &str = "LUMINA_SOCKET";
 const ENV_RUNTIME_DIR: &str = "XDG_RUNTIME_DIR";
 /// Maximum accepted request line size in bytes.
 const MAX_IPC_LINE_BYTES: usize = 64 * 1024;
+/// Upper bound on concurrently handled client connections.
+const MAX_CONCURRENT_CLIENTS: usize = 64;
+/// Per-client read/write timeout.
+const CLIENT_IO_TIMEOUT: Duration = Duration::from_millis(1500);
 
 fn is_false(value: &bool) -> bool {
     !*value
@@ -93,7 +99,8 @@ pub enum IpcError {
 }
 
 /// Default socket path: `$LUMINA_SOCKET` or `$XDG_RUNTIME_DIR/lumina-player.sock`.
-/// Without `XDG_RUNTIME_DIR`, a per-UID path in the temporary directory is used.
+/// Without `XDG_RUNTIME_DIR`, an owner-only per-UID directory under the
+/// temporary directory is used.
 pub fn socket_path() -> PathBuf {
     socket_path_from_env(
         std::env::var_os(ENV_SOCKET),
@@ -117,8 +124,58 @@ fn socket_path_from_env(
     }
     match runtime_dir.filter(|v| !v.is_empty()) {
         Some(dir) => PathBuf::from(dir).join(SOCKET_NAME),
-        None => std::env::temp_dir().join(format!("lumina-player-{uid}.sock")),
+        None => fallback_runtime_dir(uid).join(SOCKET_NAME),
     }
+}
+
+fn fallback_runtime_dir(uid: u32) -> PathBuf {
+    std::env::temp_dir().join(format!("lumina-player-{uid}"))
+}
+
+fn ensure_parent_dir(parent: &Path) -> io::Result<()> {
+    let uid = current_uid();
+    if parent == fallback_runtime_dir(uid) {
+        return ensure_private_runtime_dir(parent, uid);
+    }
+    std::fs::create_dir_all(parent)
+}
+
+/// Create (or verify) the fallback runtime directory with owner-only access.
+/// A symlink or a directory owned by another user is rejected instead of
+/// being followed or chmodded.
+fn ensure_private_runtime_dir(dir: &Path, uid: u32) -> io::Result<()> {
+    if let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Ok(()) => {}
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(err) => return Err(err),
+    }
+    let metadata = std::fs::symlink_metadata(dir)?;
+    if !metadata.file_type().is_dir() || metadata.uid() != uid {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "IPC runtime directory {} must be an owner-owned directory",
+                dir.display()
+            ),
+        ));
+    }
+    if metadata.permissions().mode() & 0o777 != 0o700 {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    let metadata = std::fs::symlink_metadata(dir)?;
+    if !metadata.file_type().is_dir()
+        || metadata.uid() != uid
+        || metadata.permissions().mode() & 0o777 != 0o700
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("IPC runtime directory {} is not private", dir.display()),
+        ));
+    }
+    Ok(())
 }
 
 /// Send a request to the primary instance at the default socket path.
@@ -228,7 +285,18 @@ impl SocketLock {
             .read(true)
             .write(true)
             .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
             .open(&lock_path)?;
+        let metadata = file.metadata()?;
+        if !metadata.file_type().is_file() || metadata.uid() != current_uid() {
+            return Err(IpcError::Io(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "IPC lock path {} must be a regular file owned by the current user",
+                    lock_path.display()
+                ),
+            )));
+        }
         file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         loop {
             // SAFETY: flock only operates on the valid open file descriptor.
@@ -285,7 +353,7 @@ impl IpcServer {
     ) -> Result<Self, IpcError> {
         let path = path.as_ref().to_path_buf();
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent)?;
+            ensure_parent_dir(parent)?;
         }
         let _lock = SocketLock::acquire(&path)?;
 
@@ -342,13 +410,31 @@ impl IpcServer {
         let (tx, rx) = unbounded();
         let shutdown = Arc::new(AtomicBool::new(false));
         let thread_shutdown = shutdown.clone();
-        let thread = thread::Builder::new()
+        let handler = Arc::new(std::sync::Mutex::new(handler));
+        let spawn_result = thread::Builder::new()
             .name("lumina-ipc".into())
             .spawn(move || {
+                let mut workers: Vec<JoinHandle<()>> = Vec::new();
                 while !thread_shutdown.load(Ordering::Relaxed) {
+                    reap_finished_workers(&mut workers);
                     match listener.accept() {
                         Ok((stream, _)) => {
-                            handle_client(stream, &tx, handler.as_ref());
+                            if workers.len() >= MAX_CONCURRENT_CLIENTS {
+                                reject_busy_client(stream);
+                                continue;
+                            }
+                            let queue = tx.clone();
+                            let client_handler = handler.clone();
+                            match thread::Builder::new()
+                                .name("lumina-ipc-client".into())
+                                .spawn(move || {
+                                    handle_client(stream, &queue, &client_handler);
+                                }) {
+                                Ok(worker) => workers.push(worker),
+                                Err(err) => {
+                                    tracing::debug!(%err, "failed to spawn IPC client worker");
+                                }
+                            }
                         }
                         Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                             thread::sleep(Duration::from_millis(20));
@@ -360,8 +446,12 @@ impl IpcServer {
                         }
                     }
                 }
-            })
-            .map_err(|err| IpcError::Spawn(err.to_string()))?;
+                drop(listener);
+                for worker in workers {
+                    let _ = worker.join();
+                }
+            });
+        let thread = finish_listener_start(spawn_result, &path, identity)?;
 
         Ok(Self {
             path,
@@ -388,9 +478,7 @@ impl IpcServer {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
-        if self.identity.matches(&self.path) {
-            let _ = std::fs::remove_file(&self.path);
-        }
+        cleanup_bound_socket(&self.path, self.identity);
     }
 }
 
@@ -398,6 +486,46 @@ impl Drop for IpcServer {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+fn reap_finished_workers(workers: &mut Vec<JoinHandle<()>>) {
+    let mut index = 0;
+    while index < workers.len() {
+        if workers[index].is_finished() {
+            let worker = workers.swap_remove(index);
+            let _ = worker.join();
+        } else {
+            index += 1;
+        }
+    }
+}
+
+fn finish_listener_start(
+    result: io::Result<JoinHandle<()>>,
+    path: &Path,
+    identity: SocketIdentity,
+) -> Result<JoinHandle<()>, IpcError> {
+    match result {
+        Ok(thread) => Ok(thread),
+        Err(err) => {
+            cleanup_bound_socket(path, identity);
+            Err(IpcError::Spawn(err.to_string()))
+        }
+    }
+}
+
+fn cleanup_bound_socket(path: &Path, identity: SocketIdentity) {
+    if identity.matches(path) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn reject_busy_client(stream: UnixStream) {
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_write_timeout(Some(CLIENT_IO_TIMEOUT));
+    let mut stream = stream;
+    let _ = stream.write_all(error_reply("too many concurrent IPC clients").as_bytes());
+    let _ = stream.flush();
 }
 
 fn error_reply(message: &str) -> String {
@@ -411,14 +539,16 @@ fn error_reply(message: &str) -> String {
     format!("ERR {sanitized}\n")
 }
 
+type SharedHandler = Arc<std::sync::Mutex<Option<RequestHandler>>>;
+
 fn handle_client(
     stream: UnixStream,
     queue: &crossbeam_channel::Sender<IpcRequest>,
-    handler: Option<&RequestHandler>,
+    handler: &SharedHandler,
 ) {
     let _ = stream.set_nonblocking(false);
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(1500)));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(1500)));
+    let _ = stream.set_read_timeout(Some(CLIENT_IO_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(CLIENT_IO_TIMEOUT));
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
     let read_result = {
@@ -430,16 +560,21 @@ fn handle_client(
             error_reply("request line too long")
         }
         Ok(_) => match serde_json::from_str::<IpcRequest>(&line) {
-            Ok(request) => match handler {
-                Some(handler) => match handler(request) {
-                    Ok(()) => "OK\n".to_string(),
-                    Err(message) => error_reply(&message),
-                },
-                None => match queue.send(request) {
-                    Ok(()) => "OK\n".to_string(),
-                    Err(_) => error_reply("UI loop is not running"),
-                },
-            },
+            Ok(request) => {
+                let guard = handler
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                match guard.as_ref() {
+                    Some(handler) => match handler(request) {
+                        Ok(()) => "OK\n".to_string(),
+                        Err(message) => error_reply(&message),
+                    },
+                    None => match queue.send(request) {
+                        Ok(()) => "OK\n".to_string(),
+                        Err(_) => error_reply("UI loop is not running"),
+                    },
+                }
+            }
             Err(err) => error_reply(&format!("invalid request: {err}")),
         },
         Err(err) => error_reply(&format!("read failed: {err}")),
@@ -620,11 +755,15 @@ mod tests {
     fn socket_path_fallback_is_uid_scoped() {
         assert_eq!(
             socket_path_from_env(None, None, 4242),
-            std::env::temp_dir().join("lumina-player-4242.sock")
+            std::env::temp_dir()
+                .join("lumina-player-4242")
+                .join(SOCKET_NAME)
         );
         assert_eq!(
             socket_path_from_env(None, Some(OsString::from("")), 7),
-            std::env::temp_dir().join("lumina-player-7.sock")
+            std::env::temp_dir()
+                .join("lumina-player-7")
+                .join(SOCKET_NAME)
         );
         assert_eq!(
             socket_path_from_env(None, Some(OsString::from("/run/user/1000")), 1000),
@@ -638,6 +777,97 @@ mod tests {
             socket_path_from_env(Some(OsString::from("")), Some("/run/user/1".into()), 1),
             PathBuf::from("/run/user/1").join(SOCKET_NAME)
         );
+    }
+
+    #[test]
+    fn lock_symlink_is_rejected_without_touching_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lumina.sock");
+        let target = dir.path().join("victim");
+        std::fs::write(&target, b"user data").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::os::unix::fs::symlink(&target, lock_path_for(&path)).unwrap();
+
+        let err = IpcServer::bind_at(&path, None).err().unwrap();
+        assert!(matches!(err, IpcError::Io(_)), "unexpected error: {err:?}");
+        assert_eq!(std::fs::read(&target).unwrap(), b"user data");
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o644);
+        assert!(std::fs::symlink_metadata(&path).is_err());
+    }
+
+    #[test]
+    fn fallback_runtime_directory_is_private_and_rejects_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let private = dir.path().join("lumina-player-4242");
+        ensure_private_runtime_dir(&private, current_uid()).unwrap();
+        let metadata = std::fs::symlink_metadata(&private).unwrap();
+        assert!(metadata.file_type().is_dir());
+        assert_eq!(metadata.uid(), current_uid());
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o700);
+
+        let target = dir.path().join("target");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let link = dir.path().join("lumina-player-link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let err = ensure_private_runtime_dir(&link, current_uid()).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        let target_mode = std::fs::symlink_metadata(&target)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(target_mode, 0o755);
+
+        let err = ensure_private_runtime_dir(&private, current_uid().wrapping_add(1)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn listener_spawn_failure_removes_bound_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lumina.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let identity = SocketIdentity::from_path(&path).unwrap();
+        drop(listener);
+        assert!(std::fs::symlink_metadata(&path).is_ok());
+
+        let result: io::Result<JoinHandle<()>> = Err(io::Error::other("spawn failed"));
+        let err = finish_listener_start(result, &path, identity)
+            .err()
+            .unwrap();
+        assert!(
+            matches!(err, IpcError::Spawn(_)),
+            "unexpected error: {err:?}"
+        );
+        assert!(std::fs::symlink_metadata(&path).is_err());
+    }
+
+    #[test]
+    fn stalled_client_does_not_block_other_requests() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lumina.sock");
+        let server = IpcServer::bind_at(&path, None).unwrap();
+        let mut stalled = UnixStream::connect(&path).unwrap();
+        stalled.write_all(b"{\"paths\":[").unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+
+        let started = std::time::Instant::now();
+        let request = IpcRequest::new(vec!["/a.mp4".into()], false);
+        send_request_to(&path, &request).unwrap();
+        let received = server
+            .requests()
+            .recv_timeout(Duration::from_secs(1))
+            .expect("request queued while another client is stalled");
+        assert_eq!(received, request);
+        assert!(
+            started.elapsed() < Duration::from_millis(1000),
+            "request waited on stalled client for {:?}",
+            started.elapsed()
+        );
+        drop(stalled);
+        drop(server);
     }
 
     #[test]
