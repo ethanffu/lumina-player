@@ -211,7 +211,7 @@ pub fn render_lyrics_bar(props: LyricsBarProps<'_>) -> AnyElement {
 }
 
 fn show_offset_controls(lyrics: Option<&Lyrics>) -> bool {
-    lyrics.is_some()
+    lyrics.is_some_and(|lyrics| lyrics.synced)
 }
 
 fn show_unsynced_badge(lyrics: Option<&Lyrics>) -> bool {
@@ -232,15 +232,17 @@ mod tests {
     }
 
     #[test]
-    fn offset_controls_require_loaded_lyrics() {
+    fn offset_controls_require_synced_lyrics() {
         assert!(!show_offset_controls(None));
-        let lyrics = Lyrics {
+        let mut lyrics = Lyrics {
             lines: Vec::new(),
             offset_secs: 0.0,
             synced: false,
             source: lumina_core::LyricsSource::ManualFile,
             source_path: None,
         };
+        assert!(!show_offset_controls(Some(&lyrics)));
+        lyrics.synced = true;
         assert!(show_offset_controls(Some(&lyrics)));
     }
 
