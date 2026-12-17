@@ -26,9 +26,10 @@ const QUEUE_CURSOR_KEY: &str = "saved_queue.current_index";
 /// v7 adds playback-history watched state and playlist item range boundaries;
 /// v8 adds first-seen `library_items.added_at` and the many-to-many
 /// `library_folder_items` membership table for nested/overlapping root folders;
-/// v9 adds nullable `video_width`/`video_height` dimensions to `library_items`.
-/// All additive migrations are idempotent and preserve data from v1–v8.
-const SCHEMA_VERSION: i64 = 9;
+/// v9 adds nullable `video_width`/`video_height` dimensions to `library_items`;
+/// v10 adds the `custom_smart_playlists` table for user-defined dynamic rules.
+/// All additive migrations are idempotent and preserve data from v1–v9.
+const SCHEMA_VERSION: i64 = 10;
 
 /// Persisted resume data for a media source.
 #[derive(Debug, Clone, PartialEq)]
@@ -197,6 +198,209 @@ impl SmartPlaylistKind {
     ];
 }
 
+/// Default item limit for custom smart playlists.
+pub const CUSTOM_SMART_PLAYLIST_DEFAULT_LIMIT: u32 = 50;
+/// Minimum allowed item limit for custom smart playlists.
+pub const CUSTOM_SMART_PLAYLIST_MIN_LIMIT: u32 = 1;
+/// Maximum allowed item limit for custom smart playlists.
+pub const CUSTOM_SMART_PLAYLIST_MAX_LIMIT: u32 = 500;
+
+/// Media-kind filter for a custom smart playlist rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SmartPlaylistMediaKind {
+    #[default]
+    Any,
+    Video,
+    Audio,
+}
+
+impl SmartPlaylistMediaKind {
+    pub const ALL: [Self; 3] = [Self::Any, Self::Video, Self::Audio];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Any => "any",
+            Self::Video => "video",
+            Self::Audio => "audio",
+        }
+    }
+
+    fn from_db_str(value: &str) -> Self {
+        match value {
+            "video" => Self::Video,
+            "audio" => Self::Audio,
+            _ => Self::Any,
+        }
+    }
+}
+
+/// Watched-state filter for a custom smart playlist rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SmartPlaylistWatched {
+    #[default]
+    Any,
+    Watched,
+    Unwatched,
+}
+
+impl SmartPlaylistWatched {
+    pub const ALL: [Self; 3] = [Self::Any, Self::Watched, Self::Unwatched];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Any => "any",
+            Self::Watched => "watched",
+            Self::Unwatched => "unwatched",
+        }
+    }
+
+    fn from_db_str(value: &str) -> Self {
+        match value {
+            "watched" => Self::Watched,
+            "unwatched" => Self::Unwatched,
+            _ => Self::Any,
+        }
+    }
+}
+
+/// Allowlisted sort order for a custom smart playlist rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SmartPlaylistSort {
+    #[default]
+    RecentlyAdded,
+    MostPlayed,
+    Title,
+    Duration,
+}
+
+impl SmartPlaylistSort {
+    pub const ALL: [Self; 4] = [
+        Self::RecentlyAdded,
+        Self::MostPlayed,
+        Self::Title,
+        Self::Duration,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::RecentlyAdded => "recently_added",
+            Self::MostPlayed => "most_played",
+            Self::Title => "title",
+            Self::Duration => "duration",
+        }
+    }
+
+    fn from_db_str(value: &str) -> Self {
+        match value {
+            "most_played" => Self::MostPlayed,
+            "title" => Self::Title,
+            "duration" => Self::Duration,
+            _ => Self::RecentlyAdded,
+        }
+    }
+
+    /// Explicit allowlisted SQL `ORDER BY` clause for this sort mode.
+    fn order_by_clause(self) -> &'static str {
+        match self {
+            Self::RecentlyAdded => "COALESCE(i.added_at, i.scanned_at) DESC, i.id DESC",
+            Self::MostPlayed => {
+                "COALESCE(h.play_count, 0) DESC, COALESCE(h.updated_at, 0) DESC, i.id DESC"
+            }
+            Self::Title => "unicode_lower(i.title) ASC, i.id ASC",
+            Self::Duration => {
+                "CASE WHEN i.duration_secs IS NULL THEN 1 ELSE 0 END ASC, i.duration_secs DESC, unicode_lower(i.title) ASC, i.id ASC"
+            }
+        }
+    }
+}
+
+/// User-editable rule definition for a custom smart playlist.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomSmartPlaylistDraft {
+    pub name: String,
+    pub media_kind: SmartPlaylistMediaKind,
+    pub query: String,
+    pub watched: SmartPlaylistWatched,
+    pub min_play_count: Option<u32>,
+    pub sort: SmartPlaylistSort,
+    pub limit: u32,
+}
+
+impl Default for CustomSmartPlaylistDraft {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            media_kind: SmartPlaylistMediaKind::Any,
+            query: String::new(),
+            watched: SmartPlaylistWatched::Any,
+            min_play_count: None,
+            sort: SmartPlaylistSort::RecentlyAdded,
+            limit: CUSTOM_SMART_PLAYLIST_DEFAULT_LIMIT,
+        }
+    }
+}
+
+impl CustomSmartPlaylistDraft {
+    /// Validate and trim user input into a normalized rule definition.
+    pub fn normalized(&self) -> Result<Self, CoreError> {
+        let name = self.name.trim();
+        if name.is_empty() {
+            return Err(CoreError::InvalidInput(
+                "smart playlist name cannot be empty".into(),
+            ));
+        }
+        if !(CUSTOM_SMART_PLAYLIST_MIN_LIMIT..=CUSTOM_SMART_PLAYLIST_MAX_LIMIT)
+            .contains(&self.limit)
+        {
+            return Err(CoreError::InvalidInput(format!(
+                "smart playlist limit must be between {CUSTOM_SMART_PLAYLIST_MIN_LIMIT} and {CUSTOM_SMART_PLAYLIST_MAX_LIMIT}"
+            )));
+        }
+        Ok(Self {
+            name: name.to_string(),
+            media_kind: self.media_kind,
+            query: self.query.trim().to_string(),
+            watched: self.watched,
+            min_play_count: self.min_play_count,
+            sort: self.sort,
+            limit: self.limit,
+        })
+    }
+}
+
+/// Persisted custom smart playlist rule and timestamps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomSmartPlaylist {
+    pub id: i64,
+    pub name: String,
+    pub media_kind: SmartPlaylistMediaKind,
+    pub query: String,
+    pub watched: SmartPlaylistWatched,
+    pub min_play_count: Option<u32>,
+    pub sort: SmartPlaylistSort,
+    pub limit: u32,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+impl CustomSmartPlaylist {
+    /// Build an editable draft pre-filled from this stored rule.
+    pub fn draft(&self) -> CustomSmartPlaylistDraft {
+        CustomSmartPlaylistDraft {
+            name: self.name.clone(),
+            media_kind: self.media_kind,
+            query: self.query.clone(),
+            watched: self.watched,
+            min_play_count: self.min_play_count,
+            sort: self.sort,
+            limit: self.limit,
+        }
+    }
+}
+
 /// A starred media entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FavoriteEntry {
@@ -355,6 +559,31 @@ pub fn ensure_library_item_video_columns(conn: &Connection) -> Result<(), CoreEr
     if !columns.iter().any(|name| name == "video_height") {
         conn.execute_batch("ALTER TABLE library_items ADD COLUMN video_height INTEGER;")?;
     }
+    Ok(())
+}
+
+/// Idempotently create the `custom_smart_playlists` table and its timestamp
+/// index (schema v10). Safe to call on every startup and after parallel
+/// migrations; existing tables and rows are never touched.
+pub fn ensure_custom_smart_playlists_table(conn: &Connection) -> Result<(), CoreError> {
+    conn.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS custom_smart_playlists (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL UNIQUE,
+            media_kind TEXT NOT NULL DEFAULT 'any',
+            search_query TEXT NOT NULL DEFAULT '',
+            watched TEXT NOT NULL DEFAULT 'any',
+            min_play_count INTEGER,
+            sort TEXT NOT NULL DEFAULT 'recently_added',
+            item_limit INTEGER NOT NULL DEFAULT 50,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_custom_smart_playlists_updated
+            ON custom_smart_playlists(updated_at DESC, id DESC);
+        "#,
+    )?;
     Ok(())
 }
 
@@ -592,6 +821,7 @@ impl LibraryDb {
         ensure_library_item_added_at_column(&self.conn)?;
         ensure_library_folder_items_table(&self.conn)?;
         ensure_library_item_video_columns(&self.conn)?;
+        ensure_custom_smart_playlists_table(&self.conn)?;
         if version < SCHEMA_VERSION {
             self.conn
                 .execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
@@ -2104,6 +2334,238 @@ impl LibraryDb {
         }
     }
 
+    // --- Custom smart playlists (schema v10) ---
+
+    /// Create a custom smart playlist after validating and normalizing its
+    /// rule. Duplicate names (including SQL metacharacters) are stored and
+    /// compared as plain parameters.
+    pub fn create_custom_smart_playlist(
+        &self,
+        draft: &CustomSmartPlaylistDraft,
+    ) -> Result<CustomSmartPlaylist, CoreError> {
+        let draft = draft.normalized()?;
+        let duplicate: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM custom_smart_playlists WHERE name = ?1",
+                params![draft.name],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if duplicate.is_some() {
+            return Err(CoreError::InvalidInput(format!(
+                "smart playlist already exists: {}",
+                draft.name
+            )));
+        }
+        let now = now_millis();
+        self.conn.execute(
+            "INSERT INTO custom_smart_playlists (
+                name, media_kind, search_query, watched, min_play_count,
+                sort, item_limit, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                draft.name,
+                draft.media_kind.as_str(),
+                draft.query,
+                draft.watched.as_str(),
+                draft.min_play_count.map(i64::from),
+                draft.sort.as_str(),
+                i64::from(draft.limit),
+                now,
+                now
+            ],
+        )?;
+        let id = self.conn.last_insert_rowid();
+        Ok(CustomSmartPlaylist {
+            id,
+            name: draft.name,
+            media_kind: draft.media_kind,
+            query: draft.query,
+            watched: draft.watched,
+            min_play_count: draft.min_play_count,
+            sort: draft.sort,
+            limit: draft.limit,
+            created_at: now,
+            updated_at: now,
+        })
+    }
+
+    /// List custom smart playlists, most recently updated first.
+    pub fn list_custom_smart_playlists(&self) -> Result<Vec<CustomSmartPlaylist>, CoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, media_kind, search_query, watched, min_play_count, \
+             sort, item_limit, created_at, updated_at \
+             FROM custom_smart_playlists ORDER BY updated_at DESC, id DESC",
+        )?;
+        let rows = stmt.query_map([], custom_smart_playlist_from_row)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Look up a custom smart playlist by exact name.
+    pub fn custom_smart_playlist_by_name(
+        &self,
+        name: &str,
+    ) -> Result<Option<CustomSmartPlaylist>, CoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, name, media_kind, search_query, watched, min_play_count, \
+                 sort, item_limit, created_at, updated_at \
+                 FROM custom_smart_playlists WHERE name = ?1",
+                params![name],
+                custom_smart_playlist_from_row,
+            )
+            .optional()?)
+    }
+
+    /// Look up a custom smart playlist by id.
+    pub fn custom_smart_playlist(&self, id: i64) -> Result<Option<CustomSmartPlaylist>, CoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, name, media_kind, search_query, watched, min_play_count, \
+                 sort, item_limit, created_at, updated_at \
+                 FROM custom_smart_playlists WHERE id = ?1",
+                params![id],
+                custom_smart_playlist_from_row,
+            )
+            .optional()?)
+    }
+
+    /// Update a custom smart playlist rule. Returns `false` when no row has
+    /// the given id; rejects empty names, invalid limits and duplicate names.
+    pub fn update_custom_smart_playlist(
+        &self,
+        id: i64,
+        draft: &CustomSmartPlaylistDraft,
+    ) -> Result<bool, CoreError> {
+        let draft = draft.normalized()?;
+        let duplicate: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM custom_smart_playlists WHERE name = ?1 AND id <> ?2",
+                params![draft.name, id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if duplicate.is_some() {
+            return Err(CoreError::InvalidInput(format!(
+                "smart playlist already exists: {}",
+                draft.name
+            )));
+        }
+        let changed = self.conn.execute(
+            "UPDATE custom_smart_playlists SET name = ?1, media_kind = ?2, \
+             search_query = ?3, watched = ?4, min_play_count = ?5, sort = ?6, \
+             item_limit = ?7, updated_at = MAX(?8, updated_at + 1) WHERE id = ?9",
+            params![
+                draft.name,
+                draft.media_kind.as_str(),
+                draft.query,
+                draft.watched.as_str(),
+                draft.min_play_count.map(i64::from),
+                draft.sort.as_str(),
+                i64::from(draft.limit),
+                now_millis(),
+                id
+            ],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Delete a custom smart playlist by id.
+    pub fn delete_custom_smart_playlist(&self, id: i64) -> Result<bool, CoreError> {
+        let changed = self.conn.execute(
+            "DELETE FROM custom_smart_playlists WHERE id = ?1",
+            params![id],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Evaluate the stored rule for custom smart playlist `id` against the
+    /// indexed library and playback history. Unknown ids return an empty list.
+    pub fn custom_smart_playlist_items(&self, id: i64) -> Result<Vec<LibraryItem>, CoreError> {
+        let Some(rule) = self.custom_smart_playlist(id)? else {
+            return Ok(Vec::new());
+        };
+        self.query_custom_smart_playlist(&rule)
+    }
+
+    /// Evaluate a custom smart playlist rule using parameterized filters and
+    /// an allowlisted `ORDER BY` clause. Query text matches title, artist,
+    /// album and URI with `%`, `_` and `\` escaped as literals.
+    pub fn query_custom_smart_playlist(
+        &self,
+        rule: &CustomSmartPlaylist,
+    ) -> Result<Vec<LibraryItem>, CoreError> {
+        let limit = rule.limit.clamp(
+            CUSTOM_SMART_PLAYLIST_MIN_LIMIT,
+            CUSTOM_SMART_PLAYLIST_MAX_LIMIT,
+        );
+        let mut sql = String::from(
+            "SELECT i.id, i.folder_id, i.uri, i.title, i.artist, i.album, \
+             i.media_kind, i.duration_secs, i.file_size, i.modified_at, i.scanned_at, \
+             i.video_width, i.video_height \
+             FROM library_items i \
+             LEFT JOIN playback_history h ON h.uri = i.uri WHERE 1 = 1",
+        );
+        let mut values: Vec<rusqlite::types::Value> = Vec::new();
+        match rule.media_kind {
+            SmartPlaylistMediaKind::Any => {}
+            SmartPlaylistMediaKind::Video => {
+                sql.push_str(" AND i.media_kind = ?");
+                values.push(rusqlite::types::Value::Text("video".to_string()));
+            }
+            SmartPlaylistMediaKind::Audio => {
+                sql.push_str(" AND i.media_kind = ?");
+                values.push(rusqlite::types::Value::Text("audio".to_string()));
+            }
+        }
+        let query = rule.query.trim();
+        if !query.is_empty() {
+            let pattern = format!("%{}%", escape_like(&query.to_lowercase()));
+            sql.push_str(
+                " AND (unicode_lower(i.title) LIKE ? ESCAPE '\\' \
+                 OR unicode_lower(COALESCE(i.artist, '')) LIKE ? ESCAPE '\\' \
+                 OR unicode_lower(COALESCE(i.album, '')) LIKE ? ESCAPE '\\' \
+                 OR unicode_lower(i.uri) LIKE ? ESCAPE '\\')",
+            );
+            for _ in 0..4 {
+                values.push(rusqlite::types::Value::Text(pattern.clone()));
+            }
+        }
+        const WATCHED_EXISTS: &str = "EXISTS (SELECT 1 FROM playback_history hw \
+            WHERE hw.uri = i.uri AND (hw.watched <> 0 OR (hw.duration_secs > 0.0 \
+            AND hw.last_position_secs > 0.0 \
+            AND (hw.last_position_secs / hw.duration_secs) >= 0.9)))";
+        match rule.watched {
+            SmartPlaylistWatched::Any => {}
+            SmartPlaylistWatched::Watched => {
+                sql.push_str(" AND ");
+                sql.push_str(WATCHED_EXISTS);
+            }
+            SmartPlaylistWatched::Unwatched => {
+                sql.push_str(" AND NOT ");
+                sql.push_str(WATCHED_EXISTS);
+            }
+        }
+        if let Some(min_play_count) = rule.min_play_count {
+            sql.push_str(" AND COALESCE(h.play_count, 0) >= ?");
+            values.push(rusqlite::types::Value::Integer(i64::from(min_play_count)));
+        }
+        sql.push_str(" ORDER BY ");
+        sql.push_str(rule.sort.order_by_clause());
+        sql.push_str(" LIMIT ?");
+        values.push(rusqlite::types::Value::Integer(i64::from(limit)));
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(
+            rusqlite::params_from_iter(values.iter()),
+            library_item_from_row,
+        )?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     // --- Profiles & Workflow ---
     /// Recent history entries that have a resumable position according to
     /// [`crate::state::resume_decision`], newest first, capped at `limit`.
@@ -2156,6 +2618,33 @@ impl LibraryDb {
         let entries = rows.collect::<Result<Vec<_>, _>>()?;
         Ok(entries)
     }
+}
+
+fn custom_smart_playlist_from_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<CustomSmartPlaylist> {
+    let media_kind: String = row.get(2)?;
+    let watched: String = row.get(4)?;
+    let min_play_count: Option<i64> = row.get(5)?;
+    let sort: String = row.get(6)?;
+    let item_limit: i64 = row.get(7)?;
+    Ok(CustomSmartPlaylist {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        media_kind: SmartPlaylistMediaKind::from_db_str(&media_kind),
+        query: row.get(3)?,
+        watched: SmartPlaylistWatched::from_db_str(&watched),
+        min_play_count: min_play_count.and_then(|value| u32::try_from(value).ok()),
+        sort: SmartPlaylistSort::from_db_str(&sort),
+        limit: u32::try_from(item_limit)
+            .unwrap_or(CUSTOM_SMART_PLAYLIST_DEFAULT_LIMIT)
+            .clamp(
+                CUSTOM_SMART_PLAYLIST_MIN_LIMIT,
+                CUSTOM_SMART_PLAYLIST_MAX_LIMIT,
+            ),
+        created_at: row.get(8)?,
+        updated_at: row.get(9)?,
+    })
 }
 
 fn library_item_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LibraryItem> {
@@ -4288,7 +4777,7 @@ mod tests {
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
         let columns: Vec<String> = db
             .conn
             .prepare("PRAGMA table_info(library_items)")
@@ -4983,6 +5472,763 @@ mod tests {
             db.count_library_items_filtered(None, "", None, None)
                 .unwrap(),
             510
+        );
+    }
+
+    #[test]
+    fn schema_v9_migrates_to_v10_preserving_data_and_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                r#"
+                CREATE TABLE playback_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    uri TEXT NOT NULL UNIQUE,
+                    title TEXT NOT NULL DEFAULT '',
+                    duration_secs REAL NOT NULL DEFAULT 0.0,
+                    last_position_secs REAL NOT NULL DEFAULT 0.0,
+                    last_audio_track INTEGER,
+                    last_sub_track INTEGER,
+                    last_secondary_sub_track INTEGER,
+                    play_count INTEGER NOT NULL DEFAULT 1,
+                    updated_at INTEGER NOT NULL,
+                    total_watch_secs REAL NOT NULL DEFAULT 0.0,
+                    watched INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE playlists (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL UNIQUE,
+                    updated_at INTEGER NOT NULL
+                );
+                CREATE TABLE playlist_items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+                    position INTEGER NOT NULL,
+                    uri TEXT NOT NULL,
+                    title TEXT NOT NULL DEFAULT '',
+                    duration_secs REAL,
+                    start_secs REAL,
+                    end_secs REAL
+                );
+                CREATE TABLE app_state (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+                CREATE TABLE bookmarks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    uri TEXT NOT NULL,
+                    position_secs REAL NOT NULL,
+                    label TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL,
+                    end_secs REAL,
+                    note TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE library_folders (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    path TEXT NOT NULL UNIQUE,
+                    added_at INTEGER NOT NULL,
+                    last_scanned_at INTEGER
+                );
+                CREATE TABLE library_items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    folder_id INTEGER NOT NULL REFERENCES library_folders(id) ON DELETE CASCADE,
+                    uri TEXT NOT NULL UNIQUE,
+                    title TEXT NOT NULL DEFAULT '',
+                    artist TEXT,
+                    album TEXT,
+                    media_kind TEXT NOT NULL DEFAULT 'video',
+                    duration_secs REAL,
+                    file_size INTEGER,
+                    modified_at INTEGER,
+                    scanned_at INTEGER NOT NULL,
+                    added_at INTEGER,
+                    video_width INTEGER,
+                    video_height INTEGER
+                );
+                CREATE TABLE library_folder_items (
+                    folder_id INTEGER NOT NULL REFERENCES library_folders(id) ON DELETE CASCADE,
+                    item_id INTEGER NOT NULL REFERENCES library_items(id) ON DELETE CASCADE,
+                    PRIMARY KEY (folder_id, item_id)
+                );
+                CREATE TABLE media_tags (
+                    uri TEXT NOT NULL,
+                    tag TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    PRIMARY KEY (uri, tag)
+                );
+                CREATE TABLE favorites (
+                    uri TEXT PRIMARY KEY,
+                    title TEXT NOT NULL DEFAULT '',
+                    media_kind TEXT NOT NULL DEFAULT 'video',
+                    added_at INTEGER NOT NULL
+                );
+                INSERT INTO playback_history
+                    (uri, title, duration_secs, last_position_secs, play_count, updated_at, watched)
+                VALUES ('/media/old.mp4', 'Old Video', 100.0, 42.0, 3, 1700000000000, 1);
+                INSERT INTO playlists (name, updated_at) VALUES ('Watchlist', 1700000000000);
+                INSERT INTO playlist_items (playlist_id, position, uri, title, duration_secs, start_secs, end_secs)
+                VALUES (1, 0, '/media/old.mp4', 'Old Video', 100.0, 2.0, 8.0);
+                INSERT INTO app_state (key, value) VALUES ('saved_queue.current_index', '0');
+                INSERT INTO bookmarks (uri, position_secs, label, created_at, end_secs, note)
+                VALUES ('/media/old.mp4', 12.0, 'Scene', 1700000000000, 15.0, 'keep me');
+                INSERT INTO library_folders (path, added_at, last_scanned_at)
+                VALUES ('/media', 10, 20);
+                INSERT INTO library_items
+                    (folder_id, uri, title, media_kind, duration_secs, scanned_at, added_at, video_width, video_height)
+                VALUES (1, '/media/old.mp4', 'Old Video', 'video', 100.0, 20, 10, 1920, 1080);
+                INSERT INTO library_folder_items (folder_id, item_id) VALUES (1, 1);
+                INSERT INTO media_tags (uri, tag, created_at)
+                VALUES ('/media/old.mp4', 'favorite', 1700000000000);
+                INSERT INTO favorites (uri, title, media_kind, added_at)
+                VALUES ('/media/old.mp4', 'Old Video', 'video', 1700000000000);
+                PRAGMA user_version = 9;
+                "#,
+            )
+            .unwrap();
+        }
+        let db = LibraryDb::open(&path).unwrap();
+        let version: i64 = db
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 10);
+        assert_eq!(version, SCHEMA_VERSION);
+
+        let custom_columns: Vec<String> = db
+            .conn
+            .prepare("PRAGMA table_info(custom_smart_playlists)")
+            .unwrap()
+            .query_map([], |row| row.get(1))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        for expected in [
+            "id",
+            "name",
+            "media_kind",
+            "search_query",
+            "watched",
+            "min_play_count",
+            "sort",
+            "item_limit",
+            "created_at",
+            "updated_at",
+        ] {
+            assert!(
+                custom_columns.iter().any(|name| name == expected),
+                "missing column {expected}"
+            );
+        }
+        assert!(db.list_custom_smart_playlists().unwrap().is_empty());
+
+        // Existing v9 rows survive the additive v9 -> v10 migration.
+        assert_eq!(db.resume_position("/media/old.mp4").unwrap(), Some(42.0));
+        assert_eq!(db.list_playlists().unwrap()[0].name, "Watchlist");
+        let playlist_items = db.playlist_items(1).unwrap();
+        assert_eq!(playlist_items.len(), 1);
+        assert_eq!(playlist_items[0].start_secs, Some(2.0));
+        assert_eq!(playlist_items[0].end_secs, Some(8.0));
+        let bookmarks = db.list_bookmarks("/media/old.mp4").unwrap();
+        assert_eq!(bookmarks.len(), 1);
+        assert_eq!(bookmarks[0].note, "keep me");
+        assert_eq!(bookmarks[0].end_secs, Some(15.0));
+        assert_eq!(db.tags_for_uri("/media/old.mp4").unwrap(), vec!["favorite"]);
+        assert!(db.is_favorite("/media/old.mp4").unwrap());
+        let items = db.list_library_items(None, "", 10).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].video_width, Some(1920));
+        assert_eq!(items[0].video_height, Some(1080));
+
+        let rule = db
+            .create_custom_smart_playlist(&CustomSmartPlaylistDraft {
+                name: "Migration Rule".into(),
+                query: "old".into(),
+                media_kind: SmartPlaylistMediaKind::Video,
+                watched: SmartPlaylistWatched::Watched,
+                min_play_count: Some(1),
+                sort: SmartPlaylistSort::Title,
+                limit: 10,
+            })
+            .unwrap();
+        assert_eq!(rule.name, "Migration Rule");
+
+        // The migration helper and reopening are idempotent and keep data.
+        ensure_custom_smart_playlists_table(&db.conn).unwrap();
+        ensure_custom_smart_playlists_table(&db.conn).unwrap();
+        drop(db);
+        let reopened = LibraryDb::open(&path).unwrap();
+        let version: i64 = reopened
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 10);
+        let rules = reopened.list_custom_smart_playlists().unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].name, "Migration Rule");
+        assert_eq!(rules[0].query, "old");
+        assert_eq!(rules[0].min_play_count, Some(1));
+        assert_eq!(
+            reopened.resume_position("/media/old.mp4").unwrap(),
+            Some(42.0)
+        );
+        assert_eq!(reopened.list_playlists().unwrap()[0].name, "Watchlist");
+        assert!(reopened.is_favorite("/media/old.mp4").unwrap());
+        assert_eq!(
+            reopened.list_library_items(None, "old", 10).unwrap().len(),
+            1
+        );
+    }
+
+    #[test]
+    fn custom_smart_playlist_crud_validates_and_rejects_duplicate_names() {
+        let db = LibraryDb::open_in_memory().unwrap();
+        assert_eq!(
+            CustomSmartPlaylistDraft::default().limit,
+            CUSTOM_SMART_PLAYLIST_DEFAULT_LIMIT
+        );
+
+        // Empty and whitespace-only names are rejected.
+        for name in ["", "   ", "\t\n"] {
+            let draft = CustomSmartPlaylistDraft {
+                name: name.to_string(),
+                ..CustomSmartPlaylistDraft::default()
+            };
+            let err = db.create_custom_smart_playlist(&draft).unwrap_err();
+            assert!(matches!(err, CoreError::InvalidInput(_)));
+        }
+        // Limit must be within 1..=500.
+        for limit in [0, 501, u32::MAX] {
+            let draft = CustomSmartPlaylistDraft {
+                name: "Bad Limit".into(),
+                limit,
+                ..CustomSmartPlaylistDraft::default()
+            };
+            let err = db.create_custom_smart_playlist(&draft).unwrap_err();
+            assert!(matches!(err, CoreError::InvalidInput(_)));
+        }
+        assert!(db.list_custom_smart_playlists().unwrap().is_empty());
+        let max_draft = CustomSmartPlaylistDraft {
+            name: "Boundary".into(),
+            limit: 500,
+            ..CustomSmartPlaylistDraft::default()
+        };
+        let boundary = db.create_custom_smart_playlist(&max_draft).unwrap();
+        assert_eq!(boundary.limit, 500);
+        assert!(db.delete_custom_smart_playlist(boundary.id).unwrap());
+
+        let draft = CustomSmartPlaylistDraft {
+            name: "  Night Drive  ".into(),
+            media_kind: SmartPlaylistMediaKind::Audio,
+            query: "  synth  ".into(),
+            watched: SmartPlaylistWatched::Unwatched,
+            min_play_count: Some(2),
+            sort: SmartPlaylistSort::MostPlayed,
+            limit: 25,
+        };
+        let created = db.create_custom_smart_playlist(&draft).unwrap();
+        assert!(created.id > 0);
+        assert_eq!(created.name, "Night Drive");
+        assert_eq!(created.query, "synth");
+        assert_eq!(created.media_kind, SmartPlaylistMediaKind::Audio);
+        assert_eq!(created.watched, SmartPlaylistWatched::Unwatched);
+        assert_eq!(created.min_play_count, Some(2));
+        assert_eq!(created.sort, SmartPlaylistSort::MostPlayed);
+        assert_eq!(created.limit, 25);
+        assert!(created.created_at > 0);
+        assert!(created.updated_at >= created.created_at);
+        assert_eq!(created.draft(), {
+            let mut expected = draft.clone();
+            expected.name = "Night Drive".into();
+            expected.query = "synth".into();
+            expected
+        });
+        assert_eq!(
+            db.list_custom_smart_playlists()
+                .unwrap()
+                .into_iter()
+                .map(|rule| rule.name)
+                .collect::<Vec<_>>(),
+            vec!["Night Drive"]
+        );
+        assert_eq!(
+            db.custom_smart_playlist_by_name("Night Drive")
+                .unwrap()
+                .unwrap()
+                .id,
+            created.id
+        );
+        assert!(
+            db.custom_smart_playlist_by_name("night drive")
+                .unwrap()
+                .is_none()
+        );
+        assert!(db.custom_smart_playlist(created.id).unwrap().is_some());
+        assert!(db.custom_smart_playlist(9_999).unwrap().is_none());
+
+        // Duplicate names (after trimming) are rejected on create and update.
+        let duplicate = CustomSmartPlaylistDraft {
+            name: " Night Drive ".into(),
+            ..CustomSmartPlaylistDraft::default()
+        };
+        assert!(matches!(
+            db.create_custom_smart_playlist(&duplicate),
+            Err(CoreError::InvalidInput(_))
+        ));
+        let second = db
+            .create_custom_smart_playlist(&CustomSmartPlaylistDraft {
+                name: "Second".into(),
+                ..CustomSmartPlaylistDraft::default()
+            })
+            .unwrap();
+        let rename = CustomSmartPlaylistDraft {
+            name: "Night Drive".into(),
+            ..CustomSmartPlaylistDraft::default()
+        };
+        assert!(matches!(
+            db.update_custom_smart_playlist(second.id, &rename),
+            Err(CoreError::InvalidInput(_))
+        ));
+
+        // Update validates input, reports missing ids and persists fields.
+        let blank = CustomSmartPlaylistDraft {
+            name: "  ".into(),
+            ..CustomSmartPlaylistDraft::default()
+        };
+        assert!(matches!(
+            db.update_custom_smart_playlist(created.id, &blank),
+            Err(CoreError::InvalidInput(_))
+        ));
+        let bad_limit = CustomSmartPlaylistDraft {
+            name: "Night Drive".into(),
+            limit: 0,
+            ..CustomSmartPlaylistDraft::default()
+        };
+        assert!(matches!(
+            db.update_custom_smart_playlist(created.id, &bad_limit),
+            Err(CoreError::InvalidInput(_))
+        ));
+        assert!(
+            !db.update_custom_smart_playlist(
+                9_999,
+                &CustomSmartPlaylistDraft {
+                    name: "Missing".into(),
+                    ..CustomSmartPlaylistDraft::default()
+                }
+            )
+            .unwrap()
+        );
+        let updated_draft = CustomSmartPlaylistDraft {
+            name: "Early Morning".into(),
+            media_kind: SmartPlaylistMediaKind::Video,
+            query: "   ".into(),
+            watched: SmartPlaylistWatched::Watched,
+            min_play_count: None,
+            sort: SmartPlaylistSort::Duration,
+            limit: 1,
+        };
+        assert!(
+            db.update_custom_smart_playlist(created.id, &updated_draft)
+                .unwrap()
+        );
+        let updated = db.custom_smart_playlist(created.id).unwrap().unwrap();
+        assert_eq!(updated.name, "Early Morning");
+        assert_eq!(updated.media_kind, SmartPlaylistMediaKind::Video);
+        assert_eq!(updated.query, "");
+        assert_eq!(updated.watched, SmartPlaylistWatched::Watched);
+        assert_eq!(updated.min_play_count, None);
+        assert_eq!(updated.sort, SmartPlaylistSort::Duration);
+        assert_eq!(updated.limit, 1);
+        assert!(updated.updated_at >= created.updated_at);
+
+        // SQL metacharacters are stored and matched literally as parameters.
+        let injection_name = "x'); DROP TABLE library_items; --";
+        let injection = db
+            .create_custom_smart_playlist(&CustomSmartPlaylistDraft {
+                name: injection_name.into(),
+                query: "' OR '1'='1".into(),
+                ..CustomSmartPlaylistDraft::default()
+            })
+            .unwrap();
+        assert_eq!(injection.name, injection_name);
+        assert!(matches!(
+            db.create_custom_smart_playlist(&CustomSmartPlaylistDraft {
+                name: injection_name.into(),
+                ..CustomSmartPlaylistDraft::default()
+            }),
+            Err(CoreError::InvalidInput(_))
+        ));
+        assert_eq!(
+            db.custom_smart_playlist_by_name(injection_name)
+                .unwrap()
+                .unwrap()
+                .id,
+            injection.id
+        );
+        assert!(
+            db.query_custom_smart_playlist(&injection)
+                .unwrap()
+                .is_empty()
+        );
+        // Both tables still exist and work after the injection-style name.
+        assert!(db.list_library_items(None, "", 10).unwrap().is_empty());
+        assert_eq!(db.list_custom_smart_playlists().unwrap().len(), 3);
+
+        assert!(db.delete_custom_smart_playlist(injection.id).unwrap());
+        assert!(!db.delete_custom_smart_playlist(injection.id).unwrap());
+        assert!(db.delete_custom_smart_playlist(second.id).unwrap());
+        assert!(db.delete_custom_smart_playlist(created.id).unwrap());
+        assert!(db.list_custom_smart_playlists().unwrap().is_empty());
+    }
+
+    #[test]
+    fn custom_smart_playlist_rules_filter_sort_and_escape_like_wildcards() {
+        let db = LibraryDb::open_in_memory().unwrap();
+        let folder = db.add_library_folder("/media/rules").unwrap();
+        let make_item = |uri: &str,
+                         title: &str,
+                         artist: &str,
+                         album: &str,
+                         kind: MediaKind,
+                         duration: Option<f64>| {
+            let mut item = scanned_item(uri, title, kind);
+            item.artist = Some(artist.into());
+            item.album = Some(album.into());
+            item.duration_secs = duration;
+            item
+        };
+        let items = vec![
+            make_item(
+                "/media/rules/song-100pct.flac",
+                "100% Pure",
+                "Alpha",
+                "Gold",
+                MediaKind::Audio,
+                Some(180.0),
+            ),
+            make_item(
+                "/media/rules/under_score.flac",
+                "Under_Score",
+                "Beta",
+                "Silver",
+                MediaKind::Audio,
+                Some(90.0),
+            ),
+            make_item(
+                "/media/rules/video-one.mp4",
+                "Ocean Video",
+                "Gamma",
+                "Blue",
+                MediaKind::Video,
+                Some(300.0),
+            ),
+            make_item(
+                "/media/rules/video-two.mp4",
+                "Ocean Sequel",
+                "Alpha",
+                "Blue",
+                MediaKind::Video,
+                Some(60.0),
+            ),
+            make_item(
+                "/media/rules/video-three.mp4",
+                "Mountain",
+                "Delta",
+                "Green",
+                MediaKind::Video,
+                Some(500.0),
+            ),
+            make_item(
+                "/media/rules/video-1000.mp4",
+                "1000 Points",
+                "Gamma",
+                "Blue",
+                MediaKind::Video,
+                Some(120.0),
+            ),
+            make_item(
+                "/media/rules/video-undone.mp4",
+                "Under Score",
+                "Beta",
+                "Blue",
+                MediaKind::Video,
+                Some(240.0),
+            ),
+            make_item(
+                "/media/rules/video-nodur.mp4",
+                "No Duration",
+                "Gamma",
+                "Green",
+                MediaKind::Video,
+                None,
+            ),
+        ];
+        db.sync_folder_items(folder.id, &items).unwrap();
+        for (uri, added_at) in [
+            ("/media/rules/song-100pct.flac", 100_i64),
+            ("/media/rules/under_score.flac", 200),
+            ("/media/rules/video-one.mp4", 300),
+            ("/media/rules/video-two.mp4", 400),
+            ("/media/rules/video-three.mp4", 500),
+            ("/media/rules/video-1000.mp4", 600),
+            ("/media/rules/video-undone.mp4", 700),
+            ("/media/rules/video-nodur.mp4", 800),
+        ] {
+            db.conn
+                .execute(
+                    "UPDATE library_items SET added_at = ?2 WHERE uri = ?1",
+                    params![uri, added_at],
+                )
+                .unwrap();
+        }
+
+        for _ in 0..5 {
+            db.record_play("/media/rules/song-100pct.flac", "100% Pure", 180.0)
+                .unwrap();
+        }
+        for _ in 0..3 {
+            db.record_play("/media/rules/video-two.mp4", "Ocean Sequel", 60.0)
+                .unwrap();
+        }
+        db.save_position(
+            "/media/rules/video-two.mp4",
+            "Ocean Sequel",
+            10.0,
+            60.0,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        db.record_play("/media/rules/video-one.mp4", "Ocean Video", 300.0)
+            .unwrap();
+        db.save_position_with_watched(
+            "/media/rules/video-one.mp4",
+            "Ocean Video",
+            300.0,
+            300.0,
+            None,
+            None,
+            None,
+            true,
+        )
+        .unwrap();
+        db.save_position_with_watched(
+            "/media/rules/video-three.mp4",
+            "Mountain",
+            480.0,
+            500.0,
+            None,
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+        for (uri, updated_at) in [
+            ("/media/rules/song-100pct.flac", 5_000_i64),
+            ("/media/rules/video-two.mp4", 3_000),
+            ("/media/rules/video-one.mp4", 2_000),
+            ("/media/rules/video-three.mp4", 1_000),
+        ] {
+            db.conn
+                .execute(
+                    "UPDATE playback_history SET updated_at = ?2 WHERE uri = ?1",
+                    params![uri, updated_at],
+                )
+                .unwrap();
+        }
+
+        let titles_for = |draft: &CustomSmartPlaylistDraft| {
+            let rule = db.create_custom_smart_playlist(draft).unwrap();
+            let titles = db
+                .custom_smart_playlist_items(rule.id)
+                .unwrap()
+                .into_iter()
+                .map(|item| item.title)
+                .collect::<Vec<_>>();
+            db.delete_custom_smart_playlist(rule.id).unwrap();
+            titles
+        };
+        let rule = |name: &str| CustomSmartPlaylistDraft {
+            name: name.into(),
+            ..CustomSmartPlaylistDraft::default()
+        };
+
+        // Default rule: all items, recently added first, capped at 50.
+        let all = titles_for(&rule("All Recent"));
+        assert_eq!(all.len(), 8);
+        assert_eq!(all.first().map(String::as_str), Some("No Duration"));
+        assert_eq!(all.last().map(String::as_str), Some("100% Pure"));
+
+        // Media kind, query (title/artist/album/URI) and watched filters.
+        assert_eq!(
+            titles_for(&CustomSmartPlaylistDraft {
+                media_kind: SmartPlaylistMediaKind::Audio,
+                ..rule("Audio Only")
+            }),
+            vec!["Under_Score", "100% Pure"]
+        );
+        assert_eq!(
+            titles_for(&CustomSmartPlaylistDraft {
+                media_kind: SmartPlaylistMediaKind::Video,
+                sort: SmartPlaylistSort::Title,
+                ..rule("Video Only")
+            }),
+            vec![
+                "1000 Points",
+                "Mountain",
+                "No Duration",
+                "Ocean Sequel",
+                "Ocean Video",
+                "Under Score"
+            ]
+        );
+        assert_eq!(
+            titles_for(&CustomSmartPlaylistDraft {
+                query: "OCEAN".into(),
+                ..rule("Ocean")
+            }),
+            vec!["Ocean Sequel", "Ocean Video"]
+        );
+        assert_eq!(
+            titles_for(&CustomSmartPlaylistDraft {
+                query: "alpha".into(),
+                sort: SmartPlaylistSort::Title,
+                ..rule("Alpha")
+            }),
+            vec!["100% Pure", "Ocean Sequel"]
+        );
+        assert_eq!(
+            titles_for(&CustomSmartPlaylistDraft {
+                query: "blue".into(),
+                media_kind: SmartPlaylistMediaKind::Audio,
+                ..rule("Blue Audio")
+            }),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            titles_for(&CustomSmartPlaylistDraft {
+                query: "blue".into(),
+                sort: SmartPlaylistSort::Title,
+                ..rule("Blue")
+            }),
+            vec!["1000 Points", "Ocean Sequel", "Ocean Video", "Under Score"]
+        );
+        assert_eq!(
+            titles_for(&CustomSmartPlaylistDraft {
+                query: "VIDEO-THREE.MP4".into(),
+                ..rule("Uri Search")
+            }),
+            vec!["Mountain"]
+        );
+        assert_eq!(
+            titles_for(&CustomSmartPlaylistDraft {
+                watched: SmartPlaylistWatched::Watched,
+                ..rule("Watched")
+            }),
+            vec!["Mountain", "Ocean Video"]
+        );
+        assert_eq!(
+            titles_for(&CustomSmartPlaylistDraft {
+                media_kind: SmartPlaylistMediaKind::Video,
+                watched: SmartPlaylistWatched::Unwatched,
+                sort: SmartPlaylistSort::Title,
+                ..rule("Unwatched Videos")
+            }),
+            vec!["1000 Points", "No Duration", "Ocean Sequel", "Under Score"]
+        );
+        assert_eq!(
+            titles_for(&CustomSmartPlaylistDraft {
+                query: "ocean".into(),
+                watched: SmartPlaylistWatched::Unwatched,
+                ..rule("Unwatched Ocean")
+            }),
+            vec!["Ocean Sequel"]
+        );
+
+        // `%` and `_` are escaped as literals, and quotes are parameterized.
+        assert_eq!(
+            titles_for(&CustomSmartPlaylistDraft {
+                query: "100%".into(),
+                ..rule("Percent")
+            }),
+            vec!["100% Pure"]
+        );
+        assert_eq!(
+            titles_for(&CustomSmartPlaylistDraft {
+                query: "_".into(),
+                ..rule("Underscore")
+            }),
+            vec!["Under_Score"]
+        );
+        assert_eq!(
+            titles_for(&CustomSmartPlaylistDraft {
+                query: "' OR '1'='1".into(),
+                ..rule("Injection")
+            }),
+            Vec::<String>::new()
+        );
+
+        // Minimum play count and Most Played ordering.
+        assert_eq!(
+            titles_for(&CustomSmartPlaylistDraft {
+                min_play_count: Some(3),
+                sort: SmartPlaylistSort::MostPlayed,
+                ..rule("Played 3+")
+            }),
+            vec!["100% Pure", "Ocean Sequel"]
+        );
+        assert_eq!(
+            titles_for(&CustomSmartPlaylistDraft {
+                min_play_count: Some(1),
+                sort: SmartPlaylistSort::MostPlayed,
+                ..rule("Played")
+            }),
+            vec!["100% Pure", "Ocean Sequel", "Ocean Video", "Mountain"]
+        );
+
+        // Title/duration sorts and bounded limit.
+        assert_eq!(
+            titles_for(&CustomSmartPlaylistDraft {
+                sort: SmartPlaylistSort::Title,
+                limit: 2,
+                ..rule("Limited")
+            }),
+            vec!["100% Pure", "1000 Points"]
+        );
+        let duration_sorted = titles_for(&CustomSmartPlaylistDraft {
+            sort: SmartPlaylistSort::Duration,
+            ..rule("Duration")
+        });
+        assert_eq!(
+            duration_sorted.first().map(String::as_str),
+            Some("Mountain")
+        );
+        assert_eq!(
+            duration_sorted.last().map(String::as_str),
+            Some("No Duration")
+        );
+        assert_eq!(
+            duration_sorted,
+            vec![
+                "Mountain",
+                "Ocean Video",
+                "Under Score",
+                "100% Pure",
+                "1000 Points",
+                "Under_Score",
+                "Ocean Sequel",
+                "No Duration"
+            ]
+        );
+        assert_eq!(
+            titles_for(&CustomSmartPlaylistDraft {
+                limit: 500,
+                ..rule("Max Limit")
+            })
+            .len(),
+            8
         );
     }
 }

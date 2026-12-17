@@ -4,7 +4,8 @@
 use lumina_core::{
     AspectRatio, AudioNormalization, BookmarkExportFormat, ChapterSkipKind, DanmakuRegion,
     DeinterlaceMode, ExportFormat, HwDecMode, Language, OsdMessage, QueueSortBy, RepeatMode,
-    SkipChapterMode, StreamQuality, ToneMappingMode, VideoCropMode, format_speed,
+    SkipChapterMode, SmartPlaylistMediaKind, SmartPlaylistSort, SmartPlaylistWatched,
+    StreamQuality, ToneMappingMode, VideoCropMode, format_speed,
 };
 
 /// Resolved display locale.
@@ -354,6 +355,31 @@ catalog! {
     SmartPlaylistUnwatchedVideos => "Unwatched Videos", "未观看视频";
     SmartPlaylistInProgress => "In Progress", "进行中";
     SmartPlaylistEmpty => "No matching items", "没有匹配的项目";
+    SmartPlaylistNew => "New Smart Playlist", "新建智能播放列表";
+    SmartPlaylistEditTitle => "Edit Smart Playlist", "编辑智能播放列表";
+    SmartPlaylistCreateHint => "Filter the library with dynamic rules.", "使用动态规则筛选媒体库。";
+    SmartPlaylistEditHint => "Update the rules for this smart playlist.", "更新此智能播放列表的规则。";
+    SmartPlaylistNamePlaceholder => "Smart playlist name", "智能播放列表名称";
+    SmartPlaylistQueryLabel => "Search query", "搜索关键词";
+    SmartPlaylistQueryPlaceholder => "Search title, artist, album or URI", "搜索标题、艺术家、专辑或 URI";
+    SmartPlaylistMediaKindLabel => "Media kind", "媒体类型";
+    SmartPlaylistMediaAny => "Any", "任意";
+    SmartPlaylistMediaVideo => "Video", "视频";
+    SmartPlaylistMediaAudio => "Audio", "音频";
+    SmartPlaylistWatchedLabel => "Watched state", "观看状态";
+    SmartPlaylistWatchedAny => "Any", "任意";
+    SmartPlaylistWatchedWatched => "Watched", "已观看";
+    SmartPlaylistWatchedUnwatched => "Unwatched", "未观看";
+    SmartPlaylistSortLabel => "Sort", "排序";
+    SmartPlaylistSortRecentlyAdded => "Recently Added", "最近添加";
+    SmartPlaylistSortMostPlayed => "Most Played", "播放最多";
+    SmartPlaylistSortTitle => "Title", "标题";
+    SmartPlaylistSortDuration => "Duration", "时长";
+    SmartPlaylistLimitLabel => "Item limit (1–500)", "项目上限（1–500）";
+    SmartPlaylistMinPlayCountLabel => "Minimum play count (optional)", "最少播放次数（可选）";
+    SmartPlaylistMinPlayCountPlaceholder => "Any", "不限";
+    SmartPlaylistNameEmpty => "Smart playlist name cannot be empty", "智能播放列表名称不能为空";
+    SmartPlaylistInvalidMinPlayCount => "Minimum play count must be a whole number", "最少播放次数必须是整数";
     EmptyPlaylist => "Empty playlist", "空播放列表";
     ItemCountOne => "{0} item", "{0} 个项目";
     ItemCountMany => "{0} items", "{0} 个项目";
@@ -1150,6 +1176,16 @@ catalog! {
     OsdPlaylistUpdateFailed => "Failed to update playlist: {0}", "更新播放列表失败：{0}";
     OsdPlaylistEmpty => "Playlist is empty", "播放列表为空";
     OsdSmartPlaylistEmpty => "Smart playlist is empty", "智能播放列表为空";
+    OsdSmartPlaylistNameEmpty => "Smart playlist name cannot be empty", "智能播放列表名称不能为空";
+    OsdSmartPlaylistAlreadyExists => "Smart playlist already exists: {0}", "智能播放列表已存在：{0}";
+    OsdSmartPlaylistInvalidLimit => "Smart playlist limit must be between 1 and 500", "智能播放列表数量限制必须在 1 到 500 之间";
+    OsdSmartPlaylistCreated => "Smart playlist created: {0}", "已创建智能播放列表：{0}";
+    OsdSmartPlaylistUpdated => "Smart playlist updated: {0}", "已更新智能播放列表：{0}";
+    OsdSmartPlaylistCreateFailed => "Failed to create smart playlist: {0}", "创建智能播放列表失败：{0}";
+    OsdSmartPlaylistUpdateFailed => "Failed to update smart playlist: {0}", "更新智能播放列表失败：{0}";
+    OsdSmartPlaylistDeleted => "Smart playlist deleted", "已删除智能播放列表";
+    OsdSmartPlaylistNotFound => "Smart playlist not found", "未找到智能播放列表";
+    OsdSmartPlaylistDeleteFailed => "Failed to delete smart playlist: {0}", "删除智能播放列表失败：{0}";
     OsdStreamQuality => "Stream quality: {0}", "串流画质：{0}";
     OsdPlaylistItemNotFound => "Playlist item not found", "未找到播放列表项目";
     OsdPlaylistLoaded => "Loaded playlist", "已加载播放列表";
@@ -1511,6 +1547,34 @@ pub fn visualizer_mode_label(locale: Locale, mode: lumina_core::VisualizerMode) 
     }
 }
 
+/// Localized media-kind filter label for custom smart playlists.
+pub fn smart_playlist_media_label(locale: Locale, kind: SmartPlaylistMediaKind) -> &'static str {
+    match kind {
+        SmartPlaylistMediaKind::Any => translate(locale, Key::SmartPlaylistMediaAny),
+        SmartPlaylistMediaKind::Video => translate(locale, Key::SmartPlaylistMediaVideo),
+        SmartPlaylistMediaKind::Audio => translate(locale, Key::SmartPlaylistMediaAudio),
+    }
+}
+
+/// Localized watched-state filter label for custom smart playlists.
+pub fn smart_playlist_watched_label(locale: Locale, watched: SmartPlaylistWatched) -> &'static str {
+    match watched {
+        SmartPlaylistWatched::Any => translate(locale, Key::SmartPlaylistWatchedAny),
+        SmartPlaylistWatched::Watched => translate(locale, Key::SmartPlaylistWatchedWatched),
+        SmartPlaylistWatched::Unwatched => translate(locale, Key::SmartPlaylistWatchedUnwatched),
+    }
+}
+
+/// Localized sort-order label for custom smart playlists.
+pub fn smart_playlist_sort_label(locale: Locale, sort: SmartPlaylistSort) -> &'static str {
+    match sort {
+        SmartPlaylistSort::RecentlyAdded => translate(locale, Key::SmartPlaylistSortRecentlyAdded),
+        SmartPlaylistSort::MostPlayed => translate(locale, Key::SmartPlaylistSortMostPlayed),
+        SmartPlaylistSort::Title => translate(locale, Key::SmartPlaylistSortTitle),
+        SmartPlaylistSort::Duration => translate(locale, Key::SmartPlaylistSortDuration),
+    }
+}
+
 fn on_off_state(locale: Locale, enabled: bool) -> &'static str {
     translate(locale, if enabled { Key::OsdOn } else { Key::OsdOff })
 }
@@ -1806,6 +1870,18 @@ pub fn format_osd(locale: Locale, message: &OsdMessage) -> String {
         PlaylistUpdateFailed(error) => locale.fmt(Key::OsdPlaylistUpdateFailed, &[error]),
         PlaylistEmpty => translate(locale, Key::OsdPlaylistEmpty).to_string(),
         SmartPlaylistEmpty => translate(locale, Key::OsdSmartPlaylistEmpty).to_string(),
+        SmartPlaylistNameEmpty => translate(locale, Key::OsdSmartPlaylistNameEmpty).to_string(),
+        SmartPlaylistAlreadyExists(name) => locale.fmt(Key::OsdSmartPlaylistAlreadyExists, &[name]),
+        SmartPlaylistInvalidLimit => {
+            translate(locale, Key::OsdSmartPlaylistInvalidLimit).to_string()
+        }
+        SmartPlaylistCreated(name) => locale.fmt(Key::OsdSmartPlaylistCreated, &[name]),
+        SmartPlaylistUpdated(name) => locale.fmt(Key::OsdSmartPlaylistUpdated, &[name]),
+        SmartPlaylistCreateFailed(error) => locale.fmt(Key::OsdSmartPlaylistCreateFailed, &[error]),
+        SmartPlaylistUpdateFailed(error) => locale.fmt(Key::OsdSmartPlaylistUpdateFailed, &[error]),
+        SmartPlaylistDeleted => translate(locale, Key::OsdSmartPlaylistDeleted).to_string(),
+        SmartPlaylistNotFound => translate(locale, Key::OsdSmartPlaylistNotFound).to_string(),
+        SmartPlaylistDeleteFailed(error) => locale.fmt(Key::OsdSmartPlaylistDeleteFailed, &[error]),
         PlaylistItemNotFound => translate(locale, Key::OsdPlaylistItemNotFound).to_string(),
         PlaylistLoaded => translate(locale, Key::OsdPlaylistLoaded).to_string(),
         PlaylistRenamed(name) => locale.fmt(Key::OsdPlaylistRenamed, &[name]),
@@ -2000,6 +2076,73 @@ mod tests {
             format_osd(Locale::ZhCn, &OsdMessage::SmartPlaylistEmpty),
             "智能播放列表为空"
         );
+    }
+
+    #[test]
+    fn custom_smart_playlist_labels_and_osd_are_localized() {
+        for kind in SmartPlaylistMediaKind::ALL {
+            let en = smart_playlist_media_label(Locale::En, kind);
+            let zh = smart_playlist_media_label(Locale::ZhCn, kind);
+            assert!(!en.trim().is_empty());
+            assert!(!zh.trim().is_empty());
+            assert_ne!(en, zh, "{kind:?} media label should be localized");
+        }
+        for watched in SmartPlaylistWatched::ALL {
+            let en = smart_playlist_watched_label(Locale::En, watched);
+            let zh = smart_playlist_watched_label(Locale::ZhCn, watched);
+            assert!(!en.trim().is_empty());
+            assert!(!zh.trim().is_empty());
+            assert_ne!(en, zh, "{watched:?} watched label should be localized");
+        }
+        for sort in SmartPlaylistSort::ALL {
+            let en = smart_playlist_sort_label(Locale::En, sort);
+            let zh = smart_playlist_sort_label(Locale::ZhCn, sort);
+            assert!(!en.trim().is_empty());
+            assert!(!zh.trim().is_empty());
+            assert_ne!(en, zh, "{sort:?} sort label should be localized");
+        }
+        for key in [
+            Key::SmartPlaylistNew,
+            Key::SmartPlaylistEditTitle,
+            Key::SmartPlaylistCreateHint,
+            Key::SmartPlaylistEditHint,
+            Key::SmartPlaylistNamePlaceholder,
+            Key::SmartPlaylistQueryLabel,
+            Key::SmartPlaylistQueryPlaceholder,
+            Key::SmartPlaylistMediaKindLabel,
+            Key::SmartPlaylistWatchedLabel,
+            Key::SmartPlaylistSortLabel,
+            Key::SmartPlaylistLimitLabel,
+            Key::SmartPlaylistMinPlayCountLabel,
+            Key::SmartPlaylistMinPlayCountPlaceholder,
+            Key::SmartPlaylistNameEmpty,
+            Key::SmartPlaylistInvalidMinPlayCount,
+        ] {
+            let en = translate(Locale::En, key);
+            let zh = translate(Locale::ZhCn, key);
+            assert!(!en.trim().is_empty(), "{key:?}");
+            assert!(!zh.trim().is_empty(), "{key:?}");
+            assert_ne!(en, zh, "{key:?} should be localized");
+        }
+        for message in [
+            OsdMessage::SmartPlaylistNameEmpty,
+            OsdMessage::SmartPlaylistAlreadyExists("Road".into()),
+            OsdMessage::SmartPlaylistInvalidLimit,
+            OsdMessage::SmartPlaylistCreated("Road".into()),
+            OsdMessage::SmartPlaylistUpdated("Road".into()),
+            OsdMessage::SmartPlaylistCreateFailed("boom".into()),
+            OsdMessage::SmartPlaylistUpdateFailed("boom".into()),
+            OsdMessage::SmartPlaylistDeleted,
+            OsdMessage::SmartPlaylistNotFound,
+            OsdMessage::SmartPlaylistDeleteFailed("boom".into()),
+        ] {
+            let en = format_osd(Locale::En, &message);
+            let zh = format_osd(Locale::ZhCn, &message);
+            assert!(!en.trim().is_empty(), "{message:?}");
+            assert!(!zh.trim().is_empty(), "{message:?}");
+            assert_ne!(en, zh, "{message:?} should be localized");
+            assert!(!en.contains('{') && !zh.contains('{'), "{en} / {zh}");
+        }
     }
 
     #[test]

@@ -1,5 +1,10 @@
 use super::*;
 
+use lumina_core::{
+    CUSTOM_SMART_PLAYLIST_MAX_LIMIT, CUSTOM_SMART_PLAYLIST_MIN_LIMIT, CustomSmartPlaylist,
+    CustomSmartPlaylistDraft, SmartPlaylistMediaKind, SmartPlaylistSort, SmartPlaylistWatched,
+};
+
 /// Format a byte count as a compact human-readable file size.
 pub(crate) fn format_file_size(bytes: u64) -> String {
     const KIB: f64 = 1024.0;
@@ -855,6 +860,309 @@ pub(crate) fn render_playlist_name(
     modal_shell(title, Some(hint), 460.0, None, body, footer, palette)
 }
 
+/// User-input validation error in the custom smart playlist create/edit form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CustomSmartPlaylistFormError {
+    EmptyName,
+    InvalidLimit,
+    InvalidMinPlayCount,
+}
+
+impl CustomSmartPlaylistFormError {
+    pub(crate) fn message_key(self) -> Key {
+        match self {
+            Self::EmptyName => Key::SmartPlaylistNameEmpty,
+            Self::InvalidLimit => Key::OsdSmartPlaylistInvalidLimit,
+            Self::InvalidMinPlayCount => Key::SmartPlaylistInvalidMinPlayCount,
+        }
+    }
+}
+
+/// Validate raw modal field values into a normalized rule draft.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_custom_smart_playlist_draft(
+    name: &str,
+    query: &str,
+    media_kind: SmartPlaylistMediaKind,
+    watched: SmartPlaylistWatched,
+    sort: SmartPlaylistSort,
+    min_play_count: &str,
+    limit: &str,
+) -> Result<CustomSmartPlaylistDraft, CustomSmartPlaylistFormError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(CustomSmartPlaylistFormError::EmptyName);
+    }
+    let limit = limit
+        .trim()
+        .parse::<u32>()
+        .map_err(|_| CustomSmartPlaylistFormError::InvalidLimit)?;
+    if !(CUSTOM_SMART_PLAYLIST_MIN_LIMIT..=CUSTOM_SMART_PLAYLIST_MAX_LIMIT).contains(&limit) {
+        return Err(CustomSmartPlaylistFormError::InvalidLimit);
+    }
+    let min_play_count = {
+        let trimmed = min_play_count.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(
+                trimmed
+                    .parse::<u32>()
+                    .map_err(|_| CustomSmartPlaylistFormError::InvalidMinPlayCount)?,
+            )
+        }
+    };
+    Ok(CustomSmartPlaylistDraft {
+        name: name.to_string(),
+        media_kind,
+        query: query.trim().to_string(),
+        watched,
+        min_play_count,
+        sort,
+        limit,
+    })
+}
+
+fn smart_playlist_form_field(label: &str, control: AnyElement) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .child(
+            div()
+                .text_size(px(11.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(TEXT_MUTED)
+                .child(label.to_string()),
+        )
+        .child(control)
+        .into_any_element()
+}
+
+pub(crate) fn render_custom_smart_playlist(
+    modal: &CustomSmartPlaylistModal,
+    locale: Locale,
+    palette: UiPalette,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    let editing = modal.editing_id.is_some();
+    let title = i18n::translate(
+        locale,
+        if editing {
+            Key::SmartPlaylistEditTitle
+        } else {
+            Key::SmartPlaylistNew
+        },
+    );
+    let hint = i18n::translate(
+        locale,
+        if editing {
+            Key::SmartPlaylistEditHint
+        } else {
+            Key::SmartPlaylistCreateHint
+        },
+    );
+    let confirm_label = i18n::translate(locale, if editing { Key::Save } else { Key::Create });
+
+    let media_buttons = SmartPlaylistMediaKind::ALL
+        .into_iter()
+        .enumerate()
+        .map(|(index, kind)| {
+            let selected = modal.media_kind == kind;
+            choice_button(
+                ("smart-playlist-media", index),
+                i18n::smart_playlist_media_label(locale, kind),
+                selected,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                if let Some(Modal::CustomSmartPlaylist(modal)) = &mut this.modal {
+                    modal.media_kind = kind;
+                }
+                cx.notify();
+            }))
+        })
+        .collect::<Vec<_>>();
+    let watched_buttons = SmartPlaylistWatched::ALL
+        .into_iter()
+        .enumerate()
+        .map(|(index, watched)| {
+            let selected = modal.watched == watched;
+            choice_button(
+                ("smart-playlist-watched", index),
+                i18n::smart_playlist_watched_label(locale, watched),
+                selected,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                if let Some(Modal::CustomSmartPlaylist(modal)) = &mut this.modal {
+                    modal.watched = watched;
+                }
+                cx.notify();
+            }))
+        })
+        .collect::<Vec<_>>();
+    let sort_buttons = SmartPlaylistSort::ALL
+        .into_iter()
+        .enumerate()
+        .map(|(index, sort)| {
+            let selected = modal.sort == sort;
+            choice_button(
+                ("smart-playlist-sort", index),
+                i18n::smart_playlist_sort_label(locale, sort),
+                selected,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                if let Some(Modal::CustomSmartPlaylist(modal)) = &mut this.modal {
+                    modal.sort = sort;
+                }
+                cx.notify();
+            }))
+        })
+        .collect::<Vec<_>>();
+
+    let body = div()
+        .id("custom-smart-playlist-form")
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .px(px(18.))
+        .pb(px(12.))
+        .child(smart_playlist_form_field(
+            i18n::translate(locale, Key::SmartPlaylistNamePlaceholder),
+            Input::new(&modal.name_input)
+                .w_full()
+                .cleanable(true)
+                .into_any_element(),
+        ))
+        .child(smart_playlist_form_field(
+            i18n::translate(locale, Key::SmartPlaylistQueryLabel),
+            Input::new(&modal.query_input)
+                .w_full()
+                .cleanable(true)
+                .into_any_element(),
+        ))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(TEXT_MUTED)
+                        .child(i18n::translate(locale, Key::SmartPlaylistMediaKindLabel)),
+                )
+                .child(div().flex().flex_row().gap(px(6.)).children(media_buttons)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(TEXT_MUTED)
+                        .child(i18n::translate(locale, Key::SmartPlaylistWatchedLabel)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(6.))
+                        .children(watched_buttons),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(TEXT_MUTED)
+                        .child(i18n::translate(locale, Key::SmartPlaylistSortLabel)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(6.))
+                        .children(sort_buttons),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .child(smart_playlist_form_field(
+                            i18n::translate(locale, Key::SmartPlaylistLimitLabel),
+                            Input::new(&modal.limit_input)
+                                .w_full()
+                                .cleanable(true)
+                                .into_any_element(),
+                        )),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .child(smart_playlist_form_field(
+                            i18n::translate(locale, Key::SmartPlaylistMinPlayCountLabel),
+                            Input::new(&modal.min_play_count_input)
+                                .w_full()
+                                .cleanable(true)
+                                .into_any_element(),
+                        )),
+                ),
+        )
+        .into_any_element();
+    let footer = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.))
+        .child(
+            modal_button(
+                "modal-smart-playlist-cancel",
+                i18n::translate(locale, Key::Cancel),
+                false,
+                palette,
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.close_modal(window, cx);
+            })),
+        )
+        .child(div().ml_auto())
+        .child(
+            modal_button("modal-smart-playlist-confirm", confirm_label, true, palette).on_click(
+                cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.submit_custom_smart_playlist(window, cx);
+                }),
+            ),
+        )
+        .into_any_element();
+    modal_shell(title, Some(hint), 560.0, None, body, footer, palette)
+}
+
 pub(crate) fn render_bookmark_label(
     modal: &BookmarkLabelModal,
     locale: Locale,
@@ -1009,6 +1317,90 @@ impl PlayerView {
             _subscription: subscription,
         }));
         input.update(cx, |state, cx| state.focus(window, cx));
+        cx.notify();
+    }
+
+    pub(crate) fn open_custom_smart_playlist_modal(
+        &mut self,
+        editing: Option<CustomSmartPlaylist>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_menu = None;
+        self.context_menu = None;
+        let locale = self.locale;
+        let editing_id = editing.as_ref().map(|rule| rule.id);
+        let draft = editing
+            .as_ref()
+            .map(CustomSmartPlaylist::draft)
+            .unwrap_or_default();
+        let default_name = draft.name;
+        let default_query = draft.query;
+        let default_limit = draft.limit.to_string();
+        let default_min_play_count = draft
+            .min_play_count
+            .map(|count| count.to_string())
+            .unwrap_or_default();
+        let media_kind = draft.media_kind;
+        let watched = draft.watched;
+        let sort = draft.sort;
+
+        let name_placeholder = i18n::translate(locale, Key::SmartPlaylistNamePlaceholder);
+        let name_input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder(name_placeholder);
+            if !default_name.is_empty() {
+                state = state.default_value(default_name);
+            }
+            state
+        });
+        let query_placeholder = i18n::translate(locale, Key::SmartPlaylistQueryPlaceholder);
+        let query_input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder(query_placeholder);
+            if !default_query.is_empty() {
+                state = state.default_value(default_query);
+            }
+            state
+        });
+        let min_play_count_placeholder =
+            i18n::translate(locale, Key::SmartPlaylistMinPlayCountPlaceholder);
+        let min_play_count_input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder(min_play_count_placeholder);
+            if !default_min_play_count.is_empty() {
+                state = state.default_value(default_min_play_count);
+            }
+            state
+        });
+        let limit_input = cx.new(|cx| InputState::new(window, cx).default_value(default_limit));
+        let inputs = [
+            name_input.clone(),
+            query_input.clone(),
+            min_play_count_input.clone(),
+            limit_input.clone(),
+        ];
+        let mut subscriptions = Vec::with_capacity(inputs.len());
+        for input in inputs {
+            subscriptions.push(cx.subscribe_in(
+                &input,
+                window,
+                |this, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        this.submit_custom_smart_playlist(window, cx);
+                    }
+                },
+            ));
+        }
+        self.modal = Some(Modal::CustomSmartPlaylist(CustomSmartPlaylistModal {
+            editing_id,
+            name_input: name_input.clone(),
+            query_input,
+            min_play_count_input,
+            limit_input,
+            media_kind,
+            watched,
+            sort,
+            _subscriptions: subscriptions,
+        }));
+        name_input.update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
     }
 
@@ -1235,6 +1627,49 @@ impl PlayerView {
         };
         self.apply_and_show(events, cx);
     }
+    pub(crate) fn submit_custom_smart_playlist(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Modal::CustomSmartPlaylist(modal)) = self.modal.as_ref() else {
+            return;
+        };
+        let editing_id = modal.editing_id;
+        let name = modal.name_input.read(cx).value().to_string();
+        let query = modal.query_input.read(cx).value().to_string();
+        let min_play_count = modal.min_play_count_input.read(cx).value().to_string();
+        let limit = modal.limit_input.read(cx).value().to_string();
+        let media_kind = modal.media_kind;
+        let watched = modal.watched;
+        let sort = modal.sort;
+        let draft = match build_custom_smart_playlist_draft(
+            &name,
+            &query,
+            media_kind,
+            watched,
+            sort,
+            &min_play_count,
+            &limit,
+        ) {
+            Ok(draft) => draft,
+            Err(err) => {
+                self.osd.show(
+                    i18n::translate(self.locale, err.message_key()),
+                    Instant::now(),
+                );
+                cx.notify();
+                return;
+            }
+        };
+        self.close_modal(window, cx);
+        let events = match editing_id {
+            Some(id) => self.controller.update_custom_smart_playlist(id, &draft),
+            None => self.controller.create_custom_smart_playlist(&draft),
+        };
+        self.apply_and_show(events, cx);
+    }
+
     pub(crate) fn open_media_info_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_menu = None;
         self.context_menu = None;
@@ -1631,5 +2066,115 @@ mod tests {
         assert_eq!(presets.len(), 2);
         assert_eq!(presets[1].name, "Bright");
         assert_eq!(presets[1].bands, [2.5; 10]);
+    }
+
+    #[test]
+    fn custom_smart_playlist_form_validates_and_builds_draft() {
+        let draft = build_custom_smart_playlist_draft(
+            "  Road Trip  ",
+            "  synth  ",
+            SmartPlaylistMediaKind::Audio,
+            SmartPlaylistWatched::Unwatched,
+            SmartPlaylistSort::MostPlayed,
+            "",
+            " 50 ",
+        )
+        .unwrap();
+        assert_eq!(draft.name, "Road Trip");
+        assert_eq!(draft.query, "synth");
+        assert_eq!(draft.media_kind, SmartPlaylistMediaKind::Audio);
+        assert_eq!(draft.watched, SmartPlaylistWatched::Unwatched);
+        assert_eq!(draft.sort, SmartPlaylistSort::MostPlayed);
+        assert_eq!(draft.min_play_count, None);
+        assert_eq!(draft.limit, 50);
+
+        let with_min = build_custom_smart_playlist_draft(
+            "Played",
+            "",
+            SmartPlaylistMediaKind::Video,
+            SmartPlaylistWatched::Watched,
+            SmartPlaylistSort::Duration,
+            " 3 ",
+            "77",
+        )
+        .unwrap();
+        assert_eq!(with_min.min_play_count, Some(3));
+        assert_eq!(with_min.limit, 77);
+        assert_eq!(with_min.query, "");
+        assert_eq!(with_min.name, "Played");
+
+        for blank in ["", "   ", "\t"] {
+            assert_eq!(
+                build_custom_smart_playlist_draft(
+                    blank,
+                    "q",
+                    SmartPlaylistMediaKind::Any,
+                    SmartPlaylistWatched::Any,
+                    SmartPlaylistSort::RecentlyAdded,
+                    "",
+                    "50",
+                ),
+                Err(CustomSmartPlaylistFormError::EmptyName)
+            );
+        }
+        for bad_limit in ["0", "1", "abc", "-1", "4294967296", ""] {
+            let expected = if bad_limit == "1" {
+                None
+            } else {
+                Some(CustomSmartPlaylistFormError::InvalidLimit)
+            };
+            let result = build_custom_smart_playlist_draft(
+                "Name",
+                "q",
+                SmartPlaylistMediaKind::Any,
+                SmartPlaylistWatched::Any,
+                SmartPlaylistSort::RecentlyAdded,
+                "",
+                bad_limit,
+            );
+            match expected {
+                Some(err) => assert_eq!(result, Err(err), "limit {bad_limit:?}"),
+                None => assert_eq!(result.unwrap().limit, 1),
+            }
+        }
+        for bad_limit in ["501", "999", "5000"] {
+            assert_eq!(
+                build_custom_smart_playlist_draft(
+                    "Name",
+                    "q",
+                    SmartPlaylistMediaKind::Any,
+                    SmartPlaylistWatched::Any,
+                    SmartPlaylistSort::RecentlyAdded,
+                    "",
+                    bad_limit,
+                ),
+                Err(CustomSmartPlaylistFormError::InvalidLimit)
+            );
+        }
+        for bad_min in ["-1", "abc", "1.5", "4294967296"] {
+            assert_eq!(
+                build_custom_smart_playlist_draft(
+                    "Name",
+                    "q",
+                    SmartPlaylistMediaKind::Any,
+                    SmartPlaylistWatched::Any,
+                    SmartPlaylistSort::RecentlyAdded,
+                    bad_min,
+                    "50",
+                ),
+                Err(CustomSmartPlaylistFormError::InvalidMinPlayCount)
+            );
+        }
+        for (err, zh_fragment) in [
+            (CustomSmartPlaylistFormError::EmptyName, "名称"),
+            (CustomSmartPlaylistFormError::InvalidLimit, "1 到 500"),
+            (CustomSmartPlaylistFormError::InvalidMinPlayCount, "整数"),
+        ] {
+            let en = i18n::translate(Locale::En, err.message_key());
+            let zh = i18n::translate(Locale::ZhCn, err.message_key());
+            assert!(!en.trim().is_empty());
+            assert!(zh.contains(zh_fragment), "{zh}");
+            assert_ne!(en, zh);
+        }
     }
 }
