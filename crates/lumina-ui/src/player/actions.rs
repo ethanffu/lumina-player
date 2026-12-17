@@ -86,6 +86,41 @@ pub(crate) fn apply_plain_lyrics_over_existing(existing: Option<&lumina_core::Ly
     !existing.is_some_and(|lyrics| lyrics.synced)
 }
 
+/// Result of a lyrics offset adjust/reset action.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum LyricsOffsetOutcome {
+    NoLyrics,
+    Unsynced,
+    Adjusted(f64),
+}
+
+/// Offset adjust/reset actions (toolbar, keyboard and command palette) only
+/// apply to synchronized lyrics; unsynced lyrics have no visible offset.
+pub(crate) fn adjust_synced_lyrics_offset(
+    lyrics: Option<&mut Lyrics>,
+    delta_secs: f64,
+) -> LyricsOffsetOutcome {
+    match lyrics {
+        None => LyricsOffsetOutcome::NoLyrics,
+        Some(lyrics) if !lyrics.synced => LyricsOffsetOutcome::Unsynced,
+        Some(lyrics) => {
+            lyrics.adjust_offset(delta_secs);
+            LyricsOffsetOutcome::Adjusted(lyrics.offset_secs)
+        }
+    }
+}
+
+pub(crate) fn reset_synced_lyrics_offset(lyrics: Option<&mut Lyrics>) -> LyricsOffsetOutcome {
+    match lyrics {
+        None => LyricsOffsetOutcome::NoLyrics,
+        Some(lyrics) if !lyrics.synced => LyricsOffsetOutcome::Unsynced,
+        Some(lyrics) => {
+            lyrics.reset_offset();
+            LyricsOffsetOutcome::Adjusted(lyrics.offset_secs)
+        }
+    }
+}
+
 fn preferred_online_lyrics_title(
     snapshot: &lumina_core::PlayerSnapshot,
     metadata_title: Option<&str>,
@@ -1197,39 +1232,53 @@ impl PlayerView {
     }
 
     pub(crate) fn action_adjust_lyrics_offset(&mut self, delta_secs: f64, cx: &mut Context<Self>) {
-        let Some(lyrics) = self.audio_lyrics.as_mut() else {
-            self.osd.show(
-                i18n::translate(self.locale, Key::NoLyricsAvailable),
-                Instant::now(),
-            );
-            self.controls_visible = true;
-            self.last_mouse_activity = Instant::now();
-            cx.notify();
-            return;
-        };
-        lyrics.adjust_offset(delta_secs);
-        let offset = lyrics.offset_secs;
-        self.last_lyric_index = None;
-        let message = self
-            .locale
-            .fmt(Key::LyricsOffsetChanged, &[&format!("{offset:+.1}s")]);
-        self.osd.show(message, Instant::now());
+        match adjust_synced_lyrics_offset(self.audio_lyrics.as_mut(), delta_secs) {
+            LyricsOffsetOutcome::NoLyrics => {
+                self.osd.show(
+                    i18n::translate(self.locale, Key::NoLyricsAvailable),
+                    Instant::now(),
+                );
+            }
+            LyricsOffsetOutcome::Unsynced => {
+                self.osd.show(
+                    i18n::translate(self.locale, Key::LyricsUnsynced),
+                    Instant::now(),
+                );
+            }
+            LyricsOffsetOutcome::Adjusted(offset) => {
+                self.last_lyric_index = None;
+                let message = self
+                    .locale
+                    .fmt(Key::LyricsOffsetChanged, &[&format!("{offset:+.1}s")]);
+                self.osd.show(message, Instant::now());
+            }
+        }
         self.controls_visible = true;
         self.last_mouse_activity = Instant::now();
         cx.notify();
     }
 
     pub(crate) fn action_reset_lyrics_offset(&mut self, cx: &mut Context<Self>) {
-        let Some(lyrics) = self.audio_lyrics.as_mut() else {
-            return;
-        };
-        lyrics.reset_offset();
-        self.last_lyric_index = None;
-        let message = self.locale.fmt(Key::LyricsOffsetChanged, &["0.0s"]);
-        self.osd.show(message, Instant::now());
-        self.controls_visible = true;
-        self.last_mouse_activity = Instant::now();
-        cx.notify();
+        match reset_synced_lyrics_offset(self.audio_lyrics.as_mut()) {
+            LyricsOffsetOutcome::NoLyrics => {}
+            LyricsOffsetOutcome::Unsynced => {
+                self.osd.show(
+                    i18n::translate(self.locale, Key::LyricsUnsynced),
+                    Instant::now(),
+                );
+                self.controls_visible = true;
+                self.last_mouse_activity = Instant::now();
+                cx.notify();
+            }
+            LyricsOffsetOutcome::Adjusted(_) => {
+                self.last_lyric_index = None;
+                let message = self.locale.fmt(Key::LyricsOffsetChanged, &["0.0s"]);
+                self.osd.show(message, Instant::now());
+                self.controls_visible = true;
+                self.last_mouse_activity = Instant::now();
+                cx.notify();
+            }
+        }
     }
 
     pub(crate) fn action_save_lyrics_offset(&mut self, cx: &mut Context<Self>) {
@@ -2025,5 +2074,62 @@ mod tests {
             is_synced: true,
         };
         assert!(fetched_lyrics_for_display(&mismatch).is_err());
+    }
+
+    #[test]
+    fn lyrics_offset_actions_ignore_unsynced_and_update_synced_lyrics() {
+        fn lyrics(synced: bool, offset_secs: f64) -> Lyrics {
+            Lyrics {
+                lines: vec![lumina_core::LyricLine {
+                    time_secs: 1.0,
+                    text: "line".into(),
+                    translation: None,
+                }],
+                offset_secs,
+                synced,
+                source: lumina_core::LyricsSource::SidecarFile,
+                source_path: None,
+            }
+        }
+
+        // Keyboard (`Alt+[`/`Alt+]`) and command-palette offset shortcuts route
+        // through `action_adjust_lyrics_offset`, which uses these guards.
+        assert_eq!(
+            adjust_synced_lyrics_offset(None, 0.5),
+            LyricsOffsetOutcome::NoLyrics
+        );
+        assert_eq!(
+            reset_synced_lyrics_offset(None),
+            LyricsOffsetOutcome::NoLyrics
+        );
+
+        let mut unsynced = lyrics(false, 0.25);
+        assert_eq!(
+            adjust_synced_lyrics_offset(Some(&mut unsynced), 0.5),
+            LyricsOffsetOutcome::Unsynced
+        );
+        assert_eq!(unsynced.offset_secs, 0.25);
+        assert_eq!(
+            reset_synced_lyrics_offset(Some(&mut unsynced)),
+            LyricsOffsetOutcome::Unsynced
+        );
+        assert_eq!(unsynced.offset_secs, 0.25);
+
+        let mut synced = lyrics(true, 0.0);
+        assert_eq!(
+            adjust_synced_lyrics_offset(Some(&mut synced), -0.5),
+            LyricsOffsetOutcome::Adjusted(-0.5)
+        );
+        assert_eq!(synced.offset_secs, -0.5);
+        assert_eq!(
+            adjust_synced_lyrics_offset(Some(&mut synced), 1.0),
+            LyricsOffsetOutcome::Adjusted(0.5)
+        );
+        assert_eq!(synced.offset_secs, 0.5);
+        assert_eq!(
+            reset_synced_lyrics_offset(Some(&mut synced)),
+            LyricsOffsetOutcome::Adjusted(0.0)
+        );
+        assert_eq!(synced.offset_secs, 0.0);
     }
 }

@@ -70,7 +70,9 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
   markers on the seek bar, `Ctrl+D` quick add (auto-labelled from the active chapter), a `K`
   Bookmarks menu with jump/rename/delete and scrollable list, plus a label-rename modal.
   Bookmarks export to Anki TSV (`Front` / `Back` / `Tags`, with `#separator`, `#html` and `#columns`
-  directives), RFC 4180 CSV and Markdown from the
+  directives; cells HTML-escape `&`, `<` and `>` before `<br>` line breaks, and data rows whose
+  first cell starts with `#` are protected with `&#35;` so Anki does not treat them as directives),
+  RFC 4180 CSV and Markdown from the
   Bookmarks menu and command palette with atomic temp-file replacement and localized native
   dialog titles/filters plus OSD feedback.
 - **Stage context menu**: right-clicking the video or audio stage opens an IINA-style floating
@@ -89,7 +91,8 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
   LRC lines act as instrumental-break clear markers without discarding same-timestamp lyrics or
   translations; when LRCLIB only provides plain lyrics they load in memory as **Unsynced** without
   replacing existing synced lyrics or writing a `.lrc` beside the audio, while CUE tracks keep
-  their per-track lyric cache.
+  their per-track lyric cache. Offset controls (`Alt+[` / `Alt+]` and command-palette actions) only
+  apply to synced lyrics; unsynced lyrics ignore them and show the **Unsynced** OSD message.
 - **Chapters & A-B loop**: container chapter parsing from libmpv `chapter-list`, subtle chapter
   tick marks on the seek bar, a scrollable chapter menu with timestamps and Prev/Next navigation,
   and a three-state A-B loop (`A → A–B → Clear`) with a translucent range highlight on the seek bar.
@@ -375,7 +378,8 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
   and menu layout revision signals follow visibility/playback/label changes. `close_to_tray` in
   Settings → Appearance hides to the tray on close only when a registered tray can restore the
   window. On Niri the player moves to an unused workspace on the same monitor and returns when
-  shown from the tray. The tray icon is embedded for hosts without the installed icon theme.
+  shown from the tray; a successful move is treated as parked even if Niri's follow-up window
+  query lags behind. The tray icon is embedded for hosts without the installed icon theme.
   `lumina-platform::notify_desktop` sends track-change notifications via
   `org.freedesktop.Notifications` (`desktop_notifications`, default `false`).
 - **Advanced `mpv` options**: `[advanced] extra_mpv_options` (TOML map) is applied at engine
