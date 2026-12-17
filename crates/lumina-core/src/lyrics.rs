@@ -60,8 +60,9 @@ impl Lyrics {
     }
 
     /// Adjust the live lyric offset by `delta_secs` (positive delays lyrics).
+    /// Unsynced lyrics have no timing and are left unchanged.
     pub fn adjust_offset(&mut self, delta_secs: f64) {
-        if !delta_secs.is_finite() {
+        if !self.synced || !delta_secs.is_finite() {
             return;
         }
         let next = self.offset_secs + delta_secs;
@@ -72,7 +73,9 @@ impl Lyrics {
 
     /// Reset the live lyric offset to zero.
     pub fn reset_offset(&mut self) {
-        self.offset_secs = 0.0;
+        if self.synced {
+            self.offset_secs = 0.0;
+        }
     }
 
     /// Return LRC content with its `[offset:]` tag updated to match
@@ -83,6 +86,11 @@ impl Lyrics {
 
     /// Atomically write the current offset back to `source_path`.
     pub fn save_lrc_offset(&self) -> Result<(), CoreError> {
+        if !self.synced {
+            return Err(CoreError::InvalidInput(
+                "unsynced lyrics have no LRC offset to save".to_string(),
+            ));
+        }
         let path = self.source_path.as_ref().ok_or_else(|| {
             CoreError::InvalidInput("lyrics have no backing LRC file to save".to_string())
         })?;
@@ -460,9 +468,22 @@ pub fn discover_sidecar_lrc(audio_path: &Path) -> Option<PathBuf> {
     matches.into_iter().next()
 }
 
-/// Load lyrics for an audio file, preferring a sidecar `.lrc` over embedded
-/// tag lyrics.
+/// Load lyrics for an audio file. Precedence is: local sidecar `.lrc`,
+/// cached online synchronized `.lrc`, synced embedded tag lyrics, explicitly
+/// saved unsynced plain-text cache, then unsynced embedded tag lyrics.
+/// Synchronized lyrics therefore always win over the plain-text cache.
 pub fn load_lyrics_for_audio(path: &Path, embedded: Option<&str>) -> Option<Lyrics> {
+    let synced_cache = crate::lyrics_online::lyrics_cache_path_for_audio(path);
+    let plain_cache = crate::lyrics_online::plain_lyrics_cache_path_for_audio(path);
+    load_lyrics_for_audio_from_caches(path, embedded, Some(&synced_cache), Some(&plain_cache))
+}
+
+fn load_lyrics_for_audio_from_caches(
+    path: &Path,
+    embedded: Option<&str>,
+    synced_cache: Option<&Path>,
+    plain_cache: Option<&Path>,
+) -> Option<Lyrics> {
     if let Some(sidecar) = discover_sidecar_lrc(path)
         && let Ok(bytes) = std::fs::read(&sidecar)
     {
@@ -473,18 +494,26 @@ pub fn load_lyrics_for_audio(path: &Path, embedded: Option<&str>) -> Option<Lyri
         }
     }
     // Check the online-lyrics cache (`$XDG_DATA_HOME/lumina-player/lyrics-cache`).
-    let cached = crate::lyrics_online::lyrics_cache_path_for_audio(path);
-    if cached.is_file()
-        && let Ok(bytes) = std::fs::read(&cached)
+    if let Some(cached) = synced_cache
+        && cached.is_file()
+        && let Ok(bytes) = std::fs::read(cached)
     {
         let raw = decode_lyrics_bytes(&bytes);
         if let Some(mut lyrics) = parse_lrc(&raw, LyricsSource::SidecarFile) {
-            lyrics.source_path = Some(cached);
+            lyrics.source_path = Some(cached.to_path_buf());
             return Some(lyrics);
         }
     }
-    let embedded = embedded?;
-    parse_lrc(embedded, LyricsSource::EmbeddedTag)
+    let embedded_lyrics = embedded.and_then(|raw| parse_lrc(raw, LyricsSource::EmbeddedTag));
+    if let Some(lyrics) = embedded_lyrics.as_ref().filter(|lyrics| lyrics.synced) {
+        return Some(lyrics.clone());
+    }
+    if let Some(plain_path) = plain_cache
+        && let Some(lyrics) = crate::lyrics_online::load_plain_lyrics_cache_file(plain_path)
+    {
+        return Some(lyrics);
+    }
+    embedded_lyrics
 }
 
 #[cfg(test)]
@@ -722,6 +751,78 @@ mod tests {
         )
         .unwrap();
         assert!((offset.offset_secs - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn lyrics_precedence_prefers_synced_sources_over_plain_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let audio = dir.path().join("song.flac");
+        std::fs::write(&audio, b"audio").unwrap();
+        let plain = dir.path().join("song-plain.txt");
+        std::fs::write(&plain, "Cached plain line\nSecond plain line").unwrap();
+        let synced_cache = dir.path().join("song-cache.lrc");
+        std::fs::write(&synced_cache, "[00:01.00]Cached synced line").unwrap();
+        let embedded_synced = "[00:02.00]Embedded synced line";
+        let embedded_plain = "Embedded plain line";
+
+        // Plain cache fills in when no synced source exists, even over
+        // unsynced embedded lyrics.
+        let cached_plain =
+            load_lyrics_for_audio_from_caches(&audio, Some(embedded_plain), None, Some(&plain))
+                .expect("plain cache loads");
+        assert!(!cached_plain.synced);
+        assert_eq!(cached_plain.lines[0].text, "Cached plain line");
+        assert_eq!(cached_plain.source_path.as_deref(), Some(plain.as_path()));
+
+        // Synced embedded lyrics win over cached plain lyrics.
+        let embedded =
+            load_lyrics_for_audio_from_caches(&audio, Some(embedded_synced), None, Some(&plain))
+                .expect("embedded synced lyrics load");
+        assert!(embedded.synced);
+        assert_eq!(embedded.lines[0].text, "Embedded synced line");
+        assert_eq!(embedded.source, LyricsSource::EmbeddedTag);
+
+        // Cached online synced `.lrc` beats embedded synced and plain cache.
+        let online = load_lyrics_for_audio_from_caches(
+            &audio,
+            Some(embedded_synced),
+            Some(&synced_cache),
+            Some(&plain),
+        )
+        .expect("cached synced lyrics load");
+        assert!(online.synced);
+        assert_eq!(online.lines[0].text, "Cached synced line");
+        assert_eq!(online.source_path.as_deref(), Some(synced_cache.as_path()));
+
+        // A local sidecar `.lrc` beats every cache and embedded source.
+        let sidecar = dir.path().join("song.lrc");
+        std::fs::write(&sidecar, "[00:03.00]Sidecar line").unwrap();
+        let local = load_lyrics_for_audio_from_caches(
+            &audio,
+            Some(embedded_synced),
+            Some(&synced_cache),
+            Some(&plain),
+        )
+        .expect("sidecar lyrics load");
+        assert!(local.synced);
+        assert_eq!(local.lines[0].text, "Sidecar line");
+        assert_eq!(local.source, LyricsSource::SidecarFile);
+        assert_eq!(local.source_path.as_deref(), Some(sidecar.as_path()));
+
+        // Without caches, unsynced embedded lyrics still work, while a
+        // timestamped plain cache file is ignored.
+        std::fs::remove_file(&sidecar).unwrap();
+        let embedded_only =
+            load_lyrics_for_audio_from_caches(&audio, Some(embedded_plain), None, None).unwrap();
+        assert!(!embedded_only.synced);
+        assert_eq!(embedded_only.source, LyricsSource::EmbeddedTag);
+        let stray = dir.path().join("stray.txt");
+        std::fs::write(&stray, "[00:05.00]Stray synced line").unwrap();
+        let fallback =
+            load_lyrics_for_audio_from_caches(&audio, Some(embedded_plain), None, Some(&stray))
+                .unwrap();
+        assert!(!fallback.synced);
+        assert_eq!(fallback.lines[0].text, "Embedded plain line");
     }
 
     #[test]
