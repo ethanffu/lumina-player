@@ -144,15 +144,66 @@ pub fn validate_chord(chord: &str) -> bool {
     Keystroke::parse_with_os(chord, gpui::OperatingSystem::Linux).is_ok()
 }
 
+/// Rewrite modifier aliases accepted by the UI into GPUI's canonical spelling
+/// before parsing a chord for duplicate detection.
+fn rewrite_modifier_aliases(chord: &str) -> String {
+    let mut out = String::with_capacity(chord.len());
+    let mut rest = chord;
+    while let Some(index) = rest.find('-') {
+        let token = &rest[..index];
+        let canonical = match token.to_ascii_lowercase().as_str() {
+            "control" => "ctrl",
+            "option" => "alt",
+            "meta" => "super",
+            _ => token,
+        };
+        out.push_str(canonical);
+        out.push('-');
+        rest = &rest[index + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn canonical_key_name(key: &str) -> &str {
+    match key {
+        "esc" => "escape",
+        "return" => "enter",
+        "del" => "delete",
+        "pgup" => "pageup",
+        "pgdn" => "pagedown",
+        _ => key,
+    }
+}
+
+/// Canonicalize a chord for duplicate detection using GPUI's parsed keystroke
+/// representation, including common modifier and named-key aliases.
+fn normalize_chord_for_duplicates(chord: &str) -> Option<String> {
+    let trimmed = chord.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Preserve the existing case-insensitive grouping while still letting the
+    // parser canonicalize modifier order, aliases and named keys.
+    let rewritten = rewrite_modifier_aliases(&trimmed.to_ascii_lowercase());
+    match Keystroke::parse_with_os(&rewritten, gpui::OperatingSystem::Linux) {
+        Ok(mut parsed) => {
+            parsed.key = canonical_key_name(&parsed.key).to_string();
+            Some(parsed.unparse(gpui::OperatingSystem::Linux))
+        }
+        Err(_) => Some(rewritten),
+    }
+}
+
 /// Find logical actions that share the same key chord (case-insensitive after
-/// trimming). Returns a map from normalized chord to conflicting action names.
+/// trimming and alias normalization). Returns a map from normalized chord to
+/// conflicting action names.
 pub fn find_duplicate_chords(bindings: &BTreeMap<String, String>) -> HashMap<String, Vec<String>> {
     let mut groups: HashMap<String, Vec<String>> = HashMap::new();
     for (action, chord) in bindings {
-        let normalized = chord.trim().to_ascii_lowercase();
-        if normalized.is_empty() {
+        let Some(normalized) = normalize_chord_for_duplicates(chord) else {
             continue;
-        }
+        };
         groups.entry(normalized).or_default().push(action.clone());
     }
     groups.retain(|_, actions| actions.len() > 1);
@@ -176,24 +227,46 @@ pub fn chord_for(config: &Config, action: &str, default: &'static str) -> &'stat
     default
 }
 
-/// Resolve a validated chord from an already-built keybinding map.
+/// Built-in default chord for a logical action, shared with the registered
+/// keymap so UI hints resolve exactly like `bindings()`.
+fn default_chord_for_action(action: &str) -> Option<&'static str> {
+    static DEFAULTS: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+    DEFAULTS
+        .get_or_init(lumina_core::config::default_keybindings)
+        .get(action)
+        .map(String::as_str)
+}
+
+/// Resolve a validated chord from an already-built keybinding map, falling
+/// back to the active default for known actions when the entry is missing or
+/// invalid.
 pub fn resolved_chord_from_bindings(
     bindings: &BTreeMap<String, String>,
     action: &str,
 ) -> Option<String> {
-    let chord = bindings.get(action)?.trim();
-    if chord.is_empty() || !validate_chord(chord) {
-        None
-    } else {
-        Some(chord.to_string())
+    if let Some(chord) = bindings
+        .get(action)
+        .map(|chord| chord.trim())
+        .filter(|chord| !chord.is_empty() && validate_chord(chord))
+    {
+        return Some(chord.to_string());
     }
+    default_chord_for_action(action).map(str::to_string)
 }
 
 /// Resolve the validated chord currently bound to `action` for display in
 /// tooltips (includes built-in defaults and user overrides).
 pub fn resolved_chord_for(config: &Config, action: &str) -> Option<String> {
-    let resolved = config.resolved_keybindings();
-    resolved_chord_from_bindings(&resolved, action)
+    if let Some(default) = default_chord_for_action(action) {
+        return Some(chord_for(config, action, default).to_string());
+    }
+    let chord = config.keybinding(action)?.trim();
+    validate_chord(chord).then(|| chord.to_string())
+}
+
+/// Resolve and format the active shortcut hint for `action`.
+pub fn display_chord_for(config: &Config, action: &str) -> Option<String> {
+    resolved_chord_for(config, action).map(|chord| display_chord(&chord))
 }
 
 /// Human-readable chord formatting for tooltips, e.g. `f` -> `F`,
@@ -681,6 +754,33 @@ mod tests {
         assert!(find_duplicate_chords(&Config::default().resolved_keybindings()).is_empty());
     }
 
+    #[test]
+    fn duplicate_chords_resolve_modifier_and_key_aliases() {
+        let mut bindings = BTreeMap::new();
+        bindings.insert("play_pause".to_string(), "ctrl-k".to_string());
+        bindings.insert("stats".to_string(), "control-k".to_string());
+        bindings.insert("mute".to_string(), "esc".to_string());
+        bindings.insert("fullscreen".to_string(), "escape".to_string());
+        bindings.insert("open_file".to_string(), "return".to_string());
+        bindings.insert("open_url".to_string(), "enter".to_string());
+        bindings.insert("next".to_string(), "n".to_string());
+        bindings.insert("previous".to_string(), "p".to_string());
+        let duplicates = find_duplicate_chords(&bindings);
+        assert_eq!(duplicates.len(), 3);
+        assert_eq!(
+            duplicates.get("ctrl-k").unwrap(),
+            &vec!["play_pause".to_string(), "stats".to_string()]
+        );
+        assert_eq!(
+            duplicates.get("escape").unwrap(),
+            &vec!["fullscreen".to_string(), "mute".to_string()]
+        );
+        assert_eq!(
+            duplicates.get("enter").unwrap(),
+            &vec!["open_file".to_string(), "open_url".to_string()]
+        );
+    }
+
     // --- Profiles & Workflow ---
     #[test]
     fn tooltip_chords_format_and_follow_config_overrides() {
@@ -711,12 +811,84 @@ mod tests {
         config
             .keybindings
             .insert("fullscreen".into(), "bad chord".into());
-        assert_eq!(resolved_chord_for(&config, "fullscreen"), None);
+        assert_eq!(
+            resolved_chord_for(&config, "fullscreen").as_deref(),
+            Some("f")
+        );
         assert_eq!(
             tooltip_with_shortcut("Fullscreen", &config, Some("fullscreen")),
-            "Fullscreen"
+            "Fullscreen (F)"
+        );
+        config.keybindings.insert("fullscreen".into(), "  ".into());
+        assert_eq!(
+            tooltip_with_shortcut("Fullscreen", &config, Some("fullscreen")),
+            "Fullscreen (F)"
         );
         assert_eq!(tooltip_with_shortcut("Minimize", &config, None), "Minimize");
+    }
+
+    #[test]
+    fn shortcut_hints_follow_validated_config_chords_and_formatting() {
+        let mut config = Config::default();
+        assert_eq!(
+            display_chord_for(&config, "open_command_palette").as_deref(),
+            Some("Ctrl+Shift+P")
+        );
+        assert_eq!(
+            display_chord_for(&config, "skip_chapter").as_deref(),
+            Some("G")
+        );
+        assert_eq!(
+            display_chord_for(&config, "add_bookmark").as_deref(),
+            Some("Ctrl+D")
+        );
+        assert_eq!(
+            display_chord_for(&config, "cycle_profile").as_deref(),
+            Some("Ctrl+P")
+        );
+
+        config
+            .keybindings
+            .insert("open_command_palette".into(), "ctrl-alt-k".into());
+        config
+            .keybindings
+            .insert("skip_chapter".into(), "ctrl-g".into());
+        assert_eq!(
+            display_chord_for(&config, "open_command_palette").as_deref(),
+            Some("Ctrl+Alt+K")
+        );
+        assert_eq!(
+            display_chord_for(&config, "skip_chapter").as_deref(),
+            Some("Ctrl+G")
+        );
+        // Hints must match the keymap binding resolved by `bindings()`.
+        let binding_chord = chord_for(&config, "open_command_palette", "ctrl-shift-p");
+        assert_eq!(
+            display_chord_for(&config, "open_command_palette").as_deref(),
+            Some(display_chord(binding_chord).as_str())
+        );
+
+        config
+            .keybindings
+            .insert("open_command_palette".into(), "bad chord".into());
+        config
+            .keybindings
+            .insert("skip_chapter".into(), "   ".into());
+        config
+            .keybindings
+            .insert("add_bookmark".into(), "ctrl-a-b".into());
+        assert_eq!(
+            display_chord_for(&config, "open_command_palette").as_deref(),
+            Some("Ctrl+Shift+P")
+        );
+        assert_eq!(
+            display_chord_for(&config, "skip_chapter").as_deref(),
+            Some("G")
+        );
+        assert_eq!(
+            display_chord_for(&config, "add_bookmark").as_deref(),
+            Some("Ctrl+D")
+        );
     }
 
     #[test]
