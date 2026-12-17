@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -260,44 +261,37 @@ fn valid_ytdl_headers(network: &NetworkConfig) -> Vec<String> {
     build_mpv_http_headers(network)
 }
 
-/// Build yt-dlp config file lines carrying every valid custom HTTP header.
-/// yt-dlp accepts `--add-headers` multiple times, whereas libmpv's
-/// `ytdl-raw-options` is parsed into a map and cannot hold duplicate
-/// `add-headers` keys.
+/// Quote and escape one yt-dlp config file option value. Values with control
+/// characters are rejected before reaching this helper.
+fn quote_ytdl_config_value(value: &str) -> String {
+    let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{escaped}\"")
+}
+
+fn push_ytdl_config_option(content: &mut String, option: &str, value: &str) {
+    content.push_str(option);
+    content.push(' ');
+    content.push_str(&quote_ytdl_config_value(value));
+    content.push('\n');
+}
+
+/// Build yt-dlp config file lines carrying every valid network credential:
+/// proxy URL, User-Agent, Referer and custom HTTP headers. Keeping all of them
+/// in the owner-only temp config file avoids exposing secrets in process
+/// command lines and also sidesteps libmpv's `ytdl-raw-options` map limitation
+/// where duplicate `add-headers` keys would collide.
+///
+/// The function name is kept for API compatibility; it now includes proxy,
+/// User-Agent and Referer lines as well as headers.
 pub fn build_ytdl_headers_config(network: &NetworkConfig) -> String {
     let mut content = String::new();
-    for header in valid_ytdl_headers(network) {
-        let escaped = header.replace('\\', "\\\\").replace('"', "\\\"");
-        content.push_str("--add-headers \"");
-        content.push_str(&escaped);
-        content.push_str("\"\n");
-    }
-    content
-}
-
-/// Encode proxy/User-Agent/Referer/headers for libmpv's `ytdl-raw-options`.
-///
-/// Multiple custom headers cannot share the single `add-headers` key of the
-/// libmpv map; callers with more than one header pass a generated yt-dlp
-/// config file path to [`build_ytdl_raw_options_with_headers_config`].
-pub fn build_ytdl_raw_options(network: &NetworkConfig) -> String {
-    build_ytdl_raw_options_with_headers_config(network, None)
-}
-
-/// Encode proxy/User-Agent/Referer/headers for libmpv's `ytdl-raw-options`,
-/// optionally pointing yt-dlp at a config file for multiple custom headers.
-pub fn build_ytdl_raw_options_with_headers_config(
-    network: &NetworkConfig,
-    headers_config: Option<&Path>,
-) -> String {
-    let mut parts: Vec<String> = Vec::new();
     if let Some(proxy) = network
         .proxy
         .as_deref()
         .map(str::trim)
         .filter(|v| valid_network_option_value(v))
     {
-        parts.push(format!("proxy={}", encode_raw_option_value(proxy)));
+        push_ytdl_config_option(&mut content, "--proxy", proxy);
     }
     if let Some(user_agent) = network
         .user_agent
@@ -305,10 +299,7 @@ pub fn build_ytdl_raw_options_with_headers_config(
         .map(str::trim)
         .filter(|v| valid_network_option_value(v))
     {
-        parts.push(format!(
-            "user-agent={}",
-            encode_raw_option_value(user_agent)
-        ));
+        push_ytdl_config_option(&mut content, "--user-agent", user_agent);
     }
     if let Some(referrer) = network
         .referrer
@@ -316,21 +307,118 @@ pub fn build_ytdl_raw_options_with_headers_config(
         .map(str::trim)
         .filter(|v| valid_network_option_value(v))
     {
-        parts.push(format!("referer={}", encode_raw_option_value(referrer)));
+        push_ytdl_config_option(&mut content, "--referer", referrer);
     }
-    let headers = valid_ytdl_headers(network);
-    if headers.len() > 1 {
-        if let Some(path) = headers_config {
-            let path = path.to_string_lossy();
-            parts.push(format!(
-                "config-locations={}",
-                encode_raw_option_value(&path)
-            ));
+    for header in valid_ytdl_headers(network) {
+        push_ytdl_config_option(&mut content, "--add-headers", &header);
+    }
+    content
+}
+
+/// Encode network options for libmpv's `ytdl-raw-options`.
+///
+/// Proxy/header/User-Agent/Referer values are never embedded here because
+/// libmpv forwards `ytdl-raw-options` to the yt-dlp command line. Callers pass
+/// an owner-only config file path to
+/// [`build_ytdl_raw_options_with_headers_config`] instead.
+pub fn build_ytdl_raw_options(network: &NetworkConfig) -> String {
+    build_ytdl_raw_options_with_headers_config(network, None)
+}
+
+/// Point libmpv's `ytdl-raw-options` at an owner-only yt-dlp config file that
+/// contains proxy credentials, User-Agent, Referer and custom headers. No
+/// secret values are ever included in the returned raw options string.
+pub fn build_ytdl_raw_options_with_headers_config(
+    network: &NetworkConfig,
+    config_path: Option<&Path>,
+) -> String {
+    if build_ytdl_headers_config(network).is_empty() {
+        return String::new();
+    }
+    let Some(path) = config_path else {
+        return String::new();
+    };
+    let path = path.to_string_lossy();
+    format!("config-locations={}", encode_raw_option_value(&path))
+}
+
+static YTDL_CONFIG_COUNTER: AtomicU64 = AtomicU64::new(0);
+const YTDL_CONFIG_CREATE_ATTEMPTS: usize = 64;
+
+/// Owner-only temporary yt-dlp config file carrying proxy credentials,
+/// User-Agent, Referer and custom HTTP headers. Removed when dropped so
+/// sensitive values do not linger on disk.
+#[derive(Debug)]
+pub struct YtdlConfigFile {
+    path: PathBuf,
+}
+
+impl YtdlConfigFile {
+    /// Create a fresh exclusive file at `path` and write its contents. On Unix
+    /// the file is created with mode 0600 before any bytes are written.
+    pub fn create_with_writer(
+        path: &Path,
+        write_contents: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+    ) -> std::io::Result<Self> {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
         }
-    } else if let Some(header) = headers.first() {
-        parts.push(format!("add-headers={}", encode_raw_option_value(header)));
+        let mut file = options.open(path)?;
+        let guard = Self {
+            path: path.to_path_buf(),
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        if let Err(err) = write_contents(&mut file) {
+            drop(file);
+            drop(guard);
+            return Err(err);
+        }
+        Ok(guard)
     }
-    parts.join(",")
+
+    /// Prepare a private config file when the network config has any valid
+    /// proxy/User-Agent/Referer/header values. Single headers use the config
+    /// file too, so no credential ever appears in argv.
+    pub fn prepare(network: &NetworkConfig) -> Result<Option<Self>, String> {
+        let content = build_ytdl_headers_config(network);
+        if content.trim().is_empty() {
+            return Ok(None);
+        }
+        for _ in 0..YTDL_CONFIG_CREATE_ATTEMPTS {
+            let unique = YTDL_CONFIG_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "lumina-ytdl-config-{}-{unique}.conf",
+                std::process::id()
+            ));
+            match Self::create_with_writer(&path, |file| {
+                use std::io::Write as _;
+                file.write_all(content.as_bytes())
+            }) {
+                Ok(config) => return Ok(Some(config)),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(err) => return Err(format!("failed to write yt-dlp config file: {err}")),
+            }
+        }
+        Err("failed to allocate yt-dlp config file".to_string())
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for YtdlConfigFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
 }
 
 fn entry_duration(entry: &serde_json::Value) -> Option<f64> {
@@ -491,36 +579,11 @@ pub fn resolve_ytdl_playlist(
     if url.is_empty() {
         return Err(CoreError::InvalidInput("URL cannot be empty".to_string()));
     }
+    let config_file = YtdlConfigFile::prepare(config).map_err(CoreError::Backend)?;
     let mut command = Command::new(binary);
     command.args(["--flat-playlist", "--dump-single-json", "--no-warnings"]);
-    if let Some(proxy) = config
-        .proxy
-        .as_deref()
-        .map(str::trim)
-        .filter(|v| valid_network_option_value(v))
-    {
-        command.args(["--proxy", proxy]);
-    }
-    if let Some(user_agent) = config
-        .user_agent
-        .as_deref()
-        .map(str::trim)
-        .filter(|v| valid_network_option_value(v))
-    {
-        command.args(["--user-agent", user_agent]);
-    }
-    if let Some(referrer) = config
-        .referrer
-        .as_deref()
-        .map(str::trim)
-        .filter(|v| valid_network_option_value(v))
-    {
-        command.args(["--referer", referrer]);
-    }
-    for (name, value) in &config.headers {
-        if valid_header_name(name) && valid_network_option_value(value) {
-            command.args(["--add-headers", &format!("{name}: {}", value.trim())]);
-        }
+    if let Some(config_file) = config_file.as_ref() {
+        command.arg("--config-locations").arg(config_file.path());
     }
     command.arg("--").arg(url);
     let (success, stdout, stderr) = run_command_with_timeout(command, YTDL_TIMEOUT)?;
@@ -625,7 +688,7 @@ mod tests {
     }
 
     #[test]
-    fn ytdl_raw_options_encode_values_with_length_prefix() {
+    fn ytdl_raw_options_never_embed_secrets_and_config_carries_all_credentials() {
         let proxy = "http://user:pass@127.0.0.1:8080/a,b?x=1&y=2%20\\tail";
         let user_agent = "Lumina,Agent\\1=v%";
         let referrer = "https://example.com/a,b?q=1%2C\\x";
@@ -635,17 +698,40 @@ mod tests {
             referrer: Some(referrer.into()),
             ..NetworkConfig::default()
         };
+        let header = "X-Token: one,two=3%\\4";
         network
             .headers
             .insert("X-Token".into(), "one,two=3%\\4".into());
+
         let raw = build_ytdl_raw_options(&network);
-        assert!(raw.contains(&format!("proxy=%{}%{}", proxy.len(), proxy)));
-        assert!(raw.contains(&format!("user-agent=%{}%{}", user_agent.len(), user_agent)));
-        assert!(raw.contains(&format!("referer=%{}%{}", referrer.len(), referrer)));
-        let header = "X-Token: one,two=3%\\4";
-        assert!(raw.contains(&format!("add-headers=%{}%{}", header.len(), header)));
-        // None of the raw values use backslash escaping anymore.
-        assert!(!raw.contains("\\,"));
+        assert!(
+            raw.is_empty(),
+            "raw options without a config file must not contain credentials: {raw}"
+        );
+        assert!(!raw.contains("pass"));
+        assert!(!raw.contains("X-Token"));
+
+        let quoted =
+            |value: &str| format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""));
+        let config = build_ytdl_headers_config(&network);
+        assert!(config.contains(&format!("--proxy {}", quoted(proxy))));
+        assert!(config.contains(&format!("--user-agent {}", quoted(user_agent))));
+        assert!(config.contains(&format!("--referer {}", quoted(referrer))));
+        assert!(config.contains(&format!("--add-headers {}", quoted(header))));
+        assert_eq!(config.lines().count(), 4);
+
+        let path = Path::new("/tmp/lumina headers.conf");
+        let raw = build_ytdl_raw_options_with_headers_config(&network, Some(path));
+        let path_string = path.to_string_lossy();
+        assert_eq!(
+            raw,
+            format!("config-locations=%{}%{}", path_string.len(), path_string)
+        );
+        assert!(!raw.contains("pass"));
+        assert!(!raw.contains("X-Token"));
+        assert!(!raw.contains("user-agent"));
+        assert!(!raw.contains("add-headers="));
+
         let headers = build_mpv_http_headers(&network);
         assert_eq!(headers, vec![header]);
         assert!(build_ytdl_raw_options(&NetworkConfig::default()).is_empty());
@@ -654,7 +740,7 @@ mod tests {
     #[test]
     fn ytdl_multiple_headers_use_config_file_without_key_collision() {
         let mut network = NetworkConfig {
-            proxy: Some("http://127.0.0.1:8080".into()),
+            proxy: Some("http://user:secret@127.0.0.1:8080".into()),
             ..NetworkConfig::default()
         };
         network
@@ -662,9 +748,10 @@ mod tests {
             .insert("Authorization".into(), "Bearer a,b\\c".into());
         network.headers.insert("X-Trace".into(), "3%4=5".into());
         let config = build_ytdl_headers_config(&network);
+        assert!(config.contains("--proxy \"http://user:secret@127.0.0.1:8080\""));
         assert!(config.contains("--add-headers \"Authorization: Bearer a,b\\\\c\""));
         assert!(config.contains("--add-headers \"X-Trace: 3%4=5\""));
-        assert_eq!(config.lines().count(), 2);
+        assert_eq!(config.lines().count(), 3);
 
         let path = Path::new("/tmp/lumina headers.conf");
         let raw = build_ytdl_raw_options_with_headers_config(&network, Some(path));
@@ -674,12 +761,14 @@ mod tests {
             path_string.len(),
             path_string
         )));
+        assert!(!raw.contains("secret"));
+        assert!(!raw.contains("Authorization"));
         assert!(!raw.contains("add-headers="));
         assert_eq!(raw.matches("config-locations=").count(), 1);
     }
 
     #[test]
-    fn ytdl_raw_option_sanitizes_newlines_and_rejects_unsafe_values() {
+    fn ytdl_config_entry_rejects_unsafe_values_and_single_header_uses_config_file() {
         let mut network = NetworkConfig {
             proxy: Some("http://127.0.0.1:8080\r\nX-Injected: yes".into()),
             user_agent: Some("Safe Agent".into()),
@@ -693,10 +782,54 @@ mod tests {
         network.headers.insert("X-Blank".into(), "   ".into());
         assert_eq!(build_mpv_http_headers(&network), vec!["X-Good: ok"]);
         let raw = build_ytdl_raw_options(&network);
-        assert_eq!(raw, "user-agent=%10%Safe Agent,add-headers=%10%X-Good: ok");
-        assert!(!raw.contains("Injected"));
-        assert!(!raw.contains("Bad"));
-        assert!(!raw.contains("\\0"));
+        assert!(raw.is_empty());
+
+        let single_header = NetworkConfig {
+            headers: BTreeMap::from([("X-One".into(), "secret-value".into())]),
+            ..NetworkConfig::default()
+        };
+        let content = build_ytdl_headers_config(&single_header);
+        assert_eq!(content, "--add-headers \"X-One: secret-value\"\n");
+        let config_path = Path::new("/tmp/lumina-single.conf");
+        let single_raw =
+            build_ytdl_raw_options_with_headers_config(&single_header, Some(config_path));
+        assert!(single_raw.starts_with("config-locations="));
+        assert!(!single_raw.contains("X-One"));
+        assert!(!single_raw.contains("secret-value"));
+        assert!(!single_raw.contains("add-headers"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ytdl_config_file_is_private_and_cleans_up_missing_or_single_header() {
+        use std::os::unix::fs::PermissionsExt;
+
+        assert!(
+            YtdlConfigFile::prepare(&NetworkConfig::default())
+                .unwrap()
+                .is_none()
+        );
+
+        let mut network = NetworkConfig::default();
+        network
+            .headers
+            .insert("Authorization".into(), "Bearer top-secret".into());
+        let config = YtdlConfigFile::prepare(&network)
+            .unwrap()
+            .expect("single header must use a config file");
+        let mode = std::fs::metadata(config.path())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "yt-dlp config must be owner-only");
+        assert_eq!(
+            std::fs::read_to_string(config.path()).unwrap(),
+            "--add-headers \"Authorization: Bearer top-secret\"\n"
+        );
+        let path = config.path().to_path_buf();
+        drop(config);
+        assert!(!path.exists(), "dropping config must remove the file");
     }
 
     #[test]
@@ -767,7 +900,16 @@ mod tests {
         std::fs::write(
             &script,
             r#"#!/bin/sh
-printf '%s\n' "$@" > "$(dirname "$0")/args.txt"
+out="$(dirname "$0")"
+printf '%s\n' "$@" > "$out/args.txt"
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "--config-locations" ]; then
+    cp "$arg" "$out/config.txt"
+    printf '%s' "$arg" > "$out/config-path.txt"
+  fi
+  prev="$arg"
+done
 printf '%s' '{"entries":[]}'
 "#,
         )
@@ -790,10 +932,17 @@ printf '%s' '{"entries":[]}'
         assert!(!args.contains("--proxy"));
         assert!(!args.contains("--user-agent"));
         assert!(!args.contains("--referer"));
-        assert!(args.contains("--add-headers"));
-        assert!(args.contains("X-Good: 1"));
-        assert!(!args.contains("X-Bad"));
-        assert!(!args.contains("X-Blank"));
+        assert!(!args.contains("--add-headers"));
+        assert!(args.contains("--config-locations"));
+        let config = std::fs::read_to_string(dir.path().join("config.txt")).unwrap();
+        assert_eq!(config, "--add-headers \"X-Good: 1\"\n");
+        assert!(!config.contains("X-Bad"));
+        assert!(!config.contains("X-Blank"));
+        let config_path = std::fs::read_to_string(dir.path().join("config-path.txt")).unwrap();
+        assert!(
+            !Path::new(&config_path).exists(),
+            "playlist yt-dlp config must be removed after resolution"
+        );
     }
 
     #[cfg(unix)]
@@ -817,14 +966,23 @@ printf '%s' '{"entries":[]}'
 
     #[cfg(unix)]
     #[test]
-    fn resolve_ytdl_playlist_runs_binary_with_arguments() {
+    fn resolve_ytdl_playlist_runs_binary_with_private_config_arguments() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("fake-ytdl");
         std::fs::write(
             &script,
             r#"#!/bin/sh
-printf '%s\n' "$@" > "$(dirname "$0")/args.txt"
+out="$(dirname "$0")"
+printf '%s\n' "$@" > "$out/args.txt"
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "--config-locations" ]; then
+    cp "$arg" "$out/config.txt"
+    printf '%s' "$arg" > "$out/config-path.txt"
+  fi
+  prev="$arg"
+done
 printf '%s' '{"entries":[{"title":"One","url":"https://example.com/1","duration":5}]}'
 "#,
         )
@@ -833,12 +991,14 @@ printf '%s' '{"entries":[{"title":"One","url":"https://example.com/1","duration"
         perms.set_mode(0o755);
         std::fs::set_permissions(&script, perms).unwrap();
         let mut network = NetworkConfig {
-            proxy: Some("http://127.0.0.1:1234".into()),
+            proxy: Some("http://user:proxy-pass@127.0.0.1:1234".into()),
             user_agent: Some("TestAgent".into()),
             referrer: Some("https://ref".into()),
             ..NetworkConfig::default()
         };
-        network.headers.insert("X-One".into(), "1".into());
+        network
+            .headers
+            .insert("Authorization".into(), "Bearer header-secret".into());
         let items = resolve_ytdl_playlist(&script, "https://example.com/list", &network).unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].title, "One");
@@ -846,12 +1006,27 @@ printf '%s' '{"entries":[{"title":"One","url":"https://example.com/1","duration"
         assert!(args.contains("--flat-playlist"));
         assert!(args.contains("--dump-single-json"));
         assert!(args.contains("--no-warnings"));
-        assert!(args.contains("--proxy"));
-        assert!(args.contains("http://127.0.0.1:1234"));
-        assert!(args.contains("--user-agent"));
-        assert!(args.contains("--referer"));
-        assert!(args.contains("--add-headers"));
-        assert!(args.contains("X-One: 1"));
+        assert!(args.contains("--config-locations"));
+        assert!(!args.contains("--proxy"));
+        assert!(!args.contains("proxy-pass"));
+        assert!(!args.contains("127.0.0.1:1234"));
+        assert!(!args.contains("--user-agent"));
+        assert!(!args.contains("TestAgent"));
+        assert!(!args.contains("--referer"));
+        assert!(!args.contains("https://ref"));
+        assert!(!args.contains("--add-headers"));
+        assert!(!args.contains("header-secret"));
         assert!(args.lines().last() == Some("https://example.com/list"));
+
+        let config = std::fs::read_to_string(dir.path().join("config.txt")).unwrap();
+        assert!(config.contains("--proxy \"http://user:proxy-pass@127.0.0.1:1234\""));
+        assert!(config.contains("--user-agent \"TestAgent\""));
+        assert!(config.contains("--referer \"https://ref\""));
+        assert!(config.contains("--add-headers \"Authorization: Bearer header-secret\""));
+        let config_path = std::fs::read_to_string(dir.path().join("config-path.txt")).unwrap();
+        assert!(
+            !Path::new(&config_path).exists(),
+            "playlist yt-dlp config must be removed after resolution"
+        );
     }
 }

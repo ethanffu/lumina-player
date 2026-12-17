@@ -186,8 +186,10 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
   are validated, saved to `config.toml` and applied live to libmpv. Open URL modal adds a quality
   selector and an async **Resolve Playlist (yt-dlp)** button (background executor, bounded timeout,
   flat-playlist resolution into titled/duration queue items with OSD feedback). Direct
-  HTTP/HTTPS/HLS/RTSP/RTMP URLs continue to work without yt-dlp installed. Sensitive headers and
-  proxy URLs are never logged.
+  HTTP/HTTPS/HLS/RTSP/RTMP URLs continue to work without yt-dlp installed. Proxy URLs, User-Agent,
+  Referer and custom HTTP headers are passed to yt-dlp through an owner-only temporary config file
+  (`--config-locations`) for both playback and playlist resolution, never on the yt-dlp command
+  line or in `ytdl-raw-options`, and are never logged.
 - **Internationalization & appearance**: English / 简体中文 (`Follow System` checks `LC_ALL`,
   `LC_MESSAGES`, `LANG` for `zh*`), immediate language switching including refreshed input
   placeholders, System/Dark/Light theme mode, six accent colours (`Sky`, `Violet`, `Emerald`,

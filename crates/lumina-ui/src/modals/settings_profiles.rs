@@ -24,7 +24,7 @@ impl ProfileDraft {
         Self {
             name: profile.name.clone(),
             media_kind: profile.conditions.media_kind,
-            path_patterns: profile.conditions.path_patterns.join(", "),
+            path_patterns: format_profile_path_patterns(&profile.conditions.path_patterns),
             min_height: profile
                 .conditions
                 .min_height
@@ -70,20 +70,62 @@ pub(crate) struct ProfileEditorDraft {
     pub _subscriptions: Vec<Subscription>,
 }
 
+/// Escape a single path pattern for the comma/newline-separated editor field.
+/// Commas and backslashes are escaped so patterns containing commas (such as
+/// `/media/Movies, 2024/*`) or Windows path separators round-trip losslessly.
+fn escape_profile_path_pattern(pattern: &str) -> String {
+    let mut escaped = String::with_capacity(pattern.len());
+    for ch in pattern.chars() {
+        match ch {
+            '\\' => escaped.push_str("\\\\"),
+            ',' => escaped.push_str("\\,"),
+            '\r' | '\n' => escaped.push(' '),
+            _ => escaped.push(ch),
+        }
+    }
+    escaped
+}
+
+/// Format stored path patterns for editing in the Settings profile editor.
+pub(crate) fn format_profile_path_patterns(patterns: &[String]) -> String {
+    patterns
+        .iter()
+        .map(|pattern| escape_profile_path_pattern(pattern))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// Split comma/newline-separated path patterns, trimming blanks and
 /// de-duplicating case-insensitively while preserving the first spelling.
+/// Backslash escapes `,` and `\`; any other backslash is kept verbatim for
+/// compatibility with hand-written Windows paths.
 pub(crate) fn parse_profile_path_patterns(raw: &str) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut patterns = Vec::new();
-    for part in raw.split([',', '\n']) {
-        let trimmed = part.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if seen.insert(trimmed.to_lowercase()) {
-            patterns.push(trimmed.to_string());
+    let mut current = String::new();
+    let mut chars = raw.chars().peekable();
+    let push_current =
+        |current: &mut String, seen: &mut HashSet<String>, patterns: &mut Vec<String>| {
+            let trimmed = current.trim();
+            if !trimmed.is_empty() && seen.insert(trimmed.to_lowercase()) {
+                patterns.push(trimmed.to_string());
+            }
+            current.clear();
+        };
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' => match chars.peek().copied() {
+                Some(next @ (',' | '\\')) => {
+                    current.push(next);
+                    chars.next();
+                }
+                _ => current.push('\\'),
+            },
+            ',' | '\n' | '\r' => push_current(&mut current, &mut seen, &mut patterns),
+            _ => current.push(ch),
         }
     }
+    push_current(&mut current, &mut seen, &mut patterns);
     patterns
 }
 
@@ -117,7 +159,8 @@ pub(crate) fn apply_profile_draft(
         return Err(ProfileDraftError::NameEmpty);
     }
     if profiles.iter().enumerate().any(|(index, profile)| {
-        Some(index) != editing_index && profile.name.eq_ignore_ascii_case(&name)
+        Some(index) != editing_index
+            && lumina_core::config::profile_names_equal(&profile.name, &name)
     }) {
         return Err(ProfileDraftError::DuplicateName(name));
     }
@@ -548,6 +591,8 @@ impl PlayerView {
     ) -> Result<Vec<lumina_core::ControllerEvent>, String> {
         let mut next = self.controller.config().clone();
         next.profiles = profiles;
+        next.validate_profile_names()
+            .map_err(|error| error.to_string())?;
         self.controller
             .update_config(next)
             .map_err(|error| error.to_string())
@@ -733,5 +778,55 @@ mod tests {
         );
         assert_eq!(profiles.len(), 2);
         assert!(profiles.iter().all(|profile| profile.name != "Ghost"));
+    }
+
+    #[test]
+    fn unicode_case_duplicate_profile_names_are_rejected() {
+        let mut profiles = vec![PlaybackProfile::new(
+            "Ä",
+            ProfileConditions::default(),
+            ProfileOverrides::default(),
+        )];
+        let duplicate = ProfileDraft {
+            name: " ä ".into(),
+            ..ProfileDraft::default()
+        };
+        assert_eq!(
+            apply_profile_draft(&mut profiles, None, &duplicate),
+            Err(ProfileDraftError::DuplicateName("ä".into()))
+        );
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0].name, "Ä");
+    }
+
+    #[test]
+    fn path_patterns_with_commas_and_backslashes_round_trip() {
+        let patterns = vec![
+            "/media/Movies, 2024/*".to_string(),
+            r"C:\Media\Anime\*".to_string(),
+            "plain".to_string(),
+        ];
+        let formatted = format_profile_path_patterns(&patterns);
+        assert_eq!(
+            formatted,
+            r"/media/Movies\, 2024/*, C:\\Media\\Anime\\*, plain"
+        );
+        assert_eq!(parse_profile_path_patterns(&formatted), patterns);
+
+        let mut profiles = Vec::new();
+        let draft = ProfileDraft {
+            name: "Comma".into(),
+            path_patterns: formatted,
+            ..ProfileDraft::default()
+        };
+        assert_eq!(
+            apply_profile_draft(&mut profiles, None, &draft),
+            Ok("Comma".to_string())
+        );
+        assert_eq!(profiles[0].conditions.path_patterns, patterns);
+        assert_eq!(
+            ProfileDraft::from_profile(Some(&profiles[0])).path_patterns,
+            r"/media/Movies\, 2024/*, C:\\Media\\Anime\\*, plain"
+        );
     }
 }

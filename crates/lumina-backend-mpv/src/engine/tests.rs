@@ -578,7 +578,7 @@ fn test_mpv() -> Mpv {
 }
 
 #[test]
-fn ytdl_raw_options_round_trip_values_through_libmpv() {
+fn ytdl_single_header_and_proxy_round_trip_through_private_config_file() {
     let proxy = "http://user:pass@proxy.example:8080/a,b?x=1=2&p=100%\\z";
     let user_agent = "Lumina,Agent\\1=v%";
     let referrer = "https://ref.example/a,b?q=%20\\";
@@ -590,27 +590,47 @@ fn ytdl_raw_options_round_trip_values_through_libmpv() {
         ..NetworkConfig::default()
     };
     network.headers.insert("X-One".into(), header_value.into());
-    let options = network_options(&network);
-    let raw = options
-        .iter()
-        .find(|(name, _)| *name == "ytdl-raw-options")
-        .map(|(_, value)| value.clone())
-        .expect("ytdl-raw-options");
+    let config = YtdlHeadersConfig::prepare(&network)
+        .expect("prepare yt-dlp config")
+        .expect("single header with proxy must use a config file");
+    let raw = build_ytdl_raw_options_with_headers_config(&network, Some(config.path()));
+    assert!(
+        !raw.contains("pass"),
+        "raw options leaked proxy secret: {raw}"
+    );
+    assert!(!raw.contains("X-One"), "raw options leaked header: {raw}");
+    assert!(!raw.contains("user-agent"));
     let mpv = test_mpv();
     mpv.set_property("ytdl-raw-options", raw.as_str())
         .expect("set ytdl-raw-options");
     let parsed = read_keyvalue_map(&mpv, "ytdl-raw-options");
-    assert_eq!(parsed.get("proxy").map(String::as_str), Some(proxy));
+    assert_eq!(parsed.len(), 1, "parsed={parsed:?}");
     assert_eq!(
-        parsed.get("user-agent").map(String::as_str),
-        Some(user_agent)
+        parsed.get("config-locations").map(String::as_str),
+        Some(config.path().to_string_lossy().as_ref())
     );
-    assert_eq!(parsed.get("referer").map(String::as_str), Some(referrer));
+    assert!(!parsed.contains_key("proxy"));
+    assert!(!parsed.contains_key("add-headers"));
+    let quoted = |value: &str| format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""));
+    let content = std::fs::read_to_string(config.path()).expect("yt-dlp config file");
+    assert!(content.contains(&format!("--proxy {}", quoted(proxy))));
+    assert!(content.contains(&format!("--user-agent {}", quoted(user_agent))));
+    assert!(content.contains(&format!("--referer {}", quoted(referrer))));
     let expected_header = format!("X-One: {header_value}");
-    assert_eq!(
-        parsed.get("add-headers").map(String::as_str),
-        Some(expected_header.as_str())
-    );
+    assert!(content.contains(&format!("--add-headers {}", quoted(&expected_header))));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(config.path())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "yt-dlp config must be owner-only");
+    }
+    let config_path = config.path().to_path_buf();
+    drop(config);
+    assert!(!config_path.exists(), "temp config must be removed on drop");
 }
 
 #[test]

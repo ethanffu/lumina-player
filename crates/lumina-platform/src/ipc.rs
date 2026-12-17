@@ -31,6 +31,10 @@ const ENV_RUNTIME_DIR: &str = "XDG_RUNTIME_DIR";
 /// Maximum accepted request line size in bytes.
 const MAX_IPC_LINE_BYTES: usize = 64 * 1024;
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// Request forwarded from a secondary invocation to the primary instance.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IpcRequest {
@@ -39,11 +43,35 @@ pub struct IpcRequest {
     /// Append to the existing queue instead of replacing it.
     #[serde(default)]
     pub enqueue: bool,
+    /// Optional `--hwdec` mode requested on the command line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hwdec: Option<String>,
+    /// Whether `--software-render` was requested on the command line.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub software_render: bool,
 }
 
 impl IpcRequest {
     pub fn new(paths: Vec<String>, enqueue: bool) -> Self {
-        Self { paths, enqueue }
+        Self {
+            paths,
+            enqueue,
+            hwdec: None,
+            software_render: false,
+        }
+    }
+
+    /// Attach command-line launch flags so a primary instance can inspect or
+    /// reject requests it cannot honor instead of silently dropping them.
+    pub fn with_launch_flags(mut self, hwdec: Option<String>, software_render: bool) -> Self {
+        self.hwdec = hwdec;
+        self.software_render = software_render;
+        self
+    }
+
+    /// True when the secondary invocation requested startup-only CLI flags.
+    pub fn has_launch_flags(&self) -> bool {
+        self.hwdec.is_some() || self.software_render
     }
 }
 
@@ -96,6 +124,17 @@ fn socket_path_from_env(
 /// Send a request to the primary instance at the default socket path.
 pub fn send_request(request: &IpcRequest) -> Result<(), IpcError> {
     send_request_to(&socket_path(), request)
+}
+
+/// Best-effort probe for a live primary instance at the default socket path.
+/// Used before forwarding startup-only CLI flags that an existing instance
+/// cannot apply.
+pub fn is_running() -> bool {
+    is_running_at(&socket_path())
+}
+
+fn is_running_at(path: &Path) -> bool {
+    UnixStream::connect(path).is_ok()
 }
 
 fn map_connect_error(err: io::Error) -> IpcError {
@@ -431,6 +470,17 @@ mod tests {
             .expect("request queued");
         assert_eq!(received, request);
 
+        let flagged = IpcRequest::new(vec!["/tmp/movie.mkv".into()], false)
+            .with_launch_flags(Some("vaapi".into()), true);
+        send_request_to(&path, &flagged).unwrap();
+        let received = server
+            .requests()
+            .recv_timeout(Duration::from_secs(2))
+            .expect("flagged request queued");
+        assert_eq!(received, flagged);
+        assert_eq!(received.hwdec.as_deref(), Some("vaapi"));
+        assert!(received.software_render);
+
         // Multiple sequential requests are fine.
         send_request_to(&path, &IpcRequest::new(vec!["/tmp/b.mp4".into()], false)).unwrap();
         let second = server
@@ -525,9 +575,45 @@ mod tests {
         assert_eq!(json, r#"{"paths":["/a b.mp4"],"enqueue":true}"#);
         let decoded: IpcRequest = serde_json::from_str(&json).unwrap();
         assert_eq!(decoded, request);
-        // `enqueue` is optional for forward compatibility.
+        // `enqueue` and launch flags are optional for forward compatibility.
         let decoded: IpcRequest = serde_json::from_str(r#"{"paths":["/a.mp4"]}"#).unwrap();
         assert!(!decoded.enqueue);
+        assert_eq!(decoded.hwdec, None);
+        assert!(!decoded.software_render);
+        assert!(!decoded.has_launch_flags());
+    }
+
+    #[test]
+    fn launch_flags_round_trip_and_default_for_legacy_peers() {
+        let request = IpcRequest::new(vec!["/a.mp4".into()], false)
+            .with_launch_flags(Some("vaapi".into()), true);
+        assert!(request.has_launch_flags());
+        let json = serde_json::to_string(&request).unwrap();
+        assert_eq!(
+            json,
+            r#"{"paths":["/a.mp4"],"enqueue":false,"hwdec":"vaapi","software_render":true}"#
+        );
+        let decoded: IpcRequest = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, request);
+
+        let hwdec_only =
+            IpcRequest::new(vec![], false).with_launch_flags(Some("off".into()), false);
+        let json = serde_json::to_string(&hwdec_only).unwrap();
+        assert_eq!(json, r#"{"paths":[],"enqueue":false,"hwdec":"off"}"#);
+        let decoded: IpcRequest = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, hwdec_only);
+        assert!(!json.contains("software_render"));
+    }
+
+    #[test]
+    fn is_running_probe_tracks_live_listener() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lumina.sock");
+        assert!(!is_running_at(&path));
+        let server = IpcServer::bind_at(&path, None).unwrap();
+        assert!(is_running_at(&path));
+        drop(server);
+        assert!(!is_running_at(&path));
     }
 
     #[test]
