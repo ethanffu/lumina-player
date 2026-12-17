@@ -37,9 +37,9 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
   stream title and artist/album in the window, HUD summary, audio view, mini player, desktop
   notifications, MPRIS metadata signals (including same-track tag changes) and the localized tray
   tooltip; cleared or unavailable metadata removes stale tags. The Video menu exposes a localized
-  **Stream Quality** selector for active URI streams that persists `network.ytdl_quality`, applies
-  `ytdl-format`, and reloads the active stream at its current position, keeping paused state,
-  CUE track title/range and clearing stale metadata.
+  **Stream Quality** selector, and Settings saves that change `network.ytdl_quality`, persist the
+  quality, apply `ytdl-format`, and reload an active URI stream at its current position, keeping
+  paused state, CUE track title/range and clearing stale metadata.
 - **Audio**: pitch-preserving `0.25x–4.0x` speed (`audio-pitch-correction=yes`, `scaletempo2`),
   live audio track switching, **audio output device switching** (enumerated live from libmpv
   `audio-device-list` with manual refresh), **loudness normalization** (`Off`, `Dynamic` via

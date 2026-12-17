@@ -138,7 +138,7 @@ show_remaining_time = false        # HUD seek bar shows remaining time instead o
 [network]
 ytdl_enabled = true
 # ytdl_path = "/usr/bin/yt-dlp"
-ytdl_quality = "best"       # best | max1080p | max720p | max480p | audio_only
+ytdl_quality = "best"       # best | max1080p | max720p | max480p | audio_only; changing it reloads an active URI stream in place
 # proxy = "http://127.0.0.1:8080"
 # user_agent = "Lumina Player"
 # referrer = "https://example.com"

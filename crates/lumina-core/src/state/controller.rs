@@ -3359,8 +3359,12 @@ impl PlaybackController {
                 effective.audio.normalization,
             ));
         }
+        let mut reload_events = Vec::new();
         if previous.network != next.network {
             let _ = self.send_command(PlaybackCommand::UpdateNetworkConfig(next.network.clone()));
+            if previous.network.ytdl_quality != next.network.ytdl_quality {
+                reload_events = self.reload_active_uri_after_quality_change();
+            }
         }
         // --- Audiophile Engine ---
         if previous.audio.replaygain_mode != next.audio.replaygain_mode
@@ -3434,7 +3438,7 @@ impl PlaybackController {
         // --- Profiles & Workflow ---
         self.profile_manual_pin_uri = None;
         self.profile_stats_evaluated = None;
-        let mut events = Vec::new();
+        let mut events = reload_events;
         if self.config.auto_profiles_enabled {
             events.extend(self.evaluate_auto_profile());
         } else if self.profile_is_active() {
@@ -3450,11 +3454,12 @@ impl PlaybackController {
             ControllerEvent::PlaylistChanged,
             ControllerEvent::Osd(OsdMessage::SettingsSaved),
         ];
-        events_out.extend(
-            events
-                .into_iter()
-                .filter(|event| !matches!(event, ControllerEvent::StateChanged)),
-        );
+        events_out.extend(events.into_iter().filter(|event| {
+            !matches!(
+                event,
+                ControllerEvent::StateChanged | ControllerEvent::PlaylistChanged
+            )
+        }));
         Ok(events_out)
     }
 
@@ -3487,26 +3492,31 @@ impl PlaybackController {
         }
         let mut events = Vec::new();
         if changed {
-            let status = self.state.snapshot.status;
-            let source = self.state.snapshot.source.clone();
-            if status != PlaybackStatus::Stopped
-                && let Some(source @ MediaSource::Uri(_)) = source
-            {
-                let position = self.state.snapshot.position;
-                let position = if position.is_finite() {
-                    position.max(0.0)
-                } else {
-                    0.0
-                };
-                let was_paused = status == PlaybackStatus::Paused;
-                events.extend(self.reload_active_uri_at(source, position, was_paused));
-            }
+            events.extend(self.reload_active_uri_after_quality_change());
         }
         if !events.contains(&ControllerEvent::StateChanged) {
             events.push(ControllerEvent::StateChanged);
         }
         events.push(ControllerEvent::Osd(OsdMessage::StreamQuality(quality)));
         events
+    }
+
+    fn reload_active_uri_after_quality_change(&mut self) -> Vec<ControllerEvent> {
+        let status = self.state.snapshot.status;
+        if matches!(status, PlaybackStatus::Stopped | PlaybackStatus::Idle) {
+            return Vec::new();
+        }
+        let Some(source @ MediaSource::Uri(_)) = self.state.snapshot.source.clone() else {
+            return Vec::new();
+        };
+        let position = self.state.snapshot.position;
+        let position = if position.is_finite() {
+            position.max(0.0)
+        } else {
+            0.0
+        };
+        let was_paused = status == PlaybackStatus::Paused;
+        self.reload_active_uri_at(source, position, was_paused)
     }
 
     fn reload_active_uri_at(
