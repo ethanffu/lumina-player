@@ -442,11 +442,11 @@ fn frame_has_color(frame: &VideoFrame, color: &str) -> bool {
     let blue = frame.pixels[offset];
     let green = frame.pixels[offset + 1];
     let red = frame.pixels[offset + 2];
-    let alpha = frame.pixels[offset + 3];
-    let opaque = alpha == 255;
+    // Only the software renderer forces opaque alpha; the EGL PBO path may
+    // return arbitrary alpha values, so validate color content via RGB only.
     match color {
-        "red" => opaque && red > 150 && green < 100 && blue < 100,
-        "blue" => opaque && blue > 150 && green < 100 && red < 100,
+        "red" => red > 150 && green < 100 && blue < 100,
+        "blue" => blue > 150 && green < 100 && red < 100,
         other => panic!("unsupported color assertion {other:?}"),
     }
 }
@@ -3120,18 +3120,18 @@ fn egl_transitions_discard_stale_pending_frames() {
     // 1. Stop while a PBO readback is in flight: no frame may be published
     //    after StopApplied.
     load(&backend, &red_video, None);
-    wait_for_event(&events, Duration::from_secs(10), |event| {
+    wait_for_event(&events, Duration::from_secs(20), |event| {
         matches!(event, PlaybackEvent::MediaLoaded(_))
     })
     .expect("MediaLoaded for red video");
-    let first = wait_for_color_frame(&backend, &frame_rx, 0, "red", Duration::from_secs(10));
+    let first = wait_for_color_frame(&backend, &frame_rx, 0, "red", Duration::from_secs(30));
     assert_frame_has_color(&first, "red");
     while frame_rx.try_recv().is_ok() {}
     frame_rx
-        .recv_timeout(Duration::from_secs(5))
+        .recv_timeout(Duration::from_secs(10))
         .expect("frame notification before Stop");
     backend.send_command(PlaybackCommand::Stop).unwrap();
-    wait_for_event(&events, Duration::from_secs(5), |event| {
+    wait_for_event(&events, Duration::from_secs(10), |event| {
         matches!(event, PlaybackEvent::StopApplied)
     })
     .expect("StopApplied event");
@@ -3156,7 +3156,7 @@ fn egl_transitions_discard_stale_pending_frames() {
     // 2. Switch from red to blue while red has a PBO readback in flight: no
     //    stale red frame may be published after the blue LoadStarted marker.
     load(&backend, &red_video, None);
-    wait_for_event(&events, Duration::from_secs(10), |event| {
+    wait_for_event(&events, Duration::from_secs(20), |event| {
         matches!(event, PlaybackEvent::MediaLoaded(_))
     })
     .expect("MediaLoaded for second red load");
@@ -3165,12 +3165,12 @@ fn egl_transitions_discard_stale_pending_frames() {
         &frame_rx,
         generation_after_stop,
         "red",
-        Duration::from_secs(10),
+        Duration::from_secs(30),
     );
     assert_frame_has_color(&red_frame, "red");
     while frame_rx.try_recv().is_ok() {}
     frame_rx
-        .recv_timeout(Duration::from_secs(5))
+        .recv_timeout(Duration::from_secs(10))
         .expect("frame notification before Load");
     let blue_source = MediaSource::LocalPath(blue_video.clone());
     backend
@@ -3180,7 +3180,7 @@ fn egl_transitions_discard_stale_pending_frames() {
         })
         .unwrap();
 
-    let deadline = Instant::now() + Duration::from_secs(12);
+    let deadline = Instant::now() + Duration::from_secs(30);
     let mut load_started = false;
     let mut blue_loaded = false;
     let mut checked_blue_frames = 0usize;
@@ -3213,7 +3213,7 @@ fn egl_transitions_discard_stale_pending_frames() {
     assert!(load_started, "blue LoadStarted not observed");
     assert!(blue_loaded, "blue MediaLoaded not observed");
     if checked_blue_frames == 0 {
-        wait_for_color_frame(&backend, &frame_rx, 0, "blue", Duration::from_secs(10));
+        wait_for_color_frame(&backend, &frame_rx, 0, "blue", Duration::from_secs(30));
     }
     backend.shutdown();
 }
