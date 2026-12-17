@@ -159,6 +159,18 @@ skipped_count=0
 while [ "${#queue[@]}" -gt 0 ]; do
     current="${queue[0]}"
     queue=("${queue[@]:1}")
+    if ! ldd_output="$(ldd "$current" 2>&1)"; then
+        echo "error: ldd failed while resolving dependencies of $current:" >&2
+        printf '%s\n' "$ldd_output" >&2
+        exit 1
+    fi
+    missing_libs="$(printf '%s\n' "$ldd_output" | grep 'not found' || true)"
+    if [ -n "$missing_libs" ]; then
+        echo "error: unresolved shared library dependency while bundling $current:" >&2
+        printf '%s\n' "$missing_libs" >&2
+        exit 1
+    fi
+    libs="$(printf '%s\n' "$ldd_output" | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^\//) { print $i; break } }')"
     while IFS= read -r lib; do
         [ -n "$lib" ] || continue
         [ -f "$lib" ] || continue
@@ -176,7 +188,7 @@ while [ "${#queue[@]}" -gt 0 ]; do
         chmod 644 "$LIBDIR/$name"
         bundled_count=$((bundled_count + 1))
         queue+=("$LIBDIR/$name")
-    done < <(ldd "$current" 2>/dev/null | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^\//) { print $i; break } }')
+    done <<< "$libs"
 done
 
 if [ ! -f "$LIBDIR/$NEEDED_MPV" ]; then

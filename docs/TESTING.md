@@ -38,7 +38,8 @@ release artifacts when triggered by a `v*` tag or manual dispatch.
   color adjustments, audio delay/10-band EQ/devices/normalization and screenshot paths, video crop
   mode cycle/sanitization, export argv/filename sanitization, subtitle burn-in delay/style/
   encoding/escaping and embedded-track extraction argv/cleanup, contact-sheet grid/timestamp math
-  and PNG composition, export collision handling, concurrent subtitle downloads, local file URI
+  and PNG composition, export collision handling (real-ffmpeg H.264 tests require `ffmpeg` with
+  the `libx264` encoder and skip otherwise), concurrent subtitle downloads, local file URI
   encoding, danmaku XML/JSON parsing, XML entity unescaping, GB18030 decoding,
   blocklist filtering and deterministic lane collision scheduling.
 - `lumina-backend-mpv`: unit tests and headless `ffmpeg`-generated integration tests (skipped when
@@ -53,8 +54,9 @@ release artifacts when triggered by a `v*` tag or manual dispatch.
   GLSL shader apply/clear + missing-file warning, subtitle visibility, subtitle cue seeking,
   preferred languages, `MediaStats::{file_format, file_size}`, background video probe
   ffmpeg/libmpv metadata extraction, batch draining, timeout/cancellation and clean shutdown.
-- `lumina-platform`: MPRIS mappings/metadata, IPC round-trip/conflict/stale-socket handling,
-  inhibitor lifecycle, always-on-top outcomes.
+- `lumina-platform`: MPRIS mappings/metadata (isolated-bus signal tests start `dbus-daemon` and
+  skip when it is unavailable), IPC round-trip/conflict/stale-socket handling, inhibitor lifecycle,
+  always-on-top outcomes.
 - `lumina-ui`: unit tests covering default keybindings parse/match config and action labels,
   scoping, keymap overrides, bounded chord validation, duplicate-chord conflict detection, i18n
   catalog completeness in English and 简体中文 (including sidebar tab labels such as Transcript,
