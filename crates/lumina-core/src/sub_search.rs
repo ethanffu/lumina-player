@@ -152,12 +152,19 @@ fn uri_effective_port(uri: &ureq::http::Uri) -> u16 {
 }
 
 fn ipv4_is_blocked(ip: Ipv4Addr) -> bool {
+    let [a, b, c, _] = ip.octets();
     ip.is_loopback()
         || ip.is_private()
         || ip.is_link_local()
         || ip.is_unspecified()
         || ip.is_broadcast()
         || ip.is_multicast()
+        || a == 0
+        || (a == 100 && (b & 0xc0) == 64)
+        || (a == 192 && b == 0 && (c == 0 || c == 2))
+        || (a == 198 && (b == 18 || b == 19 || (b == 51 && c == 100)))
+        || (a == 203 && b == 0 && c == 113)
+        || a >= 240
 }
 
 fn ipv6_is_blocked(ip: Ipv6Addr) -> bool {
@@ -167,7 +174,33 @@ fn ipv6_is_blocked(ip: Ipv6Addr) -> bool {
     let segments = ip.segments();
     let unique_local = (segments[0] & 0xfe00) == 0xfc00;
     let link_local = (segments[0] & 0xffc0) == 0xfe80;
-    ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() || unique_local || link_local
+    let site_local = (segments[0] & 0xffc0) == 0xfec0;
+    let documentation = segments[0] == 0x2001 && segments[1] == 0x0db8;
+    let ipv4_compatible = segments[..6].iter().all(|&segment| segment == 0);
+    let nat64 = segments[0] == 0x0064
+        && segments[1] == 0xff9b
+        && segments[2..6].iter().all(|&segment| segment == 0);
+    let nat64_local = segments[0] == 0x0064 && segments[1] == 0xff9b && segments[2] == 0x0001;
+    let six_to_four = segments[0] == 0x2002
+        && ipv4_is_blocked(Ipv4Addr::from(
+            (u32::from(segments[1]) << 16) | u32::from(segments[2]),
+        ));
+    let teredo = segments[0] == 0x2001 && segments[1] == 0x0000;
+    let discard_only =
+        segments[0] == 0x0100 && segments[1] == 0 && segments[2] == 0 && segments[3] == 0;
+    ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || unique_local
+        || link_local
+        || site_local
+        || documentation
+        || ipv4_compatible
+        || nat64
+        || nat64_local
+        || six_to_four
+        || teredo
+        || discard_only
 }
 
 fn ip_addr_is_blocked(ip: IpAddr) -> bool {
@@ -863,12 +896,25 @@ impl SubtitleSearchClient {
                 .to_string();
             current_url = resolve_redirect_url(&current_url, &location)?;
         };
+        let status = response.status().as_u16();
+        if !matches!(status, 200 | 206) {
+            return Err(CoreError::Backend(format!(
+                "OpenSubtitles download failed with HTTP status {status}"
+            )));
+        }
         let bytes = response
             .body_mut()
             .with_config()
             .limit(DOWNLOAD_BODY_LIMIT)
             .read_to_vec()
             .map_err(|err| CoreError::Backend(format!("OpenSubtitles read failed: {err}")))?;
+        let body_is_blank = std::str::from_utf8(&bytes)
+            .is_ok_and(|text| text.trim_start_matches('\u{feff}').trim().is_empty());
+        if body_is_blank {
+            return Err(CoreError::Backend(
+                "OpenSubtitles download returned an empty subtitle".to_string(),
+            ));
+        }
         let preferred_name = if download.file_name.trim().is_empty() {
             result.file_name.as_str()
         } else {
@@ -1004,8 +1050,12 @@ mod tests {
     }
 
     fn http_response(content_type: &str, body: &[u8]) -> String {
+        http_status_response("200 OK", content_type, body)
+    }
+
+    fn http_status_response(status: &str, content_type: &str, body: &[u8]) -> String {
         let header = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             body.len()
         );
         let mut response = header.into_bytes();
@@ -1262,6 +1312,96 @@ mod tests {
     }
 
     #[test]
+    fn download_to_accepts_partial_content_with_body() {
+        let payload = b"1\n00:00:01,000 --> 00:00:02,000\nPartial\n";
+        let (base_url, server) = spawn_http_server(move |port| {
+            let link = format!("http://127.0.0.1:{port}/sub.srt");
+            vec![
+                http_response(
+                    "application/json",
+                    format!(r#"{{"link":"{link}","file_name":"Movie.srt"}}"#).as_bytes(),
+                ),
+                http_status_response("206 Partial Content", "application/octet-stream", payload),
+            ]
+        });
+        let client = SubtitleSearchClient::with_base_url_and_proxy("test-key", base_url, None);
+        let dir = tempfile::tempdir().unwrap();
+        let path = client
+            .download_to(&test_download_result(), dir.path())
+            .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), payload);
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[1].starts_with("GET /sub.srt"));
+    }
+
+    #[test]
+    fn download_to_rejects_non_success_statuses_without_writing() {
+        for (status, body) in [
+            ("204 No Content", &b""[..]),
+            ("201 Created", &b"not a subtitle"[..]),
+            ("404 Not Found", &b"missing"[..]),
+            ("500 Internal Server Error", &b"error"[..]),
+        ] {
+            let body = body.to_vec();
+            let (base_url, server) = spawn_http_server(move |port| {
+                let link = format!("http://127.0.0.1:{port}/sub.srt");
+                vec![
+                    http_response(
+                        "application/json",
+                        format!(r#"{{"link":"{link}","file_name":"Movie.srt"}}"#).as_bytes(),
+                    ),
+                    http_status_response(status, "application/octet-stream", &body),
+                ]
+            });
+            let client = SubtitleSearchClient::with_base_url_and_proxy("test-key", base_url, None);
+            let dir = tempfile::tempdir().unwrap();
+            let err = client
+                .download_to(&test_download_result(), dir.path())
+                .unwrap_err();
+            assert!(matches!(err, CoreError::Backend(_)), "{status}: {err:?}");
+            assert_eq!(
+                dir.path().read_dir().unwrap().count(),
+                0,
+                "{status} must not publish a subtitle"
+            );
+            let requests = server.join().unwrap();
+            assert_eq!(requests.len(), 2);
+        }
+    }
+
+    #[test]
+    fn download_to_rejects_empty_and_blank_bodies_without_writing() {
+        for body in [
+            &b""[..],
+            &b" \r\n\t "[..],
+            &b"\xEF\xBB\xBF\r\n"[..],
+            &b"\n\n"[..],
+        ] {
+            let body = body.to_vec();
+            let (base_url, server) = spawn_http_server(move |port| {
+                let link = format!("http://127.0.0.1:{port}/sub.srt");
+                vec![
+                    http_response(
+                        "application/json",
+                        format!(r#"{{"link":"{link}","file_name":"Movie.srt"}}"#).as_bytes(),
+                    ),
+                    http_response("application/octet-stream", &body),
+                ]
+            });
+            let client = SubtitleSearchClient::with_base_url_and_proxy("test-key", base_url, None);
+            let dir = tempfile::tempdir().unwrap();
+            let err = client
+                .download_to(&test_download_result(), dir.path())
+                .unwrap_err();
+            assert!(matches!(err, CoreError::Backend(_)), "{err:?}");
+            assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+            let requests = server.join().unwrap();
+            assert_eq!(requests.len(), 2);
+        }
+    }
+
+    #[test]
     fn concurrent_downloads_keep_all_subtitles() {
         let dir = tempfile::tempdir().unwrap();
         let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
@@ -1380,6 +1520,93 @@ mod tests {
             assert!(
                 resolve_download_addresses(&uri, false).is_err(),
                 "{blocked_url} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn download_ip_validation_blocks_reserved_and_transition_ranges() {
+        for ip in [
+            "0.1.2.3",
+            "0.255.255.255",
+            "100.64.0.0",
+            "100.127.255.255",
+            "192.0.0.0",
+            "192.0.0.255",
+            "192.0.2.0",
+            "192.0.2.255",
+            "198.18.0.0",
+            "198.18.255.255",
+            "198.19.0.0",
+            "198.19.255.255",
+            "198.51.100.0",
+            "198.51.100.255",
+            "203.0.113.0",
+            "203.0.113.255",
+            "240.0.0.0",
+            "255.255.255.255",
+            "2001:db8::",
+            "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff",
+            "fec0::1",
+            "feff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+            "::",
+            "::1",
+            "::c000:0201",
+            "::0808:0808",
+            "64:ff9b::",
+            "64:ff9b::0808:0808",
+            "64:ff9b::ffff:ffff",
+            "64:ff9b:1::1",
+            "64:ff9b:1:ffff:ffff:ffff:ffff:ffff",
+            "2002:7f00:0001::1",
+            "2002:0a00:0001::1",
+            "2002:c0a8:0101::1",
+            "2002:6440:0001::1",
+            "2002:0000:0001::1",
+            "2001::1",
+            "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+            "100::1",
+            "100::ffff:ffff:ffff:ffff",
+        ] {
+            let ip = ip.parse::<IpAddr>().unwrap();
+            assert!(ip_addr_is_blocked(ip), "{ip} should be blocked");
+        }
+        for ip in [
+            "1.0.0.0",
+            "100.63.255.255",
+            "100.128.0.0",
+            "191.255.255.255",
+            "192.0.1.0",
+            "192.0.3.0",
+            "198.17.255.255",
+            "198.20.0.0",
+            "198.51.101.0",
+            "203.0.114.0",
+            "2001:db7::1",
+            "2001:db9::1",
+            "2001:1::1",
+            "2002:0808:0808::1",
+            "64:ff9c::1",
+            "64:ff9b:2::1",
+            "100:0:0:1::1",
+            "::ffff:8.8.8.8",
+            "2001:4860:4860::8888",
+        ] {
+            let ip = ip.parse::<IpAddr>().unwrap();
+            assert!(!ip_addr_is_blocked(ip), "{ip} should be allowed");
+        }
+        for link in [
+            "https://100.64.0.1/sub.srt",
+            "https://198.18.0.1/sub.srt",
+            "https://[2001:db8::1]/sub.srt",
+            "https://[64:ff9b::1]/sub.srt",
+            "https://[2002:7f00:1::1]/sub.srt",
+            "https://[2001::1]/sub.srt",
+            "https://[100::1]/sub.srt",
+        ] {
+            assert!(
+                validate_download_link("https://api.opensubtitles.com/api/v1", link).is_err(),
+                "{link} should be rejected"
             );
         }
     }
