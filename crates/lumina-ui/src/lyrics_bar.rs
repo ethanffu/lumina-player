@@ -314,9 +314,11 @@ mod tests {
         assert!(show_plain_cache_controls(Some(&lyrics)));
         assert!(!plain_lyrics_cached(Some(&lyrics)));
 
-        lyrics.source_path = Some(std::path::PathBuf::from(
-            "/data/lumina-player/lyrics-cache/plain/song-0123456789abcdef.txt",
-        ));
+        lyrics.source_path = Some(
+            lumina_core::lyrics_online::plain_lyrics_cache_path_for_audio(std::path::Path::new(
+                "/music/song.flac",
+            )),
+        );
         assert!(plain_lyrics_cached(Some(&lyrics)));
         // Sidecar `.lrc` files are never treated as saved plain lyrics.
         lyrics.source_path = Some(std::path::PathBuf::from("/music/song.lrc"));
