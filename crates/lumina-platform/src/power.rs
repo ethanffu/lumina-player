@@ -31,7 +31,7 @@ pub const LOGIN1_SUSPEND_INTERACTIVE: bool = false;
 
 /// Suspend the machine via logind. Returns a clean non-fatal error if D-Bus or
 /// logind is unavailable.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 pub async fn suspend() -> Result<(), PlatformError> {
     let connection = zbus::Connection::system().await.map_err(|err| {
         PlatformError::Dbus(format!("no D-Bus system bus available for suspend: {err}"))
@@ -42,13 +42,13 @@ pub async fn suspend() -> Result<(), PlatformError> {
 /// Lock the current desktop session. Tries `org.freedesktop.ScreenSaver.Lock`
 /// on the session bus first and only connects to the system bus to try
 /// `org.freedesktop.login1.Session.Lock` if that fails or is unavailable.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 pub async fn lock_screen() -> Result<(), PlatformError> {
     linux::lock_screen_lazy().await
 }
 
 /// Suspend the machine (non-Linux stub returns a clean non-fatal error).
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
 pub async fn suspend() -> Result<(), PlatformError> {
     Err(PlatformError::Other(format!(
         "{} is not supported on this platform",
@@ -57,7 +57,7 @@ pub async fn suspend() -> Result<(), PlatformError> {
 }
 
 /// Lock the current session (non-Linux stub returns a clean non-fatal error).
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
 pub async fn lock_screen() -> Result<(), PlatformError> {
     Err(PlatformError::Other(format!(
         "{} is not supported on this platform",
@@ -67,11 +67,11 @@ pub async fn lock_screen() -> Result<(), PlatformError> {
 
 /// Blocking convenience wrapper for suspend.
 pub fn suspend_blocking() -> Result<(), PlatformError> {
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     {
         block_on(suspend())
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
     {
         Err(PlatformError::Other(format!(
             "{} is not supported on this platform",
@@ -82,11 +82,11 @@ pub fn suspend_blocking() -> Result<(), PlatformError> {
 
 /// Blocking convenience wrapper for lock screen.
 pub fn lock_screen_blocking() -> Result<(), PlatformError> {
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     {
         block_on(lock_screen())
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
     {
         Err(PlatformError::Other(format!(
             "{} is not supported on this platform",
@@ -95,7 +95,7 @@ pub fn lock_screen_blocking() -> Result<(), PlatformError> {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 fn block_on<F>(future: F) -> Result<(), PlatformError>
 where
     F: std::future::Future<Output = Result<(), PlatformError>>,
@@ -104,7 +104,7 @@ where
     runtime.block_on(future)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 fn single_thread_runtime() -> Result<tokio::runtime::Runtime, PlatformError> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -112,7 +112,7 @@ fn single_thread_runtime() -> Result<tokio::runtime::Runtime, PlatformError> {
         .map_err(|err| PlatformError::Other(format!("failed to start async runtime: {err}")))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 mod linux {
     use super::*;
 
@@ -279,12 +279,12 @@ mod linux {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 use linux::suspend_with_connection;
 
 #[cfg(test)]
 mod tests {
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     use super::linux::{connect_bus_address, lock_screen_with_lazy_buses};
     use super::*;
 
@@ -295,7 +295,7 @@ mod tests {
         assert!(!std::hint::black_box(LOGIN1_SUSPEND_INTERACTIVE));
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     fn unreachable_bus_address(label: &str) -> String {
         let unique = format!(
             "/tmp/lumina-power-test-{label}-{}-{}.sock",
@@ -308,7 +308,7 @@ mod tests {
         format!("unix:path={unique}")
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     #[test]
     fn unreachable_bus_returns_clean_non_fatal_error() {
         let runtime = single_thread_runtime().expect("tokio runtime");
@@ -319,7 +319,7 @@ mod tests {
         assert!(!message.trim().is_empty());
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     #[test]
     fn lock_screen_success_does_not_connect_system_bus() {
         use std::sync::{
@@ -349,7 +349,7 @@ mod tests {
         assert_eq!(system_locks.load(Ordering::SeqCst), 0);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     #[test]
     fn lock_screen_falls_back_to_lazy_system_bus_after_session_failure() {
         use std::sync::{

@@ -21,31 +21,62 @@ pub mod power;
 pub use dialog::pick_shader_files;
 // --- Video Crop, Export & Danmaku ---
 pub use dialog::pick_danmaku_file;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 pub mod inhibit;
-#[cfg(unix)]
 pub mod ipc;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 pub mod mpris;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 pub mod niri;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 pub mod window;
 
+/// Shared always-on-top facade used by the UI.
+///
+/// Linux desktop delegates to the EWMH/X11 implementation in [`window`];
+/// Wayland windows are reported as compositor-managed. Other targets compile
+/// with an [`AlwaysOnTopOutcome::Unsupported`] stub until their platform
+/// integration modules are wired in.
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+pub use window::{AlwaysOnTopOutcome, set_always_on_top};
+
+/// Result of attempting to toggle always-on-top for a window.
+#[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AlwaysOnTopOutcome {
+    /// The windowing system accepted the state change (`true` = pinned on top).
+    Applied(bool),
+    /// Wayland windows are managed by the compositor; use `show_window_menu`.
+    WaylandCompositorManaged,
+    /// The windowing system or connection could not apply the request.
+    Unsupported(String),
+}
+
+/// Request always-on-top (`enabled = true`) or normal stacking for `window`.
+///
+/// Non-Linux-desktop targets currently report [`AlwaysOnTopOutcome::Unsupported`].
+#[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
+pub fn set_always_on_top<W>(_window: &W, _enabled: bool) -> AlwaysOnTopOutcome {
+    AlwaysOnTopOutcome::Unsupported("always-on-top is not supported on this platform".to_string())
+}
+
 // --- Library Watch, Grid, Gestures & Tray ---
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 pub mod notify_desktop;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 pub mod tray;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 pub mod watcher;
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
-use lumina_core::{MediaSource, PlaybackStatus, PlayerSnapshot, Playlist, RepeatMode};
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+use lumina_core::PlaybackStatus;
+use lumina_core::{MediaSource, PlayerSnapshot, Playlist, RepeatMode};
 
 /// Commands delivered to the UI from desktop integrations (MPRIS2 media keys,
 /// single-instance IPC, desktop actions).
@@ -303,24 +334,24 @@ pub struct TrayUpdate<'a> {
 pub struct PlatformBridge {
     commands: Receiver<PlatformCommand>,
     sender: Sender<PlatformCommand>,
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     mpris: Option<mpris::MprisService>,
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     inhibitor: Option<inhibit::Inhibitor>,
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     last_mpris: Option<mpris::MprisState>,
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     last_mpris_push: Option<Instant>,
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     inhibit_active: bool,
     // --- Library Watch, Grid, Gestures & Tray ---
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     library_watcher: Option<watcher::LibraryWatcher>,
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     tray: Option<tray::TrayService>,
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     last_tray: Option<tray::TrayState>,
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     notifier: Option<notify_desktop::DesktopNotifier>,
 }
 
@@ -340,7 +371,7 @@ impl PlatformBridge {
         sender: Sender<PlatformCommand>,
         commands: Receiver<PlatformCommand>,
     ) -> Self {
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
         {
             let mpris = match mpris::MprisService::start(sender.clone()) {
                 Ok(service) => Some(service),
@@ -367,7 +398,7 @@ impl PlatformBridge {
                 notifier,
             }
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
         {
             Self { commands, sender }
         }
@@ -394,7 +425,7 @@ impl PlatformBridge {
         art_url: Option<&str>,
         tray: &TrayUpdate<'_>,
     ) {
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
         {
             let should_inhibit =
                 snapshot.status == PlaybackStatus::Playing && snapshot.source.is_some();
@@ -450,7 +481,7 @@ impl PlatformBridge {
                 }
             }
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
         {
             let _ = (snapshot, playlist, artist, album, art_url, tray);
         }
@@ -459,11 +490,11 @@ impl PlatformBridge {
     // --- Library Watch, Grid, Gestures & Tray ---
     /// Update the recursively watched library folders.
     pub fn watch_library_folders(&self, folders: Vec<std::path::PathBuf>) {
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
         if let Some(watcher) = &self.library_watcher {
             watcher.set_folders(folders);
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
         let _ = folders;
     }
 
@@ -478,7 +509,7 @@ impl PlatformBridge {
         now_playing_fallback: &str,
         art_url: Option<&str>,
     ) {
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
         if let Some(notifier) = &self.notifier {
             let art_path = art_url
                 .map(source_from_arg)
@@ -494,7 +525,7 @@ impl PlatformBridge {
                 art_path.as_deref(),
             ));
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
         let _ = (title, artist, album, now_playing_fallback, art_url);
     }
 
@@ -502,13 +533,13 @@ impl PlatformBridge {
     /// Reads a cached atomic flag updated off the UI thread so window-close
     /// handling never blocks on D-Bus.
     pub fn tray_watcher_active(&self) -> bool {
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
         {
             self.tray
                 .as_ref()
                 .is_some_and(tray::TrayService::is_watcher_active)
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
         {
             false
         }
@@ -516,7 +547,7 @@ impl PlatformBridge {
 
     /// Stop background integration threads and release D-Bus resources.
     pub fn shutdown(&mut self) {
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
         {
             if let Some(inhibitor) = &mut self.inhibitor {
                 inhibitor.shutdown();

@@ -612,7 +612,7 @@ impl PlayerView {
             .appearance
             .mini_player_always_on_top
         {
-            use lumina_platform::window::{AlwaysOnTopOutcome, set_always_on_top};
+            use lumina_platform::{AlwaysOnTopOutcome, set_always_on_top};
             match set_always_on_top(window, true) {
                 AlwaysOnTopOutcome::Applied(applied) => self.always_on_top = applied,
                 AlwaysOnTopOutcome::WaylandCompositorManaged => {
@@ -647,7 +647,7 @@ impl PlayerView {
         self.sidebar_visible = self.pre_mini_sidebar;
         let restore_pin = self.pre_mini_always_on_top;
         if self.always_on_top != restore_pin {
-            use lumina_platform::window::{AlwaysOnTopOutcome, set_always_on_top};
+            use lumina_platform::{AlwaysOnTopOutcome, set_always_on_top};
             match set_always_on_top(window, restore_pin) {
                 AlwaysOnTopOutcome::Applied(applied) => self.always_on_top = applied,
                 AlwaysOnTopOutcome::WaylandCompositorManaged => {

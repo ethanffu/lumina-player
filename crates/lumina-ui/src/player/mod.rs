@@ -269,7 +269,7 @@ pub struct PlayerView {
     pub(crate) settings_eq_draft: Option<lumina_core::AudioEqualizer>,
     pub(crate) stage_gestures: crate::gestures::StageGestures,
     pub(crate) window_hidden_in_tray: bool,
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     niri_parked_window: Option<lumina_platform::niri::ParkedWindow>,
     _window_activation_subscription: Subscription,
     last_notified_source: Option<String>,
@@ -500,7 +500,7 @@ impl PlayerView {
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() && this.window_hidden_in_tray {
                     this.window_hidden_in_tray = false;
-                    #[cfg(target_os = "linux")]
+                    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
                     {
                         this.niri_parked_window = None;
                     }
@@ -599,7 +599,7 @@ impl PlayerView {
             settings_eq_draft: None,
             stage_gestures: crate::gestures::StageGestures::default(),
             window_hidden_in_tray: false,
-            #[cfg(target_os = "linux")]
+            #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
             niri_parked_window: None,
             _window_activation_subscription: window_activation_subscription,
             last_notified_source: None,
