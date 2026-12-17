@@ -56,10 +56,25 @@ fn headless_engine_config(config: &Config) -> EngineConfig {
 }
 
 fn ffmpeg_available() -> bool {
-    ffmpeg_command()
+    let version_ok = ffmpeg_command()
         .arg("-version")
         .output()
         .map(|out| out.status.success())
+        .unwrap_or(false);
+    if !version_ok {
+        return false;
+    }
+    // The tests encode fixtures with libx264; distro builds such as Fedora's
+    // ffmpeg-free omit it, so skip cleanly instead of failing fixture creation.
+    ffmpeg_command()
+        .args(["-hide_banner", "-encoders"])
+        .output()
+        .map(|out| {
+            out.status.success()
+                && String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .any(|line| line.split_whitespace().nth(1) == Some("libx264"))
+        })
         .unwrap_or(false)
 }
 
@@ -166,6 +181,35 @@ fn generate_quadrant_video(path: &Path) {
              drawbox=x=160:y=0:w=160:h=90:color=green:t=fill,\
              drawbox=x=0:y=90:w=160:h=90:color=blue:t=fill,\
              drawbox=x=160:y=90:w=160:h=90:color=yellow:t=fill",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+        ])
+        .arg(path)
+        .status()
+        .expect("failed to run ffmpeg");
+    assert!(
+        status.success(),
+        "ffmpeg failed to generate {}",
+        path.display()
+    );
+}
+
+fn generate_color_video(path: &Path, color: &str, duration_secs: f64) {
+    let source = format!("color=c={color}:s=160x90:r=30:d={duration_secs}");
+    let status = ffmpeg_command()
+        .args([
+            "-nostdin",
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            &source,
             "-c:v",
             "libx264",
             "-preset",
@@ -389,6 +433,58 @@ fn load(backend: &MpvBackend, path: &Path, start: Option<f64>) {
             start_position_secs: start,
         })
         .expect("send Load");
+}
+
+fn frame_has_color(frame: &VideoFrame, color: &str) -> bool {
+    let x = frame.width / 2;
+    let y = frame.height / 2;
+    let offset = (y as usize) * (frame.stride as usize) + (x as usize) * 4;
+    let blue = frame.pixels[offset];
+    let green = frame.pixels[offset + 1];
+    let red = frame.pixels[offset + 2];
+    let alpha = frame.pixels[offset + 3];
+    let opaque = alpha == 255;
+    match color {
+        "red" => opaque && red > 150 && green < 100 && blue < 100,
+        "blue" => opaque && blue > 150 && green < 100 && red < 100,
+        other => panic!("unsupported color assertion {other:?}"),
+    }
+}
+
+fn assert_frame_has_color(frame: &VideoFrame, color: &str) {
+    let x = frame.width / 2;
+    let y = frame.height / 2;
+    let offset = (y as usize) * (frame.stride as usize) + (x as usize) * 4;
+    let blue = frame.pixels[offset];
+    let green = frame.pixels[offset + 1];
+    let red = frame.pixels[offset + 2];
+    let alpha = frame.pixels[offset + 3];
+    assert!(
+        frame_has_color(frame, color),
+        "expected {color} frame, got BGRA=({blue}, {green}, {red}, {alpha})"
+    );
+}
+
+fn wait_for_color_frame(
+    backend: &MpvBackend,
+    frame_rx: &Receiver<u64>,
+    after_generation: u64,
+    color: &str,
+    timeout: Duration,
+) -> VideoFrame {
+    let deadline = Instant::now() + timeout;
+    let mut seen_generation = after_generation;
+    loop {
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .unwrap_or_else(|| panic!("timed out waiting for {color} frame"));
+        let frame = wait_for_frame(backend, frame_rx, seen_generation, remaining)
+            .unwrap_or_else(|| panic!("no {color} frame published before timeout"));
+        seen_generation = frame.pts_generation;
+        if frame_has_color(&frame, color) {
+            return frame;
+        }
+    }
 }
 
 fn assert_frame_has_content(frame: &VideoFrame, expected_width: u32, expected_height: u32) {
@@ -2780,5 +2876,344 @@ fn paused_stream_quality_reload_stays_paused_at_captured_position() {
     );
 
     drop(controller);
+    backend.shutdown();
+}
+
+#[test]
+fn post_eof_seek_resumes_playback_and_publishes_target_frame() {
+    init_tracing();
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg with libx264 is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("eof-seek.mp4");
+    generate_test_video(&video);
+
+    let mut engine_config = headless_engine_config(&Config::default());
+    engine_config.initial_viewport = (160, 90);
+    engine_config.force_software_renderer = true;
+    engine_config.hwdec = HwDecMode::Off;
+    let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
+    let events = backend.subscribe_events();
+    let frame_rx = backend.subscribe_frames();
+
+    load(&backend, &video, None);
+    wait_for_event(&events, Duration::from_secs(10), |event| {
+        matches!(event, PlaybackEvent::MediaLoaded(_))
+    })
+    .expect("MediaLoaded event");
+
+    // Jump near the end so the natural EOF happens promptly.
+    backend
+        .send_command(PlaybackCommand::SeekAbsolute(2.6))
+        .unwrap();
+    let eof = wait_for_event(&events, Duration::from_secs(8), |event| {
+        matches!(event, PlaybackEvent::EndOfFile { .. })
+    })
+    .expect("EndOfFile event");
+    assert_eq!(
+        eof,
+        PlaybackEvent::EndOfFile {
+            reason: EofReason::Eof
+        }
+    );
+
+    // With keep-open=yes the file is still loaded at EOF; seeking back must
+    // resume playback instead of being dropped by the media_loaded guard.
+    let generation_before_seek = backend.frames().latest_generation();
+    let deadline = Instant::now() + Duration::from_millis(100);
+    while Instant::now() < deadline {
+        if let Ok(event) = events.try_recv()
+            && matches!(event, PlaybackEvent::EndOfFile { .. })
+        {
+            panic!("duplicate EndOfFile delivered before post-EOF seek: {event:?}");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    backend
+        .send_command(PlaybackCommand::SeekAbsolute(1.0))
+        .unwrap();
+    wait_for_event(&events, Duration::from_secs(8), |event| {
+        matches!(
+            event,
+            PlaybackEvent::PositionChanged { position, .. }
+                if *position >= 0.8 && *position < 2.4
+        )
+    })
+    .expect("position event after post-EOF SeekAbsolute(1.0)");
+    let frame = wait_for_frame(
+        &backend,
+        &frame_rx,
+        generation_before_seek,
+        Duration::from_secs(8),
+    )
+    .expect("frame published after post-EOF seek");
+    assert_frame_has_content(&frame, 160, 90);
+    // Playback must advance past the seek target rather than staying paused at
+    // the keep-open EOF state.
+    wait_for_event(&events, Duration::from_secs(8), |event| {
+        matches!(
+            event,
+            PlaybackEvent::PositionChanged { position, .. }
+                if *position > 1.25 && *position < 2.9
+        )
+    })
+    .expect("playback did not resume after post-EOF seek");
+
+    // Reaching EOF again must report a new EndOfFile (eof_emitted was re-armed
+    // by resuming) and post-EOF frame stepping must not be dropped either.
+    backend
+        .send_command(PlaybackCommand::SeekAbsolute(2.6))
+        .unwrap();
+    let second_eof = wait_for_event(&events, Duration::from_secs(8), |event| {
+        matches!(event, PlaybackEvent::EndOfFile { .. })
+    })
+    .expect("second EndOfFile event after post-EOF resume");
+    assert_eq!(
+        second_eof,
+        PlaybackEvent::EndOfFile {
+            reason: EofReason::Eof
+        }
+    );
+    let generation_before_step = backend.frames().latest_generation();
+    backend
+        .send_command(PlaybackCommand::FrameStepBackward)
+        .unwrap();
+    let stepped = wait_for_frame(
+        &backend,
+        &frame_rx,
+        generation_before_step,
+        Duration::from_secs(5),
+    )
+    .expect("frame step after natural EOF");
+    assert!(stepped.pts_generation > generation_before_step);
+    assert_frame_has_content(&stepped, 160, 90);
+
+    let _ = backend.send_command(PlaybackCommand::Pause);
+    backend.shutdown();
+}
+
+#[test]
+fn invalid_file_descriptor_load_after_loaded_media_stops_and_clears_playback() {
+    init_tracing();
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg with libx264 is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("fd-load.mp4");
+    generate_test_video(&video);
+
+    let mut engine_config = headless_engine_config(&Config::default());
+    engine_config.initial_viewport = (160, 90);
+    engine_config.force_software_renderer = true;
+    engine_config.hwdec = HwDecMode::Off;
+    let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
+    let events = backend.subscribe_events();
+    let frame_rx = backend.subscribe_frames();
+
+    load(&backend, &video, None);
+    wait_for_event(&events, Duration::from_secs(10), |event| {
+        matches!(event, PlaybackEvent::MediaLoaded(_))
+    })
+    .expect("MediaLoaded event");
+    let first = wait_for_frame(&backend, &frame_rx, 0, Duration::from_secs(10))
+        .expect("first frame before invalid load");
+    assert_frame_has_content(&first, 160, 90);
+
+    let invalid_source = MediaSource::FileDescriptor {
+        fd: i32::MAX,
+        display_name: "missing-descriptor".into(),
+    };
+    backend
+        .send_command(PlaybackCommand::Load {
+            source: invalid_source.clone(),
+            start_position_secs: None,
+        })
+        .unwrap();
+    wait_for_event(&events, Duration::from_secs(5), |event| {
+        matches!(
+            event,
+            PlaybackEvent::LoadStarted { source } if *source == invalid_source
+        )
+    })
+    .expect("LoadStarted for invalid FileDescriptor");
+    let failure = wait_for_event(&events, Duration::from_secs(5), |event| {
+        matches!(event, PlaybackEvent::Error(_))
+    })
+    .expect("Error for invalid FileDescriptor");
+    let PlaybackEvent::Error(message) = failure else {
+        unreachable!()
+    };
+    assert!(
+        message.contains("file descriptor"),
+        "unexpected invalid descriptor error: {message:?}"
+    );
+
+    // The previously loaded file must be stopped/reset instead of continuing
+    // to play and render invisibly behind fenced events.
+    let count_after_error = backend.frames().published_count();
+    let generation_after_error = backend.frames().latest_generation();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        backend.frames().published_count(),
+        count_after_error,
+        "previous media kept rendering after the failed Load"
+    );
+    assert_eq!(
+        backend.frames().latest_generation(),
+        generation_after_error,
+        "previous media published a frame after the failed Load"
+    );
+    assert!(
+        backend.frames().take_latest().is_none(),
+        "stale frame exchange content must be cleared on failed Load"
+    );
+
+    // The engine remains usable for a subsequent valid load.
+    load(&backend, &video, None);
+    wait_for_event(&events, Duration::from_secs(10), |event| {
+        matches!(event, PlaybackEvent::MediaLoaded(_))
+    })
+    .expect("MediaLoaded after reloading valid media");
+    let reloaded = wait_for_frame(
+        &backend,
+        &frame_rx,
+        generation_after_error,
+        Duration::from_secs(10),
+    )
+    .expect("frame after reloading valid media");
+    assert_frame_has_content(&reloaded, 160, 90);
+    backend.shutdown();
+}
+
+#[test]
+fn egl_transitions_discard_stale_pending_frames() {
+    init_tracing();
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg with libx264 is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let red_video = dir.path().join("red.mp4");
+    let blue_video = dir.path().join("blue.mp4");
+    generate_color_video(&red_video, "red", 2.0);
+    generate_color_video(&blue_video, "blue", 2.0);
+
+    let mut engine_config = headless_engine_config(&Config::default());
+    engine_config.initial_viewport = (160, 90);
+    engine_config.force_software_renderer = false;
+    engine_config.hwdec = HwDecMode::Off;
+    let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
+    if backend.renderer_kind() != RendererKind::EglPbo {
+        eprintln!(
+            "skipping: headless EGL renderer unavailable (selected {:?})",
+            backend.renderer_kind()
+        );
+        backend.shutdown();
+        return;
+    }
+    let events = backend.subscribe_events();
+    let frame_rx = backend.subscribe_frames();
+
+    // 1. Stop while a PBO readback is in flight: no frame may be published
+    //    after StopApplied.
+    load(&backend, &red_video, None);
+    wait_for_event(&events, Duration::from_secs(10), |event| {
+        matches!(event, PlaybackEvent::MediaLoaded(_))
+    })
+    .expect("MediaLoaded for red video");
+    let first = wait_for_color_frame(&backend, &frame_rx, 0, "red", Duration::from_secs(10));
+    assert_frame_has_color(&first, "red");
+    while frame_rx.try_recv().is_ok() {}
+    frame_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("frame notification before Stop");
+    backend.send_command(PlaybackCommand::Stop).unwrap();
+    wait_for_event(&events, Duration::from_secs(5), |event| {
+        matches!(event, PlaybackEvent::StopApplied)
+    })
+    .expect("StopApplied event");
+    let count_after_stop = backend.frames().published_count();
+    let generation_after_stop = backend.frames().latest_generation();
+    std::thread::sleep(Duration::from_millis(120));
+    assert_eq!(
+        backend.frames().published_count(),
+        count_after_stop,
+        "stale PBO frame published after StopApplied"
+    );
+    assert_eq!(
+        backend.frames().latest_generation(),
+        generation_after_stop,
+        "stale PBO frame generation advanced after StopApplied"
+    );
+    assert!(
+        backend.frames().take_latest().is_none(),
+        "frame exchange should stay clear after Stop"
+    );
+
+    // 2. Switch from red to blue while red has a PBO readback in flight: no
+    //    stale red frame may be published after the blue LoadStarted marker.
+    load(&backend, &red_video, None);
+    wait_for_event(&events, Duration::from_secs(10), |event| {
+        matches!(event, PlaybackEvent::MediaLoaded(_))
+    })
+    .expect("MediaLoaded for second red load");
+    let red_frame = wait_for_color_frame(
+        &backend,
+        &frame_rx,
+        generation_after_stop,
+        "red",
+        Duration::from_secs(10),
+    );
+    assert_frame_has_color(&red_frame, "red");
+    while frame_rx.try_recv().is_ok() {}
+    frame_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("frame notification before Load");
+    let blue_source = MediaSource::LocalPath(blue_video.clone());
+    backend
+        .send_command(PlaybackCommand::Load {
+            source: blue_source.clone(),
+            start_position_secs: None,
+        })
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let mut load_started = false;
+    let mut blue_loaded = false;
+    let mut checked_blue_frames = 0usize;
+    while Instant::now() < deadline && !(load_started && blue_loaded) {
+        while let Ok(event) = events.try_recv() {
+            match event {
+                PlaybackEvent::LoadStarted { source } if source == blue_source => {
+                    load_started = true;
+                }
+                PlaybackEvent::MediaLoaded(_) if load_started => {
+                    blue_loaded = true;
+                }
+                PlaybackEvent::Error(message) => {
+                    panic!("unexpected error during blue Load: {message}")
+                }
+                _ => {}
+            }
+        }
+        if load_started && let Some(frame) = backend.frames().take_latest() {
+            assert!(
+                !frame_has_color(&frame, "red"),
+                "stale red frame published after blue LoadStarted"
+            );
+            if frame_has_color(&frame, "blue") {
+                checked_blue_frames += 1;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(load_started, "blue LoadStarted not observed");
+    assert!(blue_loaded, "blue MediaLoaded not observed");
+    if checked_blue_frames == 0 {
+        wait_for_color_frame(&backend, &frame_rx, 0, "blue", Duration::from_secs(10));
+    }
     backend.shutdown();
 }

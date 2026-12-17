@@ -13,7 +13,7 @@ use std::ffi::{CStr, c_void};
 use std::marker::PhantomData;
 use std::os::raw::{c_char, c_int};
 use std::ptr;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use gl::types::{GLbitfield, GLenum, GLint, GLsizei, GLsizeiptr, GLuint};
 use khronos_egl as egl;
@@ -57,6 +57,8 @@ const EGL_PLATFORM_SURFACELESS_MESA: egl::Enum = 0x31DD;
 /// `GL_MAP_READ_BIT` from `GL_ARB_map_buffer_range` / OpenGL 3.0.
 const GL_MAP_READ_BIT: GLbitfield = 0x0001;
 const MAX_VIEWPORT_DIMENSION: u32 = 8192;
+/// The `gl` crate stores loaded entry points in process-global statics.
+static GL_LOAD_LOCK: Mutex<()> = Mutex::new(());
 
 fn sanitize_dimensions(width: u32, height: u32) -> (u32, u32) {
     (
@@ -199,6 +201,11 @@ impl EglHeadless {
             surface,
         };
         let loader = headless.loader();
+        // Serialize loading of the process-global GL function table so
+        // concurrent backend creation cannot race on it.
+        let _gl_load_guard = GL_LOAD_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         // The EGL context is current on this thread while GL entry points load.
         gl::load_with(|symbol| loader.get(symbol));
         if let Some(missing) = first_missing_gl_symbol() {
@@ -584,6 +591,16 @@ impl<'a> EglRenderer<'a> {
 
     pub fn has_pending(&self) -> bool {
         self.pending.is_some()
+    }
+
+    /// Discard an in-flight PBO readback without publishing it. Used when a
+    /// `Load`/`Stop` clears the frame exchange so a frame from the previous
+    /// file cannot surface after the transition. The swap is still reported
+    /// so mpv does not stall waiting for the readback acknowledgement.
+    pub fn discard_pending(&mut self) {
+        if self.pending.take().is_some() {
+            self.report_swap();
+        }
     }
 
     /// Publish the frame whose asynchronous readback was previously issued.

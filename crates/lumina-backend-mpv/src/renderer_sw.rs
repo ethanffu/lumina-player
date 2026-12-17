@@ -25,6 +25,18 @@ use crate::frame::{FrameExchange, PixelFormat, VideoFrame};
 
 type UpdateCallback = Box<dyn Fn() + Send + Sync + 'static>;
 
+/// Maximum viewport dimension accepted by the renderers; bounds software
+/// buffer allocations and keeps `SW_SIZE`/stride casts within `i32`.
+const MAX_VIEWPORT_DIMENSION: u32 = 8192;
+const MIN_VIEWPORT_DIMENSION: u32 = 2;
+
+fn sanitize_dimensions(width: u32, height: u32) -> (u32, u32) {
+    (
+        width.clamp(MIN_VIEWPORT_DIMENSION, MAX_VIEWPORT_DIMENSION),
+        height.clamp(MIN_VIEWPORT_DIMENSION, MAX_VIEWPORT_DIMENSION),
+    )
+}
+
 unsafe extern "C" fn sw_update_callback(ctx: *mut c_void) {
     if ctx.is_null() {
         return;
@@ -61,6 +73,7 @@ impl SwRenderer {
         height: u32,
         on_update: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self, String> {
+        let (width, height) = sanitize_dimensions(width, height);
         let mut ctx: *mut mpv_render_context = ptr::null_mut();
         let mut params = [
             render_param(
@@ -91,8 +104,8 @@ impl SwRenderer {
         Ok(Self {
             ctx,
             callback,
-            width: width.max(1),
-            height: height.max(1),
+            width,
+            height,
             bgra_format: true,
         })
     }
@@ -102,8 +115,9 @@ impl SwRenderer {
     }
 
     pub fn resize(&mut self, width: u32, height: u32) -> Result<(), String> {
-        self.width = width.max(1);
-        self.height = height.max(1);
+        let (width, height) = sanitize_dimensions(width, height);
+        self.width = width;
+        self.height = height;
         Ok(())
     }
 
@@ -111,14 +125,19 @@ impl SwRenderer {
         false
     }
 
+    /// Discard any pending frame. The software path publishes synchronously,
+    /// so there is never an in-flight readback to drop.
+    pub fn discard_pending(&mut self) {}
+
     /// Render the current mpv frame into a pooled BGRA buffer and publish it.
     pub fn render(
         &mut self,
         frames: &FrameExchange,
         notify: &mut dyn FnMut(u64),
     ) -> Result<(), String> {
-        let width = self.width;
-        let height = self.height;
+        let (width, height) = sanitize_dimensions(self.width, self.height);
+        self.width = width;
+        self.height = height;
         let stride = width as usize * 4;
         let len = stride * height as usize;
         let mut buffer = frames.acquire_buffer(len);
@@ -230,6 +249,25 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
+
+    #[test]
+    fn sanitize_dimensions_clamps_extreme_sizes() {
+        assert_eq!(sanitize_dimensions(0, 1), (2, 2));
+        assert_eq!(sanitize_dimensions(320, 180), (320, 180));
+        assert_eq!(
+            sanitize_dimensions(u32::MAX, MAX_VIEWPORT_DIMENSION + 1),
+            (MAX_VIEWPORT_DIMENSION, MAX_VIEWPORT_DIMENSION)
+        );
+        let (width, height) = sanitize_dimensions(100_000, 100_000);
+        assert!(width as i32 > 0 && height as i32 > 0);
+        let stride = width as usize * 4;
+        let len = stride * height as usize;
+        assert_eq!(
+            len,
+            (MAX_VIEWPORT_DIMENSION * MAX_VIEWPORT_DIMENSION * 4) as usize
+        );
+        assert!(stride <= u32::MAX as usize);
+    }
 
     #[test]
     fn update_callback_runs_and_catches_panics() {
