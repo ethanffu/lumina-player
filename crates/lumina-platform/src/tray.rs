@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::{self, JoinHandle};
 
 use crossbeam_channel::Sender;
@@ -95,7 +95,7 @@ pub const MENU_PATH: &str = "/MenuBar";
 pub const WATCHER_SERVICE: &str = "org.kde.StatusNotifierWatcher";
 /// Object path of the StatusNotifierWatcher.
 pub const WATCHER_PATH: &str = "/StatusNotifierWatcher";
-/// Revision reported consistently by `GetLayout` and `LayoutUpdated`.
+/// Initial menu revision reported before any layout change.
 pub const MENU_REVISION: u32 = 1;
 /// Stable StatusNotifierItem title; the current track is carried in the
 /// tooltip instead so title changes never require a `NewTitle` signal.
@@ -226,8 +226,8 @@ pub fn tray_tooltip_text(title: &str, artist: &str) -> String {
 }
 
 /// Payload emitted with `com.canonical.dbusmenu.LayoutUpdated`.
-pub fn layout_updated_args() -> (u32, i32) {
-    (MENU_REVISION, 0)
+pub fn layout_updated_args(revision: u32) -> (u32, i32) {
+    (revision, 0)
 }
 
 /// Signals to emit after a tray state transition.
@@ -245,6 +245,28 @@ fn tray_signals_for_change(previous: &TrayState, next: &TrayState) -> TraySignal
         new_tooltip: previous.tooltip_title != next.tooltip_title
             || previous.tooltip_description != next.tooltip_description,
     }
+}
+
+/// Apply a state update, advancing the layout revision when the menu changes.
+/// Holding the state mutex while publishing the revision keeps `GetLayout`
+/// observations consistent with emitted `LayoutUpdated` signals.
+fn update_tray_state(
+    state: &Mutex<TrayState>,
+    revision: &AtomicU32,
+    next_state: TrayState,
+) -> Option<(TraySignals, u32)> {
+    let mut guard = state.lock();
+    if *guard == next_state {
+        return None;
+    }
+    let previous = std::mem::replace(&mut *guard, next_state);
+    let signals = tray_signals_for_change(&previous, &guard);
+    let revision = if signals.layout_updated {
+        revision.fetch_add(1, Ordering::AcqRel).wrapping_add(1)
+    } else {
+        revision.load(Ordering::Acquire)
+    };
+    Some((signals, revision))
 }
 
 /// Ordered tray menu entries.
@@ -385,6 +407,7 @@ fn properties_for(id: i32, state: &TrayState) -> HashMap<String, OwnedVariant> {
 struct TrayMenu {
     commands: Sender<PlatformCommand>,
     state: Arc<Mutex<TrayState>>,
+    revision: Arc<AtomicU32>,
 }
 
 #[zbus::interface(name = "com.canonical.dbusmenu")]
@@ -416,10 +439,8 @@ impl TrayMenu {
         _property_names: Vec<String>,
     ) -> (u32, MenuLayout) {
         let state = self.state.lock();
-        (
-            MENU_REVISION,
-            layout_for(parent_id, recursion_depth, &state),
-        )
+        let revision = self.revision.load(Ordering::Acquire);
+        (revision, layout_for(parent_id, recursion_depth, &state))
     }
 
     /// `com.canonical.dbusmenu` requires `a(ia{sv})` (an array of id/property
@@ -726,6 +747,7 @@ async fn run_service(
     let mut watcher_lifecycle = WatcherLifecycle::new(watcher_active);
     let menu_path = OwnedObjectPath::try_from(MENU_PATH).expect("valid menu path");
     let state = Arc::new(Mutex::new(initial_state));
+    let revision = Arc::new(AtomicU32::new(MENU_REVISION));
     let item = StatusNotifierItem {
         commands: commands.clone(),
         menu_path,
@@ -734,6 +756,7 @@ async fn run_service(
     let menu = TrayMenu {
         commands,
         state: state.clone(),
+        revision: revision.clone(),
     };
     let service_name = tray_bus_name(std::process::id());
     let connection = zbus::connection::Builder::session()
@@ -766,16 +789,9 @@ async fn run_service(
             _ = &mut shutdown_rx => break,
             next_state = state_rx.recv() => match next_state {
                 Some(next_state) => {
-                    let signals = {
-                        let mut guard = state.lock();
-                        if *guard == next_state {
-                            None
-                        } else {
-                            let previous = std::mem::replace(&mut *guard, next_state);
-                            Some(tray_signals_for_change(&previous, &guard))
-                        }
-                    };
-                    if let Some(signals) = signals {
+                    if let Some((signals, revision)) =
+                        update_tray_state(&state, &revision, next_state)
+                    {
                         if signals.layout_updated {
                             let _ = connection
                                 .emit_signal(
@@ -783,7 +799,7 @@ async fn run_service(
                                     MENU_PATH,
                                     "com.canonical.dbusmenu",
                                     "LayoutUpdated",
-                                    &layout_updated_args(),
+                                    &layout_updated_args(revision),
                                 )
                                 .await;
                         }
@@ -926,10 +942,11 @@ mod tests {
             let menu = TrayMenu {
                 commands: tx,
                 state: Arc::new(Mutex::new(TrayState::default())),
+                revision: Arc::new(AtomicU32::new(MENU_REVISION)),
             };
             menu.get_layout(0, -1, Vec::new())
         };
-        assert_eq!(revision, 1);
+        assert_eq!(revision, MENU_REVISION);
         assert_eq!(layout.0, 0);
         assert_eq!(layout.2.len(), 5);
         let leaf = layout_for(MENU_ID_QUIT, -1, &TrayState::default());
@@ -948,6 +965,7 @@ mod tests {
         let menu = TrayMenu {
             commands: tx,
             state: Arc::new(Mutex::new(TrayState::default())),
+            revision: Arc::new(AtomicU32::new(MENU_REVISION)),
         };
         let properties = menu.get_group_properties(vec![MENU_ID_NEXT, 999], Vec::new());
         assert_eq!(properties.len(), 2);
@@ -967,6 +985,7 @@ mod tests {
         let menu = TrayMenu {
             commands: tx,
             state: Arc::new(Mutex::new(TrayState::default())),
+            revision: Arc::new(AtomicU32::new(MENU_REVISION)),
         };
         let properties: Vec<(i32, MenuProperties)> =
             menu.get_group_properties(Vec::new(), Vec::new());
@@ -1079,18 +1098,20 @@ mod tests {
     #[test]
     fn layout_updated_payload_and_stable_title_are_consistent() {
         assert_eq!(<(u32, i32) as zbus::zvariant::Type>::SIGNATURE, "ui");
-        let args = layout_updated_args();
+        let args = layout_updated_args(MENU_REVISION);
         assert_eq!(args.0, MENU_REVISION);
         assert_eq!(args.1, 0);
 
         let (tx, _rx) = crossbeam_channel::unbounded();
         let state = Arc::new(Mutex::new(TrayState::default()));
+        let revision = Arc::new(AtomicU32::new(MENU_REVISION));
         let menu = TrayMenu {
             commands: tx.clone(),
             state: state.clone(),
+            revision: revision.clone(),
         };
-        let (revision, _) = menu.get_layout(0, -1, Vec::new());
-        assert_eq!(revision, args.0);
+        let (current_revision, _) = menu.get_layout(0, -1, Vec::new());
+        assert_eq!(current_revision, args.0);
 
         let item = StatusNotifierItem {
             commands: tx,
@@ -1152,11 +1173,74 @@ mod tests {
         let menu = TrayMenu {
             commands: tx,
             state: Arc::new(Mutex::new(state)),
+            revision: Arc::new(AtomicU32::new(MENU_REVISION)),
         };
         let props =
             menu.get_group_properties(vec![MENU_ID_SHOW_HIDE, MENU_ID_PLAY_PAUSE], Vec::new());
         assert_eq!(props[0].1.get("label"), Some(&string_variant("显示")));
         assert_eq!(props[1].1.get("label"), Some(&string_variant("暂停")));
+    }
+
+    #[test]
+    fn layout_revision_advances_with_locale_playback_and_visibility() {
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let state = Arc::new(Mutex::new(TrayState::default()));
+        let revision = Arc::new(AtomicU32::new(MENU_REVISION));
+        let menu = TrayMenu {
+            commands: tx,
+            state: state.clone(),
+            revision: revision.clone(),
+        };
+        let (mut current, _) = menu.get_layout(0, -1, Vec::new());
+        assert_eq!(current, MENU_REVISION);
+
+        let mut localized = state.lock().clone();
+        localized.labels.show = "显示".into();
+        localized.labels.hide = "隐藏".into();
+        localized.labels.play = "播放".into();
+        localized.labels.pause = "暂停".into();
+        localized.labels.next = "下一首".into();
+        localized.labels.previous = "上一首".into();
+        localized.labels.quit = "退出".into();
+        let (signals, emitted) =
+            update_tray_state(&state, &revision, localized).expect("locale update applied");
+        assert!(signals.layout_updated);
+        assert_eq!(emitted, current + 1);
+        current = emitted;
+        let (observed, _) = menu.get_layout(0, -1, Vec::new());
+        assert_eq!(observed, current);
+        assert_eq!(layout_updated_args(observed), (emitted, 0));
+        let props = menu.get_group_properties(vec![MENU_ID_PLAY_PAUSE], Vec::new());
+        assert_eq!(props[0].1.get("label"), Some(&string_variant("播放")));
+
+        let mut playing = state.lock().clone();
+        playing.playing = true;
+        let (signals, emitted) =
+            update_tray_state(&state, &revision, playing).expect("playback update applied");
+        assert!(signals.layout_updated);
+        assert_eq!(emitted, current + 1);
+        current = emitted;
+        assert_eq!(menu.get_layout(0, -1, Vec::new()).0, current);
+
+        let mut hidden = state.lock().clone();
+        hidden.visible = false;
+        let (signals, emitted) =
+            update_tray_state(&state, &revision, hidden).expect("visibility update applied");
+        assert!(signals.layout_updated);
+        assert_eq!(emitted, current + 1);
+        current = emitted;
+        let (observed, _) = menu.get_layout(0, -1, Vec::new());
+        assert_eq!(observed, current);
+        assert_eq!(layout_updated_args(observed), (emitted, 0));
+
+        let mut tooltip_only = state.lock().clone();
+        tooltip_only.tooltip_title = "Song".into();
+        let (signals, emitted) =
+            update_tray_state(&state, &revision, tooltip_only).expect("tooltip update applied");
+        assert!(!signals.layout_updated);
+        assert!(signals.new_tooltip);
+        assert_eq!(emitted, current);
+        assert_eq!(menu.get_layout(0, -1, Vec::new()).0, current);
     }
 
     #[test]
