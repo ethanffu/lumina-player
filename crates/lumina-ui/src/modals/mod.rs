@@ -517,6 +517,21 @@ fn section_label(title: &str) -> AnyElement {
         .into_any_element()
 }
 
+/// Localized notice explaining where credential-bearing settings are stored.
+fn secret_storage_note(locale: Locale) -> AnyElement {
+    div()
+        .rounded_md()
+        .border_1()
+        .border_color(BORDER)
+        .bg(hsla(0.4, 0.35, 0.55, 0.10))
+        .px(px(10.))
+        .py(px(8.))
+        .text_size(px(10.5))
+        .text_color(TEXT_MUTED)
+        .child(i18n::translate(locale, Key::SettingsSecretStorageNote))
+        .into_any_element()
+}
+
 fn modal_shell(
     title: &str,
     subtitle: Option<&str>,

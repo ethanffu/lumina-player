@@ -833,8 +833,9 @@ catalog! {
     SettingsSecondaryScale => "Secondary scale", "次字幕缩放";
     SettingsSecondaryBold => "Secondary bold", "次字幕粗体";
     SettingsOpenSubtitles => "OpenSubtitles API key", "OpenSubtitles API 密钥";
-    SettingsOpenSubtitlesHint => "Stored in config.toml under [subtitles]; never logged.", "保存在 config.toml 的 [subtitles] 下；不会记录日志。";
+    SettingsOpenSubtitlesHint => "Stored in plain text in config.toml under [subtitles]; never logged.", "以明文保存在 config.toml 的 [subtitles] 下；不会记录日志。";
     SettingsOpenSubtitlesPlaceholder => "Paste your OpenSubtitles API key", "粘贴 OpenSubtitles API 密钥";
+    SettingsSecretStorageNote => "API keys, proxy URLs/credentials, custom HTTP headers, and extra libmpv options are stored locally in plain text in config.toml and are never logged. On Unix, restrict config.toml to owner-only permissions (chmod 600).", "API 密钥、代理地址/凭据、自定义 HTTP 请求头和额外 libmpv 选项会以明文保存在本机的 config.toml 中，且不会记录到日志。在 Unix 上请将 config.toml 权限限制为仅当前用户可读（chmod 600）。";
     SubtitleSearchTitle => "Online Subtitle Search", "在线字幕搜索";
     SubtitleSearchSubtitle => "Search OpenSubtitles by movie hash or filename", "通过影片哈希或文件名搜索 OpenSubtitles";
     SubtitleSearchQueryPlaceholder => "Movie name or filename…", "影片名称或文件名…";
@@ -1995,6 +1996,30 @@ mod tests {
                 assert!(!text.trim().is_empty(), "{locale:?} {key:?} is empty");
             }
         }
+    }
+
+    #[test]
+    fn secret_storage_note_and_subtitle_key_hints_are_localized() {
+        for key in [
+            Key::SettingsSecretStorageNote,
+            Key::SettingsOpenSubtitlesHint,
+        ] {
+            let en = translate(Locale::En, key);
+            let zh = translate(Locale::ZhCn, key);
+            assert!(en.contains("config.toml"), "{key:?}: {en}");
+            assert!(zh.contains("config.toml"), "{key:?}: {zh}");
+            assert_ne!(en, zh, "{key:?} should be localized");
+        }
+        let en = translate(Locale::En, Key::SettingsSecretStorageNote);
+        assert!(en.contains("plain text"), "{en}");
+        assert!(en.contains("chmod 600"), "{en}");
+        assert!(
+            !en.contains("yt-dlp"),
+            "do not claim argv hardening not in this build"
+        );
+        let zh = translate(Locale::ZhCn, Key::SettingsSecretStorageNote);
+        assert!(zh.contains("明文"), "{zh}");
+        assert!(zh.contains("chmod 600"), "{zh}");
     }
 
     #[test]
