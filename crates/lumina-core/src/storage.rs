@@ -1010,6 +1010,17 @@ pub struct LibraryDb {
     conn: Connection,
 }
 
+fn is_sqlite_busy(err: &rusqlite::Error) -> bool {
+    matches!(
+        err,
+        rusqlite::Error::SqliteFailure(code, _)
+            if matches!(
+                code.code,
+                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+            )
+    )
+}
+
 impl LibraryDb {
     /// Open (creating if necessary) the database at `path`.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, CoreError> {
@@ -1037,10 +1048,23 @@ impl LibraryDb {
         // of failing here, so the same init path stays valid for tests.
         self.conn.execute_batch(
             "PRAGMA busy_timeout = 5000;
-             PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
              PRAGMA foreign_keys = ON;",
         )?;
+        // Concurrent first-time opens can race on changing the journal mode:
+        // SQLite returns SQLITE_BUSY without invoking the busy handler while
+        // another connection is already switching to WAL, so retry briefly.
+        let mut attempts = 0;
+        loop {
+            match self.conn.execute_batch("PRAGMA journal_mode = WAL;") {
+                Ok(()) => break,
+                Err(err) if is_sqlite_busy(&err) && attempts < 499 => {
+                    attempts += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(err) => return Err(err.into()),
+            }
+        }
         self.conn.create_scalar_function(
             "unicode_lower",
             1,
