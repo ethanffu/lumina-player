@@ -16,11 +16,12 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
   external subtitle loading. Subtitle font, sizes, codepage, auto-load, text color swatches,
   outline border size, background box opacity, scale, vertical position, bold weight and ASS style
   override are configurable live in Settings → Subtitles.
-- **In-app Settings & shortcuts**: dark modal Settings panel (`Ctrl+,` or the title-bar gear) for
-  playback, subtitle and shortcut preferences with live key-chord validation and immediate
-  keybinding hot-reload. Runtime changes to volume, hardware decoding, repeat/shuffle mode and
-  non-fullscreen window size persist to `config.toml`; ad-hoc speed changes never overwrite the
-  configured default speed.
+- **In-app Settings & shortcuts**: dark modal Settings panel (`Ctrl+,` or the title-bar gear) with
+  Playback, Video, Audio, Subtitles, Network, Appearance, Shortcuts and Stats tabs, live key-chord
+  validation, immediate keybinding hot-reload and draft normalization (empty/`auto` audio output
+  device and optional export paths). Runtime changes to volume, hardware decoding, repeat/shuffle
+  mode and non-fullscreen window size persist to `config.toml`; ad-hoc speed changes never
+  overwrite the configured default speed.
 - **Saved playlists & M3U/M3U8**: a **Saved** sidebar tab for creating/renaming/deleting named
   playlists, saving the queue, adding the current item, loading/removing entries, plus `.m3u` /
   `.m3u8` import (dialog and drag-and-drop) and export with `#EXTM3U` / `#EXTINF` metadata.
@@ -40,7 +41,8 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
   sliders, speed / audio / video / chapter / dual-subtitle menus, OSD feedback, drag-and-drop,
   custom title bar with window controls, pin-to-top toggle, edge resize handles, and a
   `StatsOverlay` (`I`) with codec, pixel format, hwdec, FPS, dropped frames, renderer and audio
-  diagnostics.
+  diagnostics. HUD tooltips show the resolved active keybinding, and clicking the seek-bar total
+  time toggles remaining-time display (`appearance.show_remaining_time`, default off).
 - **Seek-bar hover preview & thumbnails**: hovering the seek bar shows a floating preview card
   with timestamp, active chapter and nearest bookmark; for local videos a lazy isolated headless
   `libmpv` software worker decodes compact `200×112` BGRA thumbnails with request coalescing and a
@@ -166,8 +168,12 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
   `Amber`, `Rose`, `Coral`), HUD opacity presets (`60/75/85/95%`), HUD auto-hide presets
   (`1.5/2.5/4.0/6.0s`) and Mini Player always-on-top switch. A compile-time-checked typed catalog
   (`lumina-ui::i18n`) covers title bar, welcome, HUD, all eight popup menus, context menu,
-  diagnostics, buffering, Mini Player, all six sidebar tabs (Playlist, Library, Favorites, Saved,
-  History and Transcript), all modals and all 64 shortcut action labels.
+  diagnostics, buffering, Mini Player, native dialog titles/filters, tray labels/notifications,
+  all six sidebar tabs (Playlist, Library, Favorites, Saved, History and Transcript), all modals
+  and all 64 shortcut action labels. Core emits locale-neutral `lumina_core::OsdMessage` values;
+  the UI formats them with `i18n::format_osd`, including subtitle delay write-back outcomes
+  (saved format/cue count with singular/plural copy, zero cues, missing/unsupported selection,
+  extracted-cache refusal and failures).
 - **Local media library, favorites & global search**: SQLite schema v9 provides `library_folders`,
   `library_items` and `favorites` (introduced in schema v3) with automatic v1–v8 → v9 migrations. Library tab (sidebar
   widened to `344px`) adds folders via the portal picker, scans recursively asynchronously
@@ -320,10 +326,13 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
   `[input]` (`swipe_seek`, `pinch_zoom`, `right_drag_gestures`) in Settings → Playback.
 - **Linux tray & desktop notifications**: `lumina-platform::tray` provides a lightweight
   `StatusNotifierItem` + DBusMenu service over existing `zbus` (Show/Hide, Play/Pause, Next,
-  Previous, Quit) that is a graceful no-op without a StatusNotifierWatcher; `close_to_tray` in
-  Settings → Appearance hides to the tray on close. `lumina-platform::notify_desktop` sends
-  track-change notifications via `org.freedesktop.Notifications` (`desktop_notifications`, default
-  `false`).
+  Previous, Quit) that is a graceful no-op without a StatusNotifierWatcher; registration is
+  tracked so tray availability stays false until the watcher accepts the item (resetting on
+  shutdown or owner replacement), the item title stays stable while tooltips update separately,
+  and menu layout revision signals follow visibility/playback/label changes. `close_to_tray` in
+  Settings → Appearance hides to the tray on close only when a registered tray can restore the
+  window. `lumina-platform::notify_desktop` sends track-change notifications via
+  `org.freedesktop.Notifications` (`desktop_notifications`, default `false`).
 - **Advanced `mpv` options**: `[advanced] extra_mpv_options` (TOML map) is applied at engine
   startup with a safety blocklist (`vo`, `vid`, `idle`, `keep-open`, `osc`,
   `input-default-bindings`) and non-fatal warnings for rejected/unknown options, editable in

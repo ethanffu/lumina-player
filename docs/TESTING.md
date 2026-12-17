@@ -50,7 +50,9 @@ release artifacts when triggered by a `v*` tag or manual dispatch.
   inhibitor lifecycle, always-on-top outcomes.
 - `lumina-ui`: unit tests covering default keybindings parse/match config and action labels,
   scoping, keymap overrides, bounded chord validation, duplicate-chord conflict detection, i18n
-  catalog completeness in English and 简体中文 (including sidebar tab labels such as Transcript),
+  catalog completeness in English and 简体中文 (including sidebar tab labels such as Transcript,
+  split Settings tab routing and drafts, platform dialog/tray labels, and structured core OSD
+  messages),
   `Language::resolve_from_env`, all six accent palettes and HUD opacity clamping, Mini Player
   window sizing across aspect ratios, OSD expiry, aspect-ratio contain math, artwork decoding,
   context-menu clamping/size estimation and shortcut hint formatting, export time parsing, Media
@@ -62,7 +64,9 @@ release artifacts when triggered by a `v*` tag or manual dispatch.
   document revisions across same-size embedded replacements under identical queries, clears and
   embedded/external transitions, rejection of stale extraction results that reuse the same track
   ID after a media switch, single application of subtitle delay to cue/live timing, refusal to
-  write delay back into extracted subtitle cache files, and localized Transcript extraction
+  write delay back into extracted subtitle cache files, structured subtitle write-back OSD
+  outcomes (zero/missing/unsupported/cache refusal, single and multiple cues, zero cues and
+  failures) localized in English and 简体中文, and localized Transcript extraction
   states. Video-probe queue tests cover full pages of failures advancing past the first page,
   skipped/failed rows preserving cursor progression, library-refresh retries preserving partial
   completions while discarding pre-refresh in-flight results, and stale row restarts. Library
@@ -151,7 +155,7 @@ release artifacts when triggered by a `v*` tag or manual dispatch.
     item plays it, and Reset Watch Stats clears counters after inline confirmation.
 21. **Phase 6 — shaders, smart chapter skip, subtitle tools & media info**: in the Video menu toggle
     Debanding (`Shift+D`) and Motion Interpolation; inspect the active shader count badge; import
-    `.glsl`/`.hook` files in Settings → Playback (shaders directory path, Import, Rescan), verify
+    `.glsl`/`.hook` files in Settings → Video (shaders directory path, Import, Rescan), verify
     the discovered checklist, reorder/remove/clear the active stack, save a preset via **Save
     Current…**, apply/delete presets and confirm the Video menu quick preset pills; on the software
     renderer confirm the subtle OSD note when enabling shaders; open a chaptered file (or simulate
