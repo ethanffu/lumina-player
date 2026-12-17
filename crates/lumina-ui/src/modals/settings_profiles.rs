@@ -138,7 +138,7 @@ pub(crate) struct ProfileEditorDraft {
     pub overrides: ProfileOverridesDraft,
     pub speed_input: Entity<InputState>,
     pub subtitle_scale_input: Entity<InputState>,
-    pub shaders_input: Entity<InputState>,
+    pub shaders_input: Entity<TextareaState>,
     pub preferred_audio_langs_input: Entity<InputState>,
     pub preferred_subtitle_langs_input: Entity<InputState>,
     pub error: Option<String>,
@@ -890,7 +890,7 @@ pub(crate) fn render_profile_editor_panel(
             |draft, value| draft.shaders_override = value,
         ))
         .when(editor.overrides.shaders_override, |panel| {
-            panel.child(input_only(&editor.shaders_input))
+            panel.child(Textarea::new(&editor.shaders_input).w_full())
         })
         .child(override_option_row(
             "profile-editor-audio-norm",
@@ -1054,7 +1054,8 @@ impl PlayerView {
                 .default_value(draft.overrides.subtitle_scale.clone())
         });
         let shaders_input = cx.new(|cx| {
-            InputState::new(window, cx)
+            TextareaState::new(window, cx)
+                .rows(3)
                 .placeholder(shaders_placeholder)
                 .default_value(draft.overrides.shaders.clone())
         });
@@ -1075,12 +1076,13 @@ impl PlayerView {
             &min_height_input,
             &speed_input,
             &subtitle_scale_input,
-            &shaders_input,
             &preferred_audio_langs_input,
             &preferred_subtitle_langs_input,
         ] {
             subscriptions.push(cx.subscribe(input, |_this, _, _: &InputEvent, cx| cx.notify()));
         }
+        subscriptions
+            .push(cx.subscribe(&shaders_input, |_this, _, _: &InputEvent, cx| cx.notify()));
         settings.profile_editor = Some(ProfileEditorDraft {
             editing_index,
             name_input: name_input.clone(),
@@ -1670,6 +1672,56 @@ mod tests {
         assert_eq!(
             ProfileDraft::from_profile(Some(&profiles[0])).path_patterns,
             r"/media/Movies\, 2024/*, C:\\Media\\Anime\\*, plain"
+        );
+    }
+
+    #[test]
+    fn profile_shaders_editor_field_is_multiline_textarea_and_round_trips_entries() {
+        let _shaders: fn(&ProfileEditorDraft) -> &Entity<TextareaState> =
+            |editor| &editor.shaders_input;
+
+        let original = ProfileOverrides {
+            shaders: Some(vec!["/tmp/a.glsl".into(), "/tmp/b.hook".into()]),
+            ..ProfileOverrides::default()
+        };
+        let profile = PlaybackProfile::new("Shaders", ProfileConditions::default(), original);
+        let mut profiles = vec![profile.clone()];
+        let draft = ProfileDraft::from_profile(Some(&profile));
+        assert!(draft.overrides.shaders_override);
+        assert_eq!(draft.overrides.shaders, "/tmp/a.glsl\n/tmp/b.hook");
+
+        // Opening and saving unchanged preserves every newline-separated path.
+        assert_eq!(
+            apply_profile_draft(&mut profiles, Some(0), &draft),
+            Ok("Shaders".to_string())
+        );
+        assert_eq!(
+            profiles[0].overrides.shaders,
+            Some(vec!["/tmp/a.glsl".to_string(), "/tmp/b.hook".to_string()])
+        );
+
+        // Entering newline-separated paths in the textarea updates the override.
+        let mut edited = draft.clone();
+        edited.overrides.shaders = " /tmp/c.glsl \n\n /tmp/d.hook\n".into();
+        assert_eq!(
+            apply_profile_draft(&mut profiles, Some(0), &edited),
+            Ok("Shaders".to_string())
+        );
+        assert_eq!(
+            profiles[0].overrides.shaders,
+            Some(vec!["/tmp/c.glsl".to_string(), "/tmp/d.hook".to_string()])
+        );
+
+        // Single-path behavior is unchanged.
+        let mut single = draft.clone();
+        single.overrides.shaders = "/tmp/only.glsl".into();
+        assert_eq!(
+            apply_profile_draft(&mut profiles, Some(0), &single),
+            Ok("Shaders".to_string())
+        );
+        assert_eq!(
+            profiles[0].overrides.shaders,
+            Some(vec!["/tmp/only.glsl".to_string()])
         );
     }
 
