@@ -1,5 +1,19 @@
 use super::*;
 
+/// Build an input for a credential-bearing setting. The value starts masked;
+/// render sites attach gpui-component's reveal/hide toggle via `mask_toggle()`.
+fn secret_input(
+    window: &mut Window,
+    cx: &mut Context<InputState>,
+    placeholder: String,
+    value: String,
+) -> InputState {
+    InputState::new(window, cx)
+        .masked(true)
+        .placeholder(placeholder)
+        .default_value(value)
+}
+
 pub(crate) fn render_settings(
     view: &PlayerView,
     modal: &SettingsModal,
@@ -173,9 +187,12 @@ impl PlayerView {
                 )
         });
         let proxy_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(i18n::translate(locale, Key::SettingsProxyPlaceholder))
-                .default_value(config.network.proxy.clone().unwrap_or_default())
+            secret_input(
+                window,
+                cx,
+                i18n::translate(locale, Key::SettingsProxyPlaceholder).to_string(),
+                config.network.proxy.clone().unwrap_or_default(),
+            )
         });
         let user_agent_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -228,18 +245,16 @@ impl PlayerView {
         });
         // --- Subtitle Study Tools ---
         let opensubtitles_api_key_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(i18n::translate(
-                    locale,
-                    Key::SettingsOpenSubtitlesPlaceholder,
-                ))
-                .default_value(
-                    config
-                        .subtitles
-                        .opensubtitles_api_key
-                        .clone()
-                        .unwrap_or_default(),
-                )
+            secret_input(
+                window,
+                cx,
+                i18n::translate(locale, Key::SettingsOpenSubtitlesPlaceholder).to_string(),
+                config
+                    .subtitles
+                    .opensubtitles_api_key
+                    .clone()
+                    .unwrap_or_default(),
+            )
         });
         // --- Library Watch, Grid, Gestures & Tray ---
         let extra_mpv_options_input = cx.new(|cx| {
@@ -653,6 +668,7 @@ impl PlayerView {
                 window,
                 cx,
             );
+            state.set_masked(true, window, cx);
         });
         settings.user_agent_input.update(cx, |state, cx| {
             state.set_value(
@@ -688,6 +704,7 @@ impl PlayerView {
             .opensubtitles_api_key_input
             .update(cx, |state, cx| {
                 state.set_value(String::new(), window, cx);
+                state.set_masked(true, window, cx);
             });
         let resolved = defaults.resolved_keybindings();
         for (action, _label, input) in &settings.shortcut_inputs {

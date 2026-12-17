@@ -7,6 +7,16 @@
     API keys, proxy credentials and Authorization headers have no world-readable window. If the
     existing config is invalid or unreadable, the app runs with in-memory defaults and never
     overwrites that file on autosave or exit.
+  - Secrets are stored locally in plain text in `config.toml`: the OpenSubtitles API key
+    (`[subtitles] opensubtitles_api_key`), proxy URLs/credentials (`[network] proxy`), custom HTTP
+    headers (`[network.headers]`) and extra libmpv options (`[advanced.extra_mpv_options]`, which
+    can embed headers or proxy options). These values are never logged. Settings masks the API key
+    and proxy URL by default with a reveal/hide toggle; custom HTTP headers and extra libmpv
+    options are edited as multiline textareas. On Unix the saved `config.toml` is owner-only
+    (`0600`).
+  - Credentials passed to yt-dlp (proxy, User-Agent, Referer and custom HTTP headers) are written to
+    a private temporary config file referenced with `--config-locations` instead of appearing on
+    the yt-dlp command line or in `ytdl-raw-options`, and are never logged.
 - Data directory: `$XDG_DATA_HOME/lumina-player/` (or `$LUMINA_DATA_DIR/`)
   - `library.db` — SQLite library, history, playlists, bookmarks, tags, favorites and app state
   - `artwork-cache/` — cached embedded album artwork for MPRIS2 (`mpris:artUrl`, 64 most recent)
