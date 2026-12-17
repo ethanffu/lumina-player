@@ -1,9 +1,12 @@
 # Configuration and data
 
 - Config: `$XDG_CONFIG_HOME/lumina-player/config.toml` (or `$LUMINA_CONFIG_DIR/config.toml`)
-  - Saves are atomic (same-directory temp file + rename), preserve existing file permissions and
-    follow symlinks without replacing them. If the existing config is invalid or unreadable, the
-    app runs with in-memory defaults and never overwrites that file on autosave or exit.
+  - Saves are atomic (same-directory temp file + rename) and follow symlinks without replacing
+    them. On Unix the temporary file is created owner-only (`0600`) before any bytes are written,
+    and the saved config is always `0600` (existing group/world-readable modes are hardened), so
+    API keys, proxy credentials and Authorization headers have no world-readable window. If the
+    existing config is invalid or unreadable, the app runs with in-memory defaults and never
+    overwrites that file on autosave or exit.
 - Data directory: `$XDG_DATA_HOME/lumina-player/` (or `$LUMINA_DATA_DIR/`)
   - `library.db` — SQLite library, history, playlists, bookmarks, tags, favorites and app state
   - `artwork-cache/` — cached embedded album artwork for MPRIS2 (`mpris:artUrl`, 64 most recent)
@@ -29,7 +32,9 @@ library_auto_watch = true   # auto-rescan watched library folders
 desktop_notifications = false
 
 # Profiles can also be created and edited from Settings → Playback; editing
-# conditions keeps the profile's existing overrides.
+# conditions keeps the profile's existing overrides. Profile names must be
+# non-empty and unique case-insensitively (including non-ASCII case variants);
+# duplicates are rejected with a validation error instead of being dropped.
 [[profiles]]
 name = "Anime"
 

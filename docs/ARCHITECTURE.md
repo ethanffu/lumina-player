@@ -93,7 +93,10 @@ reuse the state machine, playlist, SQLite storage, metadata and configuration un
   `org.freedesktop.portal.Inhibit` fallback; acquired while playing with a loaded source and
   released on pause/stop/EOF.
 - **Single instance**: secondary invocations forward paths/`--enqueue` to the primary instance over
-  `$XDG_RUNTIME_DIR/lumina-player.sock` and exit.
+  `$XDG_RUNTIME_DIR/lumina-player.sock` and exit. The request JSON carries optional startup-only
+  `--hwdec`/`--software-render` flags with serde defaults for older peers; because a running
+  instance cannot apply them, secondary invocations report a clear error instead of silently
+  dropping those flags (and the primary rejects flagged requests defensively).
 - **Dialogs**: `rfd` xdg-desktop-portal async file/folder/subtitle pickers (no GTK dependency).
 - **Always on top**: on X11 (Xcb/Xlib) an EWMH `_NET_WM_STATE` ClientMessage toggles
   `_NET_WM_STATE_ABOVE` via `x11rb` + `raw-window-handle`. Wayland has no client-side

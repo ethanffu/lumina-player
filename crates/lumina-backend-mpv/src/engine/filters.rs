@@ -1,5 +1,4 @@
 use std::ffi::{CString, c_char, c_int, c_void};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -7,10 +6,11 @@ use std::time::{Duration, Instant};
 
 use libmpv2::Mpv;
 use libmpv2_sys as sys;
+use lumina_core::stream::YtdlConfigFile;
 use lumina_core::{
     AudioChannelMix, AudioEqualizer, AudioNormalization, EQ_BAND_FREQS, GaplessAudioMode,
     NetworkConfig, PlaybackEvent, ReplayGainMode, ScreenshotMode, VideoAdjustments, VideoCropMode,
-    VideoRotation, VideoTransform, build_mpv_http_headers, build_ytdl_headers_config,
+    VideoRotation, VideoTransform, build_mpv_http_headers,
     build_ytdl_raw_options_with_headers_config, clamp_replaygain_preamp_db, detect_ytdl_binary,
 };
 
@@ -33,70 +33,29 @@ fn encode_script_opt_value(value: &str) -> String {
     format!("%{}%{}", sanitized.len(), sanitized)
 }
 
-static YTDL_HEADERS_CONFIG_COUNTER: AtomicU64 = AtomicU64::new(0);
-const YTDL_HEADERS_CONFIG_CREATE_ATTEMPTS: usize = 64;
-
-/// Temporary yt-dlp config file carrying multiple `--add-headers` entries.
-/// Removed when dropped so proxy/header credentials do not linger on disk.
+/// Temporary owner-only yt-dlp config file carrying proxy credentials,
+/// User-Agent, Referer and custom HTTP headers. Removed when dropped so
+/// sensitive values do not linger on disk or appear in process arguments.
 #[derive(Debug)]
 pub(super) struct YtdlHeadersConfig {
-    path: PathBuf,
+    inner: YtdlConfigFile,
 }
 
 impl YtdlHeadersConfig {
+    #[cfg(test)]
     pub(super) fn create_with_writer(
         path: &Path,
         write_contents: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
     ) -> std::io::Result<Self> {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(path)?;
-        // Take ownership of the freshly created file before writing so a
-        // failed partial write still removes it on drop.
-        let guard = Self {
-            path: path.to_path_buf(),
-        };
-        if let Err(err) = write_contents(&mut file) {
-            drop(file);
-            return Err(err);
-        }
-        Ok(guard)
+        YtdlConfigFile::create_with_writer(path, write_contents).map(|inner| Self { inner })
     }
 
     pub(super) fn prepare(network: &NetworkConfig) -> Result<Option<Self>, String> {
-        let content = build_ytdl_headers_config(network);
-        let line_count = content.lines().filter(|line| !line.is_empty()).count();
-        if line_count <= 1 {
-            return Ok(None);
-        }
-        for _ in 0..YTDL_HEADERS_CONFIG_CREATE_ATTEMPTS {
-            let unique = YTDL_HEADERS_CONFIG_COUNTER.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "lumina-ytdl-headers-{}-{unique}.conf",
-                std::process::id()
-            ));
-            match Self::create_with_writer(&path, |file| file.write_all(content.as_bytes())) {
-                Ok(config) => return Ok(Some(config)),
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(err) => return Err(format!("failed to write yt-dlp headers config: {err}")),
-            }
-        }
-        Err("failed to allocate yt-dlp headers config file".to_string())
+        YtdlConfigFile::prepare(network).map(|config| config.map(|inner| Self { inner }))
     }
 
     pub(super) fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for YtdlHeadersConfig {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        self.inner.path()
     }
 }
 
