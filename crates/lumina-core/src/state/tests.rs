@@ -9533,6 +9533,256 @@ fn set_stream_quality_without_active_uri_only_updates_backend_network() {
 }
 
 #[test]
+fn update_config_ytdl_quality_change_reloads_active_uri_at_position() {
+    let mut h = Harness::new(config());
+    let source = MediaSource::Uri("https://example.com/live.m3u8".into());
+    h.controller.load_playlist_and_play(vec![source.clone()], 0);
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(MediaMetadata {
+            title: "Live Stream".into(),
+            artist: Some("Old Artist".into()),
+            album: Some("Old Album".into()),
+            duration_secs: 120.0,
+            has_video: true,
+            has_audio: true,
+            ..MediaMetadata::default()
+        }));
+    h.controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 37.5,
+            duration: 120.0,
+        });
+    let _ = h.drain_commands();
+
+    let mut next = h.controller.config().clone();
+    next.network.ytdl_quality = crate::StreamQuality::Max720p;
+    let events = h.controller.update_config(next).unwrap();
+    assert!(events.contains(&ControllerEvent::StateChanged));
+    assert!(events.contains(&ControllerEvent::PlaylistChanged));
+    assert!(events.iter().any(
+        |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("Settings"))
+    ));
+    assert_eq!(
+        h.controller.config().network.ytdl_quality,
+        crate::StreamQuality::Max720p
+    );
+
+    let commands = h.drain_commands();
+    assert_eq!(
+        commands,
+        vec![
+            PlaybackCommand::UpdateNetworkConfig(h.controller.config().network.clone()),
+            PlaybackCommand::Load {
+                source,
+                start_position_secs: Some(37.5),
+            },
+        ]
+    );
+    assert_eq!(h.controller.snapshot().status, PlaybackStatus::Loading);
+    assert_eq!(h.controller.snapshot().position, 37.5);
+    assert!(h.controller.snapshot().metadata.is_none());
+
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "Reloaded Stream",
+            120.0,
+            true,
+        )));
+    assert_eq!(h.controller.snapshot().status, PlaybackStatus::Playing);
+    assert_eq!(h.controller.snapshot().position, 37.5);
+    let metadata = h.controller.snapshot().metadata.as_ref().unwrap();
+    assert_eq!(metadata.artist, None);
+    assert_eq!(metadata.album, None);
+}
+
+#[test]
+fn update_config_ytdl_quality_paused_cue_reload_preserves_pause_title_range_and_clears_metadata() {
+    let source = MediaSource::Uri("https://x/cue-album.flac".into());
+    let item = PlaylistItem {
+        source: source.clone(),
+        title: "Track Two".into(),
+        duration_secs: Some(60.0),
+        start_secs: Some(60.0),
+        end_secs: Some(120.0),
+    };
+    let mut h = Harness::new(config());
+    h.controller.open_resolved_items(vec![item], false);
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(MediaMetadata {
+            title: "Full Album".into(),
+            artist: Some("Album Artist".into()),
+            album: Some("Album".into()),
+            duration_secs: 240.0,
+            has_audio: true,
+            ..MediaMetadata::default()
+        }));
+    h.controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 75.0,
+            duration: 240.0,
+        });
+    h.controller.pause();
+    let _ = h.drain_commands();
+
+    let mut next = h.controller.config().clone();
+    next.network.ytdl_quality = crate::StreamQuality::Max1080p;
+    h.controller.update_config(next).unwrap();
+    assert_eq!(h.controller.snapshot().title, "Track Two");
+    assert_eq!(h.controller.snapshot().track_range_start, Some(60.0));
+    assert_eq!(h.controller.snapshot().track_range_end, Some(120.0));
+    assert_eq!(h.controller.snapshot().position, 75.0);
+    assert_eq!(h.controller.snapshot().status, PlaybackStatus::Paused);
+    assert!(h.controller.snapshot().metadata.is_none());
+
+    let commands = h.drain_commands();
+    assert_eq!(
+        commands,
+        vec![
+            PlaybackCommand::UpdateNetworkConfig(h.controller.config().network.clone()),
+            PlaybackCommand::Load {
+                source,
+                start_position_secs: Some(75.0),
+            },
+            PlaybackCommand::Pause,
+        ]
+    );
+
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "Full Album",
+            240.0,
+            false,
+        )));
+    assert_eq!(h.controller.snapshot().title, "Track Two");
+    assert_eq!(h.controller.snapshot().status, PlaybackStatus::Paused);
+    assert_eq!(h.controller.snapshot().position, 75.0);
+    assert_eq!(h.controller.snapshot().display_position(), 15.0);
+    assert_eq!(h.controller.snapshot().track_range_start, Some(60.0));
+    assert_eq!(h.controller.snapshot().track_range_end, Some(120.0));
+    let metadata = h.controller.snapshot().metadata.as_ref().unwrap();
+    assert_eq!(metadata.artist, None);
+    assert_eq!(metadata.album, None);
+}
+
+#[test]
+fn update_config_ytdl_quality_change_skips_reload_for_local_stopped_idle_and_other_network_fields()
+{
+    // Local files never reload on a stream-quality change.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let media = media_file(dir.path(), "movie.mp4");
+        let mut h = Harness::new(config());
+        h.controller
+            .load_playlist_and_play(vec![MediaSource::LocalPath(media)], 0);
+        h.controller
+            .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+                "movie.mp4",
+                120.0,
+                true,
+            )));
+        h.controller
+            .handle_backend_event(PlaybackEvent::PositionChanged {
+                position: 20.0,
+                duration: 120.0,
+            });
+        let _ = h.drain_commands();
+
+        let mut next = h.controller.config().clone();
+        next.network.ytdl_quality = crate::StreamQuality::Max720p;
+        h.controller.update_config(next).unwrap();
+        assert_eq!(
+            h.drain_commands(),
+            vec![PlaybackCommand::UpdateNetworkConfig(
+                h.controller.config().network.clone()
+            )]
+        );
+        assert_eq!(h.controller.snapshot().status, PlaybackStatus::Playing);
+    }
+
+    // Stopped URI streams only receive the updated network config.
+    {
+        let mut h = Harness::new(config());
+        h.controller.load_playlist_and_play(
+            vec![MediaSource::Uri("https://example.com/live.m3u8".into())],
+            0,
+        );
+        let _ = h.drain_commands();
+        h.controller
+            .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+                "Live Stream",
+                120.0,
+                true,
+            )));
+        h.controller
+            .handle_backend_event(PlaybackEvent::PositionChanged {
+                position: 30.0,
+                duration: 120.0,
+            });
+        h.controller.stop();
+        let _ = h.drain_commands();
+        assert_eq!(h.controller.snapshot().status, PlaybackStatus::Stopped);
+
+        let mut next = h.controller.config().clone();
+        next.network.ytdl_quality = crate::StreamQuality::Max480p;
+        h.controller.update_config(next).unwrap();
+        assert_eq!(
+            h.drain_commands(),
+            vec![PlaybackCommand::UpdateNetworkConfig(
+                h.controller.config().network.clone()
+            )]
+        );
+    }
+
+    // Idle controllers have nothing to reload.
+    {
+        let mut h = Harness::new(config());
+        let mut next = h.controller.config().clone();
+        next.network.ytdl_quality = crate::StreamQuality::AudioOnly;
+        h.controller.update_config(next).unwrap();
+        assert_eq!(
+            h.drain_commands(),
+            vec![PlaybackCommand::UpdateNetworkConfig(
+                h.controller.config().network.clone()
+            )]
+        );
+    }
+
+    // Changing unrelated network fields leaves the active stream playing.
+    {
+        let mut h = Harness::new(config());
+        let source = MediaSource::Uri("https://example.com/live.m3u8".into());
+        h.controller.load_playlist_and_play(vec![source], 0);
+        h.controller
+            .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+                "Live Stream",
+                120.0,
+                true,
+            )));
+        h.controller
+            .handle_backend_event(PlaybackEvent::PositionChanged {
+                position: 30.0,
+                duration: 120.0,
+            });
+        let _ = h.drain_commands();
+
+        let mut next = h.controller.config().clone();
+        next.network.cache_max_mib = 128;
+        h.controller.update_config(next).unwrap();
+        assert_eq!(
+            h.drain_commands(),
+            vec![PlaybackCommand::UpdateNetworkConfig(
+                h.controller.config().network.clone()
+            )]
+        );
+        assert_eq!(h.controller.snapshot().status, PlaybackStatus::Playing);
+        assert_eq!(h.controller.snapshot().position, 30.0);
+        assert!(h.controller.snapshot().metadata.is_some());
+    }
+}
+
+#[test]
 fn metadata_updated_live_icy_title_static_fallback_and_clear() {
     let mut h = Harness::new(config());
     let source = MediaSource::Uri("https://stream.example/radio".into());
