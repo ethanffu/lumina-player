@@ -329,10 +329,11 @@ impl PlayerSnapshot {
         target.max(lower)
     }
 
-    /// Progress fraction in `0.0..=1.0`.
+    /// Progress fraction in `0.0..=1.0`, relative to any active CUE track range.
     pub fn progress(&self) -> f32 {
-        if self.duration > 0.0 {
-            (self.position / self.duration).clamp(0.0, 1.0) as f32
+        let duration = self.display_duration();
+        if duration.is_finite() && duration > 0.0 {
+            (self.display_position() / duration).clamp(0.0, 1.0) as f32
         } else {
             0.0
         }
