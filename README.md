@@ -18,9 +18,11 @@ architecture is layered from day one for Windows, macOS and HarmonyOS NEXT.
 - **GPU video pipeline & hardware decoding**: headless EGL + OpenGL FBO rendering with
   asynchronous double-buffered PBO readback, software fallback, and live switching between
   `auto-safe`, VA-API, NVDEC, Vulkan Video and software-only modes.
-- **Subtitle power tools**: automatic external subtitle discovery, CJK codepage detection, GPU
-  ASS/SSA rendering, dual subtitles, live styling, transcript search, online subtitle search,
-  encoding overrides, `.srt` delay write-back and a local danmaku overlay.
+- **Subtitle power tools**: automatic external subtitle discovery, embedded subtitle transcript
+  extraction, CJK codepage detection, GPU ASS/SSA rendering, dual subtitles, live styling and cue
+  sentence repeat, transcript search, online subtitle search, encoding overrides,
+  `.srt`/`.vtt`/`.ass`/`.ssa` delay write-back with extracted-cache protection and a local danmaku
+  overlay.
 - **Audiophile audio engine**: pitch-preserving speed, 10-band ISO equalizer with presets, custom
   EQ presets, ReplayGain, gapless audio, crossfade, channel mix, loudness normalization, output
   device switching, CUE sheet playback, synchronized LRC lyrics (local and online) and a live

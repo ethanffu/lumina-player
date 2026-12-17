@@ -1,6 +1,8 @@
 use std::ffi::{CString, c_char, c_int, c_void};
-use std::path::Path;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::ptr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use libmpv2::Mpv;
@@ -8,8 +10,8 @@ use libmpv2_sys as sys;
 use lumina_core::{
     AudioChannelMix, AudioEqualizer, AudioNormalization, EQ_BAND_FREQS, GaplessAudioMode,
     NetworkConfig, PlaybackEvent, ReplayGainMode, ScreenshotMode, VideoAdjustments, VideoCropMode,
-    VideoRotation, VideoTransform, build_mpv_http_headers, build_ytdl_raw_options,
-    clamp_replaygain_preamp_db, detect_ytdl_binary,
+    VideoRotation, VideoTransform, build_mpv_http_headers, build_ytdl_headers_config,
+    build_ytdl_raw_options_with_headers_config, clamp_replaygain_preamp_db, detect_ytdl_binary,
 };
 
 use super::commands::report_command_result;
@@ -31,11 +33,86 @@ fn encode_script_opt_value(value: &str) -> String {
     format!("%{}%{}", sanitized.len(), sanitized)
 }
 
+static YTDL_HEADERS_CONFIG_COUNTER: AtomicU64 = AtomicU64::new(0);
+const YTDL_HEADERS_CONFIG_CREATE_ATTEMPTS: usize = 64;
+
+/// Temporary yt-dlp config file carrying multiple `--add-headers` entries.
+/// Removed when dropped so proxy/header credentials do not linger on disk.
+#[derive(Debug)]
+pub(super) struct YtdlHeadersConfig {
+    path: PathBuf,
+}
+
+impl YtdlHeadersConfig {
+    pub(super) fn create_with_writer(
+        path: &Path,
+        write_contents: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+    ) -> std::io::Result<Self> {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(path)?;
+        // Take ownership of the freshly created file before writing so a
+        // failed partial write still removes it on drop.
+        let guard = Self {
+            path: path.to_path_buf(),
+        };
+        if let Err(err) = write_contents(&mut file) {
+            drop(file);
+            return Err(err);
+        }
+        Ok(guard)
+    }
+
+    pub(super) fn prepare(network: &NetworkConfig) -> Result<Option<Self>, String> {
+        let content = build_ytdl_headers_config(network);
+        let line_count = content.lines().filter(|line| !line.is_empty()).count();
+        if line_count <= 1 {
+            return Ok(None);
+        }
+        for _ in 0..YTDL_HEADERS_CONFIG_CREATE_ATTEMPTS {
+            let unique = YTDL_HEADERS_CONFIG_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "lumina-ytdl-headers-{}-{unique}.conf",
+                std::process::id()
+            ));
+            match Self::create_with_writer(&path, |file| file.write_all(content.as_bytes())) {
+                Ok(config) => return Ok(Some(config)),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(err) => return Err(format!("failed to write yt-dlp headers config: {err}")),
+            }
+        }
+        Err("failed to allocate yt-dlp headers config file".to_string())
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for YtdlHeadersConfig {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
 /// Build the libmpv string options derived from [`NetworkConfig`].
 /// `http-header-fields` is applied separately as an `MPV_FORMAT_NODE_ARRAY`
 /// by [`apply_http_header_fields`]. Values are never logged by callers because
 /// they may contain proxy credentials or headers.
+#[allow(dead_code)]
 pub(super) fn network_options(network: &NetworkConfig) -> Vec<(&'static str, String)> {
+    network_options_with_headers_config(network, None)
+}
+
+pub(super) fn network_options_with_headers_config(
+    network: &NetworkConfig,
+    headers_config: Option<&Path>,
+) -> Vec<(&'static str, String)> {
     let binary = detect_ytdl_binary(network.ytdl_path.as_deref());
     let ytdl_enabled = network.ytdl_enabled && binary.is_some();
     let script_opts = if ytdl_enabled {
@@ -56,7 +133,10 @@ pub(super) fn network_options(network: &NetworkConfig) -> Vec<(&'static str, Str
             network.ytdl_quality.ytdl_format().to_string(),
         ),
         ("script-opts", script_opts),
-        ("ytdl-raw-options", build_ytdl_raw_options(network)),
+        (
+            "ytdl-raw-options",
+            build_ytdl_raw_options_with_headers_config(network, headers_config),
+        ),
         ("http-proxy", network.proxy.clone().unwrap_or_default()),
         ("user-agent", network.user_agent.clone().unwrap_or_default()),
         ("referrer", network.referrer.clone().unwrap_or_default()),
@@ -136,9 +216,21 @@ pub(super) fn apply_http_header_fields(
 pub(super) fn apply_network_options(
     mpv: &Mpv,
     network: &NetworkConfig,
+    state: &mut EngineState,
     event_hub: &EventHub<PlaybackEvent>,
 ) {
-    for (name, value) in network_options(network) {
+    let headers_config = match YtdlHeadersConfig::prepare(network) {
+        Ok(config) => config,
+        Err(err) => {
+            tracing::warn!(%err, "failed to prepare yt-dlp headers config");
+            event_hub.publish(&PlaybackEvent::Warning(
+                "failed to apply custom HTTP headers to yt-dlp".to_string(),
+            ));
+            None
+        }
+    };
+    let headers_path = headers_config.as_ref().map(YtdlHeadersConfig::path);
+    for (name, value) in network_options_with_headers_config(network, headers_path) {
         if mpv.set_property(name, value.as_str()).is_err() {
             tracing::warn!(option = name, "failed to apply libmpv network option");
             event_hub.publish(&PlaybackEvent::Warning(format!(
@@ -146,6 +238,7 @@ pub(super) fn apply_network_options(
             )));
         }
     }
+    state.ytdl_headers_config = headers_config;
     apply_http_header_fields(mpv, network, event_hub);
 }
 
@@ -261,21 +354,6 @@ pub(super) fn apply_audio_channel_mix_filter(
         build_audio_channel_mix_filter(mix),
         event_hub,
     );
-}
-
-/// Build the labeled crossfade gain filter (`@lumina_crossfade`). A gain of
-/// `1.0` removes the filter so normal playback is bit-identical.
-pub fn build_crossfade_filter(gain: f32) -> Option<String> {
-    let gain = if gain.is_finite() {
-        gain.clamp(0.0, 1.0)
-    } else {
-        1.0
-    };
-    if gain >= 0.999 {
-        None
-    } else {
-        Some(format!("@lumina_crossfade:lavfi=[volume={gain:.3}]"))
-    }
 }
 
 /// Normalize a crossfade gain multiplier into `0.0..=1.0`.
@@ -667,13 +745,16 @@ fn remove_empty_screenshot_placeholder(path: &Path) {
     }
 }
 
+fn screenshot_file_ready(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .map(|meta| meta.is_file() && meta.len() > 0)
+        .unwrap_or(false)
+}
+
 fn wait_for_screenshot_file(path: &Path, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     loop {
-        if std::fs::metadata(path)
-            .map(|meta| meta.is_file() && meta.len() > 0)
-            .unwrap_or(false)
-        {
+        if screenshot_file_ready(path) {
             return true;
         }
         if Instant::now() >= deadline {
@@ -681,6 +762,43 @@ fn wait_for_screenshot_file(path: &Path, timeout: Duration) -> bool {
         }
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+static SCREENSHOT_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Hidden sibling path used for the asynchronous libmpv screenshot command so
+/// it can never race with the engine's frame-encode fallback at `path`.
+pub(super) fn temporary_screenshot_path(path: &Path) -> PathBuf {
+    let unique = SCREENSHOT_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty());
+    let stem = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("screenshot");
+    let extension = path.extension().and_then(|ext| ext.to_str());
+    let file_name = match extension {
+        Some(extension) => format!(
+            ".{stem}.{}.{unique}.mpv-part.{extension}",
+            std::process::id()
+        ),
+        None => format!(".{stem}.{}.{unique}.mpv-part", std::process::id()),
+    };
+    match parent {
+        Some(parent) => parent.join(file_name),
+        None => PathBuf::from(file_name),
+    }
+}
+
+/// Clean up a libmpv screenshot temp file on a helper thread after the frame
+/// fallback already produced the requested output.
+fn spawn_screenshot_cleanup(path: PathBuf) {
+    std::thread::spawn(move || {
+        if wait_for_screenshot_file(&path, Duration::from_millis(500)) {
+            let _ = std::fs::remove_file(&path);
+        }
+    });
 }
 
 pub(super) fn take_screenshot(
@@ -705,20 +823,29 @@ pub(super) fn take_screenshot(
         return;
     }
 
-    let path_string = path.to_string_lossy().into_owned();
-    let mpv_saved = match mpv.command(
+    let mpv_path = temporary_screenshot_path(path);
+    let mpv_path_string = mpv_path.to_string_lossy().into_owned();
+    let mpv_command_succeeded = match mpv.command(
         "screenshot-to-file",
-        &[path_string.as_str(), mode.as_mpv_arg()],
+        &[mpv_path_string.as_str(), mode.as_mpv_arg()],
     ) {
-        Ok(()) => wait_for_screenshot_file(path, Duration::from_millis(500)),
+        Ok(()) => true,
         Err(err) => {
             tracing::debug!(%err, "libmpv screenshot-to-file failed; using frame fallback");
             false
         }
     };
-    if mpv_saved {
-        event_hub.publish(&PlaybackEvent::ScreenshotSaved(path.to_path_buf()));
-        return;
+    if mpv_command_succeeded && screenshot_file_ready(&mpv_path) {
+        match std::fs::rename(&mpv_path, path) {
+            Ok(()) => {
+                event_hub.publish(&PlaybackEvent::ScreenshotSaved(path.to_path_buf()));
+                return;
+            }
+            Err(err) => {
+                tracing::debug!(%err, "failed to finalize libmpv screenshot; trying frame fallback");
+                let _ = std::fs::remove_file(&mpv_path);
+            }
+        }
     }
 
     let mut latest = frames.peek_latest();
@@ -735,13 +862,45 @@ pub(super) fn take_screenshot(
     match latest {
         Some(frame) if frame.is_consistent() => match encode_bgra_frame(&frame, path) {
             Ok(()) => {
+                if mpv_command_succeeded {
+                    spawn_screenshot_cleanup(mpv_path);
+                }
                 event_hub.publish(&PlaybackEvent::ScreenshotSaved(path.to_path_buf()));
             }
             Err(message) => {
                 remove_empty_screenshot_placeholder(path);
+                if mpv_command_succeeded {
+                    spawn_screenshot_cleanup(mpv_path);
+                } else {
+                    let _ = std::fs::remove_file(&mpv_path);
+                }
                 event_hub.publish(&PlaybackEvent::ScreenshotFailed(message));
             }
         },
+        _ if mpv_command_succeeded => {
+            let target = path.to_path_buf();
+            let hub = event_hub.clone();
+            std::thread::spawn(move || {
+                if wait_for_screenshot_file(&mpv_path, Duration::from_millis(500)) {
+                    match std::fs::rename(&mpv_path, &target) {
+                        Ok(()) => hub.publish(&PlaybackEvent::ScreenshotSaved(target)),
+                        Err(err) => {
+                            let _ = std::fs::remove_file(&mpv_path);
+                            remove_empty_screenshot_placeholder(&target);
+                            hub.publish(&PlaybackEvent::ScreenshotFailed(format!(
+                                "failed to finalize libmpv screenshot: {err}"
+                            )));
+                        }
+                    }
+                } else {
+                    let _ = std::fs::remove_file(&mpv_path);
+                    remove_empty_screenshot_placeholder(&target);
+                    hub.publish(&PlaybackEvent::ScreenshotFailed(
+                        "libmpv screenshot failed and no rendered frame is available".to_string(),
+                    ));
+                }
+            });
+        }
         _ => {
             remove_empty_screenshot_placeholder(path);
             event_hub.publish(&PlaybackEvent::ScreenshotFailed(

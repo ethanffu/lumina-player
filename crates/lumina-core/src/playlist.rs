@@ -564,6 +564,15 @@ fn seed_from_clock() -> u64 {
 /// without limit. Older entries are dropped first.
 const MAX_SHUFFLE_HISTORY: usize = 100;
 
+/// Stack-allocated snapshot of queue navigation state used to roll back a
+/// failed same-source CUE seek without cloning playlist items or allocating.
+pub(crate) struct PlaylistNavigationCheckpoint {
+    current_index: Option<usize>,
+    rng_state: u64,
+    history_len: usize,
+    history: [usize; MAX_SHUFFLE_HISTORY],
+}
+
 /// Ordered playback queue with cursor, repeat/shuffle behavior and shuffle
 /// history for "previous".
 #[derive(Debug, Clone)]
@@ -667,6 +676,29 @@ impl Playlist {
                 .drain(..=self.history.len() - MAX_SHUFFLE_HISTORY);
         }
         self.history.push(index);
+    }
+
+    /// Capture cursor, shuffle history and RNG state for rollback after a
+    /// failed same-source seek dispatch.
+    pub(crate) fn navigation_checkpoint(&self) -> PlaylistNavigationCheckpoint {
+        let history_len = self.history.len().min(MAX_SHUFFLE_HISTORY);
+        let mut history = [0usize; MAX_SHUFFLE_HISTORY];
+        history[..history_len].copy_from_slice(&self.history[..history_len]);
+        PlaylistNavigationCheckpoint {
+            current_index: self.current_index,
+            rng_state: self.rng.0,
+            history_len,
+            history,
+        }
+    }
+
+    /// Restore navigation state captured before a failed same-source seek.
+    pub(crate) fn restore_navigation(&mut self, checkpoint: &PlaylistNavigationCheckpoint) {
+        self.current_index = checkpoint.current_index;
+        self.rng.0 = checkpoint.rng_state;
+        self.history.clear();
+        self.history
+            .extend_from_slice(&checkpoint.history[..checkpoint.history_len]);
     }
 
     /// Select an index as the current entry, recording shuffle history.

@@ -12,44 +12,68 @@ workspace tests on Ubuntu 24.04 for pushes to `main` and pull requests.
 `.github/workflows/release-linux.yml` runs the same formatting and Clippy gates before building
 release artifacts when triggered by a `v*` tag or manual dispatch.
 
-- `lumina-core` (307 unit tests): unit tests covering state machine, auto-advance, resume
-  boundaries, storage upserts, queue persistence, v1/v2/v3 → v4 migrations, watch-time
+- `lumina-core`: unit tests covering state machine, auto-advance, resume boundaries, storage
+  upserts, queue persistence, schema migrations from v1 through v9, watch-time
   accumulation/seek filtering, `playback_stats` / `reset_watch_stats`, library folder
-  sync/cascade, favorites CRUD, cross-table search, global search merging, `is_favorite` sync,
-  appearance/network/video/audio/extended subtitle config persistence and clamping (including
-  Phase 1–5 legacy config defaults), Phase 6 chapter classification (EN/CJK + word-boundary
+  sync/cascade and nested membership, favorites CRUD, cross-table search, global search merging,
+  `is_favorite` sync, appearance/network/video/audio/extended subtitle config persistence and
+  clamping (including legacy config defaults), chapter classification (EN/CJK + word-boundary
   false-positive guards), Prompt/Auto-Skip/dismiss/anti-loop state tests, shader stack CRUD and
-  presets, queue sort/reverse/deduplicate cursor preservation, all five library sort orders,
+  presets, queue sort/reverse/deduplicate cursor preservation, schema v8→v9 video metadata
+  migration/backfill, stale probe-write rejection (including NULL `modified_at`), rescan
+  preservation, probed duration re-sorting across `DurationDesc`/`DurationAsc`, missing-metadata
+  keyset paging and all five library sort orders,
   hex color normalization, sleep timer countdown / extend / cancel / Pause vs Quit expiry / EOF
   interception, yt-dlp JSON parsing/options/headers, metadata/artwork/embedded-lyrics extraction,
-  LRC parsing, playlist/discovery, config parsing including all 64 keybindings, chapters, A-B
-  loop, bookmarks, video transforms (zoom/pan/rotate/flip/aspect), deinterlace/HDR tone mapping,
+  LRC parsing, playlist/discovery, config parsing including default keybindings and clamping,
+  documentation drift regression tests (the `KEYBINDINGS.md` action table and `CONFIGURATION.md`
+  reference must cover the default keybindings and active `Config` keys), chapters, A-B loop,
+  bookmarks, video transforms (zoom/pan/rotate/flip/aspect), deinterlace/HDR tone mapping,
   color adjustments, audio delay/10-band EQ/devices/normalization and screenshot paths, video crop
   mode cycle/sanitization, export argv/filename sanitization, contact-sheet grid/timestamp math
   and PNG composition, export collision handling, concurrent subtitle downloads, local file URI
   encoding, danmaku XML/JSON parsing, XML entity unescaping, GB18030 decoding,
   blocklist filtering and deterministic lane collision scheduling.
-- `lumina-backend-mpv` (39 unit tests + 18 headless `ffmpeg`-generated integration tests):
-  filter builders, crop filter generation, shader/option helpers, EGL/PBO GPU path, software
-  fallback, resize, pause quiescence, seek, speed, volume/mute, resume offset, EOF, audio-only
-  playback, invalid media, multi-chapter MKV chapter seeking, A-B loop, paused frame stepping,
-  both screenshot modes, video zoom/pan/transforms/deinterlace/tone mapping/adjustments, crop
-  filter rendering/composition with flips, async A-B clip/GIF/WebP export plus cancellation and
-  contact-sheet generation on generated media, extended subtitle styling, audio delay/EQ +
-  loudness normalization composition, `RefreshAudioDevices`, live `UpdateNetworkConfig`,
-  thumbnail worker rendering/aspect/cache/shutdown, Phase 6 deband, interpolation, GLSL shader
-  apply/clear + missing-file warning, subtitle visibility, subtitle cue seeking, preferred
-  languages, `MediaStats::{file_format, file_size}`, and clean shutdown.
+- `lumina-backend-mpv`: unit tests and headless `ffmpeg`-generated integration tests (skipped when
+  `ffmpeg` is unavailable): filter builders, crop filter generation, shader/option helpers,
+  EGL/PBO GPU path, software fallback, resize, pause quiescence, seek, speed, volume/mute,
+  resume offset, EOF, audio-only playback, invalid media, multi-chapter MKV chapter seeking,
+  A-B loop, paused frame stepping, both screenshot modes, video zoom/pan/transforms/deinterlace/
+  tone mapping/adjustments, crop filter rendering/composition with flips, async A-B clip/GIF/WebP
+  export plus cancellation and contact-sheet generation on generated media, extended subtitle
+  styling, audio delay/EQ + loudness normalization composition, `RefreshAudioDevices`, live
+  `UpdateNetworkConfig`, thumbnail worker rendering/aspect/cache/shutdown, deband, interpolation,
+  GLSL shader apply/clear + missing-file warning, subtitle visibility, subtitle cue seeking,
+  preferred languages, `MediaStats::{file_format, file_size}`, background video probe
+  ffmpeg/libmpv metadata extraction, batch draining, timeout/cancellation and clean shutdown.
 - `lumina-platform`: MPRIS mappings/metadata, IPC round-trip/conflict/stale-socket handling,
   inhibitor lifecycle, always-on-top outcomes.
-- `lumina-ui` (63 unit tests): all 64 keybindings parse/match config and action labels, scoping,
-  keymap overrides, bounded chord validation, duplicate-chord conflict detection, i18n catalog
-  completeness in English and 简体中文, `Language::resolve_from_env`, all six accent palettes and
-  HUD opacity clamping, Mini Player window sizing across aspect ratios, OSD expiry, aspect-ratio
-  contain math, artwork decoding, context-menu clamping/size estimation and shortcut hint
-  formatting, export time parsing, Media Info plain-text formatting (including local metadata
-  file-size fallback), and transcript copy-all filtering, empty-query/all-cue output, no-match
-  clipboard guard and multiline cue preservation.
+- `lumina-ui`: unit tests covering default keybindings parse/match config and action labels,
+  scoping, keymap overrides, bounded chord validation, duplicate-chord conflict detection, i18n
+  catalog completeness in English and 简体中文 (including sidebar tab labels such as Transcript,
+  split Settings tab routing and drafts, platform dialog/tray labels, and structured core OSD
+  messages),
+  `Language::resolve_from_env`, all six accent palettes and HUD opacity clamping, Mini Player
+  window sizing across aspect ratios, OSD expiry, aspect-ratio contain math, artwork decoding,
+  context-menu clamping/size estimation and shortcut hint formatting, export time parsing, Media
+  Info plain-text formatting (including local metadata file-size fallback), and transcript
+  copy-all filtering, empty-query/all-cue output, no-match clipboard guard and multiline cue
+  preservation. Embedded subtitle extraction tests cover text-codec detection, local `ffmpeg`
+  muxed-MKV extraction/ordinal selection and cache hits, cancellation/timeout process cleanup,
+  controller zero-based ordinal/read-only embedded document lifecycle, monotonic subtitle
+  document revisions across same-size embedded replacements under identical queries, clears and
+  embedded/external transitions, rejection of stale extraction results that reuse the same track
+  ID after a media switch, single application of subtitle delay to cue/live timing, refusal to
+  write delay back into extracted subtitle cache files, structured subtitle write-back OSD
+  outcomes (zero/missing/unsupported/cache refusal, single and multiple cues, zero cues and
+  failures) localized in English and 简体中文, and localized Transcript extraction
+  states. Video-probe queue tests cover full pages of failures advancing past the first page,
+  skipped/failed rows preserving cursor progression, library-refresh retries preserving partial
+  completions while discarding pre-refresh in-flight results, and stale row restarts. Library
+  grid tests cover virtualized requests past the first 24 items (including odd final rows),
+  prefetch-bounded viewport windows, generation invalidation on filter changes/large scrolls,
+  worker stale-generation result drops, LRU eviction at capacity and thumbnail shutdown; library
+  row tests cover resolution/tag-overflow badges and sort-pill duration toggling.
 
 ### Manual verification checklist (Linux Wayland, e.g. niri/sway/GNOME)
 
@@ -109,10 +133,15 @@ release artifacts when triggered by a `v*` tag or manual dispatch.
     legacy config files without `[appearance]`/`[network]` still load.
 19. **Library, favorites & Global Search**: add a folder in the Library sidebar tab and verify
     async recursive scanning, hidden-dir skipping, folder chip counts/removal, Rescan, kind filters
-    and search; use `H`/heart buttons to favorite/unfavorite from title bar, audio view, audio mini
-    player and context menu; verify Favorites Play All and search; open Global Search (`Ctrl+F`)
-    and test category chips, Up/Down selection, Enter play, Shift+Enter enqueue and Esc close; test
-    opening an existing v1/v2/v3 `library.db` migrates to v4 without history/bookmark loss.
+    and search; verify local videos gain probed duration/dimensions in the background (status rows
+    update without blocking playback, list rows show resolution badges plus watched/tag/favorite
+    badges, `Duration` sorting reflects probed durations, and a folder with more than 24 items
+    scrolls smoothly in Grid mode with thumbnails loading and evicting cleanly; rescan and filter
+    switches preserve probed metadata and discard stale thumbnails); use `H`/heart buttons to
+    favorite/unfavorite from title bar, audio view, audio mini player and context menu; verify
+    Favorites Play All and search; open Global Search (`Ctrl+F`) and test category chips, Up/Down
+    selection, Enter play, Shift+Enter enqueue and Esc close; test opening an existing v1–v8
+    `library.db` migrates to v9 without history/bookmark loss.
 20. **Advanced A/V, subtitle styling, audio devices, sleep timer & stats**: test video zoom
     (`Ctrl+=` / `Ctrl+-` / `Ctrl+0`), pan (`←`/`↑`/`↓`/`→`/Center), deinterlace (`D`), and HDR tone
     mapping in the Video menu and Settings → Playback; adjust subtitle scale (`Shift+G` / `Shift+F`)
@@ -126,7 +155,7 @@ release artifacts when triggered by a `v*` tag or manual dispatch.
     item plays it, and Reset Watch Stats clears counters after inline confirmation.
 21. **Phase 6 — shaders, smart chapter skip, subtitle tools & media info**: in the Video menu toggle
     Debanding (`Shift+D`) and Motion Interpolation; inspect the active shader count badge; import
-    `.glsl`/`.hook` files in Settings → Playback (shaders directory path, Import, Rescan), verify
+    `.glsl`/`.hook` files in Settings → Video (shaders directory path, Import, Rescan), verify
     the discovered checklist, reorder/remove/clear the active stack, save a preset via **Save
     Current…**, apply/delete presets and confirm the Video menu quick preset pills; on the software
     renderer confirm the subtle OSD note when enabling shaders; open a chaptered file (or simulate
@@ -140,5 +169,6 @@ release artifacts when triggered by a `v*` tag or manual dispatch.
     (`A–Z`, `Z–A`, `Duration`, `Reverse`, `Deduplicate`) and Library sort pills (`Name`, `Recent`,
     `Duration`) with matched-count badge; inspect Stats overlay Deband/Interpolation/GLSL rows and
     context-menu Media Info/Toggle Subtitles/Skip Chapter entries; check Settings → Shortcuts lists
-    all 64 actions with duplicate-chord warning badges and rejects oversized/invalid chords; verify
-    a Phase 1–5 `config.toml` still loads with defaults.
+    all default actions with duplicate-chord warning badges and rejects oversized/invalid chords;
+    verify a legacy `config.toml` still loads with defaults; check all six sidebar tabs (Playlist,
+    Library, Favorites, Saved, History and Transcript) render and switch correctly.

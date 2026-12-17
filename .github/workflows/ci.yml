@@ -39,13 +39,25 @@ jobs:
             libmpv-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev \
             libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xkb-dev \
             libfontconfig1-dev libfreetype-dev libexpat1-dev libvulkan-dev \
-            libegl1-mesa-dev libgl1-mesa-dev ffmpeg
+            libegl1-mesa-dev libgl1-mesa-dev ffmpeg desktop-file-utils appstream
 
       - name: Check formatting
         run: cargo fmt --all -- --check
 
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Validate desktop entry
+        run: desktop-file-validate assets/linux/io.github.ethanffu.LuminaPlayer.desktop
+
+      - name: Validate AppStream metadata
+        run: appstreamcli validate --no-net --pedantic assets/linux/io.github.ethanffu.LuminaPlayer.metainfo.xml
+
+      - name: Check version parity
+        env:
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+        run: ./.github/scripts/check-release-versions.sh
 
       - name: Run workspace tests
         run: cargo test --workspace --locked

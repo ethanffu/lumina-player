@@ -60,6 +60,12 @@ mod imp {
             Self { tx, thread }
         }
 
+        #[cfg(test)]
+        pub(crate) fn recording() -> (Self, Receiver<AnalysisCommand>) {
+            let (tx, rx) = unbounded();
+            (Self { tx, thread: None }, rx)
+        }
+
         pub(crate) fn load(&self, path: &str, start_secs: f64, paused: bool) {
             let _ = self.tx.send(AnalysisCommand::Load {
                 path: path.to_string(),
@@ -619,4 +625,6 @@ mod imp {
     }
 }
 
+#[cfg(all(test, unix))]
+pub(crate) use imp::AnalysisCommand;
 pub(crate) use imp::AnalysisControl;

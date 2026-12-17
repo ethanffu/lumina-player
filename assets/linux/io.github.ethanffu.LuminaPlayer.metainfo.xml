@@ -27,10 +27,13 @@
     <name>Lumina Player Contributors</name>
   </developer>
 
-  <launchable type="desktop-id">lumina-player.desktop</launchable>
+  <url type="homepage">https://github.com/ethanffu/lumina-player</url>
+  <url type="bugtracker">https://github.com/ethanffu/lumina-player/issues</url>
+
+  <launchable type="desktop-id">io.github.ethanffu.LuminaPlayer.desktop</launchable>
   <provides>
     <binary>lumina-player</binary>
-    <id>lumina-player.desktop</id>
+    <id>io.github.ethanffu.LuminaPlayer.desktop</id>
   </provides>
 
   <categories>

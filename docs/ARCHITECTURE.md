@@ -41,23 +41,6 @@ represented as `MediaSource` (`LocalPath` / `Uri` / `FileDescriptor`) and comman
 serializable DTOs, so future Windows/macOS/HarmonyOS NEXT ports implement `PlaybackBackend` and
 reuse the state machine, playlist, SQLite storage, metadata and configuration unchanged.
 
-### Layering & cross-platform boundary
-
-```text
-GPUI desktop shell (lumina-ui)  ──►  lumina-core (PlaybackBackend trait, state, storage, config)
-        │                                   ▲
-        └── lumina-app / lumina-platform    │
-                                             │
-lumina-backend-mpv (libmpv) ────────────────┘          Future HarmonyOS NEXT:
-                                                       ArkUI + AVPlayer bridged through
-                                                       ohos-rs (NAPI) to the same lumina-core
-```
-
-`lumina-core` has **zero dependencies** on GPUI, libmpv, D-Bus, X11 or Wayland. Media inputs are
-represented as `MediaSource` (`LocalPath` / `Uri` / `FileDescriptor`) and commands/events are plain
-serializable DTOs, so future Windows/macOS/HarmonyOS NEXT ports implement `PlaybackBackend` and
-reuse the state machine, playlist, SQLite storage, metadata and configuration unchanged.
-
 ## Architecture notes
 
 ### Video presentation pipeline
@@ -77,6 +60,28 @@ reuse the state machine, playlist, SQLite storage, metadata and configuration un
 5. Frame generation is event-driven from libmpv's render update callback. The UI pump checks a
    generation counter and calls `cx.notify()` only when a new frame or state change arrived, so a
    paused or idle player performs zero uploads.
+
+### Export pipeline and output reservations
+
+- `lumina-core/src/export.rs` builds ffmpeg export commands with `-progress pipe:1 -nostats` and
+  parses `out_time_us`, `out_time_ms` and `progress=end` incrementally on a reader thread. Progress
+  callbacks receive clamped `0.0..=1.0` fractions; the export modal polls them into a live
+  percentage bar.
+- Output ownership uses `ExportReservation` from `reserve_export_file_path` or
+  `reserve_contact_sheet_file_path`. The reservation atomically creates an empty placeholder with
+  `create_new`, retains the open `same-file` handle for its lifetime, and compares path handles
+  after rejecting symlinks and non-empty or modified files before publication or cleanup.
+  Ownership verification and the following unlink/rename are separate filesystem operations, so a
+  concurrent replacement racing between verification and publication/cleanup remains a residual
+  check-to-rename race.
+- Migration note: the public `export_file_path` and `contact_sheet_file_path` helpers were removed
+  because they returned unowned empty placeholders that could leak and were incompatible with the
+  raw noclobber runners. Use `reserve_export_file_path` with
+  `run_ffmpeg_export_reserved_with_progress`, or `reserve_contact_sheet_file_path` with
+  `run_contact_sheet_export_reserved`. Keep `run_ffmpeg_export`,
+  `run_ffmpeg_export_with_progress`, `run_contact_sheet_export` and `compose_contact_sheet_png`
+  for caller-selected paths; they publish with noclobber semantics and must not receive a reserved
+  placeholder.
 
 ### Linux desktop integration
 

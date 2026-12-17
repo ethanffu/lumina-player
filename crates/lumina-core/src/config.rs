@@ -80,6 +80,11 @@ pub fn thumb_cache_dir() -> PathBuf {
     data_dir().join("thumb-cache")
 }
 
+/// Directory holding extracted embedded subtitle `.srt` cache files.
+pub fn extracted_subtitle_cache_dir() -> PathBuf {
+    data_dir().join("subtitles").join("extracted")
+}
+
 /// Directory holding user GLSL shaders and shader hooks.
 pub fn shaders_dir() -> PathBuf {
     config_dir().join("shaders")
@@ -691,6 +696,9 @@ pub struct AppearanceConfig {
     /// Hide the window to the system tray instead of quitting on close.
     #[serde(default)]
     pub close_to_tray: bool,
+    /// Show remaining time instead of total duration in the HUD seek bar.
+    #[serde(default)]
+    pub show_remaining_time: bool,
 }
 
 impl Default for AppearanceConfig {
@@ -707,6 +715,7 @@ impl Default for AppearanceConfig {
             dynamic_audio_backdrop: true,
             // --- Library Watch, Grid, Gestures & Tray ---
             close_to_tray: false,
+            show_remaining_time: false,
         }
     }
 }
@@ -726,7 +735,7 @@ impl AppearanceConfig {
 }
 
 /// Network / streaming preferences stored under `[network]` in `config.toml`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NetworkConfig {
     /// Enable yt-dlp resolution for supported streaming sites.
@@ -747,6 +756,43 @@ pub struct NetworkConfig {
     pub cache_max_mib: u32,
     /// Demuxer readahead in seconds (clamped `5..=600`).
     pub readahead_secs: u32,
+}
+
+fn redact_proxy_credentials(proxy: &str) -> String {
+    let (prefix, rest) = match proxy.split_once("://") {
+        Some((scheme, rest)) => (format!("{scheme}://"), rest),
+        None => (String::new(), proxy),
+    };
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    let Some(at) = authority.rfind('@') else {
+        return proxy.to_string();
+    };
+    format!("{prefix}[REDACTED]{}", &rest[at..])
+}
+
+impl std::fmt::Debug for NetworkConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted_headers: BTreeMap<&str, &str> = self
+            .headers
+            .keys()
+            .map(|name| (name.as_str(), "[REDACTED]"))
+            .collect();
+        f.debug_struct("NetworkConfig")
+            .field("ytdl_enabled", &self.ytdl_enabled)
+            .field("ytdl_path", &self.ytdl_path)
+            .field("ytdl_quality", &self.ytdl_quality)
+            .field(
+                "proxy",
+                &self.proxy.as_deref().map(redact_proxy_credentials),
+            )
+            .field("user_agent", &self.user_agent)
+            .field("referrer", &self.referrer)
+            .field("headers", &redacted_headers)
+            .field("cache_max_mib", &self.cache_max_mib)
+            .field("readahead_secs", &self.readahead_secs)
+            .finish()
+    }
 }
 
 impl Default for NetworkConfig {
@@ -2400,6 +2446,50 @@ mod tests {
         assert_eq!(empty_key.subtitles.opensubtitles_api_key, None);
     }
 
+    #[test]
+    fn network_config_debug_redacts_proxy_credentials_and_header_values() {
+        let mut headers = BTreeMap::new();
+        headers.insert("Authorization".to_string(), "Bearer top-secret".to_string());
+        headers.insert("X-Api-Key".to_string(), "another-secret".to_string());
+        let network = NetworkConfig {
+            proxy: Some("http://alice:hunter2@proxy.example:8080".to_string()),
+            headers,
+            ..NetworkConfig::default()
+        };
+        let debug = format!("{network:?}");
+        assert!(!debug.contains("alice"));
+        assert!(!debug.contains("hunter2"));
+        assert!(!debug.contains("Bearer top-secret"));
+        assert!(!debug.contains("another-secret"));
+        assert!(debug.contains("http://[REDACTED]@proxy.example:8080"));
+        assert!(debug.contains("Authorization"));
+        assert!(debug.contains("X-Api-Key"));
+        assert!(debug.contains("[REDACTED]"));
+
+        let no_userinfo = NetworkConfig {
+            proxy: Some("socks5://proxy.example:1080".to_string()),
+            ..NetworkConfig::default()
+        };
+        assert!(format!("{no_userinfo:?}").contains("socks5://proxy.example:1080"));
+
+        let schemeless = NetworkConfig {
+            proxy: Some("alice:hunter2@proxy.example:8080".to_string()),
+            ..NetworkConfig::default()
+        };
+        let debug = format!("{schemeless:?}");
+        assert!(!debug.contains("hunter2"));
+        assert!(debug.contains("[REDACTED]@proxy.example:8080"));
+
+        let serialized = Config {
+            network: network.clone(),
+            ..Config::default()
+        }
+        .to_toml_string()
+        .unwrap();
+        let reparsed = Config::from_toml_str(&serialized).unwrap();
+        assert_eq!(reparsed.network, network);
+    }
+
     // --- Video Crop, Export & Danmaku ---
     #[test]
     fn phase_7_export_and_danmaku_config_defaults_and_round_trip() {
@@ -2587,8 +2677,28 @@ mod tests {
         assert!(legacy.library_auto_watch);
         assert!(!legacy.desktop_notifications);
         assert!(!legacy.appearance.close_to_tray);
+        assert!(!legacy.appearance.show_remaining_time);
         assert_eq!(legacy.input, InputConfig::default());
         assert!(legacy.advanced.extra_mpv_options.is_empty());
+    }
+
+    #[test]
+    fn show_remaining_time_defaults_false_and_round_trips() {
+        let defaults = Config::default();
+        assert!(!defaults.appearance.show_remaining_time);
+        let legacy = Config::from_toml_str("[appearance]\naccent_color = \"rose\"\n").unwrap();
+        assert!(!legacy.appearance.show_remaining_time);
+        let custom = Config::from_toml_str("[appearance]\nshow_remaining_time = true\n").unwrap();
+        assert!(custom.appearance.show_remaining_time);
+        let serialized = custom.to_toml_string().unwrap();
+        let reparsed = Config::from_toml_str(&serialized).unwrap();
+        assert!(reparsed.appearance.show_remaining_time);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        custom.save_to(&path).unwrap();
+        let saved = Config::load_from(&path).unwrap();
+        assert!(saved.appearance.show_remaining_time);
     }
 
     #[test]
@@ -2778,5 +2888,242 @@ mod tests {
             assert!(path.is_file());
             assert_eq!(std::fs::metadata(path).unwrap().len(), 0);
         }
+    }
+
+    #[test]
+    fn documentation_keybinding_table_matches_default_actions() {
+        let doc = include_str!("../../../docs/KEYBINDINGS.md");
+        let mut header: Option<Vec<&str>> = None;
+        let mut documented = std::collections::BTreeSet::new();
+        for line in doc.lines().map(str::trim) {
+            if !line.starts_with('|') {
+                if header.is_some() {
+                    break;
+                }
+                continue;
+            }
+            let cells: Vec<&str> = line.trim_matches('|').split('|').map(str::trim).collect();
+            let is_separator = cells.iter().all(|cell| {
+                !cell.is_empty() && cell.chars().all(|ch| ch == ':' || ch == '-' || ch == ' ')
+            });
+            if is_separator {
+                continue;
+            }
+            if header.is_none() {
+                if cells.contains(&"Config Action") {
+                    header = Some(cells);
+                }
+                continue;
+            }
+            let header = header.as_ref().expect("keybinding table header");
+            let config_column = header
+                .iter()
+                .position(|cell| *cell == "Config Action")
+                .expect("Config Action column");
+            let config_cell = cells
+                .get(config_column)
+                .unwrap_or_else(|| panic!("missing Config Action cell in row: {line}"));
+            let actions: Vec<&str> = config_cell.split('`').skip(1).step_by(2).collect();
+            assert!(
+                !actions.is_empty(),
+                "keybinding row has no Config Action key: {line}"
+            );
+            for action in actions {
+                assert!(
+                    documented.insert(action.to_string()),
+                    "duplicate Config Action `{action}` in docs/KEYBINDINGS.md"
+                );
+            }
+        }
+
+        let defaults = default_keybindings();
+        for action in defaults.keys() {
+            assert!(
+                documented.contains(action),
+                "action `{action}` from default_keybindings() is missing from the Config Action column in docs/KEYBINDINGS.md"
+            );
+        }
+        for action in &documented {
+            assert!(
+                defaults.contains_key(action),
+                "docs/KEYBINDINGS.md lists unknown Config Action `{action}`"
+            );
+        }
+    }
+
+    fn flatten_config_keys(
+        prefix: &str,
+        value: &toml::Value,
+        out: &mut std::collections::BTreeSet<String>,
+    ) {
+        const DYNAMIC_MAPS: [&str; 3] = [
+            "keybindings",
+            "network.headers",
+            "advanced.extra_mpv_options",
+        ];
+        match value {
+            toml::Value::Table(table) => {
+                for (key, child) in table {
+                    let path = if prefix.is_empty() {
+                        key.clone()
+                    } else {
+                        format!("{prefix}.{key}")
+                    };
+                    out.insert(path.clone());
+                    if DYNAMIC_MAPS.contains(&path.as_str()) {
+                        continue;
+                    }
+                    flatten_config_keys(&path, child, out);
+                }
+            }
+            toml::Value::Array(items) => {
+                for item in items {
+                    if item.is_table() {
+                        flatten_config_keys(prefix, item, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn serialized_config_keys(value: &Config) -> std::collections::BTreeSet<String> {
+        let serialized = value.to_toml_string().unwrap();
+        let parsed: toml::Value = toml::from_str(&serialized).unwrap();
+        let mut keys = std::collections::BTreeSet::new();
+        flatten_config_keys("", &parsed, &mut keys);
+        keys
+    }
+
+    fn documented_config_keys(doc: &str) -> std::collections::BTreeSet<String> {
+        let mut keys = std::collections::BTreeSet::new();
+        let mut in_toml = false;
+        let mut section = String::new();
+        for raw in doc.lines() {
+            let line = raw.trim();
+            if line.starts_with("```") {
+                if in_toml {
+                    in_toml = false;
+                } else if line == "```toml" {
+                    in_toml = true;
+                }
+                continue;
+            }
+            if !in_toml {
+                continue;
+            }
+            let mut content = line;
+            while let Some(rest) = content.strip_prefix('#') {
+                content = rest.trim_start();
+            }
+            if content.is_empty() {
+                continue;
+            }
+            if content.starts_with('[') {
+                if let Some(end) = content.find(']') {
+                    let mut header = &content[1..end];
+                    if let Some(stripped) = header.strip_prefix('[') {
+                        header = stripped;
+                    }
+                    section = header.trim().to_string();
+                    let mut current = String::new();
+                    for part in section.split('.') {
+                        if !current.is_empty() {
+                            current.push('.');
+                        }
+                        current.push_str(part);
+                        keys.insert(current.clone());
+                    }
+                }
+                continue;
+            }
+            if let Some((left, _)) = content.split_once('=') {
+                let key = left.trim();
+                if !key.is_empty()
+                    && key
+                        .chars()
+                        .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+                {
+                    let path = if section.is_empty() {
+                        key.to_string()
+                    } else {
+                        format!("{section}.{key}")
+                    };
+                    keys.insert(path);
+                }
+            }
+        }
+        keys
+    }
+
+    #[test]
+    fn documentation_config_reference_covers_active_config_keys() {
+        let doc = include_str!("../../../docs/CONFIGURATION.md");
+        let documented = documented_config_keys(doc);
+        let mut expected = serialized_config_keys(&Config::default());
+
+        let mut populated = Config {
+            window_width: Some(1280),
+            window_height: Some(760),
+            ..Config::default()
+        };
+        populated.subtitles.opensubtitles_api_key = Some("test-key".into());
+        populated.video.active_shaders = vec!["/tmp/a.glsl".into()];
+        populated.video.shader_presets = vec![ShaderPreset {
+            name: "Anime".into(),
+            shaders: vec!["/tmp/a.glsl".into()],
+        }];
+        populated.audio.output_device = Some("pipewire/test".into());
+        populated.audio.eq_presets = vec![crate::backend::CustomEqPreset {
+            name: "Warm".into(),
+            bands: [0.0; 10],
+        }];
+        populated.screenshots.directory = Some(PathBuf::from("/tmp/screenshots"));
+        populated.network.ytdl_path = Some(PathBuf::from("/usr/bin/yt-dlp"));
+        populated.network.proxy = Some("http://127.0.0.1:8080".into());
+        populated.network.user_agent = Some("Lumina Player".into());
+        populated.network.referrer = Some("https://example.com".into());
+        populated
+            .network
+            .headers
+            .insert("Authorization".into(), "Bearer test".into());
+        populated.export.directory = Some(PathBuf::from("/tmp/exports"));
+        populated.export.ffmpeg_path = Some(PathBuf::from("/usr/bin/ffmpeg"));
+        populated
+            .advanced
+            .extra_mpv_options
+            .insert("volume-max".into(), "180".into());
+        populated.profiles = vec![crate::profiles::PlaybackProfile {
+            name: "Anime".into(),
+            conditions: crate::profiles::ProfileConditions {
+                media_kind: Some(crate::library::MediaKind::Video),
+                path_patterns: vec!["*/Anime/*".into()],
+                min_height: Some(720),
+                hdr_only: true,
+                network_only: true,
+            },
+            overrides: crate::profiles::ProfileOverrides {
+                hwdec: Some(crate::backend::HwDecMode::NvDec),
+                deinterlace: Some(crate::backend::DeinterlaceMode::Auto),
+                tone_mapping: Some(crate::backend::ToneMappingMode::Spline),
+                deband: Some(true),
+                interpolation: Some(true),
+                shaders: Some(vec!["/tmp/a.glsl".into()]),
+                audio_normalization: Some(crate::backend::AudioNormalization::EbuR128),
+                eq_preset: Some(crate::backend::AudioEqPreset::Vocal),
+                speed: Some(1.25),
+                chapter_skip_mode: Some(SkipChapterMode::AutoSkip),
+                subtitle_scale: Some(1.2),
+                preferred_audio_langs: Some("ja,zh".into()),
+                preferred_subtitle_langs: Some("zh,en".into()),
+            },
+        }];
+        expected.extend(serialized_config_keys(&populated));
+
+        let missing: Vec<_> = expected.difference(&documented).cloned().collect();
+        assert!(
+            missing.is_empty(),
+            "docs/CONFIGURATION.md is missing config keys: {missing:?}"
+        );
     }
 }

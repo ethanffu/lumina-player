@@ -620,8 +620,10 @@ impl<'a> EglRenderer<'a> {
                 self.report_swap();
                 return Err("glMapBufferRange returned null during PBO readback".to_string());
             }
-            let mut pixels = frames.acquire_buffer(byte_len);
-            ptr::copy_nonoverlapping(mapped as *const u8, pixels.as_mut_ptr(), byte_len);
+            // SAFETY: the completed PBO mapping exposes `byte_len` initialized
+            // BGRA bytes; the slice is copied before the mapping is released.
+            let mapped_bytes = std::slice::from_raw_parts(mapped.cast::<u8>(), byte_len);
+            let pixels = frames.acquire_buffer_from_slice(mapped_bytes);
             gl::UnmapBuffer(gl::PIXEL_PACK_BUFFER);
             gl::BindBuffer(gl::PIXEL_PACK_BUFFER, 0);
             pixels

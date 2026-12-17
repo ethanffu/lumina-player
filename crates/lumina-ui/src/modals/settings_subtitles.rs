@@ -1,6 +1,6 @@
 use super::*;
 
-const CODEPAGES: &[&str] = &["uchardet", "utf-8", "gb18030", "big5", "shift_jis"];
+const CODEPAGES: &[&str] = &["auto", "utf-8", "gb18030", "big5", "shift_jis"];
 // --- Subtitle Study Tools ---
 const EXTRA_SUBTITLE_CODEPAGES: &[&str] = &["euc-kr", "windows-1252"];
 const DELAY_STEPS: &[f64] = &[0.05, 0.1, 0.25, 0.5];
@@ -31,14 +31,18 @@ pub(crate) fn render_subtitles_tab(
         .map(|(index, codepage)| {
             let selected = lumina_core::normalize_codepage(&settings.subtitle_codepage)
                 == lumina_core::normalize_codepage(codepage);
-            choice_button(("settings-codepage", index), codepage, selected, palette).on_click(
-                cx.listener(move |this, _, _, cx| {
-                    if let Some(Modal::Settings(settings)) = &mut this.modal {
-                        settings.subtitle_codepage = codepage.to_string();
-                    }
-                    cx.notify();
-                }),
+            choice_button(
+                ("settings-codepage", index),
+                i18n::subtitle_codepage_label(locale, codepage),
+                selected,
+                palette,
             )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(Modal::Settings(settings)) = &mut this.modal {
+                    settings.subtitle_codepage = codepage.to_string();
+                }
+                cx.notify();
+            }))
         })
         .collect::<Vec<_>>();
 
@@ -357,6 +361,17 @@ pub(crate) fn render_subtitles_tab(
                 .flex_wrap()
                 .gap(px(6.))
                 .children(border_chips),
+        )
+        .child(section_label(i18n::translate(
+            locale,
+            Key::SettingsSubtitleBorderColor,
+        )))
+        .child(
+            div().w_full().child(
+                Input::new(&settings.subtitle_border_color_input)
+                    .w_full()
+                    .cleanable(true),
+            ),
         )
         .child(section_label(i18n::translate(
             locale,

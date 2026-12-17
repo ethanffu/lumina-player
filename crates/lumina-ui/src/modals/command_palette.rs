@@ -3,13 +3,29 @@
 
 use super::*;
 use crate::player::MenuKind;
-use lumina_core::{Config, PlayerSnapshot};
+use lumina_core::{BookmarkExportFormat, Config, PlayerSnapshot};
 
 pub(crate) struct CommandPaletteModal {
     pub input: Entity<InputState>,
     pub selected: usize,
+    pub scroll_handle: ScrollHandle,
     pub _subscription: Subscription,
     pub _keystroke_subscription: Subscription,
+}
+
+const MAX_RENDERED_PALETTE_ITEMS: usize = 120;
+
+fn rendered_palette_len(filtered_len: usize) -> usize {
+    filtered_len.min(MAX_RENDERED_PALETTE_ITEMS)
+}
+
+fn clamp_palette_selection(selected: usize, filtered_len: usize) -> usize {
+    let rendered = rendered_palette_len(filtered_len);
+    if rendered == 0 {
+        0
+    } else {
+        selected.min(rendered - 1)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +65,7 @@ pub(crate) enum PaletteAction {
     SettingsTab(SettingsTab),
     SaveProfile,
     OpenProfilesMenu,
+    ExportBookmarks(BookmarkExportFormat),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -216,7 +233,7 @@ pub(crate) fn build_command_palette_entries(
         };
         entries.push(CommandPaletteEntry {
             category: profile_category,
-            title: profile.name.clone(),
+            title: i18n::profile_name_label(locale, &profile.name),
             subtitle: format!("{profile_subtitle} · {detail}"),
             shortcut: resolved
                 .get("cycle_profile")
@@ -296,15 +313,8 @@ pub(crate) fn build_command_palette_entries(
 
     let settings_category = PaletteCategory::Settings;
     let settings_subtitle = settings_category.label(locale).to_string();
-    for (tab, key) in [
-        (SettingsTab::Playback, Key::TabPlayback),
-        (SettingsTab::Subtitles, Key::TabSubtitles),
-        (SettingsTab::Network, Key::TabNetwork),
-        (SettingsTab::Appearance, Key::TabAppearance),
-        (SettingsTab::Shortcuts, Key::TabShortcuts),
-        (SettingsTab::Stats, Key::TabStats),
-    ] {
-        let title = i18n::translate(locale, key).to_string();
+    for (tab, _) in SETTINGS_TABS {
+        let title = i18n::translate(locale, tab.label_key()).to_string();
         entries.push(CommandPaletteEntry {
             category: settings_category,
             title: title.clone(),
@@ -337,6 +347,16 @@ pub(crate) fn build_command_palette_entries(
         search_text: "playback profiles menu video quick switch".to_string(),
         action: PaletteAction::OpenProfilesMenu,
     });
+    for format in BookmarkExportFormat::ALL {
+        entries.push(CommandPaletteEntry {
+            category: PaletteCategory::Action,
+            title: i18n::bookmark_export_label(locale, format).to_string(),
+            subtitle: i18n::translate(locale, Key::ExportBookmarks).to_string(),
+            shortcut: String::new(),
+            search_text: format!("export bookmarks {} {}", format.as_str(), format.label()),
+            action: PaletteAction::ExportBookmarks(format),
+        });
+    }
     entries
 }
 
@@ -352,11 +372,8 @@ pub(crate) fn render_command_palette(
     let entries = build_command_palette_entries(config, snapshot, locale);
     let query = modal.input.read(cx).value().trim().to_string();
     let filtered = filter_palette_indices(&entries, &query);
-    let selected = if filtered.is_empty() {
-        0
-    } else {
-        modal.selected.min(filtered.len() - 1)
-    };
+    let rendered_len = rendered_palette_len(filtered.len());
+    let selected = clamp_palette_selection(modal.selected, filtered.len());
 
     let rows = if filtered.is_empty() {
         div()
@@ -385,7 +402,7 @@ pub(crate) fn render_command_palette(
         let rows = filtered
             .iter()
             .enumerate()
-            .take(120)
+            .take(rendered_len)
             .map(|(position, entry_index)| {
                 let entry = &entries[*entry_index];
                 let is_selected = position == selected;
@@ -467,6 +484,7 @@ pub(crate) fn render_command_palette(
             .min_h(px(0.))
             .max_h(px(360.))
             .overflow_y_scroll()
+            .track_scroll(&modal.scroll_handle)
             .flex()
             .flex_col()
             .gap(px(2.))
@@ -667,6 +685,49 @@ fn palette_shortcut_for_action(action: &str) -> Option<PaletteShortcut> {
     })
 }
 
+/// Next surface handled by the Escape / exit-fullscreen action, in priority
+/// order. An open HUD popup menu must close before fullscreen is exited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExitFullscreenTarget {
+    CloseContextMenu,
+    CloseOpenMenu,
+    ExitFullscreen,
+    CloseModal,
+    ExitMiniPlayer,
+    HideSidebar,
+    HideStats,
+    None,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exit_fullscreen_target(
+    context_menu_open: bool,
+    open_menu_open: bool,
+    is_fullscreen: bool,
+    modal_open: bool,
+    mini_mode: bool,
+    sidebar_visible: bool,
+    show_stats: bool,
+) -> ExitFullscreenTarget {
+    if context_menu_open {
+        ExitFullscreenTarget::CloseContextMenu
+    } else if open_menu_open {
+        ExitFullscreenTarget::CloseOpenMenu
+    } else if is_fullscreen {
+        ExitFullscreenTarget::ExitFullscreen
+    } else if modal_open {
+        ExitFullscreenTarget::CloseModal
+    } else if mini_mode {
+        ExitFullscreenTarget::ExitMiniPlayer
+    } else if sidebar_visible {
+        ExitFullscreenTarget::HideSidebar
+    } else if show_stats {
+        ExitFullscreenTarget::HideStats
+    } else {
+        ExitFullscreenTarget::None
+    }
+}
+
 impl PlayerView {
     pub(crate) fn open_command_palette_modal(
         &mut self,
@@ -688,6 +749,7 @@ impl PlayerView {
                 InputEvent::Change => {
                     if let Some(Modal::CommandPalette(modal)) = &mut this.modal {
                         modal.selected = 0;
+                        modal.scroll_handle.scroll_to_item(0);
                     }
                     cx.notify();
                 }
@@ -711,8 +773,27 @@ impl PlayerView {
                             true
                         }
                         "up" => {
+                            let entries = build_command_palette_entries(
+                                this.controller.config(),
+                                this.controller.snapshot(),
+                                this.locale,
+                            );
+                            let query = match this.modal.as_ref() {
+                                Some(Modal::CommandPalette(modal)) => {
+                                    modal.input.read(cx).value().trim().to_string()
+                                }
+                                _ => String::new(),
+                            };
+                            let filtered = filter_palette_indices(&entries, &query);
+                            let rendered_len = rendered_palette_len(filtered.len());
                             if let Some(Modal::CommandPalette(modal)) = &mut this.modal {
-                                modal.selected = modal.selected.saturating_sub(1);
+                                modal.selected =
+                                    clamp_palette_selection(modal.selected, filtered.len())
+                                        .saturating_sub(1)
+                                        .min(rendered_len.saturating_sub(1));
+                                if rendered_len > 0 {
+                                    modal.scroll_handle.scroll_to_item(modal.selected);
+                                }
                             }
                             cx.notify();
                             true
@@ -730,10 +811,14 @@ impl PlayerView {
                                 _ => String::new(),
                             };
                             let filtered = filter_palette_indices(&entries, &query);
+                            let rendered_len = rendered_palette_len(filtered.len());
                             if let Some(Modal::CommandPalette(modal)) = &mut this.modal
-                                && !filtered.is_empty()
+                                && rendered_len > 0
                             {
-                                modal.selected = (modal.selected + 1).min(filtered.len() - 1);
+                                modal.selected =
+                                    (clamp_palette_selection(modal.selected, filtered.len()) + 1)
+                                        .min(rendered_len - 1);
+                                modal.scroll_handle.scroll_to_item(modal.selected);
                             }
                             cx.notify();
                             true
@@ -753,6 +838,7 @@ impl PlayerView {
         self.modal = Some(Modal::CommandPalette(CommandPaletteModal {
             input: input.clone(),
             selected: 0,
+            scroll_handle: ScrollHandle::new(),
             _subscription: subscription,
             _keystroke_subscription: keystroke_subscription,
         }));
@@ -777,7 +863,7 @@ impl PlayerView {
         if filtered.is_empty() {
             return;
         }
-        let selected = modal.selected.min(filtered.len() - 1);
+        let selected = clamp_palette_selection(modal.selected, filtered.len());
         let action = entries[filtered[selected]].action.clone();
         self.execute_palette_action(action, window, cx);
     }
@@ -825,20 +911,16 @@ impl PlayerView {
                 self.apply_and_show(events, cx);
             }
             PaletteAction::SettingsTab(tab) => {
-                self.open_settings_modal(window, cx);
-                if let Some(Modal::Settings(settings)) = &mut self.modal {
-                    settings.tab = tab;
-                    if tab != SettingsTab::Stats {
-                        settings.confirm_reset_stats = false;
-                    }
-                }
-                cx.notify();
+                self.open_settings_modal_at(window, cx, tab);
             }
             PaletteAction::SaveProfile => {
                 self.open_save_profile_modal(window, cx);
             }
             PaletteAction::OpenProfilesMenu => {
                 self.open_hud_menu(MenuKind::Video, cx);
+            }
+            PaletteAction::ExportBookmarks(format) => {
+                self.export_bookmarks_dialog(format, cx);
             }
         }
     }
@@ -875,24 +957,39 @@ impl PlayerView {
                 Vec::new()
             }
             PaletteShortcut::ExitFullscreen => {
-                if self.context_menu.take().is_some() {
-                    cx.notify();
-                } else if window.is_fullscreen() {
-                    window.toggle_fullscreen();
-                    self.show_controls(cx);
-                } else if self.open_menu.take().is_some() {
-                    cx.notify();
-                } else if self.modal.is_some() {
-                    self.close_modal(window, cx);
-                } else if self.mini_mode {
-                    self.exit_mini_player(window, cx);
-                } else if self.sidebar_visible {
-                    self.sidebar_visible = false;
-                    self.clear_library_thumbnails(window);
-                    cx.notify();
-                } else if self.show_stats {
-                    self.show_stats = false;
-                    cx.notify();
+                match exit_fullscreen_target(
+                    self.context_menu.is_some(),
+                    self.open_menu.is_some(),
+                    window.is_fullscreen(),
+                    self.modal.is_some(),
+                    self.mini_mode,
+                    self.sidebar_visible,
+                    self.show_stats,
+                ) {
+                    ExitFullscreenTarget::CloseContextMenu => {
+                        self.context_menu = None;
+                        cx.notify();
+                    }
+                    ExitFullscreenTarget::CloseOpenMenu => {
+                        self.open_menu = None;
+                        cx.notify();
+                    }
+                    ExitFullscreenTarget::ExitFullscreen => {
+                        window.toggle_fullscreen();
+                        self.show_controls(cx);
+                    }
+                    ExitFullscreenTarget::CloseModal => self.close_modal(window, cx),
+                    ExitFullscreenTarget::ExitMiniPlayer => self.exit_mini_player(window, cx),
+                    ExitFullscreenTarget::HideSidebar => {
+                        self.sidebar_visible = false;
+                        self.clear_library_thumbnails(window);
+                        cx.notify();
+                    }
+                    ExitFullscreenTarget::HideStats => {
+                        self.show_stats = false;
+                        cx.notify();
+                    }
+                    ExitFullscreenTarget::None => {}
                 }
                 Vec::new()
             }
@@ -1083,6 +1180,29 @@ mod tests {
     }
 
     #[test]
+    fn palette_offers_bookmark_export_actions_for_every_format() {
+        let entries = build_command_palette_entries(
+            &Config::default(),
+            &PlayerSnapshot::default(),
+            crate::i18n::Locale::En,
+        );
+        for format in BookmarkExportFormat::ALL {
+            assert!(
+                entries
+                    .iter()
+                    .any(|entry| entry.action == PaletteAction::ExportBookmarks(format)),
+                "missing command palette entry for {format}"
+            );
+        }
+        let indices = filter_palette_indices(&entries, "export bookmarks csv");
+        assert_eq!(indices.len(), 1);
+        assert_eq!(
+            entries[indices[0]].action,
+            PaletteAction::ExportBookmarks(BookmarkExportFormat::Csv)
+        );
+    }
+
+    #[test]
     fn every_action_label_has_a_palette_dispatcher() {
         for (action, _) in crate::modals::ACTION_LABELS {
             assert!(
@@ -1111,5 +1231,51 @@ mod tests {
             Some(PaletteShortcut::ToggleDanmaku)
         );
         assert_eq!(palette_shortcut_for_action("not_an_action"), None);
+    }
+
+    #[test]
+    fn palette_lists_every_settings_tab_in_both_locales() {
+        let config = Config::default();
+        let snapshot = PlayerSnapshot::default();
+        for locale in Locale::ALL {
+            let entries = build_command_palette_entries(&config, &snapshot, locale);
+            for (tab, _) in SETTINGS_TABS {
+                let expected = i18n::translate(locale, tab.label_key());
+                assert!(
+                    entries.iter().any(|entry| {
+                        entry.action == PaletteAction::SettingsTab(tab) && entry.title == expected
+                    }),
+                    "missing settings tab {tab:?} in {locale:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn palette_selection_clamps_to_rendered_row_count() {
+        assert_eq!(clamp_palette_selection(0, 0), 0);
+        assert_eq!(clamp_palette_selection(5, 3), 2);
+        assert_eq!(clamp_palette_selection(130, 200), 119);
+        assert_eq!(clamp_palette_selection(10, 200), 10);
+    }
+
+    #[test]
+    fn open_hud_menu_closes_before_exiting_fullscreen() {
+        assert_eq!(
+            exit_fullscreen_target(false, true, true, true, false, true, true),
+            ExitFullscreenTarget::CloseOpenMenu
+        );
+        assert_eq!(
+            exit_fullscreen_target(false, false, true, true, false, true, true),
+            ExitFullscreenTarget::ExitFullscreen
+        );
+        assert_eq!(
+            exit_fullscreen_target(false, false, false, true, false, true, true),
+            ExitFullscreenTarget::CloseModal
+        );
+        assert_eq!(
+            exit_fullscreen_target(true, true, true, true, false, true, true),
+            ExitFullscreenTarget::CloseContextMenu
+        );
     }
 }

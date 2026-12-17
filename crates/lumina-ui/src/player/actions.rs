@@ -7,11 +7,26 @@ pub(crate) enum CloseRequest {
     Exit,
 }
 
-pub(crate) fn close_request_action(close_to_tray: bool) -> CloseRequest {
-    if close_to_tray {
+pub(crate) fn close_request_action(close_to_tray: bool, tray_available: bool) -> CloseRequest {
+    if close_to_tray && tray_available {
         CloseRequest::HideToTray
     } else {
         CloseRequest::Exit
+    }
+}
+
+pub(super) fn audio_track_key(snapshot: &lumina_core::PlayerSnapshot) -> String {
+    if snapshot.has_track_range() {
+        format!(
+            "cue:{:016x}",
+            lumina_platform::snapshot_track_identity(snapshot)
+        )
+    } else {
+        snapshot
+            .source
+            .as_ref()
+            .map(MediaSource::storage_uri)
+            .unwrap_or_else(|| snapshot.title.clone())
     }
 }
 
@@ -22,6 +37,15 @@ pub(crate) fn lyrics_fetch_is_current(
     expected_key: &Option<String>,
 ) -> bool {
     current_token == expected_token && current_key == expected_key
+}
+
+pub(crate) fn embedded_transcript_request_is_current(
+    current_token: u64,
+    expected_token: u64,
+    current_key: Option<&EmbeddedTranscriptKey>,
+    expected_key: &EmbeddedTranscriptKey,
+) -> bool {
+    current_token == expected_token && current_key == Some(expected_key)
 }
 
 /// Validate the fetch token/active track *before* touching the filesystem so
@@ -42,7 +66,106 @@ pub(crate) fn save_fetched_lyrics_if_current(
     ))
 }
 
+/// Parse fetched online lyrics for display while preserving whether they are
+/// synchronized LRC or an unsynchronized plain-lyrics fallback.
+pub(crate) fn fetched_lyrics_for_display(
+    fetched: &lumina_core::FetchedLyrics,
+) -> Result<lumina_core::Lyrics, String> {
+    let lyrics = fetched
+        .to_lyrics()
+        .ok_or_else(|| "fetched lyrics could not be parsed".to_string())?;
+    if fetched.is_synced && !lyrics.synced {
+        return Err("fetched lyrics did not contain synchronized timestamps".to_string());
+    }
+    Ok(lyrics)
+}
+
+/// Plain fallback lyrics may replace unsynced/missing lyrics, but never an
+/// already displayed synced set.
+pub(crate) fn apply_plain_lyrics_over_existing(existing: Option<&lumina_core::Lyrics>) -> bool {
+    !existing.is_some_and(|lyrics| lyrics.synced)
+}
+
+fn preferred_online_lyrics_title(
+    snapshot: &lumina_core::PlayerSnapshot,
+    metadata_title: Option<&str>,
+    audio_path: Option<&std::path::Path>,
+) -> String {
+    let metadata_title = metadata_title.filter(|title| !title.trim().is_empty());
+    let snapshot_title = snapshot.title.trim();
+    let title = if snapshot.has_track_range() && !snapshot_title.is_empty() {
+        Some(snapshot.title.clone())
+    } else {
+        metadata_title
+            .map(str::to_string)
+            .or_else(|| (!snapshot_title.is_empty()).then(|| snapshot.title.clone()))
+    };
+    title
+        .or_else(|| {
+            audio_path.and_then(|path| {
+                path.file_stem()
+                    .map(|stem| stem.to_string_lossy().into_owned())
+            })
+        })
+        .unwrap_or_default()
+}
+
 const STAGE_SINGLE_CLICK_DELAY: Duration = Duration::from_millis(400);
+
+/// Whether a deferred single-click playback toggle should still run after the
+/// double-click window elapsed. A second click or leaving Mini Player bumps
+/// the token / clears `still_mini`, cancelling the pending toggle.
+pub(crate) fn deferred_mini_click_applies(
+    current_token: u64,
+    scheduled_token: u64,
+    still_mini: bool,
+) -> bool {
+    still_mini && current_token == scheduled_token
+}
+
+/// Overlay/layer dismissed by Escape (highest priority first). Popup menus
+/// always close before leaving fullscreen, matching the command palette's
+/// `exit_fullscreen` shortcut behavior.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExitTarget {
+    ContextMenu,
+    OpenMenu,
+    Fullscreen,
+    Modal,
+    MiniPlayer,
+    Sidebar,
+    Stats,
+    None,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exit_target(
+    context_menu_open: bool,
+    open_menu_open: bool,
+    fullscreen: bool,
+    modal_open: bool,
+    mini_mode: bool,
+    sidebar_visible: bool,
+    show_stats: bool,
+) -> ExitTarget {
+    if context_menu_open {
+        ExitTarget::ContextMenu
+    } else if open_menu_open {
+        ExitTarget::OpenMenu
+    } else if fullscreen {
+        ExitTarget::Fullscreen
+    } else if modal_open {
+        ExitTarget::Modal
+    } else if mini_mode {
+        ExitTarget::MiniPlayer
+    } else if sidebar_visible {
+        ExitTarget::Sidebar
+    } else if show_stats {
+        ExitTarget::Stats
+    } else {
+        ExitTarget::None
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StageClickAction {
@@ -111,7 +234,7 @@ impl PlayerView {
         cx.notify();
     }
 
-    pub(super) fn on_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+    pub(crate) fn on_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         if self.modal.is_some() {
             return;
         }
@@ -303,7 +426,14 @@ impl PlayerView {
     }
 
     pub(crate) fn request_close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match close_request_action(self.controller.config().appearance.close_to_tray) {
+        let tray_available = self
+            .platform
+            .as_ref()
+            .is_some_and(PlatformBridge::tray_watcher_active);
+        match close_request_action(
+            self.controller.config().appearance.close_to_tray,
+            tray_available,
+        ) {
             CloseRequest::HideToTray => self.hide_to_tray(window, cx),
             CloseRequest::Exit => {
                 self.shutdown(Some(window));
@@ -313,13 +443,53 @@ impl PlayerView {
         }
     }
 
-    pub(crate) fn hide_to_tray(&mut self, window: &mut Window, _cx: &mut Context<Self>) {
+    pub(crate) fn hide_to_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.window_hidden_in_tray {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(socket) = lumina_platform::niri::socket_for_window(window) {
+            match lumina_platform::niri::ParkedWindow::hide(socket) {
+                Ok(parked) => self.niri_parked_window = Some(parked),
+                Err(err) => {
+                    tracing::warn!(%err, "could not hide the player on Niri");
+                    self.show_tray_window_error(Key::TrayHideFailed, cx);
+                    return;
+                }
+            }
+        }
         self.window_hidden_in_tray = true;
         self.controls_visible = false;
+        self.title_bar_hovered = false;
+        self.mini_player_hovered = false;
+        #[cfg(target_os = "linux")]
+        if self.niri_parked_window.is_some() {
+            cx.notify();
+            return;
+        }
         window.minimize_window();
+        cx.notify();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn show_tray_window_error(&mut self, key: Key, cx: &mut Context<Self>) {
+        self.osd
+            .show(i18n::translate(self.locale, key), Instant::now());
+        self.controls_visible = true;
+        self.last_mouse_activity = Instant::now();
+        cx.notify();
     }
 
     pub(crate) fn show_from_tray(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        if let Some(parked) = &self.niri_parked_window {
+            if let Err(err) = parked.show() {
+                tracing::warn!(%err, "could not restore the player on Niri");
+                self.show_tray_window_error(Key::TrayRestoreFailed, cx);
+                return;
+            }
+            self.niri_parked_window = None;
+        }
         self.window_hidden_in_tray = false;
         window.activate_window();
         window.focus(&self.focus_handle, cx);
@@ -387,6 +557,214 @@ impl PlayerView {
         .detach();
     }
 
+    /// Mini Player stage click handling. Video single-clicks are deferred so a
+    /// double-click exits to the full player without ever toggling pause.
+    pub(crate) fn on_mini_stage_click(
+        &mut self,
+        event: &ClickEvent,
+        video_mode: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus_handle, cx);
+        match crate::mini_player::mini_stage_click_action(event.click_count(), video_mode) {
+            crate::mini_player::MiniStageClick::ReturnToFullPlayer => {
+                self.cancel_pending_stage_click();
+                self.exit_mini_player(window, cx);
+            }
+            crate::mini_player::MiniStageClick::TogglePlayback => {
+                self.stage_click_token = self.stage_click_token.wrapping_add(1);
+                let token = self.stage_click_token;
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(STAGE_SINGLE_CLICK_DELAY)
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        if !deferred_mini_click_applies(
+                            this.stage_click_token,
+                            token,
+                            this.mini_mode,
+                        ) {
+                            return;
+                        }
+                        let events = this.controller.toggle_pause();
+                        this.apply_and_show(events, cx);
+                    });
+                })
+                .detach();
+            }
+            crate::mini_player::MiniStageClick::Ignore => {}
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Embedded subtitle transcript extraction lifecycle
+    // ------------------------------------------------------------------
+
+    /// Invalidate an in-flight embedded subtitle extraction and ask `ffmpeg`
+    /// to terminate promptly via its cooperative cancellation flag.
+    pub(crate) fn cancel_embedded_transcript(&mut self) {
+        self.embedded_transcript_token = self.embedded_transcript_token.wrapping_add(1);
+        if let Some(cancel) = self.embedded_transcript_cancel.take() {
+            cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.embedded_transcript_status = EmbeddedTranscriptStatus::Idle;
+    }
+
+    /// Keep the Transcript extraction lifecycle synchronized with the active
+    /// embedded track. Track changes cancel/discard stale work; when `auto` is
+    /// true extraction starts only while the Transcript tab is visible.
+    pub(crate) fn sync_embedded_transcript(&mut self, cx: &mut Context<Self>, auto: bool) -> bool {
+        let mut dirty = false;
+        let target = current_embedded_transcript_target(&self.controller);
+        let target_key = target.as_ref().map(|target| target.key.clone());
+        if self.embedded_transcript_key != target_key {
+            self.cancel_embedded_transcript();
+            self.embedded_transcript_key = target_key;
+            self.embedded_transcript_ffmpeg_setting = None;
+            self.embedded_transcript_ffmpeg_checked = false;
+            dirty = true;
+        }
+        let Some(target) = target else {
+            return dirty;
+        };
+        if !target.is_extractable() {
+            if !matches!(
+                self.embedded_transcript_status,
+                EmbeddedTranscriptStatus::Idle
+            ) || self.embedded_transcript_cancel.is_some()
+            {
+                self.cancel_embedded_transcript();
+                dirty = true;
+            }
+            return dirty;
+        }
+        if self.controller.embedded_subtitle_document_loaded() {
+            return dirty;
+        }
+        let configured = self.controller.config().export.ffmpeg_path.clone();
+        match &self.embedded_transcript_status {
+            EmbeddedTranscriptStatus::Extracting => return dirty,
+            EmbeddedTranscriptStatus::Failed(_) if auto => return dirty,
+            EmbeddedTranscriptStatus::Failed(_) => {
+                self.embedded_transcript_status = EmbeddedTranscriptStatus::Idle;
+                dirty = true;
+            }
+            EmbeddedTranscriptStatus::FfmpegMissing
+                if auto
+                    && self.embedded_transcript_ffmpeg_checked
+                    && self.embedded_transcript_ffmpeg_setting == configured =>
+            {
+                return dirty;
+            }
+            EmbeddedTranscriptStatus::FfmpegMissing => {
+                self.embedded_transcript_status = EmbeddedTranscriptStatus::Idle;
+                dirty = true;
+            }
+            EmbeddedTranscriptStatus::Idle => {}
+        }
+        if auto
+            && !(self.sidebar_visible && self.sidebar_tab == crate::sidebar::SidebarTab::Transcript)
+        {
+            return dirty;
+        }
+        let ffmpeg = lumina_core::detect_ffmpeg_binary(configured.as_deref());
+        self.embedded_transcript_ffmpeg_checked = true;
+        self.embedded_transcript_ffmpeg_setting = configured;
+        let Some(ffmpeg) = ffmpeg else {
+            if self.embedded_transcript_status != EmbeddedTranscriptStatus::FfmpegMissing {
+                self.embedded_transcript_status = EmbeddedTranscriptStatus::FfmpegMissing;
+                dirty = true;
+            }
+            return dirty;
+        };
+        self.begin_embedded_transcript_extraction(target, ffmpeg, cx);
+        true
+    }
+
+    /// Manual Transcript action / retry for embedded subtitle extraction.
+    pub(crate) fn retry_embedded_transcript_extraction(&mut self, cx: &mut Context<Self>) {
+        let dirty = self.sync_embedded_transcript(cx, false);
+        if dirty {
+            cx.notify();
+        }
+    }
+
+    fn begin_embedded_transcript_extraction(
+        &mut self,
+        target: EmbeddedTranscriptTarget,
+        ffmpeg: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        self.embedded_transcript_token = self.embedded_transcript_token.wrapping_add(1);
+        let token = self.embedded_transcript_token;
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        if let Some(previous) = self.embedded_transcript_cancel.replace(cancel.clone()) {
+            previous.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.embedded_transcript_status = EmbeddedTranscriptStatus::Extracting;
+        let key = target.key;
+        let media_path = target.media_path;
+        let media_generation = key.media_generation;
+        let stream_ordinal = target.stream_ordinal;
+        let track_id = target.track_id;
+        let cache_dir = lumina_core::extracted_subtitle_cache_dir();
+        cx.spawn(async move |this, cx| {
+            let task_cancel = cancel.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let cached = lumina_core::extract_embedded_subtitle_to_cache(
+                        &ffmpeg,
+                        &media_path,
+                        stream_ordinal,
+                        &cache_dir,
+                        &task_cancel,
+                    )?;
+                    lumina_core::SubtitleDocument::from_path(&cached, Some("utf-8"))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let current_key =
+                    current_embedded_transcript_target(&this.controller).map(|target| target.key);
+                if !embedded_transcript_request_is_current(
+                    this.embedded_transcript_token,
+                    token,
+                    current_key.as_ref(),
+                    &key,
+                ) {
+                    return;
+                }
+                this.embedded_transcript_cancel = None;
+                match result {
+                    Ok(document) => {
+                        let events = this.controller.set_embedded_subtitle_document(
+                            track_id,
+                            media_generation,
+                            document,
+                        );
+                        this.embedded_transcript_status = EmbeddedTranscriptStatus::Idle;
+                        if !events.is_empty() {
+                            this.last_active_transcript_cue = None;
+                            let _ = this.apply_controller_events(events, cx);
+                        }
+                    }
+                    Err(err) => {
+                        let message = err.to_string();
+                        if message.contains("cancelled") {
+                            this.embedded_transcript_status = EmbeddedTranscriptStatus::Idle;
+                        } else {
+                            this.embedded_transcript_status =
+                                EmbeddedTranscriptStatus::Failed(message);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     // ------------------------------------------------------------------
     // Controller event handling
     // ------------------------------------------------------------------
@@ -399,6 +777,7 @@ impl PlayerView {
         events: Vec<ControllerEvent>,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.prune_pending_drop_lyrics();
         let mut state_changed = false;
         let mut forced = false;
         for event in events {
@@ -407,8 +786,14 @@ impl PlayerView {
                 ControllerEvent::PlaylistChanged => forced = true,
                 ControllerEvent::HistoryChanged => {
                     self.history_dirty = true;
+                    self.saved_playlists_dirty = true;
+                    self.reload_continue_watching();
                     if self.sidebar_visible && self.sidebar_tab == SidebarTab::History {
                         self.reload_history(cx);
+                        forced = true;
+                    }
+                    if self.sidebar_visible && self.sidebar_tab == SidebarTab::Saved {
+                        self.reload_saved_playlists(cx);
                         forced = true;
                     }
                 }
@@ -421,20 +806,35 @@ impl PlayerView {
                 }
                 ControllerEvent::LibraryChanged => {
                     self.library_dirty = true;
+                    self.saved_playlists_dirty = true;
                     self.sync_library_watcher();
+                    // Newly scanned/backfilled rows may need metadata probes;
+                    // restart bounded traversal and retry previously failed
+                    // files while keeping completed probes deduplicated.
+                    self.video_probe_queue.reset_for_library_change();
                     if self.sidebar_visible && self.sidebar_tab == SidebarTab::Library {
                         self.reload_library(cx);
                         forced = true;
                     }
+                    if self.sidebar_visible && self.sidebar_tab == SidebarTab::Saved {
+                        self.reload_saved_playlists(cx);
+                        forced = true;
+                    }
                 }
                 ControllerEvent::FavoritesChanged => {
+                    self.sync_favorite_uris();
                     self.favorites_dirty = true;
                     if self.sidebar_visible && self.sidebar_tab == SidebarTab::Favorites {
                         self.reload_favorites(cx);
                         forced = true;
                     }
                 }
-                ControllerEvent::Osd(message) | ControllerEvent::Notice(message) => {
+                ControllerEvent::Osd(message) => {
+                    let message = i18n::format_osd(self.locale, &message);
+                    self.osd.show(message, Instant::now());
+                    forced = true;
+                }
+                ControllerEvent::Notice(message) => {
                     self.osd.show(message, Instant::now());
                     forced = true;
                 }
@@ -586,6 +986,41 @@ impl PlayerView {
                 self.expanded_playlist_items.clear();
             }
         }
+        let expanded: std::collections::HashSet<SmartPlaylistKind> = self
+            .smart_playlists
+            .iter()
+            .filter(|state| state.expanded)
+            .map(|state| state.kind)
+            .collect();
+        self.smart_playlists = SmartPlaylistKind::ALL
+            .iter()
+            .copied()
+            .map(|kind| sidebar::SmartPlaylistState {
+                kind,
+                items: self.controller.smart_playlist_items(kind),
+                expanded: expanded.contains(&kind),
+            })
+            .collect();
+    }
+
+    pub(crate) fn toggle_smart_playlists_expanded(&mut self, cx: &mut Context<Self>) {
+        self.smart_playlists_expanded = !self.smart_playlists_expanded;
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_smart_playlist_expanded(
+        &mut self,
+        kind: SmartPlaylistKind,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(state) = self
+            .smart_playlists
+            .iter_mut()
+            .find(|state| state.kind == kind)
+        {
+            state.expanded = !state.expanded;
+        }
+        cx.notify();
     }
 
     pub(crate) fn toggle_saved_playlist_expanded(
@@ -655,43 +1090,50 @@ impl PlayerView {
     // ------------------------------------------------------------------
 
     pub(crate) fn load_lyrics_dialog(&mut self, cx: &mut Context<Self>) {
+        let labels = i18n::dialog_labels(self.locale);
         cx.spawn(async move |this, cx| {
-            let Some(path) = lumina_platform::dialog::pick_lyrics_file().await else {
+            let Some(path) = lumina_platform::dialog::pick_lyrics_file(&labels).await else {
                 return;
             };
-            let lyrics = std::fs::read(&path).ok().and_then(|bytes| {
-                let raw = decode_lyrics_bytes(&bytes);
-                parse_lrc(&raw, LyricsSource::ManualFile).map(|mut lyrics| {
-                    lyrics.source_path = Some(path.clone());
-                    lyrics
-                })
-            });
             let _ = this.update(cx, |this, cx| {
-                if let Some(lyrics) = lyrics {
-                    this.audio_lyrics = Some(lyrics);
-                    this.audio_lyrics_revision = this.audio_lyrics_revision.wrapping_add(1);
-                    this.show_lyrics = true;
-                    this.last_lyric_index = None;
-                    this.lyrics_scroll_handle.set_offset(point(px(0.), px(0.)));
-                    let name = path
-                        .file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| path.to_string_lossy().into_owned());
-                    this.osd
-                        .show(this.locale.fmt(Key::LyricsLoaded, &[&name]), Instant::now());
-                } else {
-                    this.osd.show(
-                        this.locale
-                            .fmt(Key::NoLyricsIn, &[&path.display().to_string()]),
-                        Instant::now(),
-                    );
-                }
-                this.controls_visible = true;
-                this.last_mouse_activity = Instant::now();
-                cx.notify();
+                this.load_lyrics_from_path(path, cx);
             });
         })
         .detach();
+    }
+
+    /// Parse and apply an external `.lrc` file to the current audio view.
+    pub(crate) fn load_lyrics_from_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.pending_drop_lyrics = None;
+        let lyrics = std::fs::read(&path).ok().and_then(|bytes| {
+            let raw = decode_lyrics_bytes(&bytes);
+            parse_lrc(&raw, LyricsSource::ManualFile).map(|mut lyrics| {
+                lyrics.source_path = Some(path.clone());
+                lyrics
+            })
+        });
+        if let Some(lyrics) = lyrics {
+            self.audio_lyrics = Some(lyrics);
+            self.audio_lyrics_revision = self.audio_lyrics_revision.wrapping_add(1);
+            self.show_lyrics = true;
+            self.last_lyric_index = None;
+            self.lyrics_scroll_handle.set_offset(point(px(0.), px(0.)));
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.to_string_lossy().into_owned());
+            self.osd
+                .show(self.locale.fmt(Key::LyricsLoaded, &[&name]), Instant::now());
+        } else {
+            self.osd.show(
+                self.locale
+                    .fmt(Key::NoLyricsIn, &[&path.display().to_string()]),
+                Instant::now(),
+            );
+        }
+        self.controls_visible = true;
+        self.last_mouse_activity = Instant::now();
+        cx.notify();
     }
 
     // ------------------------------------------------------------------
@@ -779,28 +1221,19 @@ impl PlayerView {
         let snapshot = self.controller.snapshot().clone();
         let metadata = self.audio_metadata.clone();
         let audio_path = self.audio_path.clone();
-        let title = metadata
-            .as_ref()
-            .and_then(|meta| meta.title.clone())
-            .filter(|value| !value.trim().is_empty())
-            .or_else(|| {
-                let title = snapshot.title.trim();
-                (!title.is_empty()).then(|| title.to_string())
-            })
-            .or_else(|| {
-                audio_path.as_ref().and_then(|path| {
-                    path.file_stem()
-                        .map(|stem| stem.to_string_lossy().into_owned())
-                })
-            })
-            .unwrap_or_default();
+        let title = preferred_online_lyrics_title(
+            &snapshot,
+            metadata.as_ref().and_then(|meta| meta.title.as_deref()),
+            audio_path.as_deref(),
+        );
         let artist = metadata
             .as_ref()
             .and_then(|meta| meta.artist.clone())
             .unwrap_or_default();
         let album = metadata.as_ref().and_then(|meta| meta.album.clone());
-        let duration = if snapshot.duration > 0.0 {
-            Some(snapshot.duration)
+        let track_duration = snapshot.display_duration();
+        let duration = if track_duration.is_finite() && track_duration > 0.0 {
+            Some(track_duration)
         } else {
             metadata
                 .as_ref()
@@ -828,8 +1261,12 @@ impl PlayerView {
         self.controls_visible = true;
         self.last_mouse_activity = Instant::now();
         cx.notify();
-        let title_for_save = title.clone();
-        let artist_for_save = artist.clone();
+        // A CUE track must never write a sidecar shared by the entire album.
+        let (audio_path, title_for_save, artist_for_save) = if snapshot.has_track_range() {
+            (None, audio_track_key(&snapshot), String::new())
+        } else {
+            (audio_path, title.clone(), artist.clone())
+        };
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
@@ -841,12 +1278,8 @@ impl PlayerView {
                         duration,
                     )
                     .map_err(|err| err.to_string())?;
-                    let lyrics = parse_lrc(&fetched.raw_lrc, LyricsSource::SidecarFile)
-                        .filter(|lyrics| lyrics.synced)
-                        .ok_or_else(|| {
-                            "fetched lyrics did not contain synchronized timestamps".to_string()
-                        })?;
-                    Ok::<_, String>((lyrics, fetched.raw_lrc))
+                    let lyrics = fetched_lyrics_for_display(&fetched)?;
+                    Ok::<_, String>((lyrics, fetched))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -855,13 +1288,7 @@ impl PlayerView {
                 // stale lyrics beside the new or old file. Check both the
                 // displayed audio key and the controller's live source so a
                 // just-issued switch is rejected before the pump catches up.
-                let current_key = this
-                    .controller
-                    .snapshot()
-                    .source
-                    .as_ref()
-                    .map(MediaSource::storage_uri)
-                    .or_else(|| Some(this.controller.snapshot().title.clone()));
+                let current_key = Some(audio_track_key(this.controller.snapshot()));
                 if !lyrics_fetch_is_current(
                     this.lyrics_fetch_token,
                     fetch_token,
@@ -872,34 +1299,52 @@ impl PlayerView {
                 }
                 this.lyrics_fetching = false;
                 match result {
-                    Ok((mut lyrics, raw_lrc)) => {
-                        match save_fetched_lyrics_if_current(
-                            audio_path.as_deref(),
-                            &title_for_save,
-                            &artist_for_save,
-                            &raw_lrc,
-                            (this.lyrics_fetch_token, &current_key),
-                            (fetch_token, &expected_key),
-                        ) {
-                            Some(Ok(saved)) => {
-                                lyrics.source_path = Some(saved.clone());
-                                this.audio_lyrics = Some(lyrics);
-                                this.audio_lyrics_revision =
-                                    this.audio_lyrics_revision.wrapping_add(1);
-                                this.show_lyrics = true;
-                                this.last_lyric_index = None;
-                                this.lyrics_scroll_handle.set_offset(point(px(0.), px(0.)));
-                                let message = this
-                                    .locale
-                                    .fmt(Key::LyricsFetchedSaved, &[&saved.display().to_string()]);
-                                this.osd.show(message, Instant::now());
+                    Ok((mut lyrics, fetched)) => {
+                        if fetched.is_synced {
+                            match save_fetched_lyrics_if_current(
+                                audio_path.as_deref(),
+                                &title_for_save,
+                                &artist_for_save,
+                                &fetched.raw_lrc,
+                                (this.lyrics_fetch_token, &current_key),
+                                (fetch_token, &expected_key),
+                            ) {
+                                Some(Ok(saved)) => {
+                                    lyrics.source_path = Some(saved.clone());
+                                    this.audio_lyrics = Some(lyrics);
+                                    this.audio_lyrics_revision =
+                                        this.audio_lyrics_revision.wrapping_add(1);
+                                    this.show_lyrics = true;
+                                    this.last_lyric_index = None;
+                                    this.lyrics_scroll_handle.set_offset(point(px(0.), px(0.)));
+                                    let message = this.locale.fmt(
+                                        Key::LyricsFetchedSaved,
+                                        &[&saved.display().to_string()],
+                                    );
+                                    this.osd.show(message, Instant::now());
+                                }
+                                Some(Err(err)) => {
+                                    let message = this
+                                        .locale
+                                        .fmt(Key::LyricsFetchFailed, &[&err.to_string()]);
+                                    this.osd.show(message, Instant::now());
+                                }
+                                None => return,
                             }
-                            Some(Err(err)) => {
-                                let message =
-                                    this.locale.fmt(Key::LyricsFetchFailed, &[&err.to_string()]);
-                                this.osd.show(message, Instant::now());
-                            }
-                            None => return,
+                        } else if apply_plain_lyrics_over_existing(this.audio_lyrics.as_ref()) {
+                            // Plain fallback lyrics are displayed in memory only
+                            // and never written beside or over a synced `.lrc`.
+                            lyrics.source_path = None;
+                            this.audio_lyrics = Some(lyrics);
+                            this.audio_lyrics_revision = this.audio_lyrics_revision.wrapping_add(1);
+                            this.show_lyrics = true;
+                            this.last_lyric_index = None;
+                            this.lyrics_scroll_handle.set_offset(point(px(0.), px(0.)));
+                            let message = i18n::translate(this.locale, Key::LyricsPlainLoaded);
+                            this.osd.show(message, Instant::now());
+                        } else {
+                            let message = i18n::translate(this.locale, Key::LyricsPlainKeptSynced);
+                            this.osd.show(message, Instant::now());
                         }
                     }
                     Err(err) => {
@@ -928,10 +1373,10 @@ impl PlayerView {
         }
         self.show_lyrics = !self.show_lyrics;
         if self.show_lyrics {
-            let active = self
-                .audio_lyrics
-                .as_ref()
-                .and_then(|lyrics| lyrics.active_index(self.controller.snapshot().position));
+            let active = crate::audio_view::active_lyric_index(
+                self.audio_lyrics.as_ref(),
+                self.controller.snapshot(),
+            );
             self.last_lyric_index = active;
             if let Some(index) = active {
                 self.lyrics_scroll_handle.scroll_to_item(index);
@@ -954,8 +1399,9 @@ impl PlayerView {
     // ------------------------------------------------------------------
 
     pub(crate) fn open_file_dialog(&mut self, cx: &mut Context<Self>) {
+        let labels = i18n::dialog_labels(self.locale);
         cx.spawn(async move |this, cx| {
-            if let Some(paths) = lumina_platform::dialog::pick_media_files().await {
+            if let Some(paths) = lumina_platform::dialog::pick_media_files(&labels).await {
                 let _ = this.update(cx, |this, cx| {
                     if !paths.is_empty() {
                         let sources = paths
@@ -972,8 +1418,9 @@ impl PlayerView {
     }
 
     pub(crate) fn open_folder_dialog(&mut self, cx: &mut Context<Self>) {
+        let labels = i18n::dialog_labels(self.locale);
         cx.spawn(async move |this, cx| {
-            if let Some(folder) = lumina_platform::dialog::pick_media_folder().await {
+            if let Some(folder) = lumina_platform::dialog::pick_media_folder(&labels).await {
                 let _ = this.update(cx, |this, cx| {
                     let events = this.controller.open_source(MediaSource::LocalPath(folder));
                     this.apply_and_show(events, cx);
@@ -984,8 +1431,9 @@ impl PlayerView {
     }
 
     pub(crate) fn import_m3u_dialog(&mut self, cx: &mut Context<Self>) {
+        let labels = i18n::dialog_labels(self.locale);
         cx.spawn(async move |this, cx| {
-            if let Some(path) = lumina_platform::dialog::pick_playlist_file().await {
+            if let Some(path) = lumina_platform::dialog::pick_playlist_file(&labels).await {
                 let _ = this.update(cx, |this, cx| {
                     let events = this.controller.import_m3u_file(&path, false);
                     this.apply_and_show(events, cx);
@@ -996,9 +1444,10 @@ impl PlayerView {
     }
 
     pub(crate) fn export_m3u_dialog(&mut self, cx: &mut Context<Self>) {
+        let labels = i18n::dialog_labels(self.locale);
         cx.spawn(async move |this, cx| {
             if let Some(path) =
-                lumina_platform::dialog::save_playlist_file("lumina-playlist.m3u").await
+                lumina_platform::dialog::save_playlist_file("lumina-playlist.m3u", &labels).await
             {
                 let _ = this.update(cx, |this, cx| {
                     let (message, is_error) = match this.controller.export_queue_to_m3u(&path) {
@@ -1024,9 +1473,64 @@ impl PlayerView {
         .detach();
     }
 
-    pub(crate) fn load_subtitle_dialog(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn export_bookmarks_dialog(
+        &mut self,
+        format: lumina_core::BookmarkExportFormat,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_menu = None;
+        let snapshot = self.controller.snapshot();
+        if snapshot.bookmarks.is_empty() {
+            self.osd.show(
+                i18n::translate(self.locale, Key::NoBookmarksToExport),
+                Instant::now(),
+            );
+            self.controls_visible = true;
+            self.last_mouse_activity = Instant::now();
+            cx.notify();
+            return;
+        }
+        let title = snapshot.title.clone();
+        let bookmarks = snapshot.bookmarks.clone();
+        let default_name = lumina_core::bookmark_export_file_name(&title, format);
+        let labels = i18n::dialog_labels(self.locale);
         cx.spawn(async move |this, cx| {
-            if let Some(path) = lumina_platform::dialog::pick_subtitle_file().await {
+            if let Some(path) =
+                lumina_platform::dialog::save_bookmark_export_file(&default_name, format, &labels)
+                    .await
+            {
+                let result = lumina_core::save_bookmark_export(&path, format, &title, &bookmarks);
+                let _ = this.update(cx, |this, cx| {
+                    let (message, is_error) = match result {
+                        Ok(()) => {
+                            let file_name = path
+                                .file_name()
+                                .map(|name| name.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| path.display().to_string());
+                            (this.locale.fmt(Key::BookmarkExported, &[&file_name]), false)
+                        }
+                        Err(err) => (
+                            this.locale.fmt(Key::ExportFailed, &[&err.to_string()]),
+                            true,
+                        ),
+                    };
+                    if is_error {
+                        tracing::warn!(%message, "bookmark export failed");
+                    }
+                    this.osd.show(message, Instant::now());
+                    this.controls_visible = true;
+                    this.last_mouse_activity = Instant::now();
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn load_subtitle_dialog(&mut self, cx: &mut Context<Self>) {
+        let labels = i18n::dialog_labels(self.locale);
+        cx.spawn(async move |this, cx| {
+            if let Some(path) = lumina_platform::dialog::pick_subtitle_file(&labels).await {
                 let _ = this.update(cx, |this, cx| {
                     let events = this.controller.add_external_subtitle(path);
                     this.apply_and_show(events, cx);
@@ -1064,24 +1568,39 @@ impl PlayerView {
     }
 
     pub(super) fn action_exit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.context_menu.take().is_some() {
-            cx.notify();
-        } else if window.is_fullscreen() {
-            window.toggle_fullscreen();
-            self.show_controls(cx);
-        } else if self.open_menu.take().is_some() {
-            cx.notify();
-        } else if self.modal.is_some() {
-            self.close_modal(window, cx);
-        } else if self.mini_mode {
-            self.exit_mini_player(window, cx);
-        } else if self.sidebar_visible {
-            self.sidebar_visible = false;
-            self.clear_library_thumbnails(window);
-            cx.notify();
-        } else if self.show_stats {
-            self.show_stats = false;
-            cx.notify();
+        match exit_target(
+            self.context_menu.is_some(),
+            self.open_menu.is_some(),
+            window.is_fullscreen(),
+            self.modal.is_some(),
+            self.mini_mode,
+            self.sidebar_visible,
+            self.show_stats,
+        ) {
+            ExitTarget::ContextMenu => {
+                self.context_menu = None;
+                cx.notify();
+            }
+            ExitTarget::OpenMenu => {
+                self.open_menu = None;
+                cx.notify();
+            }
+            ExitTarget::Fullscreen => {
+                window.toggle_fullscreen();
+                self.show_controls(cx);
+            }
+            ExitTarget::Modal => self.close_modal(window, cx),
+            ExitTarget::MiniPlayer => self.exit_mini_player(window, cx),
+            ExitTarget::Sidebar => {
+                self.sidebar_visible = false;
+                self.clear_library_thumbnails(window);
+                cx.notify();
+            }
+            ExitTarget::Stats => {
+                self.show_stats = false;
+                cx.notify();
+            }
+            ExitTarget::None => {}
         }
     }
 
@@ -1104,9 +1623,56 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mini_click_sequence_cancels_deferred_single_click_on_double_click() {
+        let mut token = 0u64;
+        // First click schedules a deferred pause toggle.
+        token = token.wrapping_add(1);
+        let scheduled = token;
+        assert!(deferred_mini_click_applies(token, scheduled, true));
+        // Second click of a double-click bumps the token and exits immediately,
+        // so the scheduled single-click toggle no longer applies.
+        token = token.wrapping_add(1);
+        assert!(!deferred_mini_click_applies(token, scheduled, true));
+        // Leaving Mini Player also cancels even without a token bump.
+        assert!(!deferred_mini_click_applies(token, token, false));
+    }
+
+    #[test]
     fn close_request_policy_respects_close_to_tray() {
-        assert_eq!(close_request_action(true), CloseRequest::HideToTray);
-        assert_eq!(close_request_action(false), CloseRequest::Exit);
+        assert_eq!(close_request_action(true, true), CloseRequest::HideToTray);
+        assert_eq!(close_request_action(false, true), CloseRequest::Exit);
+        assert_eq!(close_request_action(true, false), CloseRequest::Exit);
+        assert_eq!(close_request_action(false, false), CloseRequest::Exit);
+    }
+
+    #[test]
+    fn controller_osd_messages_are_localized_for_the_active_locale() {
+        assert_eq!(
+            i18n::format_osd(Locale::En, &OsdMessage::Volume(75.0)),
+            "Volume 75%"
+        );
+        assert_eq!(
+            i18n::format_osd(Locale::ZhCn, &OsdMessage::Volume(75.0)),
+            "音量 75%"
+        );
+        assert_eq!(
+            i18n::format_osd(
+                Locale::ZhCn,
+                &OsdMessage::SeekRelative {
+                    delta_secs: 5,
+                    target: "0:50".into(),
+                },
+            ),
+            "跳转 +5 秒（0:50）"
+        );
+        assert_eq!(
+            i18n::format_osd(Locale::En, &OsdMessage::ProfileApplied("Anime".into())),
+            "Profile applied: Anime"
+        );
+        assert_eq!(
+            i18n::format_osd(Locale::ZhCn, &OsdMessage::ProfileApplied("Anime".into())),
+            "已应用配置：动漫"
+        );
     }
 
     #[test]
@@ -1131,6 +1697,58 @@ mod tests {
             stage_click_action(1, false, true),
             StageClickAction::ConsumeMenu
         );
+    }
+
+    #[test]
+    fn escape_closes_popup_menus_before_exiting_fullscreen() {
+        assert_eq!(
+            exit_target(false, true, true, false, false, false, false),
+            ExitTarget::OpenMenu
+        );
+        assert_eq!(
+            exit_target(true, true, true, false, false, false, false),
+            ExitTarget::ContextMenu
+        );
+        assert_eq!(
+            exit_target(false, false, true, false, false, false, false),
+            ExitTarget::Fullscreen
+        );
+        assert_eq!(
+            exit_target(false, false, false, false, false, true, true),
+            ExitTarget::Sidebar
+        );
+        assert_eq!(
+            exit_target(false, false, false, false, false, false, true),
+            ExitTarget::Stats
+        );
+        assert_eq!(
+            exit_target(false, false, false, false, false, false, false),
+            ExitTarget::None
+        );
+    }
+
+    #[test]
+    fn cue_lyrics_are_scoped_to_the_track_before_the_next_pump() {
+        let mut snapshot = lumina_core::PlayerSnapshot {
+            source: Some(MediaSource::LocalPath("album.flac".into())),
+            title: "Same title".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            audio_track_key(&snapshot),
+            snapshot.source.as_ref().unwrap().storage_uri()
+        );
+        snapshot.track_range_start = Some(0.0);
+        snapshot.track_range_end = Some(60.0);
+        let first = audio_track_key(&snapshot);
+        snapshot.track_range_start = Some(60.0);
+        snapshot.track_range_end = None;
+        let second = audio_track_key(&snapshot);
+        assert_ne!(
+            lumina_core::lyrics_cache_path_for_query(&first, ""),
+            lumina_core::lyrics_cache_path_for_query(&second, "")
+        );
+        assert!(!lyrics_fetch_is_current(1, 1, &Some(second), &Some(first)));
     }
 
     #[test]
@@ -1187,5 +1805,190 @@ mod tests {
         .unwrap();
         assert_eq!(std::fs::read_to_string(&saved).unwrap(), lrc);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn online_lyrics_title_prefers_ranged_cue_track_title() {
+        let ranged = lumina_core::PlayerSnapshot {
+            title: "Track Two".into(),
+            track_range_start: Some(60.0),
+            track_range_end: Some(120.0),
+            ..lumina_core::PlayerSnapshot::default()
+        };
+        assert_eq!(
+            preferred_online_lyrics_title(
+                &ranged,
+                Some("Backing Album"),
+                Some(std::path::Path::new("/music/album.flac"))
+            ),
+            "Track Two"
+        );
+        let ordinary = lumina_core::PlayerSnapshot {
+            title: "Snapshot Title".into(),
+            ..lumina_core::PlayerSnapshot::default()
+        };
+        assert_eq!(
+            preferred_online_lyrics_title(
+                &ordinary,
+                Some("Tagged Title"),
+                Some(std::path::Path::new("/music/song.flac"))
+            ),
+            "Tagged Title"
+        );
+        assert_eq!(
+            preferred_online_lyrics_title(
+                &lumina_core::PlayerSnapshot::default(),
+                None,
+                Some(std::path::Path::new("/music/fallback.flac"))
+            ),
+            "fallback"
+        );
+    }
+
+    #[test]
+    fn embedded_transcript_request_identity_rejects_stale_tokens_and_tracks() {
+        let key = EmbeddedTranscriptKey {
+            media_path: PathBuf::from("/video/movie.mkv"),
+            media_generation: 1,
+            track_id: 10,
+            stream_ordinal: 0,
+        };
+        let other_track = EmbeddedTranscriptKey {
+            stream_ordinal: 1,
+            ..key.clone()
+        };
+        let other_media_same_track = EmbeddedTranscriptKey {
+            media_path: PathBuf::from("/video/other.mkv"),
+            ..key.clone()
+        };
+        let reloaded_media_same_path = EmbeddedTranscriptKey {
+            media_generation: 2,
+            ..key.clone()
+        };
+        assert!(embedded_transcript_request_is_current(
+            3,
+            3,
+            Some(&key),
+            &key
+        ));
+        assert!(!embedded_transcript_request_is_current(
+            4,
+            3,
+            Some(&key),
+            &key
+        ));
+        assert!(!embedded_transcript_request_is_current(
+            3,
+            3,
+            Some(&other_track),
+            &key
+        ));
+        assert!(!embedded_transcript_request_is_current(3, 3, None, &key));
+        assert!(!embedded_transcript_request_is_current(
+            3,
+            3,
+            Some(&other_media_same_track),
+            &key
+        ));
+        assert!(!embedded_transcript_request_is_current(
+            3,
+            3,
+            Some(&reloaded_media_same_path),
+            &key
+        ));
+    }
+
+    #[test]
+    fn embedded_transcript_view_states_cover_supported_track_outcomes() {
+        let target = EmbeddedTranscriptTarget {
+            key: EmbeddedTranscriptKey {
+                media_path: PathBuf::from("/video/movie.mkv"),
+                media_generation: 1,
+                track_id: 10,
+                stream_ordinal: 0,
+            },
+            media_path: PathBuf::from("/video/movie.mkv"),
+            track_id: 10,
+            stream_ordinal: 0,
+            codec: Some("subrip".into()),
+        };
+        assert_eq!(
+            embedded_transcript_view_state(&target, true, &EmbeddedTranscriptStatus::Idle),
+            EmbeddedTranscriptViewState::ReadyToExtract
+        );
+        assert_eq!(
+            embedded_transcript_view_state(&target, false, &EmbeddedTranscriptStatus::Extracting),
+            EmbeddedTranscriptViewState::ReadyToExtract
+        );
+        assert_eq!(
+            embedded_transcript_view_state(&target, true, &EmbeddedTranscriptStatus::Extracting),
+            EmbeddedTranscriptViewState::Extracting
+        );
+        assert_eq!(
+            embedded_transcript_view_state(&target, true, &EmbeddedTranscriptStatus::FfmpegMissing),
+            EmbeddedTranscriptViewState::FfmpegMissing
+        );
+        assert_eq!(
+            embedded_transcript_view_state(
+                &target,
+                true,
+                &EmbeddedTranscriptStatus::Failed("exit status 1".into())
+            ),
+            EmbeddedTranscriptViewState::Failed("exit status 1".into())
+        );
+        let bitmap = EmbeddedTranscriptTarget {
+            codec: Some("hdmv_pgs_subtitle".into()),
+            ..target
+        };
+        assert_eq!(
+            embedded_transcript_view_state(&bitmap, true, &EmbeddedTranscriptStatus::Extracting),
+            EmbeddedTranscriptViewState::Unsupported
+        );
+    }
+
+    #[test]
+    fn offline_plain_fallback_does_not_replace_synced_lyrics() {
+        const PLAIN_FIXTURE: &str = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../lumina-core/tests/fixtures/lrclib_plain_only.json"
+        ));
+        let track = lumina_core::parse_lrclib_track_response(PLAIN_FIXTURE)
+            .expect("parsed plain fixture track");
+        let fetched = lumina_core::FetchedLyrics {
+            raw_lrc: track
+                .best_plain_lyrics()
+                .expect("plain lyrics fixture")
+                .to_string(),
+            track,
+            from_search: false,
+            is_synced: false,
+        };
+        let plain = fetched_lyrics_for_display(&fetched).expect("plain fallback display");
+        assert!(!plain.synced);
+        assert!(plain.source_path.is_none());
+        assert_eq!(plain.lines.len(), 3);
+
+        let synced = lumina_core::Lyrics {
+            lines: vec![lumina_core::LyricLine {
+                time_secs: 5.0,
+                text: "local synced".into(),
+                translation: None,
+            }],
+            offset_secs: 0.0,
+            synced: true,
+            source: lumina_core::LyricsSource::SidecarFile,
+            source_path: Some(std::path::PathBuf::from("/music/song.lrc")),
+        };
+        assert!(!apply_plain_lyrics_over_existing(Some(&synced)));
+        assert!(apply_plain_lyrics_over_existing(Some(&plain)));
+        assert!(apply_plain_lyrics_over_existing(None));
+
+        let mismatch = lumina_core::FetchedLyrics {
+            track: fetched.track.clone(),
+            raw_lrc: "plain text without timestamps".into(),
+            from_search: false,
+            is_synced: true,
+        };
+        assert!(fetched_lyrics_for_display(&mismatch).is_err());
     }
 }

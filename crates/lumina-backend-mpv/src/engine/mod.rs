@@ -12,9 +12,10 @@ mod filters;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
 use std::ffi::CString;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -38,18 +39,18 @@ use crate::renderer_sw::SwRenderer;
 
 use commands::handle_command;
 use events::{
-    drain_mpv_events, get_flag_property, publish_stats, refresh_audio_devices, refresh_tracks,
+    ParsedMetadata, drain_mpv_events, get_flag_property, publish_stats, refresh_audio_devices,
+    refresh_tracks,
 };
 use filters::{
-    apply_audio_channel_mix_filter, apply_audio_norm_filter, apply_glsl_shaders,
-    apply_http_header_fields, interpolation_tscale, interpolation_video_sync, network_options,
-    startup_language_options,
+    YtdlHeadersConfig, apply_audio_channel_mix_filter, apply_audio_norm_filter, apply_glsl_shaders,
+    apply_http_header_fields, interpolation_tscale, interpolation_video_sync,
+    network_options_with_headers_config, startup_language_options,
 };
 pub use filters::{
     build_audio_channel_mix_filter, build_audio_eq_filter, build_audio_mix_filter,
-    build_audio_norm_filter, build_crossfade_filter, build_gapless_option,
-    build_replaygain_options, build_software_rotate_filter, build_video_crop_filter,
-    encode_bgra_frame,
+    build_audio_norm_filter, build_gapless_option, build_replaygain_options,
+    build_software_rotate_filter, build_video_crop_filter, encode_bgra_frame,
 };
 
 const OBS_PAUSE: u64 = 1;
@@ -69,6 +70,14 @@ const OBS_CACHE_BUFFERING: u64 = 9;
 const OBS_CHAPTER: u64 = 10;
 /// `audio-device` reports the active audio output device identifier.
 const OBS_AUDIO_DEVICE: u64 = 11;
+/// `sub-text` reports the currently active subtitle text.
+const OBS_SUB_TEXT: u64 = 12;
+/// `sub-start` reports the active subtitle cue start in media seconds.
+const OBS_SUB_START: u64 = 13;
+/// `sub-end` reports the active subtitle cue end in media seconds.
+const OBS_SUB_END: u64 = 14;
+/// `metadata` reports container tags and live ICY stream metadata.
+const OBS_METADATA: u64 = 15;
 
 /// How often diagnostics are polled while a file is loaded.
 const STATS_INTERVAL: Duration = Duration::from_millis(250);
@@ -156,12 +165,14 @@ impl EngineConfig {
 /// independent unbounded channel; disconnected receivers are pruned lazily.
 pub(crate) struct EventHub<T> {
     subscribers: Arc<Mutex<Vec<Sender<T>>>>,
+    retained: Arc<Mutex<Option<T>>>,
 }
 
 impl<T> Clone for EventHub<T> {
     fn clone(&self) -> Self {
         Self {
             subscribers: self.subscribers.clone(),
+            retained: self.retained.clone(),
         }
     }
 }
@@ -176,19 +187,33 @@ impl<T> EventHub<T> {
     pub fn new() -> Self {
         Self {
             subscribers: Arc::new(Mutex::new(Vec::new())),
+            retained: Arc::new(Mutex::new(None)),
         }
-    }
-
-    pub fn subscribe(&self) -> Receiver<T> {
-        let (tx, rx) = unbounded();
-        self.subscribers.lock().push(tx);
-        rx
     }
 }
 
 impl<T: Clone> EventHub<T> {
+    pub fn subscribe(&self) -> Receiver<T> {
+        let (tx, rx) = unbounded();
+        let mut subscribers = self.subscribers.lock();
+        if let Some(retained) = self.retained.lock().clone() {
+            let _ = tx.send(retained);
+        }
+        subscribers.push(tx);
+        rx
+    }
+
     pub fn publish(&self, event: &T) {
         let mut subscribers = self.subscribers.lock();
+        subscribers.retain(|tx| tx.send(event.clone()).is_ok());
+    }
+
+    /// Publish an event and retain the latest copy so subscribers created
+    /// later (e.g. a controller subscribing after engine startup) still
+    /// observe it.
+    pub fn publish_retained(&self, event: &T) {
+        let mut subscribers = self.subscribers.lock();
+        *self.retained.lock() = Some(event.clone());
         subscribers.retain(|tx| tx.send(event.clone()).is_ok());
     }
 }
@@ -400,6 +425,14 @@ impl Renderer<'_> {
     }
 }
 
+/// Combined live subtitle cue state published to the core.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct ActiveSubtitleCue {
+    text: Option<String>,
+    start_secs: Option<f64>,
+    end_secs: Option<f64>,
+}
+
 /// Mutable per-session state owned by the engine thread.
 struct EngineState {
     media_loaded: bool,
@@ -416,6 +449,7 @@ struct EngineState {
     muted: bool,
     speed: f64,
     last_tracks: Option<(Vec<TrackInfo>, Vec<TrackInfo>)>,
+    last_metadata: Option<ParsedMetadata>,
     last_stats: Option<MediaStats>,
     last_stats_at: Option<Instant>,
     force_redraw: bool,
@@ -444,6 +478,11 @@ struct EngineState {
     crossfade_gain: f32,
     // --- Subtitle Study Tools ---
     last_external_subtitle: Option<std::path::PathBuf>,
+    live_subtitle_text: Option<String>,
+    live_subtitle_start: Option<f64>,
+    live_subtitle_end: Option<f64>,
+    live_subtitle_dirty: bool,
+    published_subtitle_cue: ActiveSubtitleCue,
     // --- Video Crop, Export & Danmaku ---
     video_crop: VideoCropMode,
     auto_crop_pending: bool,
@@ -453,6 +492,10 @@ struct EngineState {
     /// After a `Stop` (or a failed `Load` command), ignore mpv events until the
     /// next load command installs a new expected entry id.
     discard_events_until_load: bool,
+    /// Requested hardware decoding mode currently applied to libmpv.
+    hwdec_mode: HwDecMode,
+    /// Temporary yt-dlp config file for multi-header custom HTTP headers.
+    ytdl_headers_config: Option<YtdlHeadersConfig>,
 }
 
 impl EngineState {
@@ -468,6 +511,7 @@ impl EngineState {
             muted: false,
             speed: clamp_speed(config.speed),
             last_tracks: None,
+            last_metadata: None,
             last_stats: None,
             last_stats_at: None,
             force_redraw: false,
@@ -493,12 +537,81 @@ impl EngineState {
             crossfade_gain: 1.0,
             // --- Subtitle Study Tools ---
             last_external_subtitle: None,
+            live_subtitle_text: None,
+            live_subtitle_start: None,
+            live_subtitle_end: None,
+            live_subtitle_dirty: false,
+            published_subtitle_cue: ActiveSubtitleCue::default(),
             // --- Video Crop, Export & Danmaku ---
             video_crop: VideoCropMode::Off,
             auto_crop_pending: false,
             awaiting_start_entry_id: None,
             discard_events_until_load: false,
+            hwdec_mode: config.hwdec,
+            ytdl_headers_config: None,
         }
+    }
+}
+
+fn sanitize_subtitle_time(value: Option<f64>) -> Option<f64> {
+    value.filter(|value| value.is_finite() && *value >= 0.0)
+}
+
+impl EngineState {
+    fn current_live_subtitle_cue(&self) -> ActiveSubtitleCue {
+        let (start_secs, end_secs) = match (self.live_subtitle_start, self.live_subtitle_end) {
+            (Some(start), Some(end)) if start >= 0.0 && end > start => (Some(start), Some(end)),
+            _ => (None, None),
+        };
+        ActiveSubtitleCue {
+            text: self.live_subtitle_text.clone(),
+            start_secs,
+            end_secs,
+        }
+    }
+
+    fn publish_live_subtitle_cue(&mut self, event_hub: &EventHub<PlaybackEvent>) {
+        let cue = self.current_live_subtitle_cue();
+        if cue != self.published_subtitle_cue {
+            self.published_subtitle_cue = cue.clone();
+            event_hub.publish(&PlaybackEvent::ActiveSubtitleCueChanged {
+                text: cue.text,
+                start_secs: cue.start_secs,
+                end_secs: cue.end_secs,
+            });
+        }
+    }
+
+    fn set_live_subtitle_text(&mut self, text: Option<String>) {
+        self.live_subtitle_text = text.filter(|text| !text.is_empty());
+        self.live_subtitle_dirty = true;
+    }
+
+    fn set_live_subtitle_start(&mut self, start: Option<f64>) {
+        self.live_subtitle_start = sanitize_subtitle_time(start);
+        self.live_subtitle_dirty = true;
+    }
+
+    fn set_live_subtitle_end(&mut self, end: Option<f64>) {
+        self.live_subtitle_end = sanitize_subtitle_time(end);
+        self.live_subtitle_dirty = true;
+    }
+
+    /// Publish at most one coherent cue snapshot per mpv event drain.
+    fn flush_live_subtitle_cue(&mut self, event_hub: &EventHub<PlaybackEvent>) {
+        if !self.live_subtitle_dirty {
+            return;
+        }
+        self.live_subtitle_dirty = false;
+        self.publish_live_subtitle_cue(event_hub);
+    }
+
+    fn clear_live_subtitle_cue(&mut self, event_hub: &EventHub<PlaybackEvent>) {
+        self.live_subtitle_text = None;
+        self.live_subtitle_start = None;
+        self.live_subtitle_end = None;
+        self.live_subtitle_dirty = false;
+        self.publish_live_subtitle_cue(event_hub);
     }
 }
 
@@ -519,6 +632,12 @@ fn should_run_audio_analysis(
 /// Start, stop or restart the auxiliary PCM analysis decoder so it only runs
 /// for local audio files while the visualizer is enabled. Network streams and
 /// video files never spawn a second decoder.
+fn apply_initial_analysis_speed(state: &EngineState) {
+    if let Some(analysis) = &state.analysis {
+        analysis.set_speed(state.speed);
+    }
+}
+
 fn sync_audio_analysis(mpv: &Mpv, state: &mut EngineState) {
     let local_path = match &state.loaded_source {
         Some(MediaSource::LocalPath(path)) => Some(crate::local_path_mpv_url(path)),
@@ -541,6 +660,7 @@ fn sync_audio_analysis(mpv: &Mpv, state: &mut EngineState) {
                 .max(0.0);
             let paused = get_flag_property(mpv, "pause").unwrap_or(false);
             analysis.load(&path, position, paused);
+            analysis.set_speed(state.speed);
         }
     } else if let Some(analysis) = &state.analysis {
         analysis.stop();
@@ -608,14 +728,31 @@ fn resolve_subtitle_font(
     }
 }
 
+static SUBTITLE_FONT_CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+
+fn subtitle_font_cache() -> &'static Mutex<HashMap<String, String>> {
+    SUBTITLE_FONT_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 /// Choose a subtitle font that exists on the system, preferring the user's
 /// configured font and falling back to an installed CJK font (or, on minimal
 /// environments without CJK fonts, any installed system font via fontconfig)
-/// so subtitles render reliably.
+/// so subtitles render reliably. Results are cached per preferred font so
+/// live style updates do not fork fontconfig probes repeatedly.
 pub fn detect_subtitle_font(preferred: &str) -> String {
     if !cfg!(target_os = "linux") {
         return preferred.trim().to_string();
     }
+    let key = preferred.to_string();
+    if let Some(resolved) = subtitle_font_cache().lock().get(&key).cloned() {
+        return resolved;
+    }
+    let resolved = detect_subtitle_font_uncached(preferred);
+    subtitle_font_cache().lock().insert(key, resolved.clone());
+    resolved
+}
+
+fn detect_subtitle_font_uncached(preferred: &str) -> String {
     let font_available = |font: &str| -> bool {
         if font.is_empty() {
             return false;
@@ -666,7 +803,11 @@ pub fn detect_subtitle_font(preferred: &str) -> String {
     resolve_subtitle_font(preferred, font_available, cjk_font, system_font)
 }
 
-fn configure_mpv(init: &MpvInitializer, config: &EngineConfig) -> Result<(), libmpv2::Error> {
+fn configure_mpv(
+    init: &MpvInitializer,
+    config: &EngineConfig,
+    headers_config: Option<&std::path::Path>,
+) -> Result<(), libmpv2::Error> {
     let mut subtitles = config.subtitles.clone();
     subtitles.validate();
     let subtitle_font = detect_subtitle_font(&subtitles.font);
@@ -794,7 +935,10 @@ fn configure_mpv(init: &MpvInitializer, config: &EngineConfig) -> Result<(), lib
         config.audio.replaygain_preamp_db,
     ));
     options.push(build_gapless_option(config.audio.gapless_audio_mode));
-    options.extend(network_options(&config.network));
+    options.extend(network_options_with_headers_config(
+        &config.network,
+        headers_config,
+    ));
     for (name, value) in options {
         if init.set_option(name, value.as_str()).is_err() {
             if name == "deinterlace" && value == "auto" && init.set_option(name, "no").is_ok() {
@@ -820,6 +964,26 @@ fn configure_mpv(init: &MpvInitializer, config: &EngineConfig) -> Result<(), lib
         }
     }
     Ok(())
+}
+
+fn drain_wake_tokens(wake_rx: &Receiver<()>) {
+    while wake_rx.try_recv().is_ok() {}
+}
+
+fn compute_engine_timeout(
+    force_redraw: bool,
+    update_flag: &AtomicBool,
+    renderer_pending: bool,
+    pending_since: Option<Instant>,
+) -> Duration {
+    if force_redraw || update_flag.load(Ordering::SeqCst) {
+        Duration::ZERO
+    } else if renderer_pending {
+        let elapsed = pending_since.map(|at| at.elapsed()).unwrap_or_default();
+        PBO_FLUSH_TIMEOUT.saturating_sub(elapsed)
+    } else {
+        IDLE_HEARTBEAT
+    }
 }
 
 fn make_render_notifier(
@@ -908,7 +1072,20 @@ fn engine_thread(
     analysis_exchange: AudioAnalysisExchange,
     ready_tx: std::sync::mpsc::SyncSender<Result<RendererKind, String>>,
 ) {
-    let mut mpv = match Mpv::with_initializer(|init| configure_mpv(&init, &config)) {
+    let ytdl_headers_config = match YtdlHeadersConfig::prepare(&config.network) {
+        Ok(config) => config,
+        Err(err) => {
+            tracing::warn!(%err, "failed to prepare yt-dlp headers config");
+            None
+        }
+    };
+    let mut mpv = match Mpv::with_initializer(|init| {
+        configure_mpv(
+            &init,
+            &config,
+            ytdl_headers_config.as_ref().map(YtdlHeadersConfig::path),
+        )
+    }) {
         Ok(mpv) => mpv,
         Err(err) => {
             let _ = ready_tx.send(Err(format!("failed to initialize libmpv: {err}")));
@@ -947,6 +1124,10 @@ fn engine_thread(
         ("cache-buffering-state", Format::Int64, OBS_CACHE_BUFFERING),
         ("chapter", Format::Int64, OBS_CHAPTER),
         ("audio-device", Format::String, OBS_AUDIO_DEVICE),
+        ("sub-text", Format::String, OBS_SUB_TEXT),
+        ("sub-start", Format::Double, OBS_SUB_START),
+        ("sub-end", Format::Double, OBS_SUB_END),
+        ("metadata", Format::Node, OBS_METADATA),
     ] {
         if let Err(err) = mpv.observe_property(name, format, id) {
             tracing::warn!(%err, property = name, "failed to observe libmpv property");
@@ -976,6 +1157,7 @@ fn engine_thread(
     drop(ready_tx);
 
     let mut state = EngineState::new(&config);
+    state.ytdl_headers_config = ytdl_headers_config;
     // --- Audio Visuals, Tags & Groups ---
     state.analysis = Some(crate::analysis::AnalysisControl::spawn(analysis_exchange));
     state.volume = mpv
@@ -986,6 +1168,7 @@ fn engine_thread(
         .get_property::<f64>("speed")
         .map(clamp_speed)
         .unwrap_or(state.speed);
+    apply_initial_analysis_speed(&state);
     apply_audio_norm_filter(&mpv, state.audio_normalization, &event_hub);
     apply_audio_channel_mix_filter(&mpv, state.audio_channel_mix, &event_hub);
     apply_http_header_fields(&mpv, &config.network, &event_hub);
@@ -1008,6 +1191,10 @@ fn engine_thread(
     let mut pending_since: Option<Instant> = None;
 
     'engine: loop {
+        // Drain frame wake-up tokens at the start of the iteration (before
+        // draining mpv events and swapping the update flag) so a render
+        // callback cannot be lost in the race window before `select!`.
+        drain_wake_tokens(&wake_rx);
         // 1. Commands from the UI/core thread.
         loop {
             match command_rx.try_recv() {
@@ -1038,6 +1225,15 @@ fn engine_thread(
             && filters::resolve_auto_crop(&mpv, &event_hub)
         {
             state.auto_crop_pending = false;
+            if renderer.kind() == RendererKind::Software {
+                // The resolved crop filter is appended by the resolver; keep it
+                // ahead of software rotation in decoded source coordinates.
+                filters::apply_software_rotate_filter(
+                    &mpv,
+                    state.video_transform.rotation,
+                    &event_hub,
+                );
+            }
             state.force_redraw = true;
         }
 
@@ -1094,15 +1290,14 @@ fn engine_thread(
         }
 
         // 6. Sleep until an mpv event, frame update or command wakes us.
-        let timeout = if state.force_redraw {
-            Duration::ZERO
-        } else if renderer.has_pending() {
-            let elapsed = pending_since.map(|at| at.elapsed()).unwrap_or_default();
-            PBO_FLUSH_TIMEOUT.saturating_sub(elapsed)
-        } else {
-            IDLE_HEARTBEAT
-        };
-        while wake_rx.try_recv().is_ok() {}
+        // A render callback that lands after the swap above keeps
+        // `update_flag` set and must not let the loop sleep.
+        let timeout = compute_engine_timeout(
+            state.force_redraw,
+            &update_flag,
+            renderer.has_pending(),
+            pending_since,
+        );
         crossbeam_channel::select! {
             recv(command_rx) -> message => {
                 // Handle the received message directly: a `select!` arm that

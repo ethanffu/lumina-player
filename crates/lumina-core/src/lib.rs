@@ -13,8 +13,10 @@
 //! through the [`PlaybackBackend`] trait.
 
 pub mod backend;
+pub mod bookmark_export;
 pub mod chapters;
 pub mod config;
+mod contact_sheet_text;
 pub mod cue;
 pub mod danmaku;
 pub mod export;
@@ -50,6 +52,10 @@ pub use backend::{
     clamp_video_adjustment, clamp_video_pan, clamp_video_zoom, clamp_volume, format_duration,
     migrate_legacy_eq_bands,
 };
+pub use bookmark_export::{
+    BOOKMARK_EXPORT_TAG, BookmarkExportFormat, bookmark_export_file_name, export_bookmarks,
+    save_bookmark_export,
+};
 pub use chapters::{
     ActiveSkipPrompt, ChapterSkipConfig, ChapterSkipKind, DEFAULT_INTRO_PATTERNS,
     DEFAULT_OUTRO_PATTERNS, SkipChapterMode, classify_chapter,
@@ -59,10 +65,10 @@ pub use config::{
     Config, ExportConfig, InputConfig, Language, NetworkConfig, ScreenshotConfig, ShaderPreset,
     SubtitleConfig, VideoConfig, artwork_cache_dir, bg_opacity_to_mpv_color, cache_audio_artwork,
     config_file_path, data_dir, default_export_dir, default_screenshot_dir, discover_shader_files,
-    export_dir, format_extra_mpv_options, is_blocked_mpv_option, is_shader_path,
-    next_screenshot_path, normalize_hex_color, normalize_language_codes, parse_extra_mpv_options,
-    sanitize_extra_mpv_options, sanitize_screenshot_title, screenshot_dir, screenshot_file_path,
-    screenshot_timestamp, shaders_dir, thumb_cache_dir,
+    export_dir, extracted_subtitle_cache_dir, format_extra_mpv_options, is_blocked_mpv_option,
+    is_shader_path, next_screenshot_path, normalize_hex_color, normalize_language_codes,
+    parse_extra_mpv_options, sanitize_extra_mpv_options, sanitize_screenshot_title, screenshot_dir,
+    screenshot_file_path, screenshot_timestamp, shaders_dir, thumb_cache_dir,
 };
 pub use cue::{
     CueSheet, CueTrack, cue_sheet_to_playlist_items, cue_sheet_total_duration,
@@ -80,9 +86,11 @@ pub use export::{
     CONTACT_SHEET_GAP, CONTACT_SHEET_HEADER_HEIGHT, CONTACT_SHEET_LABEL_HEIGHT,
     CONTACT_SHEET_PADDING, CONTACT_SHEET_TILE_HEIGHT, CONTACT_SHEET_TILE_WIDTH,
     CONTACT_SHEET_TIMEOUT_SECS, ContactSheetGrid, EXPORT_TIMEOUT_SECS, ExportError, ExportFormat,
-    ExportRequest, build_ffmpeg_args, build_frame_extract_args, compose_contact_sheet_png,
-    contact_sheet_dimensions, contact_sheet_file_path, contact_sheet_timestamps,
-    detect_ffmpeg_binary, export_file_path, run_contact_sheet_export, run_ffmpeg_export,
+    ExportRequest, ExportReservation, build_ffmpeg_args, build_frame_extract_args,
+    compose_contact_sheet_png, contact_sheet_dimensions, contact_sheet_timestamps,
+    detect_ffmpeg_binary, reserve_contact_sheet_file_path, reserve_export_file_path,
+    run_contact_sheet_export, run_contact_sheet_export_reserved, run_ffmpeg_export,
+    run_ffmpeg_export_reserved_with_progress, run_ffmpeg_export_with_progress,
     sanitize_export_title,
 };
 // --- Profiles & Workflow ---
@@ -118,13 +126,14 @@ pub use profiles::{
     starter_templates,
 };
 pub use state::{
-    ControllerEvent, GlobalSearchHit, GlobalSearchKind, PlaybackController, PlayerSnapshot,
-    PlayerState, SleepTimerAction, SleepTimerMode, SleepTimerSnapshot, crossfade_gain,
-    format_speed, resume_decision,
+    ControllerEvent, GlobalSearchHit, GlobalSearchKind, OsdMessage, PlaybackController,
+    PlayerSnapshot, PlayerState, SleepTimerAction, SleepTimerMode, SleepTimerSnapshot,
+    crossfade_gain, format_speed, resume_decision,
 };
 pub use storage::{
     AudioLibraryGroup, Bookmark, FavoriteEntry, HistoryEntry, LibraryDb, LibraryFolder,
-    LibraryItem, LibrarySortBy, PlaybackStatsSummary, PlaylistRecord, ResumeEntry, TopPlayedItem,
+    LibraryItem, LibrarySortBy, PlaybackStatsSummary, PlaylistRecord, ResumeEntry,
+    SmartPlaylistKind, TopPlayedItem, VideoMetadataProbeCursor, VideoMetadataUpdateOutcome,
     ensure_media_tags_table, group_audio_by_album, group_audio_by_artist,
 };
 // --- Subtitle Study Tools ---
@@ -133,9 +142,9 @@ pub use storage::ensure_bookmark_segment_columns;
 pub use storage::{ensure_playback_history_watched_column, ensure_playlist_item_range_columns};
 // --- Subtitle Study Tools ---
 pub use stream::{
-    StreamQuality, YTDL_TIMEOUT, build_mpv_http_headers, build_ytdl_raw_options,
-    detect_ytdl_binary, format_custom_headers, parse_custom_headers, parse_ytdl_json,
-    resolve_ytdl_playlist,
+    StreamQuality, YTDL_TIMEOUT, build_mpv_http_headers, build_ytdl_headers_config,
+    build_ytdl_raw_options, build_ytdl_raw_options_with_headers_config, detect_ytdl_binary,
+    format_custom_headers, parse_custom_headers, parse_ytdl_json, resolve_ytdl_playlist,
 };
 // --- Audio Visuals, Tags & Groups ---
 pub use visualizer::{
@@ -149,9 +158,11 @@ pub use sub_search::{
     parse_subtitle_search_response, subtitle_download_dir,
 };
 pub use subtitles::{
-    SUBTITLE_CODEPAGE_AUTO, SUBTITLE_CODEPAGE_OPTIONS, SubtitleCue, SubtitleDocument,
-    SubtitleFormat, active_cue_index, decode_subtitle_bytes, format_srt_timestamp,
-    load_subtitle_file, normalize_codepage, parse_ass, parse_srt, parse_subtitle_timestamp,
-    parse_vtt, save_shifted_srt, save_shifted_srt_with_encoding, search_cues, shift_srt_timestamps,
-    strip_ass_tags,
+    EMBEDDED_SUBTITLE_EXTRACTION_TIMEOUT_SECS, SUBTITLE_CODEPAGE_AUTO, SUBTITLE_CODEPAGE_OPTIONS,
+    SubtitleCue, SubtitleDocument, SubtitleFormat, active_cue_index, decode_subtitle_bytes,
+    extract_embedded_subtitle_to_cache, format_ass_timestamp, format_srt_timestamp,
+    format_vtt_timestamp, is_extractable_text_subtitle_codec, load_subtitle_file,
+    normalize_codepage, parse_ass, parse_srt, parse_subtitle_timestamp, parse_vtt,
+    save_shifted_srt, save_shifted_srt_with_encoding, search_cues, shift_ass_timestamps,
+    shift_srt_timestamps, shift_subtitle_file, shift_vtt_timestamps, strip_ass_tags,
 };

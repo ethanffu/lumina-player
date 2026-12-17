@@ -52,7 +52,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --locked
 ```
 
-Some headless playback tests require `ffmpeg` and `ffprobe` on `PATH`. See
+Some headless playback tests require `ffmpeg` on `PATH` (they skip when it is unavailable). See
 [docs/TESTING.md](docs/TESTING.md) for the test suite overview and the manual Wayland verification
 checklist.
 

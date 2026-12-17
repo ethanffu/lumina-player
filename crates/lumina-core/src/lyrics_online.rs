@@ -22,8 +22,11 @@ pub const LRCLIB_CONNECT_TIMEOUT_SECS: u64 = 4;
 /// Maximum accepted LRCLIB response body size (bytes).
 pub const LRCLIB_MAX_BODY_BYTES: u64 = 2 * 1024 * 1024;
 /// User-Agent sent to LRCLIB as requested by their API guidelines.
-pub const LRCLIB_USER_AGENT: &str =
-    "Lumina Player/0.1.0 (https://github.com/ethanffu/lumina-player)";
+pub const LRCLIB_USER_AGENT: &str = concat!(
+    "Lumina Player/",
+    env!("CARGO_PKG_VERSION"),
+    " (https://github.com/ethanffu/lumina-player)"
+);
 
 /// A track record returned by LRCLIB (`/api/get` or `/api/search`).
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
@@ -50,21 +53,21 @@ pub struct LrclibTrack {
 impl LrclibTrack {
     /// Prefer synchronized LRC, falling back to plain text lyrics.
     pub fn best_lyrics(&self) -> Option<&str> {
-        self.synced_lyrics
-            .as_deref()
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-            .or_else(|| {
-                self.plain_lyrics
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|text| !text.is_empty())
-            })
+        self.best_synced_lyrics()
+            .or_else(|| self.best_plain_lyrics())
     }
 
     /// Return synchronized (timestamped) LRC text only, if present.
     pub fn best_synced_lyrics(&self) -> Option<&str> {
         self.synced_lyrics
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+    }
+
+    /// Return non-empty plain (unsynchronized) lyrics text, if present.
+    pub fn best_plain_lyrics(&self) -> Option<&str> {
+        self.plain_lyrics
             .as_deref()
             .map(str::trim)
             .filter(|text| !text.is_empty())
@@ -76,10 +79,20 @@ impl LrclibTrack {
     }
 }
 
-fn synced_lyrics_for_fetch(track: &LrclibTrack) -> Result<&str, String> {
-    track
-        .best_synced_lyrics()
-        .ok_or_else(|| "LRCLIB returned only plain lyrics without timestamps".to_string())
+fn lyrics_for_fetch(
+    track: &LrclibTrack,
+    allow_plain_fallback: bool,
+) -> Result<(&str, bool), String> {
+    if let Some(synced) = track.best_synced_lyrics() {
+        return Ok((synced, true));
+    }
+    if let Some(plain) = track.best_plain_lyrics() {
+        if allow_plain_fallback {
+            return Ok((plain, false));
+        }
+        return Err("LRCLIB returned only plain lyrics without timestamps".to_string());
+    }
+    Err("LRCLIB returned no lyrics for this track".to_string())
 }
 
 /// Result of a successful online lyrics lookup.
@@ -88,12 +101,18 @@ pub struct FetchedLyrics {
     pub track: LrclibTrack,
     pub raw_lrc: String,
     pub from_search: bool,
+    /// Whether [`Self::raw_lrc`] contains timestamped LRC lines. Plain-text
+    /// fallback lyrics are never persisted as `.lrc` sidecars.
+    pub is_synced: bool,
 }
 
 impl FetchedLyrics {
-    /// Parse the fetched text into [`Lyrics`].
+    /// Parse the fetched text into [`Lyrics`], preserving whether the result
+    /// is synchronized or an unsynchronized plain-lyrics fallback.
     pub fn to_lyrics(&self) -> Option<Lyrics> {
-        parse_lrc(&self.raw_lrc, LyricsSource::SidecarFile)
+        let mut lyrics = parse_lrc(&self.raw_lrc, LyricsSource::SidecarFile)?;
+        lyrics.synced = self.is_synced && lyrics.synced;
+        Some(lyrics)
     }
 }
 
@@ -227,33 +246,41 @@ pub fn parse_lrclib_response(body: &str) -> Option<LrclibTrack> {
     parse_lrclib_track_response(body)
 }
 
-/// Look up lyrics on LRCLIB. Tries `/api/get` first and falls back to
-/// `/api/search`. Intended to be called from a background executor.
-pub fn fetch_lrclib_lyrics(
+fn fetch_lrclib_lyrics_with<F>(
     track_name: &str,
     artist_name: &str,
     album_name: Option<&str>,
     duration_secs: Option<f64>,
-) -> Result<FetchedLyrics, String> {
+    allow_plain_fallback: bool,
+    mut request: F,
+) -> Result<FetchedLyrics, String>
+where
+    F: FnMut(&str) -> Result<(u16, String), String>,
+{
     let track_name = track_name.trim();
     let artist_name = artist_name.trim();
     if track_name.is_empty() && artist_name.is_empty() {
         return Err("track title and artist are required for online lyrics".to_string());
     }
-    let agent = build_lrclib_agent();
     let mut last_error = String::new();
+    let mut plain_fallback: Option<FetchedLyrics> = None;
     if !track_name.is_empty() {
         let url = build_lrclib_get_url(track_name, artist_name, album_name, duration_secs);
-        match http_get(&agent, &url) {
+        match request(&url) {
             Ok((200, body)) => {
                 if let Some(track) = parse_lrclib_track_response(&body) {
-                    match synced_lyrics_for_fetch(&track) {
-                        Ok(raw_lrc) => {
-                            return Ok(FetchedLyrics {
+                    match lyrics_for_fetch(&track, allow_plain_fallback) {
+                        Ok((raw_lrc, is_synced)) => {
+                            let fetched = FetchedLyrics {
                                 raw_lrc: raw_lrc.to_string(),
                                 track,
                                 from_search: false,
-                            });
+                                is_synced,
+                            };
+                            if is_synced {
+                                return Ok(fetched);
+                            }
+                            plain_fallback = Some(fetched);
                         }
                         Err(message) => last_error = message,
                     }
@@ -268,16 +295,20 @@ pub fn fetch_lrclib_lyrics(
         }
     }
     let url = build_lrclib_search_url(track_name, artist_name, album_name, duration_secs);
-    match http_get(&agent, &url) {
+    match request(&url) {
         Ok((200, body)) => {
             if let Some(track) = parse_lrclib_search_response(&body, duration_secs) {
-                match synced_lyrics_for_fetch(&track) {
-                    Ok(raw_lrc) => {
-                        return Ok(FetchedLyrics {
+                match lyrics_for_fetch(&track, allow_plain_fallback) {
+                    Ok((raw_lrc, is_synced)) => {
+                        let fetched = FetchedLyrics {
                             raw_lrc: raw_lrc.to_string(),
                             track,
                             from_search: true,
-                        });
+                            is_synced,
+                        };
+                        if is_synced || plain_fallback.is_none() {
+                            return Ok(fetched);
+                        }
                     }
                     Err(message) => {
                         if last_error.is_empty() {
@@ -296,11 +327,34 @@ pub fn fetch_lrclib_lyrics(
         }
         Err(err) => last_error = format!("{last_error}; {err}"),
     }
+    if let Some(fetched) = plain_fallback {
+        return Ok(fetched);
+    }
     Err(if last_error.is_empty() {
         "online lyrics not found".to_string()
     } else {
         last_error
     })
+}
+
+/// Look up lyrics on LRCLIB. Tries `/api/get` first and falls back to
+/// `/api/search`; prefers synchronized LRC and falls back to plain lyrics when
+/// only that is available. Intended to be called from a background executor.
+pub fn fetch_lrclib_lyrics(
+    track_name: &str,
+    artist_name: &str,
+    album_name: Option<&str>,
+    duration_secs: Option<f64>,
+) -> Result<FetchedLyrics, String> {
+    let agent = build_lrclib_agent();
+    fetch_lrclib_lyrics_with(
+        track_name,
+        artist_name,
+        album_name,
+        duration_secs,
+        true,
+        |url| http_get(&agent, url),
+    )
 }
 
 /// Alias for [`fetch_lrclib_lyrics`].
@@ -454,6 +508,30 @@ mod tests {
         assert!(search.contains("artist_name=%E6%AD%8C%E6%89%8B"));
     }
 
+    const PLAIN_FIXTURE: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/lrclib_plain_only.json"
+    ));
+    const SEARCH_SYNCED_FIXTURE: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/lrclib_search_synced.json"
+    ));
+    const SYNCED_FIXTURE: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/lrclib_synced.json"
+    ));
+
+    #[test]
+    fn user_agent_uses_crate_version() {
+        assert_eq!(
+            LRCLIB_USER_AGENT,
+            format!(
+                "Lumina Player/{} (https://github.com/ethanffu/lumina-player)",
+                env!("CARGO_PKG_VERSION")
+            )
+        );
+    }
+
     #[test]
     fn parses_lrclib_get_response_and_prefers_synced_lyrics() {
         let body = r#"{
@@ -476,8 +554,11 @@ mod tests {
             track,
             raw_lrc: "[00:01.00]synced line".into(),
             from_search: false,
+            is_synced: true,
         };
-        assert_eq!(fetched.to_lyrics().unwrap().lines[0].text, "synced line");
+        let lyrics = fetched.to_lyrics().unwrap();
+        assert!(lyrics.synced);
+        assert_eq!(lyrics.lines[0].text, "synced line");
         assert!(parse_lrclib_track_response(r#"{"code":404}"#).is_none());
         assert!(parse_lrclib_track_response("not json").is_none());
     }
@@ -575,10 +656,14 @@ mod tests {
         )
         .unwrap();
         assert!(!plain_track.has_synced_lyrics());
-        let err = synced_lyrics_for_fetch(&plain_track).unwrap_err();
+        let err = lyrics_for_fetch(&plain_track, false).unwrap_err();
         assert!(
             err.contains("without timestamps"),
             "unexpected error: {err}"
+        );
+        assert_eq!(
+            lyrics_for_fetch(&plain_track, true).unwrap(),
+            ("just plain text", false)
         );
 
         let synced_track: LrclibTrack = serde_json::from_str(
@@ -586,8 +671,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            synced_lyrics_for_fetch(&synced_track).unwrap(),
-            "[00:01.00]line"
+            lyrics_for_fetch(&synced_track, false).unwrap(),
+            ("[00:01.00]line", true)
         );
 
         let dir = tempfile::tempdir().unwrap();
@@ -614,5 +699,158 @@ mod tests {
         );
         assert!(save_fetched_lyrics_in(&cache_dir, Some(&audio), "Song", "Artist", "").is_err());
         assert!(!sidecar.exists());
+    }
+
+    #[test]
+    fn offline_plain_fixture_falls_back_to_unsynced_lyrics() {
+        let mut requests = Vec::new();
+        let fetched = fetch_lrclib_lyrics_with(
+            "Offline Song",
+            "Fixture Artist",
+            Some("Fixture Album"),
+            Some(180.0),
+            true,
+            |url| {
+                requests.push(url.to_string());
+                if url.contains("/get?") {
+                    Ok((200, PLAIN_FIXTURE.to_string()))
+                } else {
+                    Ok((200, "[]".to_string()))
+                }
+            },
+        )
+        .expect("plain fallback");
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].contains("/get?"));
+        assert!(requests[1].contains("/search?"));
+        assert!(!fetched.is_synced);
+        assert!(!fetched.from_search);
+        assert_eq!(fetched.track.id, Some(9001));
+        assert_eq!(
+            fetched.raw_lrc,
+            "First plain line\nSecond plain line\n[Chorus]"
+        );
+
+        let lyrics = fetched.to_lyrics().expect("parsed plain lyrics");
+        assert!(!lyrics.synced);
+        assert_eq!(lyrics.lines.len(), 3);
+        assert_eq!(lyrics.lines[0].text, "First plain line");
+        assert_eq!(lyrics.lines[2].text, "[Chorus]");
+        assert_eq!(lyrics.active_index(30.0), None);
+    }
+
+    #[test]
+    fn offline_plain_fallback_is_optional_and_synced_search_wins() {
+        let err = fetch_lrclib_lyrics_with(
+            "Offline Song",
+            "Fixture Artist",
+            None,
+            Some(180.0),
+            false,
+            |url| {
+                if url.contains("/get?") {
+                    Ok((200, PLAIN_FIXTURE.to_string()))
+                } else {
+                    Ok((200, "[]".to_string()))
+                }
+            },
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("without timestamps"),
+            "unexpected error: {err}"
+        );
+
+        let fetched = fetch_lrclib_lyrics_with(
+            "Offline Song",
+            "Fixture Artist",
+            None,
+            Some(180.0),
+            true,
+            |url| {
+                if url.contains("/get?") {
+                    Ok((200, PLAIN_FIXTURE.to_string()))
+                } else {
+                    Ok((200, SEARCH_SYNCED_FIXTURE.to_string()))
+                }
+            },
+        )
+        .expect("synced search result");
+        assert!(fetched.is_synced);
+        assert!(fetched.from_search);
+        let lyrics = fetched.to_lyrics().expect("parsed synced lyrics");
+        assert!(lyrics.synced);
+        assert_eq!(lyrics.active_index(10.0), Some(0));
+        assert_eq!(lyrics.active_index(95.0), None);
+        assert_eq!(lyrics.active_index(120.0), Some(2));
+    }
+
+    #[test]
+    fn offline_synced_fixture_parses_without_search_fallback() {
+        let mut requests = Vec::new();
+        let fetched =
+            fetch_lrclib_lyrics_with("Offline Song", "Fixture Artist", None, None, true, |url| {
+                requests.push(url.to_string());
+                Ok((200, SYNCED_FIXTURE.to_string()))
+            })
+            .expect("synced fixture");
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].contains("/get?"));
+        assert!(fetched.is_synced);
+        assert!(!fetched.from_search);
+        let lyrics = fetched.to_lyrics().expect("parsed synced lyrics");
+        assert!(lyrics.synced);
+        assert_eq!(lyrics.lines.len(), 3);
+        assert_eq!(lyrics.active_index(10.0), Some(0));
+        assert_eq!(lyrics.active_index(95.0), None);
+        assert_eq!(lyrics.active_index(120.0), Some(2));
+    }
+
+    #[test]
+    fn offline_plain_fallback_preserves_existing_synced_sidecar() {
+        let dir = tempfile::tempdir().unwrap();
+        let audio = dir.path().join("track.flac");
+        std::fs::write(&audio, b"audio").unwrap();
+        let sidecar = dir.path().join("track.lrc");
+        let local_text = "[00:01.00]Local synced line\n";
+        std::fs::write(&sidecar, local_text).unwrap();
+        let existing = crate::lyrics::load_lyrics_for_audio(&audio, None).expect("local lyrics");
+        assert!(existing.synced);
+        assert_eq!(existing.lines[0].text, "Local synced line");
+
+        let fetched = fetch_lrclib_lyrics_with(
+            "Offline Song",
+            "Fixture Artist",
+            None,
+            Some(180.0),
+            true,
+            |url| {
+                if url.contains("/get?") {
+                    Ok((200, PLAIN_FIXTURE.to_string()))
+                } else {
+                    Ok((200, "[]".to_string()))
+                }
+            },
+        )
+        .expect("plain fallback");
+        assert!(!fetched.is_synced);
+        let plain = fetched.to_lyrics().expect("parsed plain lyrics");
+        assert!(!plain.synced);
+
+        let cache_dir = dir.path().join("lyrics-cache");
+        let result = save_fetched_lyrics_in(
+            &cache_dir,
+            Some(&audio),
+            &fetched.track.track_name,
+            &fetched.track.artist_name,
+            &fetched.raw_lrc,
+        );
+        assert!(matches!(result, Err(CoreError::InvalidInput(_))));
+        assert_eq!(std::fs::read_to_string(&sidecar).unwrap(), local_text);
+        let after =
+            crate::lyrics::load_lyrics_for_audio(&audio, None).expect("sidecar still loads");
+        assert!(after.synced);
+        assert_eq!(after.lines[0].text, "Local synced line");
+        assert_eq!(after.source_path, Some(sidecar));
     }
 }

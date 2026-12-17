@@ -114,3 +114,168 @@ pub(crate) fn kill_process_tree(child: &mut Child) {
     let _ = child.kill();
     let _ = child.wait();
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::{self, Cursor, Read};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use super::spawn_bounded_reader;
+    #[cfg(unix)]
+    use super::{isolate_process_group, kill_process_tree};
+
+    fn read_bounded(data: &[u8], limit: usize, keep_tail: bool) -> Vec<u8> {
+        spawn_bounded_reader(Cursor::new(data.to_vec()), limit, keep_tail)
+            .finish(Duration::from_secs(10))
+    }
+
+    #[test]
+    fn bounded_reader_keeps_head_or_tail_at_exact_limit() {
+        let data = b"0123456789";
+
+        assert_eq!(read_bounded(data, data.len(), false), data.as_slice());
+        assert_eq!(read_bounded(data, data.len(), true), data.as_slice());
+        assert_eq!(read_bounded(data, 4, false), b"0123".as_slice());
+        assert_eq!(read_bounded(data, 4, true), b"6789".as_slice());
+        assert_eq!(read_bounded(data, 0, false), b"".as_slice());
+        assert_eq!(read_bounded(data, 0, true), b"".as_slice());
+    }
+
+    #[test]
+    fn bounded_reader_truncates_across_chunk_boundary() {
+        let data: Vec<u8> = (0..(8192 + 16)).map(|i| (i % 251) as u8).collect();
+        let limit = 8190;
+
+        assert_eq!(read_bounded(&data, limit, false).as_slice(), &data[..limit]);
+        assert_eq!(
+            read_bounded(&data, limit, true).as_slice(),
+            &data[data.len() - limit..]
+        );
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum ReadOutcome {
+        Released,
+        TimedOut,
+    }
+
+    struct BlockingReader {
+        release: mpsc::Receiver<()>,
+        outcome: mpsc::Sender<ReadOutcome>,
+        done: Option<mpsc::Sender<()>>,
+    }
+
+    impl Read for BlockingReader {
+        fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+            let outcome = match self.release.recv_timeout(Duration::from_secs(5)) {
+                Ok(()) => ReadOutcome::Released,
+                Err(mpsc::RecvTimeoutError::Timeout)
+                | Err(mpsc::RecvTimeoutError::Disconnected) => ReadOutcome::TimedOut,
+            };
+            let _ = self.outcome.send(outcome);
+            Ok(0)
+        }
+    }
+
+    impl Drop for BlockingReader {
+        fn drop(&mut self) {
+            if let Some(done) = self.done.take() {
+                let _ = done.send(());
+            }
+        }
+    }
+
+    #[test]
+    fn bounded_pipe_finish_times_out_and_detaches() {
+        let (release_tx, release_rx) = mpsc::channel();
+        let (outcome_tx, outcome_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let reader = BlockingReader {
+            release: release_rx,
+            outcome: outcome_tx,
+            done: Some(done_tx),
+        };
+        let pipe = spawn_bounded_reader(reader, 8, false);
+
+        assert!(pipe.finish(Duration::ZERO).is_empty());
+
+        let release_result = release_tx.send(());
+        let outcome = outcome_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("reader reports outcome after release");
+        done_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("detached reader exits after release");
+        assert_eq!(outcome, ReadOutcome::Released);
+        release_result.expect("reader accepted release");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn isolate_process_group_sets_child_process_group() {
+        use std::process::{Command, Stdio};
+
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", "exec cat >/dev/null"])
+            .stdin(Stdio::piped());
+        isolate_process_group(&mut command);
+        let mut child = command.spawn().expect("spawn isolated child");
+        let pid = i32::try_from(child.id()).expect("child pid fits i32");
+
+        // SAFETY: getpgid only reads metadata for the live child pid.
+        let pgid = unsafe { libc::getpgid(pid) };
+        kill_process_tree(&mut child);
+
+        assert_eq!(pgid, pid);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kill_process_tree_terminates_child_and_descendants() {
+        use std::io::{BufRead, BufReader};
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::{Command, Stdio};
+
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", "sleep 60 & echo $!; wait"])
+            .stdout(Stdio::piped());
+        isolate_process_group(&mut command);
+        let mut child = command.spawn().expect("spawn process tree");
+        let child_pid = i32::try_from(child.id()).expect("child pid fits i32");
+        let stdout = child.stdout.take().expect("piped stdout");
+        let mut reader = BufReader::new(stdout);
+
+        let mut line = String::new();
+        reader
+            .read_line(&mut line)
+            .expect("read descendant pid from child");
+        let descendant_pid: i32 = line.trim().parse().expect("descendant pid");
+        // SAFETY: getpgid only reads metadata for the live descendant pid.
+        let descendant_pgid = unsafe { libc::getpgid(descendant_pid) };
+
+        kill_process_tree(&mut child);
+        let status = child
+            .try_wait()
+            .expect("query reaped child")
+            .expect("child was reaped");
+
+        assert_eq!(descendant_pgid, child_pid);
+        assert_eq!(status.signal(), Some(libc::SIGKILL));
+
+        let (tx, rx) = mpsc::channel();
+        let reader_thread = std::thread::spawn(move || {
+            let mut rest = Vec::new();
+            let result = reader.read_to_end(&mut rest);
+            let _ = tx.send(result.map(|_| rest));
+        });
+        let rest = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("descendant kept stdout open after kill")
+            .expect("read remaining stdout");
+        assert!(rest.is_empty(), "unexpected trailing output: {rest:?}");
+        reader_thread.join().expect("reader thread");
+    }
+}

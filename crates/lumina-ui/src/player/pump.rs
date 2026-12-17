@@ -1,4 +1,14 @@
 use super::*;
+use gpui::ScrollStrategy;
+
+use lumina_core::VideoMetadataUpdateOutcome;
+
+/// Maximum probe results persisted/notified per foreground pump tick.
+const VIDEO_PROBE_APPLY_BATCH: usize = 8;
+/// Refill the probe queue once fewer than this many requests remain in flight.
+const VIDEO_PROBE_REFILL_THRESHOLD: usize = 8;
+/// Maximum newly discovered candidate videos queued per background refill.
+const VIDEO_PROBE_SCAN_LIMIT: usize = 64;
 
 struct AudioViewLoadResult {
     token: u64,
@@ -27,6 +37,51 @@ fn audio_metadata_load_is_current(current_revision: u64, load_revision: u64) -> 
 
 fn audio_lyrics_load_is_current(current_revision: u64, load_revision: u64) -> bool {
     current_revision == load_revision
+}
+
+/// Track-relative position shown in HUD/mini-player labels, using the drag
+/// preview fraction while scrubbing.
+fn preview_displayed_position(snapshot: &lumina_core::PlayerSnapshot, preview: Option<f64>) -> f64 {
+    match preview {
+        Some(preview) => {
+            let duration = snapshot.display_duration();
+            if preview.is_finite() && duration.is_finite() && duration > 0.0 {
+                (preview * duration).clamp(0.0, duration)
+            } else {
+                0.0
+            }
+        }
+        None => snapshot.display_position(),
+    }
+}
+
+/// Map a 0..=1000 seek-slider value to a track-relative seek target.
+fn slider_seek_target_secs(snapshot: &lumina_core::PlayerSnapshot, value: f32) -> Option<f64> {
+    let duration = snapshot.display_duration();
+    if !duration.is_finite() || duration <= 0.0 {
+        return None;
+    }
+    Some((value as f64 / 1000.0).clamp(0.0, 1.0) * duration)
+}
+
+/// Derive both the track-relative preview position and the absolute backend
+/// position (used for video thumbnails) from a seek-bar fraction.
+fn seek_hover_for_fraction(
+    snapshot: &lumina_core::PlayerSnapshot,
+    fraction: f32,
+) -> Option<SeekHover> {
+    let duration = snapshot.display_duration();
+    if !duration.is_finite() || duration <= 0.0 {
+        return None;
+    }
+    let fraction = fraction.clamp(0.0, 1.0);
+    let position_secs = fraction as f64 * duration;
+    let absolute_position_secs = snapshot.display_to_absolute_position(position_secs);
+    Some(SeekHover {
+        fraction,
+        position_secs,
+        absolute_position_secs,
+    })
 }
 
 impl PlayerView {
@@ -122,6 +177,18 @@ impl PlayerView {
                             &modal.extra_mpv_options_input,
                             i18n::translate(locale, Key::SettingsExtraMpvOptionsPlaceholder),
                         ),
+                        (
+                            &modal.subtitle_border_color_input,
+                            i18n::translate(locale, Key::SettingsColorHexPlaceholder),
+                        ),
+                        (
+                            &modal.export_ffmpeg_path_input,
+                            i18n::translate(locale, Key::SettingsFfmpegPathPlaceholder),
+                        ),
+                        (
+                            &modal.audio_output_device_input,
+                            i18n::translate(locale, Key::AudioDeviceAuto),
+                        ),
                     ];
                     for (input, placeholder) in updates {
                         let placeholder = placeholder.to_string();
@@ -159,9 +226,15 @@ impl PlayerView {
                         state.set_placeholder(language, window, cx);
                     });
                 }
-                Modal::MediaInfo => {}
+                Modal::MediaInfo(_) => {}
                 Modal::SaveShaderPreset(modal) => {
                     let placeholder = i18n::translate(locale, Key::SaveShaderPresetPlaceholder);
+                    modal.input.update(cx, |state, cx| {
+                        state.set_placeholder(placeholder, window, cx);
+                    });
+                }
+                Modal::SaveEqPreset(modal) => {
+                    let placeholder = i18n::translate(locale, Key::SaveEqPresetPlaceholder);
                     modal.input.update(cx, |state, cx| {
                         state.set_placeholder(placeholder, window, cx);
                     });
@@ -220,6 +293,7 @@ impl PlayerView {
         if self.library_query_signature.as_deref() != Some(signature.as_str()) {
             self.library_query_signature = Some(signature);
             self.library_page_limit = LIBRARY_PAGE_SIZE;
+            self.library_grid.note_filter_changed();
         }
         let (tags, watched_uris, progress, item_tags) = {
             let db = self.controller.db();
@@ -269,6 +343,103 @@ impl PlayerView {
         self.library_dirty = false;
     }
 
+    /// Drain background video metadata probe results in small batches,
+    /// persist them through the controller and refill the worker queue with
+    /// one bounded page of local library videos still missing metadata.
+    pub(crate) fn pump_video_metadata_probe(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.shut_down {
+            return false;
+        }
+        let mut dirty = false;
+        for result in self
+            .video_probe_worker
+            .try_recv_batch(VIDEO_PROBE_APPLY_BATCH)
+        {
+            let Some((expected_modified_at, stale)) =
+                self.video_probe_queue.take_in_flight_status(&result.uri)
+            else {
+                continue;
+            };
+            if stale {
+                tracing::debug!(
+                    uri = %result.uri,
+                    "discarding pre-refresh video metadata probe result"
+                );
+                continue;
+            }
+            let metadata = match result.metadata {
+                Some(metadata) if !metadata.is_empty() => metadata,
+                _ => {
+                    if let Some(error) = result.error {
+                        tracing::debug!(uri = %result.uri, %error, "video metadata probe skipped");
+                    }
+                    self.video_probe_queue.mark_failed(&result.uri);
+                    continue;
+                }
+            };
+            let partial = metadata.duration_secs.is_none()
+                || metadata.video_width.is_none()
+                || metadata.video_height.is_none();
+            match self.controller.update_probed_video_metadata(
+                &result.uri,
+                expected_modified_at,
+                metadata.duration_secs,
+                metadata.video_width,
+                metadata.video_height,
+            ) {
+                Ok((events, VideoMetadataUpdateOutcome::Updated)) => {
+                    if partial {
+                        self.video_probe_queue.mark_partial_completed(&result.uri);
+                    }
+                    if events.contains(&ControllerEvent::LibraryChanged) {
+                        dirty = true;
+                        self.library_dirty = true;
+                    }
+                }
+                Ok((_, VideoMetadataUpdateOutcome::Unchanged)) => {
+                    if partial {
+                        self.video_probe_queue.mark_partial_completed(&result.uri);
+                    }
+                }
+                Ok((_, VideoMetadataUpdateOutcome::Stale)) => {
+                    tracing::debug!(
+                        uri = %result.uri,
+                        "discarding stale video metadata probe for replaced file"
+                    );
+                    self.video_probe_queue.mark_stale();
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        %err,
+                        uri = %result.uri,
+                        "failed to persist probed video metadata"
+                    );
+                    self.video_probe_queue.mark_failed(&result.uri);
+                }
+            }
+        }
+        if dirty && self.sidebar_visible && self.sidebar_tab == SidebarTab::Library {
+            self.reload_library(cx);
+        }
+
+        if self
+            .video_probe_queue
+            .should_fetch_candidates(VIDEO_PROBE_REFILL_THRESHOLD)
+        {
+            let page = self.controller.missing_video_metadata_items_after(
+                VIDEO_PROBE_SCAN_LIMIT,
+                self.video_probe_queue.cursor(),
+            );
+            for request in self
+                .video_probe_queue
+                .enqueue_page(&page, VIDEO_PROBE_SCAN_LIMIT)
+            {
+                self.video_probe_worker.request(request);
+            }
+        }
+        dirty
+    }
+
     /// Increase the Library tab page size and reload the next rows.
     pub(crate) fn load_more_library(&mut self, cx: &mut Context<Self>) {
         if !self.library_has_more {
@@ -301,7 +472,11 @@ impl PlayerView {
         self.context_menu = None;
         self.show_stats = false;
         self.hud_hovered = false;
-        self.modal = None;
+        self.title_bar_hovered = false;
+        self.mini_player_hovered = false;
+        self.mini_seek_dragging = false;
+        self.cancel_pending_stage_click();
+        self.close_modal(window, cx);
         self.clear_seek_hover(window, cx);
         let snapshot = self.controller.snapshot().clone();
         let has_video = snapshot.has_video
@@ -360,6 +535,8 @@ impl PlayerView {
             return;
         }
         self.mini_mode = false;
+        self.mini_seek_dragging = false;
+        self.cancel_pending_stage_click();
         if let Some(size) = self.pre_mini_size.take() {
             window.resize(size);
         }
@@ -390,6 +567,8 @@ impl PlayerView {
         }
         self.controls_visible = true;
         self.last_mouse_activity = Instant::now();
+        self.title_bar_hovered = false;
+        self.mini_player_hovered = false;
         window.focus(&self.focus_handle, cx);
         self.osd.show(
             i18n::translate(self.locale, Key::MiniPlayerExited),
@@ -400,8 +579,9 @@ impl PlayerView {
 
     /// Open the native folder picker and add + scan the selected library folder.
     pub(crate) fn add_library_folder_dialog(&mut self, cx: &mut Context<Self>) {
+        let labels = i18n::dialog_labels(self.locale);
         cx.spawn(async move |this, cx| {
-            let Some(folder) = lumina_platform::dialog::pick_folder().await else {
+            let Some(folder) = lumina_platform::dialog::pick_folder(&labels).await else {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
@@ -494,14 +674,9 @@ impl PlayerView {
     }
 
     /// Position shown on the seek bar: drag preview while scrubbing, otherwise
-    /// the live playback position.
+    /// the live track-relative playback position.
     pub(crate) fn displayed_position(&self) -> f64 {
-        if let Some(preview) = self.seek_preview {
-            let duration = self.controller.snapshot().duration;
-            (preview * duration).clamp(0.0, duration.max(0.0))
-        } else {
-            self.controller.snapshot().position
-        }
+        preview_displayed_position(self.controller.snapshot(), self.seek_preview)
     }
 
     // ------------------------------------------------------------------
@@ -523,10 +698,9 @@ impl PlayerView {
                 if let SliderValue::Single(value) = value {
                     self.seek_dragging = false;
                     self.seek_preview = None;
-                    let duration = self.controller.snapshot().duration;
-                    if duration > 0.0 {
-                        let target = (*value as f64 / 1000.0).clamp(0.0, 1.0) * duration;
-                        let events = self.controller.seek_absolute(target);
+                    let target = slider_seek_target_secs(self.controller.snapshot(), *value);
+                    if let Some(target) = target {
+                        let events = self.controller.seek_track_relative(target);
                         self.apply_and_show(events, cx);
                     } else {
                         cx.notify();
@@ -560,7 +734,7 @@ impl PlayerView {
     pub(super) fn sync_sliders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (progress, volume) = {
             let snapshot = self.controller.snapshot();
-            (snapshot.progress(), snapshot.volume)
+            (display_progress(snapshot), snapshot.volume)
         };
         if !self.seek_dragging {
             let target = (progress * 1000.0).round();
@@ -593,36 +767,40 @@ impl PlayerView {
     /// Replace the displayed video frame, strictly releasing the previous
     /// `RenderImage` from GPUI's sprite atlas.
     pub(super) fn install_frame(&mut self, frame: VideoFrame, window: &mut Window) {
-        let width = frame.width;
-        let height = frame.height;
-        if width == 0 || height == 0 {
-            return;
-        }
-        let row_bytes = width as usize * 4;
-        let expected = row_bytes * height as usize;
-        let pixels = if frame.stride as usize == row_bytes && frame.pixels.len() == expected {
-            frame.pixels
-        } else {
-            let mut compact = vec![0u8; expected];
-            for row in 0..height as usize {
-                let start = row * frame.stride as usize;
-                if start + row_bytes <= frame.pixels.len() {
-                    compact[row * row_bytes..(row + 1) * row_bytes]
-                        .copy_from_slice(&frame.pixels[start..start + row_bytes]);
-                }
-            }
-            compact
-        };
-        let Some(buffer) = image::RgbaImage::from_raw(width, height, pixels) else {
+        let Some(render_image) = video_canvas::render_image_from_frame(frame, &self.frames) else {
             return;
         };
-        let render_image = Arc::new(RenderImage::new(SmallVec::from_elem(
-            image::Frame::new(buffer),
-            1,
-        )));
         if let Some(previous) = self.current_frame.replace(render_image) {
             let _ = window.drop_image(previous);
         }
+    }
+
+    /// Discard a pending dropped lyric when the source changed, stopped or
+    /// stopped being loaded after an open failure.
+    pub(crate) fn prune_pending_drop_lyrics(&mut self) {
+        if self.pending_drop_lyrics.is_none() {
+            return;
+        }
+        let snapshot = self.controller.snapshot();
+        let source_key = snapshot.source.as_ref().map(MediaSource::storage_uri);
+        prune_pending_drop_lyrics_state(
+            &mut self.pending_drop_lyrics,
+            source_key.as_deref(),
+            snapshot.status,
+        );
+    }
+
+    /// Consume the pending dropped lyric once the matching audio view has
+    /// finished its asynchronous metadata/lyrics initialization.
+    fn take_pending_drop_lyrics_for_audio(&mut self, initialized_key: &str) -> Option<PathBuf> {
+        let snapshot = self.controller.snapshot();
+        let source_key = snapshot.source.as_ref().map(MediaSource::storage_uri);
+        take_pending_drop_lyrics_state(
+            &mut self.pending_drop_lyrics,
+            initialized_key,
+            source_key.as_deref(),
+            snapshot.status,
+        )
     }
 
     /// Keep the audio view metadata / artwork in sync with the loaded media.
@@ -630,17 +808,25 @@ impl PlayerView {
     /// thread; stale completions are discarded by key + token.
     /// Returns true when the displayed audio source changed.
     pub(super) fn sync_audio_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let snapshot = self.controller.snapshot().clone();
-        let audio_mode = snapshot
-            .metadata
-            .as_ref()
-            .is_some_and(|meta| !meta.has_video);
-        if audio_mode {
-            let key = snapshot
-                .source
+        self.prune_pending_drop_lyrics();
+        let (audio_mode, key, source_path) = {
+            let snapshot = self.controller.snapshot();
+            let audio_mode = snapshot
+                .metadata
                 .as_ref()
-                .map(MediaSource::storage_uri)
-                .or_else(|| Some(snapshot.title.clone()));
+                .is_some_and(|meta| !meta.has_video);
+            if audio_mode {
+                let key = Some(actions::audio_track_key(snapshot));
+                let path = snapshot
+                    .source
+                    .as_ref()
+                    .and_then(|source| source.local_path().map(Path::to_path_buf));
+                (true, key, path)
+            } else {
+                (false, None, None)
+            }
+        };
+        if audio_mode {
             if self.audio_loaded_key == key && key.is_some() {
                 return false;
             }
@@ -670,16 +856,10 @@ impl PlayerView {
             self.audio_backdrop = None;
             self.audio_analysis_frame = lumina_core::AnalysisFrame::default();
             self.audio_analysis_seen = self.audio_exchange.generation();
-            self.audio_path = snapshot
-                .source
-                .as_ref()
-                .and_then(|source| source.local_path().map(Path::to_path_buf));
+            self.audio_path = source_path;
             if let Some(path) = self.audio_path.clone() {
-                let uri = snapshot
-                    .source
-                    .as_ref()
-                    .map(MediaSource::storage_uri)
-                    .unwrap_or_else(|| path.to_string_lossy().into_owned());
+                let uri = MediaSource::LocalPath(path.clone()).storage_uri();
+                let ranged = self.controller.snapshot().has_track_range();
                 let load_path = path.clone();
                 cx.spawn_in(window, async move |this, cx| {
                     let loaded = cx
@@ -717,7 +897,19 @@ impl PlayerView {
                             let embedded_lyrics = metadata
                                 .as_ref()
                                 .and_then(|metadata| metadata.lyrics.as_deref());
-                            let lyrics = load_lyrics_for_audio(&load_path, embedded_lyrics);
+                            let cached_track = ranged
+                                .then(|| lumina_core::lyrics_cache_path_for_query(&key_string, ""));
+                            let lyrics = cached_track
+                                .and_then(|path| {
+                                    let bytes = std::fs::read(&path).ok()?;
+                                    let mut lyrics = parse_lrc(
+                                        &decode_lyrics_bytes(&bytes),
+                                        LyricsSource::SidecarFile,
+                                    )?;
+                                    lyrics.source_path = Some(path);
+                                    Some(lyrics)
+                                })
+                                .or_else(|| load_lyrics_for_audio(&load_path, embedded_lyrics));
                             AudioViewLoadResult {
                                 token: load_token,
                                 key: key_string,
@@ -805,6 +997,11 @@ impl PlayerView {
             self.last_lyric_index = None;
             self.lyrics_scroll_handle.set_offset(point(px(0.), px(0.)));
         }
+        // A manually dropped LRC binds to this exact source and overrides any
+        // sidecar/embedded lyrics once async audio initialization is done.
+        if let Some(path) = self.take_pending_drop_lyrics_for_audio(&result.key) {
+            self.load_lyrics_from_path(path, cx);
+        }
         cx.notify();
     }
 
@@ -853,16 +1050,11 @@ impl PlayerView {
     ) {
         let snapshot = self.controller.snapshot().clone();
         let duration = snapshot.duration;
-        if !duration.is_finite() || duration <= 0.0 {
+        let Some(hover) = seek_hover_for_fraction(&snapshot, fraction) else {
             self.clear_seek_hover(window, cx);
             return;
-        }
-        let fraction = fraction.clamp(0.0, 1.0);
-        let position_secs = fraction as f64 * duration;
-        self.seek_hover = Some(SeekHover {
-            fraction,
-            position_secs,
-        });
+        };
+        self.seek_hover = Some(hover);
 
         let target = if self.controller.config().seek_thumbnails && snapshot.has_video {
             snapshot
@@ -871,7 +1063,7 @@ impl PlayerView {
                 .filter(|source| source.local_path().is_some())
                 .map(|source| {
                     let uri = source.storage_uri();
-                    let bucket = thumbnail_bucket_secs(position_secs, duration);
+                    let bucket = thumbnail_bucket_secs(hover.absolute_position_secs, duration);
                     (source.clone(), (uri, bucket))
                 })
         } else {
@@ -882,10 +1074,11 @@ impl PlayerView {
             Some((source, key)) => {
                 if self.hover_thumbnail_request_key.as_ref() != Some(&key) {
                     self.hover_thumbnail_request_key = Some(key.clone());
-                    match self
-                        .thumbnail_service
-                        .request(&source, position_secs, duration)
-                    {
+                    match self.thumbnail_service.request(
+                        &source,
+                        hover.absolute_position_secs,
+                        duration,
+                    ) {
                         Some(frame) => self.install_hover_thumbnail(frame, window),
                         None => {
                             if self.hover_thumbnail_key.as_ref() != Some(&key) {
@@ -935,7 +1128,7 @@ impl PlayerView {
         if source.storage_uri() != frame.uri {
             return false;
         }
-        let expected_bucket = thumbnail_bucket_secs(hover.position_secs, duration);
+        let expected_bucket = thumbnail_bucket_secs(hover.absolute_position_secs, duration);
         if expected_bucket != frame.bucket_secs {
             return false;
         }
@@ -1063,11 +1256,10 @@ impl PlayerView {
         }
 
         // 3b. Follow the active lyric line, scrolling only when it changes.
-        let lyric_position = self.controller.snapshot().position;
-        let active_lyric = self
-            .audio_lyrics
-            .as_ref()
-            .and_then(|lyrics| lyrics.active_index(lyric_position));
+        let active_lyric = crate::audio_view::active_lyric_index(
+            self.audio_lyrics.as_ref(),
+            self.controller.snapshot(),
+        );
         if active_lyric != self.last_lyric_index {
             self.last_lyric_index = active_lyric;
             if let Some(index) = active_lyric {
@@ -1076,24 +1268,41 @@ impl PlayerView {
             dirty = true;
         }
         // --- Subtitle Study Tools ---
-        // Auto-scroll the Transcript tab to the active cue.
-        let transcript_position =
-            self.controller.snapshot().position - self.controller.snapshot().subtitle_delay;
-        let transcript_query = self.transcript_filter.read(cx).value().to_string();
-        let active_transcript = self.controller.subtitle_document().and_then(|document| {
-            let active = document.active_cue_index(transcript_position)?;
-            let visible = document.search(&transcript_query);
-            visible.iter().position(|index| *index == active)
-        });
-        if active_transcript != self.last_active_transcript_cue {
-            self.last_active_transcript_cue = active_transcript;
-            if let Some(index) = active_transcript
-                && self.sidebar_visible
-                && self.sidebar_tab == SidebarTab::Transcript
-            {
-                self.transcript_scroll_handle.scroll_to_item(index);
-            }
+        // Keep embedded subtitle extraction in sync with the active track and
+        // start on-demand extraction while the Transcript tab is visible.
+        if self.sync_embedded_transcript(cx, true) {
             dirty = true;
+        }
+        // Auto-scroll the Transcript tab to the active cue only while the
+        // Transcript tab is actually visible; leaving the tab resets the
+        // cached cue so switching back re-syncs once.
+        if transcript_tracking_enabled(self.sidebar_visible, self.sidebar_tab) {
+            let transcript_position = {
+                let snapshot = self.controller.snapshot();
+                snapshot.position - snapshot.subtitle_delay
+            };
+            let transcript_query = self.transcript_filter.read(cx).value().to_string();
+            let document_revision = self.controller.subtitle_document_revision();
+            let active_transcript = match self.controller.subtitle_document() {
+                Some(document) => self.transcript_search_cache.borrow_mut().active_row_index(
+                    document,
+                    document_revision,
+                    &transcript_query,
+                    transcript_position,
+                ),
+                None => {
+                    self.transcript_search_cache.borrow_mut().invalidate();
+                    None
+                }
+            };
+            if active_transcript != self.last_active_transcript_cue {
+                self.last_active_transcript_cue = active_transcript;
+                if let Some(index) = active_transcript {
+                    self.transcript_scroll_handle
+                        .scroll_to_item(index, ScrollStrategy::Nearest);
+                }
+                dirty = true;
+            }
         }
 
         // --- Video Crop, Export & Danmaku ---
@@ -1115,9 +1324,15 @@ impl PlayerView {
         // 5. Auto-hide the HUD after the configured pointer inactivity.
         let hud_auto_hide =
             Duration::from_secs_f32(self.controller.config().appearance.hud_auto_hide_secs);
+        let has_source = self.controller.snapshot().source.is_some();
         if self.controls_visible
+            && has_source
             && !self.hud_hovered
+            && !self.title_bar_hovered
+            && !self.mini_player_hovered
             && self.open_menu.is_none()
+            && self.modal.is_none()
+            && self.context_menu.is_none()
             && !self.seek_dragging
             && !self.volume_dragging
             && now.duration_since(self.last_mouse_activity) >= hud_auto_hide
@@ -1169,45 +1384,71 @@ impl PlayerView {
         // 8b. Library poster grid thumbnails and eviction.
         self.pump_library_grid(window, cx);
 
+        // 8c. Background video duration/resolution probe updates in batches.
+        if self.pump_video_metadata_probe(cx) {
+            dirty = true;
+        }
+
         // 9. Mirror state to OS integrations (MPRIS2 / idle inhibitor).
         if let Some(platform) = &mut self.platform {
-            let artist = self
+            let tag_artist = self
                 .audio_metadata
                 .as_ref()
                 .and_then(|meta| meta.artist.as_deref());
-            let album = self
+            let tag_album = self
                 .audio_metadata
                 .as_ref()
                 .and_then(|meta| meta.album.as_deref());
             let art_url = self.art_url.as_deref();
-            let snapshot = self.controller.snapshot().clone();
+            let snapshot = self.controller.snapshot();
+            let (artist, album) = resolved_track_metadata(snapshot, tag_artist, tag_album);
             if self.controller.config().desktop_notifications {
-                let current_key = snapshot
-                    .source
+                let audio_only = snapshot
+                    .metadata
                     .as_ref()
-                    .map(|source| format!("{}\0{}", source.storage_uri(), snapshot.title.trim()));
-                if current_key.is_some() && current_key != self.last_notified_source {
-                    self.last_notified_source = current_key;
-                    let title = if snapshot.title.trim().is_empty() {
-                        snapshot
-                            .source
-                            .as_ref()
-                            .map(MediaSource::display_name)
-                            .unwrap_or_default()
-                    } else {
-                        snapshot.title.clone()
-                    };
-                    platform.notify_track_change(&title, artist, album);
+                    .is_some_and(|meta| !meta.has_video);
+                // Wait for local audio metadata/artwork loading so the first
+                // notification carries the artist/album instead of firing a
+                // filename-only notification and duplicating on load.
+                let ready = notification_is_ready(
+                    snapshot.status,
+                    audio_only,
+                    self.audio_path.is_some(),
+                    self.audio_metadata.is_some(),
+                );
+                if ready {
+                    let metadata_title = self
+                        .audio_metadata
+                        .as_ref()
+                        .and_then(|meta| meta.title.as_deref());
+                    let title = notification_title(metadata_title, snapshot);
+                    let current_key = notification_key(snapshot, &title);
+                    if current_key.is_some() && current_key != self.last_notified_source {
+                        self.last_notified_source = current_key;
+                        platform.notify_track_change(
+                            &title,
+                            artist,
+                            album,
+                            i18n::notification_now_playing(self.locale),
+                            art_url,
+                        );
+                    }
                 }
             } else {
                 self.last_notified_source = None;
             }
+            let tray_labels = i18n::tray_labels(self.locale);
+            let tray_update = lumina_platform::TrayUpdate {
+                window_visible: !self.window_hidden_in_tray,
+                labels: &tray_labels,
+            };
             platform.update(
-                &snapshot,
+                snapshot,
                 self.controller.playlist(),
                 artist,
                 album,
                 art_url,
+                &tray_update,
             );
         }
 
@@ -1298,9 +1539,20 @@ impl PlayerView {
             PlatformCommand::SeekRelativeMicros(micros) => {
                 self.controller.seek_relative(micros as f64 / 1_000_000.0)
             }
-            PlatformCommand::SetPositionMicros(micros) => {
-                self.controller.seek_absolute(micros as f64 / 1_000_000.0)
-            }
+            PlatformCommand::SetPositionMicros(micros) => self
+                .controller
+                .seek_track_relative(micros as f64 / 1_000_000.0),
+            PlatformCommand::SetPositionForTrackMicros {
+                track_id,
+                position_micros,
+            } => match lumina_platform::track_position_relative_secs(
+                self.controller.snapshot(),
+                track_id,
+                position_micros,
+            ) {
+                Some(seconds) => self.controller.seek_track_relative(seconds),
+                None => Vec::new(),
+            },
             PlatformCommand::SetVolumePercent(percent) => self.controller.set_volume(percent),
             PlatformCommand::SetRate(rate) => self.controller.set_speed(rate),
             PlatformCommand::SetLoopStatus(status) => {
@@ -1311,19 +1563,10 @@ impl PlayerView {
                 };
                 self.controller.set_repeat_mode(mode)
             }
-            PlatformCommand::SetShuffle(shuffle) => {
-                if shuffle {
-                    if repeat != RepeatMode::Shuffle {
-                        self.controller.set_repeat_mode(RepeatMode::Shuffle)
-                    } else {
-                        Vec::new()
-                    }
-                } else if repeat == RepeatMode::Shuffle {
-                    self.controller.set_repeat_mode(RepeatMode::RepeatAll)
-                } else {
-                    Vec::new()
-                }
-            }
+            PlatformCommand::SetShuffle(shuffle) => match shuffle_repeat_target(repeat, shuffle) {
+                Some(mode) => self.controller.set_repeat_mode(mode),
+                None => Vec::new(),
+            },
             PlatformCommand::OpenUri(uri) => {
                 let source = source_from_arg(&uri);
                 self.controller.open_source(source)
@@ -1404,6 +1647,7 @@ impl PlayerView {
         let mut playlists = Vec::new();
         // --- Video Crop, Export & Danmaku ---
         let mut danmaku_paths = Vec::new();
+        let mut lyrics_paths = Vec::new();
         for path in paths {
             if lumina_core::is_danmaku_path(&path) && path.is_file() {
                 danmaku_paths.push(path);
@@ -1413,10 +1657,17 @@ impl PlayerView {
                 directories.push(path);
             } else if is_subtitle_path(&path) {
                 subtitles.push(path);
+            } else if is_lyrics_path(&path) && path.is_file() {
+                lyrics_paths.push(path);
             } else {
                 media_files.push(path);
             }
         }
+
+        // A manual LRC can only be paired when the drop unambiguously carries
+        // one local audio file and one lyric file for it.
+        let drop_lyric_pair =
+            pair_drop_lyrics(&media_files, &directories, &playlists, &lyrics_paths);
 
         let mut events = Vec::new();
         let had_source = self.controller.snapshot().source.is_some();
@@ -1456,6 +1707,9 @@ impl PlayerView {
                         }
                     }
                 }
+                if let Some(path) = lyrics_paths.into_iter().next() {
+                    self.load_lyrics_from_path(path, cx);
+                }
                 return;
             }
             if had_source {
@@ -1463,9 +1717,7 @@ impl PlayerView {
                     events.extend(self.controller.add_external_subtitle(subtitle));
                 }
             } else {
-                events.push(ControllerEvent::Osd(
-                    i18n::translate(self.locale, Key::OpenMediaBeforeSubtitles).to_string(),
-                ));
+                events.push(ControllerEvent::Osd(OsdMessage::OpenMediaBeforeSubtitles));
             }
             self.apply_and_show(events, cx);
             if had_danmaku && had_source {
@@ -1473,8 +1725,14 @@ impl PlayerView {
                     self.load_danmaku_from_path(path, cx);
                 }
             }
+            if let Some(path) = lyrics_paths.into_iter().next() {
+                self.load_lyrics_from_path(path, cx);
+            }
             return;
         }
+        // Any new media open invalidates an older pending dropped lyric before
+        // optionally binding a new one for this exact drop.
+        self.pending_drop_lyrics = None;
         if subtitles.is_empty() {
             events.extend(self.controller.open_sources(media_sources));
         } else {
@@ -1486,7 +1744,31 @@ impl PlayerView {
         for playlist in playlists {
             events.extend(self.controller.import_m3u_file(&playlist, true));
         }
+        let opened_state = events
+            .iter()
+            .any(|event| matches!(event, ControllerEvent::StateChanged));
         self.apply_and_show(events, cx);
+        if let Some(pair) = drop_lyric_pair {
+            let expected_key = drop_lyric_target_key(&pair.media_path);
+            let source_matches = self
+                .controller
+                .snapshot()
+                .source
+                .as_ref()
+                .map(MediaSource::storage_uri)
+                .as_deref()
+                == Some(expected_key.as_str());
+            if opened_state && source_matches {
+                if self.audio_loaded_key.as_deref() == Some(expected_key.as_str()) {
+                    self.load_lyrics_from_path(pair.lyrics_path, cx);
+                } else {
+                    self.pending_drop_lyrics = Some(PendingDropLyrics {
+                        source_key: expected_key,
+                        path: pair.lyrics_path,
+                    });
+                }
+            }
+        }
         // --- Video Crop, Export & Danmaku ---
         if let Some(path) = danmaku_paths.into_iter().next() {
             self.load_danmaku_from_path(path, cx);
@@ -1503,6 +1785,8 @@ impl PlayerView {
             return;
         }
         self.shut_down = true;
+        self.cancel_embedded_transcript();
+        self.pending_drop_lyrics = None;
         if let Some(window) = window.as_deref()
             && !window.is_fullscreen()
         {
@@ -1539,6 +1823,7 @@ impl PlayerView {
         for cancel in self.active_export_cancels.drain(..) {
             cancel.store(true, std::sync::atomic::Ordering::SeqCst);
         }
+        self.video_probe_worker.shutdown();
         self.thumbnail_service.shutdown();
         self.controller.shutdown();
     }
@@ -1548,6 +1833,185 @@ impl PlayerView {
 /// the database (rather than only surfacing an error OSD).
 pub(crate) fn library_scan_events_succeeded(events: &[ControllerEvent]) -> bool {
     events.contains(&ControllerEvent::LibraryChanged)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DropLyricPair {
+    media_path: PathBuf,
+    lyrics_path: PathBuf,
+}
+
+/// Pair a manual LRC with a dropped media file only when the drop is an
+/// unambiguous single local audio file plus one lyric file.
+fn pair_drop_lyrics(
+    media_files: &[PathBuf],
+    directories: &[PathBuf],
+    playlists: &[PathBuf],
+    lyrics_paths: &[PathBuf],
+) -> Option<DropLyricPair> {
+    if !directories.is_empty() || !playlists.is_empty() {
+        return None;
+    }
+    let [media_path] = media_files else {
+        return None;
+    };
+    let [lyrics_path] = lyrics_paths else {
+        return None;
+    };
+    if lumina_core::classify_media_path(media_path) != Some(lumina_core::MediaKind::Audio)
+        || lumina_core::is_cue_path(media_path)
+    {
+        return None;
+    }
+    Some(DropLyricPair {
+        media_path: media_path.clone(),
+        lyrics_path: lyrics_path.clone(),
+    })
+}
+
+fn drop_lyric_target_key(media_path: &Path) -> String {
+    MediaSource::LocalPath(media_path.to_path_buf()).storage_uri()
+}
+
+fn pending_drop_lyrics_matches(
+    pending: &PendingDropLyrics,
+    current_source_key: Option<&str>,
+    status: PlaybackStatus,
+) -> bool {
+    current_source_key == Some(pending.source_key.as_str()) && status != PlaybackStatus::Stopped
+}
+
+fn prune_pending_drop_lyrics_state(
+    pending: &mut Option<PendingDropLyrics>,
+    current_source_key: Option<&str>,
+    status: PlaybackStatus,
+) {
+    if pending
+        .as_ref()
+        .is_some_and(|pending| !pending_drop_lyrics_matches(pending, current_source_key, status))
+    {
+        *pending = None;
+    }
+}
+
+fn take_pending_drop_lyrics_state(
+    pending: &mut Option<PendingDropLyrics>,
+    initialized_key: &str,
+    current_source_key: Option<&str>,
+    status: PlaybackStatus,
+) -> Option<PathBuf> {
+    if !pending
+        .as_ref()
+        .is_some_and(|pending| pending.source_key == initialized_key)
+    {
+        return None;
+    }
+    if !pending
+        .as_ref()
+        .is_some_and(|pending| pending_drop_lyrics_matches(pending, current_source_key, status))
+    {
+        *pending = None;
+        return None;
+    }
+    pending.take().map(|pending| pending.path)
+}
+
+fn transcript_tracking_enabled(sidebar_visible: bool, tab: SidebarTab) -> bool {
+    sidebar_visible && tab == SidebarTab::Transcript
+}
+
+fn is_lyrics_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("lrc"))
+}
+
+/// Target repeat mode for MPRIS `SetShuffle`. Turning shuffle off returns to
+/// `RepeatMode::Off` rather than `RepeatAll`.
+fn shuffle_repeat_target(current: RepeatMode, shuffle: bool) -> Option<RepeatMode> {
+    if shuffle {
+        (current != RepeatMode::Shuffle).then_some(RepeatMode::Shuffle)
+    } else {
+        (current == RepeatMode::Shuffle).then_some(RepeatMode::Off)
+    }
+}
+
+/// Prefer the range-specific CUE track title over backing-file tags, keeping
+/// embedded metadata first for ordinary files.
+fn notification_title(
+    metadata_title: Option<&str>,
+    snapshot: &lumina_core::PlayerSnapshot,
+) -> String {
+    let metadata_title = metadata_title
+        .map(str::trim)
+        .filter(|title| !title.is_empty());
+    let snapshot_title = snapshot.title.trim();
+    let title = if snapshot.has_track_range() && !snapshot_title.is_empty() {
+        Some(snapshot_title)
+    } else {
+        metadata_title.or_else(|| (!snapshot_title.is_empty()).then_some(snapshot_title))
+    };
+    title
+        .map(str::to_string)
+        .or_else(|| snapshot.source.as_ref().map(MediaSource::display_name))
+        .unwrap_or_default()
+}
+
+fn clean_metadata_text(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|value| !value.is_empty())
+}
+
+/// Prefer embedded/local tags, falling back to backend-reported container or
+/// ICY metadata from the snapshot. Empty values are treated as absent so
+/// cleared metadata never leaks stale artist/album strings.
+fn resolved_track_metadata<'a>(
+    snapshot: &'a lumina_core::PlayerSnapshot,
+    tag_artist: Option<&'a str>,
+    tag_album: Option<&'a str>,
+) -> (Option<&'a str>, Option<&'a str>) {
+    let metadata = snapshot.metadata.as_ref();
+    (
+        clean_metadata_text(tag_artist)
+            .or_else(|| clean_metadata_text(metadata.and_then(|meta| meta.artist.as_deref()))),
+        clean_metadata_text(tag_album)
+            .or_else(|| clean_metadata_text(metadata.and_then(|meta| meta.album.as_deref()))),
+    )
+}
+
+/// Notify once per track identity so gapless same-source CUE switches with
+/// identical titles still trigger a track-change notification.
+fn notification_key(snapshot: &lumina_core::PlayerSnapshot, title: &str) -> Option<String> {
+    let metadata = snapshot.metadata.as_ref();
+    let artist = metadata
+        .and_then(|meta| meta.artist.as_deref())
+        .map(str::trim)
+        .unwrap_or_default();
+    let album = metadata
+        .and_then(|meta| meta.album.as_deref())
+        .map(str::trim)
+        .unwrap_or_default();
+    snapshot.source.as_ref().map(|source| {
+        format!(
+            "{}\0{}\0{}\0{}\0{}",
+            source.storage_uri(),
+            title,
+            artist,
+            album,
+            lumina_platform::snapshot_track_identity(snapshot)
+        )
+    })
+}
+
+/// Track-change notifications wait until media loading finished (stable title)
+/// and, for local audio, until metadata extraction finished so artist/album
+/// are available and no filename-only duplicate notification is sent.
+fn notification_is_ready(
+    status: PlaybackStatus,
+    audio_only: bool,
+    has_local_audio: bool,
+    metadata_loaded: bool,
+) -> bool {
+    status != PlaybackStatus::Loading && (!(audio_only && has_local_audio) || metadata_loaded)
 }
 
 fn paths_overlap(a: &Path, b: &Path) -> bool {
@@ -1634,13 +2098,388 @@ mod tests {
     }
 
     #[test]
+    fn transcript_tracking_requires_visible_transcript_tab() {
+        assert!(transcript_tracking_enabled(true, SidebarTab::Transcript));
+        assert!(!transcript_tracking_enabled(false, SidebarTab::Transcript));
+        assert!(!transcript_tracking_enabled(true, SidebarTab::History));
+    }
+
+    #[test]
+    fn active_transcript_row_maps_filtered_large_lists_and_empty_states() {
+        use crate::transcript_panel::TranscriptSearchCache;
+
+        let document = lumina_core::SubtitleDocument {
+            format: lumina_core::SubtitleFormat::Srt,
+            cues: (0..2_500)
+                .map(|index| lumina_core::SubtitleCue {
+                    start_secs: index as f64,
+                    end_secs: index as f64 + 1.0,
+                    text: if index % 100 == 0 {
+                        format!("marker cue {index}")
+                    } else {
+                        format!("plain cue {index}")
+                    },
+                })
+                .collect(),
+        };
+        let mut cache = TranscriptSearchCache::default();
+        assert_eq!(
+            cache.active_row_index(&document, 1, "", 1_500.5),
+            Some(1_500)
+        );
+        assert_eq!(
+            cache.active_row_index(&document, 1, "   ", 1_500.5),
+            Some(1_500)
+        );
+        assert_eq!(
+            cache.active_row_index(&document, 1, "marker", 1_500.5),
+            Some(15)
+        );
+        assert_eq!(
+            cache.active_row_index(&document, 1, "plain cue 50", 50.5),
+            Some(0)
+        );
+        assert_eq!(cache.active_row_index(&document, 1, "marker", 50.5), None);
+        assert_eq!(
+            cache.active_row_index(&document, 1, "not-present", 1_500.5),
+            None
+        );
+        assert_eq!(cache.active_row_index(&document, 1, "", 2_500.5), None);
+
+        let empty = lumina_core::SubtitleDocument {
+            format: lumina_core::SubtitleFormat::Srt,
+            cues: Vec::new(),
+        };
+        assert_eq!(cache.active_row_index(&empty, 2, "", 0.0), None);
+    }
+
+    #[test]
+    fn dropped_lrc_files_are_classified_as_lyrics_not_media() {
+        assert!(is_lyrics_path(Path::new("/music/song.lrc")));
+        assert!(is_lyrics_path(Path::new("/music/SONG.LRC")));
+        assert!(!is_lyrics_path(Path::new("/music/song.flac")));
+        assert!(!is_lyrics_path(Path::new("/music/lrc")));
+    }
+
+    #[test]
+    fn single_audio_and_manual_lrc_drop_binds_pending_lyric() {
+        let media = PathBuf::from("/music/track.flac");
+        let lyrics = PathBuf::from("/lyrics/custom-name.lrc");
+        let pair = pair_drop_lyrics(
+            std::slice::from_ref(&media),
+            &[],
+            &[],
+            std::slice::from_ref(&lyrics),
+        )
+        .expect("single audio + single lrc should pair");
+        assert_eq!(pair.media_path, media);
+        assert_eq!(pair.lyrics_path, lyrics);
+
+        let pending = PendingDropLyrics {
+            source_key: drop_lyric_target_key(&pair.media_path),
+            path: pair.lyrics_path.clone(),
+        };
+        assert_eq!(
+            pending.source_key,
+            MediaSource::LocalPath(media.clone()).storage_uri()
+        );
+        assert_ne!(
+            pending.source_key,
+            MediaSource::LocalPath(lyrics).storage_uri()
+        );
+    }
+
+    #[test]
+    fn ambiguous_or_non_audio_drops_do_not_bind_lyrics() {
+        let audio_a = PathBuf::from("/music/a.flac");
+        let audio_b = PathBuf::from("/music/b.mp3");
+        let video = PathBuf::from("/video/movie.mp4");
+        let cue = PathBuf::from("/music/album.cue");
+        let lrc_a = PathBuf::from("/music/manual.lrc");
+        let lrc_b = PathBuf::from("/music/other.lrc");
+        let dir = PathBuf::from("/music/folder");
+        let playlist = PathBuf::from("/music/list.m3u");
+
+        let audio_a_slice = std::slice::from_ref(&audio_a);
+        let lrc_a_slice = std::slice::from_ref(&lrc_a);
+        assert!(pair_drop_lyrics(&[audio_a.clone(), audio_b], &[], &[], lrc_a_slice).is_none());
+        assert!(pair_drop_lyrics(audio_a_slice, &[], &[], &[lrc_a.clone(), lrc_b]).is_none());
+        assert!(pair_drop_lyrics(audio_a_slice, &[dir], &[], lrc_a_slice).is_none());
+        assert!(pair_drop_lyrics(audio_a_slice, &[], &[playlist], lrc_a_slice).is_none());
+        assert!(pair_drop_lyrics(&[video], &[], &[], lrc_a_slice).is_none());
+        assert!(pair_drop_lyrics(&[cue], &[], &[], lrc_a_slice).is_none());
+        assert!(pair_drop_lyrics(audio_a_slice, &[], &[], &[]).is_none());
+    }
+
+    #[test]
+    fn pending_drop_lyric_waits_for_audio_initialization_and_invalidates() {
+        let media = PathBuf::from("/music/track.flac");
+        let lyrics = PathBuf::from("/lyrics/custom-name.lrc");
+        let pair = pair_drop_lyrics(
+            std::slice::from_ref(&media),
+            &[],
+            &[],
+            std::slice::from_ref(&lyrics),
+        )
+        .unwrap();
+        let pending = PendingDropLyrics {
+            source_key: drop_lyric_target_key(&pair.media_path),
+            path: pair.lyrics_path,
+        };
+        let key = pending.source_key.clone();
+
+        // Initialization of another source must not consume the pending lyric.
+        let mut slot = Some(pending.clone());
+        assert_eq!(
+            take_pending_drop_lyrics_state(
+                &mut slot,
+                "/music/other.flac",
+                Some(&key),
+                PlaybackStatus::Loading,
+            ),
+            None
+        );
+        assert_eq!(slot.as_ref(), Some(&pending));
+
+        // The matched audio initialization consumes it after sidecar/embedded
+        // results would have run, so the manual lyric wins.
+        assert_eq!(
+            take_pending_drop_lyrics_state(&mut slot, &key, Some(&key), PlaybackStatus::Playing,),
+            Some(pending.path.clone())
+        );
+        assert!(slot.is_none());
+
+        // Stop invalidates.
+        let mut slot = Some(pending.clone());
+        prune_pending_drop_lyrics_state(&mut slot, Some(&key), PlaybackStatus::Stopped);
+        assert!(slot.is_none());
+
+        // Track switch invalidates.
+        let mut slot = Some(pending.clone());
+        prune_pending_drop_lyrics_state(
+            &mut slot,
+            Some("/music/next.flac"),
+            PlaybackStatus::Playing,
+        );
+        assert!(slot.is_none());
+
+        // Still loading or paused on the bound source keeps it.
+        let mut slot = Some(pending.clone());
+        prune_pending_drop_lyrics_state(&mut slot, Some(&key), PlaybackStatus::Loading);
+        assert_eq!(slot.as_ref(), Some(&pending));
+        prune_pending_drop_lyrics_state(&mut slot, Some(&key), PlaybackStatus::Paused);
+        assert_eq!(slot.as_ref(), Some(&pending));
+
+        // A stale completion for the bound key but a switched source clears it.
+        assert_eq!(
+            take_pending_drop_lyrics_state(
+                &mut slot,
+                &key,
+                Some("/music/next.flac"),
+                PlaybackStatus::Playing,
+            ),
+            None
+        );
+        assert!(slot.is_none());
+    }
+
+    #[test]
+    fn mpris_set_shuffle_false_turns_shuffle_off_to_repeat_off() {
+        assert_eq!(
+            shuffle_repeat_target(RepeatMode::Shuffle, false),
+            Some(RepeatMode::Off)
+        );
+        assert_eq!(shuffle_repeat_target(RepeatMode::Off, false), None);
+        assert_eq!(
+            shuffle_repeat_target(RepeatMode::RepeatAll, true),
+            Some(RepeatMode::Shuffle)
+        );
+        assert_eq!(shuffle_repeat_target(RepeatMode::Shuffle, true), None);
+    }
+
+    #[test]
+    fn snapshot_metadata_supplies_stream_and_video_artist_album_fallbacks() {
+        let mut snapshot = lumina_core::PlayerSnapshot {
+            metadata: Some(lumina_core::MediaMetadata {
+                title: "Live Song".into(),
+                artist: Some("Radio Artist".into()),
+                album: Some("Radio Album".into()),
+                ..lumina_core::MediaMetadata::default()
+            }),
+            ..lumina_core::PlayerSnapshot::default()
+        };
+        assert_eq!(
+            resolved_track_metadata(&snapshot, None, None),
+            (Some("Radio Artist"), Some("Radio Album"))
+        );
+        assert_eq!(
+            resolved_track_metadata(&snapshot, Some("Tag Artist"), None),
+            (Some("Tag Artist"), Some("Radio Album"))
+        );
+        assert_eq!(
+            resolved_track_metadata(&snapshot, Some("  "), Some("")),
+            (Some("Radio Artist"), Some("Radio Album"))
+        );
+
+        // Clearing live metadata clears the resolved artist/album as well.
+        let metadata = snapshot.metadata.as_mut().unwrap();
+        metadata.artist = None;
+        metadata.album = Some("   ".into());
+        assert_eq!(resolved_track_metadata(&snapshot, None, None), (None, None));
+    }
+
+    #[test]
+    fn notifications_wait_for_stable_title_and_local_audio_metadata() {
+        assert!(!notification_is_ready(
+            PlaybackStatus::Loading,
+            false,
+            false,
+            true
+        ));
+        assert!(!notification_is_ready(
+            PlaybackStatus::Playing,
+            true,
+            true,
+            false
+        ));
+        assert!(notification_is_ready(
+            PlaybackStatus::Playing,
+            true,
+            true,
+            true
+        ));
+        assert!(notification_is_ready(
+            PlaybackStatus::Playing,
+            false,
+            false,
+            false
+        ));
+        assert!(notification_is_ready(
+            PlaybackStatus::Playing,
+            true,
+            false,
+            false
+        ));
+    }
+
+    #[test]
+    fn notifications_prefer_cue_track_titles_and_track_identity_keys() {
+        let track_a = lumina_core::PlayerSnapshot {
+            title: "Track One".into(),
+            source: Some(lumina_core::MediaSource::Uri(
+                "file:///music/album.flac".into(),
+            )),
+            track_range_start: Some(0.0),
+            track_range_end: Some(60.0),
+            ..lumina_core::PlayerSnapshot::default()
+        };
+        let track_b = lumina_core::PlayerSnapshot {
+            title: "Track Two".into(),
+            source: track_a.source.clone(),
+            track_range_start: Some(60.0),
+            track_range_end: Some(120.0),
+            ..track_a.clone()
+        };
+        assert_eq!(
+            notification_title(Some("Backing Album"), &track_a),
+            "Track One"
+        );
+        assert_eq!(
+            notification_title(Some("Backing Album"), &track_b),
+            "Track Two"
+        );
+        assert_eq!(notification_title(None, &track_b), "Track Two");
+        let same_title_b = lumina_core::PlayerSnapshot {
+            title: "Track One".into(),
+            ..track_b.clone()
+        };
+        let key_a = notification_key(&track_a, "Track One");
+        let key_b = notification_key(&same_title_b, "Track One");
+        assert!(key_a.is_some());
+        assert_ne!(key_a, key_b);
+        assert_eq!(key_a, notification_key(&track_a, "Track One"));
+
+        let ordinary = lumina_core::PlayerSnapshot {
+            title: "Snapshot Title".into(),
+            source: Some(lumina_core::MediaSource::Uri(
+                "https://example.com/song.flac".into(),
+            )),
+            ..lumina_core::PlayerSnapshot::default()
+        };
+        assert_eq!(
+            notification_title(Some("Tagged Title"), &ordinary),
+            "Tagged Title"
+        );
+        assert_eq!(notification_title(None, &ordinary), "Snapshot Title");
+        assert_eq!(
+            notification_title(None, &lumina_core::PlayerSnapshot::default()),
+            ""
+        );
+    }
+
+    #[test]
     fn scan_result_success_is_only_reported_when_library_changed() {
         assert!(library_scan_events_succeeded(&[
             ControllerEvent::LibraryChanged,
-            ControllerEvent::Osd("Library scan complete: 1 items".into()),
+            ControllerEvent::Osd(OsdMessage::LibraryScanComplete(1)),
         ]));
         assert!(!library_scan_events_succeeded(&[ControllerEvent::Osd(
-            "Failed to update library: boom".into()
+            OsdMessage::LibraryScanFailed("boom".into())
         ),]));
+    }
+
+    #[test]
+    fn relative_seek_bar_and_hover_keep_absolute_thumbnail_coordinates() {
+        let snapshot = lumina_core::PlayerSnapshot {
+            position: 75.0,
+            duration: 240.0,
+            track_range_start: Some(60.0),
+            track_range_end: Some(120.0),
+            ..lumina_core::PlayerSnapshot::default()
+        };
+        assert_eq!(preview_displayed_position(&snapshot, None), 15.0);
+        assert_eq!(preview_displayed_position(&snapshot, Some(0.5)), 30.0);
+        assert_eq!(preview_displayed_position(&snapshot, Some(2.0)), 60.0);
+
+        let hover = seek_hover_for_fraction(&snapshot, 0.5).unwrap();
+        assert_eq!(hover.position_secs, 30.0);
+        assert_eq!(hover.absolute_position_secs, 90.0);
+        assert_eq!(
+            thumbnail_bucket_secs(hover.absolute_position_secs, snapshot.duration),
+            90
+        );
+        assert_ne!(
+            thumbnail_bucket_secs(hover.absolute_position_secs, snapshot.duration),
+            thumbnail_bucket_secs(hover.position_secs, snapshot.duration)
+        );
+
+        assert_eq!(slider_seek_target_secs(&snapshot, 500.0), Some(30.0));
+        assert_eq!(slider_seek_target_secs(&snapshot, 1000.0), Some(60.0));
+        let mpris_relative_secs = 30_000_000_f64 / 1_000_000.0;
+        assert_eq!(
+            snapshot.display_to_absolute_position(mpris_relative_secs),
+            90.0
+        );
+
+        let ordinary = lumina_core::PlayerSnapshot {
+            position: 30.0,
+            duration: 120.0,
+            ..lumina_core::PlayerSnapshot::default()
+        };
+        assert_eq!(preview_displayed_position(&ordinary, None), 30.0);
+        let ordinary_hover = seek_hover_for_fraction(&ordinary, 0.5).unwrap();
+        assert_eq!(ordinary_hover.position_secs, 60.0);
+        assert_eq!(ordinary_hover.absolute_position_secs, 60.0);
+        assert_eq!(slider_seek_target_secs(&ordinary, 250.0), Some(30.0));
+
+        assert!(seek_hover_for_fraction(&lumina_core::PlayerSnapshot::default(), 0.5).is_none());
+        assert_eq!(
+            slider_seek_target_secs(&lumina_core::PlayerSnapshot::default(), 500.0),
+            None
+        );
+        assert_eq!(
+            preview_displayed_position(&lumina_core::PlayerSnapshot::default(), Some(0.5)),
+            0.0
+        );
     }
 }

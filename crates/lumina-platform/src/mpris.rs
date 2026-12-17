@@ -3,8 +3,6 @@
 //! and remote Play/Pause/Next/Previous/Seek/SetPosition/Volume/Rate/OpenUri
 //! routed back to the UI as [`PlatformCommand`]s.
 
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 use std::thread::{self, JoinHandle};
 
 use crossbeam_channel::Sender;
@@ -17,7 +15,7 @@ use tokio::sync::mpsc;
 
 use lumina_core::{MediaSource, PlaybackStatus, PlayerSnapshot, Playlist, RepeatMode};
 
-use crate::{LoopStatus as PlatformLoopStatus, PlatformCommand, PlatformError};
+use crate::{LoopStatus as PlatformLoopStatus, PlatformCommand, PlatformError, track_identity};
 
 /// Bus-name suffix; the exported name is `org.mpris.MediaPlayer2.lumina_player`.
 pub const BUS_NAME_SUFFIX: &str = "lumina_player";
@@ -33,8 +31,16 @@ pub struct MprisState {
     pub art_url: Option<String>,
     pub source: Option<MediaSource>,
     pub playback_status: PlaybackStatus,
+    /// Track-relative playback position exposed through MPRIS.
     pub position_secs: f64,
+    /// Track-relative track length exposed through MPRIS.
     pub duration_secs: f64,
+    /// Absolute backend position within the backing media file.
+    pub absolute_position_secs: f64,
+    /// Optional track range start within the backing media file (CUE sheets).
+    pub track_range_start: Option<f64>,
+    /// Optional track range end within the backing media file.
+    pub track_range_end: Option<f64>,
     pub volume_percent: f64,
     pub muted: bool,
     pub speed: f64,
@@ -80,8 +86,11 @@ impl MprisState {
             art_url: None,
             source: snapshot.source.clone(),
             playback_status: snapshot.status,
-            position_secs: snapshot.position.max(0.0),
-            duration_secs: snapshot.duration.max(0.0),
+            position_secs: snapshot.display_position().max(0.0),
+            duration_secs: snapshot.display_duration().max(0.0),
+            absolute_position_secs: snapshot.position.max(0.0),
+            track_range_start: snapshot.track_range_start,
+            track_range_end: snapshot.track_range_end,
             volume_percent: snapshot.volume,
             muted: snapshot.muted,
             speed: snapshot.speed,
@@ -128,6 +137,8 @@ impl MprisState {
             && self.album == other.album
             && self.art_url == other.art_url
             && self.source == other.source
+            && self.track_range_start == other.track_range_start
+            && self.track_range_end == other.track_range_end
             && self.playback_status == other.playback_status
             && (self.duration_secs - other.duration_secs).abs() < 0.001
             && (self.volume_percent - other.volume_percent).abs() < 0.01
@@ -142,9 +153,13 @@ impl MprisState {
 
 const SEEK_JUMP_THRESHOLD_SECS: f64 = 2.0;
 
-/// True when both states describe the same track.
+/// True when both states describe the same track, including its playback
+/// range so distinct CUE tracks from one backing file stay separate.
 pub(crate) fn same_track(previous: &MprisState, next: &MprisState) -> bool {
-    previous.source == next.source && previous.title == next.title
+    previous.source == next.source
+        && previous.title == next.title
+        && previous.track_range_start == next.track_range_start
+        && previous.track_range_end == next.track_range_end
 }
 
 /// True when playback jumped on the same track beyond expected playback drift.
@@ -200,19 +215,26 @@ pub fn secs_to_time(secs: f64) -> Time {
     }
 }
 
+const TRACK_ID_PREFIX: &str = "/io/github/lumina_player/track/";
+
 /// Stable D-Bus object path for the current track (`/io/github/lumina_player/track/<hash>`).
 pub fn track_id_for(state: &MprisState) -> TrackId {
-    let mut hasher = DefaultHasher::new();
-    state
-        .source
-        .as_ref()
-        .map(MediaSource::storage_uri)
-        .unwrap_or_default()
-        .hash(&mut hasher);
-    state.title.hash(&mut hasher);
-    let hash = hasher.finish();
-    let path = format!("/io/github/lumina_player/track/{hash:016x}");
+    let hash = track_identity(
+        state.source.as_ref(),
+        &state.title,
+        state.track_range_start,
+        state.track_range_end,
+    );
+    let path = format!("{TRACK_ID_PREFIX}{hash:016x}");
     TrackId::try_from(path.as_str()).unwrap_or(TrackId::NO_TRACK)
+}
+
+fn track_identity_from_id(track_id: &TrackId) -> Option<u64> {
+    let hex = track_id.as_str().strip_prefix(TRACK_ID_PREFIX)?;
+    if hex.len() != 16 {
+        return None;
+    }
+    u64::from_str_radix(hex, 16).ok()
 }
 
 /// Build the MPRIS metadata map for the current state.
@@ -309,7 +331,7 @@ impl MprisService {
                 local.block_on(&runtime, async move {
                     let builder = Player::builder(BUS_NAME_SUFFIX)
                         .identity(IDENTITY)
-                        .desktop_entry("lumina-player")
+                        .desktop_entry("io.github.ethanffu.LuminaPlayer")
                         .supported_uri_schemes(["file", "http", "https", "rtsp", "rtmp", "mms"])
                         .supported_mime_types([
                             "video/mp4",
@@ -419,6 +441,23 @@ fn set_position_is_for_current_track(current: Option<TrackId>, requested: &Track
     }
 }
 
+/// Translate an MPRIS SetPosition call into a track-scoped relative
+/// microsecond command, ignoring requests targeting stale tracks.
+fn set_position_command(
+    current: Option<TrackId>,
+    requested: &TrackId,
+    position: Time,
+) -> Option<PlatformCommand> {
+    if !set_position_is_for_current_track(current, requested) {
+        return None;
+    }
+    let track_id = track_identity_from_id(requested)?;
+    Some(PlatformCommand::SetPositionForTrackMicros {
+        track_id,
+        position_micros: position.as_micros(),
+    })
+}
+
 fn connect_commands(player: &Player, commands: Sender<PlatformCommand>) {
     macro_rules! simple_cb {
         ($connect:ident, $command:expr) => {{
@@ -448,10 +487,9 @@ fn connect_commands(player: &Player, commands: Sender<PlatformCommand>) {
         let commands = commands.clone();
         player.connect_set_position(move |player, track_id: &TrackId, position: Time| {
             let current = player.metadata().trackid();
-            if !set_position_is_for_current_track(current, track_id) {
-                return;
+            if let Some(command) = set_position_command(current, track_id, position) {
+                let _ = commands.send(command);
             }
-            let _ = commands.send(PlatformCommand::SetPositionMicros(position.as_micros()));
         });
     }
     {
@@ -491,7 +529,7 @@ fn connect_commands(player: &Player, commands: Sender<PlatformCommand>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lumina_core::{HwDecMode, PlaybackStatus, PlaylistItem};
+    use lumina_core::{HwDecMode, MediaMetadata, PlaybackStatus, PlaylistItem};
 
     fn snapshot() -> PlayerSnapshot {
         PlayerSnapshot {
@@ -543,6 +581,25 @@ mod tests {
         let mut same_artwork = artwork.clone();
         same_artwork.position_secs += 0.5;
         assert!(artwork.same_significant(&same_artwork));
+
+        // Same-URI artist/title/album updates and clearing are significant so
+        // the bridge pushes them without waiting for the periodic refresh.
+        let mut tagged = base.clone();
+        tagged.artist = Some("Artist A".into());
+        tagged.album = Some("Album".into());
+        let mut artist_updated = tagged.clone();
+        artist_updated.artist = Some("Artist B".into());
+        assert!(!tagged.same_significant(&artist_updated));
+        let mut title_updated = tagged.clone();
+        title_updated.title = "Next Song".into();
+        assert!(!tagged.same_significant(&title_updated));
+        let mut cleared = tagged.clone();
+        cleared.artist = None;
+        cleared.album = None;
+        assert!(!tagged.same_significant(&cleared));
+        let mut same_tags = tagged.clone();
+        same_tags.position_secs += 0.5;
+        assert!(tagged.same_significant(&same_tags));
     }
 
     #[test]
@@ -740,5 +797,180 @@ mod tests {
         ));
         assert!(set_position_is_for_current_track(None, &TrackId::NO_TRACK));
         assert!(!set_position_is_for_current_track(None, &other));
+    }
+
+    fn cue_snapshot(start: f64, end: Option<f64>, position: f64) -> PlayerSnapshot {
+        PlayerSnapshot {
+            status: PlaybackStatus::Playing,
+            source: Some(MediaSource::Uri("file:///music/album.flac".into())),
+            title: "CUE Track".into(),
+            position,
+            duration: 300.0,
+            track_range_start: Some(start),
+            track_range_end: end,
+            ..PlayerSnapshot::default()
+        }
+    }
+
+    #[test]
+    fn cue_tracks_expose_track_relative_position_and_length() {
+        let playlist = Playlist::new();
+        let ranged = cue_snapshot(60.0, Some(120.0), 75.0);
+        let state = MprisState::from_snapshot(&ranged, &playlist);
+        assert_eq!(state.position_secs, 15.0);
+        assert_eq!(state.duration_secs, 60.0);
+        assert_eq!(state.absolute_position_secs, 75.0);
+        assert_eq!(state.track_range_start, Some(60.0));
+        assert_eq!(state.track_range_end, Some(120.0));
+
+        let metadata = build_metadata(&state);
+        assert_eq!(metadata.length(), Some(secs_to_time(60.0)));
+
+        let open_ended = cue_snapshot(150.0, None, 200.0);
+        let open_state = MprisState::from_snapshot(&open_ended, &playlist);
+        assert_eq!(open_state.position_secs, 50.0);
+        assert_eq!(open_state.duration_secs, 150.0);
+        assert_eq!(open_state.absolute_position_secs, 200.0);
+
+        let plain = MprisState::from_snapshot(&snapshot(), &playlist);
+        assert_eq!(plain.position_secs, 42.5);
+        assert_eq!(plain.duration_secs, 120.0);
+        assert_eq!(plain.absolute_position_secs, 42.5);
+    }
+
+    #[test]
+    fn same_file_cue_tracks_have_distinct_track_identity() {
+        let playlist = Playlist::new();
+        let first = MprisState::from_snapshot(&cue_snapshot(60.0, Some(120.0), 75.0), &playlist);
+        let second = MprisState::from_snapshot(&cue_snapshot(120.0, Some(180.0), 121.0), &playlist);
+        let first_id = track_id_for(&first);
+        let second_id = track_id_for(&second);
+        assert_ne!(first_id, second_id);
+        assert_eq!(build_metadata(&first).trackid(), Some(first_id));
+        assert_eq!(build_metadata(&second).trackid(), Some(second_id));
+        assert!(!same_track(&first, &second));
+        assert!(!is_seek_jump(&first, &second, 1.0));
+        assert!(!first.same_significant(&second));
+
+        // Equal-length consecutive tracks with identical titles still differ.
+        let next_equal =
+            MprisState::from_snapshot(&cue_snapshot(120.0, Some(180.0), 121.0), &playlist);
+        let shifted =
+            MprisState::from_snapshot(&cue_snapshot(180.0, Some(240.0), 181.0), &playlist);
+        assert!(same_track(&next_equal, &second));
+        assert_ne!(track_id_for(&next_equal), track_id_for(&shifted));
+        assert!(!same_track(&next_equal, &shifted));
+    }
+
+    #[test]
+    fn cue_track_identity_survives_live_metadata_updates() {
+        let playlist = Playlist::new();
+        let mut ranged = cue_snapshot(60.0, Some(120.0), 75.0);
+        ranged.metadata = Some(MediaMetadata {
+            title: "Backing Album".into(),
+            artist: Some("Old Artist".into()),
+            album: Some("Old Album".into()),
+            ..MediaMetadata::default()
+        });
+        let before = MprisState::from_snapshot(&ranged, &playlist);
+        let id_before = track_id_for(&before);
+        assert!(
+            id_before
+                .as_str()
+                .starts_with("/io/github/lumina_player/track/")
+        );
+
+        ranged.metadata.as_mut().unwrap().artist = Some("New Artist".into());
+        ranged.metadata.as_mut().unwrap().album = None;
+        let after = MprisState::from_snapshot(&ranged, &playlist);
+        assert_eq!(track_id_for(&after), id_before);
+        assert!(same_track(&before, &after));
+        assert!(!before.same_significant(&after));
+        let metadata = build_metadata(&after);
+        assert_eq!(metadata.title(), Some("CUE Track"));
+        assert_eq!(metadata.artist(), Some(vec!["New Artist".to_string()]));
+        assert_eq!(metadata.album(), None);
+    }
+
+    #[test]
+    fn set_position_rejects_stale_cue_track_and_keeps_relative_micros() {
+        let playlist = Playlist::new();
+        let previous = MprisState::from_snapshot(&cue_snapshot(60.0, Some(120.0), 75.0), &playlist);
+        let current =
+            MprisState::from_snapshot(&cue_snapshot(120.0, Some(180.0), 125.0), &playlist);
+        let previous_id = track_id_for(&previous);
+        let current_id = track_id_for(&current);
+        let position = Time::from_micros(12_500_000);
+
+        assert_eq!(
+            set_position_command(Some(current_id.clone()), &previous_id, position),
+            None
+        );
+        assert_eq!(
+            set_position_command(Some(current_id.clone()), &current_id, position),
+            Some(PlatformCommand::SetPositionForTrackMicros {
+                track_id: crate::snapshot_track_identity(&cue_snapshot(120.0, Some(180.0), 125.0)),
+                position_micros: 12_500_000,
+            })
+        );
+    }
+
+    #[test]
+    fn queued_set_position_from_previous_cue_track_is_ignored_after_advance() {
+        let playlist = Playlist::new();
+        let track_a = cue_snapshot(60.0, Some(120.0), 75.0);
+        let track_b = cue_snapshot(120.0, Some(180.0), 125.0);
+        assert_eq!(track_a.source, track_b.source);
+        assert_eq!(track_a.title, track_b.title);
+
+        let state_a = MprisState::from_snapshot(&track_a, &playlist);
+        let track_a_id = track_id_for(&state_a);
+        assert_eq!(
+            track_identity_from_id(&track_a_id),
+            Some(crate::snapshot_track_identity(&track_a))
+        );
+        let command = set_position_command(
+            Some(track_a_id.clone()),
+            &track_a_id,
+            Time::from_micros(12_500_000),
+        )
+        .expect("request for current track A");
+        let PlatformCommand::SetPositionForTrackMicros {
+            track_id,
+            position_micros,
+        } = command
+        else {
+            panic!("expected track-scoped SetPosition command");
+        };
+
+        // Playback advances to B before the queued command is consumed.
+        assert_eq!(
+            crate::track_position_relative_secs(&track_b, track_id, position_micros),
+            None
+        );
+        assert_eq!(
+            crate::track_position_relative_secs(&track_a, track_id, position_micros),
+            Some(12.5)
+        );
+
+        let ordinary = snapshot();
+        let ordinary_id = track_id_for(&MprisState::from_snapshot(&ordinary, &playlist));
+        let ordinary_command = set_position_command(
+            Some(ordinary_id.clone()),
+            &ordinary_id,
+            Time::from_micros(5_000_000),
+        )
+        .expect("request for ordinary track");
+        let PlatformCommand::SetPositionForTrackMicros {
+            track_id,
+            position_micros,
+        } = ordinary_command
+        else {
+            panic!("expected track-scoped SetPosition command");
+        };
+        assert_eq!(
+            crate::track_position_relative_secs(&ordinary, track_id, position_micros),
+            Some(5.0)
+        );
     }
 }

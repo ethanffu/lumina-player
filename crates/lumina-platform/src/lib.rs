@@ -14,6 +14,7 @@
 //! without touching `lumina-core`, `lumina-backend-mpv` or `lumina-ui`.
 
 pub mod dialog;
+pub use dialog::DialogLabels;
 // --- Profiles & Workflow ---
 pub mod power;
 
@@ -27,6 +28,8 @@ pub mod ipc;
 #[cfg(target_os = "linux")]
 pub mod mpris;
 #[cfg(target_os = "linux")]
+pub mod niri;
+#[cfg(target_os = "linux")]
 pub mod window;
 
 // --- Library Watch, Grid, Gestures & Tray ---
@@ -37,6 +40,8 @@ pub mod tray;
 #[cfg(target_os = "linux")]
 pub mod watcher;
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
@@ -53,7 +58,14 @@ pub enum PlatformCommand {
     Next,
     Previous,
     SeekRelativeMicros(i64),
+    /// Legacy untracked track-relative seek in microseconds.
     SetPositionMicros(i64),
+    /// Track-relative seek in microseconds that only applies while `track_id`
+    /// still matches the active snapshot's track identity.
+    SetPositionForTrackMicros {
+        track_id: u64,
+        position_micros: i64,
+    },
     /// Volume percentage `0.0..=150.0`.
     SetVolumePercent(f64),
     SetRate(f64),
@@ -179,6 +191,85 @@ pub fn source_from_arg(raw: &str) -> MediaSource {
     }
 }
 
+/// Stable identity for a track, including its CUE playback range.
+///
+/// Shared by MPRIS track IDs and UI command consumption so a queued seek
+/// cannot apply to a different track with the same source and title.
+pub fn track_identity(
+    source: Option<&MediaSource>,
+    title: &str,
+    track_range_start: Option<f64>,
+    track_range_end: Option<f64>,
+) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    source
+        .map(MediaSource::storage_uri)
+        .unwrap_or_default()
+        .hash(&mut hasher);
+    title.hash(&mut hasher);
+    track_range_start.map(f64::to_bits).hash(&mut hasher);
+    track_range_end.map(f64::to_bits).hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Track identity token for a player snapshot.
+pub fn snapshot_track_identity(snapshot: &PlayerSnapshot) -> u64 {
+    track_identity(
+        snapshot.source.as_ref(),
+        &snapshot.title,
+        snapshot.track_range_start,
+        snapshot.track_range_end,
+    )
+}
+
+/// Resolve a track-scoped relative seek in microseconds against the current
+/// snapshot, returning `None` when playback has moved to another track.
+pub fn track_position_relative_secs(
+    snapshot: &PlayerSnapshot,
+    track_id: u64,
+    position_micros: i64,
+) -> Option<f64> {
+    (snapshot_track_identity(snapshot) == track_id).then_some(position_micros as f64 / 1_000_000.0)
+}
+
+/// Localized labels for the system tray menu, dynamic actions and tooltip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrayLabels {
+    pub show: String,
+    pub hide: String,
+    pub play: String,
+    pub pause: String,
+    pub next: String,
+    pub previous: String,
+    pub quit: String,
+    pub tooltip_title: String,
+    pub tooltip_description: String,
+}
+
+impl Default for TrayLabels {
+    fn default() -> Self {
+        Self {
+            show: "Show".to_string(),
+            hide: "Hide".to_string(),
+            play: "Play".to_string(),
+            pause: "Pause".to_string(),
+            next: "Next".to_string(),
+            previous: "Previous".to_string(),
+            quit: "Quit".to_string(),
+            tooltip_title: "Lumina Player".to_string(),
+            tooltip_description: "Media player".to_string(),
+        }
+    }
+}
+
+/// Per-update tray presentation pushed from the UI: window visibility and the
+/// active locale's dynamic labels.
+#[derive(Debug, Clone, Copy)]
+pub struct TrayUpdate<'a> {
+    pub window_visible: bool,
+    pub labels: &'a TrayLabels,
+}
+
 /// Combined Linux desktop integration handle used by the UI.
 ///
 /// Owns the command channel feeding the UI, the optional MPRIS2 service and
@@ -202,6 +293,8 @@ pub struct PlatformBridge {
     library_watcher: Option<watcher::LibraryWatcher>,
     #[cfg(target_os = "linux")]
     tray: Option<tray::TrayService>,
+    #[cfg(target_os = "linux")]
+    last_tray: Option<tray::TrayState>,
     #[cfg(target_os = "linux")]
     notifier: Option<notify_desktop::DesktopNotifier>,
 }
@@ -245,6 +338,7 @@ impl PlatformBridge {
                 inhibit_active: false,
                 library_watcher,
                 tray,
+                last_tray: None,
                 notifier,
             }
         }
@@ -273,6 +367,7 @@ impl PlatformBridge {
         artist: Option<&str>,
         album: Option<&str>,
         art_url: Option<&str>,
+        tray: &TrayUpdate<'_>,
     ) {
         #[cfg(target_os = "linux")]
         {
@@ -312,10 +407,27 @@ impl PlatformBridge {
                     self.last_mpris_push = Some(now);
                 }
             }
+
+            if let Some(tray_service) = &self.tray {
+                let metadata =
+                    tray::TrayDisplayMetadata::from_parts(&snapshot.title, artist, album);
+                let (tooltip_title, tooltip_description) = metadata.tooltip_fields(tray.labels);
+                let next_tray = tray::TrayState {
+                    visible: tray.window_visible,
+                    playing: snapshot.status == PlaybackStatus::Playing,
+                    tooltip_title,
+                    tooltip_description,
+                    labels: tray.labels.clone(),
+                };
+                if self.last_tray.as_ref() != Some(&next_tray) {
+                    tray_service.update(next_tray.clone());
+                    self.last_tray = Some(next_tray);
+                }
+            }
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = (snapshot, playlist, artist, album, art_url);
+            let _ = (snapshot, playlist, artist, album, art_url, tray);
         }
     }
 
@@ -331,15 +443,50 @@ impl PlatformBridge {
     }
 
     /// Send a track-change desktop notification (no-op without a session bus).
-    pub fn notify_track_change(&self, title: &str, artist: Option<&str>, album: Option<&str>) {
+    /// `art_url` is an optional local cover-art `file://` URL cached for the
+    /// active track; it becomes the notification `image-path` hint.
+    pub fn notify_track_change(
+        &self,
+        title: &str,
+        artist: Option<&str>,
+        album: Option<&str>,
+        now_playing_fallback: &str,
+        art_url: Option<&str>,
+    ) {
         #[cfg(target_os = "linux")]
         if let Some(notifier) = &self.notifier {
-            notifier.notify(notify_desktop::format_track_notification(
-                title, artist, album,
+            let art_path = art_url
+                .map(source_from_arg)
+                .and_then(|source| match source {
+                    MediaSource::LocalPath(path) => Some(path.to_string_lossy().into_owned()),
+                    _ => None,
+                });
+            notifier.notify(notify_desktop::format_track_notification_with_fallback(
+                title,
+                artist,
+                album,
+                now_playing_fallback,
+                art_path.as_deref(),
             ));
         }
         #[cfg(not(target_os = "linux"))]
-        let _ = (title, artist, album);
+        let _ = (title, artist, album, now_playing_fallback, art_url);
+    }
+
+    /// True when a StatusNotifierWatcher tray host is currently present.
+    /// Reads a cached atomic flag updated off the UI thread so window-close
+    /// handling never blocks on D-Bus.
+    pub fn tray_watcher_active(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.tray
+                .as_ref()
+                .is_some_and(tray::TrayService::is_watcher_active)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
     }
 
     /// Stop background integration threads and release D-Bus resources.
@@ -454,6 +601,78 @@ mod tests {
         assert_eq!(
             repeat_mode_for_loop_status(LoopStatus::Playlist),
             RepeatMode::RepeatAll
+        );
+    }
+
+    fn queued_cue_snapshot(start: f64, end: f64, position: f64) -> PlayerSnapshot {
+        PlayerSnapshot {
+            source: Some(MediaSource::Uri("file:///music/album.flac".into())),
+            title: "Same Title".into(),
+            position,
+            duration: 300.0,
+            track_range_start: Some(start),
+            track_range_end: Some(end),
+            ..PlayerSnapshot::default()
+        }
+    }
+
+    #[test]
+    fn track_scoped_set_position_is_ignored_after_same_file_track_advance() {
+        let track_a = queued_cue_snapshot(60.0, 120.0, 75.0);
+        let track_b = queued_cue_snapshot(120.0, 180.0, 125.0);
+        let track_a_id = snapshot_track_identity(&track_a);
+        let track_b_id = snapshot_track_identity(&track_b);
+        assert_ne!(track_a_id, track_b_id);
+
+        // Command queued while A was current, consumed after playback reached B.
+        let command = PlatformCommand::SetPositionForTrackMicros {
+            track_id: track_a_id,
+            position_micros: 12_500_000,
+        };
+        let PlatformCommand::SetPositionForTrackMicros {
+            track_id,
+            position_micros,
+        } = command
+        else {
+            unreachable!();
+        };
+        assert_eq!(
+            track_position_relative_secs(&track_b, track_id, position_micros),
+            None
+        );
+        assert_eq!(
+            track_position_relative_secs(&track_a, track_id, position_micros),
+            Some(12.5)
+        );
+    }
+
+    #[test]
+    fn track_scoped_set_position_applies_to_matching_and_ordinary_tracks() {
+        let ordinary = PlayerSnapshot {
+            source: Some(MediaSource::Uri("https://example.com/song.flac".into())),
+            title: "Ordinary Song".into(),
+            position: 10.0,
+            duration: 200.0,
+            ..PlayerSnapshot::default()
+        };
+        let ordinary_id = snapshot_track_identity(&ordinary);
+        assert_eq!(
+            track_position_relative_secs(&ordinary, ordinary_id, 42_000_000),
+            Some(42.0)
+        );
+
+        let cue = queued_cue_snapshot(60.0, 120.0, 75.0);
+        let cue_id = snapshot_track_identity(&cue);
+        assert_eq!(
+            track_position_relative_secs(&cue, cue_id, 7_500_000),
+            Some(7.5)
+        );
+
+        let mut changed_title = cue.clone();
+        changed_title.title = "Other Title".into();
+        assert_eq!(
+            track_position_relative_secs(&changed_title, cue_id, 7_500_000),
+            None
         );
     }
 }

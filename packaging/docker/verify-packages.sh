@@ -67,16 +67,38 @@ if [ -n "$APPIMAGE" ]; then
         cd "$WORK"
         "$APPIMAGE" --appimage-extract >/dev/null
     )
-    LIBS="$WORK/squashfs-root/usr/lib/lumina-player"
-    echo "Bundled libraries: $(find "$LIBS" -maxdepth 1 -type f | wc -l)"
-    if find "$LIBS" -maxdepth 1 -type f -printf '%f\n' \
-        | grep -Eq '^(libc\.so|libm\.so|libGL\.so|libGLX.*\.so|libEGL.*\.so|libOpenGL\.so|libvulkan.*\.so|libva.*\.so|libdrm.*\.so|ld-linux.*\.so)$'; then
-        echo "error: AppImage bundles forbidden host/driver libraries" >&2
-        find "$LIBS" -maxdepth 1 -type f -printf '%f\n' \
-            | grep -E '^(libc\.so|libm\.so|libGL\.so|libGLX.*\.so|libEGL.*\.so|libOpenGL\.so|libvulkan.*\.so|libva.*\.so|libdrm.*\.so|ld-linux.*\.so)$' >&2
+    APP_ROOT="$WORK/squashfs-root"
+    LIBS="$APP_ROOT/usr/lib/lumina-player"
+    for required in \
+        "$APP_ROOT/usr/share/applications/io.github.ethanffu.LuminaPlayer.desktop" \
+        "$APP_ROOT/usr/share/metainfo/io.github.ethanffu.LuminaPlayer.metainfo.xml" \
+        "$APP_ROOT/usr/share/doc/lumina-player/NOTICE"; do
+        if [ ! -f "$required" ]; then
+            echo "error: AppImage is missing ${required#"$APP_ROOT/"}" >&2
+            fail=1
+        fi
+    done
+    FORBIDDEN_REGEX='^(libc\.so|libm\.so|libGL\.so|libGLX.*\.so|libEGL.*\.so|libOpenGL\.so|libvulkan.*\.so|libva.*\.so|libdrm.*\.so|ld-linux.*\.so|libstdc\+\+\.so|libgcc_s\.so)'
+    # Capture the complete listing first (including symlinks) so pipefail cannot
+    # turn an early grep match into a false negative, and grep without -q so the
+    # producer consumes the entire listing.
+    if ! LIB_ENTRIES="$(find "$LIBS" -mindepth 1 -maxdepth 1 \
+        \( -type f -o -type l \) -printf '%f\n')"; then
+        echo "error: failed to audit bundled libraries in $LIBS" >&2
         fail=1
     else
-        echo "Excludelist check passed: no libc/libGL/libEGL/libvulkan/libva/libdrm bundled"
+        LIB_COUNT=0
+        if [ -n "$LIB_ENTRIES" ]; then
+            LIB_COUNT="$(printf '%s\n' "$LIB_ENTRIES" | wc -l)"
+        fi
+        echo "Bundled libraries: $LIB_COUNT"
+        if FORBIDDEN_MATCHES="$(printf '%s\n' "$LIB_ENTRIES" | grep -E "$FORBIDDEN_REGEX")"; then
+            echo "error: AppImage bundles forbidden host/driver libraries" >&2
+            printf '%s\n' "$FORBIDDEN_MATCHES" >&2
+            fail=1
+        else
+            echo "Excludelist check passed: no libc/libGL/libEGL/libvulkan/libva/libdrm/libstdc++/libgcc_s bundled"
+        fi
     fi
 else
     echo "error: no .AppImage found in $DIST" >&2

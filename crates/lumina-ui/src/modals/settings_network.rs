@@ -9,18 +9,11 @@ pub(crate) fn render_network_tab(
     palette: UiPalette,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
-    let custom_path = settings.ytdl_path_input.read(cx).value().trim().to_string();
-    let configured = if custom_path.is_empty() {
-        None
-    } else {
-        Some(PathBuf::from(custom_path))
-    };
-    let detected = detect_ytdl_binary(configured.as_deref());
-    let status_text = match &detected {
+    let status_text = match settings.ytdl_binary.as_ref() {
         Some(path) => locale.fmt(Key::SettingsYtdlDetected, &[&path.display().to_string()]),
         None => i18n::translate(locale, Key::SettingsYtdlNotFound).to_string(),
     };
-    let status_color = if detected.is_some() {
+    let status_color = if settings.ytdl_binary.is_some() {
         hsla(0.42, 0.85, 0.62, 1.0)
     } else {
         DANGER
@@ -145,14 +138,27 @@ pub(crate) fn render_network_tab(
                         ),
                 )
                 .child(
-                    Switch::new("settings-ytdl-enabled")
-                        .checked(settings.ytdl_enabled)
-                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                            if let Some(Modal::Settings(settings)) = &mut this.modal {
-                                settings.ytdl_enabled = *checked;
-                            }
-                            cx.notify();
-                        })),
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(TEXT_MUTED)
+                                .child(i18n::translate(locale, Key::SettingsYtdlEnable)),
+                        )
+                        .child(
+                            Switch::new("settings-ytdl-enabled")
+                                .checked(settings.ytdl_enabled)
+                                .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                    if let Some(Modal::Settings(settings)) = &mut this.modal {
+                                        settings.ytdl_enabled = *checked;
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
                 ),
         )
         .child(input_row(

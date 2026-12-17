@@ -17,7 +17,7 @@ use lumina_core::{
 };
 use smallvec::SmallVec;
 
-use crate::i18n::{Key, Locale, translate};
+use crate::i18n::{self, Key, Locale, translate};
 use crate::lyrics_bar;
 use crate::theme::UiPalette;
 // --- Audio Visuals, Tags & Groups ---
@@ -84,7 +84,6 @@ pub struct AudioViewProps<'a> {
     pub snapshot: &'a PlayerSnapshot,
     pub lyrics: Option<&'a Lyrics>,
     pub show_lyrics: bool,
-    pub active_lyric_index: Option<usize>,
     pub lyrics_scroll: &'a ScrollHandle,
     pub on_seek_lyric: Option<LyricSeekCallback>,
     pub on_toggle_lyrics: Option<AudioCallback>,
@@ -103,15 +102,13 @@ pub struct AudioViewProps<'a> {
 }
 
 // --- Audiophile Engine ---
-fn replaygain_badge(snapshot: &PlayerSnapshot) -> Option<String> {
+fn replaygain_badge(snapshot: &PlayerSnapshot, locale: Locale) -> Option<String> {
     if snapshot.replaygain_mode == lumina_core::ReplayGainMode::Off {
         return None;
     }
-    Some(format!(
-        "RG {} ({:+.1} dB)",
-        snapshot.replaygain_mode.label(),
-        snapshot.replaygain_preamp_db
-    ))
+    let mode = i18n::replaygain_label(locale, snapshot.replaygain_mode);
+    let preamp = format!("{:+.1} dB", snapshot.replaygain_preamp_db);
+    Some(locale.fmt(Key::ReplayGainBadge, &[mode, &preamp]))
 }
 
 fn badge(label: impl Into<SharedString>) -> AnyElement {
@@ -207,6 +204,11 @@ fn status_row(snapshot: &PlayerSnapshot, locale: Locale) -> AnyElement {
             el.child(translate(locale, Key::PausedResumeHint))
         })
         .into_any_element()
+}
+
+/// Hide the lyrics toggle when the track has no lyrics to show or hide.
+fn show_lyrics_toggle(lyrics: Option<&Lyrics>) -> bool {
+    lyrics.is_some()
 }
 
 fn toggle_lyrics_button(
@@ -334,8 +336,52 @@ fn edit_tags_button(
     )
 }
 
+/// Track-relative active lyric index for the current snapshot.
+pub(crate) fn active_lyric_index(
+    lyrics: Option<&Lyrics>,
+    snapshot: &PlayerSnapshot,
+) -> Option<usize> {
+    lyrics.and_then(|lyrics| lyrics.active_index(snapshot.display_position()))
+}
+
+/// Prefer the range-specific CUE track title over backing-file tags, while
+/// ordinary files keep using embedded metadata before the snapshot title.
+fn preferred_audio_view_title(
+    snapshot: &PlayerSnapshot,
+    metadata_title: Option<&str>,
+) -> Option<String> {
+    let snapshot_title = snapshot.title.trim();
+    if snapshot.has_track_range() && !snapshot_title.is_empty() {
+        return Some(snapshot.title.clone());
+    }
+    metadata_title
+        .filter(|title| !title.trim().is_empty())
+        .map(str::to_string)
+        .or_else(|| (!snapshot_title.is_empty()).then(|| snapshot.title.clone()))
+}
+
+fn resolved_audio_view_tags(
+    snapshot: &PlayerSnapshot,
+    metadata: Option<&AudioMetadata>,
+) -> (Option<String>, Option<String>) {
+    let clean = |value: Option<&str>| {
+        value
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    let backend = snapshot.metadata.as_ref();
+    (
+        clean(metadata.and_then(|meta| meta.artist.as_deref()))
+            .or_else(|| clean(backend.and_then(|meta| meta.artist.as_deref()))),
+        clean(metadata.and_then(|meta| meta.album.as_deref()))
+            .or_else(|| clean(backend.and_then(|meta| meta.album.as_deref()))),
+    )
+}
+
 fn render_lyrics_pane(props: &AudioViewProps<'_>) -> AnyElement {
     let lyrics = props.lyrics.expect("lyrics pane requires lyrics");
+    let active_lyric_index = active_lyric_index(Some(lyrics), props.snapshot);
     let mut container = div()
         .id("audio-lyrics-scroll")
         .flex()
@@ -351,7 +397,7 @@ fn render_lyrics_pane(props: &AudioViewProps<'_>) -> AnyElement {
         .px(px(6.))
         .py(px(8.));
     for (index, line) in lyrics.lines.iter().enumerate() {
-        let is_active = props.active_lyric_index == Some(index);
+        let is_active = active_lyric_index == Some(index);
         let clickable = lyrics.synced && props.on_seek_lyric.is_some();
         let text_color = if is_active {
             hsla(0.0, 0.0, 1.0, 1.0)
@@ -424,17 +470,9 @@ pub fn render_audio_view(props: AudioViewProps<'_>) -> AnyElement {
         .filter(|stem| !stem.is_empty())
         .unwrap_or_else(|| source_name.clone());
 
-    let title = metadata
-        .and_then(|m| m.title.clone())
-        .filter(|t| !t.trim().is_empty())
-        .unwrap_or_else(|| snapshot.title.clone());
-    let title = if title.trim().is_empty() {
-        fallback_title
-    } else {
-        title
-    };
-    let artist = metadata.and_then(|m| m.artist.clone());
-    let album = metadata.and_then(|m| m.album.clone());
+    let title = preferred_audio_view_title(snapshot, metadata.and_then(|m| m.title.as_deref()))
+        .unwrap_or(fallback_title);
+    let (artist, album) = resolved_audio_view_tags(snapshot, metadata);
     let album_artist = metadata.and_then(|m| m.album_artist.clone());
     let subtitle_line = match (&artist, &album) {
         (Some(artist), Some(album)) => format!("{artist} · {album}"),
@@ -453,22 +491,26 @@ pub fn render_audio_view(props: AudioViewProps<'_>) -> AnyElement {
     {
         badges.push(translate(props.locale, Key::Audio).to_string());
     }
-    if let Some(replaygain) = replaygain_badge(snapshot) {
+    if let Some(replaygain) = replaygain_badge(snapshot, props.locale) {
         badges.push(replaygain);
     }
-    if snapshot.duration > 0.0 {
-        badges.push(format_duration(snapshot.duration));
+    if snapshot.display_duration() > 0.0 {
+        badges.push(format_duration(snapshot.display_duration()));
     }
 
     let lyrics_visible = props.lyrics.is_some() && props.show_lyrics;
     let art_size = if lyrics_visible { 220.0 } else { 280.0 };
     let artwork_el = artwork_element(props.artwork, metadata, art_size, props.palette);
-    let toggle = toggle_lyrics_button(
-        props.show_lyrics,
-        props.on_toggle_lyrics.clone(),
-        props.palette,
-        props.locale,
-    );
+    let toggle = show_lyrics_toggle(props.lyrics)
+        .then(|| {
+            toggle_lyrics_button(
+                props.show_lyrics,
+                props.on_toggle_lyrics.clone(),
+                props.palette,
+                props.locale,
+            )
+        })
+        .flatten();
     let favorite = favorite_button(
         snapshot.is_favorite,
         props.on_toggle_favorite.clone(),
@@ -721,6 +763,156 @@ mod tests {
             mime: None,
         };
         assert!(decode_artwork(&artwork).is_none());
+    }
+
+    #[test]
+    fn lyrics_toggle_is_hidden_without_loaded_lyrics() {
+        assert!(!show_lyrics_toggle(None));
+        let lyrics = Lyrics {
+            lines: Vec::new(),
+            offset_secs: 0.0,
+            synced: false,
+            source: lumina_core::LyricsSource::ManualFile,
+            source_path: None,
+        };
+        assert!(show_lyrics_toggle(Some(&lyrics)));
+    }
+
+    #[test]
+    fn lyrics_match_track_relative_position() {
+        let lyrics = Lyrics {
+            lines: vec![
+                lumina_core::LyricLine {
+                    time_secs: 5.0,
+                    text: "first".into(),
+                    translation: None,
+                },
+                lumina_core::LyricLine {
+                    time_secs: 20.0,
+                    text: "second".into(),
+                    translation: None,
+                },
+                lumina_core::LyricLine {
+                    time_secs: 80.0,
+                    text: "late".into(),
+                    translation: None,
+                },
+            ],
+            offset_secs: 0.0,
+            synced: true,
+            source: lumina_core::LyricsSource::SidecarFile,
+            source_path: None,
+        };
+        let snapshot = PlayerSnapshot {
+            position: 85.0,
+            duration: 240.0,
+            track_range_start: Some(60.0),
+            track_range_end: Some(120.0),
+            ..PlayerSnapshot::default()
+        };
+        // Absolute position 85s would match the 80s line; the track-relative
+        // position 25s must match the 20s line.
+        assert_eq!(active_lyric_index(Some(&lyrics), &snapshot), Some(1));
+        assert_eq!(snapshot.display_duration(), 60.0);
+
+        let earlier = PlayerSnapshot {
+            position: 65.0,
+            ..snapshot.clone()
+        };
+        assert_eq!(active_lyric_index(Some(&lyrics), &earlier), Some(0));
+
+        let mut unsynced = lyrics.clone();
+        unsynced.synced = false;
+        assert_eq!(active_lyric_index(Some(&unsynced), &snapshot), None);
+        assert_eq!(active_lyric_index(None, &snapshot), None);
+    }
+
+    #[test]
+    fn ranged_audio_view_title_prefers_cue_track_title() {
+        let ranged = PlayerSnapshot {
+            title: "Track Two".into(),
+            track_range_start: Some(60.0),
+            track_range_end: Some(120.0),
+            ..PlayerSnapshot::default()
+        };
+        assert_eq!(
+            preferred_audio_view_title(&ranged, Some("Backing Album")),
+            Some("Track Two".to_string())
+        );
+        let ranged_without_title = PlayerSnapshot {
+            title: "   ".into(),
+            ..ranged.clone()
+        };
+        assert_eq!(
+            preferred_audio_view_title(&ranged_without_title, Some("Backing Album")),
+            Some("Backing Album".to_string())
+        );
+
+        let ordinary = PlayerSnapshot {
+            title: "Snapshot Title".into(),
+            ..PlayerSnapshot::default()
+        };
+        assert_eq!(
+            preferred_audio_view_title(&ordinary, Some("Tagged Title")),
+            Some("Tagged Title".to_string())
+        );
+        assert_eq!(
+            preferred_audio_view_title(&ordinary, None),
+            Some("Snapshot Title".to_string())
+        );
+        assert_eq!(
+            preferred_audio_view_title(&PlayerSnapshot::default(), None),
+            None
+        );
+    }
+
+    #[test]
+    fn replaygain_badge_uses_localized_mode_label() {
+        let snapshot = PlayerSnapshot {
+            replaygain_mode: lumina_core::ReplayGainMode::Track,
+            replaygain_preamp_db: 3.5,
+            ..PlayerSnapshot::default()
+        };
+        assert_eq!(
+            replaygain_badge(&snapshot, Locale::En),
+            Some("RG Track (+3.5 dB)".to_string())
+        );
+        let zh = replaygain_badge(&snapshot, Locale::ZhCn).unwrap();
+        assert!(zh.contains("单曲"), "{zh}");
+        let album = PlayerSnapshot {
+            replaygain_mode: lumina_core::ReplayGainMode::Album,
+            ..PlayerSnapshot::default()
+        };
+        assert!(
+            replaygain_badge(&album, Locale::ZhCn)
+                .unwrap()
+                .contains("专辑")
+        );
+        let off = PlayerSnapshot::default();
+        assert_eq!(replaygain_badge(&off, Locale::En), None);
+    }
+
+    #[test]
+    fn audio_view_tags_fall_back_to_stream_metadata_and_clear_when_absent() {
+        let mut snapshot = PlayerSnapshot {
+            metadata: Some(lumina_core::MediaMetadata {
+                title: "Live Song".into(),
+                artist: Some("Stream Artist".into()),
+                album: Some("Stream Album".into()),
+                ..lumina_core::MediaMetadata::default()
+            }),
+            ..PlayerSnapshot::default()
+        };
+        assert_eq!(
+            resolved_audio_view_tags(&snapshot, None),
+            (
+                Some("Stream Artist".to_string()),
+                Some("Stream Album".to_string())
+            )
+        );
+        snapshot.metadata.as_mut().unwrap().artist = None;
+        snapshot.metadata.as_mut().unwrap().album = Some("  ".into());
+        assert_eq!(resolved_audio_view_tags(&snapshot, None), (None, None));
     }
 
     #[test]

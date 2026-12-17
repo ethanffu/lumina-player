@@ -7,6 +7,7 @@
 //! Nothing in this module knows about GPUI, libmpv or D-Bus.
 
 mod controller;
+mod osd;
 mod player_state;
 mod snapshot;
 
@@ -14,6 +15,7 @@ mod snapshot;
 mod tests;
 
 pub use controller::{ControllerEvent, PlaybackController};
+pub use osd::OsdMessage;
 pub use player_state::{PlayerState, StateEffect};
 pub use snapshot::{
     GlobalSearchHit, GlobalSearchKind, PlayerSnapshot, SleepTimerAction, SleepTimerMode,

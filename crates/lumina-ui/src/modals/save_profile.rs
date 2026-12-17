@@ -4,6 +4,7 @@ use super::*;
 
 pub(crate) struct SaveProfileModal {
     pub input: Entity<InputState>,
+    pub return_to_settings: Option<Box<SettingsModal>>,
     pub _subscription: Subscription,
 }
 
@@ -19,6 +20,7 @@ pub(crate) fn render_save_profile(
         .snapshot()
         .active_profile
         .clone()
+        .map(|name| i18n::profile_name_label(locale, &name))
         .unwrap_or_else(|| i18n::translate(locale, Key::ProfileOff).to_string());
     let body = div()
         .px(px(18.))
@@ -90,6 +92,13 @@ impl PlayerView {
     pub(crate) fn open_save_profile_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_menu = None;
         self.context_menu = None;
+        let return_to_settings = match self.modal.take() {
+            Some(Modal::Settings(settings)) => Some(settings),
+            other => {
+                self.modal = other;
+                None
+            }
+        };
         let locale = self.locale;
         let placeholder = i18n::translate(locale, Key::SaveProfilePlaceholder);
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
@@ -106,6 +115,7 @@ impl PlayerView {
         );
         self.modal = Some(Modal::SaveProfile(SaveProfileModal {
             input: input.clone(),
+            return_to_settings,
             _subscription: subscription,
         }));
         input.update(cx, |state, cx| state.focus(window, cx));
@@ -125,8 +135,72 @@ impl PlayerView {
             cx.notify();
             return;
         }
+        let return_to_settings = match self.modal.as_mut() {
+            Some(Modal::SaveProfile(modal)) => modal.return_to_settings.take(),
+            _ => None,
+        };
+        if let Some(mut settings) = return_to_settings {
+            let profile_name = name.trim().to_string();
+            let events = self
+                .controller
+                .capture_current_as_profile(profile_name.clone());
+            if let Some(profile) = self
+                .controller
+                .config()
+                .profiles
+                .iter()
+                .find(|profile| profile.name.eq_ignore_ascii_case(&profile_name))
+                .cloned()
+            {
+                upsert_profile(&mut settings.profiles, profile);
+            }
+            self.modal = Some(Modal::Settings(settings));
+            window.focus(&self.modal_focus_handle, cx);
+            self.apply_and_show(events, cx);
+            return;
+        }
         self.close_modal(window, cx);
         let events = self.controller.capture_current_as_profile(name);
         self.apply_and_show(events, cx);
+    }
+}
+
+pub(crate) fn upsert_profile(
+    profiles: &mut Vec<lumina_core::PlaybackProfile>,
+    profile: lumina_core::PlaybackProfile,
+) {
+    if let Some(existing) = profiles
+        .iter_mut()
+        .find(|candidate| candidate.name.eq_ignore_ascii_case(&profile.name))
+    {
+        *existing = profile;
+    } else {
+        profiles.push(profile);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profile_draft_upsert_replaces_case_insensitively_without_dropping_others() {
+        let mut profiles = vec![lumina_core::PlaybackProfile::new(
+            "Anime",
+            Default::default(),
+            Default::default(),
+        )];
+        upsert_profile(
+            &mut profiles,
+            lumina_core::PlaybackProfile::new("anime", Default::default(), Default::default()),
+        );
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0].name, "anime");
+        upsert_profile(
+            &mut profiles,
+            lumina_core::PlaybackProfile::new("Custom", Default::default(), Default::default()),
+        );
+        assert_eq!(profiles.len(), 2);
+        assert!(profiles.iter().any(|profile| profile.name == "Custom"));
     }
 }

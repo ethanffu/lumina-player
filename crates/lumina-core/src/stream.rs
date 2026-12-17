@@ -193,21 +193,56 @@ pub fn build_mpv_http_headers(network: &NetworkConfig) -> Vec<String> {
         .collect()
 }
 
-fn escape_raw_option(value: &str) -> String {
-    let mut escaped = String::with_capacity(value.len());
-    for ch in value.chars() {
-        match ch {
-            '\\' => escaped.push_str("\\\\"),
-            ',' => escaped.push_str("\\,"),
-            '\r' | '\n' => escaped.push(' '),
-            other => escaped.push(other),
-        }
+/// Encode one value for libmpv's `ytdl-raw-options` key/value list using
+/// mpv's `%<byte-length>%<value>` length-prefix syntax. The option uses the
+/// same parser as `script-opts`, which does not unescape backslashes, so a
+/// byte-length prefix is the only lossless way to preserve commas, equals
+/// signs, percent signs, and backslashes.
+fn encode_raw_option_value(value: &str) -> String {
+    let sanitized: String = value
+        .chars()
+        .map(|ch| match ch {
+            '\r' | '\n' => ' ',
+            other => other,
+        })
+        .collect();
+    format!("%{}%{}", sanitized.len(), sanitized)
+}
+
+fn valid_ytdl_headers(network: &NetworkConfig) -> Vec<String> {
+    build_mpv_http_headers(network)
+}
+
+/// Build yt-dlp config file lines carrying every valid custom HTTP header.
+/// yt-dlp accepts `--add-headers` multiple times, whereas libmpv's
+/// `ytdl-raw-options` is parsed into a map and cannot hold duplicate
+/// `add-headers` keys.
+pub fn build_ytdl_headers_config(network: &NetworkConfig) -> String {
+    let mut content = String::new();
+    for header in valid_ytdl_headers(network) {
+        let escaped = header.replace('\\', "\\\\").replace('"', "\\\"");
+        content.push_str("--add-headers \"");
+        content.push_str(&escaped);
+        content.push_str("\"\n");
     }
-    escaped
+    content
 }
 
 /// Encode proxy/User-Agent/Referer/headers for libmpv's `ytdl-raw-options`.
+///
+/// Multiple custom headers cannot share the single `add-headers` key of the
+/// libmpv map; callers with more than one header pass a generated yt-dlp
+/// config file path to [`build_ytdl_raw_options_with_headers_config`].
 pub fn build_ytdl_raw_options(network: &NetworkConfig) -> String {
+    build_ytdl_raw_options_with_headers_config(network, None)
+}
+
+/// Encode proxy/User-Agent/Referer/headers for libmpv's `ytdl-raw-options`,
+/// optionally pointing yt-dlp at a config file for multiple custom headers.
+pub fn build_ytdl_raw_options_with_headers_config(
+    network: &NetworkConfig,
+    headers_config: Option<&Path>,
+) -> String {
     let mut parts: Vec<String> = Vec::new();
     if let Some(proxy) = network
         .proxy
@@ -215,7 +250,7 @@ pub fn build_ytdl_raw_options(network: &NetworkConfig) -> String {
         .map(str::trim)
         .filter(|v| valid_network_option_value(v))
     {
-        parts.push(format!("proxy={}", escape_raw_option(proxy)));
+        parts.push(format!("proxy={}", encode_raw_option_value(proxy)));
     }
     if let Some(user_agent) = network
         .user_agent
@@ -223,7 +258,10 @@ pub fn build_ytdl_raw_options(network: &NetworkConfig) -> String {
         .map(str::trim)
         .filter(|v| valid_network_option_value(v))
     {
-        parts.push(format!("user-agent={}", escape_raw_option(user_agent)));
+        parts.push(format!(
+            "user-agent={}",
+            encode_raw_option_value(user_agent)
+        ));
     }
     if let Some(referrer) = network
         .referrer
@@ -231,14 +269,19 @@ pub fn build_ytdl_raw_options(network: &NetworkConfig) -> String {
         .map(str::trim)
         .filter(|v| valid_network_option_value(v))
     {
-        parts.push(format!("referer={}", escape_raw_option(referrer)));
+        parts.push(format!("referer={}", encode_raw_option_value(referrer)));
     }
-    for (name, value) in &network.headers {
-        if !valid_header_name(name) || !valid_network_option_value(value) {
-            continue;
+    let headers = valid_ytdl_headers(network);
+    if headers.len() > 1 {
+        if let Some(path) = headers_config {
+            let path = path.to_string_lossy();
+            parts.push(format!(
+                "config-locations={}",
+                encode_raw_option_value(&path)
+            ));
         }
-        let header = format!("{name}: {}", value.trim());
-        parts.push(format!("add-headers={}", escape_raw_option(&header)));
+    } else if let Some(header) = headers.first() {
+        parts.push(format!("add-headers={}", encode_raw_option_value(header)));
     }
     parts.join(",")
 }
@@ -503,30 +546,64 @@ mod tests {
     }
 
     #[test]
-    fn ytdl_raw_options_escape_values() {
+    fn ytdl_raw_options_encode_values_with_length_prefix() {
+        let proxy = "http://user:pass@127.0.0.1:8080/a,b?x=1&y=2%20\\tail";
+        let user_agent = "Lumina,Agent\\1=v%";
+        let referrer = "https://example.com/a,b?q=1%2C\\x";
         let mut network = NetworkConfig {
-            proxy: Some("http://user:pass@127.0.0.1:8080".into()),
-            user_agent: Some("Lumina,Agent\\1".into()),
-            referrer: Some("https://example.com/a,b".into()),
+            proxy: Some(proxy.into()),
+            user_agent: Some(user_agent.into()),
+            referrer: Some(referrer.into()),
             ..NetworkConfig::default()
         };
-        network.headers.insert("X-Token".into(), "one,two".into());
+        network
+            .headers
+            .insert("X-Token".into(), "one,two=3%\\4".into());
         let raw = build_ytdl_raw_options(&network);
-        assert!(raw.contains("proxy=http://user:pass@127.0.0.1:8080"));
-        assert!(raw.contains("user-agent=Lumina\\,Agent\\\\1"));
-        assert!(raw.contains("referer=https://example.com/a\\,b"));
-        assert!(raw.contains("add-headers=X-Token: one\\,two"));
-        assert_eq!(raw.matches(',').count(), 3 + 3); // separators + escaped commas
+        assert!(raw.contains(&format!("proxy=%{}%{}", proxy.len(), proxy)));
+        assert!(raw.contains(&format!("user-agent=%{}%{}", user_agent.len(), user_agent)));
+        assert!(raw.contains(&format!("referer=%{}%{}", referrer.len(), referrer)));
+        let header = "X-Token: one,two=3%\\4";
+        assert!(raw.contains(&format!("add-headers=%{}%{}", header.len(), header)));
+        // None of the raw values use backslash escaping anymore.
+        assert!(!raw.contains("\\,"));
         let headers = build_mpv_http_headers(&network);
-        assert_eq!(headers, vec!["X-Token: one,two"]);
+        assert_eq!(headers, vec![header]);
         assert!(build_ytdl_raw_options(&NetworkConfig::default()).is_empty());
     }
 
     #[test]
-    fn network_headers_and_options_reject_control_chars_and_blank_values() {
+    fn ytdl_multiple_headers_use_config_file_without_key_collision() {
+        let mut network = NetworkConfig {
+            proxy: Some("http://127.0.0.1:8080".into()),
+            ..NetworkConfig::default()
+        };
+        network
+            .headers
+            .insert("Authorization".into(), "Bearer a,b\\c".into());
+        network.headers.insert("X-Trace".into(), "3%4=5".into());
+        let config = build_ytdl_headers_config(&network);
+        assert!(config.contains("--add-headers \"Authorization: Bearer a,b\\\\c\""));
+        assert!(config.contains("--add-headers \"X-Trace: 3%4=5\""));
+        assert_eq!(config.lines().count(), 2);
+
+        let path = Path::new("/tmp/lumina headers.conf");
+        let raw = build_ytdl_raw_options_with_headers_config(&network, Some(path));
+        let path_string = path.to_string_lossy();
+        assert!(raw.contains(&format!(
+            "config-locations=%{}%{}",
+            path_string.len(),
+            path_string
+        )));
+        assert!(!raw.contains("add-headers="));
+        assert_eq!(raw.matches("config-locations=").count(), 1);
+    }
+
+    #[test]
+    fn ytdl_raw_option_sanitizes_newlines_and_rejects_unsafe_values() {
         let mut network = NetworkConfig {
             proxy: Some("http://127.0.0.1:8080\r\nX-Injected: yes".into()),
-            user_agent: Some("Bad\nAgent".into()),
+            user_agent: Some("Safe Agent".into()),
             referrer: Some("https://ref\0evil".into()),
             ..NetworkConfig::default()
         };
@@ -537,9 +614,10 @@ mod tests {
         network.headers.insert("X-Blank".into(), "   ".into());
         assert_eq!(build_mpv_http_headers(&network), vec!["X-Good: ok"]);
         let raw = build_ytdl_raw_options(&network);
-        assert_eq!(raw, "add-headers=X-Good: ok");
+        assert_eq!(raw, "user-agent=%10%Safe Agent,add-headers=%10%X-Good: ok");
         assert!(!raw.contains("Injected"));
         assert!(!raw.contains("Bad"));
+        assert!(!raw.contains("\\0"));
     }
 
     #[test]

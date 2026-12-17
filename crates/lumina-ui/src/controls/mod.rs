@@ -129,6 +129,35 @@ fn rgb(hex: u32) -> gpui::Rgba {
     gpui::rgb(hex)
 }
 
+/// OpenType `tnum` features so changing time labels keep a stable width.
+pub(crate) fn tabular_figures() -> gpui::FontFeatures {
+    gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".to_string(), 1)]))
+}
+
+/// Localized tooltip label plus the active keybinding chord, when bound.
+/// `bindings` is resolved once per render to avoid rebuilding the full map
+/// for every tooltip.
+pub(crate) fn tooltip_text(
+    locale: crate::i18n::Locale,
+    bindings: &std::collections::BTreeMap<String, String>,
+    key: crate::i18n::Key,
+    action: Option<&str>,
+) -> String {
+    let label = crate::i18n::translate(locale, key);
+    crate::keymap::tooltip_with_shortcut_from_bindings(label, bindings, action)
+}
+
+/// Attach a hover tooltip using the shared gpui-component tooltip view.
+pub(crate) fn with_tooltip(
+    el: gpui::Stateful<Div>,
+    text: impl Into<String>,
+) -> gpui::Stateful<Div> {
+    let text = text.into();
+    el.tooltip(move |window, cx| {
+        gpui_component::tooltip::Tooltip::new(text.clone()).build(window, cx)
+    })
+}
+
 mod hud;
 mod menus;
 mod title_bar;

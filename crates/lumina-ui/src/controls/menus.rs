@@ -2,15 +2,16 @@ use std::time::Instant;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, FontWeight, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, hsla, px,
+    AnyElement, ClickEvent, Context, Div, FontWeight, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, StatefulInteractiveElement, Styled, Window, div, hsla, px,
 };
 use gpui_component::switch::Switch;
 use gpui_kit_assets::IconName;
 use lumina_core::{
-    AspectRatio, AudioChannelMix, AudioEqPreset, AudioNormalization, DeinterlaceMode,
-    EQ_BAND_FREQS, GaplessAudioMode, HwDecMode, ReplayGainMode, ScreenshotMode, SleepTimerAction,
-    SleepTimerMode, ToneMappingMode, VIDEO_PAN_STEP, VIDEO_ZOOM_STEP,
+    AspectRatio, AudioChannelMix, AudioEqPreset, AudioNormalization, BookmarkExportFormat,
+    DeinterlaceMode, EQ_BAND_FREQS, GaplessAudioMode, HwDecMode, MediaSource, PlaybackStatus,
+    PlayerSnapshot, ReplayGainMode, ScreenshotMode, SleepTimerAction, SleepTimerMode,
+    StreamQuality, ToneMappingMode, VIDEO_PAN_STEP, VIDEO_ZOOM_STEP,
     backend::{AUDIO_DELAY_STEP_SECS, CROSSFADE_STEP_SECS, SPEED_PRESETS},
     format_duration, format_speed,
 };
@@ -97,6 +98,17 @@ fn small_pill(id: impl Into<gpui::ElementId>, label: &'static str) -> gpui::Stat
 
 fn eq_preset_label(locale: crate::i18n::Locale, preset: AudioEqPreset) -> &'static str {
     i18n::eq_preset_label(locale, preset)
+}
+
+const DANMAKU_MENU_HEADER: Key = Key::Danmaku;
+
+fn sleep_timer_can_extend(mode: SleepTimerMode) -> bool {
+    matches!(mode, SleepTimerMode::Duration { .. })
+}
+
+fn stream_quality_selector_visible(snapshot: &PlayerSnapshot) -> bool {
+    matches!(snapshot.source, Some(MediaSource::Uri(_)))
+        && snapshot.status != PlaybackStatus::Stopped
 }
 
 /// Render the currently open popup menu (speed / audio / subtitles), anchored
@@ -404,7 +416,11 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                         .rounded_md()
                         .text_size(px(11.5))
                         .text_color(TEXT)
-                        .child(div().flex_1().child(format!("{} Hz", freq as u32)))
+                        .child(
+                            div().flex_1().child(
+                                locale.fmt(Key::AudioDelayUnit, &[&(freq as u32).to_string()]),
+                            ),
+                        )
                         .child(small_pill(("audio-eq-band-minus", band), "−").on_click(
                             cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
@@ -543,10 +559,10 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                             false,
                             palette,
                         )
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
-                            let events = this.controller.save_custom_eq_preset("");
-                            this.apply_and_show(events, cx);
+                            this.open_menu = None;
+                            this.open_save_eq_preset_modal(window, cx);
                         })),
                     )
                     .into_any_element(),
@@ -1051,14 +1067,14 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
             // --- Subtitle Study Tools ---
             rows.push(menu_header(i18n::translate(locale, Key::SubtitleEncoding)));
             let current_codepage = lumina_core::normalize_codepage(&config.subtitles.codepage);
-            for (index, (label, value)) in lumina_core::SUBTITLE_CODEPAGE_OPTIONS
+            for (index, (_, value)) in lumina_core::SUBTITLE_CODEPAGE_OPTIONS
                 .iter()
                 .copied()
                 .enumerate()
             {
                 rows.push(menu_row(
                     ("sub-codepage-option", index),
-                    label.to_string(),
+                    i18n::subtitle_codepage_label(locale, value),
                     current_codepage == value,
                     cx,
                     move |this, _window, cx| {
@@ -1080,7 +1096,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     cx,
                     |this, _window, cx| {
                         this.open_menu = None;
-                        let events = this.controller.save_subtitle_delay_to_srt();
+                        let events = this.controller.save_subtitle_delay_to_file();
                         this.apply_and_show(events, cx);
                     },
                     palette,
@@ -1112,7 +1128,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
             ));
 
             // --- Video Crop, Export & Danmaku ---
-            rows.push(menu_header(i18n::translate(locale, Key::DanmakuOverlay)));
+            rows.push(menu_header(i18n::translate(locale, DANMAKU_MENU_HEADER)));
             rows.push(
                 div()
                     .mx(px(4.))
@@ -1346,6 +1362,32 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     )
                     .into_any_element(),
             );
+            rows.push(menu_header(i18n::translate(locale, Key::ExportBookmarks)));
+            rows.push(
+                div()
+                    .mx(px(4.))
+                    .px(px(8.))
+                    .pb(px(4.))
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(5.))
+                    .children(BookmarkExportFormat::ALL.into_iter().map(|format| {
+                        chip_button(
+                            ("bookmarks-export", format as usize),
+                            i18n::bookmark_export_label(locale, format),
+                            false,
+                            palette,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.export_bookmarks_dialog(format, cx);
+                            },
+                        ))
+                    }))
+                    .into_any_element(),
+            );
             if snapshot.bookmarks.is_empty() {
                 rows.push(
                     div()
@@ -1498,6 +1540,41 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
             let adjustments = snapshot.video_adjustments;
             let geometry_modified = !transform.is_default();
 
+            if stream_quality_selector_visible(&snapshot) {
+                rows.push(menu_header(i18n::translate(locale, Key::StreamQuality)));
+                let current_quality = config.network.ytdl_quality;
+                let quality_chips = StreamQuality::ALL
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, quality)| {
+                        let active = current_quality == quality;
+                        chip_button(
+                            ("video-stream-quality", index),
+                            i18n::quality_label(locale, quality),
+                            active,
+                            palette,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.set_stream_quality(quality);
+                            this.apply_and_show(events, cx);
+                        }))
+                    })
+                    .collect::<Vec<_>>();
+                rows.push(
+                    div()
+                        .mx(px(4.))
+                        .px(px(8.))
+                        .pb(px(4.))
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(4.))
+                        .children(quality_chips)
+                        .into_any_element(),
+                );
+            }
+
             rows.push(menu_header(i18n::translate(locale, Key::Geometry)));
             rows.push(
                 div()
@@ -1577,13 +1654,17 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                 .enumerate()
                 .map(|(index, aspect)| {
                     let active = transform.aspect == aspect;
-                    chip_button(("video-aspect", index), aspect.label(), active, palette).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            let events = this.controller.set_aspect_ratio(aspect);
-                            this.apply_and_show(events, cx);
-                        }),
+                    chip_button(
+                        ("video-aspect", index),
+                        i18n::aspect_ratio_label(locale, aspect),
+                        active,
+                        palette,
                     )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        let events = this.controller.set_aspect_ratio(aspect);
+                        this.apply_and_show(events, cx);
+                    }))
                 })
                 .collect::<Vec<_>>();
             rows.push(
@@ -1977,7 +2058,11 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                         .on_click(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
                             this.open_menu = None;
-                            this.open_settings_modal(window, cx);
+                            this.open_settings_modal_at(
+                                window,
+                                cx,
+                                crate::modals::manage_shaders_settings_tab(),
+                            );
                         })),
                     )
                     .into_any_element(),
@@ -2082,7 +2167,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     format!("{} – {}", format_duration(a), format_duration(b))
                 }
                 (Some(a), None) => format!("A {}", format_duration(a)),
-                _ => i18n::translate(locale, Key::Off).to_string(),
+                _ => i18n::translate(locale, Key::AbStateOff).to_string(),
             };
             rows.push(
                 div()
@@ -2341,7 +2426,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     .into_any_element(),
             );
 
-            rows.push(menu_header(i18n::translate(locale, Key::DanmakuOverlay)));
+            rows.push(menu_header(i18n::translate(locale, DANMAKU_MENU_HEADER)));
             rows.push(
                 div()
                     .mx(px(4.))
@@ -2397,7 +2482,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                 profile_chips.push(
                     chip_button(
                         ("video-profile", index),
-                        profile.name.clone(),
+                        i18n::profile_name_label(locale, &profile.name),
                         selected,
                         palette,
                     )
@@ -2420,6 +2505,17 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     .children(profile_chips)
                     .into_any_element(),
             );
+            if config.profiles.is_empty() {
+                rows.push(
+                    div()
+                        .px(px(12.))
+                        .py(px(3.))
+                        .text_size(px(11.))
+                        .text_color(TEXT_MUTED)
+                        .child(i18n::translate(locale, Key::ProfileNoProfiles))
+                        .into_any_element(),
+                );
+            }
             let cycle_hint = config
                 .keybinding("cycle_profile")
                 .unwrap_or("ctrl-p")
@@ -2520,22 +2616,24 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                                 .flex()
                                 .flex_row()
                                 .gap(px(6.))
-                                .child(
-                                    chip_button(
-                                        "sleep-extend-15",
-                                        i18n::translate(locale, Key::SleepTimerExtend15),
-                                        false,
-                                        palette,
+                                .when(sleep_timer_can_extend(timer.mode), |el| {
+                                    el.child(
+                                        chip_button(
+                                            "sleep-extend-15",
+                                            i18n::translate(locale, Key::SleepTimerExtend15),
+                                            false,
+                                            palette,
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                let events =
+                                                    this.controller.extend_sleep_timer(15 * 60);
+                                                this.apply_and_show(events, cx);
+                                            }),
+                                        ),
                                     )
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            let events =
-                                                this.controller.extend_sleep_timer(15 * 60);
-                                            this.apply_and_show(events, cx);
-                                        },
-                                    )),
-                                )
+                                })
                                 .child(
                                     chip_button(
                                         "sleep-cancel",
@@ -2658,6 +2756,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
     }
 
     let panel = div()
+        .id("hud-menu-panel")
         .absolute()
         .bottom(px(104.))
         .right(px(14.))
@@ -2672,6 +2771,15 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
         .border_color(hsla(0.0, 0.0, 1.0, 0.14))
         .shadow_2xl()
         .on_scroll(|_, _, cx| cx.stop_propagation())
+        .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.stop_propagation()))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
+        )
         .child(
             div()
                 .id("menu-scroll")
@@ -2684,4 +2792,61 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                 .children(rows),
         );
     Some(panel.into_any_element())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sleep_timer_extension_only_applies_to_duration_timers() {
+        assert!(sleep_timer_can_extend(SleepTimerMode::Duration {
+            remaining_secs: 60
+        }));
+        assert!(!sleep_timer_can_extend(SleepTimerMode::EndOfFile));
+        assert!(!sleep_timer_can_extend(SleepTimerMode::Off));
+    }
+
+    #[test]
+    fn danmaku_menu_header_and_settings_label_are_localized() {
+        assert_eq!(DANMAKU_MENU_HEADER, Key::Danmaku);
+        for locale in crate::i18n::Locale::ALL {
+            let menu = i18n::translate(locale, DANMAKU_MENU_HEADER);
+            let overlay = i18n::translate(locale, Key::DanmakuOverlay);
+            assert!(!menu.trim().is_empty());
+            assert!(!overlay.trim().is_empty());
+        }
+        assert_eq!(
+            i18n::translate(crate::i18n::Locale::ZhCn, DANMAKU_MENU_HEADER),
+            "弹幕"
+        );
+    }
+
+    #[test]
+    fn video_stream_quality_selector_only_shows_for_active_uris() {
+        let playing_uri = PlayerSnapshot {
+            source: Some(MediaSource::Uri("https://example.com/live.m3u8".into())),
+            status: PlaybackStatus::Playing,
+            ..PlayerSnapshot::default()
+        };
+        assert!(stream_quality_selector_visible(&playing_uri));
+        let paused_uri = PlayerSnapshot {
+            status: PlaybackStatus::Paused,
+            ..playing_uri.clone()
+        };
+        assert!(stream_quality_selector_visible(&paused_uri));
+        let stopped_uri = PlayerSnapshot {
+            status: PlaybackStatus::Stopped,
+            ..playing_uri.clone()
+        };
+        assert!(!stream_quality_selector_visible(&stopped_uri));
+        let local = PlayerSnapshot {
+            source: Some(MediaSource::LocalPath(std::path::PathBuf::from(
+                "/tmp/movie.mkv",
+            ))),
+            status: PlaybackStatus::Playing,
+            ..PlayerSnapshot::default()
+        };
+        assert!(!stream_quality_selector_visible(&local));
+    }
 }

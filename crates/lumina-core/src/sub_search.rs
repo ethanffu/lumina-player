@@ -5,7 +5,7 @@
 //! only in request headers and are never logged.
 
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -25,6 +25,8 @@ pub const OPENSUBTITLES_REQUEST_TIMEOUT_SECS: u64 = 30;
 const JSON_BODY_LIMIT: u64 = 4 * 1024 * 1024;
 /// Maximum accepted subtitle download size.
 const DOWNLOAD_BODY_LIMIT: u64 = 32 * 1024 * 1024;
+/// Maximum number of HTTP redirects followed while fetching a subtitle file.
+const MAX_DOWNLOAD_REDIRECTS: usize = 5;
 
 /// Search query parameters for OpenSubtitles `/subtitles`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -149,13 +151,30 @@ fn uri_effective_port(uri: &ureq::http::Uri) -> u16 {
         .unwrap_or_else(|| if uri_scheme(uri) == "https" { 443 } else { 80 })
 }
 
-fn ipv4_is_blocked(ip: std::net::Ipv4Addr) -> bool {
+fn ipv4_is_blocked(ip: Ipv4Addr) -> bool {
     ip.is_loopback()
         || ip.is_private()
         || ip.is_link_local()
         || ip.is_unspecified()
         || ip.is_broadcast()
         || ip.is_multicast()
+}
+
+fn ipv6_is_blocked(ip: Ipv6Addr) -> bool {
+    if let Some(mapped) = ip.to_ipv4_mapped() {
+        return ipv4_is_blocked(mapped);
+    }
+    let segments = ip.segments();
+    let unique_local = (segments[0] & 0xfe00) == 0xfc00;
+    let link_local = (segments[0] & 0xffc0) == 0xfe80;
+    ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() || unique_local || link_local
+}
+
+fn ip_addr_is_blocked(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => ipv4_is_blocked(ip),
+        IpAddr::V6(ip) => ipv6_is_blocked(ip),
+    }
 }
 
 fn host_is_blocked(host: &str) -> bool {
@@ -169,25 +188,17 @@ fn host_is_blocked(host: &str) -> bool {
         return true;
     }
     if let Ok(decimal) = lower.parse::<u32>() {
-        return ipv4_is_blocked(std::net::Ipv4Addr::from(decimal));
+        return ipv4_is_blocked(Ipv4Addr::from(decimal));
     }
     match lower.parse::<IpAddr>() {
-        Ok(IpAddr::V4(ip)) => ipv4_is_blocked(ip),
-        Ok(IpAddr::V6(ip)) => {
-            if let Some(mapped) = ip.to_ipv4_mapped() {
-                return ipv4_is_blocked(mapped);
-            }
-            let segments = ip.segments();
-            let unique_local = (segments[0] & 0xfe00) == 0xfc00;
-            let link_local = (segments[0] & 0xffc0) == 0xfe80;
-            ip.is_loopback()
-                || ip.is_unspecified()
-                || ip.is_multicast()
-                || unique_local
-                || link_local
-        }
+        Ok(ip) => ip_addr_is_blocked(ip),
         Err(_) => false,
     }
+}
+
+fn uri_host_trimmed(uri: &ureq::http::Uri) -> Option<&str> {
+    uri.host()
+        .map(|host| host.trim_start_matches('[').trim_end_matches(']'))
 }
 
 fn local_mock_base(uri: &ureq::http::Uri) -> bool {
@@ -241,6 +252,165 @@ pub(crate) fn validate_download_link(base_url: &str, link: &str) -> Result<(), C
         ));
     }
     Ok(())
+}
+
+/// Reject subtitle file downloads whenever the metadata agent's effective proxy
+/// policy would route the request through a proxy. The pinned resolver requires
+/// a direct connection, so silently bypassing an applicable proxy is not safe.
+fn ensure_direct_download_allowed(
+    proxy: Option<&ureq::Proxy>,
+    target_uri: &ureq::http::Uri,
+) -> Result<(), CoreError> {
+    if proxy.is_some_and(|proxy| !proxy.is_no_proxy(target_uri)) {
+        return Err(CoreError::Config(
+            "OpenSubtitles subtitle downloads require a direct connection to validate and pin DNS results, but an active proxy applies to the download host; add the download host to NO_PROXY or disable the proxy to allow subtitle downloads."
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Validate a download target and its proxy policy before any DNS lookup or
+/// direct connection is attempted for this hop.
+fn validate_download_target(
+    base_url: &str,
+    target_url: &str,
+    proxy: Option<&ureq::Proxy>,
+) -> Result<ureq::http::Uri, CoreError> {
+    validate_download_link(base_url, target_url)?;
+    let target_uri = parse_absolute_http_uri(target_url)?;
+    ensure_direct_download_allowed(proxy, &target_uri)?;
+    Ok(target_uri)
+}
+
+/// Ensure every resolved socket address is acceptable for a subtitle download.
+fn validate_resolved_addresses(addrs: &[SocketAddr], allow_local: bool) -> Result<(), CoreError> {
+    if addrs.is_empty() {
+        return Err(CoreError::Backend(
+            "OpenSubtitles download host resolved to no addresses".to_string(),
+        ));
+    }
+    for addr in addrs {
+        let ip = addr.ip();
+        let allowed = if allow_local {
+            ip.is_loopback()
+        } else {
+            !ip_addr_is_blocked(ip)
+        };
+        if !allowed {
+            return Err(CoreError::InvalidInput(
+                "OpenSubtitles download host resolves to a private or local address".to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Resolve a download target and validate every returned address before any
+/// connection is attempted.
+fn resolve_download_addresses(
+    uri: &ureq::http::Uri,
+    allow_local: bool,
+) -> Result<Vec<SocketAddr>, CoreError> {
+    let host = uri_host_trimmed(uri).ok_or_else(|| {
+        CoreError::InvalidInput("OpenSubtitles download URL has no host".to_string())
+    })?;
+    let port = uri_effective_port(uri);
+    let addrs = if let Ok(ip) = host.parse::<IpAddr>() {
+        vec![SocketAddr::new(ip, port)]
+    } else {
+        use std::net::ToSocketAddrs;
+        (host, port)
+            .to_socket_addrs()
+            .map_err(|err| {
+                CoreError::Backend(format!(
+                    "OpenSubtitles download host resolution failed: {err}"
+                ))
+            })?
+            .collect::<Vec<_>>()
+    };
+    validate_resolved_addresses(&addrs, allow_local)?;
+    Ok(addrs)
+}
+
+fn resolve_redirect_url(current: &str, location: &str) -> Result<String, CoreError> {
+    let location = location.trim();
+    if location.is_empty() {
+        return Err(CoreError::Backend(
+            "OpenSubtitles download redirect has an empty Location".to_string(),
+        ));
+    }
+    if let Ok(uri) = location.parse::<ureq::http::Uri>()
+        && uri.scheme_str().is_some()
+    {
+        return Ok(location.to_string());
+    }
+    let base = parse_absolute_http_uri(current)?;
+    let scheme = base.scheme_str().unwrap_or_default();
+    let authority = base
+        .authority()
+        .map(|authority| authority.as_str())
+        .ok_or_else(|| CoreError::InvalidInput("OpenSubtitles URL has no authority".to_string()))?;
+    if let Some(rest) = location.strip_prefix("//") {
+        return Ok(format!("{scheme}://{rest}"));
+    }
+    if location.starts_with('/') {
+        return Ok(format!("{scheme}://{authority}{location}"));
+    }
+    if location.starts_with('?') || location.starts_with('#') {
+        return Ok(format!("{scheme}://{authority}{}{location}", base.path()));
+    }
+    let base_path = base.path();
+    let directory = base_path
+        .rfind('/')
+        .map_or("/", |index| &base_path[..=index]);
+    Ok(format!("{scheme}://{authority}{directory}{location}"))
+}
+
+/// Resolver that only returns already-validated socket addresses so the HTTP
+/// client cannot perform a second, unchecked DNS lookup while connecting.
+#[derive(Debug, Clone)]
+struct PinnedResolver {
+    host: String,
+    port: u16,
+    addrs: Vec<SocketAddr>,
+}
+
+impl PinnedResolver {
+    fn new(uri: &ureq::http::Uri, addrs: Vec<SocketAddr>) -> Self {
+        Self {
+            host: uri_host_trimmed(uri)
+                .unwrap_or_default()
+                .to_ascii_lowercase(),
+            port: uri_effective_port(uri),
+            addrs,
+        }
+    }
+}
+
+impl ureq::unversioned::resolver::Resolver for PinnedResolver {
+    fn resolve(
+        &self,
+        uri: &ureq::http::Uri,
+        _config: &ureq::config::Config,
+        _timeout: ureq::unversioned::transport::NextTimeout,
+    ) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
+        let host = uri_host_trimmed(uri)
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if host != self.host || uri_effective_port(uri) != self.port {
+            return Err(ureq::Error::HostNotFound);
+        }
+        let mut resolved = self.empty();
+        for addr in self.addrs.iter().take(16) {
+            resolved.push(*addr);
+        }
+        if resolved.is_empty() {
+            Err(ureq::Error::HostNotFound)
+        } else {
+            Ok(resolved)
+        }
+    }
 }
 
 /// Convert a media filename into a filename search fallback query.
@@ -470,6 +640,14 @@ impl SubtitleSearchClient {
 
     /// Create a client with an explicit base URL (used by tests/proxies).
     pub fn with_base_url(api_key: impl Into<String>, base_url: impl Into<String>) -> Self {
+        Self::with_base_url_and_proxy(api_key, base_url, ureq::Proxy::try_from_env())
+    }
+
+    fn with_base_url_and_proxy(
+        api_key: impl Into<String>,
+        base_url: impl Into<String>,
+        proxy: Option<ureq::Proxy>,
+    ) -> Self {
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(
                 OPENSUBTITLES_REQUEST_TIMEOUT_SECS,
@@ -477,12 +655,32 @@ impl SubtitleSearchClient {
             .timeout_connect(Some(Duration::from_secs(
                 OPENSUBTITLES_CONNECT_TIMEOUT_SECS,
             )))
+            .proxy(proxy)
             .build();
         Self {
             api_key: api_key.into().trim().to_string(),
             base_url: base_url.into(),
             agent: config.into(),
         }
+    }
+
+    fn download_agent(resolver: PinnedResolver) -> ureq::Agent {
+        let config = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(
+                OPENSUBTITLES_REQUEST_TIMEOUT_SECS,
+            )))
+            .timeout_connect(Some(Duration::from_secs(
+                OPENSUBTITLES_CONNECT_TIMEOUT_SECS,
+            )))
+            .max_redirects(0)
+            // Direct pinned connection; download_to rejects applicable proxies first.
+            .proxy(None)
+            .build();
+        ureq::Agent::with_parts(
+            config,
+            ureq::unversioned::transport::DefaultConnector::default(),
+            resolver,
+        )
     }
 
     fn require_api_key(&self) -> Result<&str, CoreError> {
@@ -626,13 +824,45 @@ impl SubtitleSearchClient {
             .read_to_string()
             .map_err(|err| CoreError::Backend(format!("OpenSubtitles read failed: {err}")))?;
         let download = parse_download_response(&body)?;
-        validate_download_link(&self.base_url, &download.link)?;
-        let mut response = self
-            .agent
-            .get(download.link.as_str())
-            .header("User-Agent", OPENSUBTITLES_USER_AGENT)
-            .call()
-            .map_err(|err| CoreError::Backend(format!("OpenSubtitles file fetch failed: {err}")))?;
+        let allow_local = local_mock_base(&parse_absolute_http_uri(&self.base_url)?);
+        let proxy = self.agent.config().proxy();
+        let mut current_url = download.link;
+        let mut redirects = 0usize;
+        let mut response = loop {
+            let target_uri = validate_download_target(&self.base_url, &current_url, proxy)?;
+            let addresses = resolve_download_addresses(&target_uri, allow_local)?;
+            let agent = Self::download_agent(PinnedResolver::new(&target_uri, addresses));
+            let response = agent
+                .get(current_url.as_str())
+                .header("User-Agent", OPENSUBTITLES_USER_AGENT)
+                .call()
+                .map_err(|err| {
+                    CoreError::Backend(format!("OpenSubtitles file fetch failed: {err}"))
+                })?;
+            let status = response.status().as_u16();
+            if !(300..400).contains(&status) {
+                break response;
+            }
+            redirects += 1;
+            if redirects > MAX_DOWNLOAD_REDIRECTS {
+                return Err(CoreError::Backend(
+                    "OpenSubtitles download exceeded the redirect limit".to_string(),
+                ));
+            }
+            let location = response
+                .headers()
+                .get("location")
+                .and_then(|value| value.to_str().ok())
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| {
+                    CoreError::Backend(
+                        "OpenSubtitles download redirect is missing Location".to_string(),
+                    )
+                })?
+                .to_string();
+            current_url = resolve_redirect_url(&current_url, &location)?;
+        };
         let bytes = response
             .body_mut()
             .with_config()
@@ -840,6 +1070,73 @@ mod tests {
         (format!("http://127.0.0.1:{port}"), handle)
     }
 
+    fn spawn_connect_proxy(response: String) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        fn read_headers(stream: &mut std::net::TcpStream) -> (String, Vec<u8>) {
+            let mut buffer = Vec::new();
+            let mut chunk = [0u8; 1024];
+            let mut header_end = None;
+            while header_end.is_none() {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        buffer.extend_from_slice(&chunk[..n]);
+                        if let Some(pos) =
+                            buffer.windows(4).position(|window| window == b"\r\n\r\n")
+                        {
+                            header_end = Some(pos + 4);
+                        }
+                    }
+                }
+            }
+            let header_end = header_end.unwrap_or(buffer.len());
+            let header_text = String::from_utf8_lossy(&buffer[..header_end]).into_owned();
+            (header_text, buffer[header_end..].to_vec())
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            let Ok((mut stream, _)) = listener.accept() else {
+                return requests;
+            };
+            let (connect_headers, _) = read_headers(&mut stream);
+            if !connect_headers.starts_with("CONNECT ") {
+                return requests;
+            }
+            if stream
+                .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                .is_err()
+            {
+                return requests;
+            }
+            let (request_headers, mut body) = read_headers(&mut stream);
+            let content_length = request_headers
+                .lines()
+                .find_map(|line| {
+                    line.to_ascii_lowercase()
+                        .strip_prefix("content-length:")
+                        .and_then(|value| value.trim().parse::<usize>().ok())
+                })
+                .unwrap_or(0);
+            let mut chunk = [0u8; 1024];
+            while body.len() < content_length {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => body.extend_from_slice(&chunk[..n]),
+                }
+            }
+            requests.push(request_headers);
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush();
+            requests
+        });
+        (format!("http://127.0.0.1:{port}"), handle)
+    }
+
     #[test]
     fn opensubtitles_hash_rejects_files_under_64_kib() {
         let dir = tempfile::tempdir().unwrap();
@@ -918,7 +1215,7 @@ mod tests {
     fn search_for_media_preserves_languages_without_media_path() {
         let (base_url, server) =
             spawn_http_server(|_| vec![http_response("application/json", br#"{"data":[]}"#)]);
-        let client = SubtitleSearchClient::with_base_url("test-key", base_url);
+        let client = SubtitleSearchClient::with_base_url_and_proxy("test-key", base_url, None);
         let results = client
             .search_for_media(None, "Inception", Some("zh-cn".into()))
             .unwrap();
@@ -944,7 +1241,7 @@ mod tests {
                 http_response("application/octet-stream", payload),
             ]
         });
-        let client = SubtitleSearchClient::with_base_url("test-key", base_url);
+        let client = SubtitleSearchClient::with_base_url_and_proxy("test-key", base_url, None);
         let result = OpenSubtitlesResult {
             id: "1".into(),
             file_id: 42,
@@ -982,5 +1279,320 @@ mod tests {
             assert_eq!(std::fs::read(path).unwrap(), [index as u8]);
         }
         assert_eq!(dir.path().read_dir().unwrap().count(), 8);
+    }
+
+    fn http_redirect_response(status: u16, location: &str) -> String {
+        format!(
+            "HTTP/1.1 {status} Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+    }
+
+    fn test_download_result() -> OpenSubtitlesResult {
+        OpenSubtitlesResult {
+            id: "1".into(),
+            file_id: 42,
+            file_name: "Movie.srt".into(),
+            language: "en".into(),
+            rating: None,
+            download_count: 0,
+            release: None,
+        }
+    }
+
+    fn explicit_proxy(no_proxy: Option<&str>) -> ureq::Proxy {
+        let mut builder = ureq::Proxy::builder(ureq::ProxyProtocol::Http)
+            .host("proxy.invalid")
+            .port(8080)
+            .username("proxy-user")
+            .password("proxy-secret");
+        if let Some(pattern) = no_proxy {
+            builder = builder.no_proxy(pattern);
+        }
+        builder.build().unwrap()
+    }
+
+    #[test]
+    fn download_ip_validation_blocks_private_and_mapped_ipv6_addresses() {
+        for ip in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.16.0.1",
+            "192.168.1.5",
+            "169.254.169.254",
+            "0.0.0.0",
+            "::1",
+            "::",
+            "fc00::1",
+            "fe80::1",
+            "::ffff:127.0.0.1",
+            "::ffff:10.0.0.1",
+            "::ffff:192.168.1.5",
+            "::ffff:169.254.169.254",
+            "::ffff:0.0.0.0",
+        ] {
+            let ip = ip.parse::<IpAddr>().unwrap();
+            assert!(ip_addr_is_blocked(ip), "{ip} should be blocked");
+        }
+        for ip in ["93.184.216.34", "1.1.1.1", "2606:4700:4700::1111"] {
+            let ip = ip.parse::<IpAddr>().unwrap();
+            assert!(!ip_addr_is_blocked(ip), "{ip} should be allowed");
+        }
+        for host in [
+            "[::ffff:127.0.0.1]",
+            "[::ffff:10.0.0.1]",
+            "[::ffff:169.254.169.254]",
+        ] {
+            assert!(host_is_blocked(host), "{host} should be blocked");
+        }
+
+        let public = vec![
+            SocketAddr::new("93.184.216.34".parse().unwrap(), 443),
+            SocketAddr::new("2606:4700:4700::1111".parse().unwrap(), 443),
+        ];
+        assert!(validate_resolved_addresses(&public, false).is_ok());
+        let mixed = vec![
+            SocketAddr::new("93.184.216.34".parse().unwrap(), 443),
+            SocketAddr::new("::ffff:127.0.0.1".parse().unwrap(), 443),
+        ];
+        assert!(validate_resolved_addresses(&mixed, false).is_err());
+        let local = vec![
+            SocketAddr::new("127.0.0.1".parse().unwrap(), 80),
+            SocketAddr::new("::1".parse().unwrap(), 80),
+        ];
+        assert!(validate_resolved_addresses(&local, true).is_ok());
+        assert!(validate_resolved_addresses(&local, false).is_err());
+        assert!(validate_resolved_addresses(&[], false).is_err());
+
+        let public_uri = parse_absolute_http_uri("https://93.184.216.34/sub.srt").unwrap();
+        assert_eq!(
+            resolve_download_addresses(&public_uri, false)
+                .unwrap()
+                .len(),
+            1
+        );
+        for blocked_url in [
+            "https://10.0.0.1/sub.srt",
+            "https://[::ffff:127.0.0.1]/sub.srt",
+            "https://[::ffff:10.0.0.1]/sub.srt",
+            "https://[fe80::1]/sub.srt",
+        ] {
+            let uri = parse_absolute_http_uri(blocked_url).unwrap();
+            assert!(
+                resolve_download_addresses(&uri, false).is_err(),
+                "{blocked_url} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn pinned_resolver_uses_only_prevalidated_addresses() {
+        use ureq::unversioned::resolver::Resolver;
+        let uri = parse_absolute_http_uri("https://download.invalid/sub.srt").unwrap();
+        let addrs = vec![SocketAddr::new("93.184.216.34".parse().unwrap(), 443)];
+        let resolver = PinnedResolver::new(&uri, addrs.clone());
+        let config = ureq::config::Config::default();
+        let timeout = ureq::unversioned::transport::NextTimeout::default();
+        let resolved = resolver.resolve(&uri, &config, timeout).unwrap();
+        assert_eq!(resolved.as_ref(), addrs.as_slice());
+
+        let other = parse_absolute_http_uri("https://other.invalid/sub.srt").unwrap();
+        assert!(matches!(
+            resolver.resolve(&other, &config, timeout),
+            Err(ureq::Error::HostNotFound)
+        ));
+    }
+
+    #[test]
+    fn redirect_locations_resolve_relative_to_the_current_url() {
+        assert_eq!(
+            resolve_redirect_url("http://127.0.0.1:8080/start", "/hop").unwrap(),
+            "http://127.0.0.1:8080/hop"
+        );
+        assert_eq!(
+            resolve_redirect_url("http://127.0.0.1:8080/a/start", "next").unwrap(),
+            "http://127.0.0.1:8080/a/next"
+        );
+        assert_eq!(
+            resolve_redirect_url("http://127.0.0.1:8080/a/start", "//evil.example/x").unwrap(),
+            "http://evil.example/x"
+        );
+        assert_eq!(
+            resolve_redirect_url("https://example.test/a/start?x=1", "https://cdn.test/f").unwrap(),
+            "https://cdn.test/f"
+        );
+    }
+
+    #[test]
+    fn download_to_follows_validated_redirects() {
+        let payload = b"1\n00:00:01,000 --> 00:00:02,000\nRedirected\n";
+        let (base_url, server) = spawn_http_server(move |port| {
+            let link = format!("http://127.0.0.1:{port}/start");
+            vec![
+                http_response(
+                    "application/json",
+                    format!(r#"{{"link":"{link}","file_name":"Movie.srt"}}"#).as_bytes(),
+                ),
+                http_redirect_response(302, "/hop"),
+                http_redirect_response(301, &format!("http://127.0.0.1:{port}/final")),
+                http_response("application/octet-stream", payload),
+            ]
+        });
+        let client = SubtitleSearchClient::with_base_url_and_proxy("test-key", base_url, None);
+        let dir = tempfile::tempdir().unwrap();
+        let path = client
+            .download_to(&test_download_result(), dir.path())
+            .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), payload);
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 4);
+        assert!(requests[0].starts_with("POST /download"));
+        assert!(requests[1].starts_with("GET /start"));
+        assert!(requests[2].starts_with("GET /hop"));
+        assert!(requests[3].starts_with("GET /final"));
+    }
+
+    #[test]
+    fn download_to_rejects_forbidden_redirect_targets_without_fetching_them() {
+        let (base_url, server) = spawn_http_server(move |port| {
+            let link = format!("http://127.0.0.1:{port}/start");
+            vec![
+                http_response(
+                    "application/json",
+                    format!(r#"{{"link":"{link}","file_name":"Movie.srt"}}"#).as_bytes(),
+                ),
+                http_redirect_response(302, "http://169.254.169.254/latest/meta-data"),
+            ]
+        });
+        let client = SubtitleSearchClient::with_base_url_and_proxy("test-key", base_url, None);
+        let dir = tempfile::tempdir().unwrap();
+        let err = client
+            .download_to(&test_download_result(), dir.path())
+            .unwrap_err();
+        assert!(matches!(err, CoreError::InvalidInput(_)), "{err:?}");
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].starts_with("POST /download"));
+        assert!(requests[1].starts_with("GET /start"));
+    }
+
+    #[test]
+    fn download_to_enforces_redirect_limit() {
+        let (base_url, server) = spawn_http_server(move |port| {
+            let link = format!("http://127.0.0.1:{port}/r0");
+            let mut responses = vec![http_response(
+                "application/json",
+                format!(r#"{{"link":"{link}","file_name":"Movie.srt"}}"#).as_bytes(),
+            )];
+            for index in 0..=MAX_DOWNLOAD_REDIRECTS {
+                responses.push(http_redirect_response(302, &format!("/r{}", index + 1)));
+            }
+            responses
+        });
+        let client = SubtitleSearchClient::with_base_url_and_proxy("test-key", base_url, None);
+        let dir = tempfile::tempdir().unwrap();
+        let err = client
+            .download_to(&test_download_result(), dir.path())
+            .unwrap_err();
+        assert!(matches!(err, CoreError::Backend(_)), "{err:?}");
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 1 + MAX_DOWNLOAD_REDIRECTS + 1);
+    }
+
+    #[test]
+    fn download_proxy_policy_allows_direct_only_when_no_proxy_applies() {
+        let proxy = explicit_proxy(Some("exempt.example.test"));
+        let proxied = parse_absolute_http_uri("https://cdn.example.test/sub.srt").unwrap();
+        let exempt = parse_absolute_http_uri("https://exempt.example.test/sub.srt").unwrap();
+
+        assert!(ensure_direct_download_allowed(None, &proxied).is_ok());
+        assert!(ensure_direct_download_allowed(Some(&proxy), &exempt).is_ok());
+
+        let err = ensure_direct_download_allowed(Some(&proxy), &proxied).unwrap_err();
+        assert!(matches!(err, CoreError::Config(_)), "{err:?}");
+        let message = err.to_string();
+        assert!(message.contains("NO_PROXY"), "{message}");
+        assert!(!message.contains("cdn.example.test"), "{message}");
+        assert!(!message.contains("/sub.srt"), "{message}");
+        assert!(!message.contains("proxy.invalid"), "{message}");
+        assert!(!message.contains("proxy-user"), "{message}");
+        assert!(!message.contains("proxy-secret"), "{message}");
+    }
+
+    #[test]
+    fn download_to_fails_closed_before_dns_or_get_when_proxy_applies() {
+        let response = http_response(
+            "application/json",
+            br#"{"link":"https://cdn.example.test/sub.srt","file_name":"Movie.srt"}"#,
+        );
+        let (proxy_url, server) = spawn_connect_proxy(response);
+        let proxy = ureq::Proxy::new(&proxy_url).unwrap();
+        let client = SubtitleSearchClient::with_base_url_and_proxy(
+            "test-key",
+            "http://api.example.test/api/v1",
+            Some(proxy),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let err = client
+            .download_to(&test_download_result(), dir.path())
+            .unwrap_err();
+        assert!(matches!(err, CoreError::Config(_)), "{err:?}");
+        let message = err.to_string();
+        assert!(message.contains("NO_PROXY"), "{message}");
+        assert!(!message.contains("api.example.test"), "{message}");
+        assert!(!message.contains("cdn.example.test"), "{message}");
+        assert!(!message.contains("sub.srt"), "{message}");
+        assert!(!message.contains("127.0.0.1"), "{message}");
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].starts_with("POST /api/v1/download HTTP/1.1"));
+    }
+
+    #[test]
+    fn local_mock_download_succeeds_with_explicit_exempt_proxy() {
+        let payload = b"1\n00:00:01,000 --> 00:00:02,000\nExempt\n";
+        let (base_url, server) = spawn_http_server(move |port| {
+            let link = format!("http://127.0.0.1:{port}/sub.srt");
+            vec![
+                http_response(
+                    "application/json",
+                    format!(r#"{{"link":"{link}","file_name":"Movie.srt"}}"#).as_bytes(),
+                ),
+                http_response("application/octet-stream", payload),
+            ]
+        });
+        let proxy = explicit_proxy(Some("127.0.0.1"));
+        let client =
+            SubtitleSearchClient::with_base_url_and_proxy("test-key", base_url, Some(proxy));
+        let dir = tempfile::tempdir().unwrap();
+        let path = client
+            .download_to(&test_download_result(), dir.path())
+            .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), payload);
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].starts_with("POST /download"));
+        assert!(requests[1].starts_with("GET /sub.srt"));
+    }
+
+    #[test]
+    fn download_proxy_policy_is_checked_after_redirect_resolution() {
+        let proxy = explicit_proxy(Some("origin.example.test"));
+        let base = "https://api.opensubtitles.com/api/v1";
+        let start = "https://origin.example.test/start";
+
+        assert!(validate_download_target(base, start, Some(&proxy)).is_ok());
+        let same_origin_redirect = resolve_redirect_url(start, "/next").unwrap();
+        assert!(validate_download_target(base, &same_origin_redirect, Some(&proxy)).is_ok());
+
+        let proxied_redirect =
+            resolve_redirect_url(start, "https://cdn.example.test/final").unwrap();
+        let err = validate_download_target(base, &proxied_redirect, Some(&proxy)).unwrap_err();
+        assert!(matches!(err, CoreError::Config(_)), "{err:?}");
+        let message = err.to_string();
+        assert!(message.contains("NO_PROXY"), "{message}");
+        assert!(!message.contains("origin.example.test"), "{message}");
+        assert!(!message.contains("cdn.example.test"), "{message}");
+        assert!(!message.contains("/final"), "{message}");
+        assert!(!message.contains("proxy.invalid"), "{message}");
     }
 }

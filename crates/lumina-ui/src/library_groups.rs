@@ -188,6 +188,7 @@ fn render_group_item_row(
     item_index: usize,
     item: &LibraryItem,
     colors: &GroupPalette,
+    is_favorite: bool,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
     let title = if item.title.trim().is_empty() {
@@ -288,9 +289,13 @@ fn render_group_item_row(
                     "library-group-item-favorite",
                     group_index * 4096 + item_index,
                 ),
-                IconName::Heart,
+                crate::sidebar::favorite_heart_icon(is_favorite),
                 colors.subtle,
-                colors.accent,
+                if is_favorite {
+                    colors.accent
+                } else {
+                    colors.muted_fg
+                },
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
                 cx.stop_propagation();
@@ -498,7 +503,14 @@ pub(crate) fn render_grouped_library(
                     .iter()
                     .enumerate()
                     .map(|(item_index, item)| {
-                        render_group_item_row(group_index, item_index, item, &colors, cx)
+                        render_group_item_row(
+                            group_index,
+                            item_index,
+                            item,
+                            &colors,
+                            view.favorite_uris.contains(&item.uri),
+                            cx,
+                        )
                     })
                     .collect::<Vec<_>>();
                 column = column.child(

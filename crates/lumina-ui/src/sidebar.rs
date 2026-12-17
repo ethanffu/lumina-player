@@ -3,6 +3,8 @@
 //! Colours come from the gpui-component theme so the drawer follows the
 //! system light/dark appearance while the video HUD stays dark.
 
+use std::collections::HashSet;
+
 use gpui::prelude::*;
 use gpui::{
     AnyElement, ClickEvent, Context, Div, FontWeight, Hsla, IntoElement, ParentElement, Pixels,
@@ -12,8 +14,8 @@ use gpui_component::input::Input;
 use gpui_component::{ActiveTheme, Sizable};
 use gpui_kit_assets::IconName;
 use lumina_core::{
-    FavoriteEntry, HistoryEntry, LibraryItem, LibrarySortBy, MediaKind, PlaylistItem,
-    PlaylistRecord, QueueSortBy, RepeatMode, format_duration,
+    FavoriteEntry, HistoryEntry, LibraryItem, LibrarySortBy, MediaKind, MediaSource, PlaylistItem,
+    PlaylistRecord, QueueSortBy, RepeatMode, SmartPlaylistKind, format_duration,
 };
 
 use crate::i18n::{self, Key, Locale, repeat_label};
@@ -54,6 +56,65 @@ pub fn sidebar_width() -> Pixels {
     px(344.)
 }
 
+/// Build the set of currently favorited URIs from stored entries.
+pub(crate) fn favorite_uri_set(
+    entries: impl IntoIterator<Item = FavoriteEntry>,
+) -> HashSet<String> {
+    entries.into_iter().map(|favorite| favorite.uri).collect()
+}
+
+/// Resolve a Library sort-pill click, toggling the active Name / Duration
+/// direction between ascending and descending.
+pub(crate) fn next_library_sort(current: LibrarySortBy, clicked: LibrarySortBy) -> LibrarySortBy {
+    match clicked {
+        LibrarySortBy::TitleAsc => {
+            if current == LibrarySortBy::TitleAsc {
+                LibrarySortBy::TitleDesc
+            } else {
+                LibrarySortBy::TitleAsc
+            }
+        }
+        LibrarySortBy::DurationDesc => {
+            if current == LibrarySortBy::DurationDesc {
+                LibrarySortBy::DurationAsc
+            } else {
+                LibrarySortBy::DurationDesc
+            }
+        }
+        other => other,
+    }
+}
+
+/// Sources to queue for Favorites Play All (the currently filtered list).
+pub(crate) fn favorite_play_all_sources(favorites: &[FavoriteEntry]) -> Vec<MediaSource> {
+    favorites
+        .iter()
+        .map(FavoriteEntry::source)
+        .collect::<Vec<_>>()
+}
+
+pub(crate) fn favorite_heart_icon(is_favorite: bool) -> IconName {
+    if is_favorite {
+        IconName::Heart
+    } else {
+        IconName::HeartOff
+    }
+}
+
+impl PlayerView {
+    pub(crate) fn sync_favorite_uris(&mut self) {
+        self.favorite_uris = favorite_uri_set(self.controller.favorites(""));
+    }
+}
+
+/// Cached smart-playlist rows and expansion state in the Saved sidebar tab.
+#[derive(Clone)]
+pub(crate) struct SmartPlaylistState {
+    pub(crate) kind: SmartPlaylistKind,
+    pub(crate) items: Vec<LibraryItem>,
+    pub(crate) expanded: bool,
+}
+
 /// Active tab in the sidebar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SidebarTab {
@@ -67,6 +128,7 @@ pub enum SidebarTab {
     Transcript,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct SidebarPalette {
     pub(crate) bg: Hsla,
     pub(crate) fg: Hsla,
@@ -303,7 +365,7 @@ fn render_playlist_tab(
         ))
         .child(pill_button(
             "playlist-clear",
-            i18n::translate(locale, Key::Clear),
+            i18n::translate(locale, Key::PlaylistClear),
             Some(IconName::Trash),
             colors,
             cx.listener(|this, _, _, cx| {
@@ -601,6 +663,245 @@ fn render_playlist_tab(
         .into_any_element()
 }
 
+fn smart_playlist_label(locale: Locale, kind: SmartPlaylistKind) -> &'static str {
+    let key = match kind {
+        SmartPlaylistKind::RecentlyAdded => Key::SmartPlaylistRecentlyAdded,
+        SmartPlaylistKind::MostPlayed => Key::SmartPlaylistMostPlayed,
+        SmartPlaylistKind::UnwatchedVideos => Key::SmartPlaylistUnwatchedVideos,
+        SmartPlaylistKind::InProgress => Key::SmartPlaylistInProgress,
+    };
+    i18n::translate(locale, key)
+}
+
+fn labeled_action_button(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<String>,
+    icon: IconName,
+    colors: &SidebarPalette,
+    on_click: impl Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(3.))
+        .px(px(5.))
+        .py(px(3.))
+        .rounded_md()
+        .border_1()
+        .border_color(colors.border)
+        .text_size(px(10.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(colors.fg)
+        .cursor_pointer()
+        .hover(move |s| s.bg(colors.hover))
+        .child(div().text_size(px(11.)).child(icon))
+        .child(label.into())
+        .on_click(on_click)
+}
+
+fn render_smart_playlists_section(
+    view: &PlayerView,
+    colors: &SidebarPalette,
+    cx: &mut Context<PlayerView>,
+) -> AnyElement {
+    let locale = view.locale;
+    let section_expanded = view.smart_playlists_expanded;
+    let header =
+        div()
+            .id("smart-playlists-header")
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(5.))
+            .mx(px(4.))
+            .px(px(6.))
+            .py(px(5.))
+            .rounded_md()
+            .cursor_pointer()
+            .hover(move |s| s.bg(colors.hover))
+            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                cx.stop_propagation();
+                this.toggle_smart_playlists_expanded(cx);
+            }))
+            .child(div().text_size(px(11.)).text_color(colors.muted_fg).child(
+                if section_expanded {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                },
+            ))
+            .child(div().text_size(px(12.)).child(IconName::Library))
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(colors.fg)
+                    .child(i18n::translate(locale, Key::SmartPlaylists)),
+            );
+
+    let mut section = div().flex().flex_col().px(px(4.)).pb(px(4.)).child(header);
+    if !section_expanded {
+        return section.into_any_element();
+    }
+
+    let rows = view
+        .smart_playlists
+        .iter()
+        .enumerate()
+        .map(|(kind_index, state)| {
+            let kind = state.kind;
+            let expanded = state.expanded;
+            let items = state.items.clone();
+            let count = if items.len() == 1 {
+                locale.fmt(Key::ItemCountOne, &[&items.len().to_string()])
+            } else {
+                locale.fmt(Key::ItemCountMany, &[&items.len().to_string()])
+            };
+            let has_items = !items.is_empty();
+            let header = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .flex_wrap()
+                .gap(px(4.))
+                .px(px(4.))
+                .py(px(4.))
+                .rounded_md()
+                .child(
+                    div()
+                        .id(("smart-playlist-toggle", kind_index))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(4.))
+                        .flex_1()
+                        .min_w(px(0.))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            cx.stop_propagation();
+                            this.toggle_smart_playlist_expanded(kind, cx);
+                        }))
+                        .child(div().text_size(px(10.5)).text_color(colors.muted_fg).child(
+                            if expanded {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            },
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .min_w(px(0.))
+                                .gap(px(1.))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(colors.fg)
+                                        .child(smart_playlist_label(locale, kind)),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(10.))
+                                        .text_color(colors.muted_fg)
+                                        .child(count),
+                                ),
+                        ),
+                )
+                .when(has_items, |el| {
+                    el.child(labeled_action_button(
+                        ("smart-playlist-play", kind_index),
+                        i18n::translate(locale, Key::PlayAll),
+                        IconName::Play,
+                        colors,
+                        cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.play_smart_playlist(kind);
+                            this.apply_and_show(events, cx);
+                        }),
+                    ))
+                    .child(labeled_action_button(
+                        ("smart-playlist-enqueue", kind_index),
+                        i18n::translate(locale, Key::Enqueue),
+                        IconName::Plus,
+                        colors,
+                        cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            cx.stop_propagation();
+                            let events = this.controller.enqueue_smart_playlist(kind);
+                            this.apply_and_show(events, cx);
+                        }),
+                    ))
+                });
+
+            let mut column = div().flex().flex_col().child(header);
+            if expanded {
+                let item_rows: AnyElement = if items.is_empty() {
+                    div()
+                        .px(px(24.))
+                        .pb(px(5.))
+                        .text_size(px(10.5))
+                        .text_color(colors.muted_fg)
+                        .child(i18n::translate(locale, Key::SmartPlaylistEmpty))
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.))
+                        .pl(px(22.))
+                        .pr(px(4.))
+                        .pb(px(5.))
+                        .children(items.into_iter().enumerate().map(|(position, item)| {
+                            let source = item.source();
+                            let title = if item.title.trim().is_empty() {
+                                source.display_name()
+                            } else {
+                                item.title
+                            };
+                            div()
+                                .id(("smart-playlist-item", kind_index * 1000 + position))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(4.))
+                                .px(px(4.))
+                                .py(px(2.))
+                                .rounded_md()
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(colors.hover))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                    cx.stop_propagation();
+                                    let events = this
+                                        .controller
+                                        .load_playlist_and_play(vec![source.clone()], 0);
+                                    this.apply_and_show(events, cx);
+                                }))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(0.))
+                                        .truncate()
+                                        .text_size(px(11.))
+                                        .text_color(colors.fg)
+                                        .child(title),
+                                )
+                                .into_any_element()
+                        }))
+                        .into_any_element()
+                };
+                column = column.child(item_rows);
+            }
+            column.into_any_element()
+        });
+
+    section = section.children(rows);
+    section.into_any_element()
+}
+
 fn render_saved_tab(
     view: &PlayerView,
     colors: &SidebarPalette,
@@ -637,217 +938,254 @@ fn render_saved_tab(
             }),
         ));
 
-    let content: AnyElement = if playlists.is_empty() {
-        empty_state(
-            i18n::translate(locale, Key::SavedEmpty),
-            i18n::translate(locale, Key::SavedEmptyHint),
-            colors,
-        )
-    } else {
-        let rows = playlists.into_iter().map(|playlist| {
-            let id = playlist.id;
-            let expanded = view.expanded_playlist == Some(id);
-            let name = playlist.name.clone();
-            let rename_name = name.clone();
-            let count = if playlist.item_count == 1 {
-                locale.fmt(Key::ItemCountOne, &[&playlist.item_count.to_string()])
-            } else {
-                locale.fmt(Key::ItemCountMany, &[&playlist.item_count.to_string()])
-            };
-            let row = div()
-                .id(("saved-playlist-row", id as usize))
+    let smart_section = render_smart_playlists_section(view, colors, cx);
+    let playlist_rows: Vec<AnyElement> = if playlists.is_empty() {
+        vec![
+            div()
                 .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(2.))
-                .px(px(8.))
-                .py(px(6.))
-                .rounded_md()
-                .hover(move |s| s.bg(colors.hover))
+                .flex_col()
+                .gap(px(4.))
+                .px(px(12.))
+                .py(px(12.))
                 .child(
                     div()
-                        .id(("saved-playlist-toggle", id as usize))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(5.))
-                        .flex_1()
-                        .min_w(px(0.))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                            cx.stop_propagation();
-                            this.toggle_saved_playlist_expanded(id, cx);
-                        }))
-                        .child(div().text_size(px(11.)).text_color(colors.muted_fg).child(
-                            if expanded {
-                                IconName::ChevronDown
-                            } else {
-                                IconName::ChevronRight
-                            },
-                        ))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .min_w(px(0.))
-                                .gap(px(1.))
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .text_size(px(12.5))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(colors.fg)
-                                        .child(name),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(10.5))
-                                        .text_color(colors.muted_fg)
-                                        .child(count),
-                                ),
-                        ),
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(colors.fg)
+                        .child(i18n::translate(locale, Key::SavedEmpty)),
                 )
                 .child(
-                    small_action(
-                        ("saved-playlist-play", id as usize),
-                        IconName::Play,
-                        colors.subtle,
-                        colors.fg,
-                    )
-                    .on_click(cx.listener(
-                        move |this, _: &ClickEvent, _window, cx| {
-                            cx.stop_propagation();
-                            let events = this.controller.load_saved_playlist(id);
-                            this.apply_and_show(events, cx);
-                        },
-                    )),
-                )
-                .child(
-                    small_action(
-                        ("saved-playlist-add-current", id as usize),
-                        IconName::Plus,
-                        colors.subtle,
-                        colors.fg,
-                    )
-                    .on_click(cx.listener(
-                        move |this, _: &ClickEvent, _window, cx| {
-                            cx.stop_propagation();
-                            let events = this.controller.add_current_to_playlist(id);
-                            this.apply_and_show(events, cx);
-                        },
-                    )),
-                )
-                .child(
-                    small_action(
-                        ("saved-playlist-rename", id as usize),
-                        IconName::PencilLine,
-                        colors.subtle,
-                        colors.fg,
-                    )
-                    .on_click(cx.listener(
-                        move |this, _: &ClickEvent, window, cx| {
-                            cx.stop_propagation();
-                            this.open_playlist_name_modal(
-                                PlaylistNamePurpose::Rename(id),
-                                Some(rename_name.clone()),
-                                window,
-                                cx,
-                            );
-                        },
-                    )),
-                )
-                .child(
-                    small_action(
-                        ("saved-playlist-delete", id as usize),
-                        IconName::Trash,
-                        colors.subtle,
-                        colors.muted_fg,
-                    )
-                    .on_click(cx.listener(
-                        move |this, _: &ClickEvent, _window, cx| {
-                            cx.stop_propagation();
-                            let events = this.controller.delete_saved_playlist(id);
-                            this.apply_and_show(events, cx);
-                        },
-                    )),
-                );
-
-            let mut column = div().flex().flex_col().child(row);
-            if expanded {
-                let preview_rows = if view.expanded_playlist_items.is_empty() {
                     div()
-                        .px(px(26.))
-                        .pb(px(6.))
                         .text_size(px(11.))
                         .text_color(colors.muted_fg)
-                        .child(i18n::translate(locale, Key::EmptyPlaylist))
-                        .into_any_element()
+                        .child(i18n::translate(locale, Key::SavedEmptyHint)),
+                )
+                .into_any_element(),
+        ]
+    } else {
+        playlists
+            .into_iter()
+            .map(|playlist| {
+                let id = playlist.id;
+                let expanded = view.expanded_playlist == Some(id);
+                let name = playlist.name.clone();
+                let rename_name = name.clone();
+                let count = if playlist.item_count == 1 {
+                    locale.fmt(Key::ItemCountOne, &[&playlist.item_count.to_string()])
                 } else {
-                    let items = view.expanded_playlist_items.clone();
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(1.))
-                        .pl(px(24.))
-                        .pr(px(8.))
-                        .pb(px(6.))
-                        .children(items.into_iter().enumerate().map(|(position, item)| {
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(4.))
-                                .px(px(4.))
-                                .py(px(2.))
-                                .rounded_md()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(0.))
-                                        .truncate()
-                                        .text_size(px(11.5))
-                                        .text_color(colors.fg)
-                                        .child(item.title),
-                                )
-                                .child(
-                                    small_action(
-                                        ("saved-item-remove", position),
-                                        IconName::Close,
-                                        colors.subtle,
-                                        colors.muted_fg,
+                    locale.fmt(Key::ItemCountMany, &[&playlist.item_count.to_string()])
+                };
+                let row = div()
+                    .id(("saved-playlist-row", id as usize))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(2.))
+                    .px(px(8.))
+                    .py(px(6.))
+                    .rounded_md()
+                    .hover(move |s| s.bg(colors.hover))
+                    .child(
+                        div()
+                            .id(("saved-playlist-toggle", id as usize))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(5.))
+                            .flex_1()
+                            .min_w(px(0.))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                cx.stop_propagation();
+                                this.toggle_saved_playlist_expanded(id, cx);
+                            }))
+                            .child(div().text_size(px(11.)).text_color(colors.muted_fg).child(
+                                if expanded {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .min_w(px(0.))
+                                    .gap(px(1.))
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(colors.fg)
+                                            .child(name),
                                     )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(colors.muted_fg)
+                                            .child(count),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        small_action(
+                            ("saved-playlist-play", id as usize),
+                            IconName::Play,
+                            colors.subtle,
+                            colors.fg,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, _window, cx| {
+                                cx.stop_propagation();
+                                let events = this.controller.load_saved_playlist(id);
+                                this.apply_and_show(events, cx);
+                            },
+                        )),
+                    )
+                    .child(
+                        small_action(
+                            ("saved-playlist-add-current", id as usize),
+                            IconName::Plus,
+                            colors.subtle,
+                            colors.fg,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, _window, cx| {
+                                cx.stop_propagation();
+                                let events = this.controller.add_current_to_playlist(id);
+                                this.apply_and_show(events, cx);
+                            },
+                        )),
+                    )
+                    .child(
+                        small_action(
+                            ("saved-playlist-rename", id as usize),
+                            IconName::PencilLine,
+                            colors.subtle,
+                            colors.fg,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.open_playlist_name_modal(
+                                    PlaylistNamePurpose::Rename(id),
+                                    Some(rename_name.clone()),
+                                    window,
+                                    cx,
+                                );
+                            },
+                        )),
+                    )
+                    .child(
+                        small_action(
+                            ("saved-playlist-delete", id as usize),
+                            IconName::Trash,
+                            colors.subtle,
+                            colors.muted_fg,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, _window, cx| {
+                                cx.stop_propagation();
+                                let events = this.controller.delete_saved_playlist(id);
+                                this.apply_and_show(events, cx);
+                            },
+                        )),
+                    );
+
+                let mut column = div().flex().flex_col().child(row);
+                if expanded {
+                    let preview_rows = if view.expanded_playlist_items.is_empty() {
+                        div()
+                            .px(px(26.))
+                            .pb(px(6.))
+                            .text_size(px(11.))
+                            .text_color(colors.muted_fg)
+                            .child(i18n::translate(locale, Key::EmptyPlaylist))
+                            .into_any_element()
+                    } else {
+                        let items = view.expanded_playlist_items.clone();
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.))
+                            .pl(px(24.))
+                            .pr(px(8.))
+                            .pb(px(6.))
+                            .children(items.into_iter().enumerate().map(|(position, item)| {
+                                div()
+                                    .id(("saved-item-row", position))
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .px(px(4.))
+                                    .py(px(2.))
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(colors.hover))
                                     .on_click(cx.listener(
                                         move |this, _: &ClickEvent, _window, cx| {
                                             cx.stop_propagation();
                                             let events = this
                                                 .controller
-                                                .remove_saved_playlist_item(id, position);
+                                                .load_saved_playlist_track(id, position);
                                             this.apply_and_show(events, cx);
                                         },
-                                    )),
-                                )
-                                .into_any_element()
-                        }))
-                        .into_any_element()
-                };
-                column = column.child(preview_rows);
-            }
-            column.into_any_element()
-        });
-
-        div()
-            .id("saved-scroll")
-            .flex_1()
-            .min_h(px(0.))
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .px(px(8.))
-            .pb(px(10.))
-            .children(rows)
-            .into_any_element()
+                                    ))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.))
+                                            .truncate()
+                                            .text_size(px(11.5))
+                                            .text_color(colors.fg)
+                                            .child(item.title),
+                                    )
+                                    .child(
+                                        small_action(
+                                            ("saved-item-remove", position),
+                                            IconName::Close,
+                                            colors.subtle,
+                                            colors.muted_fg,
+                                        )
+                                        .on_click(
+                                            cx.listener(
+                                                move |this, _: &ClickEvent, _window, cx| {
+                                                    cx.stop_propagation();
+                                                    let events = this
+                                                        .controller
+                                                        .remove_saved_playlist_item(id, position);
+                                                    this.apply_and_show(events, cx);
+                                                },
+                                            ),
+                                        ),
+                                    )
+                                    .into_any_element()
+                            }))
+                            .into_any_element()
+                    };
+                    column = column.child(preview_rows);
+                }
+                column.into_any_element()
+            })
+            .collect()
     };
+
+    let content = div()
+        .id("saved-scroll")
+        .flex_1()
+        .min_h(px(0.))
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .px(px(8.))
+        .pb(px(10.))
+        .child(smart_section)
+        .child(div().mx(px(4.)).my(px(3.)).h(px(1.)).bg(colors.border))
+        .children(playlist_rows)
+        .into_any_element();
 
     div()
         .flex()
@@ -1074,11 +1412,46 @@ fn media_kind_label(locale: Locale, kind: MediaKind) -> &'static str {
     }
 }
 
+/// Compact resolution badge label for a known video height (`4K`, `1080p`, ...).
+pub(crate) fn resolution_badge(video_height: Option<u32>) -> Option<String> {
+    let height = video_height?;
+    if height == 0 {
+        return None;
+    }
+    if height >= 4320 {
+        Some("8K".to_string())
+    } else if height >= 2160 {
+        Some("4K".to_string())
+    } else {
+        Some(format!("{height}p"))
+    }
+}
+
+/// Up to `max_pills` inline tag labels plus the number of overflow tags.
+pub(crate) fn tag_pill_summary(tags: &[String], max_pills: usize) -> (Vec<&str>, usize) {
+    let max_pills = max_pills.max(1);
+    if tags.len() <= max_pills {
+        (tags.iter().map(String::as_str).collect(), 0)
+    } else {
+        (
+            tags.iter().take(max_pills).map(String::as_str).collect(),
+            tags.len() - max_pills,
+        )
+    }
+}
+
+struct LibraryRowBadges<'a> {
+    favorite: bool,
+    watched: bool,
+    tags: &'a [String],
+}
+
 fn render_library_item_row(
     item: &LibraryItem,
     index: usize,
     colors: &SidebarPalette,
     locale: Locale,
+    badges: LibraryRowBadges<'_>,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
     let title = if item.title.trim().is_empty() {
@@ -1092,6 +1465,10 @@ fn render_library_item_row(
         (None, Some(album)) => album.clone(),
         (None, None) => media_kind_label(locale, item.media_kind).to_string(),
     };
+    let resolution = resolution_badge(item.video_height);
+    let (tag_labels, tag_overflow) = tag_pill_summary(badges.tags, 3);
+    let watched = badges.watched;
+    let is_favorite = badges.favorite;
     let source = item.source();
     let source_enqueue = source.clone();
     let favorite_uri = item.uri.clone();
@@ -1126,14 +1503,54 @@ fn render_library_item_row(
                 .flex_col()
                 .flex_1()
                 .min_w(px(0.))
-                .gap(px(1.))
+                .gap(px(2.))
                 .child(
                     div()
-                        .truncate()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(colors.fg)
-                        .child(title.clone()),
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(colors.fg)
+                                .child(title.clone()),
+                        )
+                        .when(watched, |el| {
+                            el.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(14.))
+                                    .rounded_full()
+                                    .bg(colors.accent)
+                                    .text_size(px(9.))
+                                    .text_color(colors.accent_fg)
+                                    .child("✓"),
+                            )
+                        })
+                        .when_some(resolution, |el, label| {
+                            el.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .px(px(4.))
+                                    .py(px(1.))
+                                    .rounded_sm()
+                                    .border_1()
+                                    .border_color(colors.border)
+                                    .bg(colors.subtle)
+                                    .text_size(px(8.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(colors.muted_fg)
+                                    .child(label),
+                            )
+                        }),
                 )
                 .child(
                     div()
@@ -1141,7 +1558,38 @@ fn render_library_item_row(
                         .text_size(px(10.5))
                         .text_color(colors.muted_fg)
                         .child(subtitle),
-                ),
+                )
+                .when(!tag_labels.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(2.))
+                            .children(tag_labels.into_iter().map(|tag| {
+                                div()
+                                    .px(px(3.))
+                                    .rounded_sm()
+                                    .bg(colors.accent_soft)
+                                    .text_size(px(8.5))
+                                    .text_color(colors.accent)
+                                    .child(format!("#{tag}"))
+                                    .into_any_element()
+                            }))
+                            .when(tag_overflow > 0, |el| {
+                                el.child(
+                                    div()
+                                        .px(px(3.))
+                                        .rounded_sm()
+                                        .bg(colors.subtle)
+                                        .text_size(px(8.5))
+                                        .text_color(colors.muted_fg)
+                                        .child(format!("+{tag_overflow}")),
+                                )
+                            }),
+                    )
+                }),
         )
         .child(
             small_action(
@@ -1174,9 +1622,13 @@ fn render_library_item_row(
         .child(
             small_action(
                 ("library-item-favorite", index),
-                IconName::Heart,
+                favorite_heart_icon(is_favorite),
                 colors.subtle,
-                colors.accent,
+                if is_favorite {
+                    colors.accent
+                } else {
+                    colors.muted_fg
+                },
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
                 cx.stop_propagation();
@@ -1380,7 +1832,7 @@ fn render_library_tab(
             .child(i18n::translate(locale, key))
             .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
                 cx.stop_propagation();
-                this.library_sort = sort;
+                this.library_sort = next_library_sort(this.library_sort, sort);
                 this.reload_library(cx);
                 cx.notify();
             }))
@@ -1464,7 +1916,20 @@ fn render_library_tab(
         let rows = items
             .iter()
             .enumerate()
-            .map(|(index, item)| render_library_item_row(item, index, colors, locale, cx))
+            .map(|(index, item)| {
+                let watched = view.library_watched_uris.contains(&item.uri);
+                let tags = view
+                    .library_item_tags
+                    .get(&item.uri)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                let badges = LibraryRowBadges {
+                    favorite: view.favorite_uris.contains(&item.uri),
+                    watched,
+                    tags,
+                };
+                render_library_item_row(item, index, colors, locale, badges, cx)
+            })
             .collect::<Vec<_>>();
         div()
             .id("library-scroll")
@@ -1626,12 +2091,7 @@ fn render_favorites_tab(
             colors,
             cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
-                let sources = this
-                    .controller
-                    .favorites("")
-                    .into_iter()
-                    .map(|favorite| favorite.source())
-                    .collect::<Vec<_>>();
+                let sources = favorite_play_all_sources(&this.favorites);
                 if sources.is_empty() {
                     return;
                 }
@@ -1816,4 +2276,124 @@ pub fn render_sidebar(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyEle
         )
         .child(body)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn favorite(uri: &str, title: &str) -> FavoriteEntry {
+        FavoriteEntry {
+            uri: uri.to_string(),
+            title: title.to_string(),
+            media_kind: MediaKind::Audio,
+            added_at: 0,
+        }
+    }
+
+    #[test]
+    fn sort_pills_toggle_active_name_and_duration_directions() {
+        assert_eq!(
+            next_library_sort(LibrarySortBy::TitleAsc, LibrarySortBy::TitleAsc),
+            LibrarySortBy::TitleDesc
+        );
+        assert_eq!(
+            next_library_sort(LibrarySortBy::TitleDesc, LibrarySortBy::TitleAsc),
+            LibrarySortBy::TitleAsc
+        );
+        assert_eq!(
+            next_library_sort(LibrarySortBy::RecentlyAdded, LibrarySortBy::TitleAsc),
+            LibrarySortBy::TitleAsc
+        );
+        assert_eq!(
+            next_library_sort(LibrarySortBy::DurationDesc, LibrarySortBy::DurationDesc),
+            LibrarySortBy::DurationAsc
+        );
+        assert_eq!(
+            next_library_sort(LibrarySortBy::DurationAsc, LibrarySortBy::DurationDesc),
+            LibrarySortBy::DurationDesc
+        );
+        assert_eq!(
+            next_library_sort(LibrarySortBy::TitleAsc, LibrarySortBy::RecentlyAdded),
+            LibrarySortBy::RecentlyAdded
+        );
+    }
+
+    #[test]
+    fn favorite_uri_set_only_contains_stored_favorites() {
+        let uris = favorite_uri_set(vec![
+            favorite("file:///a.flac", "A"),
+            favorite("file:///b.flac", "B"),
+        ]);
+        assert!(uris.contains("file:///a.flac"));
+        assert!(uris.contains("file:///b.flac"));
+        assert!(!uris.contains("file:///c.flac"));
+        assert_eq!(uris.len(), 2);
+    }
+
+    #[test]
+    fn favorite_play_all_uses_only_the_provided_filtered_entries() {
+        let filtered = vec![
+            favorite("file:///a.flac", "A"),
+            favorite("file:///b.flac", "B"),
+        ];
+        let sources = favorite_play_all_sources(&filtered);
+        assert_eq!(sources.len(), 2);
+        assert_eq!(sources[0].display_name(), "a.flac");
+        assert_eq!(sources[1].display_name(), "b.flac");
+    }
+
+    #[test]
+    fn favorite_heart_reflects_membership() {
+        assert_eq!(favorite_heart_icon(true), IconName::Heart);
+        assert_eq!(favorite_heart_icon(false), IconName::HeartOff);
+    }
+
+    #[test]
+    fn resolution_badges_map_known_heights_and_skip_unknown() {
+        assert_eq!(resolution_badge(Some(4320)).as_deref(), Some("8K"));
+        assert_eq!(resolution_badge(Some(4319)).as_deref(), Some("4K"));
+        assert_eq!(resolution_badge(Some(2160)).as_deref(), Some("4K"));
+        assert_eq!(resolution_badge(Some(2159)).as_deref(), Some("2159p"));
+        assert_eq!(resolution_badge(Some(1440)).as_deref(), Some("1440p"));
+        assert_eq!(resolution_badge(Some(1080)).as_deref(), Some("1080p"));
+        assert_eq!(resolution_badge(Some(720)).as_deref(), Some("720p"));
+        assert_eq!(resolution_badge(Some(480)).as_deref(), Some("480p"));
+        assert_eq!(resolution_badge(Some(0)), None);
+        assert_eq!(resolution_badge(None), None);
+    }
+
+    #[test]
+    fn tag_pill_summary_caps_inline_pills_and_reports_overflow() {
+        let tags: Vec<String> = ["action", "scifi", "favorite", "rewatch", "hd"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let (labels, overflow) = tag_pill_summary(&tags, 3);
+        assert_eq!(labels, vec!["action", "scifi", "favorite"]);
+        assert_eq!(overflow, 2);
+
+        let (labels, overflow) = tag_pill_summary(&tags[..3], 3);
+        assert_eq!(labels.len(), 3);
+        assert_eq!(overflow, 0);
+
+        let (labels, overflow) = tag_pill_summary(&[], 3);
+        assert!(labels.is_empty());
+        assert_eq!(overflow, 0);
+
+        let (labels, overflow) = tag_pill_summary(&tags, 0);
+        assert_eq!(labels, vec!["action"]);
+        assert_eq!(overflow, 4);
+    }
+
+    #[test]
+    fn smart_playlist_labels_are_localized_for_all_kinds() {
+        for kind in SmartPlaylistKind::ALL {
+            let en = smart_playlist_label(Locale::En, kind);
+            let zh = smart_playlist_label(Locale::ZhCn, kind);
+            assert!(!en.trim().is_empty());
+            assert!(!zh.trim().is_empty());
+            assert_ne!(en, zh, "{kind:?} should be localized");
+        }
+    }
 }

@@ -8,17 +8,22 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError};
-use lumina_backend_mpv::{EngineConfig, MpvBackend, RendererKind, ThumbnailService, VideoFrame};
+use lumina_backend_mpv::{
+    EngineConfig, MpvBackend, RendererKind, ThumbnailService, VideoFrame, VideoProbeRequest,
+    VideoProbeWorker,
+};
 use lumina_core::{
     AspectRatio, AudioChannelMix, AudioEqPreset, AudioEqualizer, AudioNormalization, Config,
-    ContactSheetGrid, DeinterlaceMode, EofReason, ExportFormat, ExportRequest, GaplessAudioMode,
-    HwDecMode, MediaSource, NetworkConfig, PlaybackBackend, PlaybackCommand, PlaybackEvent,
-    PlaybackStatus, ReplayGainMode, ScreenshotMode, StreamQuality, SubtitleConfig, ToneMappingMode,
-    TrackType, VideoAdjustments, VideoCropMode, VideoRotation, VideoTransform,
-    contact_sheet_dimensions, detect_ffmpeg_binary, run_contact_sheet_export, run_ffmpeg_export,
+    ContactSheetGrid, ControllerEvent, DeinterlaceMode, EofReason, ExportFormat, ExportRequest,
+    GaplessAudioMode, HwDecMode, LibraryDb, MediaSource, NetworkConfig, PlaybackBackend,
+    PlaybackCommand, PlaybackController, PlaybackEvent, PlaybackStatus, ReplayGainMode,
+    ScreenshotMode, StreamQuality, SubtitleConfig, ToneMappingMode, TrackType, VideoAdjustments,
+    VideoCropMode, VideoRotation, VideoTransform, contact_sheet_dimensions, detect_ffmpeg_binary,
+    run_contact_sheet_export, run_ffmpeg_export,
 };
 
 fn init_tracing() {
@@ -84,6 +89,89 @@ fn generate_test_video(path: &Path) {
             "-b:a",
             "96k",
             "-shortest",
+        ])
+        .arg(path)
+        .status()
+        .expect("failed to run ffmpeg");
+    assert!(
+        status.success(),
+        "ffmpeg failed to generate {}",
+        path.display()
+    );
+}
+
+fn generate_subtitle_video(path: &Path, subtitle: &Path) {
+    let status = ffmpeg_command()
+        .args([
+            "-nostdin",
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=4:size=160x90:rate=10",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=4",
+            "-i",
+        ])
+        .arg(subtitle)
+        .args([
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a:0",
+            "-map",
+            "2:0",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "64k",
+            "-c:s",
+            "srt",
+            "-disposition:s:0",
+            "default",
+        ])
+        .arg(path)
+        .status()
+        .expect("failed to run ffmpeg");
+    assert!(
+        status.success(),
+        "ffmpeg failed to generate {}",
+        path.display()
+    );
+}
+
+fn generate_quadrant_video(path: &Path) {
+    let status = ffmpeg_command()
+        .args([
+            "-nostdin",
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=320x180:r=5:d=2",
+            "-vf",
+            "drawbox=x=0:y=0:w=160:h=90:color=red:t=fill,\
+             drawbox=x=160:y=0:w=160:h=90:color=green:t=fill,\
+             drawbox=x=0:y=90:w=160:h=90:color=blue:t=fill,\
+             drawbox=x=160:y=90:w=160:h=90:color=yellow:t=fill",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
         ])
         .arg(path)
         .status()
@@ -202,6 +290,75 @@ where
                 }
             }
             Err(_) => return None,
+        }
+    }
+}
+
+fn pump_controller_until<F>(
+    controller: &mut PlaybackController,
+    events: &Receiver<PlaybackEvent>,
+    timeout: Duration,
+    mut predicate: F,
+) -> bool
+where
+    F: FnMut(&PlaybackController) -> bool,
+{
+    let deadline = Instant::now() + timeout;
+    loop {
+        if predicate(controller) {
+            return true;
+        }
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            return predicate(controller);
+        };
+        match events.recv_timeout(remaining.min(Duration::from_millis(50))) {
+            Ok(event) => {
+                let _ = controller.handle_backend_event(event);
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return predicate(controller),
+        }
+    }
+}
+
+fn pump_controller_for_event<F>(
+    controller: &mut PlaybackController,
+    events: &Receiver<PlaybackEvent>,
+    timeout: Duration,
+    mut predicate: F,
+) -> Option<PlaybackEvent>
+where
+    F: FnMut(&PlaybackEvent) -> bool,
+{
+    let deadline = Instant::now() + timeout;
+    loop {
+        let remaining = deadline.checked_duration_since(Instant::now())?;
+        match events.recv_timeout(remaining) {
+            Ok(event) => {
+                let matched = predicate(&event);
+                let _ = controller.handle_backend_event(event.clone());
+                if matched {
+                    return Some(event);
+                }
+            }
+            Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => return None,
+        }
+    }
+}
+
+fn pump_controller_for(
+    controller: &mut PlaybackController,
+    events: &Receiver<PlaybackEvent>,
+    duration: Duration,
+) {
+    let deadline = Instant::now() + duration;
+    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+        match events.recv_timeout(remaining.min(Duration::from_millis(50))) {
+            Ok(event) => {
+                let _ = controller.handle_backend_event(event);
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
         }
     }
 }
@@ -1134,6 +1291,73 @@ fn chapters_ab_loop_frame_step_screenshots_and_video_audio_controls() {
 }
 
 #[test]
+fn audio_devices_event_is_retained_for_late_subscribers() {
+    init_tracing();
+    let backend =
+        MpvBackend::spawn(headless_engine_config(&Config::default())).expect("spawn mpv backend");
+    let events = backend.subscribe_events();
+    let event = wait_for_event(&events, Duration::from_secs(5), |event| {
+        matches!(event, PlaybackEvent::AudioDevicesUpdated { .. })
+    })
+    .expect("initial AudioDevicesUpdated must replay to late subscribers");
+    let PlaybackEvent::AudioDevicesUpdated { devices, active } = event else {
+        unreachable!()
+    };
+    assert!(!active.is_empty());
+    assert!(!devices.is_empty());
+    backend.shutdown();
+}
+
+#[test]
+fn video_probe_worker_extracts_duration_and_resolution() {
+    init_tracing();
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let video: PathBuf = dir.path().join("probe.mp4");
+    generate_test_video(&video);
+    let uri = MediaSource::LocalPath(video.clone()).storage_uri();
+
+    for (label, ffmpeg_path) in [
+        ("ffmpeg", None),
+        ("libmpv-fallback", Some(dir.path().join("missing-ffmpeg"))),
+    ] {
+        let worker = VideoProbeWorker::start(ffmpeg_path);
+        worker.request(VideoProbeRequest {
+            uri: uri.clone(),
+            path: video.clone(),
+        });
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let result = loop {
+            if let Some(result) = worker.try_recv() {
+                break result;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{label} probe timed out waiting for result"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let metadata = result.metadata.unwrap_or_else(|| {
+            panic!(
+                "{label} probe failed: {}",
+                result.error.unwrap_or_else(|| "no error".to_string())
+            )
+        });
+        let duration = metadata.duration_secs.expect("duration");
+        assert!(
+            (duration - 3.0).abs() < 0.25,
+            "{label} duration {duration} not near 3s"
+        );
+        assert_eq!(metadata.video_width, Some(640), "{label} width");
+        assert_eq!(metadata.video_height, Some(360), "{label} height");
+        worker.shutdown();
+    }
+}
+
+#[test]
 fn thumbnail_service_renders_caches_and_shuts_down() {
     init_tracing();
     if !ffmpeg_available() {
@@ -1971,6 +2195,98 @@ fn video_crop_filters_render_and_compose_with_flips() {
 }
 
 #[test]
+fn software_rotation_applies_after_crop_in_source_coordinates() {
+    init_tracing();
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("quadrants.mp4");
+    generate_quadrant_video(&video);
+
+    let mut engine_config = headless_engine_config(&Config::default());
+    engine_config.initial_viewport = (160, 120);
+    engine_config.force_software_renderer = true;
+    engine_config.hwdec = HwDecMode::Off;
+    let backend = MpvBackend::spawn(engine_config).expect("spawn software backend");
+    let events = backend.subscribe_events();
+    let frame_rx = backend.subscribe_frames();
+    load(&backend, &video, None);
+    let _ = wait_for_event(&events, Duration::from_secs(10), |event| {
+        matches!(event, PlaybackEvent::MediaLoaded(_))
+    })
+    .expect("MediaLoaded");
+    let _ = wait_for_frame(&backend, &frame_rx, 0, Duration::from_secs(10))
+        .expect("initial quadrant frame");
+    backend.send_command(PlaybackCommand::Pause).unwrap();
+    let _ = wait_for_event(&events, Duration::from_secs(5), |event| {
+        matches!(event, PlaybackEvent::StateChanged(PlaybackStatus::Paused))
+    })
+    .expect("paused");
+    std::thread::sleep(Duration::from_millis(200));
+
+    for rotation in [VideoRotation::Deg90, VideoRotation::Deg270] {
+        backend
+            .send_command(PlaybackCommand::SetVideoCrop(VideoCropMode::Off))
+            .unwrap();
+        let generation = backend.frames().latest_generation();
+        backend
+            .send_command(PlaybackCommand::SetVideoTransform(VideoTransform {
+                rotation,
+                ..VideoTransform::default()
+            }))
+            .unwrap();
+        let _ = wait_for_frame(&backend, &frame_rx, generation, Duration::from_secs(5))
+            .expect("frame after rotation");
+        std::thread::sleep(Duration::from_millis(200));
+        let generation = backend.frames().latest_generation();
+        backend
+            .send_command(PlaybackCommand::SetVideoCrop(VideoCropMode::Custom {
+                w: 80,
+                h: 60,
+                x: 0,
+                y: 0,
+            }))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut frame = wait_for_frame(&backend, &frame_rx, generation, Duration::from_secs(5))
+            .expect("frame after rotation then crop");
+        let mut saw_red = false;
+        loop {
+            let x = frame.width / 2;
+            let y = frame.height / 2;
+            let offset = (y * frame.stride + x * 4) as usize;
+            let blue = frame.pixels[offset];
+            let green = frame.pixels[offset + 1];
+            let red = frame.pixels[offset + 2];
+            if red > 150 && green < 90 && blue < 90 {
+                saw_red = true;
+                break;
+            }
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            let next_generation = backend.frames().latest_generation();
+            match wait_for_frame(
+                &backend,
+                &frame_rx,
+                next_generation,
+                remaining.min(Duration::from_millis(250)),
+            ) {
+                Some(next) => frame = next,
+                None => break,
+            }
+        }
+        assert!(
+            saw_red,
+            "{rotation:?} should crop source top-left red before rotating"
+        );
+    }
+    backend.shutdown();
+}
+
+#[test]
 fn clip_export_runs_on_generated_media_and_honors_cancellation() {
     init_tracing();
     if !ffmpeg_available() {
@@ -1984,6 +2300,7 @@ fn clip_export_runs_on_generated_media_and_honors_cancellation() {
 
     for format in [
         ExportFormat::CopyVideo,
+        ExportFormat::EncodeMp4,
         ExportFormat::AudioOnly,
         ExportFormat::Gif,
         ExportFormat::WebP,
@@ -1995,6 +2312,9 @@ fn clip_export_runs_on_generated_media_and_honors_cancellation() {
             start_secs: 0.5,
             end_secs: 1.5,
             format,
+            burn_subtitle: None,
+            video_crop: None,
+            rotation: VideoRotation::Deg0,
         };
         let cancel = std::sync::atomic::AtomicBool::new(false);
         run_ffmpeg_export(&ffmpeg, &request, Duration::from_secs(90), &cancel)
@@ -2004,6 +2324,9 @@ fn clip_export_runs_on_generated_media_and_honors_cancellation() {
         match format {
             ExportFormat::CopyVideo | ExportFormat::AudioOnly => {
                 assert_eq!(&bytes[..4], &[0x1A, 0x45, 0xDF, 0xA3], "{format} EBML");
+            }
+            ExportFormat::EncodeMp4 => {
+                assert_eq!(&bytes[4..8], b"ftyp", "MP4 ftyp box");
             }
             ExportFormat::Gif => assert!(&bytes.starts_with(b"GIF8"), "GIF header"),
             ExportFormat::WebP => {
@@ -2021,6 +2344,9 @@ fn clip_export_runs_on_generated_media_and_honors_cancellation() {
         start_secs: 0.0,
         end_secs: 1.0,
         format: ExportFormat::CopyVideo,
+        burn_subtitle: None,
+        video_crop: None,
+        rotation: VideoRotation::Deg0,
     };
     let cancel = std::sync::atomic::AtomicBool::new(true);
     let err = run_ffmpeg_export(&ffmpeg, &request, Duration::from_secs(10), &cancel).unwrap_err();
@@ -2108,5 +2434,349 @@ fn rapid_media_switch_suppresses_stale_backend_events() {
             Err(_) => break,
         }
     }
+    backend.shutdown();
+}
+
+#[test]
+fn same_file_cue_style_seeks_resume_without_reloading() {
+    init_tracing();
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let audio = dir.path().join("cue-album.m4a");
+    generate_test_audio_with_duration(&audio, "6");
+
+    let mut engine_config = headless_engine_config(&Config::default());
+    engine_config.initial_viewport = (160, 90);
+    engine_config.force_software_renderer = true;
+    let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
+    let events = backend.subscribe_events();
+
+    load(&backend, &audio, None);
+    wait_for_event(&events, Duration::from_secs(10), |event| {
+        matches!(event, PlaybackEvent::MediaLoaded(_))
+    })
+    .expect("MediaLoaded for audio file");
+    wait_for_event(
+        &events,
+        Duration::from_secs(8),
+        |event| matches!(event, PlaybackEvent::PositionChanged { position, .. } if *position > 0.2),
+    )
+    .expect("initial playback position");
+
+    let wait_for_seek_without_reload = |start: f64, end: f64, label: &str| {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let mut seeked = false;
+        let mut forbidden = Vec::new();
+        while Instant::now() < deadline && !seeked {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match events.recv_timeout(remaining) {
+                Ok(PlaybackEvent::PositionChanged { position, .. })
+                    if position >= start && position < end =>
+                {
+                    seeked = true;
+                }
+                Ok(event @ PlaybackEvent::LoadStarted { .. })
+                | Ok(event @ PlaybackEvent::MediaLoaded(_)) => forbidden.push(event),
+                Ok(PlaybackEvent::Error(message)) => {
+                    panic!("{label}: backend error {message}");
+                }
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        assert!(seeked, "{label}: position did not reach {start}..{end}");
+        assert!(
+            forbidden.is_empty(),
+            "{label}: same-file seek must not reload: {forbidden:?}"
+        );
+    };
+
+    // A CUE-style track jump seeks inside the loaded file without reload.
+    backend
+        .send_command(PlaybackCommand::SeekAbsolute(2.0))
+        .unwrap();
+    wait_for_seek_without_reload(1.8, 3.8, "forward track jump");
+
+    // Pausing at a boundary, seeking to the next track start and resuming
+    // keeps the same loaded media.
+    backend.send_command(PlaybackCommand::Pause).unwrap();
+    wait_for_event(&events, Duration::from_secs(5), |event| {
+        matches!(event, PlaybackEvent::StateChanged(PlaybackStatus::Paused))
+    })
+    .expect("paused state");
+    backend
+        .send_command(PlaybackCommand::SeekAbsolute(4.0))
+        .unwrap();
+    backend.send_command(PlaybackCommand::Play).unwrap();
+    wait_for_event(&events, Duration::from_secs(5), |event| {
+        matches!(event, PlaybackEvent::StateChanged(PlaybackStatus::Playing))
+    })
+    .expect("playing state after resume");
+    wait_for_seek_without_reload(3.8, 5.8, "paused resume jump");
+
+    backend.shutdown();
+}
+
+#[test]
+fn embedded_subtitle_emits_live_cue_events_from_muxed_mkv() {
+    init_tracing();
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let subtitle = dir.path().join("cue_source.srt");
+    std::fs::write(
+        &subtitle,
+        "1\n00:00:00,400 --> 00:00:02,400\nEmbedded live cue\n",
+    )
+    .unwrap();
+    let video = dir.path().join("muxed.mkv");
+    generate_subtitle_video(&video, &subtitle);
+    std::fs::remove_file(&subtitle).unwrap();
+
+    let mut engine_config = headless_engine_config(&Config::default());
+    engine_config.initial_viewport = (160, 90);
+    engine_config.force_software_renderer = true;
+    let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
+    let events = backend.subscribe_events();
+    load(&backend, &video, None);
+
+    let cue = wait_for_event(&events, Duration::from_secs(10), |event| {
+        matches!(
+            event,
+            PlaybackEvent::ActiveSubtitleCueChanged {
+                text: Some(text),
+                start_secs: Some(start),
+                end_secs: Some(end),
+            } if text.contains("Embedded live cue")
+                && (*start - 0.4).abs() < 0.2
+                && (*end - 2.4).abs() < 0.2
+        )
+    })
+    .expect("ActiveSubtitleCueChanged for embedded MKV subtitle");
+    match cue {
+        PlaybackEvent::ActiveSubtitleCueChanged {
+            text,
+            start_secs,
+            end_secs,
+        } => {
+            assert_eq!(text.as_deref(), Some("Embedded live cue"));
+            assert!((start_secs.unwrap() - 0.4).abs() < 0.2);
+            assert!((end_secs.unwrap() - 2.4).abs() < 0.2);
+        }
+        other => panic!("unexpected cue event: {other:?}"),
+    }
+
+    // When the cue leaves the screen the backend clears all cue fields.
+    wait_for_event(&events, Duration::from_secs(8), |event| {
+        matches!(
+            event,
+            PlaybackEvent::ActiveSubtitleCueChanged {
+                text: None,
+                start_secs: None,
+                end_secs: None,
+            }
+        )
+    })
+    .expect("ActiveSubtitleCueChanged clear after cue end");
+    backend.shutdown();
+}
+
+#[test]
+fn embedded_subtitle_repeat_applies_sub_delay_once_with_headless_mpv() {
+    init_tracing();
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let subtitle = dir.path().join("delay_source.srt");
+    std::fs::write(&subtitle, "1\n00:00:00,400 --> 00:00:02,400\nDelayed cue\n").unwrap();
+    let video = dir.path().join("delayed.mkv");
+    generate_subtitle_video(&video, &subtitle);
+    std::fs::remove_file(&subtitle).unwrap();
+
+    let mut engine_config = headless_engine_config(&Config::default());
+    engine_config.initial_viewport = (160, 90);
+    engine_config.force_software_renderer = true;
+    let backend = Arc::new(MpvBackend::spawn(engine_config).expect("spawn mpv backend"));
+    let events = backend.subscribe_events();
+    let db = LibraryDb::open_in_memory().unwrap();
+    let mut controller = PlaybackController::new(backend.clone(), db, Config::default());
+    controller.load_playlist_and_play(vec![MediaSource::LocalPath(video)], 0);
+
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let mut delay_set = false;
+    let mut toggled = false;
+    while Instant::now() < deadline && !toggled {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match events.recv_timeout(remaining) {
+            Ok(event) => {
+                let is_media_loaded = matches!(event, PlaybackEvent::MediaLoaded(_));
+                let _ = controller.handle_backend_event(event);
+                if is_media_loaded && !delay_set {
+                    controller.set_subtitle_delay(0.5);
+                    delay_set = true;
+                }
+                let snapshot = controller.snapshot();
+                if snapshot.live_subtitle_text.as_deref() == Some("Delayed cue")
+                    && let (Some(start), Some(end)) = (
+                        snapshot.live_subtitle_start_secs,
+                        snapshot.live_subtitle_end_secs,
+                    )
+                {
+                    assert!(
+                        (start - 0.4).abs() < 0.2,
+                        "raw live cue start must not include sub-delay: {start}"
+                    );
+                    assert!(
+                        (end - 2.4).abs() < 0.2,
+                        "raw live cue end must not include sub-delay: {end}"
+                    );
+                    let events = controller.toggle_sentence_repeat();
+                    assert!(events.iter().any(|event| matches!(
+                        event,
+                        ControllerEvent::Osd(message) if message.to_english_string().contains("Sentence repeat")
+                    )));
+                    let snapshot = controller.snapshot();
+                    assert!(snapshot.sentence_repeat);
+                    let a = snapshot.ab_loop_a.expect("A-B loop A");
+                    let b = snapshot.ab_loop_b.expect("A-B loop B");
+                    assert!(
+                        (a - (start + 0.5)).abs() < 1e-6,
+                        "delay must be applied exactly once to loop start: {a}"
+                    );
+                    assert!(
+                        (b - (end + 0.5)).abs() < 1e-6,
+                        "delay must be applied exactly once to loop end: {b}"
+                    );
+                    toggled = true;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    assert!(delay_set, "MediaLoaded should set the subtitle delay");
+    assert!(toggled, "live embedded subtitle cue was not observed");
+}
+
+#[test]
+fn paused_stream_quality_reload_stays_paused_at_captured_position() {
+    init_tracing();
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let audio = dir.path().join("quality-reload.m4a");
+    generate_test_audio_with_duration(&audio, "6");
+
+    let config = Config::default();
+    let mut engine_config = headless_engine_config(&config);
+    engine_config.initial_viewport = (160, 90);
+    engine_config.force_software_renderer = true;
+    let backend = Arc::new(MpvBackend::spawn(engine_config).expect("spawn software backend"));
+    let db = LibraryDb::open_in_memory().unwrap();
+    let mut controller = PlaybackController::new(backend.clone(), db, config);
+    let events = controller.subscribe_backend_events();
+    let uri = MediaSource::LocalPath(audio.clone())
+        .file_uri()
+        .expect("local file URI");
+    let source = MediaSource::Uri(uri);
+    let _ = controller.open_source(source.clone());
+    assert!(
+        pump_controller_until(
+            &mut controller,
+            &events,
+            Duration::from_secs(10),
+            |controller| controller.snapshot().metadata.is_some()
+        ),
+        "initial MediaLoaded"
+    );
+    assert!(
+        pump_controller_until(
+            &mut controller,
+            &events,
+            Duration::from_secs(8),
+            |controller| controller.snapshot().position > 0.5
+        ),
+        "initial position advancement"
+    );
+
+    let _ = controller.seek_absolute(2.0);
+    pump_controller_for_event(&mut controller, &events, Duration::from_secs(8), |event| {
+        matches!(
+            event,
+            PlaybackEvent::PositionChanged { position, .. }
+                if (*position - 2.0).abs() < 0.4
+        )
+    })
+    .expect("seek to captured position");
+    let _ = controller.pause();
+    pump_controller_for_event(&mut controller, &events, Duration::from_secs(8), |event| {
+        matches!(event, PlaybackEvent::StateChanged(PlaybackStatus::Paused))
+    })
+    .expect("backend paused state");
+    pump_controller_for(&mut controller, &events, Duration::from_millis(150));
+    let captured = controller.snapshot().position;
+    assert!(
+        (1.5..3.0).contains(&captured),
+        "unexpected captured paused position: {captured}"
+    );
+
+    let _ = controller.set_stream_quality(StreamQuality::Max480p);
+    assert_eq!(controller.snapshot().status, PlaybackStatus::Paused);
+    assert!(controller.snapshot().metadata.is_none());
+    assert!((controller.snapshot().position - captured).abs() < 1e-6);
+
+    pump_controller_for_event(&mut controller, &events, Duration::from_secs(10), |event| {
+        matches!(event, PlaybackEvent::MediaLoaded(_))
+    })
+    .expect("MediaLoaded after paused quality reload");
+    assert_eq!(
+        controller.config().network.ytdl_quality,
+        StreamQuality::Max480p
+    );
+    assert_eq!(
+        controller.snapshot().status,
+        PlaybackStatus::Paused,
+        "paused quality reload must stay paused after MediaLoaded"
+    );
+    assert!(controller.snapshot().metadata.is_some());
+
+    pump_controller_for_event(&mut controller, &events, Duration::from_secs(10), |event| {
+        matches!(
+            event,
+            PlaybackEvent::PositionChanged { position, .. }
+                if (*position - captured).abs() < 0.6
+        )
+    })
+    .expect("backend position restored after quality reload");
+    let settled = controller.snapshot().position;
+    assert!(
+        (settled - captured).abs() < 0.6,
+        "position not restored: captured={captured}, settled={settled}"
+    );
+    pump_controller_for(&mut controller, &events, Duration::from_millis(700));
+    assert_eq!(
+        controller.snapshot().status,
+        PlaybackStatus::Paused,
+        "paused quality reload must not resume playback"
+    );
+    let final_position = controller.snapshot().position;
+    assert!(
+        (final_position - settled).abs() < 0.25,
+        "position advanced while paused reload: settled={settled}, final={final_position}"
+    );
+    assert!(
+        (final_position - captured).abs() < 0.7,
+        "paused reload drifted from captured position: captured={captured}, final={final_position}"
+    );
+
+    drop(controller);
     backend.shutdown();
 }

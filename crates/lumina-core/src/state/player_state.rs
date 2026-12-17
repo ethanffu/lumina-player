@@ -10,7 +10,7 @@ use crate::config::Config;
 use crate::playlist::{Playlist, PlaylistItem, title_from_source};
 
 use super::{
-    MAX_WATCH_TIME_DELTA_SECS, PlayerSnapshot, RESUME_SAVE_INTERVAL_SECS,
+    MAX_WATCH_TIME_DELTA_SECS, OsdMessage, PlayerSnapshot, RESUME_SAVE_INTERVAL_SECS,
     WATCH_TIME_FLUSH_INTERVAL_SECS,
 };
 
@@ -20,7 +20,7 @@ pub enum StateEffect {
     /// The snapshot changed in a way the UI should render.
     Changed,
     /// Short feedback message for the OSD layer.
-    Osd(String),
+    Osd(OsdMessage),
     /// Persist the resume position (throttled to every 5 seconds, plus
     /// pause/stop/EOF).
     PersistPosition {
@@ -59,6 +59,9 @@ pub struct PlayerState {
     pub(super) playlist: Playlist,
     pub(super) last_persisted_position: f64,
     pub(super) pending_resume: Option<f64>,
+    /// True when `pending_resume` is a saved user position rather than a CUE
+    /// track's `INDEX 01` start offset.
+    pub(super) pending_resume_is_user_resume: bool,
     pub(super) last_watch_position: Option<f64>,
     pub(super) pending_watch_secs: f64,
     /// Chapters auto-skipped for the currently loaded media (anti-loop guard).
@@ -71,6 +74,10 @@ pub struct PlayerState {
     pub(super) active_start_secs: Option<f64>,
     pub(super) active_end_secs: Option<f64>,
     pub(super) range_end_reached: bool,
+    /// An end-of-file sleep timer paused playback exactly at a CUE track's
+    /// `end_secs`; resuming must advance to the next track instead of bleeding
+    /// past the boundary.
+    pub(super) range_eof_paused: bool,
     /// Whether a `TracksUpdated` event was already observed for the current load.
     pub(super) has_tracks_updated: bool,
     /// Backend-reported selected subtitle track on the previous `TracksUpdated`.
@@ -114,6 +121,7 @@ impl PlayerState {
             playlist,
             last_persisted_position: 0.0,
             pending_resume: None,
+            pending_resume_is_user_resume: false,
             last_watch_position: None,
             pending_watch_secs: 0.0,
             auto_skipped_chapters: HashSet::new(),
@@ -122,6 +130,7 @@ impl PlayerState {
             active_start_secs: None,
             active_end_secs: None,
             range_end_reached: false,
+            range_eof_paused: false,
             has_tracks_updated: false,
             last_selected_subtitle: None,
         }
@@ -135,6 +144,13 @@ impl PlayerState {
         &self.playlist
     }
 
+    /// Clear the live backend subtitle cue (on load, stop, EOF or track change).
+    pub(super) fn clear_live_subtitle_cue(&mut self) {
+        self.snapshot.live_subtitle_text = None;
+        self.snapshot.live_subtitle_start_secs = None;
+        self.snapshot.live_subtitle_end_secs = None;
+    }
+
     pub fn playlist_mut(&mut self) -> &mut Playlist {
         &mut self.playlist
     }
@@ -146,9 +162,14 @@ impl PlayerState {
 
     /// Configure the active CUE track range for the currently loading item.
     pub fn set_playback_range(&mut self, start_secs: Option<f64>, end_secs: Option<f64>) {
-        self.active_start_secs = start_secs.filter(|value| value.is_finite());
-        self.active_end_secs = end_secs.filter(|value| value.is_finite() && *value > 0.0);
+        let start = start_secs.filter(|value| value.is_finite());
+        let end = end_secs.filter(|value| value.is_finite() && *value > 0.0);
+        self.active_start_secs = start;
+        self.active_end_secs = end;
+        self.snapshot.track_range_start = start;
+        self.snapshot.track_range_end = end;
         self.range_end_reached = false;
+        self.range_eof_paused = false;
     }
 
     /// True when the current queue entry is a CUE track range rather than a
@@ -186,17 +207,37 @@ impl PlayerState {
         start_position: Option<f64>,
     ) -> PlaybackCommand {
         let start = start_position.filter(|p| p.is_finite() && *p > 0.0);
-        let ranged_title = self
+        let ranged_item = self
             .playlist
             .current()
             .filter(|item| item.has_playback_range())
+            .cloned();
+        let ranged_title = ranged_item
+            .as_ref()
             .map(|item| item.title.clone())
             .filter(|title| !title.trim().is_empty());
+        let track_range_start = ranged_item
+            .as_ref()
+            .and_then(|item| item.start_secs)
+            .filter(|value| value.is_finite());
+        let track_range_end = ranged_item
+            .as_ref()
+            .and_then(|item| item.end_secs)
+            .filter(|value| value.is_finite() && *value > 0.0);
+        let cue_start = ranged_item
+            .as_ref()
+            .and_then(|item| item.start_secs)
+            .filter(|value| value.is_finite());
+        let is_user_resume = start.is_some_and(|position| {
+            !cue_start.is_some_and(|cue_start| (position - cue_start).abs() < 1e-9)
+        });
         self.snapshot.status = PlaybackStatus::Loading;
         self.snapshot.title = ranged_title.unwrap_or_else(|| title_from_source(&source));
         self.snapshot.source = Some(source.clone());
         self.snapshot.position = start.unwrap_or(0.0);
         self.snapshot.duration = 0.0;
+        self.snapshot.track_range_start = track_range_start;
+        self.snapshot.track_range_end = track_range_end;
         self.snapshot.buffering = false;
         self.snapshot.buffering_percent = None;
         self.snapshot.audio_tracks.clear();
@@ -214,6 +255,7 @@ impl PlayerState {
         self.snapshot.bookmarks.clear();
         self.snapshot.ab_loop_a = None;
         self.snapshot.ab_loop_b = None;
+        self.clear_live_subtitle_cue();
         self.snapshot.video_transform = VideoTransform::default();
         // --- Video Crop, Export & Danmaku ---
         self.snapshot.video_crop = crate::backend::VideoCropMode::Off;
@@ -225,12 +267,14 @@ impl PlayerState {
         self.snapshot.hwdec_current = String::new();
         self.snapshot.is_favorite = false;
         self.pending_resume = start;
+        self.pending_resume_is_user_resume = is_user_resume;
         self.last_persisted_position = start.unwrap_or(0.0);
         self.last_watch_position = start;
         self.pending_watch_secs = 0.0;
         self.active_start_secs = None;
         self.active_end_secs = None;
         self.range_end_reached = false;
+        self.range_eof_paused = false;
         self.has_tracks_updated = false;
         self.last_selected_subtitle = None;
         PlaybackCommand::Load {
@@ -245,6 +289,8 @@ impl PlayerState {
         self.snapshot.position = position;
         self.last_persisted_position = position;
         self.last_watch_position = Some(position);
+        self.range_end_reached = false;
+        self.range_eof_paused = false;
     }
 
     /// Drain any pending accumulated watch time into a `RecordWatchTime` effect.
@@ -301,6 +347,9 @@ impl PlayerState {
             PlaybackEvent::StateChanged(status) => {
                 let previous = self.snapshot.status;
                 self.snapshot.status = status;
+                if matches!(status, PlaybackStatus::Stopped | PlaybackStatus::Idle) {
+                    self.clear_live_subtitle_cue();
+                }
                 if status == PlaybackStatus::Playing {
                     self.last_watch_position = Some(self.snapshot.position);
                 } else {
@@ -377,6 +426,7 @@ impl PlayerState {
                 effects.push(StateEffect::Changed);
             }
             PlaybackEvent::MediaLoaded(meta) => {
+                self.clear_live_subtitle_cue();
                 let source = self.snapshot.source.clone();
                 let current_item: Option<PlaylistItem> = self
                     .playlist
@@ -432,13 +482,17 @@ impl PlayerState {
                 }
 
                 if let Some(start) = self.pending_resume.take() {
+                    let is_user_resume = self.pending_resume_is_user_resume;
+                    self.pending_resume_is_user_resume = false;
                     self.snapshot.position = start;
                     self.last_persisted_position = start;
-                    effects.push(StateEffect::Osd(format!(
-                        "Resumed at {}",
-                        format_duration(start)
-                    )));
+                    if is_user_resume {
+                        effects.push(StateEffect::Osd(OsdMessage::ResumedAt(format_duration(
+                            start,
+                        ))));
+                    }
                 } else {
+                    self.pending_resume_is_user_resume = false;
                     self.snapshot.position = 0.0;
                     self.last_persisted_position = 0.0;
                 }
@@ -454,6 +508,37 @@ impl PlayerState {
                 }
                 effects.push(StateEffect::Changed);
             }
+            PlaybackEvent::MetadataUpdated {
+                title,
+                artist,
+                album,
+            } => {
+                let is_ranged = self.snapshot.has_track_range()
+                    || self
+                        .playlist
+                        .current()
+                        .is_some_and(PlaylistItem::has_playback_range);
+                let new_title = title
+                    .map(|value| value.trim().to_string())
+                    .filter(|value| !value.is_empty());
+                if let Some(metadata) = self.snapshot.metadata.as_mut() {
+                    if !is_ranged && let Some(title) = new_title.as_deref() {
+                        metadata.title = title.to_string();
+                        self.snapshot.title = title.to_string();
+                        if let Some(item) = self
+                            .playlist
+                            .current_index()
+                            .and_then(|index| self.playlist.items_mut().get_mut(index))
+                            && !item.has_playback_range()
+                        {
+                            item.title = title.to_string();
+                        }
+                    }
+                    metadata.artist = artist;
+                    metadata.album = album;
+                    effects.push(StateEffect::Changed);
+                }
+            }
             PlaybackEvent::TracksUpdated { audio, subtitle } => {
                 let selected_audio = audio.iter().find(|t| t.selected).map(|t| t.id);
                 let selected_subtitle_track = subtitle.iter().find(|t| t.selected);
@@ -462,8 +547,13 @@ impl PlayerState {
                     selected_subtitle_track.is_some_and(|t| t.external);
                 let subtitle_selection_changed =
                     self.has_tracks_updated && selected_subtitle != self.last_selected_subtitle;
+                let reset_live_subtitle_cue =
+                    !self.has_tracks_updated || subtitle_selection_changed;
                 self.has_tracks_updated = true;
                 self.last_selected_subtitle = selected_subtitle;
+                if reset_live_subtitle_cue {
+                    self.clear_live_subtitle_cue();
+                }
 
                 let active_audio = self
                     .snapshot
@@ -531,12 +621,35 @@ impl PlayerState {
                 effects.push(StateEffect::Changed);
             }
             PlaybackEvent::LoadStarted { .. } | PlaybackEvent::StopApplied => {}
+            PlaybackEvent::ActiveSubtitleCueChanged {
+                text,
+                start_secs,
+                end_secs,
+            } => {
+                let text = text.filter(|text| !text.is_empty());
+                let sanitize =
+                    |value: Option<f64>| value.filter(|value| value.is_finite() && *value >= 0.0);
+                let (start, end) = match (sanitize(start_secs), sanitize(end_secs)) {
+                    (Some(start), Some(end)) if end > start => (Some(start), Some(end)),
+                    _ => (None, None),
+                };
+                let changed = self.snapshot.live_subtitle_text != text
+                    || self.snapshot.live_subtitle_start_secs != start
+                    || self.snapshot.live_subtitle_end_secs != end;
+                self.snapshot.live_subtitle_text = text;
+                self.snapshot.live_subtitle_start_secs = start;
+                self.snapshot.live_subtitle_end_secs = end;
+                if changed {
+                    effects.push(StateEffect::Changed);
+                }
+            }
             PlaybackEvent::EndOfFile { reason } => {
                 // A delayed natural EOF from a previous file must not restart
                 // playback or clobber resume after the user already stopped.
                 if reason == EofReason::Eof && self.snapshot.status == PlaybackStatus::Stopped {
                     return effects;
                 }
+                self.clear_live_subtitle_cue();
                 self.snapshot.buffering = false;
                 self.snapshot.buffering_percent = None;
                 self.last_watch_position = None;
@@ -579,14 +692,13 @@ impl PlayerState {
                 effects.push(StateEffect::Changed);
             }
             PlaybackEvent::ScreenshotSaved(path) => {
-                effects.push(StateEffect::Osd(format!(
-                    "Screenshot saved: {}",
-                    path.display()
+                effects.push(StateEffect::Osd(OsdMessage::ScreenshotSaved(
+                    path.display().to_string(),
                 )));
             }
             PlaybackEvent::ScreenshotFailed(message) => {
                 tracing::warn!(%message, "screenshot failed");
-                effects.push(StateEffect::Osd(format!("Screenshot failed: {message}")));
+                effects.push(StateEffect::Osd(OsdMessage::ScreenshotFailed(message)));
             }
             PlaybackEvent::AudioDevicesUpdated { devices, active } => {
                 self.snapshot.audio_devices = devices;
@@ -598,9 +710,10 @@ impl PlayerState {
             }
             PlaybackEvent::Error(message) => {
                 tracing::error!(%message, "playback backend error");
+                self.clear_live_subtitle_cue();
                 self.snapshot.last_error = Some(message.clone());
                 self.snapshot.status = PlaybackStatus::Stopped;
-                effects.push(StateEffect::Osd(format!("Error: {message}")));
+                effects.push(StateEffect::Osd(OsdMessage::Error(message)));
                 effects.push(StateEffect::Changed);
             }
         }

@@ -3,16 +3,97 @@
 use gpui::prelude::*;
 use gpui::{
     AnyElement, ClickEvent, Context, FontWeight, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, Pixels, Size, StatefulInteractiveElement, Styled, div, hsla, linear_color_stop,
-    linear_gradient, px, relative, rgb, size,
+    MouseMoveEvent, ParentElement, Pixels, ScrollEvent, Size, StatefulInteractiveElement, Styled,
+    div, hsla, linear_color_stop, linear_gradient, px, relative, rgb, size,
 };
+use gpui_component::slider::Slider;
 use gpui_kit_assets::IconName;
-use lumina_core::{PlaybackStatus, PlayerSnapshot, format_duration};
+use lumina_core::{MediaSource, PlaybackStatus, PlayerSnapshot, format_duration};
+use std::time::Instant;
 
-use crate::i18n::Key;
-use crate::player::PlayerView;
+use crate::i18n::{self, Key};
+use crate::player::{PlayerView, display_progress};
 use crate::theme::{UiPalette, palette};
 use crate::video_canvas;
+
+fn preferred_audio_title_with_preference(
+    metadata_title: Option<&str>,
+    snapshot_title: &str,
+    source_name: Option<&str>,
+    prefer_snapshot: bool,
+) -> String {
+    let metadata_title = metadata_title
+        .map(str::trim)
+        .filter(|title| !title.is_empty());
+    let snapshot_title = snapshot_title.trim();
+    if prefer_snapshot && !snapshot_title.is_empty() {
+        return snapshot_title.to_string();
+    }
+    if let Some(title) = metadata_title {
+        return title.to_string();
+    }
+    if !snapshot_title.is_empty() {
+        return snapshot_title.to_string();
+    }
+    source_name
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .unwrap_or_default()
+}
+
+fn clean_metadata_text(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|value| !value.is_empty())
+}
+
+fn preferred_audio_artist<'a>(
+    metadata_artist: Option<&'a str>,
+    snapshot: &'a PlayerSnapshot,
+) -> Option<&'a str> {
+    clean_metadata_text(metadata_artist)
+        .or_else(|| {
+            clean_metadata_text(
+                snapshot
+                    .metadata
+                    .as_ref()
+                    .and_then(|meta| meta.artist.as_deref()),
+            )
+        })
+        .or_else(|| {
+            clean_metadata_text(
+                snapshot
+                    .metadata
+                    .as_ref()
+                    .and_then(|meta| meta.album.as_deref()),
+            )
+        })
+}
+
+/// Prefer embedded metadata title, then the controller snapshot title, and
+/// only fall back to the raw source display name when both are empty.
+#[cfg(test)]
+fn preferred_audio_title(
+    metadata_title: Option<&str>,
+    snapshot_title: &str,
+    source_name: Option<&str>,
+) -> String {
+    preferred_audio_title_with_preference(metadata_title, snapshot_title, source_name, false)
+}
+
+/// CUE tracks use their own range-specific title even though the backing
+/// file's embedded tags describe the whole album.
+fn preferred_audio_title_for_snapshot(
+    snapshot: &PlayerSnapshot,
+    metadata_title: Option<&str>,
+    source_name: Option<&str>,
+) -> String {
+    preferred_audio_title_with_preference(
+        metadata_title,
+        &snapshot.title,
+        source_name,
+        snapshot.has_track_range(),
+    )
+}
 
 /// Width of the mini player video window.
 pub const MINI_VIDEO_WIDTH: f32 = 420.0;
@@ -142,14 +223,63 @@ fn render_controls_header(
         .into_any_element()
 }
 
+/// Convert a seek-bar fraction into track-relative seconds for the active
+/// snapshot. Returns `None` when the track has no known duration.
+fn mini_seek_target_secs(snapshot: &PlayerSnapshot, fraction: f32) -> Option<f64> {
+    let duration = snapshot.display_duration();
+    if !duration.is_finite() || duration <= 0.0 {
+        return None;
+    }
+    Some(fraction.clamp(0.0, 1.0) as f64 * duration)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MiniStageClick {
+    ReturnToFullPlayer,
+    TogglePlayback,
+    Ignore,
+}
+
+/// Double-clicking the Mini Player stage always returns to the full player;
+/// a single click toggles playback only in video mode.
+pub(crate) fn mini_stage_click_action(click_count: usize, video_mode: bool) -> MiniStageClick {
+    if click_count >= 2 {
+        MiniStageClick::ReturnToFullPlayer
+    } else if video_mode {
+        MiniStageClick::TogglePlayback
+    } else {
+        MiniStageClick::Ignore
+    }
+}
+
+impl PlayerView {
+    /// Seek to the track-relative position under `window_x` on the Mini Player
+    /// seek bar. Used by click and drag scrubbing.
+    fn seek_mini_bar_at(&mut self, window_x: f32, cx: &mut Context<Self>) {
+        let bounds = self.mini_seek_bounds.get();
+        let width = bounds.size.width.as_f32();
+        if width <= 0.0 {
+            return;
+        }
+        let fraction = ((window_x - bounds.origin.x.as_f32()) / width).clamp(0.0, 1.0);
+        let target = {
+            let snapshot = self.controller.snapshot();
+            mini_seek_target_secs(snapshot, fraction)
+        };
+        if let Some(target) = target {
+            let events = self.controller.seek_track_relative(target);
+            self.apply_and_show(events, cx);
+        }
+    }
+}
+
 fn mini_seek_bar(
     view: &PlayerView,
     progress: f32,
     palette: UiPalette,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
-    let bounds_cell = view.mini_seek_bounds.clone();
-    let bounds_cell_draw = bounds_cell.clone();
+    let bounds_cell_draw = view.mini_seek_bounds.clone();
     div()
         .id("mini-seek")
         .relative()
@@ -160,23 +290,30 @@ fn mini_seek_bar(
         .cursor_pointer()
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, event: &MouseDownEvent, _window, cx| {
+            cx.listener(|this, event: &MouseDownEvent, _window, cx| {
                 cx.stop_propagation();
-                let bounds = bounds_cell.get();
-                let width = bounds.size.width.as_f32();
-                if width <= 0.0 {
-                    return;
-                }
-                let fraction = ((event.position.x.as_f32() - bounds.origin.x.as_f32()) / width)
-                    .clamp(0.0, 1.0);
-                let duration = this.controller.snapshot().duration;
-                if duration > 0.0 {
-                    let target = fraction as f64 * duration;
-                    let events = this.controller.seek_absolute(target);
-                    this.apply_and_show(events, cx);
-                }
+                this.mini_seek_dragging = true;
+                this.seek_mini_bar_at(event.position.x.as_f32(), cx);
             }),
         )
+        .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+            if !this.mini_seek_dragging {
+                return;
+            }
+            if !event.dragging() {
+                this.mini_seek_dragging = false;
+                return;
+            }
+            cx.stop_propagation();
+            this.seek_mini_bar_at(event.position.x.as_f32(), cx);
+        }))
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|this, _, _, _| {
+                this.mini_seek_dragging = false;
+            }),
+        )
+        .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
         .child(
             div()
                 .w_full()
@@ -229,6 +366,7 @@ fn transport_buttons(
         .child(
             mini_icon_button("mini-prev", IconName::SkipBack, false, palette).on_click(
                 cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
                     let events = this.controller.previous_track();
                     this.apply_and_show(events, cx);
                 }),
@@ -246,6 +384,7 @@ fn transport_buttons(
                 palette,
             )
             .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
                 let events = this.controller.toggle_pause();
                 this.apply_and_show(events, cx);
             })),
@@ -253,6 +392,7 @@ fn transport_buttons(
         .child(
             mini_icon_button("mini-next", IconName::SkipForward, false, palette).on_click(
                 cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
                     let events = this.controller.next_track();
                     this.apply_and_show(events, cx);
                 }),
@@ -280,9 +420,9 @@ fn render_video_mini(
         snapshot.title.clone()
     };
     let controls = view.controls_visible;
-    let progress = snapshot.progress();
+    let progress = display_progress(snapshot);
     let elapsed = format_duration(view.displayed_position());
-    let total = format_duration(snapshot.duration);
+    let total = format_duration(snapshot.display_duration());
 
     let mut root = div()
         .id("mini-player-video")
@@ -291,24 +431,43 @@ fn render_video_mini(
         .overflow_hidden()
         .bg(rgb(0x020306))
         .text_color(rgb(0xffffff))
-        .on_mouse_move(cx.listener(|this, _: &gpui::MouseMoveEvent, _, cx| {
+        .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+            if this.mini_seek_dragging {
+                if event.dragging() {
+                    this.seek_mini_bar_at(event.position.x.as_f32(), cx);
+                } else {
+                    this.mini_seek_dragging = false;
+                }
+            }
             this.on_mouse_activity(cx);
+        }))
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|this, _, _, _| this.mini_seek_dragging = false),
+        )
+        .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+            this.on_scroll(event, cx);
+        }))
+        .on_hover(cx.listener(|this, hovered: &bool, _, _cx| {
+            this.mini_player_hovered = *hovered;
+            if *hovered {
+                this.last_mouse_activity = Instant::now();
+            }
         }))
         .child(
             div()
                 .id("mini-video-stage")
                 .size_full()
-                .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                     cx.stop_propagation();
-                    let _ = event;
-                    let events = this.controller.toggle_pause();
-                    this.apply_and_show(events, cx);
+                    this.on_mini_stage_click(event, true, window, cx);
                 }))
                 .child(canvas),
         );
 
     if controls {
         let top_bar = div()
+            .id("mini-video-top-bar")
             .absolute()
             .top_0()
             .left_0()
@@ -330,6 +489,7 @@ fn render_video_mini(
             )
             .child(render_controls_header(view, palette, Some(title), cx));
         let bottom = div()
+            .id("mini-video-bottom-bar")
             .absolute()
             .bottom_0()
             .left_0()
@@ -397,19 +557,22 @@ fn render_audio_mini(
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
     let metadata = view.audio_metadata.as_ref();
-    let title = metadata
-        .and_then(|meta| meta.title.clone())
-        .filter(|text| !text.trim().is_empty())
-        .or_else(|| snapshot.source.as_ref().map(|source| source.display_name()))
-        .unwrap_or_else(|| snapshot.title.clone());
+    let source_name = snapshot.source.as_ref().map(MediaSource::display_name);
+    let title = preferred_audio_title_for_snapshot(
+        snapshot,
+        metadata.and_then(|meta| meta.title.as_deref()),
+        source_name.as_deref(),
+    );
     let title = if title.trim().is_empty() {
         view.locale.fmt(Key::Unknown, &[])
     } else {
         title
     };
-    let artist = metadata
-        .and_then(|meta| meta.artist.clone())
-        .or_else(|| metadata.and_then(|meta| meta.album.clone()))
+    let tag_artist = metadata
+        .and_then(|meta| meta.artist.as_deref())
+        .or_else(|| metadata.and_then(|meta| meta.album.as_deref()));
+    let artist = preferred_audio_artist(tag_artist, snapshot)
+        .map(str::to_string)
         .unwrap_or_else(|| view.locale.fmt(Key::UnknownArtist, &[]));
     let artwork = match view.audio_artwork.as_ref() {
         Some(image) => div()
@@ -441,7 +604,7 @@ fn render_audio_mini(
             .into_any_element(),
     };
     let favorite = snapshot.is_favorite;
-    let progress = snapshot.progress();
+    let progress = display_progress(snapshot);
     let header = render_controls_header(view, palette, None, cx);
     let root = div()
         .id("mini-player-audio")
@@ -464,9 +627,37 @@ fn render_audio_mini(
         .border_1()
         .border_color(palette.accent_border)
         .text_color(rgb(0xffffff))
+        .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+            if this.mini_seek_dragging {
+                if event.dragging() {
+                    this.seek_mini_bar_at(event.position.x.as_f32(), cx);
+                } else {
+                    this.mini_seek_dragging = false;
+                }
+            }
+            this.on_mouse_activity(cx);
+        }))
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|this, _, _, _| this.mini_seek_dragging = false),
+        )
+        .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+            this.on_scroll(event, cx);
+        }))
+        .on_hover(cx.listener(|this, hovered: &bool, _, _cx| {
+            this.mini_player_hovered = *hovered;
+            if *hovered {
+                this.last_mouse_activity = Instant::now();
+            }
+        }))
         .child(header)
         .child(
             div()
+                .id("mini-audio-stage")
+                .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.on_mini_stage_click(event, false, window, cx);
+                }))
                 .flex()
                 .flex_row()
                 .items_center()
@@ -532,6 +723,38 @@ fn render_audio_mini(
                                 .gap(px(2.))
                                 .child(transport_buttons(view, snapshot, palette, cx))
                                 .child(
+                                    mini_icon_button(
+                                        "mini-audio-mute",
+                                        if snapshot.muted || snapshot.volume <= 0.0 {
+                                            IconName::VolumeX
+                                        } else if snapshot.volume < 50.0 {
+                                            IconName::Volume1
+                                        } else {
+                                            IconName::Volume2
+                                        },
+                                        snapshot.muted,
+                                        palette,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            let events = this.controller.toggle_mute();
+                                            this.apply_and_show(events, cx);
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    div().w(px(52.)).child(
+                                        Slider::new(&view.volume_slider)
+                                            .w_full()
+                                            .tab_stop(false)
+                                            .accessibility_label(i18n::translate(
+                                                view.locale,
+                                                Key::Volume,
+                                            )),
+                                    ),
+                                )
+                                .child(
                                     div()
                                         .ml_auto()
                                         .text_size(px(10.))
@@ -539,7 +762,7 @@ fn render_audio_mini(
                                         .child(format!(
                                             "{} / {}",
                                             format_duration(view.displayed_position()),
-                                            format_duration(snapshot.duration)
+                                            format_duration(snapshot.display_duration())
                                         )),
                                 ),
                         ),
@@ -591,5 +814,121 @@ mod tests {
             size(px(400.), px(124.))
         );
         assert_eq!(mini_window_size(false, None), size(px(400.), px(124.)));
+    }
+
+    #[test]
+    fn ranged_mini_player_displays_and_seeks_track_relative_time() {
+        let snapshot = PlayerSnapshot {
+            position: 75.0,
+            duration: 240.0,
+            track_range_start: Some(60.0),
+            track_range_end: Some(120.0),
+            ..PlayerSnapshot::default()
+        };
+        assert_eq!(snapshot.display_position(), 15.0);
+        assert_eq!(snapshot.display_duration(), 60.0);
+        assert!((display_progress(&snapshot) - 0.25).abs() < 1e-6);
+        assert_eq!(mini_seek_target_secs(&snapshot, 0.5), Some(30.0));
+        assert_eq!(mini_seek_target_secs(&snapshot, 1.5), Some(60.0));
+        assert_eq!(mini_seek_target_secs(&snapshot, -0.5), Some(0.0));
+        assert_eq!(snapshot.display_to_absolute_position(30.0), 90.0);
+
+        let ordinary = PlayerSnapshot {
+            position: 30.0,
+            duration: 120.0,
+            ..PlayerSnapshot::default()
+        };
+        assert!((display_progress(&ordinary) - 0.25).abs() < 1e-6);
+        assert_eq!(mini_seek_target_secs(&ordinary, 0.5), Some(60.0));
+        assert_eq!(mini_seek_target_secs(&PlayerSnapshot::default(), 0.5), None);
+    }
+
+    #[test]
+    fn mini_stage_double_click_returns_to_full_player() {
+        assert_eq!(
+            mini_stage_click_action(2, true),
+            MiniStageClick::ReturnToFullPlayer
+        );
+        assert_eq!(
+            mini_stage_click_action(2, false),
+            MiniStageClick::ReturnToFullPlayer
+        );
+        assert_eq!(
+            mini_stage_click_action(1, true),
+            MiniStageClick::TogglePlayback
+        );
+        assert_eq!(mini_stage_click_action(1, false), MiniStageClick::Ignore);
+    }
+
+    #[test]
+    fn audio_mini_artist_falls_back_to_stream_metadata() {
+        let snapshot = PlayerSnapshot {
+            metadata: Some(lumina_core::MediaMetadata {
+                artist: Some("Stream Artist".into()),
+                ..lumina_core::MediaMetadata::default()
+            }),
+            ..PlayerSnapshot::default()
+        };
+        assert_eq!(
+            preferred_audio_artist(None, &snapshot),
+            Some("Stream Artist")
+        );
+        assert_eq!(
+            preferred_audio_artist(Some("Tag Artist"), &snapshot),
+            Some("Tag Artist")
+        );
+        let cleared = PlayerSnapshot::default();
+        assert_eq!(preferred_audio_artist(None, &cleared), None);
+    }
+
+    #[test]
+    fn audio_mini_title_prefers_snapshot_over_raw_source_name() {
+        assert_eq!(
+            preferred_audio_title(Some("Tagged"), "Snapshot", Some("raw.flac")),
+            "Tagged"
+        );
+        assert_eq!(
+            preferred_audio_title(None, "Snapshot Title", Some("raw.flac")),
+            "Snapshot Title"
+        );
+        assert_eq!(
+            preferred_audio_title(Some("   "), "  ", Some("raw.flac")),
+            "raw.flac"
+        );
+        assert_eq!(preferred_audio_title(None, "", None), "");
+    }
+
+    #[test]
+    fn ranged_audio_mini_title_prefers_cue_track_title() {
+        let ranged = PlayerSnapshot {
+            title: "Track Two".into(),
+            track_range_start: Some(60.0),
+            track_range_end: Some(120.0),
+            ..PlayerSnapshot::default()
+        };
+        assert_eq!(
+            preferred_audio_title_for_snapshot(&ranged, Some("Backing Album"), Some("album.flac")),
+            "Track Two"
+        );
+        let ranged_without_title = PlayerSnapshot {
+            title: "  ".into(),
+            ..ranged
+        };
+        assert_eq!(
+            preferred_audio_title_for_snapshot(
+                &ranged_without_title,
+                Some("Backing Album"),
+                Some("album.flac")
+            ),
+            "Backing Album"
+        );
+        let ordinary = PlayerSnapshot {
+            title: "Snapshot Title".into(),
+            ..PlayerSnapshot::default()
+        };
+        assert_eq!(
+            preferred_audio_title_for_snapshot(&ordinary, Some("Tagged Title"), Some("song.flac")),
+            "Tagged Title"
+        );
     }
 }

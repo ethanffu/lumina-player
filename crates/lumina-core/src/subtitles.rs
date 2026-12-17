@@ -1,12 +1,15 @@
 //! Pure-Rust external subtitle parsing, encoding decoding, cue lookup, text
-//! search and `.srt` timestamp shifting / atomic write-back.
+//! search and `.srt` / `.vtt` / `.ass` / `.ssa` timestamp shifting / atomic
+//! write-back.
 //!
 //! Supports SubRip (`.srt`), WebVTT (`.vtt`) and Advanced SubStation Alpha
 //! (`.ass` / `.ssa`) files. The parser has no native dependency and relies on
 //! `encoding_rs` for UTF-8, UTF-16, GB18030, Big5, Shift-JIS, EUC-KR and
 //! Windows-1252 decoding.
 
-use std::path::Path;
+use std::fs::{File, OpenOptions};
+use std::io::{self, ErrorKind, Write};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use encoding_rs::{
@@ -14,6 +17,12 @@ use encoding_rs::{
 };
 
 use crate::backend::CoreError;
+
+mod extraction;
+pub use extraction::{
+    EMBEDDED_SUBTITLE_EXTRACTION_TIMEOUT_SECS, extract_embedded_subtitle_to_cache,
+    is_extractable_text_subtitle_codec,
+};
 
 /// Codepage value selecting automatic encoding detection.
 pub const SUBTITLE_CODEPAGE_AUTO: &str = "auto";
@@ -579,22 +588,48 @@ pub fn parse_vtt(content: &str) -> Vec<SubtitleCue> {
     cues
 }
 
-/// Strip ASS/SSA override tags (`{\...}`) and resolve `\N`, `\n`, `\h`.
-pub fn strip_ass_tags(text: &str) -> String {
-    let mut without_tags = String::with_capacity(text.len());
-    let mut in_tag = false;
-    for ch in text.chars() {
-        if ch == '{' {
-            in_tag = true;
+fn update_ass_drawing_mode(tag: &str, drawing_mode: &mut bool) {
+    for command in tag.split('\\').skip(1) {
+        let command = command.trim_start();
+        let Some(scale) = command.strip_prefix(['p', 'P']) else {
+            continue;
+        };
+        let digits: String = scale.chars().take_while(char::is_ascii_digit).collect();
+        if digits.is_empty() {
             continue;
         }
+        if let Ok(scale) = digits.parse::<u8>() {
+            *drawing_mode = scale > 0;
+        }
+    }
+}
+
+/// Strip ASS/SSA override tags (`{\...}`), discard vector drawing commands
+/// (`\p1`..`\p9` until `\p0`), and resolve `\N`, `\n`, `\h`.
+pub fn strip_ass_tags(text: &str) -> String {
+    let mut without_tags = String::with_capacity(text.len());
+    let mut tag_content = String::new();
+    let mut in_tag = false;
+    let mut drawing_mode = false;
+    for ch in text.chars() {
         if in_tag {
             if ch == '}' {
                 in_tag = false;
+                update_ass_drawing_mode(&tag_content, &mut drawing_mode);
+                tag_content.clear();
+            } else {
+                tag_content.push(ch);
             }
             continue;
         }
-        without_tags.push(ch);
+        if ch == '{' {
+            in_tag = true;
+            tag_content.clear();
+            continue;
+        }
+        if !drawing_mode {
+            without_tags.push(ch);
+        }
     }
     let mut unescaped = String::with_capacity(without_tags.len());
     let mut chars = without_tags.chars().peekable();
@@ -687,6 +722,7 @@ pub fn parse_ass(content: &str) -> Vec<SubtitleCue> {
             });
         }
     }
+    cues.sort_by(|left, right| left.start_secs.total_cmp(&right.start_secs));
     cues
 }
 
@@ -749,6 +785,7 @@ fn shift_srt_line_if_timing(
     delta_secs: f64,
     block_line: &mut usize,
     cue_index_line: &mut bool,
+    shifted_lines: &mut usize,
 ) -> String {
     if body.trim().is_empty() {
         *block_line = 0;
@@ -763,17 +800,15 @@ fn shift_srt_line_if_timing(
         *block_line == 1 && *cue_index_line && is_timing
     };
     *block_line += 1;
-    if should_shift {
-        shift_srt_timing_line(body, delta_secs).unwrap_or_else(|| body.to_string())
+    if should_shift && let Some(shifted) = shift_srt_timing_line(body, delta_secs) {
+        *shifted_lines += 1;
+        shifted
     } else {
         body.to_string()
     }
 }
 
-/// Shift every `.srt` timing line in `content` by `delta_secs`, clamping
-/// negative resulting timestamps to zero while preserving line endings.
-/// Time-like cue body text is never rewritten.
-pub fn shift_srt_timestamps(content: &str, delta_secs: f64) -> String {
+fn shift_srt_timestamps_counted(content: &str, delta_secs: f64) -> (String, usize) {
     let delta = if delta_secs.is_finite() {
         delta_secs
     } else {
@@ -785,6 +820,7 @@ pub fn shift_srt_timestamps(content: &str, delta_secs: f64) -> String {
     let mut index = 0usize;
     let mut block_line = 0usize;
     let mut cue_index_line = false;
+    let mut shifted_lines = 0usize;
     while index < bytes.len() {
         if bytes[index] == b'\r' || bytes[index] == b'\n' {
             let body = &content[line_start..index];
@@ -798,8 +834,13 @@ pub fn shift_srt_timestamps(content: &str, delta_secs: f64) -> String {
                 index += 1;
                 "\n"
             };
-            let shifted =
-                shift_srt_line_if_timing(body, delta, &mut block_line, &mut cue_index_line);
+            let shifted = shift_srt_line_if_timing(
+                body,
+                delta,
+                &mut block_line,
+                &mut cue_index_line,
+                &mut shifted_lines,
+            );
             out.push_str(&shifted);
             out.push_str(ending);
             line_start = index;
@@ -809,35 +850,505 @@ pub fn shift_srt_timestamps(content: &str, delta_secs: f64) -> String {
     }
     if line_start < bytes.len() {
         let body = &content[line_start..];
-        let shifted = shift_srt_line_if_timing(body, delta, &mut block_line, &mut cue_index_line);
+        let shifted = shift_srt_line_if_timing(
+            body,
+            delta,
+            &mut block_line,
+            &mut cue_index_line,
+            &mut shifted_lines,
+        );
         out.push_str(&shifted);
+    }
+    (out, shifted_lines)
+}
+
+/// Shift every `.srt` timing line in `content` by `delta_secs`, clamping
+/// negative resulting timestamps to zero while preserving line endings.
+/// Time-like cue body text is never rewritten.
+pub fn shift_srt_timestamps(content: &str, delta_secs: f64) -> String {
+    shift_srt_timestamps_counted(content, delta_secs).0
+}
+
+fn map_lines_preserving_endings(content: &str, mut map: impl FnMut(&str) -> String) -> String {
+    let mut out = String::with_capacity(content.len());
+    let bytes = content.as_bytes();
+    let mut line_start = 0usize;
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index] == b'\r' || bytes[index] == b'\n' {
+            let body = &content[line_start..index];
+            let ending = if bytes[index] == b'\r' && bytes.get(index + 1) == Some(&b'\n') {
+                index += 2;
+                "\r\n"
+            } else if bytes[index] == b'\r' {
+                index += 1;
+                "\r"
+            } else {
+                index += 1;
+                "\n"
+            };
+            let mapped = map(body);
+            out.push_str(&mapped);
+            out.push_str(ending);
+            line_start = index;
+        } else {
+            index += 1;
+        }
+    }
+    if line_start < bytes.len() {
+        out.push_str(&map(&content[line_start..]));
     }
     out
 }
 
+/// Format seconds as a WebVTT timestamp (`MM:SS.mmm`, or `HH:MM:SS.mmm` when
+/// the result is at least one hour). Negative or non-finite values clamp to
+/// `00:00.000`.
+pub fn format_vtt_timestamp(seconds: f64) -> String {
+    let seconds = if seconds.is_finite() {
+        seconds.max(0.0)
+    } else {
+        0.0
+    };
+    let total_millis = (seconds * 1000.0).round() as u64;
+    let millis = total_millis % 1000;
+    let total_secs = total_millis / 1000;
+    let hours = total_secs / 3600;
+    let minutes = (total_secs % 3600) / 60;
+    let secs = total_secs % 60;
+    if hours > 0 {
+        format!("{hours:02}:{minutes:02}:{secs:02}.{millis:03}")
+    } else {
+        format!("{minutes:02}:{secs:02}.{millis:03}")
+    }
+}
+
+/// Format seconds as an ASS/SSA timestamp (`H:MM:SS.cc`, centisecond
+/// precision), clamping negative or non-finite values to `0:00:00.00`.
+pub fn format_ass_timestamp(seconds: f64) -> String {
+    let seconds = if seconds.is_finite() {
+        seconds.max(0.0)
+    } else {
+        0.0
+    };
+    let total_centis = (seconds * 100.0).round() as u64;
+    let centis = total_centis % 100;
+    let total_secs = total_centis / 100;
+    let hours = total_secs / 3600;
+    let minutes = (total_secs % 3600) / 60;
+    let secs = total_secs % 60;
+    format!("{hours}:{minutes:02}:{secs:02}.{centis:02}")
+}
+
+fn shift_vtt_timing_line(line: &str, delta_secs: f64) -> Option<String> {
+    let arrow = line.find("-->")?;
+    let left_raw = &line[..arrow];
+    let start_token = left_raw.trim();
+    if start_token.is_empty() {
+        return None;
+    }
+    let start = parse_subtitle_timestamp(start_token)?;
+    let leading_len = left_raw.len() - left_raw.trim_start().len();
+    let leading = &left_raw[..leading_len];
+    let right_raw = &line[arrow + 3..];
+    let right_trimmed = right_raw.trim_start();
+    let split_at = right_trimmed
+        .find(char::is_whitespace)
+        .unwrap_or(right_trimmed.len());
+    let end_token = &right_trimmed[..split_at];
+    if end_token.is_empty() {
+        return None;
+    }
+    let end = parse_subtitle_timestamp(end_token)?;
+    let suffix = &right_trimmed[split_at..];
+    let shifted_start = (start + delta_secs).max(0.0);
+    let shifted_end = (end + delta_secs).max(0.0);
+    Some(format!(
+        "{}{} --> {}{}",
+        leading,
+        format_vtt_timestamp(shifted_start),
+        format_vtt_timestamp(shifted_end),
+        suffix
+    ))
+}
+
+fn shift_vtt_timestamps_counted(content: &str, delta_secs: f64) -> (String, usize) {
+    let delta = if delta_secs.is_finite() {
+        delta_secs
+    } else {
+        0.0
+    };
+    let mut block_line = 0usize;
+    let mut skip_block = false;
+    let mut shifted_lines = 0usize;
+    let shifted = map_lines_preserving_endings(content, |body| {
+        if body.trim().is_empty() {
+            block_line = 0;
+            skip_block = false;
+            return body.to_string();
+        }
+        let line_index = block_line;
+        block_line += 1;
+        if line_index == 0 {
+            let trimmed = body.trim_start_matches('\u{feff}').trim_start();
+            if trimmed.starts_with("WEBVTT")
+                || trimmed.starts_with("NOTE")
+                || trimmed.starts_with("STYLE")
+                || trimmed.starts_with("REGION")
+            {
+                skip_block = true;
+                return body.to_string();
+            }
+        }
+        if !skip_block
+            && line_index <= 1
+            && body.contains("-->")
+            && let Some(shifted_line) = shift_vtt_timing_line(body, delta)
+        {
+            shifted_lines += 1;
+            return shifted_line;
+        }
+        body.to_string()
+    });
+    (shifted, shifted_lines)
+}
+
+/// Shift every WebVTT cue timing line in `content` by `delta_secs`. The
+/// `WEBVTT` header, `NOTE`/`STYLE`/`REGION` blocks, cue identifiers, cue
+/// settings, cue payloads and line endings are preserved; both `MM:SS.mmm`
+/// and `HH:MM:SS.mmm` cue timestamps are supported and negative results clamp
+/// to `00:00.000`.
+pub fn shift_vtt_timestamps(content: &str, delta_secs: f64) -> String {
+    shift_vtt_timestamps_counted(content, delta_secs).0
+}
+
+fn shift_ass_timing_field(raw: &str, delta_secs: f64) -> Option<String> {
+    let value = raw.trim();
+    if value.is_empty() {
+        return None;
+    }
+    let seconds = parse_subtitle_timestamp(value)?;
+    let leading_len = raw.len() - raw.trim_start().len();
+    let trailing_len = raw.len() - raw.trim_end().len();
+    if leading_len + trailing_len > raw.len() {
+        return None;
+    }
+    let shifted = (seconds + delta_secs).max(0.0);
+    Some(format!(
+        "{}{}{}",
+        &raw[..leading_len],
+        format_ass_timestamp(shifted),
+        &raw[raw.len() - trailing_len..]
+    ))
+}
+
+fn shift_ass_dialogue_line(
+    body: &str,
+    delta_secs: f64,
+    start_index: usize,
+    end_index: usize,
+    field_count: usize,
+) -> Option<String> {
+    let leading_len = body.len() - body.trim_start().len();
+    let after_indent = &body[leading_len..];
+    let after_colon = strip_prefix_ascii_case(after_indent, "dialogue:")?;
+    let prefix_len = body.len() - after_colon.len();
+    let prefix = &body[..prefix_len];
+    let parts: Vec<&str> = after_colon.splitn(field_count, ',').collect();
+    if parts.len() <= start_index || parts.len() <= end_index {
+        return None;
+    }
+    let shifted_start = shift_ass_timing_field(parts[start_index], delta_secs)?;
+    let shifted_end = shift_ass_timing_field(parts[end_index], delta_secs)?;
+    let mut fields: Vec<String> = parts.into_iter().map(str::to_string).collect();
+    fields[start_index] = shifted_start;
+    fields[end_index] = shifted_end;
+    Some(format!("{prefix}{}", fields.join(",")))
+}
+
+fn shift_ass_timestamps_counted(content: &str, delta_secs: f64) -> (String, usize) {
+    let delta = if delta_secs.is_finite() {
+        delta_secs
+    } else {
+        0.0
+    };
+    let mut in_events = false;
+    let mut start_index = 1usize;
+    let mut end_index = 2usize;
+    let mut field_count = 10usize;
+    let mut shifted_lines = 0usize;
+    let shifted = map_lines_preserving_endings(content, |body| {
+        let trimmed = body.trim().trim_start_matches('\u{feff}').trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_events = trimmed.eq_ignore_ascii_case("[events]");
+            return body.to_string();
+        }
+        if !in_events {
+            return body.to_string();
+        }
+        if let Some(rest) = strip_prefix_ascii_case(trimmed, "format:") {
+            let fields: Vec<String> = rest
+                .split(',')
+                .map(|field| field.trim().to_ascii_lowercase())
+                .collect();
+            start_index = fields
+                .iter()
+                .position(|field| field == "start")
+                .unwrap_or(1);
+            end_index = fields.iter().position(|field| field == "end").unwrap_or(2);
+            field_count = if fields.len() >= 3 { fields.len() } else { 10 };
+            return body.to_string();
+        }
+        if let Some(shifted_line) =
+            shift_ass_dialogue_line(body, delta, start_index, end_index, field_count)
+        {
+            shifted_lines += 1;
+            return shifted_line;
+        }
+        body.to_string()
+    });
+    (shifted, shifted_lines)
+}
+
+/// Shift `Start` and `End` fields on ASS/SSA `Dialogue:` lines in `content`
+/// by `delta_secs`, respecting the active `Format:` column order and
+/// centisecond `H:MM:SS.cc` precision. Headers, styles, comments, override
+/// tags, non-dialogue lines and line endings are preserved; negative results
+/// clamp to `0:00:00.00`.
+pub fn shift_ass_timestamps(content: &str, delta_secs: f64) -> String {
+    shift_ass_timestamps_counted(content, delta_secs).0
+}
+
+const MAX_TEMP_FILE_ATTEMPTS: u64 = 64;
+
+struct OwnedTempFile {
+    path: PathBuf,
+    owned: bool,
+}
+
+impl OwnedTempFile {
+    fn new(path: PathBuf) -> Self {
+        Self { path, owned: true }
+    }
+
+    fn disarm(&mut self) {
+        self.owned = false;
+    }
+}
+
+impl Drop for OwnedTempFile {
+    fn drop(&mut self) {
+        if self.owned {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn temp_file_path(path: &Path, nonce: u64) -> PathBuf {
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "subtitle.srt".to_string());
+    path.with_file_name(format!(".{file_name}.{}.{nonce}.tmp", std::process::id()))
+}
+
+fn open_private_temp_file(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
+fn create_private_temp_with_retry(
+    path: &Path,
+    start_nonce: u64,
+) -> Result<(PathBuf, File), CoreError> {
+    let mut last_collision = None;
+    for offset in 0..MAX_TEMP_FILE_ATTEMPTS {
+        let temp_path = temp_file_path(path, start_nonce.wrapping_add(offset));
+        match open_private_temp_file(&temp_path) {
+            Ok(file) => return Ok((temp_path, file)),
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => last_collision = Some(err),
+            Err(err) => return Err(err.into()),
+        }
+    }
+    let detail = last_collision
+        .map(|err| err.to_string())
+        .unwrap_or_else(|| "temporary file already exists".to_string());
+    Err(CoreError::InvalidInput(format!(
+        "could not allocate a temporary subtitle file for {} after {MAX_TEMP_FILE_ATTEMPTS} attempts: {detail}",
+        path.display()
+    )))
+}
+
+fn validate_writable_regular_target(
+    path: &Path,
+) -> Result<Option<std::fs::Permissions>, CoreError> {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err.into()),
+    };
+    let file_type = metadata.file_type();
+    if file_type.is_symlink() {
+        return Err(CoreError::InvalidInput(format!(
+            "refusing to write through symlink: {}",
+            path.display()
+        )));
+    }
+    if !file_type.is_file() {
+        return Err(CoreError::InvalidInput(format!(
+            "refusing to replace non-regular subtitle target: {}",
+            path.display()
+        )));
+    }
+    if metadata.permissions().readonly() {
+        return Err(CoreError::InvalidInput(format!(
+            "refusing to replace read-only subtitle target: {}",
+            path.display()
+        )));
+    }
+    let mut options = OpenOptions::new();
+    options.write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = options.open(path).map_err(|err| {
+        CoreError::InvalidInput(format!(
+            "subtitle target is not writable ({}): {err}",
+            path.display()
+        ))
+    })?;
+    let opened_metadata = file.metadata()?;
+    if !opened_metadata.file_type().is_file() {
+        return Err(CoreError::InvalidInput(format!(
+            "refusing to replace non-regular subtitle target: {}",
+            path.display()
+        )));
+    }
+    if opened_metadata.permissions().readonly() {
+        return Err(CoreError::InvalidInput(format!(
+            "refusing to replace read-only subtitle target: {}",
+            path.display()
+        )));
+    }
+    Ok(Some(opened_metadata.permissions()))
+}
+
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
     static TEMP_NONCE: AtomicU64 = AtomicU64::new(0);
+    let start_nonce = TEMP_NONCE.fetch_add(MAX_TEMP_FILE_ATTEMPTS, Ordering::Relaxed);
+    atomic_write_with_nonce(path, bytes, start_nonce)
+}
+
+fn atomic_write_with_nonce(path: &Path, bytes: &[u8], start_nonce: u64) -> Result<(), CoreError> {
+    let original_permissions = validate_writable_regular_target(path)?;
     if let Some(parent) = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
     {
         std::fs::create_dir_all(parent)?;
     }
-    let file_name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "subtitle.srt".to_string());
-    let nonce = TEMP_NONCE.fetch_add(1, Ordering::Relaxed);
-    let temp_path = path.with_file_name(format!(".{file_name}.{}.{nonce}.tmp", std::process::id()));
-    if let Err(err) = std::fs::write(&temp_path, bytes) {
-        let _ = std::fs::remove_file(&temp_path);
-        return Err(err.into());
+    let (temp_path, mut file) = create_private_temp_with_retry(path, start_nonce)?;
+    let mut owned = OwnedTempFile::new(temp_path.clone());
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    let permissions_before_replace = validate_writable_regular_target(path)?;
+    if original_permissions.is_some() && permissions_before_replace.is_none() {
+        return Err(CoreError::InvalidInput(format!(
+            "subtitle target disappeared before replacement: {}",
+            path.display()
+        )));
     }
-    if let Err(err) = std::fs::rename(&temp_path, path) {
-        let _ = std::fs::remove_file(&temp_path);
-        return Err(err.into());
+    if let Some(permissions) = permissions_before_replace.or(original_permissions) {
+        file.set_permissions(permissions)?;
     }
+    drop(file);
+    std::fs::rename(&temp_path, path)?;
+    owned.disarm();
     Ok(())
+}
+
+fn encode_shifted_subtitle(
+    shifted: &str,
+    encoding: &'static Encoding,
+    original_bytes: &[u8],
+) -> Result<Vec<u8>, CoreError> {
+    let output: Vec<u8> = if encoding == UTF_16LE {
+        let mut out = vec![0xFF, 0xFE];
+        for unit in shifted.encode_utf16() {
+            out.extend_from_slice(&unit.to_le_bytes());
+        }
+        out
+    } else if encoding == UTF_16BE {
+        let mut out = vec![0xFE, 0xFF];
+        for unit in shifted.encode_utf16() {
+            out.extend_from_slice(&unit.to_be_bytes());
+        }
+        out
+    } else if encoding == UTF_8 {
+        let mut out = Vec::with_capacity(shifted.len() + 3);
+        if original_bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+            out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+        }
+        out.extend_from_slice(shifted.as_bytes());
+        out
+    } else {
+        let (encoded, _, had_errors) = encoding.encode(shifted);
+        if had_errors {
+            return Err(CoreError::InvalidInput(format!(
+                "subtitle contains characters that {} cannot encode",
+                encoding.name()
+            )));
+        }
+        encoded.into_owned()
+    };
+    Ok(output)
+}
+
+fn shift_subtitle_file_as(
+    path: &Path,
+    format: SubtitleFormat,
+    delay_secs: f64,
+    encoding_override: Option<&str>,
+) -> Result<usize, CoreError> {
+    let bytes = std::fs::read(path)?;
+    let (encoding, content) = decode_subtitle_bytes_checked(&bytes, encoding_override)?;
+    let (shifted, shifted_count) = match format {
+        SubtitleFormat::Srt => shift_srt_timestamps_counted(&content, delay_secs),
+        SubtitleFormat::Vtt => shift_vtt_timestamps_counted(&content, delay_secs),
+        SubtitleFormat::Ass | SubtitleFormat::Ssa => {
+            shift_ass_timestamps_counted(&content, delay_secs)
+        }
+    };
+    if shifted_count == 0 {
+        return Ok(0);
+    }
+    let output = encode_shifted_subtitle(&shifted, encoding, &bytes)?;
+    atomic_write(path, &output)?;
+    Ok(shifted_count)
+}
+
+/// Read a `.srt`, `.vtt`, `.ass` or `.ssa` file, shift its cue timestamps by
+/// `delay_secs`, and atomically replace it via a same-directory temp file +
+/// rename while preserving the original encoding and line endings. Returns
+/// the number of shifted cue timing entries; when no cue timing entries are
+/// present the file is left untouched and `0` is returned.
+pub fn shift_subtitle_file(
+    path: &Path,
+    delay_secs: f64,
+    encoding_override: Option<&str>,
+) -> Result<usize, CoreError> {
+    let format = SubtitleFormat::from_path(path).ok_or_else(|| {
+        CoreError::InvalidInput(format!("unsupported subtitle format: {}", path.display()))
+    })?;
+    shift_subtitle_file_as(path, format, delay_secs, encoding_override)
 }
 
 /// Read an `.srt` file, shift its cue timestamps by `delta_secs` and atomically
@@ -855,39 +1366,7 @@ pub fn save_shifted_srt_with_encoding(
     delta_secs: f64,
     encoding_override: Option<&str>,
 ) -> Result<(), CoreError> {
-    let bytes = std::fs::read(path)?;
-    let (encoding, content) = decode_subtitle_bytes_checked(&bytes, encoding_override)?;
-    let shifted = shift_srt_timestamps(&content, delta_secs);
-    let output: Vec<u8> = if encoding == UTF_16LE {
-        let mut out = vec![0xFF, 0xFE];
-        for unit in shifted.encode_utf16() {
-            out.extend_from_slice(&unit.to_le_bytes());
-        }
-        out
-    } else if encoding == UTF_16BE {
-        let mut out = vec![0xFE, 0xFF];
-        for unit in shifted.encode_utf16() {
-            out.extend_from_slice(&unit.to_be_bytes());
-        }
-        out
-    } else if encoding == UTF_8 {
-        let mut out = Vec::with_capacity(shifted.len() + 3);
-        if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
-            out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
-        }
-        out.extend_from_slice(shifted.as_bytes());
-        out
-    } else {
-        let (encoded, _, had_errors) = encoding.encode(&shifted);
-        if had_errors {
-            return Err(CoreError::InvalidInput(format!(
-                "subtitle contains characters that {} cannot encode",
-                encoding.name()
-            )));
-        }
-        encoded.into_owned()
-    };
-    atomic_write(path, &output)
+    shift_subtitle_file_as(path, SubtitleFormat::Srt, delta_secs, encoding_override).map(|_| ())
 }
 
 #[cfg(test)]
@@ -1088,6 +1567,45 @@ mod tests {
         );
     }
     #[test]
+    fn strip_ass_drawing_mode_transitions_and_sorts_cues_stably() {
+        assert_eq!(
+            strip_ass_tags("{\\p1}m 0 0 l 100 0 100 100{\\p0}Caption"),
+            "Caption"
+        );
+        assert_eq!(
+            strip_ass_tags("Before{\\p2}m 0 0 l 10 10{\\p0} after{\\pos(4,5)}!"),
+            "Before after!"
+        );
+        assert_eq!(strip_ass_tags("{\\p1}m 0 0 l 10 10"), "");
+        assert_eq!(
+            strip_ass_tags("{\\p1\\b1}m 0 0{\\b0\\p0}Shown\\NNext"),
+            "Shown\nNext"
+        );
+
+        let ass = "[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:05.00,0:00:06.00,Default,,0,0,0,,Second
+Dialogue: 0,0:00:02.00,0:00:03.00,Default,,0,0,0,,First A
+Dialogue: 0,0:00:02.00,0:00:03.50,Default,,0,0,0,,First B
+Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\p1}m 0 0 l 5 5{\\p0}Drawn then text
+";
+        let cues = parse_ass(ass);
+        assert_eq!(
+            cues.iter().map(|cue| cue.text.as_str()).collect::<Vec<_>>(),
+            vec!["Drawn then text", "First A", "First B", "Second"]
+        );
+        assert!((cues[0].start_secs - 1.0).abs() < 1e-6);
+        assert!((cues[1].start_secs - 2.0).abs() < 1e-6);
+        assert!((cues[2].start_secs - 2.0).abs() < 1e-6);
+        assert!((cues[3].start_secs - 5.0).abs() < 1e-6);
+
+        let drawing_only = "[Events]
+Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\p1}m 0 0 l 10 10
+";
+        assert!(parse_ass(drawing_only).is_empty());
+    }
+
+    #[test]
     fn parse_ass_truncated_dialogue_does_not_emit_metadata_as_text() {
         let cues = parse_ass("[Events]\nDialogue: 0,0:00:01.00,0:00:02.00,Default\n");
         assert!(cues.is_empty(), "{cues:?}");
@@ -1114,6 +1632,276 @@ mod tests {
             shift_srt_timestamps(mixed, -0.5),
             "1\r\n00:00:00,500 --> 00:00:01,500\r\nHi\r\n"
         );
+    }
+
+    #[test]
+    fn shift_vtt_preserves_header_notes_styles_settings_and_clamps_negative() {
+        let content = "WEBVTT - Demo\r\nKind: captions\r\n\r\nNOTE comment --> 00:01.000\r\nstill note\r\n\r\nSTYLE\r\n::cue { color: red; }\r\n\r\nREGION\r\nid:fred width:40%\r\n\r\nintro\r\n00:01.000 --> 00:02.500 align:start position:10%\r\nAt 00:09.000 --> 00:10.000 stay\r\n\r\n00:00:03.000 --> 00:00:04.000 line:90%\r\nSecond\r\n";
+        let (shifted, count) = shift_vtt_timestamps_counted(content, 1.0);
+        assert_eq!(count, 2);
+        assert!(shifted.contains("WEBVTT - Demo\r\nKind: captions\r\n"));
+        assert!(shifted.contains("NOTE comment --> 00:01.000\r\nstill note\r\n"));
+        assert!(shifted.contains("STYLE\r\n::cue { color: red; }\r\n"));
+        assert!(shifted.contains("REGION\r\nid:fred width:40%\r\n"));
+        assert!(shifted.contains(
+            "intro\r\n00:02.000 --> 00:03.500 align:start position:10%\r\nAt 00:09.000 --> 00:10.000 stay\r\n"
+        ));
+        assert!(shifted.contains("00:04.000 --> 00:05.000 line:90%\r\nSecond\r\n"));
+        assert!(!shifted.replace("\r\n", "").contains('\n'));
+
+        let clamped = shift_vtt_timestamps("WEBVTT\n\n00:01.000 --> 00:02.000\nHi\n", -5.0);
+        assert_eq!(clamped, "WEBVTT\n\n00:00.000 --> 00:00.000\nHi\n");
+
+        let long = shift_vtt_timestamps(
+            "WEBVTT\n\n00:00:00.500 --> 00:59:59.500
+Hi\n",
+            1.0,
+        );
+        assert_eq!(long, "WEBVTT\n\n00:01.500 --> 01:00:00.500\nHi\n");
+    }
+
+    #[test]
+    fn shift_ass_preserves_metadata_styles_comments_and_custom_format() {
+        let content = "[Script Info]\r\nTitle: Demo\r\n; comment\r\n\r\n[V4+ Styles]\r\nFormat: Name, Fontname, Fontsize\r\nStyle: Default,Arial,20\r\n\r\n[Events]\r\nFormat: Start, End, Layer, Style, Name, MarginL, MarginR, MarginV, Effect, Text\r\nComment: 0:00:01.00,0:00:02.00,0,Default,,0,0,0,,{\\an8}Keep\r\nDialogue: 0:00:01.23,0:00:02.50,0,Default,,0,0,0,,{\\b1}Hello{\\b0}\\NWorld\r\n";
+        let (shifted, count) = shift_ass_timestamps_counted(content, 0.5);
+        assert_eq!(count, 1);
+        assert!(shifted.contains("[Script Info]\r\nTitle: Demo\r\n; comment\r\n"));
+        assert!(shifted.contains(
+            "[V4+ Styles]\r\nFormat: Name, Fontname, Fontsize\r\nStyle: Default,Arial,20\r\n"
+        ));
+        assert!(shifted.contains(
+            "Format: Start, End, Layer, Style, Name, MarginL, MarginR, MarginV, Effect, Text\r\nComment: 0:00:01.00,0:00:02.00,0,Default,,0,0,0,,{\\an8}Keep\r\nDialogue: 0:00:01.73,0:00:03.00,0,Default,,0,0,0,,{\\b1}Hello{\\b0}\\NWorld\r\n"
+        ));
+        assert!(!shifted.replace("\r\n", "").contains('\n'));
+
+        let clamped = shift_ass_timestamps(
+            "[Events]\nFormat: Start, End, Text\nDialogue: 0:00:01.00,0:00:02.00,Hi\n",
+            -10.0,
+        );
+        assert_eq!(
+            clamped,
+            "[Events]\nFormat: Start, End, Text\nDialogue: 0:00:00.00,0:00:00.00,Hi\n"
+        );
+
+        let default_format = "[Events]\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Hi\n";
+        assert_eq!(
+            shift_ass_timestamps(default_format, 1.0),
+            "[Events]\nDialogue: 0,0:00:02.00,0:00:03.00,Default,,0,0,0,,Hi\n"
+        );
+    }
+
+    #[test]
+    fn shift_subtitle_file_handles_vtt_ass_ssa_and_preserves_encoding() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let srt = dir.path().join("movie.srt");
+        std::fs::write(&srt, SAMPLE_SRT).unwrap();
+        assert_eq!(shift_subtitle_file(&srt, 0.5, None).unwrap(), 2);
+
+        let vtt = dir.path().join("sub.vtt");
+        let vtt_content = "\u{feff}WEBVTT\r\n\r\n00:01.000 --> 00:02.000 align:start\r\nHi\r\n";
+        std::fs::write(&vtt, vtt_content.as_bytes()).unwrap();
+        assert_eq!(shift_subtitle_file(&vtt, 1.0, None).unwrap(), 1);
+        let saved_bytes = std::fs::read(&vtt).unwrap();
+        assert!(saved_bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
+        assert_eq!(
+            String::from_utf8(saved_bytes[3..].to_vec()).unwrap(),
+            "WEBVTT\r\n\r\n00:02.000 --> 00:03.000 align:start\r\nHi\r\n"
+        );
+
+        let ass = dir.path().join("gbk.ass");
+        let original = "[Script Info]\r\nTitle: 你好\r\n[Events]\r\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\r\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,你好\r\n";
+        let (gbk_bytes, _, had_errors) = GB18030.encode(original);
+        assert!(!had_errors);
+        std::fs::write(&ass, gbk_bytes.as_ref()).unwrap();
+        assert_eq!(shift_subtitle_file(&ass, 1.0, Some("gb18030")).unwrap(), 1);
+        let saved = std::fs::read(&ass).unwrap();
+        assert!(std::str::from_utf8(&saved).is_err());
+        assert_eq!(
+            decode_subtitle_bytes(&saved, Some("gb18030")),
+            original.replace("0:00:01.00,0:00:02.00", "0:00:02.00,0:00:03.00")
+        );
+
+        let ssa = dir.path().join("custom.ssa");
+        let ssa_content = "[Events]\nFormat: Layer, End, Start, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:02.00,0:00:01.00,Default,,0,0,0,,Hi, there\n";
+        std::fs::write(&ssa, ssa_content).unwrap();
+        assert_eq!(shift_subtitle_file(&ssa, 0.25, None).unwrap(), 1);
+        assert_eq!(
+            std::fs::read_to_string(&ssa).unwrap(),
+            "[Events]\nFormat: Layer, End, Start, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:02.25,0:00:01.25,Default,,0,0,0,,Hi, there\n"
+        );
+
+        let txt = dir.path().join("sub.txt");
+        std::fs::write(&txt, "x").unwrap();
+        let err = shift_subtitle_file(&txt, 1.0, None).unwrap_err();
+        assert!(matches!(err, CoreError::InvalidInput(_)));
+        assert_eq!(std::fs::read_to_string(&txt).unwrap(), "x");
+    }
+
+    #[test]
+    fn atomic_write_retries_bounded_collisions_and_cleans_only_owned_temp_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sub.srt");
+        std::fs::write(&path, "original").unwrap();
+
+        let start_nonce = 77u64;
+        let first_collision = temp_file_path(&path, start_nonce);
+        let second_collision = temp_file_path(&path, start_nonce + 1);
+        std::fs::write(&first_collision, "foreign-1").unwrap();
+        std::fs::write(&second_collision, "foreign-2").unwrap();
+
+        atomic_write_with_nonce(&path, b"updated", start_nonce).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"updated");
+        assert_eq!(std::fs::read(&first_collision).unwrap(), b"foreign-1");
+        assert_eq!(std::fs::read(&second_collision).unwrap(), b"foreign-2");
+
+        let leftover_temps: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .map(|entry| entry.path())
+            .collect();
+        assert_eq!(leftover_temps.len(), 2, "{leftover_temps:?}");
+
+        let exhaustion_nonce = 10_000u64;
+        for offset in 0..MAX_TEMP_FILE_ATTEMPTS {
+            let collision = temp_file_path(&path, exhaustion_nonce + offset);
+            std::fs::write(&collision, format!("foreign-{offset}")).unwrap();
+        }
+        let err = atomic_write_with_nonce(&path, b"never-written", exhaustion_nonce).unwrap_err();
+        assert!(matches!(err, CoreError::InvalidInput(_)));
+        assert_eq!(std::fs::read(&path).unwrap(), b"updated");
+        for offset in 0..MAX_TEMP_FILE_ATTEMPTS {
+            let collision = temp_file_path(&path, exhaustion_nonce + offset);
+            assert_eq!(
+                std::fs::read_to_string(&collision).unwrap(),
+                format!("foreign-{offset}")
+            );
+        }
+
+        let owned_temp = dir.path().join("owned.tmp");
+        std::fs::write(&owned_temp, "owned").unwrap();
+        {
+            let _guard = OwnedTempFile::new(owned_temp.clone());
+        }
+        assert!(!owned_temp.exists());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn atomic_write_uses_private_temp_and_preserves_regular_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let probe = dir.path().join("probe.tmp");
+        let probe_file = open_private_temp_file(&probe).unwrap();
+        let probe_mode = probe_file.metadata().unwrap().permissions().mode() & 0o777;
+        assert_eq!(probe_mode, 0o600);
+        drop(probe_file);
+        std::fs::remove_file(&probe).unwrap();
+
+        std::fs::write(&probe, "sentinel").unwrap();
+        let err = open_private_temp_file(&probe).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(&probe).unwrap(), "sentinel");
+
+        let path = dir.path().join("sub.srt");
+        std::fs::write(&path, SAMPLE_SRT).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        assert_eq!(shift_subtitle_file(&path, 0.5, None).unwrap(), 2);
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o640);
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("00:00:01,500 --> 00:00:04,000")
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn writeback_refuses_readonly_symlink_and_nonregular_targets_safely() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = tempfile::tempdir().unwrap();
+
+        let readonly = dir.path().join("readonly.srt");
+        std::fs::write(&readonly, SAMPLE_SRT).unwrap();
+        std::fs::set_permissions(&readonly, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let readonly_before = std::fs::read(&readonly).unwrap();
+        let err = shift_subtitle_file(&readonly, 1.0, None).unwrap_err();
+        assert!(matches!(err, CoreError::InvalidInput(_)));
+        assert_eq!(std::fs::read(&readonly).unwrap(), readonly_before);
+        assert_eq!(
+            std::fs::metadata(&readonly).unwrap().permissions().mode() & 0o777,
+            0o444
+        );
+
+        let real = dir.path().join("real.srt");
+        std::fs::write(&real, SAMPLE_SRT).unwrap();
+        let real_before = std::fs::read(&real).unwrap();
+        let link = dir.path().join("link.srt");
+        symlink(&real, &link).unwrap();
+        let err = shift_subtitle_file(&link, 1.0, None).unwrap_err();
+        assert!(matches!(err, CoreError::InvalidInput(_)));
+        assert_eq!(std::fs::read(&real).unwrap(), real_before);
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+
+        let dangling = dir.path().join("dangling.srt");
+        let missing = dir.path().join("missing.srt");
+        symlink(&missing, &dangling).unwrap();
+        let err = atomic_write(&dangling, b"x").unwrap_err();
+        assert!(matches!(err, CoreError::InvalidInput(_)));
+        assert!(
+            std::fs::symlink_metadata(&dangling)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(!missing.exists());
+
+        let directory = dir.path().join("directory.srt");
+        std::fs::create_dir(&directory).unwrap();
+        let err = atomic_write(&directory, b"x").unwrap_err();
+        assert!(matches!(err, CoreError::InvalidInput(_)));
+        assert!(directory.is_dir());
+
+        let temp_files: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(temp_files.is_empty(), "{temp_files:?}");
+    }
+
+    #[test]
+    fn shift_subtitle_file_rejects_zero_cues_without_modifying_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let vtt = dir.path().join("notes.vtt");
+        let content = "WEBVTT\n\nNOTE only a note --> 00:01.000\n";
+        std::fs::write(&vtt, content).unwrap();
+        #[cfg(unix)]
+        let inode_before = {
+            use std::os::unix::fs::MetadataExt;
+            std::fs::metadata(&vtt).unwrap().ino()
+        };
+        assert_eq!(shift_subtitle_file(&vtt, 1.0, None).unwrap(), 0);
+        assert_eq!(std::fs::read_to_string(&vtt).unwrap(), content);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(std::fs::metadata(&vtt).unwrap().ino(), inode_before);
+        }
+
+        let empty_srt = dir.path().join("empty.srt");
+        std::fs::write(&empty_srt, "").unwrap();
+        assert_eq!(shift_subtitle_file(&empty_srt, 1.0, None).unwrap(), 0);
+        assert_eq!(std::fs::read(&empty_srt).unwrap(), b"");
     }
 
     #[test]

@@ -126,7 +126,12 @@ async fn acquire(conn: &zbus::Connection) -> Result<ActiveInhibit, String> {
     let gnome = async {
         let proxy = GnomeSessionManagerProxy::builder(conn).build().await?;
         proxy
-            .inhibit("lumina-player", 0, INHIBIT_REASON, GNOME_INHIBIT_IDLE)
+            .inhibit(
+                "io.github.ethanffu.LuminaPlayer",
+                0,
+                INHIBIT_REASON,
+                GNOME_INHIBIT_IDLE,
+            )
             .await
     }
     .await;

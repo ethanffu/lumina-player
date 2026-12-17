@@ -14,6 +14,22 @@ use crate::theme::UiPalette;
 
 /// Time Space must be held before temporary speed engages.
 pub(super) const HOLD_SPACE_THRESHOLD: Duration = Duration::from_millis(280);
+const HOLD_PILL_TOP: f32 = 58.0;
+const HOLD_PILL_TOP_WITH_OSD: f32 = 104.0;
+
+/// Only reserve Space for hold-to-speed when the active keymap really binds
+/// `play_pause` to Space (honoring defaults and invalid-chord fallbacks).
+pub(super) fn play_pause_uses_space(config: &lumina_core::Config) -> bool {
+    crate::keymap::chord_for(config, "play_pause", "space").eq_ignore_ascii_case("space")
+}
+
+fn hold_pill_top(osd_visible: bool) -> f32 {
+    if osd_visible {
+        HOLD_PILL_TOP_WITH_OSD
+    } else {
+        HOLD_PILL_TOP
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum HoldRelease {
@@ -100,7 +116,9 @@ impl PlayerView {
         if keystroke.key != "space" || keystroke.modifiers.modified() {
             return false;
         }
-        if !self.controller.config().hold_space_2x {
+        if !self.controller.config().hold_space_2x
+            || !play_pause_uses_space(self.controller.config())
+        {
             return false;
         }
         if self.modal.is_some() || !self.focus_handle.is_focused(window) {
@@ -145,7 +163,8 @@ impl PlayerView {
         let modal_open = self.modal.is_some();
         let focused = self.focus_handle.is_focused(window);
         let playing = self.controller.snapshot().status == PlaybackStatus::Playing;
-        if modal_open || !focused || !self.controller.config().hold_space_2x {
+        let config = self.controller.config();
+        if modal_open || !focused || !config.hold_space_2x || !play_pause_uses_space(config) {
             if let Some(prior) = self.hold_space.cancel() {
                 self.apply_speed_silently(prior, cx);
                 cx.notify();
@@ -185,7 +204,7 @@ impl PlayerView {
             div()
                 .id("hold-speed-pill")
                 .absolute()
-                .top(px(58.))
+                .top(px(hold_pill_top(self.osd.message().is_some())))
                 .left_0()
                 .right_0()
                 .flex()
@@ -241,5 +260,31 @@ mod tests {
     fn hold_pill_label_is_compact() {
         assert_eq!(hold_pill_label(2.0), "2.0x >>");
         assert_eq!(hold_pill_label(1.25), "1.25x >>");
+    }
+
+    #[test]
+    fn hold_space_only_intercepts_when_play_pause_is_bound_to_space() {
+        let mut config = lumina_core::Config::default();
+        assert!(play_pause_uses_space(&config));
+
+        config.keybindings.insert("play_pause".into(), "k".into());
+        assert!(!play_pause_uses_space(&config));
+
+        config
+            .keybindings
+            .insert("play_pause".into(), "space".into());
+        assert!(play_pause_uses_space(&config));
+
+        // Invalid custom chords fall back to the active keymap's default.
+        config
+            .keybindings
+            .insert("play_pause".into(), "secondary-not-bound".into());
+        assert!(play_pause_uses_space(&config));
+    }
+
+    #[test]
+    fn hold_pill_moves_below_visible_osd() {
+        assert!(hold_pill_top(true) > hold_pill_top(false));
+        assert!(hold_pill_top(true) - hold_pill_top(false) >= 30.0);
     }
 }

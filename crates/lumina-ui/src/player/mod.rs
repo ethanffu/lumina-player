@@ -1,7 +1,7 @@
 //! Main player view: composes the video canvas / audio view, HUD, OSD,
 //! diagnostics overlay, sidebar, menus, keybindings and the backend event pump.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -12,22 +12,24 @@ use gpui::prelude::*;
 use gpui::{
     AnyElement, AppContext, Bounds, ClickEvent, Context, FocusHandle, FontWeight, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Render, RenderImage, ScrollEvent,
-    ScrollHandle, Size, StatefulInteractiveElement, Styled, Subscription, Window, WindowAppearance,
-    div, hsla, linear_color_stop, linear_gradient, point, px, rgba,
+    ScrollHandle, Size, StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle,
+    Window, WindowAppearance, div, hsla, linear_color_stop, linear_gradient, point, px, rgba,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::slider::{SliderEvent, SliderState, SliderValue};
 use gpui_kit_assets::IconName;
 use lumina_backend_mpv::{
-    FrameExchange, ThumbnailFrame, ThumbnailService, VideoFrame, thumbnail_bucket_secs,
+    FrameExchange, ThumbnailFrame, ThumbnailService, VideoFrame, VideoProbeWorker,
+    thumbnail_bucket_secs,
 };
 use lumina_core::{
     AppThemeMode, AudioMetadata, ControllerEvent, FavoriteEntry, HistoryEntry, LibraryFolder,
-    LibraryItem, LibrarySortBy, Lyrics, LyricsSource, MediaKind, MediaSource, PlaybackController,
-    PlaybackEvent, PlaybackStatus, PlaylistItem, PlaylistRecord, RepeatMode, ScreenshotMode,
-    VIDEO_ZOOM_STEP, cache_audio_artwork, decode_lyrics_bytes, extract_audio_metadata,
-    is_playlist_path, is_subtitle_path, load_lyrics_for_audio, parse_lrc, scan_library_folder,
+    LibraryItem, LibrarySortBy, Lyrics, LyricsSource, MediaKind, MediaSource, OsdMessage,
+    PlaybackController, PlaybackEvent, PlaybackStatus, PlaylistItem, PlaylistRecord, RepeatMode,
+    ScreenshotMode, SmartPlaylistKind, VIDEO_ZOOM_STEP, cache_audio_artwork, decode_lyrics_bytes,
+    extract_audio_metadata, is_playlist_path, is_subtitle_path, load_lyrics_for_audio, parse_lrc,
+    scan_library_folder,
 };
 use lumina_platform::{
     LoopStatus as PlatformLoopStatus, PlatformBridge, PlatformCommand, source_from_arg,
@@ -45,6 +47,7 @@ use crate::osd::{OsdState, render_osd};
 use crate::sidebar::{self, SidebarTab};
 use crate::stats_overlay;
 use crate::theme;
+use crate::transcript_panel::TranscriptSearchCache;
 use crate::video_canvas;
 
 /// Popup menu currently open above the HUD.
@@ -64,7 +67,122 @@ pub enum MenuKind {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SeekHover {
     pub fraction: f32,
+    /// Track-relative position shown in the preview card.
     pub position_secs: f64,
+    /// Absolute position in the backing media file used for thumbnails.
+    pub absolute_position_secs: f64,
+}
+
+/// Track-relative progress fraction for timeline widgets.
+pub(crate) fn display_progress(snapshot: &lumina_core::PlayerSnapshot) -> f32 {
+    let duration = snapshot.display_duration();
+    if duration.is_finite() && duration > 0.0 {
+        (snapshot.display_position() / duration).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    }
+}
+
+/// A manually dropped `.lrc` waiting to attach to the exact source being
+/// opened. Bound to the source storage key so later track switches, stops or
+/// failed opens cannot apply it to unrelated media.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingDropLyrics {
+    source_key: String,
+    path: PathBuf,
+}
+
+/// Stable identity for one embedded subtitle extraction request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EmbeddedTranscriptKey {
+    pub(crate) media_path: PathBuf,
+    pub(crate) media_generation: u64,
+    pub(crate) track_id: i64,
+    pub(crate) stream_ordinal: usize,
+}
+
+/// Active embedded local subtitle track suitable for transcript extraction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EmbeddedTranscriptTarget {
+    pub(crate) key: EmbeddedTranscriptKey,
+    pub(crate) media_path: PathBuf,
+    pub(crate) track_id: i64,
+    pub(crate) stream_ordinal: usize,
+    pub(crate) codec: Option<String>,
+}
+
+impl EmbeddedTranscriptTarget {
+    pub(crate) fn is_extractable(&self) -> bool {
+        lumina_core::is_extractable_text_subtitle_codec(self.codec.as_deref())
+    }
+}
+
+/// Background extraction status for the current embedded subtitle target.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) enum EmbeddedTranscriptStatus {
+    #[default]
+    Idle,
+    Extracting,
+    FfmpegMissing,
+    Failed(String),
+}
+
+/// User-visible state for the Transcript panel when no document is ready yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum EmbeddedTranscriptViewState {
+    Unsupported,
+    Extracting,
+    FfmpegMissing,
+    Failed(String),
+    ReadyToExtract,
+}
+
+pub(crate) fn embedded_transcript_view_state(
+    target: &EmbeddedTranscriptTarget,
+    key_matches: bool,
+    status: &EmbeddedTranscriptStatus,
+) -> EmbeddedTranscriptViewState {
+    if !target.is_extractable() {
+        return EmbeddedTranscriptViewState::Unsupported;
+    }
+    if !key_matches {
+        return EmbeddedTranscriptViewState::ReadyToExtract;
+    }
+    match status {
+        EmbeddedTranscriptStatus::Idle => EmbeddedTranscriptViewState::ReadyToExtract,
+        EmbeddedTranscriptStatus::Extracting => EmbeddedTranscriptViewState::Extracting,
+        EmbeddedTranscriptStatus::FfmpegMissing => EmbeddedTranscriptViewState::FfmpegMissing,
+        EmbeddedTranscriptStatus::Failed(message) => {
+            EmbeddedTranscriptViewState::Failed(message.clone())
+        }
+    }
+}
+
+pub(crate) fn current_embedded_transcript_target(
+    controller: &PlaybackController,
+) -> Option<EmbeddedTranscriptTarget> {
+    let snapshot = controller.snapshot();
+    let source = snapshot.source.as_ref()?;
+    let media_path = source.local_path()?.to_path_buf();
+    let track_id = snapshot.active_subtitle_track?;
+    let track = snapshot.subtitle_tracks.iter().find(|track| {
+        track.id == track_id
+            && track.track_type == lumina_core::TrackType::Subtitle
+            && !track.external
+    })?;
+    let stream_ordinal = controller.embedded_subtitle_stream_ordinal(track_id)?;
+    Some(EmbeddedTranscriptTarget {
+        key: EmbeddedTranscriptKey {
+            media_path: media_path.clone(),
+            media_generation: controller.embedded_subtitle_media_generation(),
+            track_id,
+            stream_ordinal,
+        },
+        media_path,
+        track_id,
+        stream_ordinal,
+        codec: track.codec.clone(),
+    })
 }
 
 const VIEWPORT_DEBOUNCE: Duration = Duration::from_millis(120);
@@ -87,6 +205,8 @@ pub struct PlayerView {
     pub(crate) controls_visible: bool,
     pub(crate) last_mouse_activity: Instant,
     pub(crate) hud_hovered: bool,
+    pub(crate) title_bar_hovered: bool,
+    pub(crate) mini_player_hovered: bool,
     pub(crate) open_menu: Option<MenuKind>,
 
     pub(crate) seek_slider: gpui::Entity<SliderState>,
@@ -109,12 +229,15 @@ pub struct PlayerView {
     pub(crate) sidebar_tab: SidebarTab,
     pub(crate) history: Vec<HistoryEntry>,
     history_dirty: bool,
+    pub(crate) continue_watching: Vec<HistoryEntry>,
     pub(crate) history_filter: gpui::Entity<InputState>,
     _history_filter_subscription: Subscription,
     pub(crate) saved_playlists: Vec<PlaylistRecord>,
     saved_playlists_dirty: bool,
     pub(crate) expanded_playlist: Option<i64>,
     pub(crate) expanded_playlist_items: Vec<PlaylistItem>,
+    pub(crate) smart_playlists: Vec<sidebar::SmartPlaylistState>,
+    pub(crate) smart_playlists_expanded: bool,
     pub(crate) queue_filter: gpui::Entity<InputState>,
     _queue_filter_subscription: Subscription,
     pub(crate) library_folders: Vec<LibraryFolder>,
@@ -138,12 +261,18 @@ pub struct PlayerView {
     pub(crate) library_item_tags: std::collections::HashMap<String, Vec<String>>,
     pub(crate) library_tag_input: gpui::Entity<InputState>,
     _library_tag_input_subscription: Subscription,
+    // --- Background video metadata probe worker ---
+    video_probe_worker: VideoProbeWorker,
+    video_probe_queue: probe_queue::VideoProbeQueue,
     pub(crate) stage_gestures: crate::gestures::StageGestures,
     pub(crate) window_hidden_in_tray: bool,
+    #[cfg(target_os = "linux")]
+    niri_parked_window: Option<lumina_platform::niri::ParkedWindow>,
     _window_activation_subscription: Subscription,
     last_notified_source: Option<String>,
     last_watched_folders: Vec<PathBuf>,
     pub(crate) favorites: Vec<FavoriteEntry>,
+    pub(crate) favorite_uris: std::collections::HashSet<String>,
     pub(crate) favorites_filter: gpui::Entity<InputState>,
     _favorites_filter_subscription: Subscription,
     favorites_dirty: bool,
@@ -157,6 +286,7 @@ pub struct PlayerView {
     pre_mini_sidebar: bool,
     pre_mini_always_on_top: bool,
     pub(crate) mini_seek_bounds: Rc<Cell<Bounds<gpui::Pixels>>>,
+    pub(crate) mini_seek_dragging: bool,
     pub(crate) locale: Locale,
     platform: Option<PlatformBridge>,
     platform_rx: Option<Receiver<PlatformCommand>>,
@@ -165,7 +295,8 @@ pub struct PlayerView {
     pub(crate) audio_artwork: Option<Arc<RenderImage>>,
     pub(crate) art_url: Option<String>,
     audio_loaded_key: Option<String>,
-    audio_path: Option<PathBuf>,
+    pub(crate) audio_path: Option<PathBuf>,
+    pending_drop_lyrics: Option<PendingDropLyrics>,
     pub(crate) audio_lyrics: Option<Lyrics>,
     pub(crate) audio_load_token: u64,
     pub(crate) audio_metadata_revision: u64,
@@ -194,13 +325,21 @@ pub struct PlayerView {
     // --- Subtitle Study Tools ---
     pub(crate) transcript_filter: gpui::Entity<InputState>,
     _transcript_filter_subscription: Subscription,
-    pub(crate) transcript_scroll_handle: ScrollHandle,
+    pub(crate) transcript_scroll_handle: UniformListScrollHandle,
+    pub(crate) transcript_search_cache: RefCell<TranscriptSearchCache>,
     pub(crate) last_active_transcript_cue: Option<usize>,
     pub(crate) pending_subtitle_search_modal: bool,
     pub(crate) subtitle_search_generation: u64,
     pub(crate) subtitle_operation_token: u64,
+    pub(crate) embedded_transcript_token: u64,
+    pub(crate) embedded_transcript_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    pub(crate) embedded_transcript_key: Option<EmbeddedTranscriptKey>,
+    pub(crate) embedded_transcript_status: EmbeddedTranscriptStatus,
+    pub(crate) embedded_transcript_ffmpeg_setting: Option<PathBuf>,
+    pub(crate) embedded_transcript_ffmpeg_checked: bool,
     // --- Video Crop, Export & Danmaku ---
     pub(crate) danmaku: crate::danmaku_overlay::DanmakuOverlayState,
+    pub(crate) danmaku_load_token: u64,
     pub(crate) active_export_cancels: Vec<Arc<std::sync::atomic::AtomicBool>>,
     // --- Profiles & Workflow ---
     pub(crate) hold_space: hold_speed::HoldSpaceState,
@@ -208,6 +347,7 @@ pub struct PlayerView {
 }
 
 mod actions;
+mod probe_queue;
 mod pump;
 // --- Profiles & Workflow ---
 mod hold_speed;
@@ -317,10 +457,13 @@ impl PlayerView {
             InputState::new(window, cx)
                 .placeholder(i18n::translate(initial_locale, Key::LibraryTagPlaceholder))
         });
-        let library_tag_input_sub = cx.subscribe(
+        let library_tag_input_sub = cx.subscribe_in(
             &library_tag_input,
-            |_this, _, _: &gpui_component::input::InputEvent, cx| {
-                cx.notify();
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.submit_library_tag(window, cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
             },
         );
 
@@ -330,8 +473,13 @@ impl PlayerView {
                 if this.shut_down {
                     return true;
                 }
+                let tray_available = this
+                    .platform
+                    .as_ref()
+                    .is_some_and(PlatformBridge::tray_watcher_active);
                 match actions::close_request_action(
                     this.controller.config().appearance.close_to_tray,
+                    tray_available,
                 ) {
                     actions::CloseRequest::HideToTray => {
                         this.hide_to_tray(window, cx);
@@ -349,6 +497,10 @@ impl PlayerView {
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() && this.window_hidden_in_tray {
                     this.window_hidden_in_tray = false;
+                    #[cfg(target_os = "linux")]
+                    {
+                        this.niri_parked_window = None;
+                    }
                     cx.notify();
                 }
             });
@@ -366,6 +518,10 @@ impl PlayerView {
             }
         });
 
+        let continue_watching = controller.recent_in_progress(4);
+        let favorite_uris = sidebar::favorite_uri_set(controller.favorites(""));
+        let video_probe_worker =
+            VideoProbeWorker::start(controller.config().export.ffmpeg_path.clone());
         let mut view = Self {
             controller,
             frames,
@@ -377,6 +533,8 @@ impl PlayerView {
             controls_visible: true,
             last_mouse_activity: Instant::now(),
             hud_hovered: false,
+            title_bar_hovered: false,
+            mini_player_hovered: false,
             open_menu: None,
             seek_slider,
             volume_slider,
@@ -399,12 +557,15 @@ impl PlayerView {
             sidebar_tab: SidebarTab::Playlist,
             history: Vec::new(),
             history_dirty: true,
+            continue_watching,
             history_filter,
             _history_filter_subscription: history_filter_sub,
             saved_playlists: Vec::new(),
             saved_playlists_dirty: true,
             expanded_playlist: None,
             expanded_playlist_items: Vec::new(),
+            smart_playlists: Vec::new(),
+            smart_playlists_expanded: true,
             queue_filter,
             _queue_filter_subscription: queue_filter_sub,
             library_folders: Vec::new(),
@@ -428,12 +589,18 @@ impl PlayerView {
             library_item_tags: std::collections::HashMap::new(),
             library_tag_input,
             _library_tag_input_subscription: library_tag_input_sub,
+            // --- Background video metadata probe worker ---
+            video_probe_worker,
+            video_probe_queue: probe_queue::VideoProbeQueue::new(),
             stage_gestures: crate::gestures::StageGestures::default(),
             window_hidden_in_tray: false,
+            #[cfg(target_os = "linux")]
+            niri_parked_window: None,
             _window_activation_subscription: window_activation_subscription,
             last_notified_source: None,
             last_watched_folders: Vec::new(),
             favorites: Vec::new(),
+            favorite_uris,
             favorites_filter,
             _favorites_filter_subscription: favorites_filter_sub,
             favorites_dirty: true,
@@ -450,6 +617,7 @@ impl PlayerView {
                 origin: point(px(0.), px(0.)),
                 size: gpui::size(px(0.), px(0.)),
             })),
+            mini_seek_dragging: false,
             locale: initial_locale,
             platform,
             platform_rx,
@@ -458,6 +626,7 @@ impl PlayerView {
             art_url: None,
             audio_loaded_key: None,
             audio_path: None,
+            pending_drop_lyrics: None,
             audio_lyrics: None,
             audio_load_token: 0,
             audio_metadata_revision: 0,
@@ -485,13 +654,21 @@ impl PlayerView {
             // --- Subtitle Study Tools ---
             transcript_filter,
             _transcript_filter_subscription: transcript_filter_sub,
-            transcript_scroll_handle: ScrollHandle::new(),
+            transcript_scroll_handle: UniformListScrollHandle::new(),
+            transcript_search_cache: RefCell::new(TranscriptSearchCache::default()),
             last_active_transcript_cue: None,
             pending_subtitle_search_modal: false,
             subtitle_search_generation: 0,
             subtitle_operation_token: 0,
+            embedded_transcript_token: 0,
+            embedded_transcript_cancel: None,
+            embedded_transcript_key: None,
+            embedded_transcript_status: EmbeddedTranscriptStatus::Idle,
+            embedded_transcript_ffmpeg_setting: None,
+            embedded_transcript_ffmpeg_checked: false,
             // --- Video Crop, Export & Danmaku ---
             danmaku: crate::danmaku_overlay::DanmakuOverlayState::new(),
+            danmaku_load_token: 0,
             active_export_cancels: Vec::new(),
             // --- Profiles & Workflow ---
             hold_space: hold_speed::HoldSpaceState::default(),
@@ -640,13 +817,14 @@ impl PlayerView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(24.))
+                    .h(px(24.))
+                    .px(px(8.))
                     .rounded_md()
                     .cursor_pointer()
-                    .text_size(px(14.))
+                    .text_size(px(11.))
                     .text_color(controls::TEXT)
                     .hover(|style| style.bg(hsla(0.0, 0.0, 1.0, 0.16)))
-                    .child("×")
+                    .child(i18n::translate(locale, Key::Dismiss))
                     .on_click(cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
                         let events = this.controller.dismiss_skip_prompt();
@@ -717,15 +895,11 @@ impl PlayerView {
                     .into_any_element()
             }
             Some(_) => {
-                let active_lyric_index = self
-                    .audio_lyrics
-                    .as_ref()
-                    .and_then(|lyrics| lyrics.active_index(snapshot.position));
                 let weak_seek = cx.weak_entity();
                 let on_seek_lyric: audio_view::LyricSeekCallback =
                     Rc::new(move |seconds, _window, cx| {
                         let _ = weak_seek.update(cx, |this, cx| {
-                            let events = this.controller.seek_absolute(seconds);
+                            let events = this.controller.seek_track_relative(seconds);
                             this.apply_and_show(events, cx);
                         });
                     });
@@ -772,7 +946,6 @@ impl PlayerView {
                     snapshot,
                     lyrics: self.audio_lyrics.as_ref(),
                     show_lyrics: self.show_lyrics,
-                    active_lyric_index,
                     lyrics_scroll: &self.lyrics_scroll_handle,
                     on_seek_lyric: Some(on_seek_lyric),
                     on_toggle_lyrics: Some(on_toggle_lyrics),
@@ -997,8 +1170,10 @@ impl PlayerView {
                     .child(open_url),
             );
         if let Some(title) = restored_title {
+            let label = self.locale.fmt(Key::WelcomeLastSession, &[&title]);
             column = column.child(
                 div()
+                    .id("welcome-last-session")
                     .mt(px(4.))
                     .px(px(14.))
                     .py(px(8.))
@@ -1008,7 +1183,13 @@ impl PlayerView {
                     .border_color(hsla(0.0, 0.0, 1.0, 0.10))
                     .text_size(px(12.))
                     .text_color(hsla(0.0, 0.0, 1.0, 0.7))
-                    .child(self.locale.fmt(Key::WelcomeLastSession, &[&title])),
+                    .cursor_pointer()
+                    .hover(|style| style.bg(hsla(0.0, 0.0, 1.0, 0.12)))
+                    .child(label)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.action_toggle_playback(cx);
+                    })),
             );
         }
         // --- Profiles & Workflow ---
@@ -1037,6 +1218,7 @@ impl PlayerView {
 
 impl Drop for PlayerView {
     fn drop(&mut self) {
+        self.cancel_embedded_transcript();
         self.controller.shutdown();
     }
 }
@@ -1104,7 +1286,13 @@ impl Render for PlayerView {
             None
         } else {
             self.context_menu.as_ref().map(|menu| {
-                context_menu::render_context_menu(self, menu, window.viewport_size(), cx)
+                context_menu::render_context_menu(
+                    self,
+                    menu,
+                    window.viewport_size(),
+                    window.is_fullscreen(),
+                    cx,
+                )
             })
         };
         let buffering = snapshot.buffering.then(|| {

@@ -28,7 +28,7 @@ depends=(
     'gcc-libs'
     'glibc'
 )
-makedepends=('cargo' 'rust')
+makedepends=('cargo' 'rust' 'clang' 'pkgconf')
 options=('!lto' '!strip' '!debug')
 source=()
 sha256sums=()
@@ -47,8 +47,8 @@ package() {
 
     install -Dm755 "$_target_dir/release/lumina-player" \
         "$pkgdir/usr/bin/lumina-player"
-    install -Dm644 assets/linux/lumina-player.desktop \
-        "$pkgdir/usr/share/applications/lumina-player.desktop"
+    install -Dm644 assets/linux/io.github.ethanffu.LuminaPlayer.desktop \
+        "$pkgdir/usr/share/applications/io.github.ethanffu.LuminaPlayer.desktop"
     install -Dm644 assets/icons/lumina-player.svg \
         "$pkgdir/usr/share/icons/hicolor/scalable/apps/lumina-player.svg"
     install -Dm644 assets/icons/lumina-player.svg \
@@ -57,4 +57,6 @@ package() {
         "$pkgdir/usr/share/metainfo/io.github.ethanffu.LuminaPlayer.metainfo.xml"
     install -Dm644 LICENSE \
         "$pkgdir/usr/share/licenses/lumina-player/LICENSE"
+    install -Dm644 NOTICE \
+        "$pkgdir/usr/share/licenses/lumina-player/NOTICE"
 }

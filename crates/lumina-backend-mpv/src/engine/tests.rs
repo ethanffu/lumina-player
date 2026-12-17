@@ -1,13 +1,57 @@
-use super::commands::source_to_mpv_path;
-use super::events::{accept_mpv_event, get_flag_property, handle_end_file};
+use std::collections::BTreeMap;
+use std::ffi::{CStr, CString};
+
+use super::commands::{apply_hwdec_mode, source_to_mpv_path};
+use super::events::{
+    ParsedMetadata, accept_mpv_event, get_flag_property, handle_end_file, handle_property_change,
+    node_map_get, node_map_get_case_insensitive, parse_metadata_map, refresh_audio_devices,
+};
 use super::filters::{
-    effective_crossfade_volume, interpolation_tscale, interpolation_video_sync, network_options,
-    normalize_crossfade_gain, set_http_header_fields, shader_append_path, startup_language_options,
+    YtdlHeadersConfig, effective_crossfade_volume, interpolation_tscale, interpolation_video_sync,
+    network_options, normalize_crossfade_gain, set_http_header_fields, shader_append_path,
+    startup_language_options, temporary_screenshot_path,
 };
 use super::*;
 use crate::frame::VideoFrame;
 use libmpv2::Mpv;
-use lumina_core::{EofReason, MediaSource, NetworkConfig, SubtitleConfig, VideoCropMode};
+use lumina_core::{
+    EofReason, MediaSource, NetworkConfig, SubtitleConfig, VideoCropMode,
+    build_ytdl_raw_options_with_headers_config,
+};
+
+#[cfg(unix)]
+#[test]
+fn audio_analysis_receives_initial_and_synced_speed() {
+    use crate::analysis::{AnalysisCommand, AnalysisControl};
+
+    let mpv = test_mpv();
+    let mut state = EngineState::new(&EngineConfig::default());
+    let (control, commands) = AnalysisControl::recording();
+    state.analysis = Some(control);
+    state.speed = 1.75;
+    apply_initial_analysis_speed(&state);
+    match commands.try_recv().expect("initial speed command") {
+        AnalysisCommand::SetSpeed(speed) => assert!((speed - 1.75).abs() < 1e-9),
+        _ => panic!("expected SetSpeed"),
+    }
+
+    state.loaded_source = Some(MediaSource::LocalPath(std::path::PathBuf::from(
+        "/tmp/lumina-analysis-speed.flac",
+    )));
+    state.media_loaded = true;
+    state.has_video = false;
+    state.has_audio = true;
+    state.visualizer_enabled = true;
+    sync_audio_analysis(&mpv, &mut state);
+    assert!(matches!(
+        commands.try_recv().expect("load command"),
+        AnalysisCommand::Load { .. }
+    ));
+    match commands.try_recv().expect("synced speed command") {
+        AnalysisCommand::SetSpeed(speed) => assert!((speed - 1.75).abs() < 1e-9),
+        _ => panic!("expected SetSpeed after sync"),
+    }
+}
 
 #[test]
 fn stats_use_track_size_until_both_display_dimensions_are_ready() {
@@ -200,11 +244,6 @@ fn audiophile_replaygain_gapless_mix_and_crossfade_builders() {
         build_audio_channel_mix_filter(AudioChannelMix::StereoDownmix),
         build_audio_mix_filter(AudioChannelMix::StereoDownmix)
     );
-    assert_eq!(build_crossfade_filter(1.0), None);
-    assert_eq!(build_crossfade_filter(2.0), None);
-    let half = build_crossfade_filter(0.5).unwrap();
-    assert!(half.starts_with("@lumina_crossfade:lavfi=[volume="));
-    assert!(half.contains("0.500"));
 }
 
 #[test]
@@ -490,6 +529,334 @@ fn script_opts_uses_length_prefix_for_commas_and_backslashes() {
     );
 }
 
+fn read_keyvalue_map(mpv: &Mpv, property: &str) -> BTreeMap<String, String> {
+    let name = CString::new(property).unwrap();
+    let mut node = std::mem::MaybeUninit::<sys::mpv_node>::zeroed();
+    // SAFETY: valid mpv handle, static property name, and node is owned here.
+    let status = unsafe {
+        sys::mpv_get_property(
+            mpv.ctx.as_ptr(),
+            name.as_ptr(),
+            sys::mpv_format_MPV_FORMAT_NODE,
+            node.as_mut_ptr().cast::<std::ffi::c_void>(),
+        )
+    };
+    assert!(status >= 0, "get_property({property}) failed: {status}");
+    let mut node = unsafe { node.assume_init() };
+    assert_eq!(node.format, sys::mpv_format_MPV_FORMAT_NODE_MAP);
+    let mut map = BTreeMap::new();
+    // SAFETY: MPV_FORMAT_NODE_MAP guarantees a valid node list for the node lifetime.
+    unsafe {
+        let list = &*node.u.list;
+        for index in 0..list.num as usize {
+            let key_ptr = *list.keys.add(index);
+            let value = *list.values.add(index);
+            if key_ptr.is_null() || value.format != sys::mpv_format_MPV_FORMAT_STRING {
+                continue;
+            }
+            let key = CStr::from_ptr(key_ptr).to_string_lossy().into_owned();
+            let value_ptr = value.u.string;
+            if value_ptr.is_null() {
+                continue;
+            }
+            let value = CStr::from_ptr(value_ptr).to_string_lossy().into_owned();
+            map.insert(key, value);
+        }
+        sys::mpv_free_node_contents(&mut node);
+    }
+    map
+}
+
+fn test_mpv() -> Mpv {
+    Mpv::with_initializer(|init| {
+        init.set_option("config", "no")?;
+        init.set_option("terminal", "no")?;
+        init.set_option("idle", "yes")?;
+        Ok(())
+    })
+    .expect("create mpv")
+}
+
+#[test]
+fn ytdl_raw_options_round_trip_values_through_libmpv() {
+    let proxy = "http://user:pass@proxy.example:8080/a,b?x=1=2&p=100%\\z";
+    let user_agent = "Lumina,Agent\\1=v%";
+    let referrer = "https://ref.example/a,b?q=%20\\";
+    let header_value = "a,b=c%20\\d";
+    let mut network = NetworkConfig {
+        proxy: Some(proxy.into()),
+        user_agent: Some(user_agent.into()),
+        referrer: Some(referrer.into()),
+        ..NetworkConfig::default()
+    };
+    network.headers.insert("X-One".into(), header_value.into());
+    let options = network_options(&network);
+    let raw = options
+        .iter()
+        .find(|(name, _)| *name == "ytdl-raw-options")
+        .map(|(_, value)| value.clone())
+        .expect("ytdl-raw-options");
+    let mpv = test_mpv();
+    mpv.set_property("ytdl-raw-options", raw.as_str())
+        .expect("set ytdl-raw-options");
+    let parsed = read_keyvalue_map(&mpv, "ytdl-raw-options");
+    assert_eq!(parsed.get("proxy").map(String::as_str), Some(proxy));
+    assert_eq!(
+        parsed.get("user-agent").map(String::as_str),
+        Some(user_agent)
+    );
+    assert_eq!(parsed.get("referer").map(String::as_str), Some(referrer));
+    let expected_header = format!("X-One: {header_value}");
+    assert_eq!(
+        parsed.get("add-headers").map(String::as_str),
+        Some(expected_header.as_str())
+    );
+}
+
+#[test]
+fn multiple_ytdl_headers_survive_via_config_file_without_key_collision() {
+    let mut network = NetworkConfig {
+        ytdl_enabled: true,
+        ..NetworkConfig::default()
+    };
+    network
+        .headers
+        .insert("Authorization".into(), "Bearer a,b=c\\d".into());
+    network.headers.insert("X-Trace".into(), "3%4=5".into());
+    let config = YtdlHeadersConfig::prepare(&network)
+        .expect("prepare headers config")
+        .expect("multiple headers require a config file");
+    let raw = build_ytdl_raw_options_with_headers_config(&network, Some(config.path()));
+    let mpv = test_mpv();
+    mpv.set_property("ytdl-raw-options", raw.as_str())
+        .expect("set ytdl-raw-options");
+    let parsed = read_keyvalue_map(&mpv, "ytdl-raw-options");
+    assert_eq!(parsed.len(), 1, "parsed={parsed:?}");
+    assert_eq!(
+        parsed.get("config-locations").map(String::as_str),
+        Some(config.path().to_string_lossy().as_ref())
+    );
+    assert!(!parsed.contains_key("add-headers"));
+    let content = std::fs::read_to_string(config.path()).expect("headers config file");
+    assert_eq!(content.lines().count(), 2);
+    assert!(content.contains("--add-headers \"Authorization: Bearer a,b=c\\\\d\""));
+    assert!(content.contains("--add-headers \"X-Trace: 3%4=5\""));
+    let config_path = config.path().to_path_buf();
+    drop(config);
+    assert!(
+        !config_path.exists(),
+        "temp headers config should be removed"
+    );
+}
+
+#[test]
+fn unchanged_hwdec_mode_skips_reseek_and_only_updates_stats_on_change() {
+    use lumina_core::HwDecMode;
+
+    let mpv = test_mpv();
+    let mut state = EngineState::new(&EngineConfig::default());
+    state.media_loaded = true;
+    state.hwdec_mode = HwDecMode::VaApi;
+    state.last_stats_at = Some(Instant::now());
+    let (result, reseeked) = apply_hwdec_mode(&mpv, &mut state, HwDecMode::VaApi);
+    assert!(result.is_ok());
+    assert!(!reseeked, "unchanged hwdec must not issue seek 0 relative");
+    assert!(state.last_stats_at.is_some());
+
+    let (result, reseeked) = apply_hwdec_mode(&mpv, &mut state, HwDecMode::NvDec);
+    assert!(result.is_ok());
+    assert!(reseeked, "changed hwdec must reseek to recreate decoder");
+    assert!(state.last_stats_at.is_none());
+    assert_eq!(state.hwdec_mode, HwDecMode::NvDec);
+}
+
+#[test]
+fn engine_wake_drain_coalesces_tokens_and_late_callbacks_force_zero_timeout() {
+    let (wake_tx, wake_rx) = bounded::<()>(1);
+    wake_tx.try_send(()).expect("first wake token");
+    assert!(
+        wake_tx.try_send(()).is_err(),
+        "wake channel coalesces extra tokens"
+    );
+    drain_wake_tokens(&wake_rx);
+    assert!(wake_rx.try_recv().is_err(), "drain empties queued tokens");
+
+    let update_flag = AtomicBool::new(true);
+    // The render step swaps the flag before a late render callback fires.
+    assert!(update_flag.swap(false, Ordering::SeqCst));
+    assert_eq!(
+        compute_engine_timeout(false, &update_flag, false, None),
+        IDLE_HEARTBEAT
+    );
+    update_flag.store(true, Ordering::SeqCst);
+    wake_tx.try_send(()).expect("late callback token");
+    assert_eq!(
+        compute_engine_timeout(false, &update_flag, false, None),
+        Duration::ZERO,
+        "a late callback after the flag swap must force a zero timeout"
+    );
+
+    // Even if the next loop start drains the late wake token, the flag stays
+    // set so the render step still observes it.
+    drain_wake_tokens(&wake_rx);
+    assert!(update_flag.swap(false, Ordering::SeqCst));
+    assert_eq!(
+        compute_engine_timeout(false, &update_flag, false, None),
+        IDLE_HEARTBEAT
+    );
+    assert_eq!(
+        compute_engine_timeout(true, &update_flag, false, None),
+        Duration::ZERO
+    );
+    assert!(
+        compute_engine_timeout(
+            false,
+            &update_flag,
+            true,
+            Some(Instant::now() - PBO_FLUSH_TIMEOUT)
+        )
+        .is_zero()
+    );
+}
+
+#[test]
+fn audio_device_events_replay_latest_only_without_duplicates() {
+    let mpv = test_mpv();
+    let mut state = EngineState::new(&EngineConfig::default());
+    let hub = EventHub::<PlaybackEvent>::new();
+    let early = hub.subscribe();
+    refresh_audio_devices(&mpv, &mut state, &hub, true);
+    let early_events: Vec<_> = early.try_iter().collect();
+    assert_eq!(
+        early_events
+            .iter()
+            .filter(|event| matches!(event, PlaybackEvent::AudioDevicesUpdated { .. }))
+            .count(),
+        1
+    );
+    let late = hub.subscribe();
+    let late_events: Vec<_> = late.try_iter().collect();
+    assert_eq!(
+        late_events
+            .iter()
+            .filter(|event| matches!(event, PlaybackEvent::AudioDevicesUpdated { .. }))
+            .count(),
+        1,
+        "unrelated subscribe-before-refresh ordering must replay the latest device event once"
+    );
+    refresh_audio_devices(&mpv, &mut state, &hub, false);
+    assert!(
+        late.try_recv().is_err(),
+        "unchanged devices must not publish duplicates"
+    );
+
+    let event_a = PlaybackEvent::AudioDevicesUpdated {
+        devices: Vec::new(),
+        active: "device-a".into(),
+    };
+    let event_b = PlaybackEvent::AudioDevicesUpdated {
+        devices: Vec::new(),
+        active: "device-b".into(),
+    };
+    let latest_hub = EventHub::<PlaybackEvent>::new();
+    latest_hub.publish_retained(&event_a);
+    latest_hub.publish_retained(&event_b);
+    let latest_rx = latest_hub.subscribe();
+    let latest_events: Vec<_> = latest_rx.try_iter().collect();
+    assert_eq!(latest_events.len(), 1);
+    assert!(matches!(
+        &latest_events[0],
+        PlaybackEvent::AudioDevicesUpdated { active, .. } if active == "device-b"
+    ));
+
+    let before_hub = EventHub::<PlaybackEvent>::new();
+    let before_rx = before_hub.subscribe();
+    before_hub.publish_retained(&event_a);
+    let before_events: Vec<_> = before_rx.try_iter().collect();
+    assert_eq!(before_events.len(), 1);
+    assert!(before_rx.try_recv().is_err());
+}
+
+#[test]
+fn ytdl_headers_config_creation_is_exclusive_private_and_cleans_partial_files() {
+    use std::io::Write as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let existing = dir.path().join("existing.conf");
+    std::fs::write(&existing, b"original").unwrap();
+    let err =
+        YtdlHeadersConfig::create_with_writer(&existing, |file| file.write_all(b"replacement"))
+            .expect_err("existing file must not be overwritten");
+    assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&existing).unwrap(), b"original");
+
+    let fresh = dir.path().join("fresh.conf");
+    let guard = YtdlHeadersConfig::create_with_writer(&fresh, |file| {
+        file.write_all(b"--add-headers \"X-Secret: hidden\"\n")
+    })
+    .expect("create fresh config");
+    assert_eq!(
+        std::fs::read_to_string(&fresh).unwrap(),
+        "--add-headers \"X-Secret: hidden\"\n"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&fresh).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "headers config must be owner-only");
+    }
+    drop(guard);
+    assert!(!fresh.exists(), "dropping config must remove the file");
+
+    let partial = dir.path().join("partial.conf");
+    let err = YtdlHeadersConfig::create_with_writer(&partial, |file| {
+        file.write_all(b"partial secret")?;
+        Err(std::io::Error::other("simulated write failure"))
+    })
+    .expect_err("simulated write failure");
+    assert_eq!(err.kind(), std::io::ErrorKind::Other);
+    assert!(
+        !partial.exists(),
+        "failed write must remove the partially created file"
+    );
+}
+
+#[test]
+fn screenshot_temp_path_keeps_extension_for_mpv_format_detection() {
+    let target = std::path::Path::new("/tmp/shots/movie.png");
+    let temp = temporary_screenshot_path(target);
+    assert_eq!(temp.parent(), target.parent());
+    assert_eq!(temp.extension().and_then(|ext| ext.to_str()), Some("png"));
+    assert_ne!(temp, target);
+    assert_ne!(
+        temporary_screenshot_path(target),
+        temporary_screenshot_path(target)
+    );
+}
+
+#[test]
+fn event_hub_retained_events_replay_to_late_subscribers() {
+    let hub = EventHub::<String>::new();
+    hub.publish_retained(&"AudioDevicesUpdated".to_string());
+    let first = hub.subscribe();
+    let second = hub.subscribe();
+    assert_eq!(first.try_recv().unwrap(), "AudioDevicesUpdated");
+    assert_eq!(second.try_recv().unwrap(), "AudioDevicesUpdated");
+    hub.publish_retained(&"Updated".to_string());
+    assert_eq!(first.try_recv().unwrap(), "Updated");
+}
+
+#[test]
+fn subtitle_font_detection_result_is_cached() {
+    let key = format!("Lumina Cached Font Test {}", std::process::id());
+    let first = detect_subtitle_font(&key);
+    assert!(
+        subtitle_font_cache().lock().contains_key(&key),
+        "detect_subtitle_font should populate the cache"
+    );
+    assert_eq!(detect_subtitle_font(&key), first);
+}
+
 #[test]
 fn http_header_fields_round_trip_as_node_array() {
     let mpv = Mpv::with_initializer(|init| {
@@ -530,6 +897,267 @@ fn flag_property_reads_four_byte_mpv_flag() {
     mpv.set_property("pause", true).unwrap();
     assert_eq!(get_flag_property(&mpv, "pause"), Some(true));
     assert_eq!(get_flag_property(&mpv, "lumina-no-such-property"), None);
+}
+
+fn with_metadata_map(entries: &[(&[u8], &str)], f: impl FnOnce(&sys::mpv_node_list)) {
+    use std::os::raw::{c_char, c_int};
+
+    let keys: Vec<CString> = entries
+        .iter()
+        .map(|(key, _)| CString::new(*key).unwrap())
+        .collect();
+    let values: Vec<CString> = entries
+        .iter()
+        .map(|(_, value)| CString::new(*value).unwrap())
+        .collect();
+    let mut key_ptrs: Vec<*mut c_char> =
+        keys.iter().map(|key| key.as_ptr() as *mut c_char).collect();
+    let mut nodes: Vec<sys::mpv_node> = values
+        .iter()
+        .map(|value| sys::mpv_node {
+            u: sys::mpv_node__bindgen_ty_1 {
+                string: value.as_ptr() as *mut c_char,
+            },
+            format: sys::mpv_format_MPV_FORMAT_STRING,
+        })
+        .collect();
+    let list = sys::mpv_node_list {
+        num: entries.len() as c_int,
+        values: nodes.as_mut_ptr(),
+        keys: key_ptrs.as_mut_ptr(),
+    };
+    f(&list);
+}
+
+#[test]
+fn node_map_get_skips_non_utf8_keys_instead_of_aborting_lookup() {
+    with_metadata_map(
+        &[(b"\xffbad-key", "ignored"), (b"Album", "Station Album")],
+        |list| {
+            let node = unsafe { node_map_get(list, "Album") }.expect("later key must be found");
+            assert_eq!(node.format, sys::mpv_format_MPV_FORMAT_STRING);
+            let ci = unsafe { node_map_get_case_insensitive(list, "album") }
+                .expect("case-insensitive lookup must skip invalid UTF-8 keys");
+            assert_eq!(ci.format, sys::mpv_format_MPV_FORMAT_STRING);
+            assert!(unsafe { node_map_get(list, "Missing") }.is_none());
+        },
+    );
+}
+
+#[test]
+fn metadata_map_parses_container_and_icy_fields_case_insensitively() {
+    with_metadata_map(
+        &[
+            (b"\xffinvalid", "ignored"),
+            (b"ARTIST", "  Radio Artist  "),
+            (b"Album", "Station Album"),
+            (b"icy-title", "Live Song"),
+            (b"icy-name", "Station Name"),
+        ],
+        |list| {
+            let parsed = unsafe { parse_metadata_map(list) };
+            assert_eq!(
+                parsed,
+                ParsedMetadata {
+                    title: Some("Live Song".into()),
+                    artist: Some("Radio Artist".into()),
+                    album: Some("Station Album".into()),
+                }
+            );
+        },
+    );
+
+    with_metadata_map(
+        &[
+            (b"album_artist", "Fallback Artist"),
+            (b"TITLE", "Static Station Title"),
+            (b"icy-title", "Live ICY Title"),
+            (b"ICY-NAME", "Ignored Station"),
+        ],
+        |list| {
+            let parsed = unsafe { parse_metadata_map(list) };
+            assert_eq!(
+                parsed,
+                ParsedMetadata {
+                    title: Some("Live ICY Title".into()),
+                    artist: Some("Fallback Artist".into()),
+                    album: None,
+                }
+            );
+        },
+    );
+
+    with_metadata_map(
+        &[
+            (b"TITLE", "Static Container Title"),
+            (b"ICY-NAME", "Station"),
+        ],
+        |list| {
+            let parsed = unsafe { parse_metadata_map(list) };
+            assert_eq!(parsed.title.as_deref(), Some("Static Container Title"));
+        },
+    );
+
+    with_metadata_map(&[(b"Icy-Title", "Only ICY Title")], |list| {
+        let parsed = unsafe { parse_metadata_map(list) };
+        assert_eq!(
+            parsed,
+            ParsedMetadata {
+                title: Some("Only ICY Title".into()),
+                artist: None,
+                album: None,
+            }
+        );
+    });
+
+    with_metadata_map(&[(b"ICY-Name", "Only Station")], |list| {
+        let parsed = unsafe { parse_metadata_map(list) };
+        assert_eq!(parsed.title.as_deref(), Some("Only Station"));
+    });
+}
+
+fn send_metadata_node(
+    mpv: &Mpv,
+    state: &mut EngineState,
+    hub: &EventHub<PlaybackEvent>,
+    entries: &[(&[u8], &str)],
+) {
+    with_metadata_map(entries, |list| {
+        let mut node = sys::mpv_node {
+            u: sys::mpv_node__bindgen_ty_1 {
+                list: list as *const sys::mpv_node_list as *mut sys::mpv_node_list,
+            },
+            format: sys::mpv_format_MPV_FORMAT_NODE_MAP,
+        };
+        let property = sys::mpv_event_property {
+            name: c"metadata".as_ptr(),
+            format: sys::mpv_format_MPV_FORMAT_NODE,
+            data: (&mut node as *mut sys::mpv_node).cast(),
+        };
+        handle_property_change(mpv, state, &property, OBS_METADATA, hub);
+    });
+}
+
+#[test]
+fn live_icy_title_changes_and_metadata_clear_emit_once() {
+    let mpv = test_mpv();
+    let mut state = EngineState::new(&EngineConfig::default());
+    state.media_loaded = true;
+    let hub = EventHub::new();
+    let events = hub.subscribe();
+
+    send_metadata_node(
+        &mpv,
+        &mut state,
+        &hub,
+        &[
+            (b"TITLE", "Static Station"),
+            (b"icy-title", "Song A"),
+            (b"artist", "Artist A"),
+            (b"album", "Album A"),
+        ],
+    );
+    assert_eq!(
+        events.try_recv().expect("initial metadata update"),
+        PlaybackEvent::MetadataUpdated {
+            title: Some("Song A".into()),
+            artist: Some("Artist A".into()),
+            album: Some("Album A".into()),
+        }
+    );
+
+    // Identical metadata maps must not emit duplicate events.
+    send_metadata_node(
+        &mpv,
+        &mut state,
+        &hub,
+        &[
+            (b"TITLE", "Static Station"),
+            (b"icy-title", "Song A"),
+            (b"artist", "Artist A"),
+            (b"album", "Album A"),
+        ],
+    );
+    assert!(events.try_recv().is_err());
+
+    // A live icy-title change surfaces even while the static title is unchanged.
+    send_metadata_node(
+        &mpv,
+        &mut state,
+        &hub,
+        &[
+            (b"TITLE", "Static Station"),
+            (b"icy-title", "Song B"),
+            (b"artist", "Artist A"),
+            (b"album", "Album A"),
+        ],
+    );
+    assert_eq!(
+        events.try_recv().expect("live icy-title update"),
+        PlaybackEvent::MetadataUpdated {
+            title: Some("Song B".into()),
+            artist: Some("Artist A".into()),
+            album: Some("Album A".into()),
+        }
+    );
+
+    // Removing the live title falls back to the static title and clears tags.
+    send_metadata_node(&mpv, &mut state, &hub, &[(b"TITLE", "Static Station")]);
+    assert_eq!(
+        events.try_recv().expect("static title fallback"),
+        PlaybackEvent::MetadataUpdated {
+            title: Some("Static Station".into()),
+            artist: None,
+            album: None,
+        }
+    );
+
+    // An empty map clears all metadata and repeated clears stay silent.
+    send_metadata_node(&mpv, &mut state, &hub, &[]);
+    assert_eq!(
+        events.try_recv().expect("metadata clear"),
+        PlaybackEvent::MetadataUpdated {
+            title: None,
+            artist: None,
+            album: None,
+        }
+    );
+    send_metadata_node(&mpv, &mut state, &hub, &[]);
+
+    // MPV_FORMAT_NONE (property unavailable) also clears and does not duplicate.
+    let unavailable = sys::mpv_event_property {
+        name: c"metadata".as_ptr(),
+        format: sys::mpv_format_MPV_FORMAT_NONE,
+        data: std::ptr::null_mut(),
+    };
+    handle_property_change(&mpv, &mut state, &unavailable, OBS_METADATA, &hub);
+    assert!(events.try_recv().is_err());
+
+    send_metadata_node(
+        &mpv,
+        &mut state,
+        &hub,
+        &[(b"icy-title", "Song C"), (b"artist", "Artist C")],
+    );
+    assert_eq!(
+        events.try_recv().expect("metadata after clear"),
+        PlaybackEvent::MetadataUpdated {
+            title: Some("Song C".into()),
+            artist: Some("Artist C".into()),
+            album: None,
+        }
+    );
+
+    // Clear once more via property-unavailable and consume the emitted event.
+    handle_property_change(&mpv, &mut state, &unavailable, OBS_METADATA, &hub);
+    assert_eq!(
+        events.try_recv().expect("property unavailable clear"),
+        PlaybackEvent::MetadataUpdated {
+            title: None,
+            artist: None,
+            album: None,
+        }
+    );
 }
 
 #[test]
@@ -667,4 +1295,248 @@ fn stale_mpv_events_are_dropped_until_expected_start_file() {
 
     state.discard_events_until_load = true;
     assert!(!accept_mpv_event(&mut state, &event));
+}
+
+#[test]
+fn live_subtitle_cue_updates_defer_until_flush_and_sanitize_timings() {
+    let hub = EventHub::new();
+    let events = hub.subscribe();
+    let mut state = EngineState::new(&EngineConfig::default());
+    assert!(!state.live_subtitle_dirty);
+    state.media_loaded = true;
+
+    state.set_live_subtitle_text(Some("Hello".into()));
+    state.set_live_subtitle_start(Some(1.0));
+    state.set_live_subtitle_end(Some(2.5));
+    assert!(
+        events.try_iter().next().is_none(),
+        "subtitle property setters must not publish before drain flush"
+    );
+    state.flush_live_subtitle_cue(&hub);
+    let published: Vec<_> = events.try_iter().collect();
+    assert_eq!(
+        published,
+        vec![PlaybackEvent::ActiveSubtitleCueChanged {
+            text: Some("Hello".into()),
+            start_secs: Some(1.0),
+            end_secs: Some(2.5),
+        }]
+    );
+    // A clean flush is a no-op.
+    state.flush_live_subtitle_cue(&hub);
+    assert!(events.try_iter().next().is_none());
+
+    // Invalid timings are normalized away instead of being emitted.
+    state.set_live_subtitle_end(Some(f64::NAN));
+    state.flush_live_subtitle_cue(&hub);
+    let last = events.try_iter().last().expect("invalid timing change");
+    assert_eq!(
+        last,
+        PlaybackEvent::ActiveSubtitleCueChanged {
+            text: Some("Hello".into()),
+            start_secs: None,
+            end_secs: None,
+        }
+    );
+    // end <= start and non-finite values never produce a valid interval.
+    state.set_live_subtitle_end(Some(1.0));
+    state.set_live_subtitle_start(Some(f64::INFINITY));
+    state.flush_live_subtitle_cue(&hub);
+    assert!(events.try_iter().last().is_none());
+    state.set_live_subtitle_start(Some(2.0));
+    state.set_live_subtitle_end(Some(2.0));
+    state.flush_live_subtitle_cue(&hub);
+    assert!(events.try_iter().all(|event| !matches!(
+        event,
+        PlaybackEvent::ActiveSubtitleCueChanged {
+            start_secs: Some(_),
+            end_secs: Some(_),
+            ..
+        }
+    )));
+
+    // Timing-only support: no text but a valid cue interval is still emitted.
+    state.set_live_subtitle_text(None);
+    state.set_live_subtitle_start(Some(2.0));
+    state.set_live_subtitle_end(Some(3.0));
+    state.flush_live_subtitle_cue(&hub);
+    assert_eq!(
+        events.try_iter().collect::<Vec<_>>(),
+        vec![PlaybackEvent::ActiveSubtitleCueChanged {
+            text: None,
+            start_secs: Some(2.0),
+            end_secs: Some(3.0),
+        }]
+    );
+
+    // Repeated identical text with changed timestamps still publishes.
+    state.set_live_subtitle_text(Some("Hello".into()));
+    state.set_live_subtitle_start(Some(1.0));
+    state.set_live_subtitle_end(Some(2.0));
+    state.flush_live_subtitle_cue(&hub);
+    let _: Vec<_> = events.try_iter().collect();
+    state.set_live_subtitle_text(Some("Hello".into()));
+    state.set_live_subtitle_end(Some(4.0));
+    state.set_live_subtitle_start(Some(2.0));
+    state.flush_live_subtitle_cue(&hub);
+    assert_eq!(
+        events.try_iter().collect::<Vec<_>>(),
+        vec![PlaybackEvent::ActiveSubtitleCueChanged {
+            text: Some("Hello".into()),
+            start_secs: Some(2.0),
+            end_secs: Some(4.0),
+        }]
+    );
+
+    // Clearing emits a single empty cue event.
+    state.clear_live_subtitle_cue(&hub);
+    let last = events.try_iter().last().expect("clear event");
+    assert_eq!(
+        last,
+        PlaybackEvent::ActiveSubtitleCueChanged {
+            text: None,
+            start_secs: None,
+            end_secs: None,
+        }
+    );
+    state.clear_live_subtitle_cue(&hub);
+    assert!(events.try_iter().last().is_none());
+}
+
+#[test]
+fn reordered_adjacent_live_subtitle_updates_publish_only_coherent_cue() {
+    let hub = EventHub::new();
+    let events = hub.subscribe();
+    let mut state = EngineState::new(&EngineConfig::default());
+    state.media_loaded = true;
+
+    // Cue A=[1,2] published.
+    state.set_live_subtitle_text(Some("A".into()));
+    state.set_live_subtitle_start(Some(1.0));
+    state.set_live_subtitle_end(Some(2.0));
+    state.flush_live_subtitle_cue(&hub);
+    assert_eq!(
+        events.try_iter().collect::<Vec<_>>(),
+        vec![PlaybackEvent::ActiveSubtitleCueChanged {
+            text: Some("A".into()),
+            start_secs: Some(1.0),
+            end_secs: Some(2.0),
+        }]
+    );
+
+    // Adjacent cue B=[2,4] arrives with end first: no [1,4] snapshot leaks.
+    state.set_live_subtitle_end(Some(4.0));
+    assert!(events.try_iter().next().is_none());
+    state.set_live_subtitle_text(Some("B".into()));
+    assert!(events.try_iter().next().is_none());
+    state.set_live_subtitle_start(Some(2.0));
+    assert!(events.try_iter().next().is_none());
+    state.flush_live_subtitle_cue(&hub);
+    assert_eq!(
+        events.try_iter().collect::<Vec<_>>(),
+        vec![PlaybackEvent::ActiveSubtitleCueChanged {
+            text: Some("B".into()),
+            start_secs: Some(2.0),
+            end_secs: Some(4.0),
+        }]
+    );
+
+    // Next adjacent cue C=[4,6] arrives text first: no B text with C timing
+    // or C text with B timing leaks.
+    state.set_live_subtitle_text(Some("C".into()));
+    assert!(events.try_iter().next().is_none());
+    state.set_live_subtitle_end(Some(6.0));
+    assert!(events.try_iter().next().is_none());
+    state.set_live_subtitle_start(Some(4.0));
+    assert!(events.try_iter().next().is_none());
+    state.flush_live_subtitle_cue(&hub);
+    assert_eq!(
+        events.try_iter().collect::<Vec<_>>(),
+        vec![PlaybackEvent::ActiveSubtitleCueChanged {
+            text: Some("C".into()),
+            start_secs: Some(4.0),
+            end_secs: Some(6.0),
+        }]
+    );
+}
+
+#[test]
+fn gap_clear_and_recovery_live_subtitle_updates_coalesce() {
+    let hub = EventHub::new();
+    let events = hub.subscribe();
+    let mut state = EngineState::new(&EngineConfig::default());
+    state.media_loaded = true;
+
+    state.set_live_subtitle_text(Some("Gap".into()));
+    state.set_live_subtitle_start(Some(1.0));
+    state.set_live_subtitle_end(Some(2.0));
+    state.flush_live_subtitle_cue(&hub);
+    let _: Vec<_> = events.try_iter().collect();
+
+    // Gap clear arrives reordered: only one empty cue event on flush.
+    state.set_live_subtitle_end(None);
+    state.set_live_subtitle_text(None);
+    state.set_live_subtitle_start(None);
+    assert!(events.try_iter().next().is_none());
+    state.flush_live_subtitle_cue(&hub);
+    assert_eq!(
+        events.try_iter().collect::<Vec<_>>(),
+        vec![PlaybackEvent::ActiveSubtitleCueChanged {
+            text: None,
+            start_secs: None,
+            end_secs: None,
+        }]
+    );
+    state.flush_live_subtitle_cue(&hub);
+    assert!(events.try_iter().next().is_none());
+
+    // Recovery cue arrives in another order and publishes one coherent cue.
+    state.set_live_subtitle_start(Some(5.0));
+    state.set_live_subtitle_text(Some("Back".into()));
+    state.set_live_subtitle_end(Some(7.0));
+    assert!(events.try_iter().next().is_none());
+    state.flush_live_subtitle_cue(&hub);
+    assert_eq!(
+        events.try_iter().collect::<Vec<_>>(),
+        vec![PlaybackEvent::ActiveSubtitleCueChanged {
+            text: Some("Back".into()),
+            start_secs: Some(5.0),
+            end_secs: Some(7.0),
+        }]
+    );
+}
+
+#[test]
+fn end_file_clears_live_subtitle_cue_before_end_event() {
+    let hub = EventHub::new();
+    let events = hub.subscribe();
+    let mut state = EngineState::new(&EngineConfig::default());
+    state.media_loaded = true;
+    state.set_live_subtitle_text(Some("Line".into()));
+    state.set_live_subtitle_start(Some(1.0));
+    state.set_live_subtitle_end(Some(2.0));
+    state.flush_live_subtitle_cue(&hub);
+    let _: Vec<_> = events.try_iter().collect();
+
+    handle_end_file(
+        &mut state,
+        sys::mpv_end_file_reason_MPV_END_FILE_REASON_STOP,
+        0,
+        &hub,
+    );
+    let published: Vec<_> = events.try_iter().collect();
+    assert!(published.iter().any(|event| matches!(
+        event,
+        PlaybackEvent::ActiveSubtitleCueChanged {
+            text: None,
+            start_secs: None,
+            end_secs: None,
+        }
+    )));
+    assert!(published.iter().any(|event| matches!(
+        event,
+        PlaybackEvent::EndOfFile {
+            reason: EofReason::Stopped
+        }
+    )));
 }

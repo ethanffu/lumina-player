@@ -2,8 +2,9 @@
 //! 简体中文).
 
 use lumina_core::{
-    AudioNormalization, ChapterSkipKind, DanmakuRegion, DeinterlaceMode, ExportFormat, Language,
-    RepeatMode, SkipChapterMode, StreamQuality, ToneMappingMode,
+    AspectRatio, AudioNormalization, BookmarkExportFormat, ChapterSkipKind, DanmakuRegion,
+    DeinterlaceMode, ExportFormat, HwDecMode, Language, OsdMessage, QueueSortBy, RepeatMode,
+    SkipChapterMode, StreamQuality, ToneMappingMode, VideoCropMode, format_speed,
 };
 
 /// Resolved display locale.
@@ -175,6 +176,12 @@ catalog! {
     AddBookmarkAtCurrent => "+ Add at current time", "+ 在当前位置添加";
     NoBookmarks => "No bookmarks in this media yet", "此媒体还没有书签";
     BookmarkAt => "Bookmark at {0}", "{0} 处的书签";
+    ExportBookmarks => "Export Bookmarks", "导出书签";
+    ExportBookmarksAnki => "Export Bookmarks as Anki TSV", "导出书签为 Anki TSV";
+    ExportBookmarksCsv => "Export Bookmarks as CSV", "导出书签为 CSV";
+    ExportBookmarksMarkdown => "Export Bookmarks as Markdown", "导出书签为 Markdown";
+    BookmarkExported => "Bookmarks exported: {0}", "书签已导出：{0}";
+    NoBookmarksToExport => "No bookmarks to export", "没有可导出的书签";
     Geometry => "Geometry", "几何变换";
     Rotate => "Rotate", "旋转";
     Flip => "Flip", "翻转";
@@ -341,6 +348,12 @@ catalog! {
     SavedSaveQueue => "Save Queue", "保存队列";
     SavedEmpty => "No saved playlists", "没有已保存的播放列表";
     SavedEmptyHint => "Save the current queue as a named playlist or create a new one.", "将当前队列保存为命名播放列表，或新建一个。";
+    SmartPlaylists => "Smart Playlists", "智能播放列表";
+    SmartPlaylistRecentlyAdded => "Recently Added", "最近添加";
+    SmartPlaylistMostPlayed => "Most Played", "播放最多";
+    SmartPlaylistUnwatchedVideos => "Unwatched Videos", "未观看视频";
+    SmartPlaylistInProgress => "In Progress", "进行中";
+    SmartPlaylistEmpty => "No matching items", "没有匹配的项目";
     EmptyPlaylist => "Empty playlist", "空播放列表";
     ItemCountOne => "{0} item", "{0} 个项目";
     ItemCountMany => "{0} items", "{0} 个项目";
@@ -370,6 +383,7 @@ catalog! {
     OpenUrlHint => "Enter a network stream URL (http, https, rtsp, rtmp, mms…).", "输入网络流地址（http、https、rtsp、rtmp、mms…）。";
     OpenUrlPlaceholder => "https://example.com/stream.m3u8", "https://example.com/stream.m3u8";
     StreamQualityLabel => "Default stream quality", "默认串流画质";
+    StreamQuality => "Stream Quality", "串流画质";
     ResolvePlaylistButton => "Resolve Playlist (yt-dlp)", "解析播放列表（yt-dlp）";
     ResolvePlaylistEnqueueButton => "Resolve & Enqueue (yt-dlp)", "解析并加入队列（yt-dlp）";
     QualityBest => "Best", "最佳";
@@ -401,6 +415,8 @@ catalog! {
     SettingsTitle => "Settings", "设置";
     SettingsSubtitle => "Preferences are saved to config.toml", "首选项会保存到 config.toml";
     TabPlayback => "Playback", "播放";
+    TabVideo => "Video", "视频";
+    TabAudio => "Audio", "音频";
     TabSubtitles => "Subtitles", "字幕";
     TabNetwork => "Network", "网络";
     TabAppearance => "Appearance", "外观";
@@ -429,6 +445,8 @@ catalog! {
     SubColorSky => "Sky", "天蓝";
     SubColorMint => "Mint", "薄荷绿";
     SettingsSubtitleBorderSize => "Outline size", "描边粗细";
+    SettingsSubtitleBorderColor => "Outline color", "描边颜色";
+    SettingsColorHexPlaceholder => "#RRGGBB or #AARRGGBB", "#RRGGBB 或 #AARRGGBB";
     SettingsSubtitleBgOpacity => "Background box opacity", "背景框不透明度";
     SettingsSubtitleScale => "Subtitle scale", "字幕缩放";
     SettingsSubtitlePosition => "Vertical position", "垂直位置";
@@ -489,6 +507,7 @@ catalog! {
     SettingsShortcutsHint => "Use chords like space, f, shift-v or ctrl-u. Invalid or empty chords block saving.", "使用类似 space、f、shift-v 或 ctrl-u 的按键组合。无效或空的组合会阻止保存。";
     Invalid => "Invalid", "无效";
     InvalidShortcut => "Invalid shortcut for {0}: '{1}'", "{0} 的快捷键无效：'{1}'";
+    DuplicateShortcutConflict => "Resolve duplicate shortcut conflicts before saving: {0}", "保存前请解决重复快捷键冲突：{0}";
     FailedSaveSettings => "Failed to save settings: {0}", "保存设置失败：{0}";
 
     // Shortcut action labels (61)
@@ -687,6 +706,8 @@ catalog! {
     EnqueueAll => "Enqueue All", "全部加入队列";
     LibraryGroupTracksOne => "{0} track · {1}", "{0} 首 · {1}";
     LibraryGroupTracksMany => "{0} tracks · {1}", "{0} 首 · {1}";
+    EditTagsLoadingMetadata => "Loading audio tags…", "正在加载音频标签…";
+    EditTagsLoadFailed => "Failed to load audio tags: {0}", "加载音频标签失败：{0}";
     EditTags => "Edit Tags", "编辑标签";
     EditTagsTitle => "Edit Audio Tags", "编辑音频标签";
     EditTagsSubtitle => "Update title, artist, album, year, track number and cover art", "修改标题、艺术家、专辑、年份、音轨号和封面";
@@ -739,6 +760,9 @@ catalog! {
     LyricsFetchingStarted => "Searching LRCLIB…", "正在搜索 LRCLIB…";
     LyricsFetchedSaved => "Lyrics saved: {0}", "歌词已保存：{0}";
     LyricsFetchFailed => "Online lyrics failed: {0}", "在线获取歌词失败：{0}";
+    LyricsPlainLoaded => "Plain lyrics loaded (unsynced)", "已加载纯文本歌词（未同步）";
+    LyricsPlainKeptSynced => "Online lyrics are unsynced; keeping existing synced lyrics", "在线歌词未同步，已保留现有同步歌词";
+    LyricsUnsynced => "Unsynced", "未同步";
     ActionLyricsOffsetDown => "Lyrics Offset Down", "歌词偏移减";
     ActionLyricsOffsetUp => "Lyrics Offset Up", "歌词偏移加";
     InfoReplayGain => "ReplayGain", "ReplayGain";
@@ -760,8 +784,18 @@ catalog! {
     TranscriptCopyAll => "Copy all", "复制全部";
     TranscriptCopiedOne => "Copied 1 subtitle line", "已复制 1 条字幕";
     TranscriptCopiedCount => "Copied {0} subtitle lines", "已复制 {0} 条字幕";
+    TranscriptExtracting => "Extracting embedded subtitle…", "正在提取内嵌字幕…";
+    TranscriptExtractEmbedded => "Extract embedded transcript", "提取内嵌字幕文本";
+    TranscriptEmbeddedTrack => "Embedded subtitle selected", "已选择内嵌字幕";
+    TranscriptEmbeddedTrackHint => "Extract it to search lines, click to seek and use sentence repeat.", "提取后可搜索字幕行、点击跳转并使用单句循环。";
+    TranscriptRetryExtract => "Retry extraction", "重试提取";
+    TranscriptEmbeddedUnsupported => "Bitmap or unsupported subtitle formats cannot be extracted to text", "位图或不支持的字幕格式无法提取为文本";
+    TranscriptFfmpegMissing => "ffmpeg is required to extract embedded subtitles", "提取内嵌字幕需要 ffmpeg";
+    TranscriptFfmpegMissingHint => "Install ffmpeg or configure its path in Settings.", "请安装 ffmpeg 或在设置中配置其路径。";
+    TranscriptExtractFailed => "Embedded subtitle extraction failed: {0}", "内嵌字幕提取失败：{0}";
+    TranscriptExtractFailedHint => "Check that the media file is still readable, then retry.", "请确认媒体文件仍可读取，然后重试。";
     SubtitleEncoding => "Subtitle Encoding", "字幕编码";
-    SaveDelayToSrt => "Save Delay to .srt ({0})", "将延迟写入 .srt（{0}）";
+    SaveDelayToSrt => "Write Delay to Subtitle File ({0})", "将延迟写入字幕文件（{0}）";
     OnlineSubtitleSearch => "Online Subtitle Search…", "在线搜索字幕…";
     OpenTranscriptSidebar => "Subtitle Transcript", "字幕文本";
     AddSegmentBookmark => "+ Save Segment (A-B / cue)", "+ 保存片段（A-B / 当前字幕）";
@@ -806,9 +840,14 @@ catalog! {
     ExportTimeHint => "Supports seconds (12.5), M:SS or H:MM:SS", "支持秒数（12.5）、M:SS 或 H:MM:SS";
     ExportFormatLabel => "Format", "格式";
     ExportFormatCopyVideo => "Video Clip (MKV)", "视频片段（MKV）";
+    ExportFormatEncodeMp4 => "Video Clip (H.264 MP4)", "视频片段（H.264 MP4）";
     ExportFormatAudioOnly => "Audio Only (MKA)", "仅音频（MKA）";
     ExportFormatGif => "Animated GIF", "动态 GIF";
     ExportFormatWebP => "Animated WebP", "动态 WebP";
+    ExportBurnSubtitleToggle => "Burn active external subtitle", "烧录当前外挂字幕";
+    ExportApplyCropRotationToggle => "Apply active crop & rotation", "应用当前裁切与旋转";
+    ExportCropUnresolvedNoRotation => "Active crop can't be carried into this export (auto-detect or unknown video dimensions); set a rotation or use a numeric crop", "当前裁切无法带入导出（自动检测或未知视频尺寸）；请设置旋转或改用数值裁切";
+    ExportCropUnresolvedRotationOnly => "Active crop can't be carried into this export (auto-detect or unknown video dimensions); only rotation will be applied", "当前裁切无法带入导出（自动检测或未知视频尺寸）；将仅应用旋转";
     ExportButton => "Export", "导出";
     Exporting => "Exporting…", "正在导出…";
     ExportCancelButton => "Cancel Export", "取消导出";
@@ -915,6 +954,8 @@ catalog! {
     SettingsDesktopNotifications => "Track desktop notifications", "曲目切换桌面通知";
     SettingsDesktopNotificationsHint => "Send a system notification when the playing track changes", "播放曲目变化时发送系统通知";
     SettingsCloseToTray => "Close to system tray", "关闭时最小化到托盘";
+    TrayHideFailed => "Could not hide the player. The window is still open.", "无法隐藏播放器，窗口仍保持打开。";
+    TrayRestoreFailed => "Could not restore the player window.", "无法恢复播放器窗口。";
     SettingsCloseToTrayHint => "Hide the window instead of quitting; use the tray menu to show or quit", "关闭窗口时隐藏到托盘，可通过托盘菜单显示或退出";
     SettingsInputGestures => "Input Gestures", "输入手势";
     SettingsSwipeSeek => "Horizontal swipe to seek", "水平滑动跳转";
@@ -924,6 +965,243 @@ catalog! {
     SettingsExtraMpvOptions => "Extra libmpv options (key = value per line)", "额外 libmpv 选项（每行 key = value）";
     SettingsExtraMpvOptionsPlaceholder => "hwdec = auto-safe", "hwdec = auto-safe";
     SettingsExtraMpvOptionsHint => "Managed options vo, vid, idle, keep-open, osc and input-default-bindings are blocked for safety; unknown options are ignored with a warning.", "为防止冲突，vo、vid、idle、keep-open、osc 和 input-default-bindings 受保护；未知选项会被忽略并给出警告。";
+
+    // Structured core OSD messages
+    OsdError => "Error: {0}", "错误：{0}";
+    OsdResumedAt => "Resumed at {0}", "从 {0} 继续播放";
+    OsdSeek => "Seek {0}", "跳转 {0}";
+    OsdSeekRelative => "Seek {0}s ({1})", "跳转 {0} 秒（{1}）";
+    OsdVolume => "Volume {0}%", "音量 {0}%";
+    OsdMuted => "Muted", "已静音";
+    OsdUnmuted => "Unmuted", "已取消静音";
+    OsdSpeed => "Speed {0}", "速度 {0}";
+    OsdPlaybackMode => "Playback mode: {0}", "播放模式：{0}";
+    OsdHardwareDecoding => "Hardware decoding: {0}", "硬件解码：{0}";
+    OsdVisualizer => "Visualizer: {0}", "音频可视化：{0}";
+    OsdAudioTrack => "Audio: {0}", "音轨：{0}";
+    OsdSubtitleTrack => "Subtitles: {0}", "字幕：{0}";
+    OsdSecondarySubtitleTrack => "Secondary subtitles: {0}", "次字幕：{0}";
+    OsdSubtitleLoaded => "Subtitle loaded: {0}", "已加载字幕：{0}";
+    OsdSubtitleDelay => "Subtitle delay {0}", "字幕延迟 {0}";
+    OsdSubtitleScale => "Subtitle scale {0}%", "字幕缩放 {0}%";
+    OsdSubtitlePosition => "Subtitle position {0}%", "字幕位置 {0}%";
+    OsdSubtitlesShown => "Subtitles shown", "已显示字幕";
+    OsdSubtitlesHidden => "Subtitles hidden", "已隐藏字幕";
+    OsdPreviousSubtitle => "Previous subtitle", "上一条字幕";
+    OsdNextSubtitle => "Next subtitle", "下一条字幕";
+    OsdPreferredLanguagesUpdated => "Preferred languages updated", "首选语言已更新";
+    OsdSubtitleEncoding => "Subtitle encoding: {0}", "字幕编码：{0}";
+    OsdSentenceRepeatOff => "Sentence repeat off", "单句循环已关闭";
+    OsdNoActiveSubtitleCue => "No active subtitle cue", "当前没有可用的字幕台词";
+    OsdSentenceRepeatRange => "Sentence repeat: {0} – {1}", "单句循环：{0} – {1}";
+    OsdSubtitleDelayZero => "Subtitle delay is zero", "字幕延迟为零";
+    OsdNoExternalSrtSelected => "No external .srt subtitle selected", "未选择外部 .srt 字幕";
+    OsdSaveDelaySrtOnly => "Save delay is only available for .srt subtitles", "仅 .srt 字幕支持保存延迟";
+    OsdSubtitleDelaySavedToSrt => "Subtitle delay {0}s saved to .srt", "字幕延迟 {0}s 已保存到 .srt";
+    OsdSubtitleDelaySaveFailed => "Failed to save subtitle delay: {0}", "保存字幕延迟失败：{0}";
+    OsdSubtitleDelaySavedToFileOne => "Subtitle delay {0}s saved to .{1} ({2} cue)", "字幕延迟 {0}s 已保存到 .{1}（{2} 条字幕）";
+    OsdSubtitleDelaySavedToFileMany => "Subtitle delay {0}s saved to .{1} ({2} cues)", "字幕延迟 {0}s 已保存到 .{1}（{2} 条字幕）";
+    OsdNoSubtitleCuesFound => "No subtitle cues found; subtitle delay unchanged", "未找到字幕台词；字幕延迟保持不变";
+    OsdUnsupportedSubtitleDelayFormat => "Save delay is only available for .srt, .vtt, .ass, and .ssa subtitles", "仅 .srt、.vtt、.ass 和 .ssa 字幕支持保存延迟";
+    OsdNoExternalSubtitleSelected => "No external subtitle selected", "未选择外部字幕";
+    OsdSubtitleCacheWriteRefused => "Refusing to write subtitle delay to extracted subtitle cache", "拒绝将字幕延迟写入提取的字幕缓存";
+    OsdNoChapters => "No chapters", "没有章节";
+    OsdChapterNotFound => "Chapter not found", "未找到章节";
+    OsdChapter => "Chapter {0}: {1} ({2})", "章节 {0}：{1}（{2}）";
+    OsdFirstChapter => "First chapter", "已是第一章";
+    OsdLastChapter => "Last chapter", "已是最后一章";
+    OsdNoSkippableChapter => "No skippable chapter", "没有可跳过的章节";
+    OsdChapterSkipSettingsUpdated => "Chapter skip settings updated", "章节跳过设置已更新";
+    OsdDebanding => "Debanding {0}", "去色带：{0}";
+    OsdInterpolation => "Motion interpolation {0}", "运动插值：{0}";
+    OsdShadersActive => "Shaders active: {0}", "已启用着色器：{0}";
+    OsdUnsupportedShaderFile => "Unsupported shader file (expected .glsl or .hook)", "不支持的着色器文件（应为 .glsl 或 .hook）";
+    OsdShaderAlreadyActive => "Shader already active: {0}", "着色器已启用：{0}";
+    OsdShaderAdded => "Added shader: {0} ({1} active)", "已添加着色器：{0}（共 {1} 个已启用）";
+    OsdShaderNotActive => "Shader not active: {0}", "着色器未启用：{0}";
+    OsdShaderRemoved => "Removed shader: {0} ({1} active)", "已移除着色器：{0}（共 {1} 个已启用）";
+    OsdShaderMovedUp => "Shader moved up", "着色器已上移";
+    OsdShaderMovedDown => "Shader moved down", "着色器已下移";
+    OsdShaderOrderUpdated => "Shader order updated", "着色器顺序已更新";
+    OsdShadersCleared => "Cleared active shaders", "已清除所有着色器";
+    OsdShaderPresetNameEmpty => "Shader preset name cannot be empty", "着色器预设名称不能为空";
+    OsdNoActiveShadersToSave => "No active shaders to save as a preset", "没有可保存为预设的已启用着色器";
+    OsdShaderPresetSaved => "Shader preset saved: {0}", "着色器预设已保存：{0}";
+    OsdShaderPresetNotFound => "Shader preset not found: {0}", "未找到着色器预设：{0}";
+    OsdShaderPresetApplied => "Applied shader preset: {0} ({1} shaders)", "已应用着色器预设：{0}（{1} 个着色器）";
+    OsdShaderPresetDeleted => "Shader preset deleted: {0}", "着色器预设已删除：{0}";
+    OsdVideoTransformUpdated => "Video transform updated", "视频变换已更新";
+    OsdVideoRotation => "Rotation {0}°", "旋转 {0}°";
+    OsdFlipHorizontal => "Flip horizontal {0}", "水平翻转：{0}";
+    OsdFlipVertical => "Flip vertical {0}", "垂直翻转：{0}";
+    OsdAspectRatio => "Aspect ratio {0}", "宽高比 {0}";
+    OsdVideoTransformReset => "Video transform reset", "视频变换已重置";
+    OsdZoom => "Zoom {0}%", "缩放 {0}%";
+    OsdPan => "Pan {0}%, {1}%", "平移 {0}%, {1}%";
+    OsdPanCentered => "Pan centered", "平移已居中";
+    OsdDeinterlace => "Deinterlace: {0}", "反交错：{0}";
+    OsdToneMapping => "HDR tone mapping: {0}", "HDR 色调映射：{0}";
+    OsdColorAdjustmentsUpdated => "Color adjustments updated", "色彩调整已更新";
+    OsdBrightness => "Brightness {0}", "亮度 {0}";
+    OsdContrast => "Contrast {0}", "对比度 {0}";
+    OsdSaturation => "Saturation {0}", "饱和度 {0}";
+    OsdGamma => "Gamma {0}", "伽马 {0}";
+    OsdHue => "Hue {0}", "色相 {0}";
+    OsdColorAdjustmentsReset => "Color adjustments reset", "色彩调整已重置";
+    OsdVideoCrop => "Video crop: {0}", "视频裁切：{0}";
+    OsdSeekThumbnails => "Seek-bar thumbnails {0}", "进度条缩略图：{0}";
+    OsdAudioDelay => "Audio delay {0}s", "音频延迟 {0}s";
+    OsdEqualizerOff => "Equalizer off", "均衡器已关闭";
+    OsdEqualizer => "Equalizer: {0}", "均衡器：{0}";
+    OsdAudioDevice => "Audio device: {0}", "音频设备：{0}";
+    OsdLoudnessNormalization => "Loudness normalization: {0}", "响度归一化：{0}";
+    OsdReplayGain => "ReplayGain: {0} ({1} dB)", "ReplayGain：{0}（{1} dB）";
+    OsdGaplessAudio => "Gapless audio: {0}", "无缝音频：{0}";
+    OsdChannelMix => "Channel mix: {0}", "声道混合：{0}";
+    OsdAudioCrossfade => "Audio crossfade: {0}s", "音频淡入淡出：{0}s";
+    OsdEqPresetNotFound => "EQ preset not found: {0}", "未找到均衡器预设：{0}";
+    OsdScreenshotSaved => "Screenshot saved: {0}", "截图已保存：{0}";
+    OsdScreenshotFailed => "Screenshot failed: {0}", "截图失败：{0}";
+    OsdFrameStepForward => "Frame +1", "下一帧";
+    OsdFrameStepBackward => "Frame -1", "上一帧";
+    OsdAbLoopCleared => "A-B loop cleared", "A-B 循环已清除";
+    OsdAbLoopA => "A-B loop: A at {0}", "A-B 循环：A 点 {0}";
+    OsdAbLoopB => "A-B loop: B at {0}", "A-B 循环：B 点 {0}";
+    OsdAbLoopRange => "A-B loop: {0} – {1}", "A-B 循环：{0} – {1}";
+    OsdBookmarkNotFound => "Bookmark not found", "未找到书签";
+    OsdBookmarkAt => "Bookmark at {0}", "书签：{0}";
+    OsdBookmarkEntry => "{0} ({1})", "{0}（{1}）";
+    OsdBookmarkAdded => "Bookmark added: {0}", "已添加书签：{0}";
+    OsdBookmarkJumped => "Bookmark: {0}", "书签：{0}";
+    OsdBookmarkRenamed => "Bookmark renamed", "书签已重命名";
+    OsdBookmarkDeleted => "Bookmark deleted", "书签已删除";
+    OsdBookmarkAddFailed => "Failed to add bookmark: {0}", "添加书签失败：{0}";
+    OsdBookmarkRenameFailed => "Failed to rename bookmark: {0}", "重命名书签失败：{0}";
+    OsdBookmarkDeleteFailed => "Failed to delete bookmark: {0}", "删除书签失败：{0}";
+    OsdBookmarkNotSegment => "Bookmark is not a segment", "书签不是片段";
+    OsdNoAbLoopOrSubtitleCue => "No A-B loop or active subtitle cue", "没有 A-B 循环或可用字幕台词";
+    OsdSegmentBookmarkAdded => "Segment bookmark added: {0} [{1} - {2}]", "已添加片段书签：{0} [{1} - {2}]";
+    OsdSegmentBookmarkAddFailed => "Failed to add segment bookmark: {0}", "添加片段书签失败：{0}";
+    OsdSleepTimerOff => "Sleep timer off", "睡眠定时已关闭";
+    OsdSleepTimerEndOfFile => "Sleep timer: End of file", "睡眠定时：本集结束";
+    OsdSleepTimerSet => "Sleep timer: {0}", "睡眠定时：{0}";
+    OsdSleepTimerCancelled => "Sleep timer cancelled", "睡眠定时已取消";
+    OsdSleepTimerPausedAtEof => "Sleep timer: paused at end of file", "睡眠定时：已在文件末尾暂停";
+    OsdSleepTimerQuittingAtEof => "Sleep timer: quitting at end of file", "睡眠定时：将在文件末尾退出";
+    OsdSleepTimerSuspendAtEof => "Sleep timer: suspending system at end of file", "睡眠定时：将在文件末尾挂起系统";
+    OsdSleepTimerLockAtEof => "Sleep timer: locking screen at end of file", "睡眠定时：将在文件末尾锁定屏幕";
+    OsdSleepTimerFinishedPaused => "Sleep timer finished: playback paused", "睡眠定时结束：已暂停播放";
+    OsdSleepTimerFinishedQuitting => "Sleep timer finished: quitting", "睡眠定时结束：正在退出";
+    OsdSleepTimerFinishedSuspending => "Sleep timer finished: suspending system", "睡眠定时结束：正在挂起系统";
+    OsdSleepTimerFinishedLocking => "Sleep timer finished: locking screen", "睡眠定时结束：正在锁定屏幕";
+    OsdQueueSorted => "Queue sorted: {0}", "队列已排序：{0}";
+    OsdQueueSortTitleAsc => "A–Z", "A–Z";
+    OsdQueueSortTitleDesc => "Z–A", "Z–A";
+    OsdQueueSortDurationAsc => "duration ascending", "按时长升序";
+    OsdQueueSortDurationDesc => "duration descending", "按时长降序";
+    OsdQueueReversed => "Queue reversed", "队列已反转";
+    OsdNoQueueDuplicates => "No duplicate queue items found", "未发现重复的队列项目";
+    OsdQueueDuplicatesRemovedOne => "Removed 1 duplicate queue item", "已移除 1 个重复的队列项目";
+    OsdQueueDuplicatesRemovedMany => "Removed {0} duplicate queue items", "已移除 {0} 个重复的队列项目";
+    OsdFavoriteAdded => "Added to favorites", "已添加到收藏";
+    OsdFavoriteRemoved => "Removed from favorites", "已从收藏中移除";
+    OsdFavoriteUpdateFailed => "Failed to update favorites: {0}", "更新收藏失败：{0}";
+    OsdLibraryFolderAdded => "Library folder added", "已添加媒体库文件夹";
+    OsdLibraryFolderRemoved => "Library folder removed", "已移除媒体库文件夹";
+    OsdLibraryFolderAddFailed => "Failed to add library folder: {0}", "添加媒体库文件夹失败：{0}";
+    OsdLibraryFolderRemoveFailed => "Failed to remove library folder: {0}", "移除媒体库文件夹失败：{0}";
+    OsdLibraryScanComplete => "Library scan complete: {0} items", "媒体库扫描完成：{0} 个项目";
+    OsdLibraryScanFailed => "Failed to update library: {0}", "更新媒体库失败：{0}";
+    OsdNotAFolder => "Not a folder: {0}", "不是文件夹：{0}";
+    OsdInvalidPlaylistName => "Invalid playlist name", "无效的播放列表名称";
+    OsdPlaylistAlreadyExists => "Playlist already exists: {0}", "播放列表已存在：{0}";
+    OsdPlaylistCreateFailed => "Failed to create playlist: {0}", "创建播放列表失败：{0}";
+    OsdPlaylistCreated => "Playlist created: {0}", "已创建播放列表：{0}";
+    OsdPlaylistSaveFailed => "Failed to save playlist: {0}", "保存播放列表失败：{0}";
+    OsdPlaylistSaved => "Saved playlist: {0}", "已保存播放列表：{0}";
+    OsdNothingPlaying => "Nothing is playing", "当前没有正在播放的内容";
+    OsdPlaylistItemAdded => "Added to playlist", "已添加到播放列表";
+    OsdPlaylistUpdateFailed => "Failed to update playlist: {0}", "更新播放列表失败：{0}";
+    OsdPlaylistEmpty => "Playlist is empty", "播放列表为空";
+    OsdSmartPlaylistEmpty => "Smart playlist is empty", "智能播放列表为空";
+    OsdStreamQuality => "Stream quality: {0}", "串流画质：{0}";
+    OsdPlaylistItemNotFound => "Playlist item not found", "未找到播放列表项目";
+    OsdPlaylistLoaded => "Loaded playlist", "已加载播放列表";
+    OsdPlaylistRenamed => "Renamed playlist to {0}", "已将播放列表重命名为 {0}";
+    OsdPlaylistNameUnavailable => "Playlist not found or name is reserved", "未找到播放列表或名称已被保留";
+    OsdPlaylistRenameFailed => "Failed to rename playlist: {0}", "重命名播放列表失败：{0}";
+    OsdPlaylistDeleted => "Playlist deleted", "已删除播放列表";
+    OsdPlaylistNotFound => "Playlist not found", "未找到播放列表";
+    OsdPlaylistDeleteFailed => "Failed to delete playlist: {0}", "删除播放列表失败：{0}";
+    OsdPlaylistItemRemoved => "Removed from playlist", "已从播放列表中移除";
+    OsdUrlEmpty => "URL cannot be empty", "链接不能为空";
+    OsdInvalidUrl => "Invalid URL: {0}", "无效的链接：{0}";
+    OsdPlaylistReadFailed => "Failed to read playlist {0}: {1}", "读取播放列表 {0} 失败：{1}";
+    OsdPlaylistNoEntries => "No entries found in {0}", "{0} 中没有条目";
+    OsdPlaylistImportedOne => "Imported 1 playlist item", "已导入 1 个播放列表条目";
+    OsdPlaylistImportedMany => "Imported {0} playlist items", "已导入 {0} 个播放列表条目";
+    OsdSettingsSaved => "Settings saved", "设置已保存";
+    OsdNetworkSettingsSaved => "Network settings saved", "网络设置已保存";
+    OsdAppearanceSettingsSaved => "Appearance settings saved", "外观设置已保存";
+    OsdExportSettingsSaved => "Export settings saved", "导出设置已保存";
+    OsdWatchStatsReset => "Watch statistics reset", "观看统计已重置";
+    OsdWatchStatsResetFailed => "Failed to reset statistics: {0}", "重置统计失败：{0}";
+    OsdDanmaku => "Danmaku {0}", "弹幕：{0}";
+    OsdContactSheetGrid => "Contact sheet grid: {0}", "缩略图拼板网格：{0}";
+    OsdFileNotFound => "File not found: {0}", "未找到文件：{0}";
+    OsdNotAMediaFile => "Not a media file: {0}", "不是媒体文件：{0}";
+    OsdUnsupportedMediaFile => "Unsupported media file: {0}", "不支持的媒体文件：{0}";
+    OsdNoPlayableMedia => "No playable media found", "未找到可播放的媒体";
+    OsdNoMediaLoaded => "No media loaded", "尚未加载媒体";
+    OsdNoVideoLoaded => "No video loaded", "尚未加载视频";
+    AutoLabel => "Auto", "自动";
+    OsdOn => "on", "开启";
+    OsdOff => "off", "关闭";
+    // --- Desktop HUD tooltips, platform tray/dialog localization & remaining time ---
+    TooltipRepeatMode => "Repeat Mode", "循环模式";
+    TooltipShowRemaining => "Show remaining time", "显示剩余时间";
+    TooltipShowTotal => "Show total duration", "显示总时长";
+    TooltipMinimize => "Minimize", "最小化";
+    TrayShow => "Show", "显示";
+    TrayHide => "Hide", "隐藏";
+    TrayTooltipDescription => "Media player", "媒体播放器";
+    NotificationNowPlaying => "Now playing", "正在播放";
+    DialogOpenMediaTitle => "Open Media", "打开媒体";
+    DialogOpenFolderTitle => "Open Folder", "打开文件夹";
+    DialogChooseFolderTitle => "Choose Folder", "选择文件夹";
+    DialogLoadSubtitleTitle => "Load External Subtitle", "加载外部字幕";
+    DialogLoadLyricsTitle => "Load Lyrics", "加载歌词";
+    DialogLoadDanmakuTitle => "Load Danmaku", "加载弹幕";
+    DialogImportPlaylistTitle => "Import Playlist", "导入播放列表";
+    DialogExportPlaylistTitle => "Export Playlist", "导出播放列表";
+    DialogImportShadersTitle => "Import GLSL Shaders", "导入 GLSL 着色器";
+    DialogChooseCoverTitle => "Choose Cover Art", "选择封面";
+    DialogMediaFilesFilter => "Media files", "媒体文件";
+    DialogAllFilesFilter => "All files", "所有文件";
+    DialogSubtitleFilesFilter => "Subtitle files", "字幕文件";
+    DialogLyricsFilesFilter => "Lyrics files", "歌词文件";
+    DialogDanmakuFilesFilter => "Danmaku files", "弹幕文件";
+    DialogPlaylistFilesFilter => "Playlist files", "播放列表文件";
+    DialogM3uPlaylistFilter => "M3U playlist", "M3U 播放列表";
+    DialogGlslShadersFilter => "GLSL shaders", "GLSL 着色器";
+    DialogImagesFilter => "Images", "图片";
+    DialogBookmarkTsvFilter => "Anki TSV", "Anki TSV 文件";
+    DialogBookmarkCsvFilter => "CSV", "CSV 文件";
+    DialogBookmarkMarkdownFilter => "Markdown", "Markdown 文件";
+    SettingsExtraMpvOptionsRestartHint => "Restart required: extra libmpv options take effect after restarting playback.", "需要重启：额外 libmpv 选项将在重新启动播放后生效。";
+    SettingsExport => "Export", "导出";
+    SettingsExportDirectory => "Export folder", "导出文件夹";
+    SettingsFfmpegPath => "ffmpeg binary path", "ffmpeg 可执行文件路径";
+    SettingsFfmpegPathPlaceholder => "Auto-detect (leave empty)", "自动检测（留空）";
+    SettingsAudioOutputDeviceHint => "Choose a detected device or enter a custom libmpv audio device name; leave empty for the system default.", "选择检测到的设备或输入自定义 libmpv 音频设备名称；留空使用系统默认。";
+    CodepageAuto => "Auto", "自动";
+    AspectRatioAuto => "Auto", "自动";
+    ReplayGainBadge => "RG {0} ({1})", "RG {0}（{1}）";
+    SaveEqPresetTitle => "Save EQ Preset", "保存均衡器预设";
+    SaveEqPresetSubtitle => "Save the current equalizer curve as a named preset", "将当前均衡器曲线保存为命名预设";
+    SaveEqPresetNameLabel => "Preset name", "预设名称";
+    SaveEqPresetPlaceholder => "My EQ preset", "我的均衡器预设";
+    SaveEqPresetNameEmpty => "Preset name cannot be empty", "预设名称不能为空";
 }
 
 /// Convenience alias for [`translate`].
@@ -1020,9 +1298,19 @@ pub fn danmaku_region_label(locale: Locale, region: DanmakuRegion) -> &'static s
 pub fn export_format_label(locale: Locale, format: ExportFormat) -> &'static str {
     match format {
         ExportFormat::CopyVideo => translate(locale, Key::ExportFormatCopyVideo),
+        ExportFormat::EncodeMp4 => translate(locale, Key::ExportFormatEncodeMp4),
         ExportFormat::AudioOnly => translate(locale, Key::ExportFormatAudioOnly),
         ExportFormat::Gif => translate(locale, Key::ExportFormatGif),
         ExportFormat::WebP => translate(locale, Key::ExportFormatWebP),
+    }
+}
+
+/// Localized bookmark export action label.
+pub fn bookmark_export_label(locale: Locale, format: BookmarkExportFormat) -> &'static str {
+    match format {
+        BookmarkExportFormat::AnkiTsv => translate(locale, Key::ExportBookmarksAnki),
+        BookmarkExportFormat::Csv => translate(locale, Key::ExportBookmarksCsv),
+        BookmarkExportFormat::Markdown => translate(locale, Key::ExportBookmarksMarkdown),
     }
 }
 
@@ -1074,6 +1362,48 @@ pub fn audio_norm_label(locale: Locale, mode: AudioNormalization) -> &'static st
         AudioNormalization::Off => translate(locale, Key::Off),
         AudioNormalization::Dynamic => translate(locale, Key::AudioNormDynamic),
         AudioNormalization::EbuR128 => translate(locale, Key::AudioNormEbuR128),
+    }
+}
+
+/// Localized display label for a subtitle codepage value.
+pub fn subtitle_codepage_label(locale: Locale, codepage: &str) -> String {
+    match lumina_core::normalize_codepage(codepage).as_str() {
+        lumina_core::SUBTITLE_CODEPAGE_AUTO => translate(locale, Key::CodepageAuto).to_string(),
+        "utf-8" => "UTF-8".to_string(),
+        "gb18030" => "GB18030".to_string(),
+        "big5" => "Big5".to_string(),
+        "shift_jis" => "Shift-JIS".to_string(),
+        "euc-kr" => "EUC-KR".to_string(),
+        "windows-1252" => "Windows-1252".to_string(),
+        "utf-16le" => "UTF-16LE".to_string(),
+        "utf-16be" => "UTF-16BE".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Localized aspect ratio label (`Auto` is translated, ratios are literal).
+pub fn aspect_ratio_label(locale: Locale, aspect: AspectRatio) -> &'static str {
+    match aspect {
+        AspectRatio::Auto => translate(locale, Key::AspectRatioAuto),
+        other => other.label(),
+    }
+}
+
+/// Localized display name for built-in starter profiles, preserving custom
+/// profile names verbatim.
+pub fn profile_name_label(locale: Locale, name: &str) -> String {
+    let key = if name.eq_ignore_ascii_case("Anime") {
+        Some(Key::ProfileAnime)
+    } else if name.eq_ignore_ascii_case("HDR Cinema") {
+        Some(Key::ProfileHdrCinema)
+    } else if name.eq_ignore_ascii_case("Music") {
+        Some(Key::ProfileMusic)
+    } else {
+        None
+    };
+    match key {
+        Some(key) => translate(locale, key).to_string(),
+        None => name.to_string(),
     }
 }
 
@@ -1155,6 +1485,397 @@ pub fn visualizer_mode_label(locale: Locale, mode: lumina_core::VisualizerMode) 
     }
 }
 
+fn on_off_state(locale: Locale, enabled: bool) -> &'static str {
+    translate(locale, if enabled { Key::OsdOn } else { Key::OsdOff })
+}
+
+fn hwdec_label(locale: Locale, mode: HwDecMode) -> &'static str {
+    match mode {
+        HwDecMode::AutoSafe => translate(locale, Key::AutoSafe),
+        HwDecMode::VaApi => translate(locale, Key::VaApi),
+        HwDecMode::NvDec => translate(locale, Key::NvDec),
+        HwDecMode::Vulkan => translate(locale, Key::VulkanVideo),
+        HwDecMode::Off => translate(locale, Key::Software),
+    }
+}
+
+fn video_crop_label(locale: Locale, mode: VideoCropMode) -> &'static str {
+    match mode {
+        VideoCropMode::Off => translate(locale, Key::Off),
+        VideoCropMode::AutoDetect => translate(locale, Key::CropAuto),
+        VideoCropMode::Ratio235 => "2.35:1",
+        VideoCropMode::Ratio169 => "16:9",
+        VideoCropMode::Ratio43 => "4:3",
+        VideoCropMode::Custom { .. } => translate(locale, Key::CropCustom),
+    }
+}
+
+fn queue_sort_label(locale: Locale, sort_by: QueueSortBy) -> &'static str {
+    match sort_by {
+        QueueSortBy::TitleAsc => translate(locale, Key::OsdQueueSortTitleAsc),
+        QueueSortBy::TitleDesc => translate(locale, Key::OsdQueueSortTitleDesc),
+        QueueSortBy::DurationAsc => translate(locale, Key::OsdQueueSortDurationAsc),
+        QueueSortBy::DurationDesc => translate(locale, Key::OsdQueueSortDurationDesc),
+    }
+}
+
+fn bookmark_entry(locale: Locale, label: &str, time: &str) -> String {
+    let label = label.trim();
+    if label.is_empty() {
+        locale.fmt(Key::OsdBookmarkAt, &[time])
+    } else {
+        locale.fmt(Key::OsdBookmarkEntry, &[label, time])
+    }
+}
+
+/// Format a structured core OSD message in the active UI locale.
+pub fn format_osd(locale: Locale, message: &OsdMessage) -> String {
+    use OsdMessage::*;
+    match message {
+        Error(error) => locale.fmt(Key::OsdError, &[error]),
+        ResumedAt(time) => locale.fmt(Key::OsdResumedAt, &[time]),
+        Seek(time) => locale.fmt(Key::OsdSeek, &[time]),
+        SeekRelative { delta_secs, target } => {
+            let sign = if *delta_secs >= 0 { "+" } else { "" };
+            let delta = format!("{sign}{delta_secs}");
+            locale.fmt(Key::OsdSeekRelative, &[&delta, target])
+        }
+        Volume(volume) => locale.fmt(Key::OsdVolume, &[&format!("{volume:.0}")]),
+        Muted => translate(locale, Key::OsdMuted).to_string(),
+        Unmuted => translate(locale, Key::OsdUnmuted).to_string(),
+        Speed(speed) => locale.fmt(Key::OsdSpeed, &[&format_speed(*speed)]),
+        PlaybackMode(mode) => locale.fmt(Key::OsdPlaybackMode, &[repeat_label(locale, *mode)]),
+        HardwareDecoding(mode) => {
+            locale.fmt(Key::OsdHardwareDecoding, &[hwdec_label(locale, *mode)])
+        }
+        Visualizer(mode) => locale.fmt(Key::OsdVisualizer, &[visualizer_mode_label(locale, *mode)]),
+        StreamQuality(quality) => {
+            locale.fmt(Key::OsdStreamQuality, &[quality_label(locale, *quality)])
+        }
+        AudioTrack(label) => locale.fmt(Key::OsdAudioTrack, &[label]),
+        SubtitleTrack(label) => locale.fmt(Key::OsdSubtitleTrack, &[label]),
+        SecondarySubtitleTrack(label) => locale.fmt(Key::OsdSecondarySubtitleTrack, &[label]),
+        SubtitleLoaded(name) => locale.fmt(Key::OsdSubtitleLoaded, &[name]),
+        SubtitleDelay(delay) => locale.fmt(Key::OsdSubtitleDelay, &[&format!("{delay:+.1}s")]),
+        SubtitleScale(scale) => locale.fmt(Key::OsdSubtitleScale, &[&format!("{scale:.0}")]),
+        SubtitlePosition(pos) => locale.fmt(Key::OsdSubtitlePosition, &[&pos.to_string()]),
+        SubtitlesVisible(true) => translate(locale, Key::OsdSubtitlesShown).to_string(),
+        SubtitlesVisible(false) => translate(locale, Key::OsdSubtitlesHidden).to_string(),
+        SubtitleCue { previous: true } => translate(locale, Key::OsdPreviousSubtitle).to_string(),
+        SubtitleCue { previous: false } => translate(locale, Key::OsdNextSubtitle).to_string(),
+        PreferredLanguagesUpdated => {
+            translate(locale, Key::OsdPreferredLanguagesUpdated).to_string()
+        }
+        SubtitleEncoding(encoding) => {
+            let label = subtitle_codepage_label(locale, encoding);
+            locale.fmt(Key::OsdSubtitleEncoding, &[&label])
+        }
+        SentenceRepeatOff => translate(locale, Key::OsdSentenceRepeatOff).to_string(),
+        NoActiveSubtitleCue => translate(locale, Key::OsdNoActiveSubtitleCue).to_string(),
+        SentenceRepeatRange { start, end } => {
+            locale.fmt(Key::OsdSentenceRepeatRange, &[start, end])
+        }
+        SubtitleDelayZero => translate(locale, Key::OsdSubtitleDelayZero).to_string(),
+        NoExternalSrtSelected => translate(locale, Key::OsdNoExternalSrtSelected).to_string(),
+        SaveDelaySrtOnly => translate(locale, Key::OsdSaveDelaySrtOnly).to_string(),
+        SubtitleDelaySavedToSrt(delay) => {
+            locale.fmt(Key::OsdSubtitleDelaySavedToSrt, &[&format!("{delay:+.1}")])
+        }
+        SubtitleDelaySaveFailed(error) => locale.fmt(Key::OsdSubtitleDelaySaveFailed, &[error]),
+        SubtitleDelaySavedToFile {
+            delay,
+            format,
+            cues,
+        } => {
+            let delay = format!("{delay:+.1}");
+            let cue_count = *cues;
+            let cues = cue_count.to_string();
+            let key = if cue_count == 1 {
+                Key::OsdSubtitleDelaySavedToFileOne
+            } else {
+                Key::OsdSubtitleDelaySavedToFileMany
+            };
+            locale.fmt(key, &[&delay, format.as_str(), &cues])
+        }
+        NoSubtitleCuesFound => translate(locale, Key::OsdNoSubtitleCuesFound).to_string(),
+        UnsupportedSubtitleDelayFormat => {
+            translate(locale, Key::OsdUnsupportedSubtitleDelayFormat).to_string()
+        }
+        NoExternalSubtitleSelected => {
+            translate(locale, Key::OsdNoExternalSubtitleSelected).to_string()
+        }
+        SubtitleCacheWriteRefused => {
+            translate(locale, Key::OsdSubtitleCacheWriteRefused).to_string()
+        }
+        OpenMediaBeforeSubtitles => translate(locale, Key::OpenMediaBeforeSubtitles).to_string(),
+        NoChapters => translate(locale, Key::OsdNoChapters).to_string(),
+        ChapterNotFound => translate(locale, Key::OsdChapterNotFound).to_string(),
+        Chapter {
+            number,
+            label,
+            time,
+        } => locale.fmt(Key::OsdChapter, &[&number.to_string(), label, time]),
+        FirstChapter => translate(locale, Key::OsdFirstChapter).to_string(),
+        LastChapter => translate(locale, Key::OsdLastChapter).to_string(),
+        NoSkippableChapter => translate(locale, Key::OsdNoSkippableChapter).to_string(),
+        ChapterSkipSettingsUpdated => {
+            translate(locale, Key::OsdChapterSkipSettingsUpdated).to_string()
+        }
+        Deband(enabled) => locale.fmt(Key::OsdDebanding, &[on_off_state(locale, *enabled)]),
+        Interpolation(enabled) => {
+            locale.fmt(Key::OsdInterpolation, &[on_off_state(locale, *enabled)])
+        }
+        ShadersActive(count) => locale.fmt(Key::OsdShadersActive, &[&count.to_string()]),
+        UnsupportedShaderFile => translate(locale, Key::OsdUnsupportedShaderFile).to_string(),
+        ShaderAlreadyActive(path) => locale.fmt(Key::OsdShaderAlreadyActive, &[path]),
+        ShaderAdded { path, active } => {
+            locale.fmt(Key::OsdShaderAdded, &[path, &active.to_string()])
+        }
+        ShaderNotActive(path) => locale.fmt(Key::OsdShaderNotActive, &[path]),
+        ShaderRemoved { path, active } => {
+            locale.fmt(Key::OsdShaderRemoved, &[path, &active.to_string()])
+        }
+        ShaderMovedUp => translate(locale, Key::OsdShaderMovedUp).to_string(),
+        ShaderMovedDown => translate(locale, Key::OsdShaderMovedDown).to_string(),
+        ShaderOrderUpdated => translate(locale, Key::OsdShaderOrderUpdated).to_string(),
+        ShadersCleared => translate(locale, Key::OsdShadersCleared).to_string(),
+        ShaderPresetNameEmpty => translate(locale, Key::OsdShaderPresetNameEmpty).to_string(),
+        NoActiveShadersToSave => translate(locale, Key::OsdNoActiveShadersToSave).to_string(),
+        ShaderPresetSaved(name) => locale.fmt(Key::OsdShaderPresetSaved, &[name]),
+        ShaderPresetNotFound(name) => locale.fmt(Key::OsdShaderPresetNotFound, &[name]),
+        ShaderPresetApplied { name, count } => {
+            locale.fmt(Key::OsdShaderPresetApplied, &[name, &count.to_string()])
+        }
+        ShaderPresetDeleted(name) => locale.fmt(Key::OsdShaderPresetDeleted, &[name]),
+        VideoTransformUpdated => translate(locale, Key::OsdVideoTransformUpdated).to_string(),
+        VideoRotation(rotation) => {
+            locale.fmt(Key::OsdVideoRotation, &[&rotation.degrees().to_string()])
+        }
+        FlipHorizontal(enabled) => {
+            locale.fmt(Key::OsdFlipHorizontal, &[on_off_state(locale, *enabled)])
+        }
+        FlipVertical(enabled) => {
+            locale.fmt(Key::OsdFlipVertical, &[on_off_state(locale, *enabled)])
+        }
+        AspectRatio(aspect) => {
+            locale.fmt(Key::OsdAspectRatio, &[aspect_ratio_label(locale, *aspect)])
+        }
+        VideoTransformReset => translate(locale, Key::OsdVideoTransformReset).to_string(),
+        Zoom(percent) => locale.fmt(Key::OsdZoom, &[&format!("{percent:.0}")]),
+        Pan { x, y } => locale.fmt(Key::OsdPan, &[&format!("{x:+.0}"), &format!("{y:+.0}")]),
+        PanCentered => translate(locale, Key::OsdPanCentered).to_string(),
+        Deinterlace(mode) => locale.fmt(Key::OsdDeinterlace, &[deinterlace_label(locale, *mode)]),
+        ToneMapping(mode) => locale.fmt(Key::OsdToneMapping, &[tone_mapping_label(locale, *mode)]),
+        ColorAdjustmentsUpdated => translate(locale, Key::OsdColorAdjustmentsUpdated).to_string(),
+        Brightness(value) => locale.fmt(Key::OsdBrightness, &[&format!("{value:+.0}")]),
+        Contrast(value) => locale.fmt(Key::OsdContrast, &[&format!("{value:+.0}")]),
+        Saturation(value) => locale.fmt(Key::OsdSaturation, &[&format!("{value:+.0}")]),
+        Gamma(value) => locale.fmt(Key::OsdGamma, &[&format!("{value:+.0}")]),
+        Hue(value) => locale.fmt(Key::OsdHue, &[&format!("{value:+.0}")]),
+        ColorAdjustmentsReset => translate(locale, Key::OsdColorAdjustmentsReset).to_string(),
+        VideoCrop(mode) => locale.fmt(Key::OsdVideoCrop, &[video_crop_label(locale, *mode)]),
+        SeekThumbnails(enabled) => {
+            locale.fmt(Key::OsdSeekThumbnails, &[on_off_state(locale, *enabled)])
+        }
+        AudioDelay(delay) => locale.fmt(Key::OsdAudioDelay, &[&format!("{delay:+.2}")]),
+        EqualizerOff => translate(locale, Key::OsdEqualizerOff).to_string(),
+        Equalizer(preset) => locale.fmt(Key::OsdEqualizer, &[eq_preset_label(locale, *preset)]),
+        AudioDevice(label) => locale.fmt(Key::OsdAudioDevice, &[label]),
+        LoudnessNormalization(mode) => locale.fmt(
+            Key::OsdLoudnessNormalization,
+            &[audio_norm_label(locale, *mode)],
+        ),
+        ReplayGain { mode, preamp_db } => locale.fmt(
+            Key::OsdReplayGain,
+            &[replaygain_label(locale, *mode), &format!("{preamp_db:+.1}")],
+        ),
+        GaplessAudio(mode) => locale.fmt(Key::OsdGaplessAudio, &[gapless_label(locale, *mode)]),
+        ChannelMix(mix) => locale.fmt(Key::OsdChannelMix, &[channel_mix_label(locale, *mix)]),
+        AudioCrossfade(secs) => locale.fmt(Key::OsdAudioCrossfade, &[&format!("{secs:.1}")]),
+        EqPresetSaved(name) => locale.fmt(Key::EqPresetSaved, &[name]),
+        EqPresetNotFound(name) => locale.fmt(Key::OsdEqPresetNotFound, &[name]),
+        EqPresetDeleted(name) => locale.fmt(Key::EqPresetDeleted, &[name]),
+        ScreenshotSaved(path) => locale.fmt(Key::OsdScreenshotSaved, &[path]),
+        ScreenshotFailed(message) => locale.fmt(Key::OsdScreenshotFailed, &[message]),
+        FrameStepForward => translate(locale, Key::OsdFrameStepForward).to_string(),
+        FrameStepBackward => translate(locale, Key::OsdFrameStepBackward).to_string(),
+        AbLoopCleared => translate(locale, Key::OsdAbLoopCleared).to_string(),
+        AbLoopA(time) => locale.fmt(Key::OsdAbLoopA, &[time]),
+        AbLoopB(time) => locale.fmt(Key::OsdAbLoopB, &[time]),
+        AbLoopRange { start, end } => locale.fmt(Key::OsdAbLoopRange, &[start, end]),
+        BookmarkNotFound => translate(locale, Key::OsdBookmarkNotFound).to_string(),
+        BookmarkAdded { label, time } => {
+            let entry = bookmark_entry(locale, label, time);
+            locale.fmt(Key::OsdBookmarkAdded, &[&entry])
+        }
+        BookmarkJumped { label, time } => {
+            let entry = bookmark_entry(locale, label, time);
+            locale.fmt(Key::OsdBookmarkJumped, &[&entry])
+        }
+        BookmarkLabelEmpty => translate(locale, Key::BookmarkLabelEmpty).to_string(),
+        BookmarkRenamed => translate(locale, Key::OsdBookmarkRenamed).to_string(),
+        BookmarkDeleted => translate(locale, Key::OsdBookmarkDeleted).to_string(),
+        BookmarkAddFailed(error) => locale.fmt(Key::OsdBookmarkAddFailed, &[error]),
+        BookmarkRenameFailed(error) => locale.fmt(Key::OsdBookmarkRenameFailed, &[error]),
+        BookmarkDeleteFailed(error) => locale.fmt(Key::OsdBookmarkDeleteFailed, &[error]),
+        BookmarkNotSegment => translate(locale, Key::OsdBookmarkNotSegment).to_string(),
+        NoAbLoopOrSubtitleCue => translate(locale, Key::OsdNoAbLoopOrSubtitleCue).to_string(),
+        SegmentBookmarkAdded { label, start, end } => {
+            locale.fmt(Key::OsdSegmentBookmarkAdded, &[label, start, end])
+        }
+        SegmentBookmarkAddFailed(error) => locale.fmt(Key::OsdSegmentBookmarkAddFailed, &[error]),
+        SleepTimerOff => translate(locale, Key::OsdSleepTimerOff).to_string(),
+        SleepTimerEndOfFile => translate(locale, Key::OsdSleepTimerEndOfFile).to_string(),
+        SleepTimerSet(time) => locale.fmt(Key::OsdSleepTimerSet, &[time]),
+        SleepTimerCancelled => translate(locale, Key::OsdSleepTimerCancelled).to_string(),
+        SleepTimerPausedAtEof => translate(locale, Key::OsdSleepTimerPausedAtEof).to_string(),
+        SleepTimerQuittingAtEof => translate(locale, Key::OsdSleepTimerQuittingAtEof).to_string(),
+        SleepTimerSuspendAtEof => translate(locale, Key::OsdSleepTimerSuspendAtEof).to_string(),
+        SleepTimerLockAtEof => translate(locale, Key::OsdSleepTimerLockAtEof).to_string(),
+        SleepTimerFinishedPaused => translate(locale, Key::OsdSleepTimerFinishedPaused).to_string(),
+        SleepTimerFinishedQuitting => {
+            translate(locale, Key::OsdSleepTimerFinishedQuitting).to_string()
+        }
+        SleepTimerFinishedSuspending => {
+            translate(locale, Key::OsdSleepTimerFinishedSuspending).to_string()
+        }
+        SleepTimerFinishedLocking => {
+            translate(locale, Key::OsdSleepTimerFinishedLocking).to_string()
+        }
+        QueueSorted(sort_by) => {
+            locale.fmt(Key::OsdQueueSorted, &[queue_sort_label(locale, *sort_by)])
+        }
+        QueueReversed => translate(locale, Key::OsdQueueReversed).to_string(),
+        NoQueueDuplicates => translate(locale, Key::OsdNoQueueDuplicates).to_string(),
+        QueueDuplicatesRemoved(count) if *count == 1 => {
+            translate(locale, Key::OsdQueueDuplicatesRemovedOne).to_string()
+        }
+        QueueDuplicatesRemoved(count) => {
+            locale.fmt(Key::OsdQueueDuplicatesRemovedMany, &[&count.to_string()])
+        }
+        FavoriteAdded => translate(locale, Key::OsdFavoriteAdded).to_string(),
+        FavoriteRemoved => translate(locale, Key::OsdFavoriteRemoved).to_string(),
+        FavoriteUpdateFailed(error) => locale.fmt(Key::OsdFavoriteUpdateFailed, &[error]),
+        LibraryFolderAdded => translate(locale, Key::OsdLibraryFolderAdded).to_string(),
+        LibraryFolderRemoved => translate(locale, Key::OsdLibraryFolderRemoved).to_string(),
+        LibraryFolderAddFailed(error) => locale.fmt(Key::OsdLibraryFolderAddFailed, &[error]),
+        LibraryFolderRemoveFailed(error) => locale.fmt(Key::OsdLibraryFolderRemoveFailed, &[error]),
+        LibraryScanComplete(count) => {
+            locale.fmt(Key::OsdLibraryScanComplete, &[&count.to_string()])
+        }
+        LibraryScanFailed(error) => locale.fmt(Key::OsdLibraryScanFailed, &[error]),
+        NotAFolder(path) => locale.fmt(Key::OsdNotAFolder, &[path]),
+        InvalidPlaylistName => translate(locale, Key::OsdInvalidPlaylistName).to_string(),
+        PlaylistAlreadyExists(name) => locale.fmt(Key::OsdPlaylistAlreadyExists, &[name]),
+        PlaylistCreateFailed(error) => locale.fmt(Key::OsdPlaylistCreateFailed, &[error]),
+        PlaylistCreated(name) => locale.fmt(Key::OsdPlaylistCreated, &[name]),
+        PlaylistSaveFailed(error) => locale.fmt(Key::OsdPlaylistSaveFailed, &[error]),
+        PlaylistSaved(name) => locale.fmt(Key::OsdPlaylistSaved, &[name]),
+        NothingPlaying => translate(locale, Key::OsdNothingPlaying).to_string(),
+        PlaylistItemAdded => translate(locale, Key::OsdPlaylistItemAdded).to_string(),
+        PlaylistUpdateFailed(error) => locale.fmt(Key::OsdPlaylistUpdateFailed, &[error]),
+        PlaylistEmpty => translate(locale, Key::OsdPlaylistEmpty).to_string(),
+        SmartPlaylistEmpty => translate(locale, Key::OsdSmartPlaylistEmpty).to_string(),
+        PlaylistItemNotFound => translate(locale, Key::OsdPlaylistItemNotFound).to_string(),
+        PlaylistLoaded => translate(locale, Key::OsdPlaylistLoaded).to_string(),
+        PlaylistRenamed(name) => locale.fmt(Key::OsdPlaylistRenamed, &[name]),
+        PlaylistNameUnavailable => translate(locale, Key::OsdPlaylistNameUnavailable).to_string(),
+        PlaylistRenameFailed(error) => locale.fmt(Key::OsdPlaylistRenameFailed, &[error]),
+        PlaylistDeleted => translate(locale, Key::OsdPlaylistDeleted).to_string(),
+        PlaylistNotFound => translate(locale, Key::OsdPlaylistNotFound).to_string(),
+        PlaylistDeleteFailed(error) => locale.fmt(Key::OsdPlaylistDeleteFailed, &[error]),
+        PlaylistItemRemoved => translate(locale, Key::OsdPlaylistItemRemoved).to_string(),
+        UrlEmpty => translate(locale, Key::OsdUrlEmpty).to_string(),
+        InvalidUrl(url) => locale.fmt(Key::OsdInvalidUrl, &[url]),
+        PlaylistReadFailed { path, error } => {
+            locale.fmt(Key::OsdPlaylistReadFailed, &[path, error])
+        }
+        PlaylistNoEntries(path) => locale.fmt(Key::OsdPlaylistNoEntries, &[path]),
+        PlaylistImported(count) if *count == 1 => {
+            translate(locale, Key::OsdPlaylistImportedOne).to_string()
+        }
+        PlaylistImported(count) => locale.fmt(Key::OsdPlaylistImportedMany, &[&count.to_string()]),
+        SettingsSaved => translate(locale, Key::OsdSettingsSaved).to_string(),
+        NetworkSettingsSaved => translate(locale, Key::OsdNetworkSettingsSaved).to_string(),
+        AppearanceSettingsSaved => translate(locale, Key::OsdAppearanceSettingsSaved).to_string(),
+        ExportSettingsSaved => translate(locale, Key::OsdExportSettingsSaved).to_string(),
+        WatchStatsReset => translate(locale, Key::OsdWatchStatsReset).to_string(),
+        WatchStatsResetFailed(error) => locale.fmt(Key::OsdWatchStatsResetFailed, &[error]),
+        Danmaku(enabled) => locale.fmt(Key::OsdDanmaku, &[on_off_state(locale, *enabled)]),
+        ContactSheetGrid(grid) => locale.fmt(Key::OsdContactSheetGrid, &[grid.label()]),
+        ProfileApplied(name) => {
+            let label = profile_name_label(locale, name);
+            locale.fmt(Key::ProfileApplied, &[&label])
+        }
+        ProfileCleared => translate(locale, Key::ProfileCleared).to_string(),
+        ProfileNotFound(name) => locale.fmt(Key::ProfileNotFound, &[name]),
+        ProfileNameEmpty => translate(locale, Key::ProfileNameEmpty).to_string(),
+        ProfileSaved(name) => locale.fmt(Key::ProfileSaved, &[name]),
+        ProfileAuto(name) => {
+            let label = profile_name_label(locale, name);
+            locale.fmt(Key::ProfileBadge, &[&label])
+        }
+        NoPlaybackProfiles => translate(locale, Key::ProfilesNone).to_string(),
+        FileNotFound(path) => locale.fmt(Key::OsdFileNotFound, &[path]),
+        NotAMediaFile(path) => locale.fmt(Key::OsdNotAMediaFile, &[path]),
+        UnsupportedMediaFile(path) => locale.fmt(Key::OsdUnsupportedMediaFile, &[path]),
+        NoPlayableMedia => translate(locale, Key::OsdNoPlayableMedia).to_string(),
+        NoMediaLoaded => translate(locale, Key::OsdNoMediaLoaded).to_string(),
+        NoVideoLoaded => translate(locale, Key::OsdNoVideoLoaded).to_string(),
+        Custom(text) => text.clone(),
+    }
+}
+
+/// Localized labels for the system tray menu, dynamic actions and tooltip.
+pub fn tray_labels(locale: Locale) -> lumina_platform::TrayLabels {
+    lumina_platform::TrayLabels {
+        show: translate(locale, Key::TrayShow).to_string(),
+        hide: translate(locale, Key::TrayHide).to_string(),
+        play: translate(locale, Key::Play).to_string(),
+        pause: translate(locale, Key::Pause).to_string(),
+        next: translate(locale, Key::Next).to_string(),
+        previous: translate(locale, Key::Previous).to_string(),
+        quit: translate(locale, Key::ActionQuit).to_string(),
+        tooltip_title: translate(locale, Key::AppName).to_string(),
+        tooltip_description: translate(locale, Key::TrayTooltipDescription).to_string(),
+    }
+}
+
+/// Localized titles and filters for native file dialogs.
+pub fn dialog_labels(locale: Locale) -> lumina_platform::dialog::DialogLabels {
+    lumina_platform::dialog::DialogLabels {
+        open_media: translate(locale, Key::DialogOpenMediaTitle).to_string(),
+        open_folder: translate(locale, Key::DialogOpenFolderTitle).to_string(),
+        choose_folder: translate(locale, Key::DialogChooseFolderTitle).to_string(),
+        load_external_subtitle: translate(locale, Key::DialogLoadSubtitleTitle).to_string(),
+        load_lyrics: translate(locale, Key::DialogLoadLyricsTitle).to_string(),
+        load_danmaku: translate(locale, Key::DialogLoadDanmakuTitle).to_string(),
+        import_playlist: translate(locale, Key::DialogImportPlaylistTitle).to_string(),
+        export_playlist: translate(locale, Key::DialogExportPlaylistTitle).to_string(),
+        import_shaders: translate(locale, Key::DialogImportShadersTitle).to_string(),
+        choose_cover_art: translate(locale, Key::DialogChooseCoverTitle).to_string(),
+        media_files_filter: translate(locale, Key::DialogMediaFilesFilter).to_string(),
+        all_files_filter: translate(locale, Key::DialogAllFilesFilter).to_string(),
+        subtitle_files_filter: translate(locale, Key::DialogSubtitleFilesFilter).to_string(),
+        lyrics_files_filter: translate(locale, Key::DialogLyricsFilesFilter).to_string(),
+        danmaku_files_filter: translate(locale, Key::DialogDanmakuFilesFilter).to_string(),
+        playlist_files_filter: translate(locale, Key::DialogPlaylistFilesFilter).to_string(),
+        m3u_playlist_filter: translate(locale, Key::DialogM3uPlaylistFilter).to_string(),
+        glsl_shaders_filter: translate(locale, Key::DialogGlslShadersFilter).to_string(),
+        images_filter: translate(locale, Key::DialogImagesFilter).to_string(),
+        export_bookmarks: translate(locale, Key::ExportBookmarks).to_string(),
+        bookmark_export_tsv_filter: translate(locale, Key::DialogBookmarkTsvFilter).to_string(),
+        bookmark_export_csv_filter: translate(locale, Key::DialogBookmarkCsvFilter).to_string(),
+        bookmark_export_markdown_filter: translate(locale, Key::DialogBookmarkMarkdownFilter)
+            .to_string(),
+    }
+}
+
+/// Localized fallback body for desktop track notifications.
+pub fn notification_now_playing(locale: Locale) -> &'static str {
+    translate(locale, Key::NotificationNowPlaying)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1168,6 +1889,56 @@ mod tests {
                 assert!(!text.trim().is_empty(), "{locale:?} {key:?} is empty");
             }
         }
+    }
+
+    #[test]
+    fn bookmark_export_copy_and_labels_are_localized() {
+        for key in [
+            Key::ExportBookmarks,
+            Key::ExportBookmarksAnki,
+            Key::ExportBookmarksCsv,
+            Key::ExportBookmarksMarkdown,
+            Key::BookmarkExported,
+            Key::NoBookmarksToExport,
+        ] {
+            let en = translate(Locale::En, key);
+            let zh = translate(Locale::ZhCn, key);
+            assert!(!en.trim().is_empty());
+            assert!(!zh.trim().is_empty());
+            assert_ne!(en, zh, "{key:?} should be localized");
+        }
+        for format in BookmarkExportFormat::ALL {
+            let en = bookmark_export_label(Locale::En, format);
+            let zh = bookmark_export_label(Locale::ZhCn, format);
+            assert!(!en.trim().is_empty());
+            assert!(!zh.trim().is_empty());
+            assert_ne!(en, zh);
+        }
+    }
+
+    #[test]
+    fn stream_quality_and_smart_playlist_osd_are_localized() {
+        let en_quality = format_osd(
+            Locale::En,
+            &OsdMessage::StreamQuality(StreamQuality::Max1080p),
+        );
+        let zh_quality = format_osd(
+            Locale::ZhCn,
+            &OsdMessage::StreamQuality(StreamQuality::Max1080p),
+        );
+        assert!(en_quality.contains("Stream quality"), "{en_quality}");
+        assert!(en_quality.contains("1080p"), "{en_quality}");
+        assert!(zh_quality.contains("串流画质"), "{zh_quality}");
+        assert_ne!(en_quality, zh_quality);
+
+        assert_eq!(
+            format_osd(Locale::En, &OsdMessage::SmartPlaylistEmpty),
+            "Smart playlist is empty"
+        );
+        assert_eq!(
+            format_osd(Locale::ZhCn, &OsdMessage::SmartPlaylistEmpty),
+            "智能播放列表为空"
+        );
     }
 
     #[test]
@@ -1227,6 +1998,60 @@ mod tests {
         }
     }
 
+    #[test]
+    fn platform_labels_localize_tray_dialogs_and_notifications() {
+        let en_tray = tray_labels(Locale::En);
+        let zh_tray = tray_labels(Locale::ZhCn);
+        assert_eq!(en_tray.show, "Show");
+        assert_eq!(en_tray.hide, "Hide");
+        assert_eq!(en_tray.play, "Play");
+        assert_eq!(en_tray.pause, "Pause");
+        assert_eq!(en_tray.quit, "Quit");
+        assert_eq!(zh_tray.show, "显示");
+        assert_eq!(zh_tray.hide, "隐藏");
+        assert_eq!(zh_tray.play, "播放");
+        assert_eq!(zh_tray.pause, "暂停");
+        assert_eq!(zh_tray.quit, "退出");
+        for labels in [&en_tray, &zh_tray] {
+            for value in [
+                &labels.show,
+                &labels.hide,
+                &labels.play,
+                &labels.pause,
+                &labels.next,
+                &labels.previous,
+                &labels.quit,
+                &labels.tooltip_title,
+                &labels.tooltip_description,
+            ] {
+                assert!(!value.trim().is_empty());
+            }
+        }
+        let en_dialog = dialog_labels(Locale::En);
+        let zh_dialog = dialog_labels(Locale::ZhCn);
+        assert_eq!(en_dialog.open_media, "Open Media");
+        assert_eq!(zh_dialog.open_media, "打开媒体");
+        assert_eq!(en_dialog.choose_cover_art, "Choose Cover Art");
+        assert_eq!(en_dialog.export_bookmarks, "Export Bookmarks");
+        assert_eq!(zh_dialog.export_bookmarks, "导出书签");
+        assert_ne!(
+            en_dialog.bookmark_export_tsv_filter,
+            zh_dialog.bookmark_export_tsv_filter
+        );
+        assert_ne!(
+            en_dialog.bookmark_export_csv_filter,
+            zh_dialog.bookmark_export_csv_filter
+        );
+        assert_ne!(
+            en_dialog.bookmark_export_markdown_filter,
+            zh_dialog.bookmark_export_markdown_filter
+        );
+        assert_eq!(zh_dialog.glsl_shaders_filter, "GLSL 着色器");
+        assert_ne!(en_dialog.all_files_filter, zh_dialog.all_files_filter);
+        assert_eq!(notification_now_playing(Locale::En), "Now playing");
+        assert_eq!(notification_now_playing(Locale::ZhCn), "正在播放");
+    }
+
     // --- Profiles & Workflow ---
     #[test]
     fn profiles_workflow_keys_have_english_and_chinese_copy() {
@@ -1253,6 +2078,400 @@ mod tests {
         assert_eq!(
             shortcut_label(Locale::ZhCn, "open_command_palette"),
             Some("命令面板")
+        );
+    }
+
+    #[test]
+    fn osd_messages_format_in_english_and_simplified_chinese() {
+        let samples = vec![
+            OsdMessage::Error("backend offline".into()),
+            OsdMessage::ResumedAt("0:42".into()),
+            OsdMessage::Seek("0:42".into()),
+            OsdMessage::SeekRelative {
+                delta_secs: -30,
+                target: "1:00".into(),
+            },
+            OsdMessage::Volume(75.0),
+            OsdMessage::Muted,
+            OsdMessage::Unmuted,
+            OsdMessage::Speed(1.25),
+            OsdMessage::PlaybackMode(RepeatMode::RepeatAll),
+            OsdMessage::HardwareDecoding(HwDecMode::VaApi),
+            OsdMessage::Visualizer(lumina_core::VisualizerMode::SpectrumBars),
+            OsdMessage::AudioTrack("English".into()),
+            OsdMessage::SubtitleTrack("Chinese".into()),
+            OsdMessage::SecondarySubtitleTrack("English".into()),
+            OsdMessage::SubtitleLoaded("movie.srt".into()),
+            OsdMessage::SubtitleDelay(0.5),
+            OsdMessage::SubtitleScale(125.0),
+            OsdMessage::SubtitlePosition(90),
+            OsdMessage::SubtitlesVisible(false),
+            OsdMessage::SubtitleCue { previous: true },
+            OsdMessage::PreferredLanguagesUpdated,
+            OsdMessage::SubtitleEncoding("gb18030".into()),
+            OsdMessage::SentenceRepeatRange {
+                start: "0:01".into(),
+                end: "0:02".into(),
+            },
+            OsdMessage::SubtitleDelaySavedToSrt(0.5),
+            OsdMessage::SubtitleDelaySaveFailed("read-only".into()),
+            OsdMessage::SubtitleDelaySavedToFile {
+                delay: 0.5,
+                format: lumina_core::SubtitleFormat::Vtt,
+                cues: 3,
+            },
+            OsdMessage::SubtitleDelaySavedToFile {
+                delay: -0.5,
+                format: lumina_core::SubtitleFormat::Ass,
+                cues: 1,
+            },
+            OsdMessage::NoSubtitleCuesFound,
+            OsdMessage::UnsupportedSubtitleDelayFormat,
+            OsdMessage::NoExternalSubtitleSelected,
+            OsdMessage::SubtitleCacheWriteRefused,
+            OsdMessage::OpenMediaBeforeSubtitles,
+            OsdMessage::NoChapters,
+            OsdMessage::Chapter {
+                number: 2,
+                label: "Intro".into(),
+                time: "0:30".into(),
+            },
+            OsdMessage::NoSkippableChapter,
+            OsdMessage::Deband(true),
+            OsdMessage::Interpolation(false),
+            OsdMessage::ShadersActive(2),
+            OsdMessage::ShaderAdded {
+                path: "film.glsl".into(),
+                active: 1,
+            },
+            OsdMessage::ShaderPresetApplied {
+                name: "Cinema".into(),
+                count: 2,
+            },
+            OsdMessage::ShaderPresetNotFound("Missing".into()),
+            OsdMessage::VideoRotation(lumina_core::VideoRotation::Deg90),
+            OsdMessage::FlipHorizontal(true),
+            OsdMessage::AspectRatio(AspectRatio::Auto),
+            OsdMessage::Zoom(150.0),
+            OsdMessage::Pan { x: 5.0, y: -2.0 },
+            OsdMessage::Deinterlace(DeinterlaceMode::Auto),
+            OsdMessage::ToneMapping(ToneMappingMode::Hable),
+            OsdMessage::Brightness(12.0),
+            OsdMessage::ColorAdjustmentsReset,
+            OsdMessage::VideoCrop(VideoCropMode::AutoDetect),
+            OsdMessage::SeekThumbnails(true),
+            OsdMessage::AudioDelay(-0.25),
+            OsdMessage::Equalizer(lumina_core::AudioEqPreset::Cinema),
+            OsdMessage::EqualizerOff,
+            OsdMessage::AudioDevice("HDMI".into()),
+            OsdMessage::LoudnessNormalization(AudioNormalization::EbuR128),
+            OsdMessage::ReplayGain {
+                mode: lumina_core::ReplayGainMode::Track,
+                preamp_db: -3.5,
+            },
+            OsdMessage::GaplessAudio(lumina_core::GaplessAudioMode::Weak),
+            OsdMessage::ChannelMix(lumina_core::AudioChannelMix::StereoDownmix),
+            OsdMessage::AudioCrossfade(1.5),
+            OsdMessage::EqPresetSaved("Warm".into()),
+            OsdMessage::EqPresetDeleted("Warm".into()),
+            OsdMessage::ScreenshotSaved("/tmp/a.png".into()),
+            OsdMessage::ScreenshotFailed("disk full".into()),
+            OsdMessage::FrameStepForward,
+            OsdMessage::AbLoopRange {
+                start: "0:10".into(),
+                end: "0:20".into(),
+            },
+            OsdMessage::BookmarkAdded {
+                label: "Chorus".into(),
+                time: "0:45".into(),
+            },
+            OsdMessage::BookmarkJumped {
+                label: String::new(),
+                time: "0:12".into(),
+            },
+            OsdMessage::BookmarkLabelEmpty,
+            OsdMessage::SegmentBookmarkAdded {
+                label: "Lesson".into(),
+                start: "0:10".into(),
+                end: "0:20".into(),
+            },
+            OsdMessage::SleepTimerSet("5:00".into()),
+            OsdMessage::SleepTimerPausedAtEof,
+            OsdMessage::QueueSorted(QueueSortBy::DurationDesc),
+            OsdMessage::QueueDuplicatesRemoved(2),
+            OsdMessage::FavoriteAdded,
+            OsdMessage::LibraryScanComplete(12),
+            OsdMessage::NotAFolder("/tmp/file".into()),
+            OsdMessage::PlaylistAlreadyExists("Mix".into()),
+            OsdMessage::PlaylistRenamed("Mix".into()),
+            OsdMessage::UrlEmpty,
+            OsdMessage::PlaylistReadFailed {
+                path: "a.m3u".into(),
+                error: "denied".into(),
+            },
+            OsdMessage::PlaylistImported(2),
+            OsdMessage::SettingsSaved,
+            OsdMessage::WatchStatsResetFailed("locked".into()),
+            OsdMessage::Danmaku(true),
+            OsdMessage::ContactSheetGrid(lumina_core::ContactSheetGrid::FourByFour),
+            OsdMessage::ProfileApplied("Anime".into()),
+            OsdMessage::ProfileAuto("Cinema".into()),
+            OsdMessage::ProfileNotFound("Missing".into()),
+            OsdMessage::NoPlaybackProfiles,
+            OsdMessage::FileNotFound("/tmp/missing.mkv".into()),
+            OsdMessage::UnsupportedMediaFile("/tmp/a.txt".into()),
+            OsdMessage::NoPlayableMedia,
+            OsdMessage::NoVideoLoaded,
+            OsdMessage::Custom("raw".into()),
+        ];
+        for message in &samples {
+            for locale in Locale::ALL {
+                let text = format_osd(locale, message);
+                assert!(
+                    !text.trim().is_empty(),
+                    "{locale:?} {message:?} formatted to an empty string"
+                );
+            }
+        }
+        assert_eq!(
+            format_osd(Locale::En, &OsdMessage::Volume(75.0)),
+            "Volume 75%"
+        );
+        assert_eq!(
+            format_osd(Locale::ZhCn, &OsdMessage::Volume(75.0)),
+            "音量 75%"
+        );
+        assert_eq!(format_osd(Locale::ZhCn, &OsdMessage::Muted), "已静音");
+        assert_eq!(
+            format_osd(Locale::En, &OsdMessage::Seek("0:42".into())),
+            "Seek 0:42"
+        );
+        assert_eq!(
+            format_osd(Locale::ZhCn, &OsdMessage::Seek("0:42".into())),
+            "跳转 0:42"
+        );
+        assert_eq!(
+            format_osd(Locale::En, &OsdMessage::SubtitleDelay(60.0)),
+            "Subtitle delay +60.0s"
+        );
+        assert_eq!(
+            format_osd(Locale::ZhCn, &OsdMessage::SubtitleDelay(60.0)),
+            "字幕延迟 +60.0s"
+        );
+        assert_eq!(
+            format_osd(
+                Locale::En,
+                &OsdMessage::SubtitleDelaySavedToFile {
+                    delay: 0.5,
+                    format: lumina_core::SubtitleFormat::Vtt,
+                    cues: 3,
+                }
+            ),
+            "Subtitle delay +0.5s saved to .vtt (3 cues)"
+        );
+        assert_eq!(
+            format_osd(
+                Locale::ZhCn,
+                &OsdMessage::SubtitleDelaySavedToFile {
+                    delay: 0.5,
+                    format: lumina_core::SubtitleFormat::Vtt,
+                    cues: 3,
+                }
+            ),
+            "字幕延迟 +0.5s 已保存到 .vtt（3 条字幕）"
+        );
+        assert_eq!(
+            format_osd(
+                Locale::En,
+                &OsdMessage::SubtitleDelaySavedToFile {
+                    delay: -0.5,
+                    format: lumina_core::SubtitleFormat::Ass,
+                    cues: 1,
+                }
+            ),
+            "Subtitle delay -0.5s saved to .ass (1 cue)"
+        );
+        assert_eq!(
+            format_osd(
+                Locale::ZhCn,
+                &OsdMessage::SubtitleDelaySavedToFile {
+                    delay: -0.5,
+                    format: lumina_core::SubtitleFormat::Ass,
+                    cues: 1,
+                }
+            ),
+            "字幕延迟 -0.5s 已保存到 .ass（1 条字幕）"
+        );
+        assert_eq!(
+            format_osd(
+                Locale::ZhCn,
+                &OsdMessage::SubtitleDelaySaveFailed("read-only".into())
+            ),
+            "保存字幕延迟失败：read-only"
+        );
+        assert_eq!(
+            format_osd(Locale::En, &OsdMessage::SubtitleDelayZero),
+            "Subtitle delay is zero"
+        );
+        assert_eq!(
+            format_osd(Locale::ZhCn, &OsdMessage::SubtitleDelayZero),
+            "字幕延迟为零"
+        );
+        assert_eq!(
+            format_osd(Locale::En, &OsdMessage::NoSubtitleCuesFound),
+            "No subtitle cues found; subtitle delay unchanged"
+        );
+        assert_eq!(
+            format_osd(Locale::ZhCn, &OsdMessage::NoSubtitleCuesFound),
+            "未找到字幕台词；字幕延迟保持不变"
+        );
+        assert_eq!(
+            format_osd(Locale::En, &OsdMessage::UnsupportedSubtitleDelayFormat),
+            "Save delay is only available for .srt, .vtt, .ass, and .ssa subtitles"
+        );
+        assert_eq!(
+            format_osd(Locale::ZhCn, &OsdMessage::UnsupportedSubtitleDelayFormat),
+            "仅 .srt、.vtt、.ass 和 .ssa 字幕支持保存延迟"
+        );
+        assert_eq!(
+            format_osd(Locale::En, &OsdMessage::NoExternalSubtitleSelected),
+            "No external subtitle selected"
+        );
+        assert_eq!(
+            format_osd(Locale::ZhCn, &OsdMessage::NoExternalSubtitleSelected),
+            "未选择外部字幕"
+        );
+        assert_eq!(
+            format_osd(Locale::En, &OsdMessage::SubtitleCacheWriteRefused),
+            "Refusing to write subtitle delay to extracted subtitle cache"
+        );
+        assert_eq!(
+            format_osd(Locale::ZhCn, &OsdMessage::SubtitleCacheWriteRefused),
+            "拒绝将字幕延迟写入提取的字幕缓存"
+        );
+        assert_eq!(
+            format_osd(Locale::En, &OsdMessage::VideoCrop(VideoCropMode::Ratio43)),
+            "Video crop: 4:3"
+        );
+        assert_eq!(
+            format_osd(Locale::ZhCn, &OsdMessage::VideoCrop(VideoCropMode::Ratio43)),
+            "视频裁切：4:3"
+        );
+        assert_eq!(
+            format_osd(Locale::En, &OsdMessage::ProfileApplied("Anime".into())),
+            "Profile applied: Anime"
+        );
+        assert_eq!(
+            format_osd(Locale::ZhCn, &OsdMessage::ProfileApplied("Anime".into())),
+            "已应用配置：动漫"
+        );
+        assert_eq!(
+            format_osd(
+                Locale::ZhCn,
+                &OsdMessage::ProfileApplied("HDR Cinema".into())
+            ),
+            "已应用配置：HDR 影院"
+        );
+        assert_eq!(
+            format_osd(
+                Locale::En,
+                &OsdMessage::ProfileApplied("Custom Profile".into())
+            ),
+            "Profile applied: Custom Profile"
+        );
+        assert_eq!(
+            format_osd(
+                Locale::ZhCn,
+                &OsdMessage::ProfileApplied("Custom Profile".into())
+            ),
+            "已应用配置：Custom Profile"
+        );
+        assert_eq!(
+            format_osd(Locale::En, &OsdMessage::ProfileAuto("Music".into())),
+            "Profile: Music"
+        );
+        assert_eq!(
+            format_osd(Locale::ZhCn, &OsdMessage::ProfileAuto("Music".into())),
+            "配置：音乐"
+        );
+        assert_eq!(
+            format_osd(Locale::ZhCn, &OsdMessage::ProfileAuto("Cinema".into())),
+            "配置：Cinema"
+        );
+        assert_eq!(
+            format_osd(Locale::En, &OsdMessage::SubtitleEncoding("auto".into())),
+            "Subtitle encoding: Auto"
+        );
+        assert_eq!(
+            format_osd(Locale::ZhCn, &OsdMessage::SubtitleEncoding("auto".into())),
+            "字幕编码：自动"
+        );
+        assert_eq!(
+            format_osd(
+                Locale::ZhCn,
+                &OsdMessage::SubtitleEncoding("uchardet".into())
+            ),
+            "字幕编码：自动"
+        );
+        assert_eq!(
+            format_osd(Locale::En, &OsdMessage::SubtitleEncoding("gb18030".into())),
+            "Subtitle encoding: GB18030"
+        );
+        assert_eq!(
+            format_osd(Locale::En, &OsdMessage::AspectRatio(AspectRatio::Auto)),
+            "Aspect ratio Auto"
+        );
+        assert_eq!(
+            format_osd(Locale::ZhCn, &OsdMessage::AspectRatio(AspectRatio::Auto)),
+            "宽高比 自动"
+        );
+        assert_eq!(
+            format_osd(Locale::En, &OsdMessage::EqPresetSaved("Warm".into())),
+            "Saved EQ preset: Warm"
+        );
+        assert_eq!(
+            format_osd(Locale::ZhCn, &OsdMessage::EqPresetSaved("Warm".into())),
+            "已保存均衡器预设：Warm"
+        );
+        assert_eq!(
+            format_osd(
+                Locale::En,
+                &OsdMessage::ScreenshotSaved("/tmp/a.png".into())
+            ),
+            "Screenshot saved: /tmp/a.png"
+        );
+        assert_eq!(
+            format_osd(
+                Locale::ZhCn,
+                &OsdMessage::ScreenshotSaved("/tmp/a.png".into())
+            ),
+            "截图已保存：/tmp/a.png"
+        );
+        assert_eq!(
+            format_osd(Locale::En, &OsdMessage::Custom("raw".into())),
+            "raw"
+        );
+    }
+
+    #[test]
+    fn localization_helpers_cover_codepage_aspect_and_starter_profiles() {
+        assert_eq!(subtitle_codepage_label(Locale::En, "uchardet"), "Auto");
+        assert_eq!(subtitle_codepage_label(Locale::ZhCn, "auto"), "自动");
+        assert_eq!(subtitle_codepage_label(Locale::En, "gb18030"), "GB18030");
+        assert_eq!(subtitle_codepage_label(Locale::En, "utf-8"), "UTF-8");
+        assert_eq!(aspect_ratio_label(Locale::En, AspectRatio::Auto), "Auto");
+        assert_eq!(aspect_ratio_label(Locale::ZhCn, AspectRatio::Auto), "自动");
+        assert_eq!(
+            aspect_ratio_label(Locale::En, AspectRatio::Ratio16x9),
+            "16:9"
+        );
+        assert_eq!(profile_name_label(Locale::En, "Anime"), "Anime");
+        assert_eq!(profile_name_label(Locale::ZhCn, "Anime"), "动漫");
+        assert_eq!(profile_name_label(Locale::ZhCn, "HDR Cinema"), "HDR 影院");
+        assert_eq!(profile_name_label(Locale::ZhCn, "Music"), "音乐");
+        assert_eq!(
+            profile_name_label(Locale::ZhCn, "Custom Profile"),
+            "Custom Profile"
         );
     }
 }

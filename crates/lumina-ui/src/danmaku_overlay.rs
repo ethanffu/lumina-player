@@ -15,6 +15,27 @@ use lumina_core::{
 use crate::i18n::{self, Key};
 use crate::player::PlayerView;
 
+/// Dark outline color behind danmaku text, scaled by overlay opacity.
+fn danmaku_outline_alpha(opacity: f32) -> u32 {
+    if !opacity.is_finite() {
+        return 0;
+    }
+    ((opacity.clamp(0.2, 1.0) * 0.72) * 255.0).round() as u32
+}
+
+fn danmaku_outline_color(opacity: f32) -> gpui::Rgba {
+    rgba(danmaku_outline_alpha(opacity))
+}
+
+fn danmaku_load_result_is_current(
+    current_token: u64,
+    expected_token: u64,
+    current_key: Option<&str>,
+    expected_key: &str,
+) -> bool {
+    current_token == expected_token && current_key == Some(expected_key)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct LayoutKey {
     width_bits: u32,
@@ -147,17 +168,51 @@ impl PlayerView {
         let children = visuals
             .into_iter()
             .map(|visual| {
-                let alpha = (visual.opacity.clamp(0.2, 1.0) * 255.0).round() as u32;
+                let opacity = visual.opacity.clamp(0.2, 1.0);
+                let alpha = (opacity * 255.0).round() as u32;
                 let color = rgba(((visual.color & 0xFF_FFFF) << 8) | alpha);
-                div()
+                let shadow = danmaku_outline_color(opacity);
+                let mut comment = div()
                     .absolute()
                     .left(px(visual.x))
                     .top(px(visual.y))
                     .whitespace_nowrap()
                     .text_size(px(visual.font_size))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(color)
-                    .child(visual.text)
+                    .font_weight(FontWeight::SEMIBOLD);
+                // Subtle 1px dark outline behind light comments so they stay
+                // legible over bright scenes; opacity follows the overlay.
+                for (dx, dy) in [
+                    (-1.0, 0.0),
+                    (1.0, 0.0),
+                    (0.0, -1.0),
+                    (0.0, 1.0),
+                    (-1.0, -1.0),
+                    (1.0, -1.0),
+                    (-1.0, 1.0),
+                    (1.0, 1.0),
+                ] {
+                    comment = comment.child(
+                        div()
+                            .absolute()
+                            .left(px(dx))
+                            .top(px(dy))
+                            .whitespace_nowrap()
+                            .text_size(px(visual.font_size))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(shadow)
+                            .child(visual.text.clone()),
+                    );
+                }
+                comment
+                    .child(
+                        div()
+                            .relative()
+                            .whitespace_nowrap()
+                            .text_size(px(visual.font_size))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(color)
+                            .child(visual.text),
+                    )
                     .into_any_element()
             })
             .collect::<Vec<_>>();
@@ -195,6 +250,7 @@ impl PlayerView {
                     snapshot.source.as_ref().map(MediaSource::storage_uri),
                 )
             };
+            self.danmaku_load_token = self.danmaku_load_token.wrapping_add(1);
             self.danmaku.clear();
             self.danmaku.media_source = source.clone();
             self.danmaku.media_key = key.clone();
@@ -260,6 +316,9 @@ impl PlayerView {
         manual: bool,
         cx: &mut Context<Self>,
     ) {
+        let load_token = self.danmaku_load_token.wrapping_add(1);
+        self.danmaku_load_token = load_token;
+        let expected_key = media_key.clone();
         cx.spawn(async move |this, cx| {
             let load_path = path.clone();
             let result = cx
@@ -273,7 +332,12 @@ impl PlayerView {
                     .source
                     .as_ref()
                     .map(MediaSource::storage_uri);
-                if current_key.as_deref() != Some(media_key.as_str()) {
+                if !danmaku_load_result_is_current(
+                    this.danmaku_load_token,
+                    load_token,
+                    current_key.as_deref(),
+                    expected_key.as_str(),
+                ) {
                     return;
                 }
                 match result {
@@ -332,8 +396,9 @@ impl PlayerView {
             cx.notify();
             return;
         }
+        let labels = i18n::dialog_labels(self.locale);
         cx.spawn(async move |this, cx| {
-            let Some(path) = lumina_platform::dialog::pick_danmaku_file().await else {
+            let Some(path) = lumina_platform::dialog::pick_danmaku_file(&labels).await else {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
@@ -370,5 +435,46 @@ impl PlayerView {
             self.danmaku.invalidate_layout();
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn danmaku_outline_alpha_scales_with_opacity() {
+        let low = danmaku_outline_alpha(0.2);
+        let mid = danmaku_outline_alpha(0.5);
+        let high = danmaku_outline_alpha(1.0);
+        assert!(low > 0 && low < mid && mid < high);
+        assert_eq!(high, 184);
+        assert_eq!(danmaku_outline_alpha(0.0), low);
+        assert_eq!(danmaku_outline_alpha(2.0), high);
+        assert_eq!(danmaku_outline_alpha(f32::NAN), 0);
+        assert!(danmaku_outline_color(0.5).a > 0.0);
+    }
+
+    #[test]
+    fn stale_or_old_source_danmaku_loads_are_rejected() {
+        assert!(danmaku_load_result_is_current(
+            2,
+            2,
+            Some("file:///a.mp4"),
+            "file:///a.mp4"
+        ));
+        assert!(!danmaku_load_result_is_current(
+            1,
+            2,
+            Some("file:///a.mp4"),
+            "file:///a.mp4"
+        ));
+        assert!(!danmaku_load_result_is_current(
+            2,
+            2,
+            Some("file:///b.mp4"),
+            "file:///a.mp4"
+        ));
+        assert!(!danmaku_load_result_is_current(2, 2, None, "file:///a.mp4"));
     }
 }

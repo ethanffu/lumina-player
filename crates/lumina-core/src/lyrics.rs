@@ -38,7 +38,8 @@ impl Lyrics {
     /// Index of the active lyric line at `position_secs`.
     ///
     /// Accounts for the global `[offset:]` adjustment and returns `None`
-    /// before the first line or for unsynced lyrics.
+    /// before the first line, for unsynced lyrics, or while an empty timed
+    /// clear marker (instrumental break) is active.
     pub fn active_index(&self, position_secs: f64) -> Option<usize> {
         if !self.synced || self.lines.is_empty() || !position_secs.is_finite() {
             return None;
@@ -47,7 +48,15 @@ impl Lyrics {
         let count = self
             .lines
             .partition_point(|line| line.time_secs <= target + 1e-6);
-        if count == 0 { None } else { Some(count - 1) }
+        if count == 0 {
+            return None;
+        }
+        let index = count - 1;
+        if self.lines[index].text.trim().is_empty() {
+            None
+        } else {
+            Some(index)
+        }
     }
 
     /// Adjust the live lyric offset by `delta_secs` (positive delays lyrics).
@@ -350,16 +359,14 @@ pub fn parse_lrc(raw: &str, source: LyricsSource) -> Option<Lyrics> {
 
         if !timestamps.is_empty() {
             let text = rest.trim().to_string();
-            if !text.is_empty() {
-                for timestamp in timestamps {
-                    timestamped.push(TimestampedLine {
-                        time: timestamp,
-                        order: line_order,
-                        text: text.clone(),
-                    });
-                }
-                line_order += 1;
+            for timestamp in timestamps {
+                timestamped.push(TimestampedLine {
+                    time: timestamp,
+                    order: line_order,
+                    text: text.clone(),
+                });
             }
+            line_order += 1;
         } else if !is_only_metadata_tags(trimmed) {
             plain.push(trimmed.to_string());
         }
@@ -376,6 +383,15 @@ pub fn parse_lrc(raw: &str, source: LyricsSource) -> Option<Lyrics> {
             if let Some(last) = lines.last_mut()
                 && (last.time_secs - entry.time).abs() <= 1e-6
             {
+                if entry.text.is_empty() {
+                    // A lyric at the same timestamp already carries content;
+                    // a redundant clear marker must not wipe it out.
+                    continue;
+                }
+                if last.text.is_empty() {
+                    last.text = entry.text;
+                    continue;
+                }
                 match &mut last.translation {
                     None => last.translation = Some(entry.text),
                     Some(existing) => {
@@ -529,6 +545,49 @@ mod tests {
         let positive = parse_lrc("[offset:+500]\n[00:10.00]A\n", LyricsSource::ManualFile).unwrap();
         assert_eq!(positive.active_index(10.4), None);
         assert_eq!(positive.active_index(10.5), Some(0));
+    }
+
+    #[test]
+    fn empty_timed_lines_clear_active_highlight_during_instrumental_breaks() {
+        let raw = "\
+[00:10.00]First
+[00:20.00]
+[00:30.00]Again
+[00:40.00][00:50.00]
+[01:00.00]End";
+        let lyrics = parse_lrc(raw, LyricsSource::SidecarFile).expect("parsed lyrics");
+        assert!(lyrics.synced);
+        let texts: Vec<&str> = lyrics.lines.iter().map(|line| line.text.as_str()).collect();
+        assert_eq!(texts, vec!["First", "", "Again", "", "", "End"]);
+        assert!((lyrics.lines[1].time_secs - 20.0).abs() < 1e-9);
+
+        assert_eq!(lyrics.active_index(9.9), None);
+        assert_eq!(lyrics.active_index(10.0), Some(0));
+        assert_eq!(lyrics.active_index(19.9), Some(0));
+        assert_eq!(lyrics.active_index(20.0), None);
+        assert_eq!(lyrics.active_index(29.0), None);
+        assert_eq!(lyrics.active_index(30.0), Some(2));
+        assert_eq!(lyrics.active_index(40.0), None);
+        assert_eq!(lyrics.active_index(50.0), None);
+        assert_eq!(lyrics.active_index(59.9), None);
+        assert_eq!(lyrics.active_index(60.0), Some(5));
+    }
+
+    #[test]
+    fn clear_markers_do_not_drop_same_timestamp_translations_or_lyrics() {
+        let raw = "\
+[00:10.00]Bilingual
+[00:10.00]翻译
+[00:20.00]
+[00:20.00]After marker
+[00:20.00]标记后";
+        let lyrics = parse_lrc(raw, LyricsSource::ManualFile).expect("parsed lyrics");
+        assert_eq!(lyrics.lines.len(), 2);
+        assert_eq!(lyrics.lines[0].text, "Bilingual");
+        assert_eq!(lyrics.lines[0].translation.as_deref(), Some("翻译"));
+        assert_eq!(lyrics.lines[1].text, "After marker");
+        assert_eq!(lyrics.lines[1].translation.as_deref(), Some("标记后"));
+        assert_eq!(lyrics.active_index(20.0), Some(1));
     }
 
     #[test]

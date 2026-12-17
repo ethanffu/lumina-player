@@ -26,13 +26,28 @@ pub struct TrackNotification {
     pub body: String,
     pub icon: String,
     pub timeout_ms: i32,
+    /// Optional local path to cached cover artwork (`image-path` hint).
+    pub image_path: Option<String>,
 }
 
-/// Build the notification payload for a track change.
+/// Build the notification payload for a track change using the English
+/// "Now playing" fallback.
 pub fn format_track_notification(
     title: &str,
     artist: Option<&str>,
     album: Option<&str>,
+) -> TrackNotification {
+    format_track_notification_with_fallback(title, artist, album, "Now playing", None)
+}
+
+/// Build the notification payload with a localized fallback body and an
+/// optional local artwork path exposed through the `image-path` hint.
+pub fn format_track_notification_with_fallback(
+    title: &str,
+    artist: Option<&str>,
+    album: Option<&str>,
+    now_playing_fallback: &str,
+    image_path: Option<&str>,
 ) -> TrackNotification {
     let title = title.trim();
     let summary = if title.is_empty() {
@@ -47,8 +62,13 @@ pub fn format_track_notification(
     if let Some(album) = album.map(str::trim).filter(|value| !value.is_empty()) {
         parts.push(album);
     }
+    let fallback = now_playing_fallback.trim();
     let body = if parts.is_empty() {
-        "Now playing".to_string()
+        if fallback.is_empty() {
+            "Now playing".to_string()
+        } else {
+            fallback.to_string()
+        }
     } else {
         parts.join(" · ")
     };
@@ -58,7 +78,25 @@ pub fn format_track_notification(
         body,
         icon: APP_ICON.to_string(),
         timeout_ms: NOTIFICATION_TIMEOUT_MS,
+        image_path: image_path
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string),
     }
+}
+
+/// D-Bus notification hints for a payload, including cached cover artwork.
+pub fn notification_hints(
+    notification: &TrackNotification,
+) -> HashMap<String, zbus::Variant<'static>> {
+    let mut hints = HashMap::new();
+    if let Some(image_path) = &notification.image_path {
+        hints.insert(
+            "image-path".to_string(),
+            zbus::Variant::from(image_path.clone()),
+        );
+    }
+    hints
 }
 
 #[zbus::proxy(
@@ -79,6 +117,25 @@ trait Notifications {
         hints: HashMap<String, zbus::Variant<'static>>,
         expire_timeout: i32,
     ) -> zbus::Result<u32>;
+}
+
+/// Tracks the daemon's notification ID so subsequent track changes replace the
+/// previous bubble instead of stacking.
+#[derive(Debug, Default)]
+struct ReplacementId(u32);
+
+impl ReplacementId {
+    fn current(&self) -> u32 {
+        self.0
+    }
+
+    fn record_sent(&mut self, id: u32) {
+        self.0 = id;
+    }
+
+    fn record_failed(&mut self) {
+        self.0 = 0;
+    }
 }
 
 /// Background desktop notification worker. Never fails at startup.
@@ -151,22 +208,29 @@ fn worker(mut rx: UnboundedReceiver<TrackNotification>) {
                 return;
             }
         };
+        let mut replaces_id = ReplacementId::default();
         while let Some(notification) = rx.recv().await {
             let result = proxy
                 .notify(
                     &notification.app_name,
-                    0,
+                    replaces_id.current(),
                     &notification.icon,
                     &notification.summary,
                     &notification.body,
                     &[],
-                    HashMap::new(),
+                    notification_hints(&notification),
                     notification.timeout_ms,
                 )
                 .await;
             match result {
-                Ok(id) => tracing::debug!(id, summary = %notification.summary, "desktop notification sent"),
-                Err(err) => tracing::debug!(%err, "desktop notification unavailable"),
+                Ok(id) => {
+                    replaces_id.record_sent(id);
+                    tracing::debug!(id, summary = %notification.summary, "desktop notification sent");
+                }
+                Err(err) => {
+                    replaces_id.record_failed();
+                    tracing::debug!(%err, "desktop notification unavailable");
+                }
             }
         }
     });
@@ -192,6 +256,38 @@ mod tests {
         let fallback = format_track_notification("   ", None, None);
         assert_eq!(fallback.summary, "Lumina Player");
         assert_eq!(fallback.body, "Now playing");
+        assert_eq!(fallback.image_path, None);
+    }
+
+    #[test]
+    fn localized_fallback_and_artwork_hint_are_preserved() {
+        let payload = format_track_notification_with_fallback(
+            "Song",
+            None,
+            None,
+            "正在播放",
+            Some("/tmp/cover.png"),
+        );
+        assert_eq!(payload.body, "正在播放");
+        assert_eq!(payload.image_path.as_deref(), Some("/tmp/cover.png"));
+        let hints = notification_hints(&payload);
+        assert_eq!(hints.len(), 1);
+        assert!(hints.contains_key("image-path"));
+        let without_art =
+            format_track_notification_with_fallback("Song", Some("Artist"), None, "正在播放", None);
+        assert!(notification_hints(&without_art).is_empty());
+    }
+
+    #[test]
+    fn replacement_id_tracks_daemon_ids_and_resets_after_failure() {
+        let mut state = ReplacementId::default();
+        assert_eq!(state.current(), 0);
+        state.record_sent(42);
+        assert_eq!(state.current(), 42);
+        state.record_sent(7);
+        assert_eq!(state.current(), 7);
+        state.record_failed();
+        assert_eq!(state.current(), 0);
     }
 
     #[test]

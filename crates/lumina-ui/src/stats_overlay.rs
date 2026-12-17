@@ -20,8 +20,22 @@ fn line(label: &str, value: impl Into<String>) -> AnyElement {
                 .text_color(hsla(0.0, 0.0, 1.0, 0.55))
                 .child(label.to_string()),
         )
-        .child(div().text_color(hsla(0.0, 0.0, 1.0, 0.95)).child(value))
+        .child(
+            div()
+                .min_w(px(0.))
+                .truncate()
+                .text_color(hsla(0.0, 0.0, 1.0, 0.95))
+                .child(value),
+        )
         .into_any_element()
+}
+
+fn volume_status_label(muted: bool, volume: f64, locale: Locale) -> String {
+    if muted || volume == 0.0 {
+        i18n::translate(locale, Key::StatusMuted).to_string()
+    } else {
+        format!("{:.0}%", volume)
+    }
 }
 
 fn section(title: &str, palette: &UiPalette) -> AnyElement {
@@ -275,11 +289,7 @@ pub fn render_stats_overlay(
                     PlaybackStatus::Paused => t(Key::StatusPaused),
                     PlaybackStatus::Stopped => t(Key::StatusStopped),
                 },
-                if snapshot.muted && snapshot.volume == 0.0 {
-                    t(Key::StatusMuted).to_string()
-                } else {
-                    format!("{:.0}%", snapshot.volume)
-                }
+                volume_status_label(snapshot.muted, snapshot.volume, locale)
             ),
         ))
         .child(line(
@@ -303,4 +313,23 @@ pub fn render_stats_overlay(
     }
     card.child(line(t(Key::StatsSource), source_line))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn muted_or_zero_volume_displays_muted_label() {
+        assert_eq!(
+            volume_status_label(true, 80.0, Locale::En),
+            i18n::translate(Locale::En, Key::StatusMuted)
+        );
+        assert_eq!(
+            volume_status_label(false, 0.0, Locale::En),
+            i18n::translate(Locale::En, Key::StatusMuted)
+        );
+        assert_eq!(volume_status_label(false, 80.0, Locale::En), "80%");
+        assert_eq!(volume_status_label(true, 0.0, Locale::ZhCn), "静音");
+    }
 }

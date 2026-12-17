@@ -3,8 +3,9 @@ use std::path::Path;
 use libmpv2::Mpv;
 use libmpv2_sys as sys;
 use lumina_core::{
-    DeinterlaceMode, EofReason, MediaSource, PlaybackCommand, PlaybackEvent, VideoCropMode,
-    VideoTransform, clamp_audio_delay, clamp_replaygain_preamp_db, clamp_speed, clamp_volume,
+    DeinterlaceMode, EofReason, HwDecMode, MediaSource, PlaybackCommand, PlaybackEvent,
+    VideoCropMode, VideoTransform, clamp_audio_delay, clamp_replaygain_preamp_db, clamp_speed,
+    clamp_volume,
 };
 
 use super::events::refresh_audio_devices;
@@ -45,6 +46,24 @@ pub(super) fn track_property_value(id: Option<i64>) -> String {
     }
 }
 
+pub(super) fn apply_hwdec_mode(
+    mpv: &Mpv,
+    state: &mut EngineState,
+    mode: HwDecMode,
+) -> (Result<(), libmpv2::Error>, bool) {
+    let changed = state.hwdec_mode != mode;
+    state.hwdec_mode = mode;
+    let result = mpv.set_property("hwdec", mode.as_mpv_value());
+    if changed {
+        state.last_stats_at = None;
+        if state.media_loaded {
+            // Force the video decoder to be re-created with the new mode.
+            let _ = mpv.command("seek", &["0", "relative"]);
+        }
+    }
+    (result, changed && state.media_loaded)
+}
+
 pub(super) fn report_command_result(
     action: &str,
     result: Result<(), libmpv2::Error>,
@@ -75,9 +94,12 @@ pub(super) fn handle_command(
             source,
             start_position_secs,
         } => {
-            // Fence stale events from the previous file before anything else.
+            // Fence stale events and drop any stale rendered frame from the
+            // previous file before starting the new load.
+            frames.clear();
             state.awaiting_start_entry_id = None;
             state.discard_events_until_load = true;
+            state.clear_live_subtitle_cue(event_hub);
             event_hub.publish(&PlaybackEvent::LoadStarted {
                 source: source.clone(),
             });
@@ -108,6 +130,7 @@ pub(super) fn handle_command(
             state.last_position = 0.0;
             state.last_duration = 0.0;
             state.last_tracks = None;
+            state.last_metadata = None;
             state.loaded_video_size = None;
             state.last_stats = None;
             state.last_stats_at = None;
@@ -182,11 +205,13 @@ pub(super) fn handle_command(
         PlaybackCommand::Stop => {
             let was_loaded = state.media_loaded;
             report_command_result("stop", mpv.command("stop", &[]), event_hub);
+            frames.clear();
             // --- Audio Visuals, Tags & Groups ---
             if let Some(analysis) = &state.analysis {
                 analysis.stop();
             }
             state.loaded_source = None;
+            state.last_metadata = None;
             state.has_audio = false;
             state.crossfade_gain = 1.0;
             apply_effective_volume(mpv, state.volume, 1.0, event_hub);
@@ -196,6 +221,7 @@ pub(super) fn handle_command(
             state.has_video = false;
             state.eof_emitted = false;
             state.force_redraw = false;
+            state.clear_live_subtitle_cue(event_hub);
             set_buffering(state, false, None, event_hub);
             if was_loaded {
                 event_hub.publish(&PlaybackEvent::EndOfFile {
@@ -260,6 +286,15 @@ pub(super) fn handle_command(
             report_command_result("aid", mpv.set_property("aid", value), event_hub);
         }
         PlaybackCommand::SetSubtitleTrack(id) => {
+            let previous_selected = state.last_tracks.as_ref().and_then(|(_, subtitle)| {
+                subtitle
+                    .iter()
+                    .find(|track| track.selected)
+                    .map(|track| track.id)
+            });
+            if previous_selected != id {
+                state.clear_live_subtitle_cue(event_hub);
+            }
             let value = track_property_value(id);
             report_command_result("sid", mpv.set_property("sid", value), event_hub);
         }
@@ -274,6 +309,7 @@ pub(super) fn handle_command(
         PlaybackCommand::AddExternalSubtitle(path) => {
             // --- Subtitle Study Tools ---
             state.last_external_subtitle = Some(path.clone());
+            state.clear_live_subtitle_cue(event_hub);
             let path = path.to_string_lossy().into_owned();
             report_command_result(
                 "sub-add",
@@ -401,13 +437,8 @@ pub(super) fn handle_command(
             }
         }
         PlaybackCommand::SetHwDecMode(mode) => {
-            let result = mpv.set_property("hwdec", mode.as_mpv_value());
+            let (result, _reseeked) = apply_hwdec_mode(mpv, state, mode);
             report_command_result("hwdec", result, event_hub);
-            state.last_stats_at = None;
-            if state.media_loaded {
-                // Force the video decoder to be re-created with the new mode.
-                let _ = mpv.command("seek", &["0", "relative"]);
-            }
         }
         PlaybackCommand::ResizeViewport { width, height } => {
             if width == 0 || height == 0 {
@@ -466,6 +497,7 @@ pub(super) fn handle_command(
                 event_hub,
             );
             if let (Some(a_value), Some(b_value)) = (a, b)
+                && state.media_loaded
                 && state.last_position > b_value
             {
                 state.last_position = a_value;
@@ -614,7 +646,7 @@ pub(super) fn handle_command(
             apply_audio_norm_filter(mpv, mode, event_hub);
         }
         PlaybackCommand::UpdateNetworkConfig(network) => {
-            apply_network_options(mpv, &network, event_hub);
+            apply_network_options(mpv, &network, state, event_hub);
         }
         PlaybackCommand::SetDeband(enabled) => {
             report_command_result("deband", mpv.set_property("deband", enabled), event_hub);
@@ -726,6 +758,12 @@ pub(super) fn handle_command(
             state.video_crop = mode;
             state.auto_crop_pending = matches!(mode, VideoCropMode::AutoDetect);
             apply_video_crop_filter(mpv, mode, event_hub);
+            if renderer.kind() == RendererKind::Software {
+                // Keep crop before software rotation so coordinates stay in
+                // decoded source space, matching the hardware video-rotate
+                // property applied after the vf chain.
+                apply_software_rotate_filter(mpv, state.video_transform.rotation, event_hub);
+            }
             if state.media_loaded && state.has_video {
                 state.force_redraw = true;
             }

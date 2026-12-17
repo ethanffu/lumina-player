@@ -15,6 +15,7 @@ pub struct UiPalette {
     pub accent_border: Hsla,
     pub accent_solid: Hsla,
     pub accent_solid_hover: Hsla,
+    pub surface_hover: Hsla,
     pub hud_panel_bg: Hsla,
     pub menu_bg: Hsla,
     pub modal_bg: Hsla,
@@ -42,6 +43,17 @@ fn clamp_opacity(opacity: f32) -> f32 {
     }
 }
 
+/// Theme-aware hover wash for surface buttons and controls. Dark surfaces
+/// lift with a light wash, while light surfaces darken so the hover state
+/// stays visible instead of blending into the background.
+pub fn surface_hover_for_mode(dark: bool) -> Hsla {
+    if dark {
+        hsla(0.0, 0.0, 1.0, 0.12)
+    } else {
+        hsla(0.0, 0.0, 0.0, 0.08)
+    }
+}
+
 /// Pure palette computation (clamps `hud_opacity` to `0.45..=0.98`).
 pub fn palette_for(accent_color: AccentColor, hud_opacity: f32) -> UiPalette {
     let base = accent_hsla(accent_color);
@@ -53,6 +65,7 @@ pub fn palette_for(accent_color: AccentColor, hud_opacity: f32) -> UiPalette {
         accent_border: hsla(hue, base.s, base.l, 0.55),
         accent_solid: hsla(hue, (base.s * 0.79).clamp(0.0, 1.0), 0.46, 0.9),
         accent_solid_hover: hsla(hue, (base.s * 0.84).clamp(0.0, 1.0), 0.55, 1.0),
+        surface_hover: surface_hover_for_mode(true),
         hud_panel_bg: hsla(0.65, 0.16, 0.08, opacity),
         menu_bg: hsla(0.65, 0.14, 0.08, opacity),
         modal_bg: hsla(0.65, 0.16, 0.09, opacity),
@@ -67,6 +80,7 @@ pub fn palette(cx: &Context<PlayerView>, appearance: &AppearanceConfig) -> UiPal
     let mut colors = palette_for(appearance.accent_color, appearance.hud_opacity);
     let dark = cx.theme().mode.is_dark();
     let opacity = clamp_opacity(appearance.hud_opacity);
+    colors.surface_hover = surface_hover_for_mode(dark);
     if dark {
         colors.hud_panel_bg = hsla(0.65, 0.16, 0.08, opacity);
         colors.menu_bg = hsla(0.65, 0.14, 0.08, opacity);
@@ -122,5 +136,18 @@ mod tests {
         assert!((high.hud_panel_bg.a - 0.98).abs() < 1e-4);
         let nan = palette_for(AccentColor::Sky, f32::NAN);
         assert!((nan.hud_panel_bg.a - 0.85).abs() < 1e-4);
+    }
+
+    #[test]
+    fn surface_hover_contrasts_in_dark_and_light_modes() {
+        let dark = surface_hover_for_mode(true);
+        let light = surface_hover_for_mode(false);
+        assert_eq!(dark, hsla(0.0, 0.0, 1.0, 0.12));
+        assert_eq!(light, hsla(0.0, 0.0, 0.0, 0.08));
+        assert!(dark.l > 0.9);
+        assert!(light.l < 0.1);
+        assert!(dark.a >= 0.08);
+        assert!(light.a >= 0.06);
+        assert_eq!(palette_for(AccentColor::Sky, 0.85).surface_hover, dark);
     }
 }
