@@ -966,6 +966,7 @@ catalog! {
     ProfileNotFound => "Profile not found: {0}", "未找到配置：{0}";
     ProfileCleared => "Profile cleared", "已清除配置";
     ProfileSaved => "Profile saved: {0}", "已保存配置：{0}";
+    ProfileSaveFailed => "Failed to save profile: {0}", "保存配置失败：{0}";
     ProfileNameEmpty => "Profile name cannot be empty", "配置名称不能为空";
     ProfileNoProfiles => "No playback profiles configured", "尚未配置播放配置";
     ProfileConditionsCount => "{0} conditions", "{0} 个条件";
@@ -2050,6 +2051,7 @@ pub fn format_osd(locale: Locale, message: &OsdMessage) -> String {
         ProfileNotFound(name) => locale.fmt(Key::ProfileNotFound, &[name]),
         ProfileNameEmpty => translate(locale, Key::ProfileNameEmpty).to_string(),
         ProfileSaved(name) => locale.fmt(Key::ProfileSaved, &[name]),
+        ProfileSaveFailed(error) => locale.fmt(Key::ProfileSaveFailed, &[error]),
         ProfileAuto(name) => {
             let label = profile_name_label(locale, name);
             locale.fmt(Key::ProfileBadge, &[&label])
@@ -2633,6 +2635,7 @@ mod tests {
             Key::ProfileDuplicate,
             Key::ProfileDuplicated,
             Key::ProfileOrderUpdated,
+            Key::ProfileSaveFailed,
         ] {
             let en = translate(Locale::En, key);
             let zh = translate(Locale::ZhCn, key);
@@ -2795,6 +2798,7 @@ mod tests {
             OsdMessage::Danmaku(true),
             OsdMessage::ContactSheetGrid(lumina_core::ContactSheetGrid::FourByFour),
             OsdMessage::ProfileApplied("Anime".into()),
+            OsdMessage::ProfileSaveFailed("denied".into()),
             OsdMessage::ProfileAuto("Cinema".into()),
             OsdMessage::ProfileNotFound("Missing".into()),
             OsdMessage::NoPlaybackProfiles,
@@ -2965,6 +2969,17 @@ mod tests {
                 &OsdMessage::ProfileApplied("Custom Profile".into())
             ),
             "已应用配置：Custom Profile"
+        );
+        assert_eq!(
+            format_osd(Locale::En, &OsdMessage::ProfileSaveFailed("denied".into())),
+            "Failed to save profile: denied"
+        );
+        assert_eq!(
+            format_osd(
+                Locale::ZhCn,
+                &OsdMessage::ProfileSaveFailed("denied".into())
+            ),
+            "保存配置失败：denied"
         );
         assert_eq!(
             format_osd(Locale::En, &OsdMessage::ProfileAuto("Music".into())),

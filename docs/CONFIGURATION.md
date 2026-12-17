@@ -46,9 +46,12 @@ desktop_notifications = false
 # overrides; fields left on Inherit (or empty speed/subtitle scale) use the
 # base setting, and overrides not changed by the editor are preserved.
 # Profile names must be non-empty and unique case-insensitively (Unicode-aware,
-# including non-ASCII case variants); duplicates are rejected with a validation
-# error instead of being silently dropped. Profile order is preserved because
-# the earliest profile wins specificity ties.
+# including non-ASCII case variants) for new edits/saves; duplicates are rejected
+# with a validation error instead of being silently dropped. Existing legacy
+# files with blank or duplicate names are normalized on load by dropping blank
+# names and later duplicate names with a warning while keeping the first profile
+# for each name. Profile order is preserved because the earliest profile wins
+# specificity ties.
 [[profiles]]
 name = "Anime"
 

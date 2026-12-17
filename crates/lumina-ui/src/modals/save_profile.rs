@@ -135,21 +135,28 @@ impl PlayerView {
             cx.notify();
             return;
         }
-        let return_to_settings = match self.modal.as_mut() {
-            Some(Modal::SaveProfile(modal)) => modal.return_to_settings.take(),
-            _ => None,
-        };
-        if let Some(mut settings) = return_to_settings {
-            let profile_name = name.trim().to_string();
-            let events = self
-                .controller
-                .capture_current_as_profile(profile_name.clone());
+        let return_to_settings = matches!(
+            self.modal,
+            Some(Modal::SaveProfile(ref modal)) if modal.return_to_settings.is_some()
+        );
+        let events = self.controller.capture_current_as_profile(name.clone());
+        if profile_capture_failed(&events) {
+            self.apply_and_show(events, cx);
+            return;
+        }
+        if return_to_settings {
+            let Some(mut settings) = (match self.modal.as_mut() {
+                Some(Modal::SaveProfile(modal)) => modal.return_to_settings.take(),
+                _ => None,
+            }) else {
+                return;
+            };
             if let Some(profile) = self
                 .controller
                 .config()
                 .profiles
                 .iter()
-                .find(|profile| profile.name.eq_ignore_ascii_case(&profile_name))
+                .find(|profile| lumina_core::config::profile_names_equal(&profile.name, &name))
                 .cloned()
             {
                 upsert_profile(&mut settings.profiles, profile);
@@ -160,9 +167,20 @@ impl PlayerView {
             return;
         }
         self.close_modal(window, cx);
-        let events = self.controller.capture_current_as_profile(name);
         self.apply_and_show(events, cx);
     }
+}
+
+fn profile_capture_failed(events: &[lumina_core::ControllerEvent]) -> bool {
+    events.iter().any(|event| {
+        matches!(
+            event,
+            lumina_core::ControllerEvent::Osd(
+                lumina_core::OsdMessage::ProfileSaveFailed(_)
+                    | lumina_core::OsdMessage::ProfileNameEmpty
+            )
+        )
+    })
 }
 
 pub(crate) fn upsert_profile(
@@ -171,7 +189,7 @@ pub(crate) fn upsert_profile(
 ) {
     if let Some(existing) = profiles
         .iter_mut()
-        .find(|candidate| candidate.name.eq_ignore_ascii_case(&profile.name))
+        .find(|candidate| lumina_core::config::profile_names_equal(&candidate.name, &profile.name))
     {
         *existing = profile;
     } else {
@@ -202,5 +220,32 @@ mod tests {
         );
         assert_eq!(profiles.len(), 2);
         assert!(profiles.iter().any(|profile| profile.name == "Custom"));
+    }
+
+    #[test]
+    fn profile_draft_upsert_replaces_unicode_case_variants() {
+        let mut profiles = vec![lumina_core::PlaybackProfile::new(
+            "Änime",
+            Default::default(),
+            Default::default(),
+        )];
+        upsert_profile(
+            &mut profiles,
+            lumina_core::PlaybackProfile::new("änime", Default::default(), Default::default()),
+        );
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0].name, "änime");
+    }
+
+    #[test]
+    fn profile_capture_failure_is_not_treated_as_success() {
+        let failed = vec![lumina_core::ControllerEvent::Osd(
+            lumina_core::OsdMessage::ProfileSaveFailed("denied".into()),
+        )];
+        assert!(profile_capture_failed(&failed));
+        let saved = vec![lumina_core::ControllerEvent::Osd(
+            lumina_core::OsdMessage::ProfileSaved("Anime".into()),
+        )];
+        assert!(!profile_capture_failed(&saved));
     }
 }
