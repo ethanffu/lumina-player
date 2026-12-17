@@ -41,6 +41,32 @@ represented as `MediaSource` (`LocalPath` / `Uri` / `FileDescriptor`) and comman
 serializable DTOs, so future Windows/macOS/HarmonyOS NEXT ports implement `PlaybackBackend` and
 reuse the state machine, playlist, SQLite storage, metadata and configuration unchanged.
 
+Ownership boundaries, the shared-layer request flow and cross-platform interface contracts are
+recorded in [`docs/OWNERSHIP.md`](OWNERSHIP.md) (owner-approved 2026-12-17). In particular:
+
+- **Frame/thumbnail/probe contracts**: `FrameExchange`, `VideoFrame`, `PixelFormat`
+  (`lumina-backend-mpv/src/frame.rs`) and the thumbnail/probe request types
+  (`thumbnail.rs`, `video_probe.rs`) currently live in `lumina-backend-mpv` and are imported
+  directly by `lumina-ui`. Extracting them into `lumina-core` or a shared contract crate (or
+  bridging them) is a planned Compass-owned contract-extraction step so non-mpv backends such as
+  HarmonyOS `AVPlayer` can implement `PlaybackBackend`; they have not been moved yet.
+- **Path/URI normalization**: `lumina-core` is the single source of truth for `file://` encoding/
+  decoding (drive letters, UNC, verbatim prefixes). Normalizing Windows file URIs
+  (`encode_file_uri` currently emits `file://C:%5C...` rather than `file:///C:/...`, and
+  `lumina-platform::source_from_arg` only accepts local paths starting with `/`) is planned
+  Compass-owned core work with Rudder-provided Windows tests.
+- **Phase 4 renderer/hwdec baseline**: Windows and macOS start on the shared software renderer
+  with `hwdec=auto-safe`; EGL remains gated to Linux desktop. Explicit `D3d11va`/`VideoToolbox`/
+  OHOS capability modes and backend capability queries are later shared-contract items owned by
+  Compass.
+- **OHOS target `cfg` trap**: `aarch64-unknown-linux-ohos` reports `target_os = "linux"`,
+  `target_env = "ohos"` and `target_family = "unix"`. `#[cfg(target_os = "linux")]` is therefore
+  true on OHOS and `#[cfg(not(target_os = "linux"))]` stubs are not selected; shared Linux
+  desktop gates must exclude `target_env = "ohos"` (or exclude OHOS from desktop workspace
+  builds) and must not compile Linux desktop deps or `gpui_platform` Linux features for OHOS.
+  Current Linux-only modules/target deps in `lumina-platform` still use plain
+  `target_os = "linux"` gates pending Compass's C4-0 portability gating.
+
 ## Architecture notes
 
 ### Video presentation pipeline
@@ -168,5 +194,8 @@ reuse the state machine, playlist, SQLite storage, metadata and configuration un
 | **macOS** | reuse `lumina-ui` (GPUI Metal) | reuse `lumina-backend-mpv` (`hwdec=videotoolbox`) | `CVPixelBuffer` → `gpui::surface()` zero-copy | `MPNowPlayingInfoCenter` + `IOPMAssertion` + NSDistributedNotification | `.app` + `.dmg` (universal) |
 | **HarmonyOS NEXT** | native **ArkUI (ArkTS)** shell | system `AVPlayer` (or FFmpeg NDK) implementing `PlaybackBackend` | native `XComponent` surface zero-copy | `@ohos.multimedia.avsession` | `.hap` / `.app` (DevEco) |
 
-`lumina-core` is already free of desktop-only dependencies and ready to compile for
-`aarch64-unknown-linux-ohos`, exposing its DTO/state API through `ohos-rs` (NAPI) to ArkTS.
+`lumina-core` is already free of desktop-only dependencies and exposes its DTO/state API through
+`ohos-rs` (NAPI) to ArkTS for `aarch64-unknown-linux-ohos`. Because that target reports
+`target_os = "linux"` with `target_env = "ohos"`, shared Linux desktop code and target deps must
+gate on `not(target_env = "ohos")` (or OHOS must be excluded from desktop workspace builds)
+before cross-platform compilation; see [`docs/OWNERSHIP.md`](OWNERSHIP.md).
