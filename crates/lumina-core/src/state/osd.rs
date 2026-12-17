@@ -201,9 +201,13 @@ pub enum OsdMessage {
     },
     BookmarkLabelEmpty,
     BookmarkRenamed,
+    BookmarkUpdated,
+    BookmarkNoteUpdated,
     BookmarkDeleted,
     BookmarkAddFailed(String),
     BookmarkRenameFailed(String),
+    BookmarkUpdateFailed(String),
+    BookmarkNoteUpdateFailed(String),
     BookmarkDeleteFailed(String),
     BookmarkNotSegment,
     NoAbLoopOrSubtitleCue,
@@ -254,6 +258,16 @@ pub enum OsdMessage {
     PlaylistUpdateFailed(String),
     PlaylistEmpty,
     SmartPlaylistEmpty,
+    SmartPlaylistNameEmpty,
+    SmartPlaylistAlreadyExists(String),
+    SmartPlaylistInvalidLimit,
+    SmartPlaylistCreated(String),
+    SmartPlaylistUpdated(String),
+    SmartPlaylistCreateFailed(String),
+    SmartPlaylistUpdateFailed(String),
+    SmartPlaylistDeleted,
+    SmartPlaylistNotFound,
+    SmartPlaylistDeleteFailed(String),
     PlaylistItemNotFound,
     PlaylistLoaded,
     PlaylistRenamed(String),
@@ -496,10 +510,18 @@ impl OsdMessage {
             }
             Self::BookmarkLabelEmpty => "Bookmark label cannot be empty".to_string(),
             Self::BookmarkRenamed => "Bookmark renamed".to_string(),
+            Self::BookmarkUpdated => "Bookmark updated".to_string(),
+            Self::BookmarkNoteUpdated => "Bookmark note updated".to_string(),
             Self::BookmarkDeleted => "Bookmark deleted".to_string(),
             Self::BookmarkAddFailed(error) => format!("Failed to add bookmark: {error}"),
             Self::BookmarkRenameFailed(error) => {
                 format!("Failed to rename bookmark: {error}")
+            }
+            Self::BookmarkUpdateFailed(error) => {
+                format!("Failed to update bookmark: {error}")
+            }
+            Self::BookmarkNoteUpdateFailed(error) => {
+                format!("Failed to update bookmark note: {error}")
             }
             Self::BookmarkDeleteFailed(error) => {
                 format!("Failed to delete bookmark: {error}")
@@ -570,6 +592,26 @@ impl OsdMessage {
             }
             Self::PlaylistEmpty => "Playlist is empty".to_string(),
             Self::SmartPlaylistEmpty => "Smart playlist is empty".to_string(),
+            Self::SmartPlaylistNameEmpty => "Smart playlist name cannot be empty".to_string(),
+            Self::SmartPlaylistAlreadyExists(name) => {
+                format!("Smart playlist already exists: {name}")
+            }
+            Self::SmartPlaylistInvalidLimit => {
+                "Smart playlist limit must be between 1 and 500".to_string()
+            }
+            Self::SmartPlaylistCreated(name) => format!("Smart playlist created: {name}"),
+            Self::SmartPlaylistUpdated(name) => format!("Smart playlist updated: {name}"),
+            Self::SmartPlaylistCreateFailed(error) => {
+                format!("Failed to create smart playlist: {error}")
+            }
+            Self::SmartPlaylistUpdateFailed(error) => {
+                format!("Failed to update smart playlist: {error}")
+            }
+            Self::SmartPlaylistDeleted => "Smart playlist deleted".to_string(),
+            Self::SmartPlaylistNotFound => "Smart playlist not found".to_string(),
+            Self::SmartPlaylistDeleteFailed(error) => {
+                format!("Failed to delete smart playlist: {error}")
+            }
             Self::PlaylistItemNotFound => "Playlist item not found".to_string(),
             Self::PlaylistLoaded => "Loaded playlist".to_string(),
             Self::PlaylistRenamed(name) => format!("Renamed playlist to {name}"),

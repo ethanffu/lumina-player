@@ -28,6 +28,8 @@ hold_speed = 2.0            # temporary speed while Space is held, clamped 1.25.
 library_auto_watch = true   # auto-rescan watched library folders
 desktop_notifications = false
 
+# Profiles can also be created and edited from Settings → Playback; editing
+# conditions keeps the profile's existing overrides.
 [[profiles]]
 name = "Anime"
 
@@ -138,7 +140,7 @@ show_remaining_time = false        # HUD seek bar shows remaining time instead o
 [network]
 ytdl_enabled = true
 # ytdl_path = "/usr/bin/yt-dlp"
-ytdl_quality = "best"       # best | max1080p | max720p | max480p | audio_only
+ytdl_quality = "best"       # best | max1080p | max720p | max480p | audio_only; changing it reloads an active URI stream in place
 # proxy = "http://127.0.0.1:8080"
 # user_agent = "Lumina Player"
 # referrer = "https://example.com"
@@ -155,6 +157,13 @@ right_drag_gestures = true  # right-button drag brightness/volume/seek gestures
 
 [advanced.extra_mpv_options]
 # volume-max = "180"        # extra libmpv options (managed/blocklisted keys rejected)
+
+# In the Settings editor, `[network.headers]` and
+# `[advanced.extra_mpv_options]` use one `Name: Value` / `key = value` entry per
+# line. Legacy semicolon-separated input is still accepted when the next entry
+# is unambiguous: header names followed by `:` or mpv options shaped like
+# `name = value` outside quotes. Semicolons inside header values, quoted mpv
+# values, and (non-entry) unquoted mpv values are preserved.
 
 [keybindings]
 play_pause = "space"
@@ -179,7 +188,7 @@ directory, falling back to `$XDG_DATA_HOME/lumina-player/screenshots`; filenames
 and collision-free (`<title>-<timestamp>.<ext>`). Embedded audio artwork is cached under
 `$XDG_DATA_HOME/lumina-player/artwork-cache/` (64 most recent files) for MPRIS2 `mpris:artUrl`.
 
-`library.db` (schema v9) stores `playback_history` (resume position, preferred tracks, play
+`library.db` (schema v10) stores `playback_history` (resume position, preferred tracks, play
 count, watched state and accumulated `total_watch_secs`), `playlists` / `playlist_items` (saved
 queue and user playlists with CUE range boundaries), `bookmarks` (per-media timestamp bookmarks
 with optional segment ranges/notes), `library_folders` (`id`, `path` unique, `added_at`,
@@ -188,5 +197,12 @@ duration, nullable `video_width`/`video_height`, file size/modified fingerprints
 first-seen `added_at`, indexed by folder and `(media_kind, title)`), `library_folder_items`
 (many-to-many memberships for nested/overlapping roots, idempotently backfilled from older
 databases), `media_tags`, `favorites` (`uri` primary key, title, `media_kind`, `added_at`, indexed
-newest-first) and app state. Existing v1–v8 databases migrate automatically to v9 without data
-loss.
+newest-first), `custom_smart_playlists` and app state. `custom_smart_playlists` (added in v10 by
+the idempotent `ensure_custom_smart_playlists_table` migration) stores user-defined dynamic smart
+playlist rules: unique `name`, `media_kind` (`any`/`video`/`audio`), `search_query` matched
+case-insensitively against title/artist/album/URI with `%` and `_` escaped as literals,
+`watched` (`any`/`unwatched`/`watched` using the same 90%-progress predicate as the Library),
+nullable `min_play_count`, allowlisted `sort` (`recently_added`/`most_played`/`title`/`duration`),
+`item_limit` (`1..=500`, default `50`), and `created_at` / `updated_at` timestamps. Existing v1–v9
+databases migrate automatically to v10 without data loss; the v9 → v10 migration is purely
+additive and idempotent.

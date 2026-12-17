@@ -2263,6 +2263,123 @@ fn bookmarks_add_jump_rename_delete_and_reload_on_track_switch() {
 }
 
 #[test]
+fn bookmark_notes_update_clear_reject_unknown_and_export() {
+    let mut h = Harness::new(config());
+    let source = MediaSource::Uri("https://x/notes.mkv".into());
+    let uri = source.storage_uri();
+    h.controller.load_playlist_and_play(vec![source], 0);
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "notes.mkv",
+            100.0,
+            true,
+        )));
+    h.controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 10.0,
+            duration: 100.0,
+        });
+    let _ = h.drain_commands();
+
+    h.controller.set_ab_loop(Some(10.0), Some(20.0));
+    h.controller.add_segment_bookmark(Some("  Drill  ".into()));
+    let bookmark = h.controller.snapshot().bookmarks[0].clone();
+    assert_eq!(bookmark.label, "Drill");
+    assert_eq!(bookmark.note, "");
+    let id = bookmark.id;
+
+    // Updating a note refreshes the snapshot, persists to SQLite and reaches exports.
+    let events = h.controller.set_bookmark_note(id, "  First note  ");
+    assert!(events.contains(&ControllerEvent::StateChanged));
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, ControllerEvent::Osd(OsdMessage::BookmarkNoteUpdated)))
+    );
+    assert_eq!(h.controller.snapshot().bookmarks[0].note, "First note");
+    assert_eq!(
+        h.controller.db().list_bookmarks(&uri).unwrap()[0].note,
+        "First note"
+    );
+    for format in crate::BookmarkExportFormat::ALL {
+        let exported = crate::export_bookmarks(format, "Notes", &h.controller.snapshot().bookmarks);
+        assert!(
+            exported.contains("First note"),
+            "{format:?} export missing updated note: {exported}"
+        );
+    }
+
+    // Clearing a note stores an empty string and removes it from exports.
+    let events = h.controller.set_bookmark_note(id, "   ");
+    assert!(events.contains(&ControllerEvent::StateChanged));
+    assert_eq!(h.controller.snapshot().bookmarks[0].note, "");
+    assert_eq!(h.controller.db().list_bookmarks(&uri).unwrap()[0].note, "");
+    for format in crate::BookmarkExportFormat::ALL {
+        let exported = crate::export_bookmarks(format, "Notes", &h.controller.snapshot().bookmarks);
+        assert!(
+            !exported.contains("First note"),
+            "{format:?} export kept cleared note: {exported}"
+        );
+    }
+
+    // The modal save path updates label and note together.
+    let events = h
+        .controller
+        .update_bookmark(id, "  Drill 2  ", "  Second note  ");
+    assert!(events.contains(&ControllerEvent::StateChanged));
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, ControllerEvent::Osd(OsdMessage::BookmarkUpdated)))
+    );
+    let saved = h.controller.db().list_bookmarks(&uri).unwrap()[0].clone();
+    assert_eq!(saved.label, "Drill 2");
+    assert_eq!(saved.note, "Second note");
+    assert_eq!(h.controller.snapshot().bookmarks[0], saved);
+    for format in crate::BookmarkExportFormat::ALL {
+        let exported = crate::export_bookmarks(format, "Notes", &h.controller.snapshot().bookmarks);
+        assert!(exported.contains("Drill 2"));
+        assert!(exported.contains("Second note"));
+    }
+
+    // Empty labels are rejected without partially changing label or note.
+    let before = h.controller.snapshot().bookmarks[0].clone();
+    let events = h.controller.update_bookmark(id, "   ", "Should not save");
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, ControllerEvent::Osd(OsdMessage::BookmarkLabelEmpty)))
+    );
+    assert_eq!(h.controller.snapshot().bookmarks[0], before);
+    assert_eq!(h.controller.db().list_bookmarks(&uri).unwrap()[0], before);
+
+    // Unknown ids return a localized OSD error without changing state.
+    let events = h.controller.set_bookmark_note(9999, "Ghost note");
+    assert_eq!(
+        events,
+        vec![ControllerEvent::Osd(OsdMessage::BookmarkNotFound)]
+    );
+    let events = h.controller.update_bookmark(9999, "Ghost", "Ghost note");
+    assert_eq!(
+        events,
+        vec![ControllerEvent::Osd(OsdMessage::BookmarkNotFound)]
+    );
+    assert_eq!(h.controller.snapshot().bookmarks[0], before);
+    assert!(
+        h.controller
+            .db()
+            .set_bookmark_note(9999, "Ghost note")
+            .is_err()
+    );
+    assert!(
+        h.controller
+            .db()
+            .update_bookmark(9999, "Ghost", "Ghost note")
+            .is_err()
+    );
+}
+
+#[test]
 fn screenshot_controller_and_events() {
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = config();
@@ -9533,6 +9650,256 @@ fn set_stream_quality_without_active_uri_only_updates_backend_network() {
 }
 
 #[test]
+fn update_config_ytdl_quality_change_reloads_active_uri_at_position() {
+    let mut h = Harness::new(config());
+    let source = MediaSource::Uri("https://example.com/live.m3u8".into());
+    h.controller.load_playlist_and_play(vec![source.clone()], 0);
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(MediaMetadata {
+            title: "Live Stream".into(),
+            artist: Some("Old Artist".into()),
+            album: Some("Old Album".into()),
+            duration_secs: 120.0,
+            has_video: true,
+            has_audio: true,
+            ..MediaMetadata::default()
+        }));
+    h.controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 37.5,
+            duration: 120.0,
+        });
+    let _ = h.drain_commands();
+
+    let mut next = h.controller.config().clone();
+    next.network.ytdl_quality = crate::StreamQuality::Max720p;
+    let events = h.controller.update_config(next).unwrap();
+    assert!(events.contains(&ControllerEvent::StateChanged));
+    assert!(events.contains(&ControllerEvent::PlaylistChanged));
+    assert!(events.iter().any(
+        |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("Settings"))
+    ));
+    assert_eq!(
+        h.controller.config().network.ytdl_quality,
+        crate::StreamQuality::Max720p
+    );
+
+    let commands = h.drain_commands();
+    assert_eq!(
+        commands,
+        vec![
+            PlaybackCommand::UpdateNetworkConfig(h.controller.config().network.clone()),
+            PlaybackCommand::Load {
+                source,
+                start_position_secs: Some(37.5),
+            },
+        ]
+    );
+    assert_eq!(h.controller.snapshot().status, PlaybackStatus::Loading);
+    assert_eq!(h.controller.snapshot().position, 37.5);
+    assert!(h.controller.snapshot().metadata.is_none());
+
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "Reloaded Stream",
+            120.0,
+            true,
+        )));
+    assert_eq!(h.controller.snapshot().status, PlaybackStatus::Playing);
+    assert_eq!(h.controller.snapshot().position, 37.5);
+    let metadata = h.controller.snapshot().metadata.as_ref().unwrap();
+    assert_eq!(metadata.artist, None);
+    assert_eq!(metadata.album, None);
+}
+
+#[test]
+fn update_config_ytdl_quality_paused_cue_reload_preserves_pause_title_range_and_clears_metadata() {
+    let source = MediaSource::Uri("https://x/cue-album.flac".into());
+    let item = PlaylistItem {
+        source: source.clone(),
+        title: "Track Two".into(),
+        duration_secs: Some(60.0),
+        start_secs: Some(60.0),
+        end_secs: Some(120.0),
+    };
+    let mut h = Harness::new(config());
+    h.controller.open_resolved_items(vec![item], false);
+    let _ = h.drain_commands();
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(MediaMetadata {
+            title: "Full Album".into(),
+            artist: Some("Album Artist".into()),
+            album: Some("Album".into()),
+            duration_secs: 240.0,
+            has_audio: true,
+            ..MediaMetadata::default()
+        }));
+    h.controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 75.0,
+            duration: 240.0,
+        });
+    h.controller.pause();
+    let _ = h.drain_commands();
+
+    let mut next = h.controller.config().clone();
+    next.network.ytdl_quality = crate::StreamQuality::Max1080p;
+    h.controller.update_config(next).unwrap();
+    assert_eq!(h.controller.snapshot().title, "Track Two");
+    assert_eq!(h.controller.snapshot().track_range_start, Some(60.0));
+    assert_eq!(h.controller.snapshot().track_range_end, Some(120.0));
+    assert_eq!(h.controller.snapshot().position, 75.0);
+    assert_eq!(h.controller.snapshot().status, PlaybackStatus::Paused);
+    assert!(h.controller.snapshot().metadata.is_none());
+
+    let commands = h.drain_commands();
+    assert_eq!(
+        commands,
+        vec![
+            PlaybackCommand::UpdateNetworkConfig(h.controller.config().network.clone()),
+            PlaybackCommand::Load {
+                source,
+                start_position_secs: Some(75.0),
+            },
+            PlaybackCommand::Pause,
+        ]
+    );
+
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "Full Album",
+            240.0,
+            false,
+        )));
+    assert_eq!(h.controller.snapshot().title, "Track Two");
+    assert_eq!(h.controller.snapshot().status, PlaybackStatus::Paused);
+    assert_eq!(h.controller.snapshot().position, 75.0);
+    assert_eq!(h.controller.snapshot().display_position(), 15.0);
+    assert_eq!(h.controller.snapshot().track_range_start, Some(60.0));
+    assert_eq!(h.controller.snapshot().track_range_end, Some(120.0));
+    let metadata = h.controller.snapshot().metadata.as_ref().unwrap();
+    assert_eq!(metadata.artist, None);
+    assert_eq!(metadata.album, None);
+}
+
+#[test]
+fn update_config_ytdl_quality_change_skips_reload_for_local_stopped_idle_and_other_network_fields()
+{
+    // Local files never reload on a stream-quality change.
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let media = media_file(dir.path(), "movie.mp4");
+        let mut h = Harness::new(config());
+        h.controller
+            .load_playlist_and_play(vec![MediaSource::LocalPath(media)], 0);
+        h.controller
+            .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+                "movie.mp4",
+                120.0,
+                true,
+            )));
+        h.controller
+            .handle_backend_event(PlaybackEvent::PositionChanged {
+                position: 20.0,
+                duration: 120.0,
+            });
+        let _ = h.drain_commands();
+
+        let mut next = h.controller.config().clone();
+        next.network.ytdl_quality = crate::StreamQuality::Max720p;
+        h.controller.update_config(next).unwrap();
+        assert_eq!(
+            h.drain_commands(),
+            vec![PlaybackCommand::UpdateNetworkConfig(
+                h.controller.config().network.clone()
+            )]
+        );
+        assert_eq!(h.controller.snapshot().status, PlaybackStatus::Playing);
+    }
+
+    // Stopped URI streams only receive the updated network config.
+    {
+        let mut h = Harness::new(config());
+        h.controller.load_playlist_and_play(
+            vec![MediaSource::Uri("https://example.com/live.m3u8".into())],
+            0,
+        );
+        let _ = h.drain_commands();
+        h.controller
+            .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+                "Live Stream",
+                120.0,
+                true,
+            )));
+        h.controller
+            .handle_backend_event(PlaybackEvent::PositionChanged {
+                position: 30.0,
+                duration: 120.0,
+            });
+        h.controller.stop();
+        let _ = h.drain_commands();
+        assert_eq!(h.controller.snapshot().status, PlaybackStatus::Stopped);
+
+        let mut next = h.controller.config().clone();
+        next.network.ytdl_quality = crate::StreamQuality::Max480p;
+        h.controller.update_config(next).unwrap();
+        assert_eq!(
+            h.drain_commands(),
+            vec![PlaybackCommand::UpdateNetworkConfig(
+                h.controller.config().network.clone()
+            )]
+        );
+    }
+
+    // Idle controllers have nothing to reload.
+    {
+        let mut h = Harness::new(config());
+        let mut next = h.controller.config().clone();
+        next.network.ytdl_quality = crate::StreamQuality::AudioOnly;
+        h.controller.update_config(next).unwrap();
+        assert_eq!(
+            h.drain_commands(),
+            vec![PlaybackCommand::UpdateNetworkConfig(
+                h.controller.config().network.clone()
+            )]
+        );
+    }
+
+    // Changing unrelated network fields leaves the active stream playing.
+    {
+        let mut h = Harness::new(config());
+        let source = MediaSource::Uri("https://example.com/live.m3u8".into());
+        h.controller.load_playlist_and_play(vec![source], 0);
+        h.controller
+            .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+                "Live Stream",
+                120.0,
+                true,
+            )));
+        h.controller
+            .handle_backend_event(PlaybackEvent::PositionChanged {
+                position: 30.0,
+                duration: 120.0,
+            });
+        let _ = h.drain_commands();
+
+        let mut next = h.controller.config().clone();
+        next.network.cache_max_mib = 128;
+        h.controller.update_config(next).unwrap();
+        assert_eq!(
+            h.drain_commands(),
+            vec![PlaybackCommand::UpdateNetworkConfig(
+                h.controller.config().network.clone()
+            )]
+        );
+        assert_eq!(h.controller.snapshot().status, PlaybackStatus::Playing);
+        assert_eq!(h.controller.snapshot().position, 30.0);
+        assert!(h.controller.snapshot().metadata.is_some());
+    }
+}
+
+#[test]
 fn metadata_updated_live_icy_title_static_fallback_and_clear() {
     let mut h = Harness::new(config());
     let source = MediaSource::Uri("https://stream.example/radio".into());
@@ -9592,4 +9959,252 @@ fn metadata_updated_live_icy_title_static_fallback_and_clear() {
     assert_eq!(metadata.title, "Live Song B");
     assert_eq!(metadata.artist, None);
     assert_eq!(metadata.album, None);
+}
+
+#[test]
+fn custom_smart_playlist_controller_crud_play_and_enqueue() {
+    let db = LibraryDb::open_in_memory().unwrap();
+    let folder = db.add_library_folder("/smart/custom").unwrap();
+    let items = vec![
+        ScannedMediaItem {
+            uri: "https://example.com/custom/keep-1.mp4".into(),
+            title: "Keep One".into(),
+            artist: Some("Artist".into()),
+            album: Some("Album".into()),
+            media_kind: MediaKind::Video,
+            duration_secs: Some(60.0),
+            file_size: None,
+            modified_at: None,
+        },
+        ScannedMediaItem {
+            uri: "https://example.com/custom/keep-2.mp4".into(),
+            title: "Keep Two".into(),
+            artist: Some("Artist".into()),
+            album: Some("Album".into()),
+            media_kind: MediaKind::Video,
+            duration_secs: Some(90.0),
+            file_size: None,
+            modified_at: None,
+        },
+        ScannedMediaItem {
+            uri: "https://example.com/custom/skip.mp4".into(),
+            title: "Skip Me".into(),
+            artist: Some("Other".into()),
+            album: Some("Other".into()),
+            media_kind: MediaKind::Video,
+            duration_secs: Some(30.0),
+            file_size: None,
+            modified_at: None,
+        },
+    ];
+    db.sync_folder_items(folder.id, &items).unwrap();
+    let mut h = Harness::with_db(db, config());
+
+    let draft = CustomSmartPlaylistDraft {
+        name: "Keep Videos".into(),
+        media_kind: SmartPlaylistMediaKind::Video,
+        query: "keep".into(),
+        watched: SmartPlaylistWatched::Any,
+        min_play_count: None,
+        sort: SmartPlaylistSort::Title,
+        limit: 50,
+    };
+    let events = h.controller.create_custom_smart_playlist(&draft);
+    assert!(events.contains(&ControllerEvent::SavedPlaylistsChanged));
+    assert!(
+        events.contains(&ControllerEvent::Osd(OsdMessage::SmartPlaylistCreated(
+            "Keep Videos".into()
+        )))
+    );
+    let rules = h.controller.custom_smart_playlists();
+    assert_eq!(rules.len(), 1);
+    let id = rules[0].id;
+    assert_eq!(
+        h.controller
+            .custom_smart_playlist_items(id)
+            .into_iter()
+            .map(|item| item.title)
+            .collect::<Vec<_>>(),
+        vec!["Keep One", "Keep Two"]
+    );
+
+    // Duplicate, empty-name and invalid-limit inputs emit localized OSDs.
+    let events = h.controller.create_custom_smart_playlist(&draft);
+    assert_eq!(
+        events,
+        vec![ControllerEvent::Osd(
+            OsdMessage::SmartPlaylistAlreadyExists("Keep Videos".into())
+        )]
+    );
+    let empty_name = CustomSmartPlaylistDraft {
+        name: "   ".into(),
+        ..draft.clone()
+    };
+    assert_eq!(
+        h.controller.create_custom_smart_playlist(&empty_name),
+        vec![ControllerEvent::Osd(OsdMessage::SmartPlaylistNameEmpty)]
+    );
+    for limit in [0, 501] {
+        let bad_limit = CustomSmartPlaylistDraft {
+            name: "Bad Limit".into(),
+            limit,
+            ..draft.clone()
+        };
+        assert_eq!(
+            h.controller.create_custom_smart_playlist(&bad_limit),
+            vec![ControllerEvent::Osd(OsdMessage::SmartPlaylistInvalidLimit)]
+        );
+        assert_eq!(
+            h.controller.update_custom_smart_playlist(id, &bad_limit),
+            vec![ControllerEvent::Osd(OsdMessage::SmartPlaylistInvalidLimit)]
+        );
+    }
+    assert_eq!(h.controller.custom_smart_playlists().len(), 1);
+
+    // Play All replaces the queue and starts the first item.
+    let _ = h.drain_commands();
+    let events = h.controller.play_custom_smart_playlist(id);
+    assert!(events.contains(&ControllerEvent::PlaylistChanged));
+    assert_eq!(h.controller.playlist().len(), 2);
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::Load {
+            source: MediaSource::Uri("https://example.com/custom/keep-1.mp4".into()),
+            start_position_secs: None,
+        })
+    );
+
+    // Enqueue appends the matching items to the current queue.
+    let events = h.controller.enqueue_custom_smart_playlist(id);
+    assert!(events.contains(&ControllerEvent::PlaylistChanged));
+    assert_eq!(h.controller.playlist().len(), 4);
+
+    // Update persists the new rule and emits the sidebar refresh event.
+    let updated_draft = CustomSmartPlaylistDraft {
+        name: "Keep Two".into(),
+        media_kind: SmartPlaylistMediaKind::Video,
+        query: "two".into(),
+        watched: SmartPlaylistWatched::Any,
+        min_play_count: Some(0),
+        sort: SmartPlaylistSort::Duration,
+        limit: 1,
+    };
+    let events = h
+        .controller
+        .update_custom_smart_playlist(id, &updated_draft);
+    assert!(events.contains(&ControllerEvent::SavedPlaylistsChanged));
+    assert!(
+        events.contains(&ControllerEvent::Osd(OsdMessage::SmartPlaylistUpdated(
+            "Keep Two".into()
+        )))
+    );
+    let rules = h.controller.custom_smart_playlists();
+    assert_eq!(rules[0].name, "Keep Two");
+    assert_eq!(rules[0].min_play_count, Some(0));
+    assert_eq!(
+        h.controller
+            .custom_smart_playlist_items(id)
+            .into_iter()
+            .map(|item| item.title)
+            .collect::<Vec<_>>(),
+        vec!["Keep Two"]
+    );
+
+    // Duplicate names and missing ids are reported without mutating rules.
+    let other = CustomSmartPlaylistDraft {
+        name: "Other Rule".into(),
+        ..updated_draft.clone()
+    };
+    assert!(
+        h.controller
+            .create_custom_smart_playlist(&other)
+            .contains(&ControllerEvent::SavedPlaylistsChanged)
+    );
+    assert_eq!(
+        h.controller.update_custom_smart_playlist(id, &other),
+        vec![ControllerEvent::Osd(
+            OsdMessage::SmartPlaylistAlreadyExists("Other Rule".into())
+        )]
+    );
+    let missing = CustomSmartPlaylistDraft {
+        name: "Missing Rule".into(),
+        ..updated_draft.clone()
+    };
+    assert_eq!(
+        h.controller.update_custom_smart_playlist(9_999, &missing),
+        vec![ControllerEvent::Osd(OsdMessage::SmartPlaylistNotFound)]
+    );
+    let blank_update = CustomSmartPlaylistDraft {
+        name: " ".into(),
+        ..updated_draft.clone()
+    };
+    assert_eq!(
+        h.controller.update_custom_smart_playlist(id, &blank_update),
+        vec![ControllerEvent::Osd(OsdMessage::SmartPlaylistNameEmpty)]
+    );
+
+    // Updated rule Play All / Enqueue starts at Keep Two.
+    let _ = h.drain_commands();
+    let events = h.controller.play_custom_smart_playlist(id);
+    assert!(events.contains(&ControllerEvent::PlaylistChanged));
+    assert_eq!(h.controller.playlist().len(), 1);
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::Load {
+            source: MediaSource::Uri("https://example.com/custom/keep-2.mp4".into()),
+            start_position_secs: None,
+        })
+    );
+    let events = h.controller.enqueue_custom_smart_playlist(id);
+    assert!(events.contains(&ControllerEvent::PlaylistChanged));
+    assert_eq!(h.controller.playlist().len(), 2);
+
+    // Empty matches and unknown ids return the structured empty OSD without
+    // changing the queue.
+    let empty = CustomSmartPlaylistDraft {
+        name: "Empty Rule".into(),
+        query: "no-such-match".into(),
+        ..updated_draft.clone()
+    };
+    let events = h.controller.create_custom_smart_playlist(&empty);
+    assert!(events.contains(&ControllerEvent::SavedPlaylistsChanged));
+    let empty_id = h
+        .controller
+        .custom_smart_playlists()
+        .into_iter()
+        .find(|rule| rule.name == "Empty Rule")
+        .unwrap()
+        .id;
+    assert_eq!(
+        h.controller.play_custom_smart_playlist(empty_id),
+        vec![ControllerEvent::Osd(OsdMessage::SmartPlaylistEmpty)]
+    );
+    assert_eq!(
+        h.controller.enqueue_custom_smart_playlist(empty_id),
+        vec![ControllerEvent::Osd(OsdMessage::SmartPlaylistEmpty)]
+    );
+    assert_eq!(
+        h.controller.play_custom_smart_playlist(9_999),
+        vec![ControllerEvent::Osd(OsdMessage::SmartPlaylistEmpty)]
+    );
+    assert_eq!(h.controller.playlist().len(), 2);
+
+    // Delete refreshes the sidebar, rejects repeat deletions and removes rule.
+    let events = h.controller.delete_custom_smart_playlist(id);
+    assert!(events.contains(&ControllerEvent::SavedPlaylistsChanged));
+    assert!(events.contains(&ControllerEvent::Osd(OsdMessage::SmartPlaylistDeleted)));
+    assert_eq!(
+        h.controller.delete_custom_smart_playlist(id),
+        vec![ControllerEvent::Osd(OsdMessage::SmartPlaylistNotFound)]
+    );
+    assert_eq!(
+        h.controller.play_custom_smart_playlist(id),
+        vec![ControllerEvent::Osd(OsdMessage::SmartPlaylistEmpty)]
+    );
+    assert!(
+        h.controller
+            .custom_smart_playlists()
+            .iter()
+            .all(|rule| rule.id != id)
+    );
 }

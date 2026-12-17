@@ -1416,6 +1416,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                         bookmark.label.clone()
                     };
                     let rename_label = bookmark.label.clone();
+                    let edit_note = bookmark.note.clone();
                     rows.push(
                         div()
                             .id(("bookmark-row", index))
@@ -1503,6 +1504,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                                             this.open_bookmark_label_modal(
                                                 id,
                                                 rename_label.clone(),
+                                                edit_note.clone(),
                                                 window,
                                                 cx,
                                             );
