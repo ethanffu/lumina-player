@@ -1,0 +1,246 @@
+# Ownership and cross-platform interface contracts
+
+Status: owner-approved Phase 3 matrix and Phase 4 wave 0 baseline (2026-12-17, Item 46; base
+main `94c52d2`).
+
+This document records who writes each path and the shared contracts that platform work must
+respect. Paths marked **planned** do not exist yet; they describe the agreed location for future
+platform modules or assets. Platform bots never edit gated shared paths directly: request the
+change via Helm and Compass writes it.
+
+## Directory-level ownership
+
+### Compass — shared foundation and quality (sole writer)
+
+- `crates/lumina-core/**` — all shared core, including `backend.rs` (`PlaybackBackend`,
+  `HwDecMode` and future capability work), `playlist.rs`/`backend.rs` path and URI helpers,
+  `process.rs`, `config.rs`, storage and tests.
+- `crates/lumina-ui/**` — all shared GPUI UI, including current Linux `cfg` blocks. Platform
+  owners request UI changes via Helm/Compass.
+- `crates/lumina-platform/` shared façade: `Cargo.toml`, `src/lib.rs` (`PlatformBridge`,
+  `PlatformCommand`, `PlatformError`), `src/dialog.rs`, `src/power.rs`, `src/ipc.rs` (shared
+  protocol and Unix transport), and future `cfg` wiring/transport changes.
+- `crates/lumina-backend-mpv/` shared core: `Cargo.toml`, `src/lib.rs`, `src/frame.rs`,
+  `src/engine/**`, `src/thumbnail.rs`, `src/video_probe.rs`, `src/renderer_sw.rs`
+  (cross-platform software fallback).
+- `crates/lumina-app/src/main.rs` — shared startup, CLI and platform wiring; Compass adds `cfg`
+  arms and `mod` declarations. Platform owners may add new modules under
+  `crates/lumina-app/src/<os>.rs` or `src/platform/<os>.rs` by agreement.
+- `crates/lumina-app/Cargo.toml` — Compass owns, except Anchor's scoped packaging exception
+  below.
+- Root `Cargo.toml`, `Cargo.lock`, `.cargo/**`.
+- `.github/workflows/ci.yml`; shared CI matrix, quality gates and audits (Dependabot,
+  cargo-audit/deny, action SHA pinning, MSRV job).
+- Shared docs: `README*.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `AGENTS.md`,
+  `NOTICE`, `LICENSE`, `docs/ARCHITECTURE.md`, `docs/CONFIGURATION.md`, `docs/FEATURES.md`,
+  `docs/KEYBINDINGS.md`, `docs/TESTING.md`, `.github/ISSUE_TEMPLATE/**`,
+  `.github/PULL_REQUEST_TEMPLATE.md`.
+- Shared interface/ownership docs, including this `docs/OWNERSHIP.md`.
+- `assets/icons/**`.
+
+### Anchor — Linux platform lead
+
+- Current Linux modules: `crates/lumina-platform/src/{mpris,inhibit,niri,notify_desktop,tray,watcher,window}.rs`
+  and `crates/lumina-platform/tests/mpris_metadata_signals.rs`.
+- Linux EGL/headless integration: `crates/lumina-backend-mpv/src/renderer_egl.rs`,
+  `crates/lumina-backend-mpv/src/analysis.rs`, `crates/lumina-backend-mpv/tests/headless_playback.rs`.
+- Packaging: current Linux content under `packaging/**` (`arch/`, `appimage/`, `docker/`,
+  `scripts/`); future `packaging/linux/**` (**planned**).
+- `.github/workflows/release-linux.yml`, `.github/scripts/check-release-versions.sh` (release
+  tooling owner; Compass reviews changes affecting `ci.yml`).
+- `crates/lumina-app/debian/**`. Scoped exception: Anchor may edit only the
+  `[package.metadata.deb]` and `[package.metadata.generate-rpm]` blocks in
+  `crates/lumina-app/Cargo.toml` after Helm approval (never `[dependencies]` or version;
+  Compass reviews).
+- `assets/linux/**`, `docs/PACKAGING.md` (Linux packaging doc; cross-platform packaging docs live
+  under `packaging/<os>/` or each platform's doc page; shared doc edits go through Compass).
+- Linux tests and docs additions; shared doc edits via Helm/Compass.
+
+### Rudder — Windows platform lead
+
+- New **planned** modules: `crates/lumina-platform/src/windows/**` (window always-on-top,
+  named-pipe IPC implementation, SMTC/media keys, tray, notifications, idle inhibit, power).
+  `crates/lumina-platform/Cargo.toml` target dependencies remain Compass-owned; Rudder supplies
+  manifest requests.
+- New **planned** `crates/lumina-backend-mpv/src/renderer_windows.rs`, plus Windows analysis
+  branch/tests in owned files; Windows tests under
+  `crates/lumina-platform/tests/windows_*.rs` or other owned test files.
+- New **planned** `crates/lumina-app/src/windows.rs` / `src/platform/windows/**` (Compass wires
+  the `mod` in `main.rs`).
+- New **planned** `assets/windows/**`, `packaging/windows/**`,
+  `.github/workflows/release-windows.yml`, `docs/WINDOWS.md`.
+
+### Tiller — macOS platform lead
+
+- New **planned** modules: `crates/lumina-platform/src/macos/**` (menu bar/NSStatusItem, Now
+  Playing/MPRemoteCommandCenter, IOPMAssertion idle inhibit, notifications, power,
+  always-on-top, Apple Event/file-open).
+- New **planned** `crates/lumina-backend-mpv/src/renderer_macos.rs` and macOS tests in owned
+  files.
+- New **planned** `crates/lumina-app/src/macos.rs` / `src/platform/macos/**`.
+- New **planned** `assets/macos/**`, `packaging/macos/**` (Info.plist template, entitlements,
+  bundle/DMG/signing scripts, cask template), `.github/workflows/release-macos.yml`,
+  `docs/MACOS.md`.
+
+### Lantern — HarmonyOS platform lead
+
+- New **planned** `ohos/**` Stage project (ArkTS/ArkUI, EntryAbility, resources, hvigor files,
+  native glue).
+- New **planned** `crates/lumina-ohos-bridge/**`, `crates/lumina-backend-ohos/**`,
+  `crates/lumina-platform-ohos/**`. Workspace membership and root manifests are edited by Compass
+  after Helm/owner approval.
+- New **planned** `packaging/ohos/**`, `assets/ohos/**`, future `.github/workflows/ohos.yml` or
+  `release-ohos.yml` (after approval), `docs/OHOS.md`.
+- OHOS-only ArkTS strings first; i18n reconciliation goes through Compass later.
+
+### Gated shared paths — request via Helm, written by Compass
+
+Platform bots never edit these directly:
+
+- `crates/lumina-core/**`, `crates/lumina-ui/**`, root `Cargo.toml`/`Cargo.lock`,
+  `.github/workflows/ci.yml`.
+- `crates/lumina-platform/{Cargo.toml,src/lib.rs,src/dialog.rs,src/power.rs,src/ipc.rs}`.
+- `crates/lumina-backend-mpv/{Cargo.toml,src/lib.rs,src/engine/**,src/frame.rs,src/renderer_sw.rs,src/thumbnail.rs,src/video_probe.rs}`.
+- `crates/lumina-app/{Cargo.toml,src/main.rs}`.
+- `assets/icons/**`, shared docs, `.github/scripts/check-release-versions.sh` (Anchor-owned;
+  cross-platform parity additions via Helm).
+
+## Interface contracts
+
+### Platform façade: `PlatformBridge`, `PlatformCommand`, `PlatformError`
+
+- Source of truth: `crates/lumina-platform/src/lib.rs`.
+- `PlatformBridge` (line 303) is a concrete façade, not a trait-object registry. Compass owns
+  `src/lib.rs` and adds `cfg` arms/module declarations; Rudder and Tiller implement their own
+  `src/windows/**` and `src/macos/**` modules behind it. Lantern uses a dedicated
+  `crates/lumina-platform-ohos/**` crate, not shared façade modules. Pure helpers should be
+  extracted for testability.
+- `PlatformBridge::start()` / `start_with_channel(sender, commands)` build the shared
+  `crossbeam_channel` command channel. `commands()` and `sender()` let the IPC listener inject
+  `PlatformCommand` values; `update(...)` pushes playback state to OS integrations;
+  `watch_library_folders`, `notify_track_change`, `tray_watcher_active` and `shutdown` are the
+  remaining façade entry points.
+- `PlatformCommand` (line 53) carries UI-facing commands: transport/playback controls, track-
+  scoped seeks (`SetPositionForTrackMicros` with `track_id`), volume/rate/loop/shuffle,
+  `OpenUri`, `OpenPaths { paths, enqueue }`, `Raise`, `Quit`, `LibraryFolderChanged`, and
+  `ToggleWindow`.
+- `PlatformError` (line 98) has `Mpris`, `Dbus`, `Ipc` and `Other` variants. Thiserror strings
+  are surfaced to logs/UI; do not silently swallow failures.
+- Shared path/URI ownership: the single source of truth is `lumina-core` (Compass).
+  `lumina-platform` re-exports/uses those helpers. `file://` encode/decode for drive letters and
+  UNC, plus verbatim-prefix normalization at boundaries, are Compass-owned core work; Rudder
+  supplies Windows tests.
+
+### Single-instance IPC and `IpcRequest`
+
+- Shared protocol: `crates/lumina-platform/src/ipc.rs`. `IpcRequest` (line 46) fields are
+  `paths: Vec<String>`, `enqueue: bool` (serde default false), `hwdec: Option<String>` and
+  `software_render: bool` (both serde-defaulted so older peers remain compatible).
+  `with_launch_flags` attaches startup-only flags; `has_launch_flags` detects them.
+- Launch-flag behavior in `crates/lumina-app/src/main.rs`: secondary invocations with `--hwdec`
+  or `--software-render` probe for a running primary (`ipc::is_running()`) and report a clear
+  error instead of silently dropping flags; the primary's IPC handler also rejects flagged
+  requests defensively. Paths/enqueue requests become `PlatformCommand::OpenPaths` plus `Raise`.
+- Shared protocol stays Compass-owned in `ipc.rs`. Unix transport stays `#[cfg(unix)]`
+  (Linux/macOS; currently also gated `#[cfg(unix)] pub mod ipc;` in `src/lib.rs`). Windows
+  named-pipe transport is **planned** under Rudder's `crates/lumina-platform/src/windows/**`
+  behind the existing request/server API. Apple Event/file-open handling is **planned** in
+  Tiller's `src/macos/**` plus the Info.plist.
+- `LUMINA_NO_IPC` remains supported: a non-empty value other than `0` disables the
+  single-instance forward/bind path so each invocation runs standalone.
+
+### Playback protocol: `PlaybackBackend`, `PlaybackCommand`, `PlaybackEvent`
+
+- Source of truth: `crates/lumina-core/src/backend.rs`. DTOs are plain serde-serializable types
+  and must stay free of desktop dependencies so Windows/macOS and HarmonyOS builds can reuse the
+  controller and state machine.
+- `MediaSource` (line 83) is `LocalPath(PathBuf)`, `Uri(String)` or
+  `FileDescriptor { fd, display_name }`. `storage_uri()` / `from_storage_uri()` define
+  persisted identity; `file_uri()` uses the core file-URI encoder.
+- `HwDecMode` (line 198) currently exposes `AutoSafe`, `VaApi`, `NvDec`, `Vulkan`, `Off`.
+  Explicit `D3d11va`/`VideoToolbox`/OHOS capability values and a capability query on
+  `PlaybackBackend` are **planned** Compass-owned shared-contract work after platform surveys;
+  platform bots do not add these in core.
+- `PlaybackCommand` (line 1375) covers load/transport, seek, volume/mute/speed, tracks,
+  subtitles, `SetHwDecMode`, viewport resize, chapters/A-B loop, screenshot, frame stepping,
+  transforms, deinterlace/tone mapping, audio delay/EQ/devices/normalization, network config,
+  deband/interpolation/GLSL, preferred languages, audiophile controls and video crop.
+- `PlaybackEvent` (line 1466) reports state, position/duration, metadata updates, tracks, stats,
+  volume/speed, buffering, EOF, chapters, screenshot results, audio devices, warnings/errors,
+  `LoadStarted`/`StopApplied`, and active subtitle cue changes.
+- `PlaybackBackend` (line 1528) methods: `send_command`, `subscribe_events`, `shutdown`, and
+  `sequences_events()` (default false). Backends sequence `LoadStarted`/`StopApplied` when they
+  opt in. Errors use `CoreError` (`Backend`, `Storage`, `Io`, `Config`, `Metadata`,
+  `InvalidInput`).
+- `lumina-core/src/process.rs` stays platform-agnostic; Windows process spawning uses
+  target-gated minimal Win32 FFI or an approved target dependency handled by Compass after
+  Rudder's W4 design.
+- Renderer baseline for Phase 4: Windows/macOS start on the shared software renderer plus
+  `hwdec=auto-safe`; EGL is gated to Linux desktop. Hardware-specific renderers and hwdec modes
+  follow as separate approved items.
+
+### Frame, thumbnail and probe contracts
+
+- Current location: `crates/lumina-backend-mpv/`.
+  - `src/frame.rs`: `PixelFormat` (line 11; currently only `Bgra8`), `VideoFrame` (line 18:
+    dimensions, stride, BGRA pixels, format, monotonic `pts_generation`) and `FrameExchange`
+    (line 74: lock-light latest-frame slot, bounded reusable buffer pool, `publish`,
+    `take_if_newer`, `take_latest`, `clear`).
+  - `src/thumbnail.rs`: `ThumbnailFrame` (line 40) and `ThumbnailService` (line 164), a lazy
+    isolated libmpv software thumbnail worker with quantized buckets and a bounded cache.
+  - `src/video_probe.rs`: `VideoProbeRequest` (line 46: `uri`, `path`) and `VideoProbeWorker`
+    (line 79) for background ffmpeg/libmpv metadata probing.
+- `lumina-ui` imports these types directly today: `video_canvas.rs:21` and `:181`,
+  `player/mod.rs:22`, `player/probe_queue.rs:12`, `library_grid.rs:30`.
+- Extraction plan (matrix ruling 8): a non-mpv backend such as HarmonyOS `AVPlayer` still needs
+  these frame/thumbnail/probe contracts. Moving them to `lumina-core` or a shared contract crate
+  (or bridging them) is **planned** Compass-owned contract-extraction work; Compass documents
+  the chosen boundaries before Lantern depends on them. They are not yet extracted.
+- Known Windows file-URI gap: `crates/lumina-core/src/playlist.rs` `encode_file_uri` currently
+  emits `file://C:%5C...` for `C:\...` instead of a valid `file:///C:/...`, and
+  `local_file_uri_path` in `crates/lumina-platform/src/lib.rs:138` accepts only an optional
+  `/`-leading local path or `localhost/...`. The normalization fix is **planned** Compass-owned
+  work in `lumina-core`, with Rudder-provided Windows tests.
+
+### Config, library paths and data compatibility
+
+- Single source of truth: `crates/lumina-core/src/config.rs`. Constants: `lumina-player`
+  (`APP_DIR_NAME`), `config.toml` (`CONFIG_FILE_NAME`), `library.db` (`DATABASE_FILE_NAME`).
+- `config_dir()` honours `LUMINA_CONFIG_DIR`, otherwise resolves the platform config directory
+  via `directories::BaseDirs` joined with `lumina-player`; `data_dir()` honours
+  `LUMINA_DATA_DIR`, otherwise resolves the platform data directory via `BaseDirs`. On Linux
+  these are the XDG locations (`$XDG_CONFIG_HOME` / `$XDG_DATA_HOME`); Windows/macOS resolve
+  through the same `directories` crate. Env overrides exist for tests and portable installs.
+- `config_file_path()` is `<config_dir>/config.toml`; `database_file_path()` is
+  `<data_dir>/library.db`. Derived caches (`artwork-cache`, `thumb-cache`,
+  `subtitles/extracted`, exports/screenshots) stay under the platform-resolved config/data
+  directories.
+- Compatibility contract: all platforms share the same `config.toml` schema and `library.db`
+  schema. Preserve backward compatibility for existing config files and SQLite databases unless
+  a schema migration is included and tested; config changes keep clamping/default behavior and
+  never overwrite invalid/unreadable existing files. `lumina-core` documentation drift tests
+  cover `docs/KEYBINDINGS.md` and `docs/CONFIGURATION.md`.
+- Local `MpvBackend` layout: `crates/lumina-app/src/main.rs` loads `config_file_path()`, opens
+  `LibraryDb::open(database_file_path())` (falling back to in-memory storage if opening fails),
+  and wires `PlatformBridge` plus IPC into the shared command channel.
+
+### OHOS target `cfg` contract
+
+- The HarmonyOS target `aarch64-unknown-linux-ohos` reports `target_os = "linux"`,
+  `target_env = "ohos"` and `target_family = "unix"` (confirmed by Compass survey-crossplat).
+  Therefore `#[cfg(target_os = "linux")]` evaluates true on OHOS, and
+  `#[cfg(not(target_os = "linux"))]` fallback stubs are not selected.
+- Shared Linux/desktop gates must explicitly exclude OHOS: use
+  `all(target_os = "linux", not(target_env = "ohos"))` and/or feature-based gating, or exclude
+  OHOS from desktop workspace builds. No Linux desktop dependencies or `gpui_platform` Linux
+  features may be compiled for OHOS.
+- Current risk (pre-C4-0): `crates/lumina-platform/Cargo.toml` gates `zbus`, `tokio`,
+  `mpris-server`, `x11rb`, `raw-window-handle`, `parking_lot` and `image` with
+  `cfg(target_os = "linux")`, and `src/lib.rs` gates `inhibit`, `mpris`, `niri`, `window`,
+  `notify_desktop`, `tray` and `watcher` with `#[cfg(target_os = "linux")]`. Those would also
+  compile for OHOS unless gated with `target_env = "ohos"` or excluded from the OHOS workspace
+  build. Compass owns the prerequisite portability gating (C4-0); platform bots must assume the
+  `target_env = "ohos"` exclusion rule in new code.
+- `lumina-core` stays free of desktop-only dependencies and is the intended pure-Rust layer for
+  OHOS DTO/state reuse via `ohos-rs`/NAPI; new OHOS workspace crates are **planned** under
+  Lantern ownership with root manifest/workspace membership edits by Compass after approval.
