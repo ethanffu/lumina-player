@@ -105,9 +105,10 @@ pub use lyrics::{
 };
 pub use lyrics_online::{
     FetchedLyrics, LRCLIB_API_BASE, LRCLIB_TIMEOUT_SECS, LrclibTrack, build_lrclib_get_url,
-    build_lrclib_search_url, fetch_lrclib_lyrics, fetch_online_lyrics, lyrics_cache_dir,
-    lyrics_cache_path_for_audio, lyrics_cache_path_for_query, parse_lrclib_response,
-    parse_lrclib_search_response, parse_lrclib_track_response, save_fetched_lyrics,
+    build_lrclib_search_url, fetch_lrclib_lyrics, fetch_online_lyrics,
+    load_cached_lyrics_for_query, lyrics_cache_dir, lyrics_cache_path_for_audio,
+    lyrics_cache_path_for_query, parse_lrclib_response, parse_lrclib_search_response,
+    parse_lrclib_track_response, save_fetched_lyrics,
 };
 pub use metadata::{
     AudioArtwork, AudioMetadata, AudioTagEdit, extract_artwork, extract_audio_metadata,
