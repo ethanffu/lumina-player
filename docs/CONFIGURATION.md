@@ -156,6 +156,13 @@ right_drag_gestures = true  # right-button drag brightness/volume/seek gestures
 [advanced.extra_mpv_options]
 # volume-max = "180"        # extra libmpv options (managed/blocklisted keys rejected)
 
+# In the Settings editor, `[network.headers]` and
+# `[advanced.extra_mpv_options]` use one `Name: Value` / `key = value` entry per
+# line. Legacy semicolon-separated input is still accepted when the next entry
+# is unambiguous: header names followed by `:` or mpv options shaped like
+# `name = value` outside quotes. Semicolons inside header values, quoted mpv
+# values, and (non-entry) unquoted mpv values are preserved.
+
 [keybindings]
 play_pause = "space"
 open_url = "ctrl-u"

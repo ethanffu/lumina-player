@@ -1194,33 +1194,117 @@ pub fn sanitize_extra_mpv_options(
     (accepted, warnings)
 }
 
-/// Parse newline- or semicolon-separated `key = value` extra mpv options for
-/// the Settings editor.
-pub fn parse_extra_mpv_options(raw: &str) -> BTreeMap<String, String> {
-    let mut options = BTreeMap::new();
-    for chunk in raw.split(['\n', ';']) {
-        let line = chunk.trim();
-        if line.is_empty() || line.starts_with('#') {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MpvOptionChunk {
+    Entry,
+    Malformed,
+    Continuation,
+}
+
+fn split_mpv_option_chunks(line: &str) -> Vec<&str> {
+    let mut chunks = Vec::new();
+    let mut start = 0;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (index, ch) in line.char_indices() {
+        if let Some(active) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == active {
+                quote = None;
+            }
             continue;
         }
-        if let Some((name, value)) = line.split_once('=') {
-            let name = name.trim();
-            let value = value.trim();
-            if !name.is_empty() {
-                options.insert(name.to_string(), value.to_string());
+        match ch {
+            '"' | '\'' => quote = Some(ch),
+            ';' => {
+                chunks.push(&line[start..index]);
+                start = index + ch.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    chunks.push(&line[start..]);
+    chunks
+}
+
+fn classify_mpv_option_chunk(chunk: &str) -> MpvOptionChunk {
+    let Some((raw_name, _)) = chunk.split_once('=') else {
+        return MpvOptionChunk::Continuation;
+    };
+    let name = raw_name.trim();
+    if name.is_empty() {
+        return MpvOptionChunk::Malformed;
+    }
+    if name
+        .chars()
+        .all(|ch| !ch.is_whitespace() && !ch.is_control() && ch != '"' && ch != '\'')
+    {
+        MpvOptionChunk::Entry
+    } else {
+        MpvOptionChunk::Malformed
+    }
+}
+
+/// Parse newline- or semicolon-separated `key = value` extra mpv options for
+/// the Settings editor. Newlines are the canonical separator. A semicolon
+/// outside quotes only splits when the following fragment clearly starts a new
+/// `name = value` entry; quoted semicolons and unquoted values containing
+/// semicolons are preserved.
+pub fn parse_extra_mpv_options(raw: &str) -> BTreeMap<String, String> {
+    let mut options = BTreeMap::new();
+    for line in raw.lines() {
+        if line.trim().is_empty() || line.trim_start().starts_with('#') {
+            continue;
+        }
+        let mut entries: Vec<String> = Vec::new();
+        let mut chunks = split_mpv_option_chunks(line).into_iter();
+        let mut current = chunks.next().unwrap_or_default().to_string();
+        for chunk in chunks {
+            let trimmed = chunk.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            match classify_mpv_option_chunk(trimmed) {
+                MpvOptionChunk::Entry => {
+                    entries.push(std::mem::take(&mut current));
+                    current.push_str(chunk);
+                }
+                MpvOptionChunk::Malformed => {}
+                MpvOptionChunk::Continuation => {
+                    current.push(';');
+                    current.push_str(chunk);
+                }
+            }
+        }
+        entries.push(current);
+        for entry in entries {
+            let line = entry.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some((name, value)) = line.split_once('=') {
+                let name = name.trim();
+                let value = value.trim();
+                if !name.is_empty() {
+                    options.insert(name.to_string(), value.to_string());
+                }
             }
         }
     }
     options
 }
 
-/// Format extra mpv options for editing in Settings → Playback.
+/// Format extra mpv options for editing in Settings → Playback, one entry per
+/// line.
 pub fn format_extra_mpv_options(options: &BTreeMap<String, String>) -> String {
     options
         .iter()
         .map(|(name, value)| format!("{name} = {value}"))
         .collect::<Vec<_>>()
-        .join("; ")
+        .join("\n")
 }
 
 /// Advanced playback overrides stored under `[advanced]` in `config.toml`.
@@ -2733,14 +2817,124 @@ mod tests {
         assert!(warnings.iter().any(|warning| warning.contains("keep-open")));
 
         let parsed =
-            parse_extra_mpv_options("volume-max = 170\n# comment\nhwdec=auto-safe;bad line");
+            parse_extra_mpv_options("volume-max = 170\n# comment\nhwdec=auto-safe\nbad line");
         assert_eq!(parsed.get("volume-max").map(String::as_str), Some("170"));
         assert_eq!(parsed.get("hwdec").map(String::as_str), Some("auto-safe"));
         assert_eq!(parsed.len(), 2);
         let formatted = format_extra_mpv_options(&parsed);
-        assert_eq!(formatted, "hwdec = auto-safe; volume-max = 170");
+        assert_eq!(formatted, "hwdec = auto-safe\nvolume-max = 170");
         assert!(formatted.contains("volume-max = 170"));
         assert_eq!(parse_extra_mpv_options(&formatted), parsed);
+    }
+
+    #[test]
+    fn extra_mpv_options_preserve_semicolons_and_round_trip() {
+        let parsed =
+            parse_extra_mpv_options("glsl-shader-opts = \"foo=1;bar=2\"\nsub-font = Arial;Sans");
+        assert_eq!(
+            parsed.get("glsl-shader-opts").map(String::as_str),
+            Some("\"foo=1;bar=2\"")
+        );
+        assert_eq!(
+            parsed.get("sub-font").map(String::as_str),
+            Some("Arial;Sans")
+        );
+        let formatted = format_extra_mpv_options(&parsed);
+        assert_eq!(
+            formatted,
+            "glsl-shader-opts = \"foo=1;bar=2\"\nsub-font = Arial;Sans"
+        );
+        assert_eq!(parse_extra_mpv_options(&formatted), parsed);
+
+        // Legacy semicolon-separated entries split only before clear
+        // `name = value` items outside quotes; quoted semicolons stay intact.
+        let legacy = parse_extra_mpv_options(
+            "volume-max = 170; glsl-shader-opts = \"foo=1;bar=2\"; hwdec = auto-safe",
+        );
+        assert_eq!(legacy.get("volume-max").map(String::as_str), Some("170"));
+        assert_eq!(
+            legacy.get("glsl-shader-opts").map(String::as_str),
+            Some("\"foo=1;bar=2\"")
+        );
+        assert_eq!(legacy.get("hwdec").map(String::as_str), Some("auto-safe"));
+        assert_eq!(legacy.len(), 3);
+        assert_eq!(
+            parse_extra_mpv_options(&format_extra_mpv_options(&legacy)),
+            legacy
+        );
+
+        let quoted = parse_extra_mpv_options("glsl-shader-opts = 'foo=1;bar=2'");
+        assert_eq!(
+            quoted.get("glsl-shader-opts").map(String::as_str),
+            Some("'foo=1;bar=2'")
+        );
+        // Unquoted values keep semicolons that are not followed by a new entry.
+        let unquoted = parse_extra_mpv_options("hwdec = auto-safe;bad line");
+        assert_eq!(
+            unquoted.get("hwdec").map(String::as_str),
+            Some("auto-safe;bad line")
+        );
+        // Malformed option-like fragments are ignored instead of appended.
+        let cleaned = parse_extra_mpv_options("volume-max = 170; =broken");
+        assert_eq!(cleaned.get("volume-max").map(String::as_str), Some("170"));
+        assert_eq!(cleaned.len(), 1);
+    }
+
+    #[test]
+    fn semicolon_header_and_mpv_values_survive_toml_and_settings_round_trip() {
+        let text = r#"
+            [network.headers]
+            Accept = "text/html;q=0.9"
+            Cookie = "a=b; c=d"
+
+            [advanced.extra_mpv_options]
+            "glsl-shader-opts" = "\"foo=1;bar=2\""
+            "sub-font" = "Arial;Sans"
+        "#;
+        let config = Config::from_toml_str(text).unwrap();
+        assert_eq!(
+            config.network.headers.get("Accept").map(String::as_str),
+            Some("text/html;q=0.9")
+        );
+        assert_eq!(
+            config.network.headers.get("Cookie").map(String::as_str),
+            Some("a=b; c=d")
+        );
+        assert_eq!(
+            config
+                .advanced
+                .extra_mpv_options
+                .get("glsl-shader-opts")
+                .map(String::as_str),
+            Some("\"foo=1;bar=2\"")
+        );
+
+        let serialized = config.to_toml_string().unwrap();
+        let reparsed = Config::from_toml_str(&serialized).unwrap();
+        assert_eq!(config, reparsed);
+        assert_eq!(
+            reparsed.network.headers.get("Accept").map(String::as_str),
+            Some("text/html;q=0.9")
+        );
+        assert_eq!(
+            reparsed
+                .advanced
+                .extra_mpv_options
+                .get("glsl-shader-opts")
+                .map(String::as_str),
+            Some("\"foo=1;bar=2\"")
+        );
+
+        let headers_text = crate::stream::format_custom_headers(&config.network.headers);
+        assert_eq!(
+            crate::stream::parse_custom_headers(&headers_text),
+            config.network.headers
+        );
+        let mpv_text = format_extra_mpv_options(&config.advanced.extra_mpv_options);
+        assert_eq!(
+            parse_extra_mpv_options(&mpv_text),
+            config.advanced.extra_mpv_options
+        );
     }
 
     #[test]

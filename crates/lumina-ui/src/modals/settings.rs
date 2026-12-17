@@ -184,13 +184,7 @@ impl PlayerView {
                 .placeholder(i18n::translate(locale, Key::SettingsReferrerPlaceholder))
                 .default_value(config.network.referrer.clone().unwrap_or_default())
         });
-        let headers_initial = config
-            .network
-            .headers
-            .iter()
-            .map(|(name, value)| format!("{name}: {value}"))
-            .collect::<Vec<_>>()
-            .join("; ");
+        let headers_initial = lumina_core::format_custom_headers(&config.network.headers);
         let headers_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(i18n::translate(locale, Key::SettingsHeadersPlaceholder))

@@ -124,48 +124,95 @@ fn valid_network_option_value(value: &str) -> bool {
     !trimmed.is_empty() && !trimmed.chars().any(char::is_control)
 }
 
+fn is_header_name_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric()
+        || matches!(
+            ch,
+            '!' | '#'
+                | '$'
+                | '%'
+                | '&'
+                | '\''
+                | '*'
+                | '+'
+                | '-'
+                | '.'
+                | '^'
+                | '_'
+                | '`'
+                | '|'
+                | '~'
+        )
+}
+
 fn valid_header_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.chars().all(|ch| {
-            ch.is_ascii_alphanumeric()
-                || matches!(
-                    ch,
-                    '!' | '#'
-                        | '$'
-                        | '%'
-                        | '&'
-                        | '\''
-                        | '*'
-                        | '+'
-                        | '-'
-                        | '.'
-                        | '^'
-                        | '_'
-                        | '`'
-                        | '|'
-                        | '~'
-                )
-        })
+    !name.is_empty() && name.chars().all(is_header_name_char)
+}
+
+/// True when a semicolon-separated fragment clearly starts a new header entry.
+fn looks_like_header_entry(text: &str) -> bool {
+    text.split_once(':')
+        .is_some_and(|(name, _)| valid_header_name(name.trim()))
+}
+
+/// True when a fragment resembles a malformed header entry (for example
+/// `Bad Name: x` or `: x`) rather than a legal semicolon inside a value.
+fn looks_like_malformed_header_entry(text: &str) -> bool {
+    let Some((name, _)) = text.split_once(':') else {
+        return false;
+    };
+    let name = name.trim();
+    name.is_empty()
+        || name
+            .chars()
+            .all(|ch| is_header_name_char(ch) || ch == ' ' || ch == '\t')
 }
 
 /// Parse newline- or semicolon-separated `Header-Name: Value` pairs.
+/// Newlines are the canonical separator. Semicolons inside a line only split
+/// when the following fragment clearly starts another header entry, so values
+/// such as `Accept: text/html;q=0.9` and `Cookie: a=b; c=d` are preserved.
 /// Blank and malformed entries are ignored.
 pub fn parse_custom_headers(raw: &str) -> BTreeMap<String, String> {
     let mut headers = BTreeMap::new();
-    for entry in raw.split(['\n', ';']) {
-        let entry = entry.trim();
-        if entry.is_empty() {
+    for line in raw.lines() {
+        if line.trim().is_empty() {
             continue;
         }
-        let Some((name, value)) = entry.split_once(':') else {
-            continue;
-        };
-        let name = name.trim();
-        let value = value.trim();
-        if !valid_header_name(name) || value.is_empty() || value.chars().any(char::is_control) {
-            continue;
+        let mut entries: Vec<String> = Vec::new();
+        let mut chunks = line.split(';');
+        let mut current = chunks.next().unwrap_or_default().to_string();
+        for chunk in chunks {
+            let trimmed = chunk.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if looks_like_header_entry(trimmed) {
+                entries.push(std::mem::take(&mut current));
+                current.push_str(chunk);
+            } else if looks_like_malformed_header_entry(trimmed) {
+                continue;
+            } else {
+                current.push(';');
+                current.push_str(chunk);
+            }
         }
-        headers.insert(name.to_string(), value.to_string());
+        entries.push(current);
+        for entry in entries {
+            let entry = entry.trim();
+            if entry.is_empty() {
+                continue;
+            }
+            let Some((name, value)) = entry.split_once(':') else {
+                continue;
+            };
+            let name = name.trim();
+            let value = value.trim();
+            if !valid_header_name(name) || value.is_empty() || value.chars().any(char::is_control) {
+                continue;
+            }
+            headers.insert(name.to_string(), value.to_string());
+        }
     }
     headers
 }
@@ -543,6 +590,38 @@ mod tests {
         assert!(formatted.contains("Authorization: Bearer abc"));
         assert_eq!(parse_custom_headers(&formatted), headers);
         assert!(parse_custom_headers("garbage; ;:").is_empty());
+    }
+
+    #[test]
+    fn custom_headers_preserve_semicolons_and_round_trip() {
+        let headers = parse_custom_headers("Accept: text/html;q=0.9\nCookie: a=b; c=d");
+        assert_eq!(
+            headers.get("Accept").map(String::as_str),
+            Some("text/html;q=0.9")
+        );
+        assert_eq!(headers.get("Cookie").map(String::as_str), Some("a=b; c=d"));
+        let formatted = format_custom_headers(&headers);
+        assert_eq!(formatted, "Accept: text/html;q=0.9\nCookie: a=b; c=d");
+        assert_eq!(parse_custom_headers(&formatted), headers);
+
+        // Legacy semicolon-separated input splits only before clear header
+        // entries and keeps value semicolons intact.
+        let mixed =
+            parse_custom_headers("X-One: 1; Cookie: a=b; c=d\nAccept: text/html;q=0.9; X-Two: 2");
+        assert_eq!(mixed.get("X-One").map(String::as_str), Some("1"));
+        assert_eq!(mixed.get("Cookie").map(String::as_str), Some("a=b; c=d"));
+        assert_eq!(
+            mixed.get("Accept").map(String::as_str),
+            Some("text/html;q=0.9")
+        );
+        assert_eq!(mixed.get("X-Two").map(String::as_str), Some("2"));
+        assert_eq!(mixed.len(), 4);
+        assert_eq!(parse_custom_headers(&format_custom_headers(&mixed)), mixed);
+
+        // Malformed semicolon fragments are ignored instead of being appended.
+        let cleaned = parse_custom_headers("X-Test: one; ;: ; Bad Name: x");
+        assert_eq!(cleaned.get("X-Test").map(String::as_str), Some("one"));
+        assert_eq!(cleaned.len(), 1);
     }
 
     #[test]
