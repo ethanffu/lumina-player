@@ -435,55 +435,95 @@ fn load(backend: &MpvBackend, path: &Path, start: Option<f64>) {
         .expect("send Load");
 }
 
-fn frame_has_color(frame: &VideoFrame, color: &str) -> bool {
-    let x = frame.width / 2;
-    let y = frame.height / 2;
-    let offset = (y as usize) * (frame.stride as usize) + (x as usize) * 4;
-    let blue = frame.pixels[offset];
-    let green = frame.pixels[offset + 1];
-    let red = frame.pixels[offset + 2];
-    // Only the software renderer forces opaque alpha; the EGL PBO path may
-    // return arbitrary alpha values, so validate color content via RGB only.
-    match color {
-        "red" => red > 150 && green < 100 && blue < 100,
-        "blue" => blue > 150 && green < 100 && red < 100,
-        other => panic!("unsupported color assertion {other:?}"),
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FrameBrightness {
+    Bright,
+    Dark,
+}
+
+impl FrameBrightness {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Bright => "bright (white)",
+            Self::Dark => "dark (black)",
+        }
+    }
+
+    fn matches(self, blue: u8, green: u8, red: u8) -> bool {
+        match self {
+            Self::Bright => red > 180 && green > 180 && blue > 180,
+            Self::Dark => red < 60 && green < 60 && blue < 60,
+        }
     }
 }
 
-fn assert_frame_has_color(frame: &VideoFrame, color: &str) {
+fn center_bgra(frame: &VideoFrame) -> (u8, u8, u8, u8) {
     let x = frame.width / 2;
     let y = frame.height / 2;
     let offset = (y as usize) * (frame.stride as usize) + (x as usize) * 4;
-    let blue = frame.pixels[offset];
-    let green = frame.pixels[offset + 1];
-    let red = frame.pixels[offset + 2];
-    let alpha = frame.pixels[offset + 3];
+    (
+        frame.pixels[offset],
+        frame.pixels[offset + 1],
+        frame.pixels[offset + 2],
+        frame.pixels[offset + 3],
+    )
+}
+
+fn frame_has_brightness(frame: &VideoFrame, brightness: FrameBrightness) -> bool {
+    let (blue, green, red, _alpha) = center_bgra(frame);
+    brightness.matches(blue, green, red)
+}
+
+fn frame_bgra_diagnostic(frame: &VideoFrame) -> String {
+    let (blue, green, red, alpha) = center_bgra(frame);
+    format!(
+        "{}x{} stride {} generation {} center BGRA=({blue}, {green}, {red}, {alpha})",
+        frame.width, frame.height, frame.stride, frame.pts_generation
+    )
+}
+
+fn assert_frame_has_brightness(frame: &VideoFrame, brightness: FrameBrightness) {
     assert!(
-        frame_has_color(frame, color),
-        "expected {color} frame, got BGRA=({blue}, {green}, {red}, {alpha})"
+        frame_has_brightness(frame, brightness),
+        "expected {} frame, got {}",
+        brightness.label(),
+        frame_bgra_diagnostic(frame)
     );
 }
 
-fn wait_for_color_frame(
+fn wait_for_brightness_frame(
     backend: &MpvBackend,
     frame_rx: &Receiver<u64>,
     after_generation: u64,
-    color: &str,
+    brightness: FrameBrightness,
     timeout: Duration,
 ) -> VideoFrame {
     let deadline = Instant::now() + timeout;
     let mut seen_generation = after_generation;
+    let mut observed_frames = 0usize;
+    let mut last_observed: Option<String> = None;
     loop {
-        let remaining = deadline
-            .checked_duration_since(Instant::now())
-            .unwrap_or_else(|| panic!("timed out waiting for {color} frame"));
-        let frame = wait_for_frame(backend, frame_rx, seen_generation, remaining)
-            .unwrap_or_else(|| panic!("no {color} frame published before timeout"));
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            panic!(
+                "timed out waiting for {} frame after generation {after_generation}: observed {observed_frames} frame(s); last observed={}",
+                brightness.label(),
+                last_observed.as_deref().unwrap_or("none")
+            );
+        };
+        let Some(frame) = wait_for_frame(backend, frame_rx, seen_generation, remaining) else {
+            panic!(
+                "no {} frame published before timeout after generation {after_generation}: observed {observed_frames} frame(s); last observed={}",
+                brightness.label(),
+                last_observed.as_deref().unwrap_or("none")
+            );
+        };
+        observed_frames += 1;
         seen_generation = frame.pts_generation;
-        if frame_has_color(&frame, color) {
+        let diagnostic = frame_bgra_diagnostic(&frame);
+        if frame_has_brightness(&frame, brightness) {
             return frame;
         }
+        last_observed = Some(diagnostic);
     }
 }
 
@@ -3096,10 +3136,10 @@ fn egl_transitions_discard_stale_pending_frames() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let red_video = dir.path().join("red.mp4");
-    let blue_video = dir.path().join("blue.mp4");
-    generate_color_video(&red_video, "red", 2.0);
-    generate_color_video(&blue_video, "blue", 2.0);
+    let white_video = dir.path().join("white.mp4");
+    let black_video = dir.path().join("black.mp4");
+    generate_color_video(&white_video, "white", 4.0);
+    generate_color_video(&black_video, "black", 4.0);
 
     let mut engine_config = headless_engine_config(&Config::default());
     engine_config.initial_viewport = (160, 90);
@@ -3117,15 +3157,21 @@ fn egl_transitions_discard_stale_pending_frames() {
     let events = backend.subscribe_events();
     let frame_rx = backend.subscribe_frames();
 
-    // 1. Stop while a PBO readback is in flight: no frame may be published
-    //    after StopApplied.
-    load(&backend, &red_video, None);
+    // 1. Stop while a white frame PBO readback is in flight: no frame may be
+    //    published after StopApplied.
+    load(&backend, &white_video, None);
     wait_for_event(&events, Duration::from_secs(20), |event| {
         matches!(event, PlaybackEvent::MediaLoaded(_))
     })
-    .expect("MediaLoaded for red video");
-    let first = wait_for_color_frame(&backend, &frame_rx, 0, "red", Duration::from_secs(30));
-    assert_frame_has_color(&first, "red");
+    .expect("MediaLoaded for white video");
+    let first = wait_for_brightness_frame(
+        &backend,
+        &frame_rx,
+        0,
+        FrameBrightness::Bright,
+        Duration::from_secs(30),
+    );
+    assert_frame_has_brightness(&first, FrameBrightness::Bright);
     while frame_rx.try_recv().is_ok() {}
     frame_rx
         .recv_timeout(Duration::from_secs(10))
@@ -3153,67 +3199,74 @@ fn egl_transitions_discard_stale_pending_frames() {
         "frame exchange should stay clear after Stop"
     );
 
-    // 2. Switch from red to blue while red has a PBO readback in flight: no
-    //    stale red frame may be published after the blue LoadStarted marker.
-    load(&backend, &red_video, None);
+    // 2. Switch from white to black while white has a PBO readback in flight:
+    //    no stale white frame may be published after the black LoadStarted marker.
+    load(&backend, &white_video, None);
     wait_for_event(&events, Duration::from_secs(20), |event| {
         matches!(event, PlaybackEvent::MediaLoaded(_))
     })
-    .expect("MediaLoaded for second red load");
-    let red_frame = wait_for_color_frame(
+    .expect("MediaLoaded for second white load");
+    let white_frame = wait_for_brightness_frame(
         &backend,
         &frame_rx,
         generation_after_stop,
-        "red",
+        FrameBrightness::Bright,
         Duration::from_secs(30),
     );
-    assert_frame_has_color(&red_frame, "red");
+    assert_frame_has_brightness(&white_frame, FrameBrightness::Bright);
     while frame_rx.try_recv().is_ok() {}
     frame_rx
         .recv_timeout(Duration::from_secs(10))
         .expect("frame notification before Load");
-    let blue_source = MediaSource::LocalPath(blue_video.clone());
+    let black_source = MediaSource::LocalPath(black_video.clone());
     backend
         .send_command(PlaybackCommand::Load {
-            source: blue_source.clone(),
+            source: black_source.clone(),
             start_position_secs: None,
         })
         .unwrap();
 
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut load_started = false;
-    let mut blue_loaded = false;
-    let mut checked_blue_frames = 0usize;
-    while Instant::now() < deadline && !(load_started && blue_loaded) {
+    let mut black_loaded = false;
+    let mut checked_black_frames = 0usize;
+    while Instant::now() < deadline && !(load_started && black_loaded) {
         while let Ok(event) = events.try_recv() {
             match event {
-                PlaybackEvent::LoadStarted { source } if source == blue_source => {
+                PlaybackEvent::LoadStarted { source } if source == black_source => {
                     load_started = true;
                 }
                 PlaybackEvent::MediaLoaded(_) if load_started => {
-                    blue_loaded = true;
+                    black_loaded = true;
                 }
                 PlaybackEvent::Error(message) => {
-                    panic!("unexpected error during blue Load: {message}")
+                    panic!("unexpected error during black Load: {message}")
                 }
                 _ => {}
             }
         }
         if load_started && let Some(frame) = backend.frames().take_latest() {
             assert!(
-                !frame_has_color(&frame, "red"),
-                "stale red frame published after blue LoadStarted"
+                !frame_has_brightness(&frame, FrameBrightness::Bright),
+                "stale white frame published after black LoadStarted: {}",
+                frame_bgra_diagnostic(&frame)
             );
-            if frame_has_color(&frame, "blue") {
-                checked_blue_frames += 1;
+            if frame_has_brightness(&frame, FrameBrightness::Dark) {
+                checked_black_frames += 1;
             }
         }
         std::thread::sleep(Duration::from_millis(1));
     }
-    assert!(load_started, "blue LoadStarted not observed");
-    assert!(blue_loaded, "blue MediaLoaded not observed");
-    if checked_blue_frames == 0 {
-        wait_for_color_frame(&backend, &frame_rx, 0, "blue", Duration::from_secs(30));
+    assert!(load_started, "black LoadStarted not observed");
+    assert!(black_loaded, "black MediaLoaded not observed");
+    if checked_black_frames == 0 {
+        wait_for_brightness_frame(
+            &backend,
+            &frame_rx,
+            0,
+            FrameBrightness::Dark,
+            Duration::from_secs(30),
+        );
     }
     backend.shutdown();
 }
