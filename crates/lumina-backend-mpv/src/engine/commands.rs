@@ -96,6 +96,7 @@ pub(super) fn handle_command(
         } => {
             // Fence stale events and drop any stale rendered frame from the
             // previous file before starting the new load.
+            renderer.discard_pending();
             frames.clear();
             state.awaiting_start_entry_id = None;
             state.discard_events_until_load = true;
@@ -106,6 +107,36 @@ pub(super) fn handle_command(
             let path = match source_to_mpv_path(&source) {
                 Ok(path) => path,
                 Err(message) => {
+                    // The load never reaches mpv; stop any previous file so it
+                    // cannot keep playing invisibly behind fenced events, and
+                    // reset the active media/render state.
+                    let _ = mpv.command("stop", &[]);
+                    // --- Audio Visuals, Tags & Groups ---
+                    if let Some(analysis) = &state.analysis {
+                        analysis.stop();
+                    }
+                    state.loaded_source = None;
+                    state.last_metadata = None;
+                    state.has_audio = false;
+                    state.crossfade_gain = 1.0;
+                    apply_effective_volume(mpv, state.volume, 1.0, event_hub);
+                    state.awaiting_start_entry_id = None;
+                    state.discard_events_until_load = true;
+                    state.media_loaded = false;
+                    state.has_video = false;
+                    state.eof_emitted = false;
+                    state.at_eof = false;
+                    state.eof_has_video = false;
+                    state.eof_has_audio = false;
+                    state.force_redraw = false;
+                    state.last_position = 0.0;
+                    state.last_duration = 0.0;
+                    state.last_tracks = None;
+                    state.loaded_video_size = None;
+                    state.last_stats = None;
+                    state.last_stats_at = None;
+                    state.chapters.clear();
+                    set_buffering(state, false, None, event_hub);
                     event_hub.publish(&PlaybackEvent::Error(message));
                     return;
                 }
@@ -122,6 +153,9 @@ pub(super) fn handle_command(
             state.has_video = false;
             state.has_audio = false;
             state.eof_emitted = false;
+            state.at_eof = false;
+            state.eof_has_video = false;
+            state.eof_has_audio = false;
             state.force_redraw = false;
             if state.crossfade_gain < 0.999 {
                 state.crossfade_gain = 1.0;
@@ -185,6 +219,9 @@ pub(super) fn handle_command(
                     }
                 }
                 Err(err) => {
+                    // Ensure a previous mpv file cannot continue invisibly
+                    // while events are fenced for the failed load.
+                    let _ = mpv.command("stop", &[]);
                     state.awaiting_start_entry_id = None;
                     state.discard_events_until_load = true;
                     event_hub.publish(&PlaybackEvent::Error(format!(
@@ -205,6 +242,7 @@ pub(super) fn handle_command(
         PlaybackCommand::Stop => {
             let was_loaded = state.media_loaded;
             report_command_result("stop", mpv.command("stop", &[]), event_hub);
+            renderer.discard_pending();
             frames.clear();
             // --- Audio Visuals, Tags & Groups ---
             if let Some(analysis) = &state.analysis {
@@ -220,6 +258,9 @@ pub(super) fn handle_command(
             state.media_loaded = false;
             state.has_video = false;
             state.eof_emitted = false;
+            state.at_eof = false;
+            state.eof_has_video = false;
+            state.eof_has_audio = false;
             state.force_redraw = false;
             state.clear_live_subtitle_cue(event_hub);
             set_buffering(state, false, None, event_hub);
@@ -231,15 +272,16 @@ pub(super) fn handle_command(
             event_hub.publish(&PlaybackEvent::StopApplied);
         }
         PlaybackCommand::SeekAbsolute(seconds) => {
-            // Ignore seeks while no file is loaded (mpv rejects them).
-            if state.media_loaded && seconds.is_finite() {
+            // Ignore seeks while no file is resident (mpv rejects them). A file
+            // parked at natural EOF under keep-open still accepts seeks.
+            if state.has_loaded_file() && seconds.is_finite() {
                 let target = seconds.max(0.0);
                 state.last_position = target;
-                report_command_result(
-                    "seek",
-                    mpv.command("seek", &[&format!("{target:.3}"), "absolute+exact"]),
-                    event_hub,
-                );
+                let result = mpv.command("seek", &[&format!("{target:.3}"), "absolute+exact"]);
+                if result.is_ok() {
+                    state.resume_from_eof(mpv, true);
+                }
+                report_command_result("seek", result, event_hub);
                 // --- Audio Visuals, Tags & Groups ---
                 if let Some(analysis) = &state.analysis {
                     analysis.seek_absolute(target);
@@ -247,12 +289,12 @@ pub(super) fn handle_command(
             }
         }
         PlaybackCommand::SeekRelative(delta) => {
-            if state.media_loaded && delta.is_finite() {
-                report_command_result(
-                    "seek",
-                    mpv.command("seek", &[&format!("{delta:.3}"), "relative"]),
-                    event_hub,
-                );
+            if state.has_loaded_file() && delta.is_finite() {
+                let result = mpv.command("seek", &[&format!("{delta:.3}"), "relative"]);
+                if result.is_ok() {
+                    state.resume_from_eof(mpv, true);
+                }
+                report_command_result("seek", result, event_hub);
                 // --- Audio Visuals, Tags & Groups ---
                 if let Some(analysis) = &state.analysis {
                     analysis.seek_relative(delta);
@@ -456,18 +498,18 @@ pub(super) fn handle_command(
             }
         }
         PlaybackCommand::SeekChapter(index) => {
-            if state.media_loaded
+            if state.has_loaded_file()
                 && let Some(chapter) = state.chapters.get(index).cloned()
             {
                 state.last_position = chapter.start_secs;
-                report_command_result(
-                    "seek chapter",
-                    mpv.command(
-                        "seek",
-                        &[&format!("{:.3}", chapter.start_secs), "absolute+exact"],
-                    ),
-                    event_hub,
+                let result = mpv.command(
+                    "seek",
+                    &[&format!("{:.3}", chapter.start_secs), "absolute+exact"],
                 );
+                if result.is_ok() {
+                    state.resume_from_eof(mpv, true);
+                }
+                report_command_result("seek chapter", result, event_hub);
                 // --- Audio Visuals, Tags & Groups ---
                 if let Some(analysis) = &state.analysis {
                     analysis.seek_absolute(chapter.start_secs);
@@ -497,15 +539,15 @@ pub(super) fn handle_command(
                 event_hub,
             );
             if let (Some(a_value), Some(b_value)) = (a, b)
-                && state.media_loaded
+                && state.has_loaded_file()
                 && state.last_position > b_value
             {
                 state.last_position = a_value;
-                report_command_result(
-                    "ab-loop seek",
-                    mpv.command("seek", &[&format!("{a_value:.3}"), "absolute+exact"]),
-                    event_hub,
-                );
+                let result = mpv.command("seek", &[&format!("{a_value:.3}"), "absolute+exact"]);
+                if result.is_ok() {
+                    state.resume_from_eof(mpv, true);
+                }
+                report_command_result("ab-loop seek", result, event_hub);
                 // --- Audio Visuals, Tags & Groups ---
                 if let Some(analysis) = &state.analysis {
                     analysis.seek_absolute(a_value);
@@ -516,18 +558,22 @@ pub(super) fn handle_command(
             take_screenshot(mpv, renderer, state, &path, mode, event_hub, frames);
         }
         PlaybackCommand::FrameStepForward => {
-            if state.media_loaded && state.has_video {
-                report_command_result("frame-step", mpv.command("frame-step", &[]), event_hub);
+            if state.has_loaded_file() && state.has_loaded_video() {
+                let result = mpv.command("frame-step", &[]);
+                if result.is_ok() {
+                    state.resume_from_eof(mpv, false);
+                }
+                report_command_result("frame-step", result, event_hub);
                 state.force_redraw = true;
             }
         }
         PlaybackCommand::FrameStepBackward => {
-            if state.media_loaded && state.has_video {
-                report_command_result(
-                    "frame-back-step",
-                    mpv.command("frame-back-step", &[]),
-                    event_hub,
-                );
+            if state.has_loaded_file() && state.has_loaded_video() {
+                let result = mpv.command("frame-back-step", &[]);
+                if result.is_ok() {
+                    state.resume_from_eof(mpv, false);
+                }
+                report_command_result("frame-back-step", result, event_hub);
                 state.force_redraw = true;
             }
         }

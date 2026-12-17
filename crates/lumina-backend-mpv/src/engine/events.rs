@@ -434,6 +434,9 @@ pub(super) fn handle_property_change(
             {
                 state.eof_emitted = true;
                 state.media_loaded = false;
+                state.at_eof = true;
+                state.eof_has_video = state.has_video;
+                state.eof_has_audio = state.has_audio;
                 state.clear_live_subtitle_cue(event_hub);
                 state.has_video = false;
                 state.has_audio = false;
@@ -458,6 +461,9 @@ fn handle_file_loaded(mpv: &Mpv, state: &mut EngineState, event_hub: &EventHub<P
     state.clear_live_subtitle_cue(event_hub);
     state.media_loaded = true;
     state.eof_emitted = false;
+    state.at_eof = false;
+    state.eof_has_video = false;
+    state.eof_has_audio = false;
     state.last_position = 0.0;
     state.last_stats = None;
     let duration = mpv.get_property::<f64>("duration").unwrap_or(0.0);
@@ -591,6 +597,9 @@ pub(super) fn handle_end_file(
     state.has_video = false;
     state.has_audio = false;
     state.eof_emitted = false;
+    state.at_eof = false;
+    state.eof_has_video = false;
+    state.eof_has_audio = false;
     state.force_redraw = false;
     state.clear_live_subtitle_cue(event_hub);
     state.last_metadata = None;
