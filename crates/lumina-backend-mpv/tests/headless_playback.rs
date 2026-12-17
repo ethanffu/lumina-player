@@ -198,8 +198,7 @@ fn generate_quadrant_video(path: &Path) {
     );
 }
 
-fn generate_color_video(path: &Path, color: &str, duration_secs: f64) {
-    let source = format!("color=c={color}:s=160x90:r=30:d={duration_secs}");
+fn generate_static_pattern_video(path: &Path) {
     let status = ffmpeg_command()
         .args([
             "-nostdin",
@@ -209,11 +208,15 @@ fn generate_color_video(path: &Path, color: &str, duration_secs: f64) {
             "-f",
             "lavfi",
             "-i",
-            &source,
+            "smptebars=s=160x90:r=30:d=4",
             "-c:v",
             "libx264",
             "-preset",
             "ultrafast",
+            // Lossless encoding keeps every decoded frame of the static
+            // pattern byte-identical so its content fingerprint is stable.
+            "-crf",
+            "0",
             "-pix_fmt",
             "yuv420p",
         ])
@@ -435,26 +438,44 @@ fn load(backend: &MpvBackend, path: &Path, start: Option<f64>) {
         .expect("send Load");
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FrameBrightness {
-    Bright,
-    Dark,
+fn fnv1a_feed(hash: &mut u64, byte: u8) {
+    *hash ^= u64::from(byte);
+    *hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
 }
 
-impl FrameBrightness {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Bright => "bright (white)",
-            Self::Dark => "dark (black)",
+/// Normalized frame content fingerprint over width, height and each pixel's
+/// RGB channels sorted ascending. Ignoring alpha and channel order makes it
+/// stable across EGL PBO and software renderer pixel layouts while still
+/// distinguishing different decoded video frames.
+fn frame_fingerprint(frame: &VideoFrame) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in frame
+        .width
+        .to_le_bytes()
+        .into_iter()
+        .chain(frame.height.to_le_bytes())
+    {
+        fnv1a_feed(&mut hash, byte);
+    }
+    let width_bytes = frame.width as usize * 4;
+    let stride = frame.stride as usize;
+    if width_bytes == 0 || stride < width_bytes {
+        return hash;
+    }
+    for row in 0..frame.height as usize {
+        let start = row * stride;
+        let Some(pixels) = frame.pixels.get(start..start + width_bytes) else {
+            break;
+        };
+        for pixel in pixels.as_chunks::<4>().0 {
+            let mut rgb = [pixel[0], pixel[1], pixel[2]];
+            rgb.sort_unstable();
+            for channel in rgb {
+                fnv1a_feed(&mut hash, channel);
+            }
         }
     }
-
-    fn matches(self, blue: u8, green: u8, red: u8) -> bool {
-        match self {
-            Self::Bright => red > 180 && green > 180 && blue > 180,
-            Self::Dark => red < 60 && green < 60 && blue < 60,
-        }
-    }
+    hash
 }
 
 fn center_bgra(frame: &VideoFrame) -> (u8, u8, u8, u8) {
@@ -469,35 +490,90 @@ fn center_bgra(frame: &VideoFrame) -> (u8, u8, u8, u8) {
     )
 }
 
-fn frame_has_brightness(frame: &VideoFrame, brightness: FrameBrightness) -> bool {
-    let (blue, green, red, _alpha) = center_bgra(frame);
-    brightness.matches(blue, green, red)
-}
-
-fn frame_bgra_diagnostic(frame: &VideoFrame) -> String {
+fn frame_fingerprint_diagnostic(frame: &VideoFrame) -> String {
     let (blue, green, red, alpha) = center_bgra(frame);
     format!(
-        "{}x{} stride {} generation {} center BGRA=({blue}, {green}, {red}, {alpha})",
-        frame.width, frame.height, frame.stride, frame.pts_generation
+        "{}x{} stride {} generation {} fingerprint=0x{:016x} center BGRA=({blue}, {green}, {red}, {alpha})",
+        frame.width,
+        frame.height,
+        frame.stride,
+        frame.pts_generation,
+        frame_fingerprint(frame)
     )
 }
 
-fn assert_frame_has_brightness(frame: &VideoFrame, brightness: FrameBrightness) {
-    assert!(
-        frame_has_brightness(frame, brightness),
-        "expected {} frame, got {}",
-        brightness.label(),
-        frame_bgra_diagnostic(frame)
-    );
+fn frame_has_visible_content(
+    frame: &VideoFrame,
+    expected_width: u32,
+    expected_height: u32,
+) -> bool {
+    if frame.width != expected_width
+        || frame.height != expected_height
+        || frame.stride != expected_width * 4
+        || frame.pixels.len() != (expected_width * expected_height * 4) as usize
+        || !frame.is_consistent()
+    {
+        return false;
+    }
+    let first = frame.pixels[0];
+    frame.pixels.iter().step_by(257).any(|&byte| byte != first)
+        && frame.pixels.iter().step_by(101).copied().max().unwrap_or(0) > 32
 }
 
-fn wait_for_brightness_frame(
+fn wait_for_stable_frame_fingerprint(
     backend: &MpvBackend,
     frame_rx: &Receiver<u64>,
     after_generation: u64,
-    brightness: FrameBrightness,
+    expected_width: u32,
+    expected_height: u32,
     timeout: Duration,
-) -> VideoFrame {
+) -> (VideoFrame, u64) {
+    let deadline = Instant::now() + timeout;
+    let mut seen_generation = after_generation;
+    let mut observed_frames = 0usize;
+    let mut valid_frames = 0usize;
+    let mut previous_fingerprint: Option<u64> = None;
+    let mut last_observed: Option<String> = None;
+    loop {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            panic!(
+                "timed out waiting for stable static frame after generation {after_generation}: observed {observed_frames} frame(s), {valid_frames} with visible content; last observed={}",
+                last_observed.as_deref().unwrap_or("none")
+            );
+        };
+        let Some(frame) = wait_for_frame(backend, frame_rx, seen_generation, remaining) else {
+            panic!(
+                "no stable static frame published before timeout after generation {after_generation}: observed {observed_frames} frame(s), {valid_frames} with visible content; last observed={}",
+                last_observed.as_deref().unwrap_or("none")
+            );
+        };
+        observed_frames += 1;
+        seen_generation = frame.pts_generation;
+        let diagnostic = frame_fingerprint_diagnostic(&frame);
+        if !frame_has_visible_content(&frame, expected_width, expected_height) {
+            last_observed = Some(format!("{diagnostic} (visible content check failed)"));
+            continue;
+        }
+        let fingerprint = frame_fingerprint(&frame);
+        valid_frames += 1;
+        let stable = previous_fingerprint == Some(fingerprint);
+        previous_fingerprint = Some(fingerprint);
+        last_observed = Some(diagnostic);
+        if stable {
+            return (frame, fingerprint);
+        }
+    }
+}
+
+fn wait_for_different_frame_content(
+    backend: &MpvBackend,
+    frame_rx: &Receiver<u64>,
+    after_generation: u64,
+    old_fingerprint: u64,
+    expected_width: u32,
+    expected_height: u32,
+    timeout: Duration,
+) -> (VideoFrame, u64) {
     let deadline = Instant::now() + timeout;
     let mut seen_generation = after_generation;
     let mut observed_frames = 0usize;
@@ -505,25 +581,30 @@ fn wait_for_brightness_frame(
     loop {
         let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
             panic!(
-                "timed out waiting for {} frame after generation {after_generation}: observed {observed_frames} frame(s); last observed={}",
-                brightness.label(),
+                "timed out waiting for new frame content after generation {after_generation}: observed {observed_frames} frame(s); old fingerprint=0x{old_fingerprint:016x}; last observed={}",
                 last_observed.as_deref().unwrap_or("none")
             );
         };
         let Some(frame) = wait_for_frame(backend, frame_rx, seen_generation, remaining) else {
             panic!(
-                "no {} frame published before timeout after generation {after_generation}: observed {observed_frames} frame(s); last observed={}",
-                brightness.label(),
+                "no new frame content published before timeout after generation {after_generation}: observed {observed_frames} frame(s); old fingerprint=0x{old_fingerprint:016x}; last observed={}",
                 last_observed.as_deref().unwrap_or("none")
             );
         };
         observed_frames += 1;
         seen_generation = frame.pts_generation;
-        let diagnostic = frame_bgra_diagnostic(&frame);
-        if frame_has_brightness(&frame, brightness) {
-            return frame;
+        let diagnostic = frame_fingerprint_diagnostic(&frame);
+        let fingerprint = frame_fingerprint(&frame);
+        if fingerprint != old_fingerprint
+            && frame_has_visible_content(&frame, expected_width, expected_height)
+        {
+            return (frame, fingerprint);
         }
-        last_observed = Some(diagnostic);
+        last_observed = Some(if fingerprint == old_fingerprint {
+            format!("{diagnostic} (stale old content)")
+        } else {
+            format!("{diagnostic} (visible content check failed)")
+        });
     }
 }
 
@@ -3136,10 +3217,10 @@ fn egl_transitions_discard_stale_pending_frames() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let white_video = dir.path().join("white.mp4");
-    let black_video = dir.path().join("black.mp4");
-    generate_color_video(&white_video, "white", 4.0);
-    generate_color_video(&black_video, "black", 4.0);
+    let static_video = dir.path().join("static-pattern.mp4");
+    let new_video = dir.path().join("testsrc.mp4");
+    generate_static_pattern_video(&static_video);
+    generate_test_video(&new_video);
 
     let mut engine_config = headless_engine_config(&Config::default());
     engine_config.initial_viewport = (160, 90);
@@ -3157,21 +3238,16 @@ fn egl_transitions_discard_stale_pending_frames() {
     let events = backend.subscribe_events();
     let frame_rx = backend.subscribe_frames();
 
-    // 1. Stop while a white frame PBO readback is in flight: no frame may be
-    //    published after StopApplied.
-    load(&backend, &white_video, None);
+    // 1. Stop while a frame from the static pattern PBO readback is in
+    //    flight: no frame may be published after StopApplied.
+    load(&backend, &static_video, None);
     wait_for_event(&events, Duration::from_secs(20), |event| {
         matches!(event, PlaybackEvent::MediaLoaded(_))
     })
-    .expect("MediaLoaded for white video");
-    let first = wait_for_brightness_frame(
-        &backend,
-        &frame_rx,
-        0,
-        FrameBrightness::Bright,
-        Duration::from_secs(30),
-    );
-    assert_frame_has_brightness(&first, FrameBrightness::Bright);
+    .expect("MediaLoaded for static pattern video");
+    let (first, _) =
+        wait_for_stable_frame_fingerprint(&backend, &frame_rx, 0, 160, 90, Duration::from_secs(30));
+    assert_frame_has_content(&first, 160, 90);
     while frame_rx.try_recv().is_ok() {}
     frame_rx
         .recv_timeout(Duration::from_secs(10))
@@ -3199,74 +3275,81 @@ fn egl_transitions_discard_stale_pending_frames() {
         "frame exchange should stay clear after Stop"
     );
 
-    // 2. Switch from white to black while white has a PBO readback in flight:
-    //    no stale white frame may be published after the black LoadStarted marker.
-    load(&backend, &white_video, None);
+    // 2. Switch from the static pattern to testsrc while a static-pattern
+    //    PBO readback is in flight: no frame published after the new
+    //    LoadStarted marker may carry the old content fingerprint.
+    load(&backend, &static_video, None);
     wait_for_event(&events, Duration::from_secs(20), |event| {
         matches!(event, PlaybackEvent::MediaLoaded(_))
     })
-    .expect("MediaLoaded for second white load");
-    let white_frame = wait_for_brightness_frame(
+    .expect("MediaLoaded for second static pattern load");
+    let (static_frame, old_fingerprint) = wait_for_stable_frame_fingerprint(
         &backend,
         &frame_rx,
         generation_after_stop,
-        FrameBrightness::Bright,
+        160,
+        90,
         Duration::from_secs(30),
     );
-    assert_frame_has_brightness(&white_frame, FrameBrightness::Bright);
+    assert_frame_has_content(&static_frame, 160, 90);
     while frame_rx.try_recv().is_ok() {}
     frame_rx
         .recv_timeout(Duration::from_secs(10))
         .expect("frame notification before Load");
-    let black_source = MediaSource::LocalPath(black_video.clone());
+    let new_source = MediaSource::LocalPath(new_video.clone());
     backend
         .send_command(PlaybackCommand::Load {
-            source: black_source.clone(),
+            source: new_source.clone(),
             start_position_secs: None,
         })
         .unwrap();
 
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut load_started = false;
-    let mut black_loaded = false;
-    let mut checked_black_frames = 0usize;
-    while Instant::now() < deadline && !(load_started && black_loaded) {
+    let mut new_loaded = false;
+    let mut checked_different_frames = 0usize;
+    while Instant::now() < deadline && !(load_started && new_loaded) {
         while let Ok(event) = events.try_recv() {
             match event {
-                PlaybackEvent::LoadStarted { source } if source == black_source => {
+                PlaybackEvent::LoadStarted { source } if source == new_source => {
                     load_started = true;
                 }
                 PlaybackEvent::MediaLoaded(_) if load_started => {
-                    black_loaded = true;
+                    new_loaded = true;
                 }
                 PlaybackEvent::Error(message) => {
-                    panic!("unexpected error during black Load: {message}")
+                    panic!("unexpected error during new Load: {message}")
                 }
                 _ => {}
             }
         }
         if load_started && let Some(frame) = backend.frames().take_latest() {
+            let fingerprint = frame_fingerprint(&frame);
             assert!(
-                !frame_has_brightness(&frame, FrameBrightness::Bright),
-                "stale white frame published after black LoadStarted: {}",
-                frame_bgra_diagnostic(&frame)
+                fingerprint != old_fingerprint,
+                "stale old-content frame published after new LoadStarted: {}",
+                frame_fingerprint_diagnostic(&frame)
             );
-            if frame_has_brightness(&frame, FrameBrightness::Dark) {
-                checked_black_frames += 1;
+            if frame_has_visible_content(&frame, 160, 90) {
+                checked_different_frames += 1;
             }
         }
         std::thread::sleep(Duration::from_millis(1));
     }
-    assert!(load_started, "black LoadStarted not observed");
-    assert!(black_loaded, "black MediaLoaded not observed");
-    if checked_black_frames == 0 {
-        wait_for_brightness_frame(
+    assert!(load_started, "new LoadStarted not observed");
+    assert!(new_loaded, "new MediaLoaded not observed");
+    if checked_different_frames == 0 {
+        let (new_frame, new_fingerprint) = wait_for_different_frame_content(
             &backend,
             &frame_rx,
             0,
-            FrameBrightness::Dark,
+            old_fingerprint,
+            160,
+            90,
             Duration::from_secs(30),
         );
+        assert_ne!(new_fingerprint, old_fingerprint);
+        assert_frame_has_content(&new_frame, 160, 90);
     }
     backend.shutdown();
 }
