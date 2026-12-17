@@ -414,6 +414,7 @@ impl PlayerView {
             // --- Profiles & Workflow ---
             auto_profiles_enabled: config.auto_profiles_enabled,
             profiles: config.profiles.clone(),
+            profile_editor: None,
             hold_space_2x: config.hold_space_2x,
             hold_speed: config.hold_speed,
             // --- Library Watch, Grid, Gestures & Tray ---
@@ -601,6 +602,7 @@ impl PlayerView {
         // --- Profiles & Workflow ---
         settings.auto_profiles_enabled = defaults.auto_profiles_enabled;
         settings.profiles = defaults.profiles.clone();
+        settings.profile_editor = None;
         settings.hold_space_2x = defaults.hold_space_2x;
         settings.hold_speed = defaults.hold_speed;
         // --- Library Watch, Grid, Gestures & Tray ---

@@ -1,3 +1,4 @@
+use super::settings_profiles::render_profile_editor_panel;
 use super::*;
 
 const VOLUME_PRESETS: &[f64] = &[25.0, 50.0, 75.0, 100.0, 125.0, 150.0];
@@ -115,6 +116,7 @@ pub(crate) fn render_playback_tab(
             )
         })
         .collect::<Vec<_>>();
+    let editing_profile = settings.profile_editor.is_some();
     let profile_rows = if settings.profiles.is_empty() {
         vec![
             div()
@@ -140,7 +142,7 @@ pub(crate) fn render_playback_tab(
                         &[&profile.specificity().to_string()],
                     )
                 };
-                div()
+                let mut row = div()
                     .flex()
                     .flex_row()
                     .items_center()
@@ -164,30 +166,67 @@ pub(crate) fn render_playback_tab(
                             .text_size(px(10.))
                             .text_color(TEXT_MUTED)
                             .child(detail),
-                    )
-                    .child(
-                        modal_button(
-                            ("settings-profile-remove", index),
-                            i18n::translate(locale, Key::ProfileRemove),
-                            false,
-                            palette,
+                    );
+                if !editing_profile {
+                    row = row
+                        .child(
+                            modal_button(
+                                ("settings-profile-edit", index),
+                                i18n::translate(locale, Key::ProfileEdit),
+                                false,
+                                palette,
+                            )
+                            .h(px(22.))
+                            .px(px(6.))
+                            .text_size(px(10.))
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_profile_editor(window, Some(index), cx);
+                                },
+                            )),
                         )
-                        .h(px(22.))
-                        .px(px(6.))
-                        .text_size(px(10.))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(Modal::Settings(settings)) = &mut this.modal
-                                && index < settings.profiles.len()
-                            {
-                                settings.profiles.remove(index);
-                            }
-                            cx.notify();
-                        })),
-                    )
-                    .into_any_element()
+                        .child(
+                            modal_button(
+                                ("settings-profile-remove", index),
+                                i18n::translate(locale, Key::ProfileRemove),
+                                false,
+                                palette,
+                            )
+                            .h(px(22.))
+                            .px(px(6.))
+                            .text_size(px(10.))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.remove_profile_at(index, cx);
+                                },
+                            )),
+                        );
+                }
+                row.into_any_element()
             })
             .collect::<Vec<_>>()
     };
+    let profile_editor_panel = settings
+        .profile_editor
+        .as_ref()
+        .map(|editor| render_profile_editor_panel(editor, locale, palette, cx));
+    let new_profile_button = (!editing_profile).then(|| {
+        modal_button(
+            "settings-profile-new",
+            i18n::translate(locale, Key::ProfileNew),
+            false,
+            palette,
+        )
+        .h(px(22.))
+        .px(px(6.))
+        .text_size(px(10.))
+        .on_click(cx.listener(|this, _, window, cx| {
+            cx.stop_propagation();
+            this.open_profile_editor(window, None, cx);
+        }))
+    });
     let hold_speed_chips = [1.25_f64, 1.5, 2.0, 2.5, 3.0, 4.0]
         .into_iter()
         .enumerate()
@@ -543,19 +582,29 @@ pub(crate) fn render_playback_tab(
                         .child(i18n::translate(locale, Key::ProfilesStarters)),
                 )
                 .child(
-                    modal_button(
-                        "settings-profile-save-current",
-                        i18n::translate(locale, Key::ProfileSaveCurrent),
-                        false,
-                        palette,
-                    )
-                    .h(px(22.))
-                    .px(px(6.))
-                    .text_size(px(10.))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.open_save_profile_modal(window, cx);
-                    })),
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.))
+                        .children(new_profile_button)
+                        .child(
+                            modal_button(
+                                "settings-profile-save-current",
+                                i18n::translate(locale, Key::ProfileSaveCurrent),
+                                false,
+                                palette,
+                            )
+                            .h(px(22.))
+                            .px(px(6.))
+                            .text_size(px(10.))
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_save_profile_modal(window, cx);
+                                },
+                            )),
+                        ),
                 ),
         )
         .child(
@@ -567,6 +616,7 @@ pub(crate) fn render_playback_tab(
                 .children(starter_profile_chips),
         )
         .child(div().flex().flex_col().gap(px(3.)).children(profile_rows))
+        .children(profile_editor_panel)
         // --- Export settings ---
         .child(section_label(i18n::translate(locale, Key::SettingsExport)))
         .child(

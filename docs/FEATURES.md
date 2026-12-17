@@ -289,8 +289,12 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
 - **Playback profiles**: create named profiles with AND-matched conditions (`media_kind`,
   case-insensitive `path_patterns` with `*`/`?` wildcards, `min_height`, `hdr_only`,
   `network_only`) and deterministic specificity scoring (highest active-condition count wins,
-  config order breaks ties; empty conditions are manual-only). Starter templates (Anime,
-  HDR Cinema, Music) are opt-in from Settings → Playback and are never added to existing configs.
+  config order breaks ties; empty conditions are manual-only). Settings → Playback includes an
+  inline profile editor to create, rename, delete and edit those conditions (media type, path
+  patterns, minimum height, HDR/network-only) without hand-editing `config.toml`; editing keeps
+  the profile's existing overrides, validates duplicate names and minimum heights, and applies
+  changes immediately. Starter templates (Anime, HDR Cinema, Music) are opt-in from Settings →
+  Playback and are never added to existing configs.
   Overrides layer over the base config without changing saved defaults and restore cleanly when
   cleared (including the pre-profile session equalizer, and backend overrides are cleared when the
   queue resets). Auto-matching runs on media load and on the first stats update carrying height/HDR
