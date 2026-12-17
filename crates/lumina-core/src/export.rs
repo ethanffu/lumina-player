@@ -1578,6 +1578,18 @@ mod tests {
     }
 
     #[test]
+    fn subtitle_burn_in_escapes_backslashes_and_quotes() {
+        assert_eq!(
+            escape_subtitles_filter_path(Path::new(r"C:\a\b's.srt")),
+            r"C\\:\\\\a\\\\b\\\'s.srt"
+        );
+        assert_eq!(
+            escape_subtitles_filter_path(Path::new(r#"/tmp/a"b/su'b,c;[d].srt"#)),
+            r#"/tmp/a"b/su\\\'b\,c\;\[d\].srt"#
+        );
+    }
+
+    #[test]
     fn configured_filters_compose_crop_rotation_subtitle_and_scaling() {
         let mut req = request(ExportFormat::EncodeMp4);
         req.video_crop = Some("640:360:0:40".to_string());
@@ -1971,6 +1983,9 @@ mod tests {
             start_secs: 0.0,
             end_secs: 1.0,
             format: ExportFormat::CopyVideo,
+            burn_subtitle: None,
+            video_crop: None,
+            rotation: VideoRotation::Deg0,
         };
         let result = run_ffmpeg_export_reserved_with_progress(
             &dir.path().join("missing"),
@@ -2011,6 +2026,9 @@ mod tests {
             start_secs: 0.0,
             end_secs: 1.0,
             format: ExportFormat::CopyVideo,
+            burn_subtitle: None,
+            video_crop: None,
+            rotation: VideoRotation::Deg0,
         };
         let result = run_ffmpeg_export_reserved_with_progress(
             &script,
@@ -2059,6 +2077,9 @@ mod tests {
             start_secs: 0.0,
             end_secs: 1.0,
             format: ExportFormat::CopyVideo,
+            burn_subtitle: None,
+            video_crop: None,
+            rotation: VideoRotation::Deg0,
         };
         let result = run_ffmpeg_export_reserved_with_progress(
             &dir.path().join("missing"),
@@ -2099,6 +2120,9 @@ mod tests {
             start_secs: 0.0,
             end_secs: 1.0,
             format: ExportFormat::CopyVideo,
+            burn_subtitle: None,
+            video_crop: None,
+            rotation: VideoRotation::Deg0,
         };
         let result = run_ffmpeg_export_reserved_with_progress(
             &script,
@@ -2112,6 +2136,140 @@ mod tests {
         assert!(output.is_file());
         assert_eq!(std::fs::metadata(&output).unwrap().len(), 0);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ffmpeg_nonzero_exit_cleans_reserved_placeholder_and_reports_stderr() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("failing-ffmpeg.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nout=\"\"\nfor last do out=\"$last\"; done\n\
+             printf 'out_time_us=500000\\nprogress=continue\\n' >&1\n\
+             printf 'partial-output' > \"${out#file:}\"\n\
+             printf 'decode exploded\\n' >&2\n\
+             exit 23\n",
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+        let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let reservation =
+            reserve_export_file_path(dir.path(), "Clip", ExportFormat::CopyVideo, time).unwrap();
+        let output = reservation.path().to_path_buf();
+        let request = ExportRequest {
+            input: dir.path().join("input.mkv"),
+            output: output.clone(),
+            start_secs: 0.0,
+            end_secs: 2.0,
+            format: ExportFormat::CopyVideo,
+            burn_subtitle: None,
+            video_crop: None,
+            rotation: VideoRotation::Deg0,
+        };
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_callback = seen.clone();
+        let result = run_ffmpeg_export_reserved_with_progress(
+            &script,
+            &request,
+            reservation,
+            Duration::from_secs(5),
+            &AtomicBool::new(false),
+            move |fraction| {
+                seen_callback
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner())
+                    .push(fraction);
+            },
+        );
+        match result {
+            Err(ExportError::FfmpegFailed(message)) => {
+                assert!(message.contains("decode exploded"), "{message}");
+            }
+            other => panic!("expected FfmpegFailed, got {other:?}"),
+        }
+        assert!(!output.exists());
+        let seen = seen.lock().unwrap_or_else(|err| err.into_inner());
+        assert!(seen.iter().any(|p| (*p - 0.25).abs() < 1e-4), "{seen:?}");
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| name != "failing-ffmpeg.sh")
+            .collect();
+        assert!(leftovers.is_empty(), "leftover files: {leftovers:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn successful_raw_export_does_not_clobber_existing_target() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fake-ffmpeg.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nout=\"\"\nfor last do out=\"$last\"; done\n\
+             printf 'replacement' > \"${out#file:}\"\n",
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+        let existing = dir.path().join("existing.mkv");
+        std::fs::write(&existing, b"original").unwrap();
+        let request = ExportRequest {
+            input: dir.path().join("input.mkv"),
+            output: existing.clone(),
+            start_secs: 0.0,
+            end_secs: 1.0,
+            format: ExportFormat::CopyVideo,
+            burn_subtitle: None,
+            video_crop: None,
+            rotation: VideoRotation::Deg0,
+        };
+        let result = run_ffmpeg_export(
+            &script,
+            &request,
+            Duration::from_secs(5),
+            &AtomicBool::new(false),
+        );
+        match result {
+            Err(ExportError::Io(err)) => {
+                assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+            }
+            other => panic!("expected Io AlreadyExists, got {other:?}"),
+        }
+        assert_eq!(std::fs::read(&existing).unwrap(), b"original");
+        let mut names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["existing.mkv", "fake-ffmpeg.sh"]);
+    }
+
+    #[test]
+    fn reserved_contact_sheet_publication_preserves_replaced_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let mut reservation = reserve_contact_sheet_file_path(dir.path(), "Sheet", time).unwrap();
+        let output = reservation.path().to_path_buf();
+        std::fs::remove_file(&output).unwrap();
+        std::fs::write(&output, b"precious").unwrap();
+        let result = compose_contact_sheet_png_inner(
+            &[],
+            "Sheet",
+            &[],
+            ContactSheetGrid::ThreeByThree,
+            &output,
+            Some(&mut reservation),
+        );
+        assert!(matches!(result, Err(ExportError::Io(_))));
+        drop(reservation);
+        assert_eq!(std::fs::read(&output).unwrap(), b"precious");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[cfg(unix)]
@@ -2415,6 +2573,55 @@ mod tests {
     }
 
     #[test]
+    fn real_ffmpeg_nonzero_start_cut_encodes_expected_duration() {
+        let Some(ffmpeg) = detect_ffmpeg_binary(None) else {
+            eprintln!("skipping: ffmpeg is not installed");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("source.mp4");
+        generate_real_export_source(&ffmpeg, &input);
+        let output = dir.path().join("cut.mp4");
+        let request = ExportRequest {
+            input,
+            output: output.clone(),
+            start_secs: 1.0,
+            end_secs: 2.0,
+            format: ExportFormat::EncodeMp4,
+            burn_subtitle: None,
+            video_crop: None,
+            rotation: VideoRotation::Deg0,
+        };
+        run_ffmpeg_export(
+            &ffmpeg,
+            &request,
+            Duration::from_secs(60),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let bytes = std::fs::read(&output).unwrap();
+        assert_eq!(&bytes[4..8], b"ftyp");
+        let decoded = Command::new(&ffmpeg)
+            .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-i"])
+            .arg(&output)
+            .args([
+                "-map", "0:v:0", "-an", "-f", "rawvideo", "-pix_fmt", "gray", "-",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            decoded.status.success(),
+            "failed to decode cut: {}",
+            String::from_utf8_lossy(&decoded.stderr)
+        );
+        let frames = decoded.stdout.len() / (320 * 180);
+        assert!(
+            (12..=18).contains(&frames),
+            "expected about 15 frames for a 1s nonzero-start cut, got {frames}"
+        );
+    }
+
+    #[test]
     fn real_ffmpeg_encode_mp4_composes_rotation_crop_and_subtitle_filters() {
         let Some(ffmpeg) = detect_ffmpeg_binary(None) else {
             eprintln!("skipping: ffmpeg is not installed");
@@ -2604,6 +2811,48 @@ mod tests {
             .filter(|name| name != "hang.sh")
             .collect();
         assert!(leftovers.is_empty(), "leftover files: {leftovers:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn raw_in_flight_cancellation_preserves_existing_target_and_cleans_temp_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("hang.sh");
+        std::fs::write(&script, "#!/bin/sh\nwhile true; do sleep 1; done\n").unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+        let existing = dir.path().join("existing.mkv");
+        std::fs::write(&existing, b"original").unwrap();
+        let request = ExportRequest {
+            input: dir.path().join("input.mkv"),
+            output: existing.clone(),
+            start_secs: 0.0,
+            end_secs: 1.0,
+            format: ExportFormat::CopyVideo,
+            burn_subtitle: None,
+            video_crop: None,
+            rotation: VideoRotation::Deg0,
+        };
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let cancel_worker = cancel.clone();
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            cancel_worker.store(true, Ordering::SeqCst);
+        });
+        let start = Instant::now();
+        let result = run_ffmpeg_export(&script, &request, Duration::from_secs(10), &cancel);
+        canceller.join().unwrap();
+        assert!(matches!(result, Err(ExportError::Cancelled)));
+        assert!(start.elapsed() < Duration::from_secs(3));
+        assert_eq!(std::fs::read(&existing).unwrap(), b"original");
+        let mut names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["existing.mkv", "hang.sh"]);
     }
 
     #[test]
