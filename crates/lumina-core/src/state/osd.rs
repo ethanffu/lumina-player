@@ -201,9 +201,13 @@ pub enum OsdMessage {
     },
     BookmarkLabelEmpty,
     BookmarkRenamed,
+    BookmarkUpdated,
+    BookmarkNoteUpdated,
     BookmarkDeleted,
     BookmarkAddFailed(String),
     BookmarkRenameFailed(String),
+    BookmarkUpdateFailed(String),
+    BookmarkNoteUpdateFailed(String),
     BookmarkDeleteFailed(String),
     BookmarkNotSegment,
     NoAbLoopOrSubtitleCue,
@@ -496,10 +500,18 @@ impl OsdMessage {
             }
             Self::BookmarkLabelEmpty => "Bookmark label cannot be empty".to_string(),
             Self::BookmarkRenamed => "Bookmark renamed".to_string(),
+            Self::BookmarkUpdated => "Bookmark updated".to_string(),
+            Self::BookmarkNoteUpdated => "Bookmark note updated".to_string(),
             Self::BookmarkDeleted => "Bookmark deleted".to_string(),
             Self::BookmarkAddFailed(error) => format!("Failed to add bookmark: {error}"),
             Self::BookmarkRenameFailed(error) => {
                 format!("Failed to rename bookmark: {error}")
+            }
+            Self::BookmarkUpdateFailed(error) => {
+                format!("Failed to update bookmark: {error}")
+            }
+            Self::BookmarkNoteUpdateFailed(error) => {
+                format!("Failed to update bookmark note: {error}")
             }
             Self::BookmarkDeleteFailed(error) => {
                 format!("Failed to delete bookmark: {error}")

@@ -2263,6 +2263,123 @@ fn bookmarks_add_jump_rename_delete_and_reload_on_track_switch() {
 }
 
 #[test]
+fn bookmark_notes_update_clear_reject_unknown_and_export() {
+    let mut h = Harness::new(config());
+    let source = MediaSource::Uri("https://x/notes.mkv".into());
+    let uri = source.storage_uri();
+    h.controller.load_playlist_and_play(vec![source], 0);
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "notes.mkv",
+            100.0,
+            true,
+        )));
+    h.controller
+        .handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 10.0,
+            duration: 100.0,
+        });
+    let _ = h.drain_commands();
+
+    h.controller.set_ab_loop(Some(10.0), Some(20.0));
+    h.controller.add_segment_bookmark(Some("  Drill  ".into()));
+    let bookmark = h.controller.snapshot().bookmarks[0].clone();
+    assert_eq!(bookmark.label, "Drill");
+    assert_eq!(bookmark.note, "");
+    let id = bookmark.id;
+
+    // Updating a note refreshes the snapshot, persists to SQLite and reaches exports.
+    let events = h.controller.set_bookmark_note(id, "  First note  ");
+    assert!(events.contains(&ControllerEvent::StateChanged));
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, ControllerEvent::Osd(OsdMessage::BookmarkNoteUpdated)))
+    );
+    assert_eq!(h.controller.snapshot().bookmarks[0].note, "First note");
+    assert_eq!(
+        h.controller.db().list_bookmarks(&uri).unwrap()[0].note,
+        "First note"
+    );
+    for format in crate::BookmarkExportFormat::ALL {
+        let exported = crate::export_bookmarks(format, "Notes", &h.controller.snapshot().bookmarks);
+        assert!(
+            exported.contains("First note"),
+            "{format:?} export missing updated note: {exported}"
+        );
+    }
+
+    // Clearing a note stores an empty string and removes it from exports.
+    let events = h.controller.set_bookmark_note(id, "   ");
+    assert!(events.contains(&ControllerEvent::StateChanged));
+    assert_eq!(h.controller.snapshot().bookmarks[0].note, "");
+    assert_eq!(h.controller.db().list_bookmarks(&uri).unwrap()[0].note, "");
+    for format in crate::BookmarkExportFormat::ALL {
+        let exported = crate::export_bookmarks(format, "Notes", &h.controller.snapshot().bookmarks);
+        assert!(
+            !exported.contains("First note"),
+            "{format:?} export kept cleared note: {exported}"
+        );
+    }
+
+    // The modal save path updates label and note together.
+    let events = h
+        .controller
+        .update_bookmark(id, "  Drill 2  ", "  Second note  ");
+    assert!(events.contains(&ControllerEvent::StateChanged));
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, ControllerEvent::Osd(OsdMessage::BookmarkUpdated)))
+    );
+    let saved = h.controller.db().list_bookmarks(&uri).unwrap()[0].clone();
+    assert_eq!(saved.label, "Drill 2");
+    assert_eq!(saved.note, "Second note");
+    assert_eq!(h.controller.snapshot().bookmarks[0], saved);
+    for format in crate::BookmarkExportFormat::ALL {
+        let exported = crate::export_bookmarks(format, "Notes", &h.controller.snapshot().bookmarks);
+        assert!(exported.contains("Drill 2"));
+        assert!(exported.contains("Second note"));
+    }
+
+    // Empty labels are rejected without partially changing label or note.
+    let before = h.controller.snapshot().bookmarks[0].clone();
+    let events = h.controller.update_bookmark(id, "   ", "Should not save");
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, ControllerEvent::Osd(OsdMessage::BookmarkLabelEmpty)))
+    );
+    assert_eq!(h.controller.snapshot().bookmarks[0], before);
+    assert_eq!(h.controller.db().list_bookmarks(&uri).unwrap()[0], before);
+
+    // Unknown ids return a localized OSD error without changing state.
+    let events = h.controller.set_bookmark_note(9999, "Ghost note");
+    assert_eq!(
+        events,
+        vec![ControllerEvent::Osd(OsdMessage::BookmarkNotFound)]
+    );
+    let events = h.controller.update_bookmark(9999, "Ghost", "Ghost note");
+    assert_eq!(
+        events,
+        vec![ControllerEvent::Osd(OsdMessage::BookmarkNotFound)]
+    );
+    assert_eq!(h.controller.snapshot().bookmarks[0], before);
+    assert!(
+        h.controller
+            .db()
+            .set_bookmark_note(9999, "Ghost note")
+            .is_err()
+    );
+    assert!(
+        h.controller
+            .db()
+            .update_bookmark(9999, "Ghost", "Ghost note")
+            .is_err()
+    );
+}
+
+#[test]
 fn screenshot_controller_and_events() {
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = config();

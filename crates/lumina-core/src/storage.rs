@@ -1336,10 +1336,25 @@ impl LibraryDb {
 
     /// Change the note of an existing bookmark.
     pub fn set_bookmark_note(&self, id: i64, note: &str) -> Result<(), CoreError> {
-        self.conn.execute(
+        let updated = self.conn.execute(
             "UPDATE bookmarks SET note = ?1 WHERE id = ?2",
             params![note, id],
         )?;
+        if updated == 0 {
+            return Err(CoreError::InvalidInput(format!("bookmark {id} not found")));
+        }
+        Ok(())
+    }
+
+    /// Change both the label and note of an existing bookmark atomically.
+    pub fn update_bookmark(&self, id: i64, label: &str, note: &str) -> Result<(), CoreError> {
+        let updated = self.conn.execute(
+            "UPDATE bookmarks SET label = ?1, note = ?2 WHERE id = ?3",
+            params![label, note, id],
+        )?;
+        if updated == 0 {
+            return Err(CoreError::InvalidInput(format!("bookmark {id} not found")));
+        }
         Ok(())
     }
 
@@ -3476,6 +3491,19 @@ mod tests {
         let listed = db.list_bookmarks("/movie.mkv").unwrap();
         assert_eq!(listed[0].label, "Renamed segment");
         assert_eq!(listed[0].note, "Updated note");
+
+        db.update_bookmark(segment.id, "Combined", "Combined note")
+            .unwrap();
+        let listed = db.list_bookmarks("/movie.mkv").unwrap();
+        assert_eq!(listed[0].label, "Combined");
+        assert_eq!(listed[0].note, "Combined note");
+
+        db.set_bookmark_note(segment.id, "").unwrap();
+        let listed = db.list_bookmarks("/movie.mkv").unwrap();
+        assert_eq!(listed[0].note, "");
+        db.rename_bookmark(segment.id, "Dialogue drill").unwrap();
+        assert!(db.set_bookmark_note(99999, "Missing").is_err());
+        assert!(db.update_bookmark(99999, "Missing", "Missing").is_err());
 
         // End before start is clamped to the start position; non-finite ends are dropped.
         let clamped = db

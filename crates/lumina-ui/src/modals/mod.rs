@@ -156,8 +156,9 @@ pub(crate) struct PlaylistNameModal {
 
 pub(crate) struct BookmarkLabelModal {
     pub bookmark_id: i64,
-    pub input: Entity<InputState>,
-    pub _subscription: Subscription,
+    pub label_input: Entity<InputState>,
+    pub note_input: Entity<InputState>,
+    pub _subscriptions: Vec<Subscription>,
 }
 
 pub(crate) struct SettingsModal {
