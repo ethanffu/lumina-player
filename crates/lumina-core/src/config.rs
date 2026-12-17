@@ -2811,6 +2811,103 @@ mod tests {
     }
 
     #[test]
+    fn profile_name_dedup_is_unicode_aware_and_preserves_config_order() {
+        let make = |name: &str| {
+            crate::profiles::PlaybackProfile::new(
+                name,
+                crate::profiles::ProfileConditions::default(),
+                crate::profiles::ProfileOverrides::default(),
+            )
+        };
+        let mut config = Config {
+            profiles: vec![
+                make(" Änime "),
+                make("änime"),
+                make("Anime"),
+                make("anime"),
+                make("Music"),
+            ],
+            ..Config::default()
+        };
+        config.validate();
+        assert_eq!(
+            config.profiles.len(),
+            5,
+            "validate must not silently drop duplicate profiles"
+        );
+        let err = config.validate_profile_names().unwrap_err();
+        assert!(
+            err.to_string().contains("duplicate profile name"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(profile_name_key(" Änime "), "änime");
+        assert_eq!(profile_name_key("Änime"), profile_name_key("änime"));
+
+        // Unique profiles preserve configured order (earliest wins ties).
+        let mut unique = Config {
+            profiles: vec![make("Anime"), make("Music")],
+            ..Config::default()
+        };
+        unique.validate();
+        unique.validate_profile_names().unwrap();
+        let names: Vec<&str> = unique
+            .profiles
+            .iter()
+            .map(|profile| profile.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["Anime", "Music"]);
+    }
+
+    #[test]
+    fn profile_overrides_round_trip_clamps_and_defaults_missing_fields() {
+        let legacy = Config::from_toml_str(
+            r#"
+                [[profiles]]
+                name = "Legacy"
+
+                [profiles.conditions]
+                path_patterns = ["anime"]
+            "#,
+        )
+        .unwrap();
+        assert_eq!(legacy.profiles.len(), 1);
+        assert_eq!(legacy.profiles[0].name, "Legacy");
+        assert!(legacy.profiles[0].overrides.is_empty());
+
+        let parsed = Config::from_toml_str(
+            r#"
+                [[profiles]]
+                name = "Overrides"
+
+                [profiles.overrides]
+                speed = 99.0
+                subtitle_scale = 9.0
+                eq_preset = "cinema"
+                shaders = [" /tmp/a.glsl ", "/tmp/a.glsl", "/tmp/bad.txt"]
+                preferred_audio_langs = " JA, zh,ja "
+                preferred_subtitle_langs = " ZH, chs,zh "
+            "#,
+        )
+        .unwrap();
+        let overrides = &parsed.profiles[0].overrides;
+        assert_eq!(overrides.speed, Some(4.0));
+        assert_eq!(overrides.subtitle_scale, Some(2.5));
+        assert_eq!(
+            overrides.eq_preset,
+            Some(crate::backend::AudioEqPreset::Cinema)
+        );
+        assert_eq!(overrides.shaders, Some(vec!["/tmp/a.glsl".to_string()]));
+        assert_eq!(overrides.preferred_audio_langs.as_deref(), Some("ja,zh"));
+        assert_eq!(
+            overrides.preferred_subtitle_langs.as_deref(),
+            Some("zh,chs")
+        );
+        let serialized = parsed.to_toml_string().unwrap();
+        let reparsed = Config::from_toml_str(&serialized).unwrap();
+        assert_eq!(parsed, reparsed);
+    }
+
+    #[test]
     fn library_watch_input_tray_and_advanced_config_defaults_and_round_trip() {
         let defaults = Config::default();
         assert!(defaults.library_auto_watch);

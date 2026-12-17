@@ -991,7 +991,27 @@ catalog! {
     ProfileHdrOnly => "HDR only", "仅 HDR";
     ProfileNetworkOnly => "Network streams only", "仅网络流";
     ProfileConditionsHint => "Leave every condition empty to create a manual-only profile", "留空所有条件将创建仅手动应用的配置";
-    ProfileOverridesKept => "Existing overrides (speed, EQ, shaders, ...) are preserved when editing conditions", "编辑条件时会保留已有覆盖项（速度、均衡器、着色器等）";
+    ProfileOverridesKept => "Changing conditions keeps the existing overrides unchanged", "修改条件会保留已有覆盖项不变";
+    ProfileOverrides => "Overrides", "覆盖项";
+    ProfileOverridesHint => "Fields left on Inherit use the base configuration. Empty speed and subtitle scale fields also inherit.", "保持“继承”的字段使用基础配置。速度和字幕缩放留空也会继承。";
+    ProfileInherit => "Inherit", "继承";
+    ProfileOverride => "Override", "覆盖";
+    ProfileSpeed => "Speed", "速度";
+    ProfileSpeedPlaceholder => "Inherit (e.g. 1.25)", "继承（例如 1.25）";
+    ProfileSpeedInvalid => "Speed must be a finite number", "速度必须为有限数字";
+    ProfileSubtitleScale => "Subtitle scale", "字幕缩放";
+    ProfileSubtitleScalePlaceholder => "Inherit (e.g. 1.0)", "继承（例如 1.0）";
+    ProfileSubtitleScaleInvalid => "Subtitle scale must be a finite number", "字幕缩放必须为有限数字";
+    ProfileShaders => "Shaders", "着色器";
+    ProfileShadersPlaceholder => "One .glsl or .hook path per line", "每行一个 .glsl 或 .hook 路径";
+    ProfilePreferredAudioLangs => "Preferred audio languages", "首选音频语言";
+    ProfilePreferredSubtitleLangs => "Preferred subtitle languages", "首选字幕语言";
+    ProfilePreferredLangsPlaceholder => "Inherit (e.g. ja,zh)", "继承（例如 ja,zh）";
+    ProfileMoveUp => "Move Up", "上移";
+    ProfileMoveDown => "Move Down", "下移";
+    ProfileDuplicate => "Duplicate", "复制";
+    ProfileDuplicated => "Profile duplicated: {0}", "已复制配置：{0}";
+    ProfileOrderUpdated => "Profile order updated", "已更新配置顺序";
     ProfileNameDuplicate => "A profile named \"{0}\" already exists", "已存在名为“{0}”的配置";
     ProfileMinHeightInvalid => "Minimum height must be a positive whole number", "最小高度必须为正整数";
     ProfileCycleHint => "Cycle profiles: {0}", "切换配置：{0}";
@@ -2587,6 +2607,46 @@ mod tests {
         assert_eq!(
             shortcut_label(Locale::ZhCn, "open_command_palette"),
             Some("命令面板")
+        );
+    }
+
+    #[test]
+    fn profile_override_and_management_labels_are_localized() {
+        for key in [
+            Key::ProfileOverrides,
+            Key::ProfileOverridesHint,
+            Key::ProfileInherit,
+            Key::ProfileOverride,
+            Key::ProfileSpeed,
+            Key::ProfileSpeedPlaceholder,
+            Key::ProfileSpeedInvalid,
+            Key::ProfileSubtitleScale,
+            Key::ProfileSubtitleScalePlaceholder,
+            Key::ProfileSubtitleScaleInvalid,
+            Key::ProfileShaders,
+            Key::ProfileShadersPlaceholder,
+            Key::ProfilePreferredAudioLangs,
+            Key::ProfilePreferredSubtitleLangs,
+            Key::ProfilePreferredLangsPlaceholder,
+            Key::ProfileMoveUp,
+            Key::ProfileMoveDown,
+            Key::ProfileDuplicate,
+            Key::ProfileDuplicated,
+            Key::ProfileOrderUpdated,
+        ] {
+            let en = translate(Locale::En, key);
+            let zh = translate(Locale::ZhCn, key);
+            assert!(!en.trim().is_empty(), "{key:?} English is empty");
+            assert!(!zh.trim().is_empty(), "{key:?} Chinese is empty");
+            assert_ne!(en, zh, "{key:?} should be localized");
+        }
+        assert_eq!(
+            Locale::En.fmt(Key::ProfileDuplicated, &["Anime Copy"]),
+            "Profile duplicated: Anime Copy"
+        );
+        assert_eq!(
+            Locale::ZhCn.fmt(Key::ProfileDuplicated, &["Anime Copy"]),
+            "已复制配置：Anime Copy"
         );
     }
 

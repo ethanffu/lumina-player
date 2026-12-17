@@ -41,10 +41,14 @@ hold_speed = 2.0            # temporary speed while Space is held, clamped 1.25.
 library_auto_watch = true   # auto-rescan watched library folders
 desktop_notifications = false
 
-# Profiles can also be created and edited from Settings → Playback; editing
-# conditions keeps the profile's existing overrides. Profile names must be
-# non-empty and unique case-insensitively (including non-ASCII case variants);
-# duplicates are rejected with a validation error instead of being dropped.
+# Profiles can also be created, reordered, duplicated and edited from
+# Settings → Playback. The inline editor edits both match conditions and
+# overrides; fields left on Inherit (or empty speed/subtitle scale) use the
+# base setting, and overrides not changed by the editor are preserved.
+# Profile names must be non-empty and unique case-insensitively (Unicode-aware,
+# including non-ASCII case variants); duplicates are rejected with a validation
+# error instead of being silently dropped. Profile order is preserved because
+# the earliest profile wins specificity ties.
 [[profiles]]
 name = "Anime"
 
