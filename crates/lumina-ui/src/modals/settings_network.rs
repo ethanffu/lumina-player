@@ -100,6 +100,21 @@ pub(crate) fn render_network_tab(
             )
             .into_any_element()
     };
+    let textarea_row = |label: &str, input: &Entity<TextareaState>| -> AnyElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(TEXT)
+                    .child(label.to_string()),
+            )
+            .child(div().w_full().child(Textarea::new(input).w_full()))
+            .into_any_element()
+    };
 
     div()
         .id("settings-panel-network")
@@ -186,7 +201,7 @@ pub(crate) fn render_network_tab(
             i18n::translate(locale, Key::SettingsReferrer),
             &settings.referrer_input,
         ))
-        .child(input_row(
+        .child(textarea_row(
             i18n::translate(locale, Key::SettingsHeaders),
             &settings.headers_input,
         ))

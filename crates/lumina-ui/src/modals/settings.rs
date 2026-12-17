@@ -150,7 +150,10 @@ impl PlayerView {
         let ytdl_binary = detect_ytdl_binary(config.network.ytdl_path.as_deref());
         let subtitle_font = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Noto Sans CJK SC")
+                .placeholder(i18n::translate(
+                    locale,
+                    Key::SettingsSubtitleFontPlaceholder,
+                ))
                 .default_value(config.subtitles.font.clone())
         });
         let mut subscriptions = Vec::new();
@@ -184,32 +187,43 @@ impl PlayerView {
                 .placeholder(i18n::translate(locale, Key::SettingsReferrerPlaceholder))
                 .default_value(config.network.referrer.clone().unwrap_or_default())
         });
-        let headers_initial = lumina_core::format_custom_headers(&config.network.headers);
+        let headers_initial = headers_editor_value(&config.network.headers);
         let headers_input = cx.new(|cx| {
-            InputState::new(window, cx)
+            TextareaState::new(window, cx)
+                .rows(3)
                 .placeholder(i18n::translate(locale, Key::SettingsHeadersPlaceholder))
                 .default_value(headers_initial)
         });
         let chapter_skip_intro = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("op, opening, intro, prologue, 片头, 片头曲, 主题曲")
+                .placeholder(i18n::translate(
+                    locale,
+                    Key::SettingsChapterIntroPatternsPlaceholder,
+                ))
                 .default_value(config.chapter_skip.intro_patterns.join(", "))
         });
         let chapter_skip_outro = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder(
-                    "ed, ending, outro, credits, preview, next episode, 片尾, 片尾曲, 下集预告",
-                )
+                .placeholder(i18n::translate(
+                    locale,
+                    Key::SettingsChapterOutroPatternsPlaceholder,
+                ))
                 .default_value(config.chapter_skip.outro_patterns.join(", "))
         });
         let preferred_audio_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("ja,zh,en")
+                .placeholder(i18n::translate(
+                    locale,
+                    Key::SettingsPreferredAudioPlaceholder,
+                ))
                 .default_value(config.audio.preferred_languages.clone())
         });
         let preferred_subtitle_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("zh,chs,chi,sc,en")
+                .placeholder(i18n::translate(
+                    locale,
+                    Key::SettingsPreferredSubtitlePlaceholder,
+                ))
                 .default_value(config.subtitles.preferred_languages.clone())
         });
         // --- Subtitle Study Tools ---
@@ -229,25 +243,29 @@ impl PlayerView {
         });
         // --- Library Watch, Grid, Gestures & Tray ---
         let extra_mpv_options_input = cx.new(|cx| {
-            InputState::new(window, cx)
+            TextareaState::new(window, cx)
+                .rows(3)
                 .placeholder(i18n::translate(
                     locale,
                     Key::SettingsExtraMpvOptionsPlaceholder,
                 ))
-                .default_value(format_extra_mpv_options(&config.advanced.extra_mpv_options))
+                .default_value(extra_mpv_options_editor_value(
+                    &config.advanced.extra_mpv_options,
+                ))
         });
         for input in [
             &proxy_input,
             &user_agent_input,
             &referrer_input,
-            &headers_input,
             &chapter_skip_intro,
             &chapter_skip_outro,
             &preferred_audio_input,
             &preferred_subtitle_input,
             &opensubtitles_api_key_input,
-            &extra_mpv_options_input,
         ] {
+            subscriptions.push(cx.subscribe(input, |_this, _, _: &InputEvent, cx| cx.notify()));
+        }
+        for input in [&headers_input, &extra_mpv_options_input] {
             subscriptions.push(cx.subscribe(input, |_this, _, _: &InputEvent, cx| cx.notify()));
         }
         subscriptions.push(cx.subscribe(
@@ -608,7 +626,7 @@ impl PlayerView {
         settings.close_to_tray = defaults.appearance.close_to_tray;
         settings.extra_mpv_options_input.update(cx, |state, cx| {
             state.set_value(
-                format_extra_mpv_options(&defaults.advanced.extra_mpv_options),
+                extra_mpv_options_editor_value(&defaults.advanced.extra_mpv_options),
                 window,
                 cx,
             );
@@ -864,7 +882,7 @@ impl PlayerView {
             proxy: (!proxy.is_empty()).then_some(proxy),
             user_agent: (!user_agent.is_empty()).then_some(user_agent),
             referrer: (!referrer.is_empty()).then_some(referrer),
-            headers: parse_custom_headers(&headers_raw),
+            headers: parse_headers_editor_value(&headers_raw),
             cache_max_mib: settings.cache_max_mib,
             readahead_secs: settings.readahead_secs,
         };
@@ -904,8 +922,9 @@ impl PlayerView {
         next.input.right_drag_gestures = settings.input_right_drag_gestures;
         next.desktop_notifications = settings.desktop_notifications;
         next.appearance.close_to_tray = settings.close_to_tray;
-        next.advanced.extra_mpv_options =
-            parse_extra_mpv_options(&settings.extra_mpv_options_input.read(cx).value());
+        next.advanced.extra_mpv_options = parse_extra_mpv_options_editor_value(
+            &settings.extra_mpv_options_input.read(cx).value(),
+        );
         match self.controller.update_config(next) {
             Ok(events) => {
                 let config = self.controller.config().clone();
@@ -957,6 +976,26 @@ pub(crate) fn switch_settings_tab(
         *confirm_reset_stats = false;
     }
     entered_audio
+}
+
+/// Format HTTP headers for the multiline Settings textarea (one per line).
+pub(crate) fn headers_editor_value(headers: &BTreeMap<String, String>) -> String {
+    lumina_core::format_custom_headers(headers)
+}
+
+/// Parse the multiline HTTP headers textarea draft back into headers.
+pub(crate) fn parse_headers_editor_value(raw: &str) -> BTreeMap<String, String> {
+    parse_custom_headers(raw)
+}
+
+/// Format extra libmpv options for the multiline Settings textarea (one per line).
+pub(crate) fn extra_mpv_options_editor_value(options: &BTreeMap<String, String>) -> String {
+    format_extra_mpv_options(options)
+}
+
+/// Parse the multiline extra libmpv options textarea draft back into options.
+pub(crate) fn parse_extra_mpv_options_editor_value(raw: &str) -> BTreeMap<String, String> {
+    parse_extra_mpv_options(raw)
 }
 
 /// Normalize an audio output device draft; empty or `auto` selects system default.
@@ -1164,6 +1203,31 @@ mod tests {
             parse_optional_path_draft(" /usr/bin/ffmpeg "),
             Some(PathBuf::from("/usr/bin/ffmpeg"))
         );
+    }
+
+    #[test]
+    fn multiline_settings_fields_use_textarea_state() {
+        let _headers: fn(&SettingsModal) -> &Entity<TextareaState> = |m| &m.headers_input;
+        let _mpv: fn(&SettingsModal) -> &Entity<TextareaState> = |m| &m.extra_mpv_options_input;
+    }
+
+    #[test]
+    fn headers_and_extra_mpv_editor_values_round_trip_multiple_entries() {
+        let mut headers = BTreeMap::new();
+        headers.insert("Authorization".to_string(), "Bearer abc".to_string());
+        headers.insert("X-Trace".to_string(), "3".to_string());
+        let display = headers_editor_value(&headers);
+        assert_eq!(display, "Authorization: Bearer abc\nX-Trace: 3");
+        assert!(display.contains('\n'));
+        assert_eq!(parse_headers_editor_value(&display), headers);
+
+        let mut options = BTreeMap::new();
+        options.insert("hwdec".to_string(), "auto-safe".to_string());
+        options.insert("volume-max".to_string(), "170".to_string());
+        let display = extra_mpv_options_editor_value(&options);
+        assert_eq!(display, "hwdec = auto-safe\nvolume-max = 170");
+        assert!(display.contains('\n'));
+        assert_eq!(parse_extra_mpv_options_editor_value(&display), options);
     }
 
     #[test]

@@ -9,7 +9,8 @@ use std::fmt;
 
 use crate::backend::{
     AspectRatio, AudioChannelMix, AudioEqPreset, AudioNormalization, DeinterlaceMode,
-    GaplessAudioMode, HwDecMode, ReplayGainMode, ToneMappingMode, VideoCropMode, VideoRotation,
+    GaplessAudioMode, HwDecMode, ReplayGainMode, ToneMappingMode, TrackLabel, VideoCropMode,
+    VideoRotation,
 };
 use crate::export::ContactSheetGrid;
 use crate::playlist::{QueueSortBy, RepeatMode};
@@ -47,9 +48,9 @@ pub enum OsdMessage {
     StreamQuality(StreamQuality),
 
     // Tracks & subtitles
-    AudioTrack(String),
-    SubtitleTrack(String),
-    SecondarySubtitleTrack(String),
+    AudioTrack(Option<TrackLabel>),
+    SubtitleTrack(Option<TrackLabel>),
+    SecondarySubtitleTrack(Option<TrackLabel>),
     SubtitleLoaded(String),
     SubtitleDelay(f64),
     /// Subtitle scale percentage (`100.0` = 100%).
@@ -97,6 +98,8 @@ pub enum OsdMessage {
     ChapterNotFound,
     Chapter {
         number: usize,
+        /// Trimmed container chapter title; empty when the chapter is untitled
+        /// and the UI should use its localized fallback label.
         label: String,
         time: String,
     },
@@ -328,6 +331,23 @@ fn bookmark_display(label: &str, time: &str) -> String {
     }
 }
 
+/// Canonical English track label used only by [`OsdMessage::to_english_string`]
+/// for core logs and tests; the UI localizes [`TrackLabel`] itself.
+fn english_track_label(label: Option<&TrackLabel>) -> String {
+    let Some(label) = label else {
+        return "Off".to_string();
+    };
+    let mut text = if label.parts.is_empty() {
+        format!("Track {}", label.id)
+    } else {
+        label.parts.join(" · ")
+    };
+    if label.external {
+        text.push_str(" (external)");
+    }
+    text
+}
+
 fn queue_sort_label(sort_by: QueueSortBy) -> &'static str {
     match sort_by {
         QueueSortBy::TitleAsc => "A–Z",
@@ -357,9 +377,18 @@ impl OsdMessage {
             Self::Visualizer(mode) => format!("Visualizer: {}", mode.as_str()),
             Self::StreamQuality(quality) => format!("Stream quality: {}", quality.as_str()),
 
-            Self::AudioTrack(label) => format!("Audio: {label}"),
-            Self::SubtitleTrack(label) => format!("Subtitles: {label}"),
-            Self::SecondarySubtitleTrack(label) => format!("Secondary subtitles: {label}"),
+            Self::AudioTrack(label) => {
+                format!("Audio: {}", english_track_label(label.as_ref()))
+            }
+            Self::SubtitleTrack(label) => {
+                format!("Subtitles: {}", english_track_label(label.as_ref()))
+            }
+            Self::SecondarySubtitleTrack(label) => {
+                format!(
+                    "Secondary subtitles: {}",
+                    english_track_label(label.as_ref())
+                )
+            }
             Self::SubtitleLoaded(name) => format!("Subtitle loaded: {name}"),
             Self::SubtitleDelay(delay) => format!("Subtitle delay {delay:+.1}s"),
             Self::SubtitleScale(scale) => format!("Subtitle scale {scale:.0}%"),
@@ -416,6 +445,11 @@ impl OsdMessage {
 
             Self::NoChapters => "No chapters".to_string(),
             Self::ChapterNotFound => "Chapter not found".to_string(),
+            Self::Chapter {
+                number,
+                label,
+                time,
+            } if label.trim().is_empty() => format!("Chapter {number} ({time})"),
             Self::Chapter {
                 number,
                 label,

@@ -16,7 +16,7 @@ use super::{
     BOOKMARK_COLOR, TEXT, TEXT_MUTED, compact_icon_button, icon_button, tabular_figures,
     text_button, tooltip_text, with_tooltip,
 };
-use crate::i18n::{self, Key};
+use crate::i18n::{self, Key, Locale};
 use crate::player::{MenuKind, PlayerView};
 use crate::theme::{UiPalette, palette};
 
@@ -39,7 +39,11 @@ fn track_marker_fraction(snapshot: &PlayerSnapshot, absolute_secs: f64) -> Optio
 
 /// Chapter active at a track-relative position, matching absolute chapter
 /// timestamps against the active track range.
-fn preview_chapter_title(snapshot: &PlayerSnapshot, relative_position: f64) -> Option<String> {
+fn preview_chapter_title(
+    snapshot: &PlayerSnapshot,
+    relative_position: f64,
+    locale: Locale,
+) -> Option<String> {
     let track_start = snapshot.track_range_start.unwrap_or(0.0);
     snapshot
         .chapters
@@ -49,7 +53,7 @@ fn preview_chapter_title(snapshot: &PlayerSnapshot, relative_position: f64) -> O
             relative >= 0.0 && relative <= relative_position + 1e-3
         })
         .and_then(|index| snapshot.chapters.get(index))
-        .map(|chapter| chapter.label())
+        .map(|chapter| i18n::chapter_label(locale, chapter))
         .filter(|label| !label.trim().is_empty())
 }
 
@@ -100,7 +104,7 @@ fn render_seek_preview(
         return None;
     }
     let position = hover.position_secs.clamp(0.0, duration);
-    let chapter_title = preview_chapter_title(snapshot, position);
+    let chapter_title = preview_chapter_title(snapshot, position, view.locale);
     let bookmark_label = nearest_bookmark_relative(snapshot, position)
         .map(|(bookmark, relative)| preview_bookmark_label(bookmark, relative));
 
@@ -846,9 +850,9 @@ mod tests {
         assert_eq!(track_marker_fraction(&snapshot, 30.0), None);
         assert_eq!(track_marker_fraction(&snapshot, 180.0), None);
 
-        assert_eq!(preview_chapter_title(&snapshot, 0.0), None);
+        assert_eq!(preview_chapter_title(&snapshot, 0.0, Locale::En), None);
         assert_eq!(
-            preview_chapter_title(&snapshot, 10.0),
+            preview_chapter_title(&snapshot, 10.0, Locale::En),
             Some("Active".to_string())
         );
 
@@ -866,7 +870,25 @@ mod tests {
         };
         assert_eq!(track_marker_fraction(&ordinary, 60.0), Some(0.5));
         assert!(nearest_bookmark_relative(&ordinary, 59.0).is_some());
-        assert!(preview_chapter_title(&ordinary, 0.0).is_none());
+        assert!(preview_chapter_title(&ordinary, 0.0, Locale::En).is_none());
+
+        let untitled = PlayerSnapshot {
+            duration: 120.0,
+            chapters: vec![ChapterInfo {
+                index: 0,
+                title: "   ".into(),
+                start_secs: 0.0,
+            }],
+            ..PlayerSnapshot::default()
+        };
+        assert_eq!(
+            preview_chapter_title(&untitled, 10.0, Locale::En),
+            Some("Chapter 1".to_string())
+        );
+        assert_eq!(
+            preview_chapter_title(&untitled, 10.0, Locale::ZhCn),
+            Some("章节 1".to_string())
+        );
     }
 
     #[test]

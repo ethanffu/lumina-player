@@ -163,7 +163,10 @@ impl PlayerView {
                 }
                 Modal::Settings(modal) => {
                     let updates = [
-                        (&modal.subtitle_font, "Noto Sans CJK SC"),
+                        (
+                            &modal.subtitle_font,
+                            i18n::translate(locale, Key::SettingsSubtitleFontPlaceholder),
+                        ),
                         (
                             &modal.ytdl_path_input,
                             i18n::translate(locale, Key::SettingsYtdlPathPlaceholder),
@@ -181,22 +184,20 @@ impl PlayerView {
                             i18n::translate(locale, Key::SettingsReferrerPlaceholder),
                         ),
                         (
-                            &modal.headers_input,
-                            i18n::translate(locale, Key::SettingsHeadersPlaceholder),
-                        ),
-                        (
                             &modal.chapter_skip_intro,
-                            "op, opening, intro, prologue, 片头, 片头曲, 主题曲",
+                            i18n::translate(locale, Key::SettingsChapterIntroPatternsPlaceholder),
                         ),
                         (
                             &modal.chapter_skip_outro,
-                            "ed, ending, outro, credits, preview, next episode, 片尾, 片尾曲, 下集预告",
+                            i18n::translate(locale, Key::SettingsChapterOutroPatternsPlaceholder),
                         ),
-                        (&modal.preferred_audio_input, "ja,zh,en"),
-                        (&modal.preferred_subtitle_input, "zh,chs,chi,sc,en"),
                         (
-                            &modal.extra_mpv_options_input,
-                            i18n::translate(locale, Key::SettingsExtraMpvOptionsPlaceholder),
+                            &modal.preferred_audio_input,
+                            i18n::translate(locale, Key::SettingsPreferredAudioPlaceholder),
+                        ),
+                        (
+                            &modal.preferred_subtitle_input,
+                            i18n::translate(locale, Key::SettingsPreferredSubtitlePlaceholder),
                         ),
                         (
                             &modal.subtitle_border_color_input,
@@ -212,6 +213,22 @@ impl PlayerView {
                         ),
                     ];
                     for (input, placeholder) in updates {
+                        let placeholder = placeholder.to_string();
+                        input.update(cx, |state, cx| {
+                            state.set_placeholder(placeholder, window, cx);
+                        });
+                    }
+                    let textarea_updates = [
+                        (
+                            &modal.headers_input,
+                            i18n::translate(locale, Key::SettingsHeadersPlaceholder),
+                        ),
+                        (
+                            &modal.extra_mpv_options_input,
+                            i18n::translate(locale, Key::SettingsExtraMpvOptionsPlaceholder),
+                        ),
+                    ];
+                    for (input, placeholder) in textarea_updates {
                         let placeholder = placeholder.to_string();
                         input.update(cx, |state, cx| {
                             state.set_placeholder(placeholder, window, cx);

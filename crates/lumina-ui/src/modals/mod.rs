@@ -15,7 +15,7 @@ use gpui::{
     Window, div, hsla, px, rgb, rgba,
 };
 use gpui_component::Sizable;
-use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::switch::Switch;
 use lumina_core::backend::SPEED_PRESETS;
 use lumina_core::config::{ScreenshotConfig, default_keybindings, screenshot_dir};
@@ -230,7 +230,7 @@ pub(crate) struct SettingsModal {
     pub proxy_input: Entity<InputState>,
     pub user_agent_input: Entity<InputState>,
     pub referrer_input: Entity<InputState>,
-    pub headers_input: Entity<InputState>,
+    pub headers_input: Entity<TextareaState>,
     pub cache_max_mib: u32,
     pub readahead_secs: u32,
     // Appearance tab
@@ -276,7 +276,7 @@ pub(crate) struct SettingsModal {
     pub input_right_drag_gestures: bool,
     pub desktop_notifications: bool,
     pub close_to_tray: bool,
-    pub extra_mpv_options_input: Entity<InputState>,
+    pub extra_mpv_options_input: Entity<TextareaState>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]

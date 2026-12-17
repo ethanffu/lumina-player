@@ -181,8 +181,9 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
   to `720–3840 × 440–2160`).
 - **Streaming & network settings**: Settings → Network tab with yt-dlp detection badge, enable
   switch, custom binary path, quality presets (`Best` / `Max 1080p` / `Max 720p` / `Max 480p` /
-  `AudioOnly`), proxy URL, User-Agent, Referer, custom HTTP headers (`Key: Value`, newline or `;`
-  separated), cache size (`32/64/128/256/512 MiB`) and readahead (`15/30/60/120s`) presets. Changes
+  `AudioOnly`), proxy URL, User-Agent, Referer, custom HTTP headers (multiline one
+  `Key: Value` entry per line; legacy `;`-separated input is still accepted), cache size
+  (`32/64/128/256/512 MiB`) and readahead (`15/30/60/120s`) presets. Changes
   are validated, saved to `config.toml` and applied live to libmpv. Open URL modal adds a quality
   selector and an async **Resolve Playlist (yt-dlp)** button (background executor, bounded timeout,
   flat-playlist resolution into titled/duration queue items with OSD feedback). Direct
@@ -199,7 +200,10 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
   and all 64 shortcut action labels. Core emits locale-neutral `lumina_core::OsdMessage` values;
   the UI formats them with `i18n::format_osd`, including stream-quality changes, empty smart
   playlists and subtitle delay write-back outcomes (saved format/cue count with singular/plural
-  copy, zero cues, missing/unsupported selection, extracted-cache refusal and failures).
+  copy, zero cues, missing/unsupported selection, extracted-cache refusal and failures). Core
+  exposes locale-neutral track/chapter label data so UI fallbacks (`Track N`, `(external)`,
+  `Chapter N`) are localized in English and 简体中文; CUE fallback titles stay locale-neutral
+  (`01 - Album`).
 - **Local media library, favorites & global search**: SQLite schema v10 provides `library_folders`,
   `library_items` and `favorites` (introduced in schema v3) with automatic v1–v9 → v10 migrations. Library tab (sidebar
   widened to `344px`) adds folders via the portal picker, scans recursively asynchronously
@@ -265,7 +269,8 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
 - **CUE sheet multi-track playback**: `.cue` parser (`crates/lumina-core/src/cue.rs`) decodes UTF-8,
   UTF-16 and GB18030, reads `PERFORMER`/`TITLE`/`FILE`/`TRACK AUDIO`/`INDEX 01 MM:SS:FF` (75 fps),
   resolves sibling audio files safely, expands tracks into the queue with `start_secs`/`end_secs`
-  (`PlaylistItem` backward-compatible serde defaults), constrains seeks/restarts to the active
+  (`PlaylistItem` backward-compatible serde defaults; untitled tracks fall back to a locale-neutral
+  `NN - <file stem>` title), constrains seeks/restarts to the active
   track range, keeps track progress isolated from full-file resume history, and advances
   automatically at its end boundary; M3U export/import preserves CUE ranges through VLC-compatible
   `#EXTVLCOPT:start-time` / `stop-time` comments, and CUE sheets are also indexed by the library
@@ -373,8 +378,9 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
   `org.freedesktop.Notifications` (`desktop_notifications`, default `false`).
 - **Advanced `mpv` options**: `[advanced] extra_mpv_options` (TOML map) is applied at engine
   startup with a safety blocklist (`vo`, `vid`, `idle`, `keep-open`, `osc`,
-  `input-default-bindings`) and non-fatal warnings for rejected/unknown options, editable in
-  Settings → Playback.
+  `input-default-bindings`) and non-fatal warnings for rejected/unknown options, editable as a
+  multiline one `key = value` per line field in Settings → Playback; changes take effect after
+  restarting Lumina Player (playback engine startup).
 
 ```toml
 library_auto_watch = true    # auto-rescan watched library folders

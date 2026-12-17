@@ -182,10 +182,11 @@ fn media_info_sections(
                 .audio_tracks
                 .iter()
                 .map(|track| {
+                    let label = i18n::track_label(locale, track);
                     if track.selected {
-                        format!("{} {}", track.label(), t(Key::MediaSelected))
+                        format!("{label} {}", t(Key::MediaSelected))
                     } else {
-                        track.label()
+                        label
                     }
                 })
                 .collect::<Vec<_>>()
@@ -202,10 +203,11 @@ fn media_info_sections(
                 .subtitle_tracks
                 .iter()
                 .map(|track| {
+                    let label = i18n::track_label(locale, track);
                     if track.selected {
-                        format!("{} {}", track.label(), t(Key::MediaSelected))
+                        format!("{label} {}", t(Key::MediaSelected))
                     } else {
-                        track.label()
+                        label
                     }
                 })
                 .collect::<Vec<_>>()

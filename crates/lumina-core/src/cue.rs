@@ -464,11 +464,13 @@ pub fn cue_sheet_to_playlist_items(sheet: &CueSheet) -> Vec<PlaylistItem> {
         .tracks
         .iter()
         .map(|track| {
+            // Fallback titles stay locale-neutral (number + file stem) so core
+            // never injects English words into the queue.
             let fallback = track
                 .file
                 .file_stem()
                 .map(|stem| stem.to_string_lossy().into_owned())
-                .unwrap_or_else(|| format!("Track {}", track.number));
+                .filter(|stem| !stem.trim().is_empty());
             let title = track
                 .title
                 .clone()
@@ -478,9 +480,15 @@ pub fn cue_sheet_to_playlist_items(sheet: &CueSheet) -> Vec<PlaylistItem> {
                         .performer
                         .clone()
                         .filter(|performer| !performer.trim().is_empty())
-                        .map(|performer| format!("{performer} - {fallback}"))
+                        .map(|performer| match &fallback {
+                            Some(stem) => format!("{performer} - {stem}"),
+                            None => performer,
+                        })
                 })
-                .unwrap_or_else(|| format!("Track {:02} - {fallback}", track.number));
+                .unwrap_or_else(|| match &fallback {
+                    Some(stem) => format!("{:02} - {stem}", track.number),
+                    None => format!("{:02}", track.number),
+                });
             PlaylistItem {
                 source: MediaSource::LocalPath(track.file.clone()),
                 title,
@@ -605,6 +613,20 @@ FILE "Album.flac" WAVE
         let fallback_cue = fallback_dir.path().join("Album.cue");
         let sheet = parse_cue("TRACK 01 AUDIO\nINDEX 01 00:00:00\n", &fallback_cue).unwrap();
         assert_eq!(sheet.tracks[0].file, flac);
+    }
+
+    #[test]
+    fn untitled_cue_track_fallbacks_are_locale_neutral() {
+        let dir = tempfile::tempdir().unwrap();
+        let audio = dir.path().join("Album.flac");
+        std::fs::write(&audio, b"fake").unwrap();
+        let cue_path = dir.path().join("album.cue");
+        let content = "FILE \"Album.flac\" WAVE\nTRACK 01 AUDIO\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nPERFORMER \"Artist\"\nINDEX 01 00:01:00\n";
+        let sheet = parse_cue(content, &cue_path).unwrap();
+        let items = cue_sheet_to_playlist_items(&sheet);
+        assert_eq!(items[0].title, "01 - Album");
+        assert_eq!(items[1].title, "Artist - Album");
+        assert!(!items.iter().any(|item| item.title.contains("Track ")));
     }
 
     #[test]
