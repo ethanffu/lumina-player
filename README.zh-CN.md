@@ -1,6 +1,6 @@
 # Lumina Player
 
-[English](README.md) | 简体中文 | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md)
+[English](README.md) | 简体中文 | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md) | [Русский](README.ru.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Español](README.es.md) | [한국어](README.ko.md) | [Português (Brasil)](README.pt-BR.md)
 
 一款使用 **Rust**、**GPUI 0.3** 和 **libmpv** 构建的快速、原生跨平台媒体播放器。
 
