@@ -22,6 +22,9 @@ Apply instructions in descending order of priority.
 - Documentation lives in `README.md` and `docs/` (`ARCHITECTURE.md`, `CONFIGURATION.md`,
   `FEATURES.md`, `KEYBINDINGS.md`, `PACKAGING.md`, `TESTING.md`). `CONTRIBUTING.md` covers setup
   and pull request expectations.
+- Ownership boundaries, shared-layer request flow and cross-platform interface contracts are in
+  `docs/OWNERSHIP.md`; read it before changing shared crates/platform boundaries or adding a new
+  platform crate.
 - Preserve backward compatibility for existing `config.toml` files and SQLite databases unless a
   migration is included and tested. Config changes must keep clamping/default behavior intact; the
   documentation drift tests in `lumina-core` check `KEYBINDINGS.md` and `CONFIGURATION.md`.
