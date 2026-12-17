@@ -2193,6 +2193,21 @@ mod tests {
             "字幕延迟 -0.5s 已保存到 .ass（1 条字幕）"
         );
         assert_eq!(
+            format_osd(
+                Locale::ZhCn,
+                &OsdMessage::SubtitleDelaySaveFailed("read-only".into())
+            ),
+            "保存字幕延迟失败：read-only"
+        );
+        assert_eq!(
+            format_osd(Locale::En, &OsdMessage::SubtitleDelayZero),
+            "Subtitle delay is zero"
+        );
+        assert_eq!(
+            format_osd(Locale::ZhCn, &OsdMessage::SubtitleDelayZero),
+            "字幕延迟为零"
+        );
+        assert_eq!(
             format_osd(Locale::En, &OsdMessage::NoSubtitleCuesFound),
             "No subtitle cues found; subtitle delay unchanged"
         );

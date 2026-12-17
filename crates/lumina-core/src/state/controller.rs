@@ -5610,7 +5610,9 @@ impl PlaybackController {
             return vec![ControllerEvent::Osd(OsdMessage::NoExternalSubtitleSelected)];
         };
         let Some(format) = SubtitleFormat::from_path(&path) else {
-            return vec![ControllerEvent::Osd(OsdMessage::UnsupportedSubtitleDelayFormat)];
+            return vec![ControllerEvent::Osd(
+                OsdMessage::UnsupportedSubtitleDelayFormat,
+            )];
         };
         if is_extracted_subtitle_cache_path(&path) {
             return vec![ControllerEvent::Osd(OsdMessage::SubtitleCacheWriteRefused)];

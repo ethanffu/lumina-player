@@ -3739,9 +3739,13 @@ fn subtitle_study_transcript_sentence_repeat_encoding_and_delay_writeback() {
     let _ = h.drain_commands();
     assert!(h.controller.can_save_subtitle_delay());
     let events = h.controller.save_subtitle_delay_to_srt();
-    assert!(events.iter().any(
-        |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("saved to .srt"))
-    ));
+    assert!(events.contains(&ControllerEvent::Osd(
+        OsdMessage::SubtitleDelaySavedToFile {
+            delay: 0.5,
+            format: SubtitleFormat::Srt,
+            cues: 2,
+        }
+    )));
     assert_eq!(h.controller.snapshot().subtitle_delay, 0.0);
     let commands = h.drain_commands();
     assert!(commands.contains(&PlaybackCommand::SetSubtitleDelay(0.0)));
@@ -3891,10 +3895,9 @@ fn subtitle_transcript_and_delay_writeback_bind_to_selected_mpv_external_track()
     assert!(!h.controller.can_save_subtitle_delay());
     let before = std::fs::read(&srt_b).unwrap();
     let events = h.controller.save_subtitle_delay_to_srt();
-    assert!(
-        events
-            .iter()
-            .any(|event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("Failed") || message.to_english_string().contains("No external")))
+    assert_eq!(
+        events,
+        vec![ControllerEvent::Osd(OsdMessage::NoExternalSubtitleSelected)]
     );
     assert_eq!(std::fs::read(&srt_b).unwrap(), before);
 
@@ -3939,9 +3942,13 @@ fn subtitle_transcript_and_delay_writeback_bind_to_selected_mpv_external_track()
     h.controller.set_subtitle_delay(1.0);
     let _ = h.drain_commands();
     let events = h.controller.save_subtitle_delay_to_srt();
-    assert!(events.iter().any(
-        |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("saved to .srt"))
-    ));
+    assert!(events.contains(&ControllerEvent::Osd(
+        OsdMessage::SubtitleDelaySavedToFile {
+            delay: 1.0,
+            format: SubtitleFormat::Srt,
+            cues: 1,
+        }
+    )));
     assert!(
         std::fs::read_to_string(&srt_b)
             .unwrap()
@@ -3988,9 +3995,13 @@ fn subtitle_delay_writeback_supports_vtt_ass_ssa_and_rejects_extracted_cache() {
     let _ = h.drain_commands();
     assert!(h.controller.can_save_subtitle_delay());
     let events = h.controller.save_subtitle_delay_to_file();
-    assert!(events.iter().any(
-        |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("saved to .vtt"))
-    ));
+    assert!(events.contains(&ControllerEvent::Osd(
+        OsdMessage::SubtitleDelaySavedToFile {
+            delay: 0.5,
+            format: SubtitleFormat::Vtt,
+            cues: 1,
+        }
+    )));
     assert_eq!(h.controller.snapshot().subtitle_delay, 0.0);
     assert_eq!(
         std::fs::read_to_string(&vtt).unwrap(),
@@ -4013,9 +4024,13 @@ fn subtitle_delay_writeback_supports_vtt_ass_ssa_and_rejects_extracted_cache() {
     let _ = h.drain_commands();
     assert!(h.controller.can_save_subtitle_delay());
     let events = h.controller.save_subtitle_delay_to_file();
-    assert!(events.iter().any(
-        |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("saved to .ass"))
-    ));
+    assert!(events.contains(&ControllerEvent::Osd(
+        OsdMessage::SubtitleDelaySavedToFile {
+            delay: 0.5,
+            format: SubtitleFormat::Ass,
+            cues: 1,
+        }
+    )));
     let saved_ass = std::fs::read_to_string(&ass).unwrap();
     assert!(saved_ass.contains(
         "Format: End, Start, Style, Text\r\nComment: 0:00:01.00,0:00:02.00,Default,Keep\r\nDialogue: 0:00:03.50,0:00:02.50,Default,{\\b1}Hello{\\b0}\r\n"
@@ -4040,9 +4055,13 @@ fn subtitle_delay_writeback_supports_vtt_ass_ssa_and_rejects_extracted_cache() {
     h.controller.set_subtitle_delay(0.25);
     let _ = h.drain_commands();
     let events = h.controller.save_subtitle_delay_to_file();
-    assert!(events.iter().any(
-        |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("saved to .ssa"))
-    ));
+    assert!(events.contains(&ControllerEvent::Osd(
+        OsdMessage::SubtitleDelaySavedToFile {
+            delay: 0.25,
+            format: SubtitleFormat::Ssa,
+            cues: 1,
+        }
+    )));
     assert_eq!(
         std::fs::read_to_string(&ssa).unwrap(),
         "[Events]\nDialogue: 0,0:00:01.25,0:00:02.25,Default,,0,0,0,,Hi\n"
@@ -4063,9 +4082,10 @@ fn subtitle_delay_writeback_supports_vtt_ass_ssa_and_rejects_extracted_cache() {
     let _ = h.drain_commands();
     assert!(!h.controller.can_save_subtitle_delay());
     let events = h.controller.save_subtitle_delay_to_file();
-    assert!(events.iter().any(
-        |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("extracted subtitle cache"))
-    ));
+    assert_eq!(
+        events,
+        vec![ControllerEvent::Osd(OsdMessage::SubtitleCacheWriteRefused)]
+    );
     assert!(!cache_path.exists());
 }
 
@@ -4098,11 +4118,10 @@ fn subtitle_delay_writeback_rejects_zero_cues_and_unwritable_targets_without_res
     let _ = h.drain_commands();
     assert!(h.controller.can_save_subtitle_delay());
     let events = h.controller.save_subtitle_delay_to_file();
-    assert!(events.iter().any(|event| matches!(
-        event,
-        ControllerEvent::Osd(message)
-            if message.to_english_string().contains("No subtitle cues") && message.to_english_string().contains("unchanged")
-    )));
+    assert_eq!(
+        events,
+        vec![ControllerEvent::Osd(OsdMessage::NoSubtitleCuesFound)]
+    );
     assert_eq!(h.controller.snapshot().subtitle_delay, 0.5);
     assert!(h.drain_commands().is_empty());
     assert_eq!(std::fs::read_to_string(&empty_vtt).unwrap(), empty_content);
@@ -4132,8 +4151,8 @@ fn subtitle_delay_writeback_rejects_zero_cues_and_unwritable_targets_without_res
     let events = h.controller.save_subtitle_delay_to_file();
     assert!(events.iter().any(|event| matches!(
         event,
-        ControllerEvent::Osd(message)
-            if message.to_english_string().contains("Failed") && message.to_english_string().contains("read-only")
+        ControllerEvent::Osd(OsdMessage::SubtitleDelaySaveFailed(error))
+            if error.contains("read-only")
     )));
     assert_eq!(h.controller.snapshot().subtitle_delay, 0.5);
     assert!(h.drain_commands().is_empty());
@@ -4171,8 +4190,8 @@ fn subtitle_delay_writeback_rejects_zero_cues_and_unwritable_targets_without_res
         let events = h.controller.save_subtitle_delay_to_file();
         assert!(events.iter().any(|event| matches!(
             event,
-            ControllerEvent::Osd(message)
-                if message.to_english_string().contains("Failed") && message.to_english_string().contains("symlink")
+            ControllerEvent::Osd(OsdMessage::SubtitleDelaySaveFailed(error))
+                if error.contains("symlink")
         )));
         assert_eq!(h.controller.snapshot().subtitle_delay, 0.5);
         assert!(h.drain_commands().is_empty());
@@ -4191,6 +4210,93 @@ fn subtitle_delay_writeback_rejects_zero_cues_and_unwritable_targets_without_res
         .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
         .collect();
     assert!(temp_files.is_empty(), "{temp_files:?}");
+}
+
+#[test]
+fn subtitle_delay_writeback_emits_structured_outcomes_for_zero_missing_unsupported_and_many_cues() {
+    let dir = tempfile::tempdir().unwrap();
+    let media = media_file(dir.path(), "writeback-outcomes.mp4");
+    let mut h = Harness::new(config());
+    h.controller
+        .load_playlist_and_play(vec![MediaSource::LocalPath(media)], 0);
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata(
+            "writeback-outcomes.mp4",
+            120.0,
+            true,
+        )));
+    let _ = h.drain_commands();
+
+    // Zero delay is rejected before inspecting the selected track.
+    h.controller.set_subtitle_delay(0.0);
+    let _ = h.drain_commands();
+    assert_eq!(
+        h.controller.save_subtitle_delay_to_file(),
+        vec![ControllerEvent::Osd(OsdMessage::SubtitleDelayZero)]
+    );
+
+    // Missing external selection reports the localized write-back message.
+    h.controller.set_subtitle_delay(0.5);
+    let _ = h.drain_commands();
+    assert!(!h.controller.can_save_subtitle_delay());
+    assert_eq!(
+        h.controller.save_subtitle_delay_to_file(),
+        vec![ControllerEvent::Osd(OsdMessage::NoExternalSubtitleSelected)]
+    );
+    assert_eq!(h.controller.snapshot().subtitle_delay, 0.5);
+
+    // Unsupported external formats refuse write-back without resetting delay.
+    let unsupported = dir.path().join("notes.txt");
+    let unsupported_content = "not a subtitle";
+    std::fs::write(&unsupported, unsupported_content).unwrap();
+    h.controller
+        .handle_backend_event(PlaybackEvent::TracksUpdated {
+            audio: Vec::new(),
+            subtitle: vec![subtitle_track_info(50, Some(&unsupported), true)],
+        });
+    let _ = h.drain_commands();
+    assert!(!h.controller.can_save_subtitle_delay());
+    assert_eq!(
+        h.controller.save_subtitle_delay_to_file(),
+        vec![ControllerEvent::Osd(
+            OsdMessage::UnsupportedSubtitleDelayFormat
+        )]
+    );
+    assert_eq!(h.controller.snapshot().subtitle_delay, 0.5);
+    assert_eq!(
+        std::fs::read_to_string(&unsupported).unwrap(),
+        unsupported_content
+    );
+
+    // Three-cue WebVTT success reports the actual format and shifted cue count.
+    let vtt = dir.path().join("many.vtt");
+    std::fs::write(
+        &vtt,
+        "WEBVTT\n\n00:01.000 --> 00:02.000\nOne\n\n00:03.000 --> 00:04.000\nTwo\n\n00:05.000 --> 00:06.000\nThree\n",
+    )
+    .unwrap();
+    h.controller
+        .handle_backend_event(PlaybackEvent::TracksUpdated {
+            audio: Vec::new(),
+            subtitle: vec![subtitle_track_info(51, Some(&vtt), true)],
+        });
+    let _ = h.drain_commands();
+    assert!(h.controller.can_save_subtitle_delay());
+    let events = h.controller.save_subtitle_delay_to_file();
+    assert!(events.contains(&ControllerEvent::StateChanged));
+    assert!(events.contains(&ControllerEvent::Osd(
+        OsdMessage::SubtitleDelaySavedToFile {
+            delay: 0.5,
+            format: SubtitleFormat::Vtt,
+            cues: 3,
+        }
+    )));
+    assert_eq!(h.controller.snapshot().subtitle_delay, 0.0);
+    let shifted = std::fs::read_to_string(&vtt).unwrap();
+    assert!(shifted.contains("00:01.500 --> 00:02.500"));
+    assert!(shifted.contains("00:03.500 --> 00:04.500"));
+    assert!(shifted.contains("00:05.500 --> 00:06.500"));
+    assert!(!h.controller.can_save_subtitle_delay());
 }
 
 #[test]
