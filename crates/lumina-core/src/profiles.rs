@@ -13,7 +13,7 @@ use crate::backend::{
     clamp_speed,
 };
 use crate::chapters::SkipChapterMode;
-use crate::config::{is_shader_path, normalize_language_codes};
+use crate::config::{is_shader_path, normalize_language_codes, profile_names_equal};
 use crate::library::MediaKind;
 
 /// Criteria used to decide whether a profile automatically matches a file.
@@ -429,7 +429,7 @@ pub fn starter_template(name: &str) -> Option<PlaybackProfile> {
     let name = name.trim();
     starter_templates()
         .into_iter()
-        .find(|profile| profile.name.eq_ignore_ascii_case(name))
+        .find(|profile| profile_names_equal(&profile.name, name))
 }
 
 #[cfg(test)]

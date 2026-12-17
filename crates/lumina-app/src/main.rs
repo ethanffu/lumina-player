@@ -462,6 +462,47 @@ mod tests {
     }
 
     #[test]
+    fn legacy_duplicate_profile_config_keeps_persistence_path() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "lumina-legacy-profile-load-test-{}-{nonce}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let legacy = dir.join("legacy.toml");
+        std::fs::write(
+            &legacy,
+            r#"
+                [[profiles]]
+                name = "Änime"
+
+                [[profiles]]
+                name = "änime"
+
+                [[profiles]]
+                name = "  "
+            "#,
+        )
+        .unwrap();
+        let (mut loaded, path) = load_config_for_path(&legacy);
+        assert_eq!(path.as_deref(), Some(legacy.as_path()));
+        assert_eq!(loaded.profiles.len(), 1);
+        assert_eq!(loaded.profiles[0].name, "Änime");
+
+        loaded.volume = 33.0;
+        loaded.save_to(&legacy).unwrap();
+        let reloaded = Config::load_from(&legacy).unwrap();
+        assert_eq!(reloaded.volume, 33.0);
+        assert_eq!(reloaded.profiles.len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn ipc_forward_failures_are_reported() {
         assert_eq!(
             classify_forward_result(Ok(())).unwrap(),

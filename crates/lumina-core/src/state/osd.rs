@@ -305,6 +305,7 @@ pub enum OsdMessage {
     ProfileNotFound(String),
     ProfileNameEmpty,
     ProfileSaved(String),
+    ProfileSaveFailed(String),
     ProfileAuto(String),
     NoPlaybackProfiles,
 
@@ -693,6 +694,7 @@ impl OsdMessage {
             Self::ProfileNotFound(name) => format!("Profile not found: {name}"),
             Self::ProfileNameEmpty => "Profile name cannot be empty".to_string(),
             Self::ProfileSaved(name) => format!("Profile saved: {name}"),
+            Self::ProfileSaveFailed(error) => format!("Failed to save profile: {error}"),
             Self::ProfileAuto(name) => format!("Profile: {name}"),
             Self::NoPlaybackProfiles => "No playback profiles configured".to_string(),
 

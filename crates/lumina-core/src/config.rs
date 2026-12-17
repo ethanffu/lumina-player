@@ -1666,6 +1666,7 @@ impl Config {
             config.keybindings = default_keybindings();
         }
         config.validate();
+        config.migrate_legacy_profile_names();
         config.validate_profile_names()?;
         Ok(config)
     }
@@ -1728,9 +1729,36 @@ impl Config {
         debug_assert!((MIN_HOLD_SPEED..=MAX_HOLD_SPEED).contains(&self.hold_speed));
     }
 
-    /// Reject empty or duplicate profile names instead of silently dropping
-    /// profiles during load/save. Comparison matches the Settings editor and
-    /// is Unicode-aware (`to_lowercase`) after trimming surrounding whitespace.
+    /// Normalize legacy profile lists loaded from `config.toml`: blank names
+    /// are dropped and duplicate names (Unicode-aware, case-insensitive) keep
+    /// the first profile in config order. This preserves backward compatibility
+    /// with files written before profile-name validation was added; new edits
+    /// and saves are still checked by [`Self::validate_profile_names`].
+    fn migrate_legacy_profile_names(&mut self) {
+        let mut seen = std::collections::HashSet::new();
+        let mut kept = Vec::with_capacity(self.profiles.len());
+        for profile in std::mem::take(&mut self.profiles) {
+            let name = profile.name.trim();
+            if name.is_empty() {
+                tracing::warn!("dropping playback profile with empty name from config");
+                continue;
+            }
+            let key = profile_name_key(name);
+            if !seen.insert(key) {
+                tracing::warn!(
+                    name,
+                    "dropping duplicate playback profile from legacy config"
+                );
+                continue;
+            }
+            kept.push(profile);
+        }
+        self.profiles = kept;
+    }
+
+    /// Reject empty or duplicate profile names on new edits/saves. Comparison
+    /// matches the Settings editor and is Unicode-aware (`to_lowercase`) after
+    /// trimming surrounding whitespace.
     pub fn validate_profile_names(&self) -> Result<(), CoreError> {
         let mut seen = std::collections::HashSet::new();
         for profile in &self.profiles {
@@ -2757,44 +2785,64 @@ mod tests {
     }
 
     #[test]
-    fn profile_names_reject_empty_and_unicode_case_duplicates_without_silent_loss() {
-        let duplicate_toml = r#"
+    fn legacy_duplicate_and_blank_profiles_migrate_on_load() {
+        let legacy_toml = r#"
             [[profiles]]
             name = "Ä"
+            [profiles.overrides]
+            speed = 1.25
 
             [[profiles]]
-            name = "ä"
-        "#;
-        let err = Config::from_toml_str(duplicate_toml).unwrap_err();
-        assert!(
-            err.to_string().contains("duplicate profile name"),
-            "unexpected error: {err}"
-        );
+            name = " ä "
 
-        let blank_toml = r#"
             [[profiles]]
-            name = "  "
-        "#;
-        let err = Config::from_toml_str(blank_toml).unwrap_err();
-        assert!(
-            err.to_string().contains("cannot be empty"),
-            "unexpected error: {err}"
-        );
+            name = "   "
 
-        let mut config = Config {
-            profiles: vec![crate::profiles::PlaybackProfile::new(
-                "Ä",
+            [[profiles]]
+            name = "Music"
+        "#;
+        let config = Config::from_toml_str(legacy_toml).unwrap();
+        let names: Vec<&str> = config
+            .profiles
+            .iter()
+            .map(|profile| profile.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["Ä", "Music"]);
+        assert_eq!(config.profiles[0].overrides.speed, Some(1.25));
+        config.validate_profile_names().unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        config.save_to(&path).unwrap();
+        let reloaded = Config::load_from(&path).unwrap();
+        assert_eq!(reloaded, config);
+
+        let blank_only = Config::from_toml_str(
+            r#"
+                [[profiles]]
+                name = "  "
+            "#,
+        )
+        .unwrap();
+        assert!(blank_only.profiles.is_empty());
+        assert_eq!(config.volume, Config::default().volume);
+    }
+
+    #[test]
+    fn invalid_profile_names_are_rejected_on_save_without_silent_loss() {
+        let make = |name: &str| {
+            crate::profiles::PlaybackProfile::new(
+                name,
                 crate::profiles::ProfileConditions::default(),
                 crate::profiles::ProfileOverrides::default(),
-            )],
+            )
+        };
+        let mut config = Config {
+            profiles: vec![make("Ä")],
             ..Config::default()
         };
         assert!(profile_names_equal("Ä", " ä "));
-        config.profiles.push(crate::profiles::PlaybackProfile::new(
-            "ä",
-            crate::profiles::ProfileConditions::default(),
-            crate::profiles::ProfileOverrides::default(),
-        ));
+        config.profiles.push(make("ä"));
         config.validate();
         assert_eq!(
             config.profiles.len(),
@@ -2808,6 +2856,15 @@ mod tests {
         let err = config.save_to(&path).unwrap_err();
         assert!(err.to_string().contains("duplicate profile name"));
         assert!(!path.exists());
+
+        let mut blank = Config {
+            profiles: vec![make("  ")],
+            ..Config::default()
+        };
+        blank.validate();
+        assert_eq!(blank.profiles.len(), 1);
+        let err = blank.validate_profile_names().unwrap_err();
+        assert!(err.to_string().contains("cannot be empty"));
     }
 
     #[test]
