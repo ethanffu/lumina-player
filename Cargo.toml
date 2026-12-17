@@ -26,7 +26,7 @@ lumina-ui = { path = "crates/lumina-ui" }
 # Desktop UI stack (Apache-2.0)
 gpui = "0.3.0"
 gpui-component = "1.0.0"
-gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
+gpui_platform = "0.3.0"
 gpui-kit-assets = "1.0.0"
 smallvec = "1"
 

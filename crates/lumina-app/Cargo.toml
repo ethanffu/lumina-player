@@ -20,7 +20,6 @@ lumina-platform.workspace = true
 lumina-ui.workspace = true
 gpui.workspace = true
 gpui-component.workspace = true
-gpui_platform.workspace = true
 gpui-kit-assets.workspace = true
 clap.workspace = true
 anyhow.workspace = true
@@ -30,6 +29,14 @@ crossbeam-channel.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+
+# gpui_platform's wayland/x11 features enable the Linux desktop backend and
+# must not leak to non-Linux or HarmonyOS targets.
+[target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies]
+gpui_platform = { workspace = true, features = ["wayland", "x11"] }
+
+[target.'cfg(not(all(target_os = "linux", not(target_env = "ohos"))))'.dependencies]
+gpui_platform.workspace = true
 
 [lints]
 workspace = true
