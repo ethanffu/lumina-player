@@ -125,6 +125,12 @@ impl SwRenderer {
         false
     }
 
+    /// Advance the libmpv render API update state and return its flags.
+    pub fn update(&mut self) -> u64 {
+        // SAFETY: `ctx` is a live render context until dropped.
+        unsafe { libmpv2_sys::mpv_render_context_update(self.ctx) }
+    }
+
     /// Discard any pending frame. The software path publishes synchronously,
     /// so there is never an in-flight readback to drop.
     pub fn discard_pending(&mut self) {}

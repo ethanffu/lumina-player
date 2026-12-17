@@ -430,6 +430,13 @@ impl Renderer<'_> {
             Self::Sw(renderer) => renderer.discard_pending(),
         }
     }
+
+    fn update(&mut self) -> u64 {
+        match self {
+            Self::Gpu(renderer) => renderer.update(),
+            Self::Sw(renderer) => renderer.update(),
+        }
+    }
 }
 
 /// Combined live subtitle cue state published to the core.
@@ -1240,6 +1247,10 @@ fn engine_thread(
     // When the currently in-flight PBO readback was issued. Flushed as soon as
     // the grace period elapses, even if mpv wakeups keep arriving.
     let mut pending_since: Option<Instant> = None;
+    // Set when `mpv_render_context_update()` reported that a new frame must be
+    // rendered; reset when no video file is loaded so stale requests from a
+    // previous file cannot publish a blank frame after a Load transition.
+    let mut pending_frame_update = false;
 
     'engine: loop {
         // Drain frame wake-up tokens at the start of the iteration (before
@@ -1303,16 +1314,22 @@ fn engine_thread(
             pending_since = None;
         }
 
-        // 4. Render only when mpv signalled a new frame/redraw (or on resize).
-        //    Nothing is uploaded or rendered while paused, idle, or when the
-        //    current media is audio-only (the UI shows the album-art view).
-        let frame_requested = update_flag.swap(false, Ordering::SeqCst);
-        if state.media_loaded && state.has_video && (frame_requested || state.force_redraw) {
-            tracing::debug!(
-                frame_requested,
-                force_redraw = state.force_redraw,
-                "rendering frame"
-            );
+        // 4. Render only when mpv reported a frame via
+        //    `mpv_render_context_update()` (or a command requested a redraw).
+        //    Update callbacks can also fire for configuration changes before
+        //    the first decoded frame exists; rendering then would publish a
+        //    blank frame. Nothing is uploaded or rendered while paused, idle,
+        //    or when the current media is audio-only (album-art view).
+        if update_flag.swap(false, Ordering::SeqCst) {
+            let update_flags = renderer.update();
+            tracing::debug!(update_flags, "renderer update flags");
+            if update_flags & u64::from(sys::mpv_render_update_flag_MPV_RENDER_UPDATE_FRAME) != 0 {
+                pending_frame_update = true;
+            }
+        }
+        if state.media_loaded && state.has_video && (pending_frame_update || state.force_redraw) {
+            pending_frame_update = false;
+            tracing::debug!(force_redraw = state.force_redraw, "rendering frame");
             state.force_redraw = false;
             if let Err(err) = renderer.render(&frames, &mut notify_frame) {
                 tracing::warn!(%err, "frame render failed");
@@ -1325,6 +1342,9 @@ fn engine_thread(
             };
         } else if !state.has_video || !state.media_loaded {
             state.force_redraw = false;
+            // Drop frame requests that raced ahead of a load transition; mpv
+            // reports the new file's first decoded frame via a fresh update.
+            pending_frame_update = false;
         }
 
         // 5. Periodic diagnostics + track refresh.
