@@ -1121,6 +1121,8 @@ catalog! {
     OsdPlaylistItemAdded => "Added to playlist", "已添加到播放列表";
     OsdPlaylistUpdateFailed => "Failed to update playlist: {0}", "更新播放列表失败：{0}";
     OsdPlaylistEmpty => "Playlist is empty", "播放列表为空";
+    OsdSmartPlaylistEmpty => "Smart playlist is empty", "智能播放列表为空";
+    OsdStreamQuality => "Stream quality: {0}", "串流画质：{0}";
     OsdPlaylistItemNotFound => "Playlist item not found", "未找到播放列表项目";
     OsdPlaylistLoaded => "Loaded playlist", "已加载播放列表";
     OsdPlaylistRenamed => "Renamed playlist to {0}", "已将播放列表重命名为 {0}";
@@ -1181,6 +1183,9 @@ catalog! {
     DialogM3uPlaylistFilter => "M3U playlist", "M3U 播放列表";
     DialogGlslShadersFilter => "GLSL shaders", "GLSL 着色器";
     DialogImagesFilter => "Images", "图片";
+    DialogBookmarkTsvFilter => "Anki TSV", "Anki TSV 文件";
+    DialogBookmarkCsvFilter => "CSV", "CSV 文件";
+    DialogBookmarkMarkdownFilter => "Markdown", "Markdown 文件";
     SettingsExtraMpvOptionsRestartHint => "Restart required: extra libmpv options take effect after restarting playback.", "需要重启：额外 libmpv 选项将在重新启动播放后生效。";
     SettingsExport => "Export", "导出";
     SettingsExportDirectory => "Export folder", "导出文件夹";
@@ -1542,6 +1547,9 @@ pub fn format_osd(locale: Locale, message: &OsdMessage) -> String {
             locale.fmt(Key::OsdHardwareDecoding, &[hwdec_label(locale, *mode)])
         }
         Visualizer(mode) => locale.fmt(Key::OsdVisualizer, &[visualizer_mode_label(locale, *mode)]),
+        StreamQuality(quality) => {
+            locale.fmt(Key::OsdStreamQuality, &[quality_label(locale, *quality)])
+        }
         AudioTrack(label) => locale.fmt(Key::OsdAudioTrack, &[label]),
         SubtitleTrack(label) => locale.fmt(Key::OsdSubtitleTrack, &[label]),
         SecondarySubtitleTrack(label) => locale.fmt(Key::OsdSecondarySubtitleTrack, &[label]),
@@ -1765,6 +1773,7 @@ pub fn format_osd(locale: Locale, message: &OsdMessage) -> String {
         PlaylistItemAdded => translate(locale, Key::OsdPlaylistItemAdded).to_string(),
         PlaylistUpdateFailed(error) => locale.fmt(Key::OsdPlaylistUpdateFailed, &[error]),
         PlaylistEmpty => translate(locale, Key::OsdPlaylistEmpty).to_string(),
+        SmartPlaylistEmpty => translate(locale, Key::OsdSmartPlaylistEmpty).to_string(),
         PlaylistItemNotFound => translate(locale, Key::OsdPlaylistItemNotFound).to_string(),
         PlaylistLoaded => translate(locale, Key::OsdPlaylistLoaded).to_string(),
         PlaylistRenamed(name) => locale.fmt(Key::OsdPlaylistRenamed, &[name]),
@@ -1852,6 +1861,11 @@ pub fn dialog_labels(locale: Locale) -> lumina_platform::dialog::DialogLabels {
         m3u_playlist_filter: translate(locale, Key::DialogM3uPlaylistFilter).to_string(),
         glsl_shaders_filter: translate(locale, Key::DialogGlslShadersFilter).to_string(),
         images_filter: translate(locale, Key::DialogImagesFilter).to_string(),
+        export_bookmarks: translate(locale, Key::ExportBookmarks).to_string(),
+        bookmark_export_tsv_filter: translate(locale, Key::DialogBookmarkTsvFilter).to_string(),
+        bookmark_export_csv_filter: translate(locale, Key::DialogBookmarkCsvFilter).to_string(),
+        bookmark_export_markdown_filter: translate(locale, Key::DialogBookmarkMarkdownFilter)
+            .to_string(),
     }
 }
 
@@ -1898,6 +1912,31 @@ mod tests {
             assert!(!zh.trim().is_empty());
             assert_ne!(en, zh);
         }
+    }
+
+    #[test]
+    fn stream_quality_and_smart_playlist_osd_are_localized() {
+        let en_quality = format_osd(
+            Locale::En,
+            &OsdMessage::StreamQuality(StreamQuality::Max1080p),
+        );
+        let zh_quality = format_osd(
+            Locale::ZhCn,
+            &OsdMessage::StreamQuality(StreamQuality::Max1080p),
+        );
+        assert!(en_quality.contains("Stream quality"), "{en_quality}");
+        assert!(en_quality.contains("1080p"), "{en_quality}");
+        assert!(zh_quality.contains("串流画质"), "{zh_quality}");
+        assert_ne!(en_quality, zh_quality);
+
+        assert_eq!(
+            format_osd(Locale::En, &OsdMessage::SmartPlaylistEmpty),
+            "Smart playlist is empty"
+        );
+        assert_eq!(
+            format_osd(Locale::ZhCn, &OsdMessage::SmartPlaylistEmpty),
+            "智能播放列表为空"
+        );
     }
 
     #[test]
@@ -1991,6 +2030,20 @@ mod tests {
         assert_eq!(en_dialog.open_media, "Open Media");
         assert_eq!(zh_dialog.open_media, "打开媒体");
         assert_eq!(en_dialog.choose_cover_art, "Choose Cover Art");
+        assert_eq!(en_dialog.export_bookmarks, "Export Bookmarks");
+        assert_eq!(zh_dialog.export_bookmarks, "导出书签");
+        assert_ne!(
+            en_dialog.bookmark_export_tsv_filter,
+            zh_dialog.bookmark_export_tsv_filter
+        );
+        assert_ne!(
+            en_dialog.bookmark_export_csv_filter,
+            zh_dialog.bookmark_export_csv_filter
+        );
+        assert_ne!(
+            en_dialog.bookmark_export_markdown_filter,
+            zh_dialog.bookmark_export_markdown_filter
+        );
         assert_eq!(zh_dialog.glsl_shaders_filter, "GLSL 着色器");
         assert_ne!(en_dialog.all_files_filter, zh_dialog.all_files_filter);
         assert_eq!(notification_now_playing(Locale::En), "Now playing");

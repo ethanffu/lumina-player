@@ -407,19 +407,9 @@ impl PlatformBridge {
             }
 
             if let Some(tray_service) = &self.tray {
-                let metadata = tray::TrayDisplayMetadata::from_parts(&snapshot.title, artist, album);
-                let tooltip_title = if snapshot.title.trim().is_empty() {
-                    tray.labels.tooltip_title.clone()
-                } else {
-                    metadata.title()
-                };
-                let has_stream_tags = artist.is_some_and(|value| !value.trim().is_empty())
-                    || album.is_some_and(|value| !value.trim().is_empty());
-                let tooltip_description = if has_stream_tags {
-                    metadata.description()
-                } else {
-                    tray.labels.tooltip_description.clone()
-                };
+                let metadata =
+                    tray::TrayDisplayMetadata::from_parts(&snapshot.title, artist, album);
+                let (tooltip_title, tooltip_description) = metadata.tooltip_fields(tray.labels);
                 let next_tray = tray::TrayState {
                     visible: tray.window_visible,
                     playing: snapshot.status == PlaybackStatus::Playing,

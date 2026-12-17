@@ -27,8 +27,7 @@ use lumina_core::{
     AppThemeMode, AudioMetadata, ControllerEvent, FavoriteEntry, HistoryEntry, LibraryFolder,
     LibraryItem, LibrarySortBy, Lyrics, LyricsSource, MediaKind, MediaSource, OsdMessage,
     PlaybackController, PlaybackEvent, PlaybackStatus, PlaylistItem, PlaylistRecord, RepeatMode,
-    ScreenshotMode, SmartPlaylistKind, VIDEO_ZOOM_STEP, cache_audio_artwork,
-    decode_lyrics_bytes,
+    ScreenshotMode, SmartPlaylistKind, VIDEO_ZOOM_STEP, cache_audio_artwork, decode_lyrics_bytes,
     extract_audio_metadata, is_playlist_path, is_subtitle_path, load_lyrics_for_audio, parse_lrc,
     scan_library_folder,
 };

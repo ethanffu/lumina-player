@@ -13,6 +13,7 @@ use crate::backend::{
 };
 use crate::export::ContactSheetGrid;
 use crate::playlist::{QueueSortBy, RepeatMode};
+use crate::stream::StreamQuality;
 use crate::subtitles::SubtitleFormat;
 use crate::visualizer::VisualizerMode;
 
@@ -43,6 +44,7 @@ pub enum OsdMessage {
     PlaybackMode(RepeatMode),
     HardwareDecoding(HwDecMode),
     Visualizer(VisualizerMode),
+    StreamQuality(StreamQuality),
 
     // Tracks & subtitles
     AudioTrack(String),
@@ -251,6 +253,7 @@ pub enum OsdMessage {
     PlaylistItemAdded,
     PlaylistUpdateFailed(String),
     PlaylistEmpty,
+    SmartPlaylistEmpty,
     PlaylistItemNotFound,
     PlaylistLoaded,
     PlaylistRenamed(String),
@@ -338,6 +341,7 @@ impl OsdMessage {
             Self::PlaybackMode(mode) => format!("Playback mode: {}", mode.label()),
             Self::HardwareDecoding(mode) => format!("Hardware decoding: {mode}"),
             Self::Visualizer(mode) => format!("Visualizer: {}", mode.as_str()),
+            Self::StreamQuality(quality) => format!("Stream quality: {}", quality.as_str()),
 
             Self::AudioTrack(label) => format!("Audio: {label}"),
             Self::SubtitleTrack(label) => format!("Subtitles: {label}"),
@@ -565,6 +569,7 @@ impl OsdMessage {
                 format!("Failed to update playlist: {error}")
             }
             Self::PlaylistEmpty => "Playlist is empty".to_string(),
+            Self::SmartPlaylistEmpty => "Smart playlist is empty".to_string(),
             Self::PlaylistItemNotFound => "Playlist item not found".to_string(),
             Self::PlaylistLoaded => "Loaded playlist".to_string(),
             Self::PlaylistRenamed(name) => format!("Renamed playlist to {name}"),

@@ -3505,10 +3505,7 @@ impl PlaybackController {
         if !events.contains(&ControllerEvent::StateChanged) {
             events.push(ControllerEvent::StateChanged);
         }
-        events.push(ControllerEvent::Osd(format!(
-            "Stream quality: {}",
-            quality.as_str()
-        )));
+        events.push(ControllerEvent::Osd(OsdMessage::StreamQuality(quality)));
         events
     }
 
@@ -3552,12 +3549,12 @@ impl PlaybackController {
             ControllerEvent::StateChanged,
         ];
         if let Err(err) = self.send_command(command) {
-            events.push(ControllerEvent::Osd(format!("Error: {err}")));
+            events.push(ControllerEvent::Osd(OsdMessage::Error(err.to_string())));
             return events;
         }
         if was_paused {
             if let Err(err) = self.send_command(PlaybackCommand::Pause) {
-                events.push(ControllerEvent::Osd(format!("Error: {err}")));
+                events.push(ControllerEvent::Osd(OsdMessage::Error(err.to_string())));
             } else {
                 self.pending_reload_pause = true;
                 self.state.snapshot.status = PlaybackStatus::Paused;
@@ -4178,7 +4175,7 @@ impl PlaybackController {
             .map(LibraryItem::source)
             .collect();
         if sources.is_empty() {
-            return vec![ControllerEvent::Osd("Smart playlist is empty".into())];
+            return vec![ControllerEvent::Osd(OsdMessage::SmartPlaylistEmpty)];
         }
         self.load_playlist_and_play(sources, 0)
     }
@@ -4191,7 +4188,7 @@ impl PlaybackController {
             .map(LibraryItem::source)
             .collect();
         if sources.is_empty() {
-            return vec![ControllerEvent::Osd("Smart playlist is empty".into())];
+            return vec![ControllerEvent::Osd(OsdMessage::SmartPlaylistEmpty)];
         }
         self.enqueue_sources(sources)
     }

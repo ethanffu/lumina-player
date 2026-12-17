@@ -69,6 +69,22 @@ impl TrayDisplayMetadata {
             parts.join(" · ")
         }
     }
+
+    /// Resolve the StatusNotifierItem tooltip title/description using the
+    /// localized fallback labels when the stream has no title or tags.
+    pub(crate) fn tooltip_fields(&self, labels: &TrayLabels) -> (String, String) {
+        let title = if self.title.is_empty() {
+            labels.tooltip_title.clone()
+        } else {
+            self.title()
+        };
+        let description = if self.artist.is_none() && self.album.is_none() {
+            labels.tooltip_description.clone()
+        } else {
+            self.description()
+        };
+        (title, description)
+    }
 }
 
 /// Object path of the StatusNotifierItem interface.
@@ -949,6 +965,23 @@ mod tests {
         let empty = TrayDisplayMetadata::from_parts("  ", None, None);
         assert_eq!(empty.title(), "Lumina Player");
         assert_eq!(empty.description(), "Media player");
+
+        let zh_labels = TrayLabels {
+            tooltip_title: "流明播放器".into(),
+            tooltip_description: "媒体播放器".into(),
+            ..TrayLabels::default()
+        };
+        let (title, description) = tagged.tooltip_fields(&zh_labels);
+        assert_eq!(title, "Live Song");
+        assert_eq!(description, "Radio Artist · Station Album");
+        let (title, description) = empty.tooltip_fields(&zh_labels);
+        assert_eq!(title, "流明播放器");
+        assert_eq!(description, "媒体播放器");
+        // Clearing live tags falls back to localized copy instead of English.
+        let no_tags = TrayDisplayMetadata::from_parts("Live Song", None, None);
+        let (title, description) = no_tags.tooltip_fields(&zh_labels);
+        assert_eq!(title, "Live Song");
+        assert_eq!(description, "媒体播放器");
     }
 
     #[test]

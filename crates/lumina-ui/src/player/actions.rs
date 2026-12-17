@@ -1455,9 +1455,11 @@ impl PlayerView {
         let title = snapshot.title.clone();
         let bookmarks = snapshot.bookmarks.clone();
         let default_name = lumina_core::bookmark_export_file_name(&title, format);
+        let labels = i18n::dialog_labels(self.locale);
         cx.spawn(async move |this, cx| {
             if let Some(path) =
-                lumina_platform::dialog::save_bookmark_export_file(&default_name, format).await
+                lumina_platform::dialog::save_bookmark_export_file(&default_name, format, &labels)
+                    .await
             {
                 let result = lumina_core::save_bookmark_export(&path, format, &title, &bookmarks);
                 let _ = this.update(cx, |this, cx| {

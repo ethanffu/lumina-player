@@ -27,6 +27,10 @@ pub struct DialogLabels {
     pub m3u_playlist_filter: String,
     pub glsl_shaders_filter: String,
     pub images_filter: String,
+    pub export_bookmarks: String,
+    pub bookmark_export_tsv_filter: String,
+    pub bookmark_export_csv_filter: String,
+    pub bookmark_export_markdown_filter: String,
 }
 
 impl Default for DialogLabels {
@@ -51,6 +55,10 @@ impl Default for DialogLabels {
             m3u_playlist_filter: "M3U playlist".to_string(),
             glsl_shaders_filter: "GLSL shaders".to_string(),
             images_filter: "Images".to_string(),
+            export_bookmarks: "Export Bookmarks".to_string(),
+            bookmark_export_tsv_filter: "Anki TSV".to_string(),
+            bookmark_export_csv_filter: "CSV".to_string(),
+            bookmark_export_markdown_filter: "Markdown".to_string(),
         }
     }
 }
@@ -150,13 +158,19 @@ pub async fn pick_playlist_file(labels: &DialogLabels) -> Option<PathBuf> {
 pub async fn save_bookmark_export_file(
     default_name: &str,
     format: lumina_core::BookmarkExportFormat,
+    labels: &DialogLabels,
 ) -> Option<PathBuf> {
     let extension = format.extension();
+    let format_filter = match format {
+        lumina_core::BookmarkExportFormat::AnkiTsv => &labels.bookmark_export_tsv_filter,
+        lumina_core::BookmarkExportFormat::Csv => &labels.bookmark_export_csv_filter,
+        lumina_core::BookmarkExportFormat::Markdown => &labels.bookmark_export_markdown_filter,
+    };
     let file = rfd::AsyncFileDialog::new()
-        .set_title("Export Bookmarks")
+        .set_title(&labels.export_bookmarks)
         .set_file_name(default_name)
-        .add_filter(format.label(), &[extension])
-        .add_filter("All files", &["*"])
+        .add_filter(format_filter, &[extension])
+        .add_filter(&labels.all_files_filter, &["*"])
         .save_file()
         .await?;
     Some(file.path().to_path_buf())
@@ -262,6 +276,10 @@ mod tests {
             &labels.m3u_playlist_filter,
             &labels.glsl_shaders_filter,
             &labels.images_filter,
+            &labels.export_bookmarks,
+            &labels.bookmark_export_tsv_filter,
+            &labels.bookmark_export_csv_filter,
+            &labels.bookmark_export_markdown_filter,
         ] {
             assert!(!value.trim().is_empty());
         }

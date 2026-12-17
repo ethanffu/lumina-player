@@ -1558,7 +1558,7 @@ fn smart_playlist_controller_plays_and_enqueues_library_items() {
         .play_smart_playlist(SmartPlaylistKind::InProgress);
     assert!(empty.iter().any(|event| matches!(
         event,
-        ControllerEvent::Osd(message) if message == "Smart playlist is empty"
+        ControllerEvent::Osd(message) if message.to_english_string() == "Smart playlist is empty"
     )));
 }
 
@@ -9312,7 +9312,7 @@ fn set_stream_quality_reloads_active_stream_at_position_and_persists_config() {
         .controller
         .set_stream_quality(crate::StreamQuality::Max720p);
     assert!(events.iter().any(
-        |event| matches!(event, ControllerEvent::Osd(message) if message.contains("max720p"))
+        |event| matches!(event, ControllerEvent::Osd(message) if message.to_english_string().contains("max720p"))
     ));
     assert_eq!(
         h.controller.config().network.ytdl_quality,
