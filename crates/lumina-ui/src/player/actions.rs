@@ -1500,7 +1500,7 @@ mod tests {
         );
         assert_eq!(
             i18n::format_osd(Locale::ZhCn, &OsdMessage::ProfileApplied("Anime".into())),
-            "已应用配置：Anime"
+            "已应用配置：动漫"
         );
     }
 

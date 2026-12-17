@@ -1472,18 +1472,6 @@ fn video_crop_label(locale: Locale, mode: VideoCropMode) -> &'static str {
     }
 }
 
-fn aspect_label(locale: Locale, aspect: AspectRatio) -> &'static str {
-    match aspect {
-        AspectRatio::Auto => translate(locale, Key::AutoLabel),
-        AspectRatio::Ratio16x9 => "16:9",
-        AspectRatio::Ratio4x3 => "4:3",
-        AspectRatio::Ratio21x9 => "21:9",
-        AspectRatio::Ratio16x10 => "16:10",
-        AspectRatio::Ratio1x1 => "1:1",
-        AspectRatio::Ratio235 => "2.35:1",
-    }
-}
-
 fn queue_sort_label(locale: Locale, sort_by: QueueSortBy) -> &'static str {
     match sort_by {
         QueueSortBy::TitleAsc => translate(locale, Key::OsdQueueSortTitleAsc),
@@ -1537,7 +1525,10 @@ pub fn format_osd(locale: Locale, message: &OsdMessage) -> String {
         PreferredLanguagesUpdated => {
             translate(locale, Key::OsdPreferredLanguagesUpdated).to_string()
         }
-        SubtitleEncoding(encoding) => locale.fmt(Key::OsdSubtitleEncoding, &[encoding]),
+        SubtitleEncoding(encoding) => {
+            let label = subtitle_codepage_label(locale, encoding);
+            locale.fmt(Key::OsdSubtitleEncoding, &[&label])
+        }
         SentenceRepeatOff => translate(locale, Key::OsdSentenceRepeatOff).to_string(),
         NoActiveSubtitleCue => translate(locale, Key::OsdNoActiveSubtitleCue).to_string(),
         SentenceRepeatRange { start, end } => {
@@ -1625,7 +1616,9 @@ pub fn format_osd(locale: Locale, message: &OsdMessage) -> String {
         FlipVertical(enabled) => {
             locale.fmt(Key::OsdFlipVertical, &[on_off_state(locale, *enabled)])
         }
-        AspectRatio(aspect) => locale.fmt(Key::OsdAspectRatio, &[aspect_label(locale, *aspect)]),
+        AspectRatio(aspect) => {
+            locale.fmt(Key::OsdAspectRatio, &[aspect_ratio_label(locale, *aspect)])
+        }
         VideoTransformReset => translate(locale, Key::OsdVideoTransformReset).to_string(),
         Zoom(percent) => locale.fmt(Key::OsdZoom, &[&format!("{percent:.0}")]),
         Pan { x, y } => locale.fmt(Key::OsdPan, &[&format!("{x:+.0}"), &format!("{y:+.0}")]),
@@ -1768,12 +1761,18 @@ pub fn format_osd(locale: Locale, message: &OsdMessage) -> String {
         WatchStatsResetFailed(error) => locale.fmt(Key::OsdWatchStatsResetFailed, &[error]),
         Danmaku(enabled) => locale.fmt(Key::OsdDanmaku, &[on_off_state(locale, *enabled)]),
         ContactSheetGrid(grid) => locale.fmt(Key::OsdContactSheetGrid, &[grid.label()]),
-        ProfileApplied(name) => locale.fmt(Key::ProfileApplied, &[name]),
+        ProfileApplied(name) => {
+            let label = profile_name_label(locale, name);
+            locale.fmt(Key::ProfileApplied, &[&label])
+        }
         ProfileCleared => translate(locale, Key::ProfileCleared).to_string(),
         ProfileNotFound(name) => locale.fmt(Key::ProfileNotFound, &[name]),
         ProfileNameEmpty => translate(locale, Key::ProfileNameEmpty).to_string(),
         ProfileSaved(name) => locale.fmt(Key::ProfileSaved, &[name]),
-        ProfileAuto(name) => locale.fmt(Key::ProfileBadge, &[name]),
+        ProfileAuto(name) => {
+            let label = profile_name_label(locale, name);
+            locale.fmt(Key::ProfileBadge, &[&label])
+        }
         NoPlaybackProfiles => translate(locale, Key::ProfilesNone).to_string(),
         FileNotFound(path) => locale.fmt(Key::OsdFileNotFound, &[path]),
         NotAMediaFile(path) => locale.fmt(Key::OsdNotAMediaFile, &[path]),
@@ -2253,7 +2252,67 @@ mod tests {
         );
         assert_eq!(
             format_osd(Locale::ZhCn, &OsdMessage::ProfileApplied("Anime".into())),
-            "已应用配置：Anime"
+            "已应用配置：动漫"
+        );
+        assert_eq!(
+            format_osd(
+                Locale::ZhCn,
+                &OsdMessage::ProfileApplied("HDR Cinema".into())
+            ),
+            "已应用配置：HDR 影院"
+        );
+        assert_eq!(
+            format_osd(
+                Locale::En,
+                &OsdMessage::ProfileApplied("Custom Profile".into())
+            ),
+            "Profile applied: Custom Profile"
+        );
+        assert_eq!(
+            format_osd(
+                Locale::ZhCn,
+                &OsdMessage::ProfileApplied("Custom Profile".into())
+            ),
+            "已应用配置：Custom Profile"
+        );
+        assert_eq!(
+            format_osd(Locale::En, &OsdMessage::ProfileAuto("Music".into())),
+            "Profile: Music"
+        );
+        assert_eq!(
+            format_osd(Locale::ZhCn, &OsdMessage::ProfileAuto("Music".into())),
+            "配置：音乐"
+        );
+        assert_eq!(
+            format_osd(Locale::ZhCn, &OsdMessage::ProfileAuto("Cinema".into())),
+            "配置：Cinema"
+        );
+        assert_eq!(
+            format_osd(Locale::En, &OsdMessage::SubtitleEncoding("auto".into())),
+            "Subtitle encoding: Auto"
+        );
+        assert_eq!(
+            format_osd(Locale::ZhCn, &OsdMessage::SubtitleEncoding("auto".into())),
+            "字幕编码：自动"
+        );
+        assert_eq!(
+            format_osd(
+                Locale::ZhCn,
+                &OsdMessage::SubtitleEncoding("uchardet".into())
+            ),
+            "字幕编码：自动"
+        );
+        assert_eq!(
+            format_osd(Locale::En, &OsdMessage::SubtitleEncoding("gb18030".into())),
+            "Subtitle encoding: GB18030"
+        );
+        assert_eq!(
+            format_osd(Locale::En, &OsdMessage::AspectRatio(AspectRatio::Auto)),
+            "Aspect ratio Auto"
+        );
+        assert_eq!(
+            format_osd(Locale::ZhCn, &OsdMessage::AspectRatio(AspectRatio::Auto)),
+            "宽高比 自动"
         );
         assert_eq!(
             format_osd(Locale::En, &OsdMessage::EqPresetSaved("Warm".into())),
