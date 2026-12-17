@@ -5,8 +5,9 @@ use lumina_core::backend::TrackLabel;
 use lumina_core::{
     AspectRatio, AudioNormalization, BookmarkExportFormat, ChapterInfo, ChapterSkipKind,
     DanmakuRegion, DeinterlaceMode, ExportFormat, HwDecMode, Language, OsdMessage, QueueSortBy,
-    RepeatMode, SkipChapterMode, SmartPlaylistMediaKind, SmartPlaylistResume, SmartPlaylistSort,
-    SmartPlaylistWatched, StreamQuality, ToneMappingMode, TrackInfo, VideoCropMode, format_speed,
+    RepeatMode, SkipChapterMode, SmartPlaylistFolderScope, SmartPlaylistMediaKind,
+    SmartPlaylistResume, SmartPlaylistSort, SmartPlaylistWatched, StreamQuality, ToneMappingMode,
+    TrackInfo, VideoCropMode, format_speed,
 };
 
 /// Resolved display locale.
@@ -366,8 +367,19 @@ catalog! {
     SmartPlaylistNamePlaceholder => "Smart playlist name", "智能播放列表名称";
     SmartPlaylistQueryLabel => "Search query", "搜索关键词";
     SmartPlaylistQueryPlaceholder => "Search title, artist, album or URI", "搜索标题、艺术家、专辑或 URI";
-    SmartPlaylistTagLabel => "Tag", "标签";
-    SmartPlaylistTagPlaceholder => "Tag name (optional)", "标签名（可选）";
+    SmartPlaylistTagLabel => "Tags", "标签";
+    SmartPlaylistTagPlaceholder => "Comma-separated tags (optional)", "标签（逗号分隔，可选）";
+    SmartPlaylistExcludedTagsLabel => "Exclude tags", "排除标签";
+    SmartPlaylistExcludedTagsPlaceholder => "Comma-separated tags to exclude", "要排除的标签（逗号分隔）";
+    SmartPlaylistTagMatchLabel => "Tag matching", "标签匹配";
+    SmartPlaylistTagMatchAll => "Require all tags", "必须包含所有标签";
+    SmartPlaylistTagMatchAny => "Match any tag", "匹配任意标签";
+    SmartPlaylistFolderScopeLabel => "Library folders", "媒体库文件夹";
+    SmartPlaylistFolderScopeHint => "Select folders to limit matches (none = all).", "选择文件夹以限定匹配范围（不选则不限）。";
+    SmartPlaylistFolderAny => "Any selected folder", "任一选中文件夹";
+    SmartPlaylistFolderAll => "All selected folders", "所有选中文件夹";
+    SmartPlaylistFoldersClear => "Clear folders", "清除文件夹";
+    SmartPlaylistFolderMissingHint => "Some selected folders are no longer in the library.", "部分选中的文件夹已不在媒体库中。";
     SmartPlaylistMediaKindLabel => "Media kind", "媒体类型";
     SmartPlaylistMediaAny => "Any", "任意";
     SmartPlaylistMediaVideo => "Video", "视频";
@@ -1648,6 +1660,17 @@ pub fn smart_playlist_sort_label(locale: Locale, sort: SmartPlaylistSort) -> &'s
     }
 }
 
+/// Localized folder-scope label for custom smart playlists.
+pub fn smart_playlist_folder_scope_label(
+    locale: Locale,
+    scope: SmartPlaylistFolderScope,
+) -> &'static str {
+    match scope {
+        SmartPlaylistFolderScope::Any => translate(locale, Key::SmartPlaylistFolderAny),
+        SmartPlaylistFolderScope::All => translate(locale, Key::SmartPlaylistFolderAll),
+    }
+}
+
 fn on_off_state(locale: Locale, enabled: bool) -> &'static str {
     translate(locale, if enabled { Key::OsdOn } else { Key::OsdOff })
 }
@@ -2292,6 +2315,13 @@ mod tests {
             assert!(!zh.trim().is_empty());
             assert_ne!(en, zh, "{sort:?} sort label should be localized");
         }
+        for scope in SmartPlaylistFolderScope::ALL {
+            let en = smart_playlist_folder_scope_label(Locale::En, scope);
+            let zh = smart_playlist_folder_scope_label(Locale::ZhCn, scope);
+            assert!(!en.trim().is_empty());
+            assert!(!zh.trim().is_empty());
+            assert_ne!(en, zh, "{scope:?} folder scope label should be localized");
+        }
         for key in [
             Key::SmartPlaylistNew,
             Key::SmartPlaylistEditTitle,
@@ -2310,6 +2340,17 @@ mod tests {
             Key::SmartPlaylistInvalidMinPlayCount,
             Key::SmartPlaylistTagLabel,
             Key::SmartPlaylistTagPlaceholder,
+            Key::SmartPlaylistExcludedTagsLabel,
+            Key::SmartPlaylistExcludedTagsPlaceholder,
+            Key::SmartPlaylistTagMatchLabel,
+            Key::SmartPlaylistTagMatchAll,
+            Key::SmartPlaylistTagMatchAny,
+            Key::SmartPlaylistFolderScopeLabel,
+            Key::SmartPlaylistFolderScopeHint,
+            Key::SmartPlaylistFolderAny,
+            Key::SmartPlaylistFolderAll,
+            Key::SmartPlaylistFoldersClear,
+            Key::SmartPlaylistFolderMissingHint,
             Key::SmartPlaylistResumeLabel,
             Key::SmartPlaylistMinDurationLabel,
             Key::SmartPlaylistMaxDurationLabel,

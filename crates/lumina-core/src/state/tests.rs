@@ -10013,6 +10013,10 @@ fn custom_smart_playlist_controller_crud_play_and_enqueue() {
         added_within_days: None,
         sort: SmartPlaylistSort::Title,
         limit: 50,
+        excluded_tags: String::new(),
+        require_all_tags: true,
+        folder_ids: Vec::new(),
+        folder_scope: SmartPlaylistFolderScope::Any,
     };
     let events = h.controller.create_custom_smart_playlist(&draft);
     assert!(events.contains(&ControllerEvent::SavedPlaylistsChanged));
@@ -10134,6 +10138,10 @@ fn custom_smart_playlist_controller_crud_play_and_enqueue() {
         added_within_days: None,
         sort: SmartPlaylistSort::Duration,
         limit: 1,
+        excluded_tags: String::new(),
+        require_all_tags: true,
+        folder_ids: Vec::new(),
+        folder_scope: SmartPlaylistFolderScope::Any,
     };
     let events = h
         .controller

@@ -30,18 +30,24 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
   by play count), **Unwatched Videos** (newest 100), and **In Progress** (resumable items)
   playlists, live item counts, expandable item lists, localized labels/empty states, and one-click
   **Play All** / **Enqueue** actions. Users can also create, edit, duplicate and delete custom
-  dynamic smart playlists from the Saved tab (`custom_smart_playlists`, SQLite schema v11) with a
+  dynamic smart playlists from the Saved tab (`custom_smart_playlists`, SQLite schema v12) with a
   localized create/edit modal: unique name, media-kind (`Any`/`Video`/`Audio`), case-insensitive
-  search over title/artist/album/URI with literal `%`/`_`, tag filter matched case-insensitively
-  against `media_tags` (with `#` normalized), watched state (`Any`/`Watched`/`Unwatched`), resume
-  state (`Any`/`In progress`/`Not in progress` using the same predicate as History and the
-  built-in In Progress playlist), optional minimum play count, optional duration range
-  (`min`/`max` seconds), relative date-added window (added within the last N days using
-  `COALESCE(added_at, scanned_at)`), allowlisted sort (`Recently Added`/`Most Played`/`Title`/
-  `Duration`) and item limit (`1..=500`, default `50`). The editor can preview matching items
-  before saving; the Saved-tab duplicate action suggests a localized unique copy name. Custom
-  rows show counts, expandable items, **Play All** / **Enqueue** (empty rules surface a localized
-  OSD) plus edit/duplicate/delete actions.
+  search over title/artist/album/URI with literal `%`/`_`, comma-separated required tags matched
+  case-insensitively against `media_tags` (with `#` normalized, duplicates removed and a
+  **Require all tags** / **Match any tag** mode), comma-separated excluded tags (items carrying
+  any excluded tag are omitted, case-insensitively), optional multi-select library-folder scope
+  with **Any selected folder** / **All selected folders** modes joined through
+  `library_folder_items` (empty selection leaves the playlist unrestricted), watched state
+  (`Any`/`Watched`/`Unwatched`), resume state (`Any`/`In progress`/`Not in progress` using the
+  same predicate as History and the built-in In Progress playlist), optional minimum play count,
+  optional duration range (`min`/`max` seconds), relative date-added window (added within the last
+  N days using `COALESCE(added_at, scanned_at)`), allowlisted sort (`Recently Added`/`Most Played`/
+  `Title`/`Duration`) and item limit (`1..=500`, default `50`). Deleting a selected library folder
+  retains the rule's scope selection so it matches no stale folder items rather than widening to
+  every library item. The editor can preview matching items before saving; the Saved-tab duplicate
+  action suggests a localized unique copy name. Custom rows show counts, expandable items,
+  **Play All** / **Enqueue** (empty rules surface a localized OSD) plus edit/duplicate/delete
+  actions.
 - **Network streams**: **Open URL** modal (`Ctrl+U`, Welcome screen and Playlist sidebar) with
   Play Now and Enqueue, mpv stream cache defaults, and a centered buffering pill driven by libmpv
   `paused-for-cache` / `cache-buffering-state`. Live metadata from libmpv's `metadata` property
@@ -72,7 +78,7 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
   `libmpv` software worker decodes compact `200×112` BGRA thumbnails with request coalescing and a
   64-entry per-file LRU cache. Network streams and audio show the timestamp/chapter pill; toggle
   `seek_thumbnails` in Settings → Playback.
-- **Timestamp bookmarks**: SQLite-persisted per-media bookmarks (current schema v11, migrated additively from v1), amber
+- **Timestamp bookmarks**: SQLite-persisted per-media bookmarks (current schema v12, migrated additively from v1), amber
   markers on the seek bar, `Ctrl+D` quick add (auto-labelled from the active chapter), a `K`
   Bookmarks menu with jump/rename/delete and scrollable list, plus a label-rename modal.
   Bookmarks export to Anki TSV (`Front` / `Back` / `Tags`, with `#separator`, `#html` and `#columns`
@@ -122,7 +128,7 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
   bar, HUD button and stage context menu entry.
 - **Enhanced diagnostics & playback insights**: the `I` overlay adds Color/HDR transfer tagging
   (`pq` / `hlg`), active Deinterlace & HDR Tone Mapping, active Audio Output Device, Stream Cache
-  duration and active Sleep Timer status. SQLite schema v11 tracks continuous watch time (filtering
+  duration and active Sleep Timer status. SQLite schema v12 tracks continuous watch time (filtering
   out seeks) and powers **Settings → Stats** with summary cards (Total Watch Time, Total Plays,
   Unique Items, Library Video/Audio counts, Favorites, Bookmarks), a clickable **Top 5 Most
   Played** list, and **Reset Watch Stats** with inline confirmation.
@@ -224,8 +230,8 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
   exposes locale-neutral track/chapter label data so UI fallbacks (`Track N`, `(external)`,
   `Chapter N`) are localized in English and 简体中文; CUE fallback titles stay locale-neutral
   (`01 - Album`).
-- **Local media library, favorites & global search**: SQLite schema v11 provides `library_folders`,
-  `library_items` and `favorites` (introduced in schema v3) with automatic v1–v10 → v11 migrations. Library tab (sidebar
+- **Local media library, favorites & global search**: SQLite schema v12 provides `library_folders`,
+  `library_items` and `favorites` (introduced in schema v3) with automatic v1–v11 → v12 migrations. Library tab (sidebar
   widened to `344px`) adds folders via the portal picker, scans recursively asynchronously
   (max depth 16, hidden files and directories skipped, canonical symlink-cycle protection,
   dangling symbolic links logged and skipped without failing the scan, incremental audio
@@ -367,7 +373,7 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
   actions. Linux uses existing `zbus` calls to `org.freedesktop.login1.Manager.Suspend(false)`
   and `org.freedesktop.ScreenSaver.Lock` / `org.freedesktop.login1.Session.Lock`; unavailable
   backends surface a non-fatal OSD message. `config.toml` remains backward-compatible and the
-  SQLite schema extends additively through v11.
+  SQLite schema extends additively through v12.
 
 ## Library watching, poster grid, gestures, tray & advanced mpv
 
@@ -376,12 +382,14 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
   for watched library folders (ignoring hidden media files consistently with the scanner);
   `PlayerView` triggers the existing incremental `scan_library_folder` scan for every overlapping
   folder root automatically. Toggle `library_auto_watch` (default `true`) in Settings → Playback.
-- **Poster grid, tags & watched state**: SQLite schema v11 includes an idempotent `media_tags` table
+- **Poster grid, tags & watched state**: SQLite schema v12 includes an idempotent `media_tags` table
   (added in v6 through `ensure_media_tags_table`, parallel-migration safe) with `add_tag` / `remove_tag` / `list_tags` /
-  `tags_for_uri` / `library_items_by_tag`, plus 90%-progress watched-state lookups. Schema v11
+  `tags_for_uri` / `library_items_by_tag`, plus 90%-progress watched-state lookups. Schema v12
   includes nullable `video_width`/`video_height` columns (v9), the `custom_smart_playlists` table
-  (v10) and its tag/duration/date-added/resume rule columns (v11), live playback metadata backfill for local
-  library videos, and missing-metadata candidate queries. The Library tab
+  (v10), its tag/duration/date-added/resume rule columns (v11), and its tag-exclusion,
+  require-all-tags and folder-scope columns plus the `custom_smart_playlist_folders` selection
+  table (v12), live playback metadata backfill for local library videos, and missing-metadata
+  candidate queries. The Library tab
   adds a `List / Grid` toggle, tag filter chips and `All / Unwatched / Watched` pills; Grid mode
   renders compact 2-column cards through a virtualized `uniform_list` whose visible-row window is
   tracked with a two-row prefetch margin (bounded to 24 thumbnail requests), with async disk-cached

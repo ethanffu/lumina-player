@@ -28,9 +28,11 @@ const QUEUE_CURSOR_KEY: &str = "saved_queue.current_index";
 /// `library_folder_items` membership table for nested/overlapping root folders;
 /// v9 adds nullable `video_width`/`video_height` dimensions to `library_items`;
 /// v10 adds the `custom_smart_playlists` table for user-defined dynamic rules;
-/// v11 adds custom smart playlist tag, duration, date-added and resume filters.
-/// All additive migrations are idempotent and preserve data from v1–v10.
-const SCHEMA_VERSION: i64 = 11;
+/// v11 adds custom smart playlist tag, duration, date-added and resume filters;
+/// v12 adds tag exclusions/require-all matching, folder scope mode and the
+/// `custom_smart_playlist_folders` selection table.
+/// All additive migrations are idempotent and preserve data from v1–v11.
+const SCHEMA_VERSION: i64 = 12;
 
 /// Persisted resume data for a media source.
 #[derive(Debug, Clone, PartialEq)]
@@ -348,13 +350,47 @@ impl SmartPlaylistSort {
     }
 }
 
+/// How multiple selected library folders scope a custom smart playlist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SmartPlaylistFolderScope {
+    /// Match items belonging to any selected folder.
+    #[default]
+    Any,
+    /// Match only items belonging to every selected folder.
+    All,
+}
+
+impl SmartPlaylistFolderScope {
+    pub const ALL: [Self; 2] = [Self::Any, Self::All];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Any => "any",
+            Self::All => "all",
+        }
+    }
+
+    fn from_db_str(value: &str) -> Self {
+        match value {
+            "all" => Self::All,
+            _ => Self::Any,
+        }
+    }
+}
+
 /// User-editable rule definition for a custom smart playlist.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CustomSmartPlaylistDraft {
     pub name: String,
     pub media_kind: SmartPlaylistMediaKind,
     pub query: String,
+    /// Comma-separated required tags (matched case-insensitively).
     pub tag: String,
+    /// Comma-separated tags whose presence excludes an item.
+    pub excluded_tags: String,
+    /// Require every tag in `tag` instead of at least one.
+    pub require_all_tags: bool,
     pub watched: SmartPlaylistWatched,
     pub resume: SmartPlaylistResume,
     pub min_play_count: Option<u32>,
@@ -363,6 +399,9 @@ pub struct CustomSmartPlaylistDraft {
     pub added_within_days: Option<u32>,
     pub sort: SmartPlaylistSort,
     pub limit: u32,
+    /// Selected library folder ids; empty means no folder restriction.
+    pub folder_ids: Vec<i64>,
+    pub folder_scope: SmartPlaylistFolderScope,
 }
 
 impl Default for CustomSmartPlaylistDraft {
@@ -372,6 +411,8 @@ impl Default for CustomSmartPlaylistDraft {
             media_kind: SmartPlaylistMediaKind::Any,
             query: String::new(),
             tag: String::new(),
+            excluded_tags: String::new(),
+            require_all_tags: true,
             watched: SmartPlaylistWatched::Any,
             resume: SmartPlaylistResume::Any,
             min_play_count: None,
@@ -380,6 +421,8 @@ impl Default for CustomSmartPlaylistDraft {
             added_within_days: None,
             sort: SmartPlaylistSort::RecentlyAdded,
             limit: CUSTOM_SMART_PLAYLIST_DEFAULT_LIMIT,
+            folder_ids: Vec::new(),
+            folder_scope: SmartPlaylistFolderScope::Any,
         }
     }
 }
@@ -412,11 +455,14 @@ impl CustomSmartPlaylistDraft {
                 "smart playlist added within days must be a positive whole number".into(),
             ));
         }
+        let folder_ids = normalized_folder_ids(&self.folder_ids);
         Ok(Self {
             name: name.to_string(),
             media_kind: self.media_kind,
             query: self.query.trim().to_string(),
-            tag: normalize_media_tag(&self.tag),
+            tag: normalize_media_tag_list(&self.tag),
+            excluded_tags: normalize_media_tag_list(&self.excluded_tags),
+            require_all_tags: self.require_all_tags,
             watched: self.watched,
             resume: self.resume,
             min_play_count: self.min_play_count,
@@ -425,6 +471,8 @@ impl CustomSmartPlaylistDraft {
             added_within_days: self.added_within_days,
             sort: self.sort,
             limit: self.limit,
+            folder_ids,
+            folder_scope: self.folder_scope,
         })
     }
 }
@@ -437,6 +485,8 @@ pub struct CustomSmartPlaylist {
     pub media_kind: SmartPlaylistMediaKind,
     pub query: String,
     pub tag: String,
+    pub excluded_tags: String,
+    pub require_all_tags: bool,
     pub watched: SmartPlaylistWatched,
     pub resume: SmartPlaylistResume,
     pub min_play_count: Option<u32>,
@@ -445,6 +495,8 @@ pub struct CustomSmartPlaylist {
     pub added_within_days: Option<u32>,
     pub sort: SmartPlaylistSort,
     pub limit: u32,
+    pub folder_ids: Vec<i64>,
+    pub folder_scope: SmartPlaylistFolderScope,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -457,6 +509,8 @@ impl CustomSmartPlaylist {
             media_kind: self.media_kind,
             query: self.query.clone(),
             tag: self.tag.clone(),
+            excluded_tags: self.excluded_tags.clone(),
+            require_all_tags: self.require_all_tags,
             watched: self.watched,
             resume: self.resume,
             min_play_count: self.min_play_count,
@@ -465,6 +519,8 @@ impl CustomSmartPlaylist {
             added_within_days: self.added_within_days,
             sort: self.sort,
             limit: self.limit,
+            folder_ids: self.folder_ids.clone(),
+            folder_scope: self.folder_scope,
         }
     }
 }
@@ -631,7 +687,7 @@ pub fn ensure_library_item_video_columns(conn: &Connection) -> Result<(), CoreEr
 }
 
 /// Idempotently create the `custom_smart_playlists` table and its timestamp
-/// index (schema v10, extended in v11). Safe to call on every startup and after
+/// index (schema v10, extended in v11/v12). Safe to call on every startup and after
 /// parallel migrations; existing tables and rows are never touched.
 pub fn ensure_custom_smart_playlists_table(conn: &Connection) -> Result<(), CoreError> {
     conn.execute_batch(
@@ -702,6 +758,68 @@ pub fn ensure_custom_smart_playlist_rule_columns(conn: &Connection) -> Result<()
     Ok(())
 }
 
+/// Idempotently add the schema v12 scope columns to `custom_smart_playlists`.
+/// Existing v10/v11 rules keep matching all items, requiring any supplied
+/// legacy tag(s) and excluding nothing.
+pub fn ensure_custom_smart_playlist_scope_columns(conn: &Connection) -> Result<(), CoreError> {
+    let mut stmt = conn.prepare("PRAGMA table_info(custom_smart_playlists)")?;
+    let columns = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt);
+    if columns.is_empty() {
+        return Ok(());
+    }
+    let additions = [
+        (
+            "excluded_tags",
+            "ALTER TABLE custom_smart_playlists ADD COLUMN excluded_tags TEXT NOT NULL DEFAULT '';",
+        ),
+        (
+            "require_all_tags",
+            "ALTER TABLE custom_smart_playlists ADD COLUMN require_all_tags INTEGER NOT NULL DEFAULT 1;",
+        ),
+        (
+            "folder_scope",
+            "ALTER TABLE custom_smart_playlists ADD COLUMN folder_scope TEXT NOT NULL DEFAULT 'any';",
+        ),
+    ];
+    for (name, sql) in additions {
+        if !columns.iter().any(|column| column == name) {
+            conn.execute_batch(sql)?;
+        }
+    }
+    Ok(())
+}
+
+/// Idempotently create the schema v12 folder-selection join table for custom
+/// smart playlists. `folder_id` intentionally has no foreign key so deleting
+/// a library folder preserves the scope selection (the rule then matches no
+/// stale folder items instead of turning into an unrestricted playlist);
+/// playlist deletion cascades selection rows.
+pub fn ensure_custom_smart_playlist_folders_table(conn: &Connection) -> Result<(), CoreError> {
+    let playlists_exist: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'custom_smart_playlists')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !playlists_exist {
+        return Ok(());
+    }
+    conn.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS custom_smart_playlist_folders (
+            playlist_id INTEGER NOT NULL REFERENCES custom_smart_playlists(id) ON DELETE CASCADE,
+            folder_id INTEGER NOT NULL,
+            PRIMARY KEY (playlist_id, folder_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_custom_smart_playlist_folders_folder
+            ON custom_smart_playlist_folders(folder_id);
+        "#,
+    )?;
+    Ok(())
+}
+
 /// Idempotently add the first-seen `added_at` column to `library_items` and
 /// backfill existing rows from `scanned_at`. Safe to call on every startup.
 pub fn ensure_library_item_added_at_column(conn: &Connection) -> Result<(), CoreError> {
@@ -757,6 +875,43 @@ pub fn ensure_library_folder_items_table(conn: &Connection) -> Result<(), CoreEr
 /// Normalize a user tag by trimming whitespace and a leading `#`.
 pub fn normalize_media_tag(tag: &str) -> String {
     tag.trim().trim_start_matches('#').trim().to_string()
+}
+
+/// Parse and normalize a comma-separated tag list, trimming each entry,
+/// removing empty values and case-insensitive duplicates while preserving
+/// input order.
+fn parse_media_tag_list(tags: &str) -> Vec<String> {
+    let mut normalized: Vec<String> = Vec::new();
+    for raw in tags.split(',') {
+        let tag = normalize_media_tag(raw);
+        if tag.is_empty() {
+            continue;
+        }
+        let lower = tag.to_lowercase();
+        if normalized
+            .iter()
+            .any(|existing| existing.to_lowercase() == lower)
+        {
+            continue;
+        }
+        normalized.push(tag);
+    }
+    normalized
+}
+
+/// Normalize a comma-separated tag list into its canonical stored form.
+pub fn normalize_media_tag_list(tags: &str) -> String {
+    parse_media_tag_list(tags).join(", ")
+}
+
+/// Canonicalize selected folder ids by dropping non-positive values, sorting
+/// and de-duplicating. Unknown/deleted ids are retained so a scoped rule stays
+/// scoped (and matches nothing) rather than silently expanding to all items.
+fn normalized_folder_ids(folder_ids: &[i64]) -> Vec<i64> {
+    let mut ids: Vec<i64> = folder_ids.iter().copied().filter(|id| *id > 0).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
 }
 
 /// Handle to the SQLite library database (`$XDG_DATA_HOME/lumina-player/library.db`).
@@ -939,6 +1094,8 @@ impl LibraryDb {
         ensure_library_item_video_columns(&self.conn)?;
         ensure_custom_smart_playlists_table(&self.conn)?;
         ensure_custom_smart_playlist_rule_columns(&self.conn)?;
+        ensure_custom_smart_playlist_scope_columns(&self.conn)?;
+        ensure_custom_smart_playlist_folders_table(&self.conn)?;
         if version < SCHEMA_VERSION {
             self.conn
                 .execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
@@ -2451,7 +2608,57 @@ impl LibraryDb {
         }
     }
 
-    // --- Custom smart playlists (schema v10, extended in v11) ---
+    // --- Custom smart playlists (schema v10, extended in v11/v12) ---
+
+    fn custom_smart_playlist_folders(&self, playlist_id: i64) -> Result<Vec<i64>, CoreError> {
+        self.custom_smart_playlist_folders_for(&self.conn, playlist_id)
+    }
+
+    fn custom_smart_playlist_folders_for(
+        &self,
+        conn: &Connection,
+        playlist_id: i64,
+    ) -> Result<Vec<i64>, CoreError> {
+        let mut stmt = conn.prepare(
+            "SELECT folder_id FROM custom_smart_playlist_folders \
+             WHERE playlist_id = ?1 ORDER BY folder_id ASC",
+        )?;
+        let rows = stmt.query_map(params![playlist_id], |row| row.get(0))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    fn custom_smart_playlist_folder_map(&self) -> Result<HashMap<i64, Vec<i64>>, CoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT playlist_id, folder_id FROM custom_smart_playlist_folders \
+             ORDER BY playlist_id ASC, folder_id ASC",
+        )?;
+        let rows = stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))?;
+        let mut map: HashMap<i64, Vec<i64>> = HashMap::new();
+        for row in rows {
+            let (playlist_id, folder_id) = row?;
+            map.entry(playlist_id).or_default().push(folder_id);
+        }
+        Ok(map)
+    }
+
+    fn replace_custom_smart_playlist_folders(
+        conn: &Connection,
+        playlist_id: i64,
+        folder_ids: &[i64],
+    ) -> Result<(), CoreError> {
+        conn.execute(
+            "DELETE FROM custom_smart_playlist_folders WHERE playlist_id = ?1",
+            params![playlist_id],
+        )?;
+        let mut insert = conn.prepare(
+            "INSERT OR IGNORE INTO custom_smart_playlist_folders (playlist_id, folder_id) \
+             VALUES (?1, ?2)",
+        )?;
+        for folder_id in normalized_folder_ids(folder_ids) {
+            insert.execute(params![playlist_id, folder_id])?;
+        }
+        Ok(())
+    }
 
     /// Create a custom smart playlist after validating and normalizing its
     /// rule. Duplicate names (including SQL metacharacters) are stored and
@@ -2461,8 +2668,8 @@ impl LibraryDb {
         draft: &CustomSmartPlaylistDraft,
     ) -> Result<CustomSmartPlaylist, CoreError> {
         let draft = draft.normalized()?;
-        let duplicate: Option<i64> = self
-            .conn
+        let tx = self.conn.unchecked_transaction()?;
+        let duplicate: Option<i64> = tx
             .query_row(
                 "SELECT id FROM custom_smart_playlists WHERE name = ?1",
                 params![draft.name],
@@ -2476,12 +2683,13 @@ impl LibraryDb {
             )));
         }
         let now = now_millis();
-        self.conn.execute(
+        tx.execute(
             "INSERT INTO custom_smart_playlists (
                 name, media_kind, search_query, watched, min_play_count,
                 sort, item_limit, tag, min_duration_secs, max_duration_secs,
-                added_within_days, resume, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                added_within_days, resume, excluded_tags, require_all_tags,
+                folder_scope, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
             params![
                 draft.name,
                 draft.media_kind.as_str(),
@@ -2495,17 +2703,24 @@ impl LibraryDb {
                 draft.max_duration_secs.map(i64::from),
                 draft.added_within_days.map(i64::from),
                 draft.resume.as_str(),
+                draft.excluded_tags,
+                i64::from(draft.require_all_tags),
+                draft.folder_scope.as_str(),
                 now,
                 now
             ],
         )?;
-        let id = self.conn.last_insert_rowid();
+        let id = tx.last_insert_rowid();
+        Self::replace_custom_smart_playlist_folders(&tx, id, &draft.folder_ids)?;
+        tx.commit()?;
         Ok(CustomSmartPlaylist {
             id,
             name: draft.name,
             media_kind: draft.media_kind,
             query: draft.query,
             tag: draft.tag,
+            excluded_tags: draft.excluded_tags,
+            require_all_tags: draft.require_all_tags,
             watched: draft.watched,
             resume: draft.resume,
             min_play_count: draft.min_play_count,
@@ -2514,6 +2729,8 @@ impl LibraryDb {
             added_within_days: draft.added_within_days,
             sort: draft.sort,
             limit: draft.limit,
+            folder_ids: draft.folder_ids,
+            folder_scope: draft.folder_scope,
             created_at: now,
             updated_at: now,
         })
@@ -2527,7 +2744,12 @@ impl LibraryDb {
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map([], custom_smart_playlist_from_row)?;
-        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        let mut rules = rows.collect::<Result<Vec<_>, _>>()?;
+        let mut folders = self.custom_smart_playlist_folder_map()?;
+        for rule in &mut rules {
+            rule.folder_ids = folders.remove(&rule.id).unwrap_or_default();
+        }
+        Ok(rules)
     }
 
     /// Look up a custom smart playlist by exact name.
@@ -2538,10 +2760,14 @@ impl LibraryDb {
         let sql = format!(
             "SELECT {CUSTOM_SMART_PLAYLIST_COLUMNS} FROM custom_smart_playlists WHERE name = ?1"
         );
-        Ok(self
+        let mut rule = self
             .conn
             .query_row(&sql, params![name], custom_smart_playlist_from_row)
-            .optional()?)
+            .optional()?;
+        if let Some(rule) = &mut rule {
+            rule.folder_ids = self.custom_smart_playlist_folders(rule.id)?;
+        }
+        Ok(rule)
     }
 
     /// Look up a custom smart playlist by id.
@@ -2549,10 +2775,14 @@ impl LibraryDb {
         let sql = format!(
             "SELECT {CUSTOM_SMART_PLAYLIST_COLUMNS} FROM custom_smart_playlists WHERE id = ?1"
         );
-        Ok(self
+        let mut rule = self
             .conn
             .query_row(&sql, params![id], custom_smart_playlist_from_row)
-            .optional()?)
+            .optional()?;
+        if let Some(rule) = &mut rule {
+            rule.folder_ids = self.custom_smart_playlist_folders(rule.id)?;
+        }
+        Ok(rule)
     }
 
     /// Update a custom smart playlist rule. Returns `false` when no row has
@@ -2564,8 +2794,8 @@ impl LibraryDb {
         draft: &CustomSmartPlaylistDraft,
     ) -> Result<bool, CoreError> {
         let draft = draft.normalized()?;
-        let duplicate: Option<i64> = self
-            .conn
+        let tx = self.conn.unchecked_transaction()?;
+        let duplicate: Option<i64> = tx
             .query_row(
                 "SELECT id FROM custom_smart_playlists WHERE name = ?1 AND id <> ?2",
                 params![draft.name, id],
@@ -2578,12 +2808,13 @@ impl LibraryDb {
                 draft.name
             )));
         }
-        let changed = self.conn.execute(
+        let changed = tx.execute(
             "UPDATE custom_smart_playlists SET name = ?1, media_kind = ?2, \
              search_query = ?3, watched = ?4, min_play_count = ?5, sort = ?6, \
              item_limit = ?7, tag = ?8, min_duration_secs = ?9, \
              max_duration_secs = ?10, added_within_days = ?11, resume = ?12, \
-             updated_at = MAX(?13, updated_at + 1) WHERE id = ?14",
+             excluded_tags = ?13, require_all_tags = ?14, folder_scope = ?15, \
+             updated_at = MAX(?16, updated_at + 1) WHERE id = ?17",
             params![
                 draft.name,
                 draft.media_kind.as_str(),
@@ -2597,19 +2828,32 @@ impl LibraryDb {
                 draft.max_duration_secs.map(i64::from),
                 draft.added_within_days.map(i64::from),
                 draft.resume.as_str(),
+                draft.excluded_tags,
+                i64::from(draft.require_all_tags),
+                draft.folder_scope.as_str(),
                 now_millis(),
                 id
             ],
         )?;
+        if changed > 0 {
+            Self::replace_custom_smart_playlist_folders(&tx, id, &draft.folder_ids)?;
+        }
+        tx.commit()?;
         Ok(changed > 0)
     }
 
     /// Delete a custom smart playlist by id.
     pub fn delete_custom_smart_playlist(&self, id: i64) -> Result<bool, CoreError> {
-        let changed = self.conn.execute(
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "DELETE FROM custom_smart_playlist_folders WHERE playlist_id = ?1",
+            params![id],
+        )?;
+        let changed = tx.execute(
             "DELETE FROM custom_smart_playlists WHERE id = ?1",
             params![id],
         )?;
+        tx.commit()?;
         Ok(changed > 0)
     }
 
@@ -2635,6 +2879,8 @@ impl LibraryDb {
             media_kind: draft.media_kind,
             query: draft.query,
             tag: draft.tag,
+            excluded_tags: draft.excluded_tags,
+            require_all_tags: draft.require_all_tags,
             watched: draft.watched,
             resume: draft.resume,
             min_play_count: draft.min_play_count,
@@ -2643,6 +2889,8 @@ impl LibraryDb {
             added_within_days: draft.added_within_days,
             sort: draft.sort,
             limit: draft.limit,
+            folder_ids: draft.folder_ids,
+            folder_scope: draft.folder_scope,
             created_at: 0,
             updated_at: 0,
         };
@@ -2692,13 +2940,67 @@ impl LibraryDb {
                 values.push(rusqlite::types::Value::Text(pattern.clone()));
             }
         }
-        let tag = normalize_media_tag(&rule.tag);
-        if !tag.is_empty() {
-            sql.push_str(
-                " AND EXISTS (SELECT 1 FROM media_tags mt WHERE mt.uri = i.uri \
-                 AND unicode_lower(mt.tag) = unicode_lower(?))",
-            );
-            values.push(rusqlite::types::Value::Text(tag));
+        let tags = parse_media_tag_list(&rule.tag);
+        if !tags.is_empty() {
+            if rule.require_all_tags {
+                for tag in tags {
+                    sql.push_str(
+                        " AND EXISTS (SELECT 1 FROM media_tags mt WHERE mt.uri = i.uri \
+                         AND unicode_lower(mt.tag) = unicode_lower(?))",
+                    );
+                    values.push(rusqlite::types::Value::Text(tag));
+                }
+            } else {
+                sql.push_str(" AND EXISTS (SELECT 1 FROM media_tags mt WHERE mt.uri = i.uri AND (");
+                for (index, tag) in tags.into_iter().enumerate() {
+                    if index > 0 {
+                        sql.push_str(" OR ");
+                    }
+                    sql.push_str("unicode_lower(mt.tag) = unicode_lower(?)");
+                    values.push(rusqlite::types::Value::Text(tag));
+                }
+                sql.push_str("))");
+            }
+        }
+        let excluded_tags = parse_media_tag_list(&rule.excluded_tags);
+        if !excluded_tags.is_empty() {
+            sql.push_str(" AND NOT EXISTS (SELECT 1 FROM media_tags mt WHERE mt.uri = i.uri AND (");
+            for (index, tag) in excluded_tags.into_iter().enumerate() {
+                if index > 0 {
+                    sql.push_str(" OR ");
+                }
+                sql.push_str("unicode_lower(mt.tag) = unicode_lower(?)");
+                values.push(rusqlite::types::Value::Text(tag));
+            }
+            sql.push_str("))");
+        }
+        let folder_ids = normalized_folder_ids(&rule.folder_ids);
+        if !folder_ids.is_empty() {
+            match rule.folder_scope {
+                SmartPlaylistFolderScope::Any => {
+                    sql.push_str(
+                        " AND EXISTS (SELECT 1 FROM library_folder_items fi \
+                         WHERE fi.item_id = i.id AND fi.folder_id IN (",
+                    );
+                    for (index, folder_id) in folder_ids.into_iter().enumerate() {
+                        if index > 0 {
+                            sql.push(',');
+                        }
+                        sql.push('?');
+                        values.push(rusqlite::types::Value::Integer(folder_id));
+                    }
+                    sql.push_str("))");
+                }
+                SmartPlaylistFolderScope::All => {
+                    for folder_id in folder_ids {
+                        sql.push_str(
+                            " AND EXISTS (SELECT 1 FROM library_folder_items fi \
+                             WHERE fi.item_id = i.id AND fi.folder_id = ?)",
+                        );
+                        values.push(rusqlite::types::Value::Integer(folder_id));
+                    }
+                }
+            }
         }
         const WATCHED_EXISTS: &str = "EXISTS (SELECT 1 FROM playback_history hw \
             WHERE hw.uri = i.uri AND (hw.watched <> 0 OR (hw.duration_secs > 0.0 \
@@ -2824,7 +3126,7 @@ impl LibraryDb {
 
 const CUSTOM_SMART_PLAYLIST_COLUMNS: &str = "id, name, media_kind, search_query, watched, min_play_count, sort, item_limit, \
      tag, min_duration_secs, max_duration_secs, added_within_days, resume, \
-     created_at, updated_at";
+     created_at, updated_at, excluded_tags, require_all_tags, folder_scope";
 
 fn custom_smart_playlist_from_row(
     row: &rusqlite::Row<'_>,
@@ -2838,12 +3140,17 @@ fn custom_smart_playlist_from_row(
     let max_duration_secs: Option<i64> = row.get(10)?;
     let added_within_days: Option<i64> = row.get(11)?;
     let resume: String = row.get(12)?;
+    let excluded_tags: String = row.get(15)?;
+    let require_all_tags: i64 = row.get(16)?;
+    let folder_scope: String = row.get(17)?;
     Ok(CustomSmartPlaylist {
         id: row.get(0)?,
         name: row.get(1)?,
         media_kind: SmartPlaylistMediaKind::from_db_str(&media_kind),
         query: row.get(3)?,
         tag: row.get(8)?,
+        excluded_tags,
+        require_all_tags: require_all_tags != 0,
         watched: SmartPlaylistWatched::from_db_str(&watched),
         resume: SmartPlaylistResume::from_db_str(&resume),
         min_play_count: min_play_count.and_then(|value| u32::try_from(value).ok()),
@@ -2857,6 +3164,8 @@ fn custom_smart_playlist_from_row(
                 CUSTOM_SMART_PLAYLIST_MIN_LIMIT,
                 CUSTOM_SMART_PLAYLIST_MAX_LIMIT,
             ),
+        folder_ids: Vec::new(),
+        folder_scope: SmartPlaylistFolderScope::from_db_str(&folder_scope),
         created_at: row.get(13)?,
         updated_at: row.get(14)?,
     })
@@ -4992,7 +5301,7 @@ mod tests {
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
-        assert_eq!(version, 11);
+        assert_eq!(version, 12);
         let columns: Vec<String> = db
             .conn
             .prepare("PRAGMA table_info(library_items)")
@@ -5808,7 +6117,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 11);
+        assert_eq!(version, 12);
         assert_eq!(version, SCHEMA_VERSION);
 
         let custom_columns: Vec<String> = db
@@ -5835,12 +6144,24 @@ mod tests {
             "resume",
             "created_at",
             "updated_at",
+            "excluded_tags",
+            "require_all_tags",
+            "folder_scope",
         ] {
             assert!(
                 custom_columns.iter().any(|name| name == expected),
                 "missing column {expected}"
             );
         }
+        let folder_table: i64 = db
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'custom_smart_playlist_folders'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(folder_table, 1);
         assert!(db.list_custom_smart_playlists().unwrap().is_empty());
 
         // Existing v9 rows survive the additive v9 -> v10 migration.
@@ -5875,6 +6196,10 @@ mod tests {
                 added_within_days: None,
                 sort: SmartPlaylistSort::Title,
                 limit: 10,
+                excluded_tags: String::new(),
+                require_all_tags: true,
+                folder_ids: Vec::new(),
+                folder_scope: SmartPlaylistFolderScope::Any,
             })
             .unwrap();
         assert_eq!(rule.name, "Migration Rule");
@@ -5882,15 +6207,19 @@ mod tests {
         // The migration helper and reopening are idempotent and keep data.
         ensure_custom_smart_playlists_table(&db.conn).unwrap();
         ensure_custom_smart_playlist_rule_columns(&db.conn).unwrap();
+        ensure_custom_smart_playlist_scope_columns(&db.conn).unwrap();
+        ensure_custom_smart_playlist_folders_table(&db.conn).unwrap();
         ensure_custom_smart_playlists_table(&db.conn).unwrap();
         ensure_custom_smart_playlist_rule_columns(&db.conn).unwrap();
+        ensure_custom_smart_playlist_scope_columns(&db.conn).unwrap();
+        ensure_custom_smart_playlist_folders_table(&db.conn).unwrap();
         drop(db);
         let reopened = LibraryDb::open(&path).unwrap();
         let version: i64 = reopened
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 11);
+        assert_eq!(version, 12);
         let rules = reopened.list_custom_smart_playlists().unwrap();
         assert_eq!(rules.len(), 1);
         assert_eq!(rules[0].name, "Migration Rule");
@@ -5958,6 +6287,10 @@ mod tests {
             added_within_days: Some(30),
             sort: SmartPlaylistSort::MostPlayed,
             limit: 25,
+            excluded_tags: String::new(),
+            require_all_tags: true,
+            folder_ids: Vec::new(),
+            folder_scope: SmartPlaylistFolderScope::Any,
         };
         let created = db.create_custom_smart_playlist(&draft).unwrap();
         assert!(created.id > 0);
@@ -6093,6 +6426,10 @@ mod tests {
             added_within_days: Some(7),
             sort: SmartPlaylistSort::Duration,
             limit: 1,
+            excluded_tags: String::new(),
+            require_all_tags: true,
+            folder_ids: Vec::new(),
+            folder_scope: SmartPlaylistFolderScope::Any,
         };
         assert!(
             db.update_custom_smart_playlist(created.id, &updated_draft)
@@ -6588,7 +6925,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 11);
+        assert_eq!(version, 12);
         assert_eq!(version, SCHEMA_VERSION);
 
         let columns: Vec<String> = db
@@ -6605,6 +6942,9 @@ mod tests {
             "max_duration_secs",
             "added_within_days",
             "resume",
+            "excluded_tags",
+            "require_all_tags",
+            "folder_scope",
         ] {
             assert!(
                 columns.iter().any(|name| name == expected),
@@ -6623,6 +6963,10 @@ mod tests {
         assert_eq!(legacy.min_duration_secs, None);
         assert_eq!(legacy.max_duration_secs, None);
         assert_eq!(legacy.added_within_days, None);
+        assert_eq!(legacy.excluded_tags, "");
+        assert!(legacy.require_all_tags);
+        assert_eq!(legacy.folder_scope, SmartPlaylistFolderScope::Any);
+        assert!(legacy.folder_ids.is_empty());
         let items = db.custom_smart_playlist_items(legacy.id).unwrap();
         assert_eq!(
             items
@@ -6635,6 +6979,10 @@ mod tests {
         // The v11 rule-column helper is idempotent, and new filters persist.
         ensure_custom_smart_playlist_rule_columns(&db.conn).unwrap();
         ensure_custom_smart_playlist_rule_columns(&db.conn).unwrap();
+        ensure_custom_smart_playlist_scope_columns(&db.conn).unwrap();
+        ensure_custom_smart_playlist_scope_columns(&db.conn).unwrap();
+        ensure_custom_smart_playlist_folders_table(&db.conn).unwrap();
+        ensure_custom_smart_playlist_folders_table(&db.conn).unwrap();
         let extended = db
             .create_custom_smart_playlist(&CustomSmartPlaylistDraft {
                 name: "Extended Rule".into(),
@@ -6649,6 +6997,10 @@ mod tests {
                 added_within_days: Some(365),
                 sort: SmartPlaylistSort::Title,
                 limit: 10,
+                excluded_tags: String::new(),
+                require_all_tags: true,
+                folder_ids: Vec::new(),
+                folder_scope: SmartPlaylistFolderScope::Any,
             })
             .unwrap();
         assert_eq!(extended.tag, "favorite");
@@ -6663,7 +7015,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 11);
+        assert_eq!(version, 12);
         let rules = reopened.list_custom_smart_playlists().unwrap();
         assert_eq!(rules.len(), 2);
         let legacy = rules
@@ -6675,6 +7027,10 @@ mod tests {
         assert_eq!(legacy.min_duration_secs, None);
         assert_eq!(legacy.max_duration_secs, None);
         assert_eq!(legacy.added_within_days, None);
+        assert_eq!(legacy.excluded_tags, "");
+        assert!(legacy.require_all_tags);
+        assert_eq!(legacy.folder_scope, SmartPlaylistFolderScope::Any);
+        assert!(legacy.folder_ids.is_empty());
         let extended = rules
             .iter()
             .find(|rule| rule.name == "Extended Rule")
@@ -6938,5 +7294,477 @@ mod tests {
             db.preview_custom_smart_playlist(&invalid),
             Err(CoreError::InvalidInput(_))
         ));
+    }
+
+    #[test]
+    fn schema_v11_migrates_to_v12_preserving_rules_and_scope_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                r#"
+                CREATE TABLE playback_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    uri TEXT NOT NULL UNIQUE,
+                    title TEXT NOT NULL DEFAULT '',
+                    duration_secs REAL NOT NULL DEFAULT 0.0,
+                    last_position_secs REAL NOT NULL DEFAULT 0.0,
+                    last_audio_track INTEGER,
+                    last_sub_track INTEGER,
+                    last_secondary_sub_track INTEGER,
+                    play_count INTEGER NOT NULL DEFAULT 1,
+                    updated_at INTEGER NOT NULL,
+                    total_watch_secs REAL NOT NULL DEFAULT 0.0,
+                    watched INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE library_folders (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    path TEXT NOT NULL UNIQUE,
+                    added_at INTEGER NOT NULL,
+                    last_scanned_at INTEGER
+                );
+                CREATE TABLE library_items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    folder_id INTEGER NOT NULL REFERENCES library_folders(id) ON DELETE CASCADE,
+                    uri TEXT NOT NULL UNIQUE,
+                    title TEXT NOT NULL DEFAULT '',
+                    artist TEXT,
+                    album TEXT,
+                    media_kind TEXT NOT NULL DEFAULT 'video',
+                    duration_secs REAL,
+                    file_size INTEGER,
+                    modified_at INTEGER,
+                    scanned_at INTEGER NOT NULL,
+                    added_at INTEGER,
+                    video_width INTEGER,
+                    video_height INTEGER
+                );
+                CREATE TABLE library_folder_items (
+                    folder_id INTEGER NOT NULL REFERENCES library_folders(id) ON DELETE CASCADE,
+                    item_id INTEGER NOT NULL REFERENCES library_items(id) ON DELETE CASCADE,
+                    PRIMARY KEY (folder_id, item_id)
+                );
+                CREATE TABLE media_tags (
+                    uri TEXT NOT NULL,
+                    tag TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    PRIMARY KEY (uri, tag)
+                );
+                CREATE TABLE custom_smart_playlists (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL UNIQUE,
+                    media_kind TEXT NOT NULL DEFAULT 'any',
+                    search_query TEXT NOT NULL DEFAULT '',
+                    watched TEXT NOT NULL DEFAULT 'any',
+                    min_play_count INTEGER,
+                    sort TEXT NOT NULL DEFAULT 'recently_added',
+                    item_limit INTEGER NOT NULL DEFAULT 50,
+                    tag TEXT NOT NULL DEFAULT '',
+                    min_duration_secs INTEGER,
+                    max_duration_secs INTEGER,
+                    added_within_days INTEGER,
+                    resume TEXT NOT NULL DEFAULT 'any',
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+                INSERT INTO library_folders (path, added_at, last_scanned_at)
+                VALUES ('/media/v11', 10, 20);
+                INSERT INTO library_items
+                    (folder_id, uri, title, media_kind, duration_secs, scanned_at, added_at)
+                VALUES (1, '/media/v11/old.mp4', 'Old Video', 'video', 100.0, 20, 10);
+                INSERT INTO library_folder_items (folder_id, item_id) VALUES (1, 1);
+                INSERT INTO media_tags (uri, tag, created_at)
+                VALUES ('/media/v11/old.mp4', 'Favorite', 1700000000000);
+                INSERT INTO custom_smart_playlists
+                    (name, media_kind, search_query, watched, min_play_count, sort, item_limit,
+                     tag, min_duration_secs, max_duration_secs, added_within_days, resume,
+                     created_at, updated_at)
+                VALUES ('V11 Rule', 'video', '', 'any', NULL, 'recently_added', 50,
+                        'favorite', NULL, NULL, NULL, 'any', 100, 100);
+                PRAGMA user_version = 11;
+                "#,
+            )
+            .unwrap();
+        }
+        let db = LibraryDb::open(&path).unwrap();
+        let version: i64 = db
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 12);
+        assert_eq!(version, SCHEMA_VERSION);
+
+        let rules = db.list_custom_smart_playlists().unwrap();
+        assert_eq!(rules.len(), 1);
+        let legacy = &rules[0];
+        assert_eq!(legacy.name, "V11 Rule");
+        assert_eq!(legacy.tag, "favorite");
+        assert_eq!(legacy.excluded_tags, "");
+        assert!(legacy.require_all_tags);
+        assert!(legacy.folder_ids.is_empty());
+        assert_eq!(legacy.folder_scope, SmartPlaylistFolderScope::Any);
+        assert_eq!(
+            db.custom_smart_playlist_items(legacy.id)
+                .unwrap()
+                .into_iter()
+                .map(|item| item.title)
+                .collect::<Vec<_>>(),
+            vec!["Old Video"]
+        );
+
+        // The v12 helpers are idempotent and preserve existing rule queries.
+        ensure_custom_smart_playlist_scope_columns(&db.conn).unwrap();
+        ensure_custom_smart_playlist_scope_columns(&db.conn).unwrap();
+        ensure_custom_smart_playlist_folders_table(&db.conn).unwrap();
+        ensure_custom_smart_playlist_folders_table(&db.conn).unwrap();
+        let folder_id = db.list_library_folders().unwrap()[0].id;
+        let scoped = db
+            .create_custom_smart_playlist(&CustomSmartPlaylistDraft {
+                name: "Scoped Rule".into(),
+                media_kind: SmartPlaylistMediaKind::Video,
+                query: "old".into(),
+                tag: "#Favorite".into(),
+                excluded_tags: "#Blocked, favorite".into(),
+                require_all_tags: false,
+                watched: SmartPlaylistWatched::Any,
+                resume: SmartPlaylistResume::Any,
+                min_play_count: None,
+                min_duration_secs: None,
+                max_duration_secs: None,
+                added_within_days: None,
+                sort: SmartPlaylistSort::Title,
+                limit: 10,
+                folder_ids: vec![folder_id, folder_id],
+                folder_scope: SmartPlaylistFolderScope::All,
+            })
+            .unwrap();
+        assert_eq!(scoped.tag, "Favorite");
+        assert_eq!(scoped.excluded_tags, "Blocked, favorite");
+        assert!(!scoped.require_all_tags);
+        assert_eq!(scoped.folder_ids, vec![folder_id]);
+        assert_eq!(scoped.folder_scope, SmartPlaylistFolderScope::All);
+        // The exclusion wins over the inclusion for the same tag.
+        assert!(
+            db.custom_smart_playlist_items(scoped.id)
+                .unwrap()
+                .is_empty()
+        );
+
+        drop(db);
+        let reopened = LibraryDb::open(&path).unwrap();
+        let version: i64 = reopened
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 12);
+        let rules = reopened.list_custom_smart_playlists().unwrap();
+        assert_eq!(rules.len(), 2);
+        let legacy = rules.iter().find(|rule| rule.name == "V11 Rule").unwrap();
+        assert_eq!(legacy.tag, "favorite");
+        assert!(legacy.require_all_tags);
+        assert_eq!(legacy.folder_scope, SmartPlaylistFolderScope::Any);
+        assert!(legacy.folder_ids.is_empty());
+        assert_eq!(
+            reopened
+                .custom_smart_playlist_items(legacy.id)
+                .unwrap()
+                .into_iter()
+                .map(|item| item.title)
+                .collect::<Vec<_>>(),
+            vec!["Old Video"]
+        );
+        let scoped = rules
+            .iter()
+            .find(|rule| rule.name == "Scoped Rule")
+            .unwrap();
+        assert_eq!(scoped.excluded_tags, "Blocked, favorite");
+        assert!(!scoped.require_all_tags);
+        assert_eq!(scoped.folder_ids, vec![folder_id]);
+        assert_eq!(scoped.folder_scope, SmartPlaylistFolderScope::All);
+    }
+
+    #[test]
+    fn custom_smart_playlist_folder_scope_and_tag_modes_filter_and_survive_changes() {
+        let db = LibraryDb::open_in_memory().unwrap();
+        let outer = db.add_library_folder("/media/lib").unwrap();
+        let inner = db.add_library_folder("/media/lib/movies").unwrap();
+        let other = db.add_library_folder("/media/other").unwrap();
+        let make_item = |uri: &str, title: &str, kind: MediaKind| {
+            let mut item = scanned_item(uri, title, kind);
+            item.artist = Some("Artist".into());
+            item.album = Some("Album".into());
+            item.duration_secs = Some(120.0);
+            item
+        };
+        let song = make_item("/media/lib/song.flac", "Song", MediaKind::Audio);
+        let film = make_item("/media/lib/movies/film.mp4", "Film", MediaKind::Video);
+        let short = make_item("/media/lib/movies/short.mp4", "Short", MediaKind::Video);
+        let podcast = make_item("/media/other/podcast.mp3", "Podcast", MediaKind::Audio);
+        db.sync_folder_items(outer.id, &[song.clone(), film.clone(), short.clone()])
+            .unwrap();
+        db.sync_folder_items(inner.id, &[film.clone(), short.clone()])
+            .unwrap();
+        db.sync_folder_items(other.id, std::slice::from_ref(&podcast))
+            .unwrap();
+
+        db.add_tag("/media/lib/song.flac", "Chill").unwrap();
+        db.add_tag("/media/lib/song.flac", "Road").unwrap();
+        db.add_tag("/media/lib/movies/film.mp4", "road").unwrap();
+        db.add_tag("/media/lib/movies/film.mp4", "FAVORITE")
+            .unwrap();
+        db.add_tag("/media/lib/movies/short.mp4", "road").unwrap();
+        db.add_tag("/media/other/podcast.mp3", "chill").unwrap();
+
+        let titles_for = |draft: &CustomSmartPlaylistDraft| {
+            let rule = db.create_custom_smart_playlist(draft).unwrap();
+            let titles = db
+                .custom_smart_playlist_items(rule.id)
+                .unwrap()
+                .into_iter()
+                .map(|item| item.title)
+                .collect::<Vec<_>>();
+            db.delete_custom_smart_playlist(rule.id).unwrap();
+            titles
+        };
+        let rule = |name: &str| CustomSmartPlaylistDraft {
+            name: name.into(),
+            sort: SmartPlaylistSort::Title,
+            ..CustomSmartPlaylistDraft::default()
+        };
+
+        // Unset folder scope preserves existing unfiltered behavior.
+        assert_eq!(
+            titles_for(&rule("All")),
+            vec!["Film", "Podcast", "Short", "Song"]
+        );
+
+        // Folder scope "any" uses library_folder_items memberships, including
+        // nested roots (Film/Short belong to both outer and inner).
+        assert_eq!(
+            titles_for(&CustomSmartPlaylistDraft {
+                folder_ids: vec![outer.id],
+                ..rule("Outer")
+            }),
+            vec!["Film", "Short", "Song"]
+        );
+        assert_eq!(
+            titles_for(&CustomSmartPlaylistDraft {
+                folder_ids: vec![inner.id],
+                ..rule("Inner")
+            }),
+            vec!["Film", "Short"]
+        );
+        assert_eq!(
+            titles_for(&CustomSmartPlaylistDraft {
+                folder_ids: vec![outer.id, other.id],
+                ..rule("Outer Or Other")
+            }),
+            vec!["Film", "Podcast", "Short", "Song"]
+        );
+
+        // Folder scope "all" requires membership in every selected folder.
+        assert_eq!(
+            titles_for(&CustomSmartPlaylistDraft {
+                folder_ids: vec![outer.id, inner.id],
+                folder_scope: SmartPlaylistFolderScope::All,
+                ..rule("Outer And Inner")
+            }),
+            vec!["Film", "Short"]
+        );
+        assert_eq!(
+            titles_for(&CustomSmartPlaylistDraft {
+                folder_ids: vec![outer.id, other.id],
+                folder_scope: SmartPlaylistFolderScope::All,
+                ..rule("Outer And Other")
+            }),
+            Vec::<String>::new()
+        );
+
+        // Nonexistent folder ids stay scoped and match nothing (they never
+        // broaden to all library items).
+        assert_eq!(
+            titles_for(&CustomSmartPlaylistDraft {
+                folder_ids: vec![999_999],
+                ..rule("Missing Folder")
+            }),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            titles_for(&CustomSmartPlaylistDraft {
+                folder_ids: vec![outer.id, 999_999],
+                ..rule("Outer Or Missing")
+            }),
+            vec!["Film", "Short", "Song"]
+        );
+        assert_eq!(
+            titles_for(&CustomSmartPlaylistDraft {
+                folder_ids: vec![outer.id, 999_999],
+                folder_scope: SmartPlaylistFolderScope::All,
+                ..rule("Outer And Missing")
+            }),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            db.preview_custom_smart_playlist(&CustomSmartPlaylistDraft {
+                folder_ids: vec![999_999],
+                ..rule("Preview Missing")
+            })
+            .unwrap(),
+            Vec::new()
+        );
+
+        // Tag requirements: existing single tag, require-all, match-any and
+        // exclusion are all case-insensitive and normalized.
+        assert_eq!(
+            titles_for(&CustomSmartPlaylistDraft {
+                tag: " #ROAD ".into(),
+                ..rule("Legacy Tag")
+            }),
+            vec!["Film", "Short", "Song"]
+        );
+        assert_eq!(
+            titles_for(&CustomSmartPlaylistDraft {
+                tag: "road, FAVORITE".into(),
+                ..rule("Require All")
+            }),
+            vec!["Film"]
+        );
+        assert_eq!(
+            titles_for(&CustomSmartPlaylistDraft {
+                tag: "road, favorite".into(),
+                require_all_tags: false,
+                ..rule("Match Any")
+            }),
+            vec!["Film", "Short", "Song"]
+        );
+        assert_eq!(
+            titles_for(&CustomSmartPlaylistDraft {
+                tag: "ROAD".into(),
+                excluded_tags: "#favorite".into(),
+                ..rule("Exclude Favorite")
+            }),
+            vec!["Short", "Song"]
+        );
+        assert_eq!(
+            titles_for(&CustomSmartPlaylistDraft {
+                excluded_tags: " #Chill , FAVORITE ".into(),
+                ..rule("Exclude Only")
+            }),
+            vec!["Short"]
+        );
+        assert_eq!(
+            titles_for(&CustomSmartPlaylistDraft {
+                tag: "chill, road".into(),
+                ..rule("Require Chill And Road")
+            }),
+            vec!["Song"]
+        );
+        let combined = CustomSmartPlaylistDraft {
+            folder_ids: vec![inner.id],
+            tag: "road".into(),
+            excluded_tags: "FAVORITE".into(),
+            ..rule("Combined Scope")
+        };
+        assert_eq!(titles_for(&combined), vec!["Short"]);
+        assert_eq!(
+            db.preview_custom_smart_playlist(&combined)
+                .unwrap()
+                .into_iter()
+                .map(|item| item.title)
+                .collect::<Vec<_>>(),
+            vec!["Short"]
+        );
+
+        // Canonical normalization de-duplicates tags and folder ids.
+        let normalized = db
+            .create_custom_smart_playlist(&CustomSmartPlaylistDraft {
+                tag: " #Road ,  chill , ROAD ".into(),
+                excluded_tags: "#Skip, road, SKIP".into(),
+                folder_ids: vec![inner.id, outer.id, inner.id, 0, -4],
+                folder_scope: SmartPlaylistFolderScope::All,
+                ..rule("Normalized")
+            })
+            .unwrap();
+        assert_eq!(normalized.tag, "Road, chill");
+        assert_eq!(normalized.excluded_tags, "Skip, road");
+        assert_eq!(normalized.folder_ids, vec![outer.id, inner.id]);
+        assert_eq!(normalized.folder_scope, SmartPlaylistFolderScope::All);
+        assert_eq!(normalized.draft().folder_ids, vec![outer.id, inner.id]);
+        db.delete_custom_smart_playlist(normalized.id).unwrap();
+
+        // Updating a rule replaces its folder selection and deleting a rule
+        // cascades its selection rows.
+        let saved = db
+            .create_custom_smart_playlist(&CustomSmartPlaylistDraft {
+                folder_ids: vec![outer.id],
+                ..rule("Editable Scope")
+            })
+            .unwrap();
+        assert_eq!(db.custom_smart_playlist_items(saved.id).unwrap().len(), 3);
+        assert!(
+            db.update_custom_smart_playlist(
+                saved.id,
+                &CustomSmartPlaylistDraft {
+                    folder_ids: vec![inner.id],
+                    ..rule("Editable Scope")
+                }
+            )
+            .unwrap()
+        );
+        let updated = db.custom_smart_playlist(saved.id).unwrap().unwrap();
+        assert_eq!(updated.folder_ids, vec![inner.id]);
+        assert_eq!(
+            db.custom_smart_playlist_items(saved.id)
+                .unwrap()
+                .iter()
+                .map(|item| item.title.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Film", "Short"]
+        );
+        let join_rows: i64 = db
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM custom_smart_playlist_folders WHERE playlist_id = ?1",
+                params![saved.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(join_rows, 1);
+        assert!(db.delete_custom_smart_playlist(saved.id).unwrap());
+        let join_rows: i64 = db
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM custom_smart_playlist_folders WHERE playlist_id = ?1",
+                params![saved.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(join_rows, 0);
+
+        // Deleting a selected library folder keeps the rule scoped to that
+        // now-missing folder instead of expanding to all items.
+        let deleted_scope = db
+            .create_custom_smart_playlist(&CustomSmartPlaylistDraft {
+                folder_ids: vec![other.id],
+                ..rule("Deleted Folder")
+            })
+            .unwrap();
+        assert_eq!(
+            db.custom_smart_playlist_items(deleted_scope.id)
+                .unwrap()
+                .iter()
+                .map(|item| item.title.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Podcast"]
+        );
+        assert!(db.remove_library_folder(other.id).unwrap());
+        let retained = db.custom_smart_playlist(deleted_scope.id).unwrap().unwrap();
+        assert_eq!(retained.folder_ids, vec![other.id]);
+        assert!(
+            db.custom_smart_playlist_items(deleted_scope.id)
+                .unwrap()
+                .is_empty()
+        );
     }
 }

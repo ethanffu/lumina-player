@@ -154,6 +154,11 @@ impl PlayerView {
                     modal.tag_input.update(cx, |state, cx| {
                         state.set_placeholder(tag_placeholder, window, cx);
                     });
+                    let excluded_tags_placeholder =
+                        i18n::translate(locale, Key::SmartPlaylistExcludedTagsPlaceholder);
+                    modal.excluded_tags_input.update(cx, |state, cx| {
+                        state.set_placeholder(excluded_tags_placeholder, window, cx);
+                    });
                     let duration_placeholder =
                         i18n::translate(locale, Key::SmartPlaylistDurationPlaceholder);
                     modal.min_duration_input.update(cx, |state, cx| {

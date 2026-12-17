@@ -91,6 +91,16 @@ reuse the state machine, playlist, SQLite storage, metadata and configuration un
   for caller-selected paths; they publish with noclobber semantics and must not receive a reserved
   placeholder.
 
+### Smart playlist queries
+
+- Custom smart playlist rules live in `lumina-core::storage` (`custom_smart_playlists` plus the
+  `custom_smart_playlist_folders` selection table since schema v12). Queries remain parameterized
+  and evaluate tags against `media_tags` case-insensitively (`require_all_tags` / `excluded_tags`)
+  and folder scope against `library_folder_items` memberships (`folder_scope` `any`/`all`), so
+  nested/overlapping roots work without path parsing. Deleted or unknown folder ids retain their
+  scope rows and simply match no stale memberships; deleting a playlist cascades its selection
+  rows.
+
 ### Linux desktop integration
 
 - **MPRIS2** (`org.mpris.MediaPlayer2.lumina_player`): PlaybackStatus, Metadata (title, artist,
