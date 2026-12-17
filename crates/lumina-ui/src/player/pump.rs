@@ -150,6 +150,23 @@ impl PlayerView {
                     modal.min_play_count_input.update(cx, |state, cx| {
                         state.set_placeholder(min_play_count_placeholder, window, cx);
                     });
+                    let tag_placeholder = i18n::translate(locale, Key::SmartPlaylistTagPlaceholder);
+                    modal.tag_input.update(cx, |state, cx| {
+                        state.set_placeholder(tag_placeholder, window, cx);
+                    });
+                    let duration_placeholder =
+                        i18n::translate(locale, Key::SmartPlaylistDurationPlaceholder);
+                    modal.min_duration_input.update(cx, |state, cx| {
+                        state.set_placeholder(duration_placeholder, window, cx);
+                    });
+                    modal.max_duration_input.update(cx, |state, cx| {
+                        state.set_placeholder(duration_placeholder, window, cx);
+                    });
+                    let added_placeholder =
+                        i18n::translate(locale, Key::SmartPlaylistAddedWithinPlaceholder);
+                    modal.added_within_input.update(cx, |state, cx| {
+                        state.set_placeholder(added_placeholder, window, cx);
+                    });
                 }
                 Modal::BookmarkLabel(modal) => {
                     let label_placeholder = i18n::translate(locale, Key::BookmarkLabelPlaceholder);

@@ -194,7 +194,7 @@ directory, falling back to `$XDG_DATA_HOME/lumina-player/screenshots`; filenames
 and collision-free (`<title>-<timestamp>.<ext>`). Embedded audio artwork is cached under
 `$XDG_DATA_HOME/lumina-player/artwork-cache/` (64 most recent files) for MPRIS2 `mpris:artUrl`.
 
-`library.db` (schema v10) stores `playback_history` (resume position, preferred tracks, play
+`library.db` (schema v11) stores `playback_history` (resume position, preferred tracks, play
 count, watched state and accumulated `total_watch_secs`), `playlists` / `playlist_items` (saved
 queue and user playlists with CUE range boundaries), `bookmarks` (per-media timestamp bookmarks
 with optional segment ranges/notes), `library_folders` (`id`, `path` unique, `added_at`,
@@ -204,11 +204,15 @@ first-seen `added_at`, indexed by folder and `(media_kind, title)`), `library_fo
 (many-to-many memberships for nested/overlapping roots, idempotently backfilled from older
 databases), `media_tags`, `favorites` (`uri` primary key, title, `media_kind`, `added_at`, indexed
 newest-first), `custom_smart_playlists` and app state. `custom_smart_playlists` (added in v10 by
-the idempotent `ensure_custom_smart_playlists_table` migration) stores user-defined dynamic smart
-playlist rules: unique `name`, `media_kind` (`any`/`video`/`audio`), `search_query` matched
-case-insensitively against title/artist/album/URI with `%` and `_` escaped as literals,
-`watched` (`any`/`unwatched`/`watched` using the same 90%-progress predicate as the Library),
-nullable `min_play_count`, allowlisted `sort` (`recently_added`/`most_played`/`title`/`duration`),
-`item_limit` (`1..=500`, default `50`), and `created_at` / `updated_at` timestamps. Existing v1–v9
-databases migrate automatically to v10 without data loss; the v9 → v10 migration is purely
-additive and idempotent.
+the idempotent `ensure_custom_smart_playlists_table` migration and extended in v11 by
+`ensure_custom_smart_playlist_rule_columns`) stores user-defined dynamic smart playlist rules:
+unique `name`, `media_kind` (`any`/`video`/`audio`), `search_query` matched case-insensitively
+against title/artist/album/URI with `%` and `_` escaped as literals, `watched`
+(`any`/`unwatched`/`watched` using the same 90%-progress predicate as the Library), nullable
+`min_play_count`, allowlisted `sort` (`recently_added`/`most_played`/`title`/`duration`),
+`item_limit` (`1..=500`, default `50`), `tag` matched case-insensitively against `media_tags`,
+nullable `min_duration_secs`/`max_duration_secs`, nullable `added_within_days` (relative window
+over `COALESCE(added_at, scanned_at)`), `resume` (`any`/`in_progress`/`not_in_progress` using the
+same resume predicate as History), and `created_at` / `updated_at` timestamps. Existing v1–v10
+databases migrate automatically to v11 without data loss; the v10 → v11 migration is purely
+additive and idempotent, with defaults preserving existing rules.

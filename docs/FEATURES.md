@@ -29,13 +29,19 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
   sidebar tab with SQLite-backed built-in **Recently Added** (newest 50), **Most Played** (top 50
   by play count), **Unwatched Videos** (newest 100), and **In Progress** (resumable items)
   playlists, live item counts, expandable item lists, localized labels/empty states, and one-click
-  **Play All** / **Enqueue** actions. Users can also create, edit and delete custom dynamic smart
-  playlists from the Saved tab (`custom_smart_playlists`, SQLite schema v10) with a localized
-  create/edit modal: unique name, media-kind (`Any`/`Video`/`Audio`), case-insensitive search over
-  title/artist/album/URI with literal `%`/`_`, watched state (`Any`/`Watched`/`Unwatched`),
-  optional minimum play count, allowlisted sort (`Recently Added`/`Most Played`/`Title`/`Duration`)
-  and item limit (`1..=500`, default `50`). Custom rows show counts, expandable items, **Play All**
-  / **Enqueue** (empty rules surface a localized OSD) plus edit/delete actions.
+  **Play All** / **Enqueue** actions. Users can also create, edit, duplicate and delete custom
+  dynamic smart playlists from the Saved tab (`custom_smart_playlists`, SQLite schema v11) with a
+  localized create/edit modal: unique name, media-kind (`Any`/`Video`/`Audio`), case-insensitive
+  search over title/artist/album/URI with literal `%`/`_`, tag filter matched case-insensitively
+  against `media_tags` (with `#` normalized), watched state (`Any`/`Watched`/`Unwatched`), resume
+  state (`Any`/`In progress`/`Not in progress` using the same predicate as History and the
+  built-in In Progress playlist), optional minimum play count, optional duration range
+  (`min`/`max` seconds), relative date-added window (added within the last N days using
+  `COALESCE(added_at, scanned_at)`), allowlisted sort (`Recently Added`/`Most Played`/`Title`/
+  `Duration`) and item limit (`1..=500`, default `50`). The editor can preview matching items
+  before saving; the Saved-tab duplicate action suggests a localized unique copy name. Custom
+  rows show counts, expandable items, **Play All** / **Enqueue** (empty rules surface a localized
+  OSD) plus edit/duplicate/delete actions.
 - **Network streams**: **Open URL** modal (`Ctrl+U`, Welcome screen and Playlist sidebar) with
   Play Now and Enqueue, mpv stream cache defaults, and a centered buffering pill driven by libmpv
   `paused-for-cache` / `cache-buffering-state`. Live metadata from libmpv's `metadata` property

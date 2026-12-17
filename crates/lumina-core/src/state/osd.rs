@@ -264,6 +264,8 @@ pub enum OsdMessage {
     SmartPlaylistNameEmpty,
     SmartPlaylistAlreadyExists(String),
     SmartPlaylistInvalidLimit,
+    SmartPlaylistInvalidDurationRange,
+    SmartPlaylistInvalidAddedWithin,
     SmartPlaylistCreated(String),
     SmartPlaylistUpdated(String),
     SmartPlaylistCreateFailed(String),
@@ -632,6 +634,12 @@ impl OsdMessage {
             }
             Self::SmartPlaylistInvalidLimit => {
                 "Smart playlist limit must be between 1 and 500".to_string()
+            }
+            Self::SmartPlaylistInvalidDurationRange => {
+                "Smart playlist minimum duration cannot exceed maximum duration".to_string()
+            }
+            Self::SmartPlaylistInvalidAddedWithin => {
+                "Smart playlist added-within days must be a positive whole number".to_string()
             }
             Self::SmartPlaylistCreated(name) => format!("Smart playlist created: {name}"),
             Self::SmartPlaylistUpdated(name) => format!("Smart playlist updated: {name}"),
