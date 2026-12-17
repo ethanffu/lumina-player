@@ -28,10 +28,18 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
 - **Dynamic smart playlists**: a collapsible **Smart Playlists** section at the top of the Saved
   sidebar tab with SQLite-backed **Recently Added** (newest 50), **Most Played** (top 50 by play
   count), **Unwatched Videos** (newest 100), and **In Progress** (resumable items) playlists,
-  live item counts, expandable item lists, and one-click **Play All** / **Enqueue** actions.
+  live item counts, expandable item lists, localized labels/empty states, and one-click
+  **Play All** / **Enqueue** actions.
 - **Network streams**: **Open URL** modal (`Ctrl+U`, Welcome screen and Playlist sidebar) with
   Play Now and Enqueue, mpv stream cache defaults, and a centered buffering pill driven by libmpv
-  `paused-for-cache` / `cache-buffering-state`.
+  `paused-for-cache` / `cache-buffering-state`. Live metadata from libmpv's `metadata` property
+  (container tags plus `icy-title` / `icy-name`, `artist` / `album_artist`, `album`) updates the
+  stream title and artist/album in the window, HUD summary, audio view, mini player, desktop
+  notifications, MPRIS metadata signals (including same-track tag changes) and the localized tray
+  tooltip; cleared or unavailable metadata removes stale tags. The Video menu exposes a localized
+  **Stream Quality** selector for active URI streams that persists `network.ytdl_quality`, applies
+  `ytdl-format`, and reloads the active stream at its current position, keeping paused state,
+  CUE track title/range and clearing stale metadata.
 - **Audio**: pitch-preserving `0.25x–4.0x` speed (`audio-pitch-correction=yes`, `scaletempo2`),
   live audio track switching, **audio output device switching** (enumerated live from libmpv
   `audio-device-list` with manual refresh), **loudness normalization** (`Off`, `Dynamic` via
@@ -55,6 +63,9 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
 - **Timestamp bookmarks**: SQLite-persisted per-media bookmarks (current schema v9, migrated additively from v1), amber
   markers on the seek bar, `Ctrl+D` quick add (auto-labelled from the active chapter), a `K`
   Bookmarks menu with jump/rename/delete and scrollable list, plus a label-rename modal.
+  Bookmarks export to Anki TSV (`Front` / `Back` / `Tags`), RFC 4180 CSV and Markdown from the
+  Bookmarks menu and command palette with atomic temp-file replacement and localized native
+  dialog titles/filters plus OSD feedback.
 - **Stage context menu**: right-clicking the video or audio stage opens an IINA-style floating
   menu with Transport, Open (including Load Lyrics for audio), Markers & Capture, Menus and
   Window & App sections, live shortcut hints and viewport-edge clamping; `Esc` or outside click
@@ -67,7 +78,11 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
   bilingual translation merging; the audio view shows a split album-art + scrolling lyrics pane
   with active-line highlighting, click-to-seek, `Y` toggle and manual `.lrc` loading. Online
   LRCLIB fetches never overwrite an existing local sidecar `.lrc` (they fall back to the lyrics
-  cache), and stale fetch results are rejected before saving after a track switch.
+  cache), and stale fetch results are rejected before saving after a track switch. Empty timed
+  LRC lines act as instrumental-break clear markers without discarding same-timestamp lyrics or
+  translations; when LRCLIB only provides plain lyrics they load in memory as **Unsynced** without
+  replacing existing synced lyrics or writing a `.lrc` beside the audio, while CUE tracks keep
+  their per-track lyric cache.
 - **Chapters & A-B loop**: container chapter parsing from libmpv `chapter-list`, subtle chapter
   tick marks on the seek bar, a scrollable chapter menu with timestamps and Prev/Next navigation,
   and a three-state A-B loop (`A → A–B → Clear`) with a translucent range highlight on the seek bar.
@@ -175,9 +190,9 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
   diagnostics, buffering, Mini Player, native dialog titles/filters, tray labels/notifications,
   all six sidebar tabs (Playlist, Library, Favorites, Saved, History and Transcript), all modals
   and all 64 shortcut action labels. Core emits locale-neutral `lumina_core::OsdMessage` values;
-  the UI formats them with `i18n::format_osd`, including subtitle delay write-back outcomes
-  (saved format/cue count with singular/plural copy, zero cues, missing/unsupported selection,
-  extracted-cache refusal and failures).
+  the UI formats them with `i18n::format_osd`, including stream-quality changes, empty smart
+  playlists and subtitle delay write-back outcomes (saved format/cue count with singular/plural
+  copy, zero cues, missing/unsupported selection, extracted-cache refusal and failures).
 - **Local media library, favorites & global search**: SQLite schema v9 provides `library_folders`,
   `library_items` and `favorites` (introduced in schema v3) with automatic v1–v8 → v9 migrations. Library tab (sidebar
   widened to `344px`) adds folders via the portal picker, scans recursively asynchronously
