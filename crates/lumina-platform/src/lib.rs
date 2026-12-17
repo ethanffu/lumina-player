@@ -135,19 +135,23 @@ fn percent_decode_bytes(input: &str) -> Vec<u8> {
     decoded
 }
 
-fn file_uri_path(rest: &str) -> &str {
-    if rest.len() >= "localhost".len()
-        && rest.as_bytes()[.."localhost".len()].eq_ignore_ascii_case(b"localhost")
+fn local_file_uri_path(rest: &str) -> Option<&str> {
+    if rest.starts_with('/') {
+        return Some(rest);
+    }
+    let host_prefix = b"localhost";
+    if rest.len() >= host_prefix.len()
+        && rest.as_bytes()[..host_prefix.len()].eq_ignore_ascii_case(host_prefix)
     {
-        let after_host = &rest["localhost".len()..];
+        let after_host = &rest[host_prefix.len()..];
         if after_host.is_empty() {
-            return "/";
+            return Some("/");
         }
         if after_host.starts_with('/') {
-            return after_host;
+            return Some(after_host);
         }
     }
-    rest
+    None
 }
 
 fn strip_file_scheme(raw: &str) -> Option<&str> {
@@ -157,6 +161,18 @@ fn strip_file_scheme(raw: &str) -> Option<&str> {
     } else {
         None
     }
+}
+
+fn has_uri_scheme(raw: &str) -> bool {
+    let Some((scheme, _)) = raw.split_once("://") else {
+        return false;
+    };
+    let mut bytes = scheme.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    first.is_ascii_alphabetic()
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
 }
 
 fn percent_decode_path(input: &str) -> std::ffi::OsString {
@@ -173,19 +189,28 @@ fn percent_decode_path(input: &str) -> std::ffi::OsString {
 }
 
 /// Converts a CLI/IPC path or URI string into a [`MediaSource`].
+///
+/// Local paths preserve their exact bytes, including leading/trailing spaces.
+/// Only strings with a valid `scheme://` prefix are treated as URIs. Local
+/// `file:///...` and `file://localhost/...` URIs decode to local paths; remote
+/// `file://host/...` URIs are reported as unsupported and kept as URIs instead
+/// of being misread as relative local paths.
 pub fn source_from_arg(raw: &str) -> MediaSource {
-    let trimmed = raw.trim();
     // `file://` URIs (MPRIS OpenUri, file managers) map back to local paths
     // so sibling scanning, resume history and audio metadata work identically.
-    if let Some(rest) = strip_file_scheme(trimmed) {
-        let path = std::path::PathBuf::from(percent_decode_path(file_uri_path(rest)));
-        let normalized = std::fs::canonicalize(&path).unwrap_or(path);
-        return MediaSource::LocalPath(normalized);
+    if let Some(rest) = strip_file_scheme(raw) {
+        if let Some(local_path) = local_file_uri_path(rest) {
+            let path = std::path::PathBuf::from(percent_decode_path(local_path));
+            let normalized = std::fs::canonicalize(&path).unwrap_or(path);
+            return MediaSource::LocalPath(normalized);
+        }
+        tracing::warn!(uri = raw, "unsupported non-local file URI");
+        return MediaSource::Uri(raw.to_string());
     }
-    if trimmed.contains("://") {
-        MediaSource::Uri(trimmed.to_string())
+    if has_uri_scheme(raw) {
+        MediaSource::Uri(raw.to_string())
     } else {
-        let path = std::path::PathBuf::from(trimmed);
+        let path = std::path::PathBuf::from(raw);
         let normalized = std::fs::canonicalize(&path).unwrap_or(path);
         MediaSource::LocalPath(normalized)
     }
@@ -550,6 +575,33 @@ mod tests {
         assert_eq!(
             local,
             MediaSource::LocalPath(std::path::PathBuf::from("/tmp/some-nonexistent-file.mp4"))
+        );
+    }
+
+    #[test]
+    fn source_from_arg_preserves_local_spaces_scheme_like_paths_and_remote_file_uris() {
+        let spaced = source_from_arg("/tmp/ leading and trailing .mp3 ");
+        assert_eq!(
+            spaced,
+            MediaSource::LocalPath(std::path::PathBuf::from("/tmp/ leading and trailing .mp3 "))
+        );
+        let scheme_like = source_from_arg("/tmp/a://b.mp3");
+        assert_eq!(
+            scheme_like,
+            MediaSource::LocalPath(std::path::PathBuf::from("/tmp/a://b.mp3"))
+        );
+        let invalid_scheme = source_from_arg("1http://not-a-uri");
+        assert_eq!(
+            invalid_scheme,
+            MediaSource::LocalPath(std::path::PathBuf::from("1http://not-a-uri"))
+        );
+        assert_eq!(
+            source_from_arg("file://remotehost/path"),
+            MediaSource::Uri("file://remotehost/path".into())
+        );
+        assert_eq!(
+            source_from_arg("file:///tmp/local.mp3"),
+            MediaSource::LocalPath(std::path::PathBuf::from("/tmp/local.mp3"))
         );
     }
 
