@@ -352,9 +352,27 @@ pub struct TrackInfo {
     pub default: bool,
 }
 
+/// Locale-neutral track label data for UI formatting.
+///
+/// The core does not embed English fallback words such as `Track` or
+/// `(external)`; callers format [`Self::parts`] and the fallback from their
+/// own localization catalog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackLabel {
+    /// Title / language / codec fragments in display order (possibly empty).
+    pub parts: Vec<String>,
+    /// Backend track id used for localized fallback text.
+    pub id: i64,
+    /// Loaded from an external file rather than the container.
+    pub external: bool,
+}
+
 impl TrackInfo {
-    /// Short label for menus, e.g. `English · subrip` or `Track 2`.
-    pub fn label(&self) -> String {
+    /// Locale-neutral label fragments, e.g. `["English", "eng"]`.
+    ///
+    /// Returns an empty vector when the backend exposes no title, language or
+    /// codec; callers should format a localized fallback from `self.id`.
+    pub fn label_parts(&self) -> Vec<String> {
         let mut parts: Vec<String> = Vec::new();
         if let Some(title) = self.title.as_deref().filter(|s| !s.trim().is_empty()) {
             parts.push(title.trim().to_string());
@@ -370,13 +388,15 @@ impl TrackInfo {
         {
             parts.push(codec.to_uppercase());
         }
-        if parts.is_empty() {
-            parts.push(format!("Track {}", self.id));
-        }
-        if self.external {
-            format!("{} (external)", parts.join(" · "))
-        } else {
-            parts.join(" · ")
+        parts
+    }
+
+    /// Structured label data for menus, Media Info and OSD formatting.
+    pub fn label_info(&self) -> TrackLabel {
+        TrackLabel {
+            parts: self.label_parts(),
+            id: self.id,
+            external: self.external,
         }
     }
 }
@@ -391,15 +411,13 @@ pub struct ChapterInfo {
 }
 
 impl ChapterInfo {
-    /// Display label, falling back to `Chapter N` when the container has no
-    /// chapter title.
-    pub fn label(&self) -> String {
+    /// Trimmed chapter title, or `None` when the container has no title.
+    ///
+    /// Callers localize the fallback label from `self.index + 1` instead of
+    /// relying on core-generated English text.
+    pub fn title_text(&self) -> Option<&str> {
         let title = self.title.trim();
-        if title.is_empty() {
-            format!("Chapter {}", self.index + 1)
-        } else {
-            title.to_string()
-        }
+        if title.is_empty() { None } else { Some(title) }
     }
 }
 
@@ -1677,7 +1695,10 @@ mod tests {
             external_filename: None,
             default: false,
         };
-        assert_eq!(track.label(), "English · eng (external)");
+        let info = track.label_info();
+        assert_eq!(info.parts, vec!["English", "eng"]);
+        assert_eq!(info.id, 1);
+        assert!(info.external);
         let plain = TrackInfo {
             id: 2,
             track_type: TrackType::Audio,
@@ -1689,7 +1710,27 @@ mod tests {
             external_filename: None,
             default: false,
         };
-        assert_eq!(plain.label(), "Track 2");
+        assert!(plain.label_parts().is_empty());
+        assert_eq!(
+            plain.label_info(),
+            TrackLabel {
+                parts: Vec::new(),
+                id: 2,
+                external: false,
+            }
+        );
+        let structured = ChapterInfo {
+            index: 0,
+            title: "  Intro  ".into(),
+            start_secs: 0.0,
+        };
+        assert_eq!(structured.title_text(), Some("Intro"));
+        let untitled = ChapterInfo {
+            index: 1,
+            title: "   ".into(),
+            start_secs: 10.0,
+        };
+        assert_eq!(untitled.title_text(), None);
     }
 
     #[test]
