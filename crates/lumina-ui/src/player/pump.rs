@@ -39,6 +39,22 @@ fn audio_lyrics_load_is_current(current_revision: u64, load_revision: u64) -> bo
     current_revision == load_revision
 }
 
+/// Load cached synchronized or saved plain lyrics for a query-keyed
+/// (stream/CUE) track. Synchronized cache entries win over plain lyrics.
+fn load_query_cached_lyrics(
+    cache_dir: &Path,
+    plain_cache_dir: &Path,
+    title: &str,
+    artist: &str,
+) -> Option<Lyrics> {
+    lumina_core::lyrics_online::load_cached_lyrics_for_query_in(
+        cache_dir,
+        plain_cache_dir,
+        title,
+        artist,
+    )
+}
+
 /// Track-relative position shown in HUD/mini-player labels, using the drag
 /// preview fraction while scrubbing.
 fn preview_displayed_position(snapshot: &lumina_core::PlayerSnapshot, preview: Option<f64>) -> f64 {
@@ -864,7 +880,7 @@ impl PlayerView {
     /// Returns true when the displayed audio source changed.
     pub(super) fn sync_audio_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.prune_pending_drop_lyrics();
-        let (audio_mode, key, source_path) = {
+        let (audio_mode, key, source_path, query_cache_key) = {
             let snapshot = self.controller.snapshot();
             let audio_mode = snapshot
                 .metadata
@@ -876,9 +892,13 @@ impl PlayerView {
                     .source
                     .as_ref()
                     .and_then(|source| source.local_path().map(Path::to_path_buf));
-                (true, key, path)
+                // Local metadata is cleared for non-local streams, matching the
+                // query key used by the save actions for streams.
+                let query_cache_key =
+                    actions::lyrics_query_cache_key(snapshot, None, path.as_deref());
+                (true, key, path, query_cache_key)
             } else {
-                (false, None, None)
+                (false, None, None, None)
             }
         };
         if audio_mode {
@@ -992,6 +1012,36 @@ impl PlayerView {
                             }
                         })
                         .await;
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.apply_audio_view_load(loaded, window, cx);
+                    });
+                })
+                .detach();
+            } else if let Some((title, artist)) = query_cache_key {
+                let key = key_string;
+                cx.spawn_in(window, async move |this, cx| {
+                    let lyrics = cx
+                        .background_executor()
+                        .spawn(async move {
+                            load_query_cached_lyrics(
+                                &lumina_core::lyrics_cache_dir(),
+                                &lumina_core::lyrics_online::plain_lyrics_cache_dir(),
+                                &title,
+                                &artist,
+                            )
+                        })
+                        .await;
+                    let loaded = AudioViewLoadResult {
+                        token: load_token,
+                        key,
+                        metadata_revision,
+                        lyrics_revision,
+                        metadata: None,
+                        artwork_pixels: None,
+                        backdrop: None,
+                        art_url: None,
+                        lyrics,
+                    };
                     let _ = this.update_in(cx, |this, window, cx| {
                         this.apply_audio_view_load(loaded, window, cx);
                     });
@@ -2130,6 +2180,69 @@ mod tests {
             current_lyrics_revision,
             load_lyrics_revision
         ));
+    }
+
+    #[test]
+    fn non_local_audio_stream_reloads_query_cached_lyrics() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "lumina-stream-lyrics-test-{}-{nonce}",
+            std::process::id()
+        ));
+        let cache_dir = root.join("lyrics-cache");
+        let plain_dir = cache_dir.join("plain");
+        std::fs::create_dir_all(&plain_dir).unwrap();
+
+        let snapshot = lumina_core::PlayerSnapshot {
+            source: Some(MediaSource::Uri(
+                "https://example.com/radio/live.mp3".into(),
+            )),
+            title: "Live Song".into(),
+            metadata: Some(lumina_core::MediaMetadata {
+                title: "Live Song".into(),
+                has_audio: true,
+                ..lumina_core::MediaMetadata::default()
+            }),
+            ..lumina_core::PlayerSnapshot::default()
+        };
+        assert!(
+            snapshot
+                .source
+                .as_ref()
+                .and_then(MediaSource::local_path)
+                .is_none()
+        );
+        let key = actions::lyrics_query_cache_key(&snapshot, None, None)
+            .expect("streams use a query-keyed lyrics cache");
+        let (target, save_title, save_artist) =
+            actions::plain_lyrics_save_target(&snapshot, None, None);
+        assert!(target.is_none());
+        assert_eq!(key, (save_title, save_artist));
+        assert_eq!(key, ("Live Song".to_string(), String::new()));
+
+        let plain_path = lumina_core::lyrics_online::plain_lyrics_cache_path_for_query_in(
+            &plain_dir, &key.0, &key.1,
+        );
+        std::fs::write(&plain_path, "Plain stream line").unwrap();
+        let plain = load_query_cached_lyrics(&cache_dir, &plain_dir, &key.0, &key.1)
+            .expect("saved plain stream lyrics reload");
+        assert!(!plain.synced);
+        assert_eq!(plain.lines[0].text, "Plain stream line");
+        assert_eq!(plain.source_path.as_deref(), Some(plain_path.as_path()));
+
+        let synced_path =
+            lumina_core::lyrics_online::lyrics_cache_path_for_query_in(&cache_dir, &key.0, &key.1);
+        std::fs::write(&synced_path, "[00:01.00]Synced stream line").unwrap();
+        let synced = load_query_cached_lyrics(&cache_dir, &plain_dir, &key.0, &key.1)
+            .expect("synced stream lyrics reload");
+        assert!(synced.synced);
+        assert_eq!(synced.lines[0].text, "Synced stream line");
+        assert_eq!(synced.source_path.as_deref(), Some(synced_path.as_path()));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn folder(id: i64, path: &str) -> LibraryFolder {

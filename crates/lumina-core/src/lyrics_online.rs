@@ -426,7 +426,9 @@ fn cache_path_for_audio_in(dir: &Path, audio_path: &Path) -> PathBuf {
     dir.join(format!("{}.lrc", cache_file_name_for_audio(audio_path)))
 }
 
-fn cache_path_for_query_in(dir: &Path, title: &str, artist: &str) -> PathBuf {
+/// Deterministic synced-lyrics cache path for a query key under an explicit
+/// cache directory.
+pub fn lyrics_cache_path_for_query_in(dir: &Path, title: &str, artist: &str) -> PathBuf {
     dir.join(format!("{}.lrc", cache_file_name_for_query(title, artist)))
 }
 
@@ -434,7 +436,9 @@ fn plain_cache_path_for_audio_in(dir: &Path, audio_path: &Path) -> PathBuf {
     dir.join(format!("{}.txt", cache_file_name_for_audio(audio_path)))
 }
 
-fn plain_cache_path_for_query_in(dir: &Path, title: &str, artist: &str) -> PathBuf {
+/// Deterministic plain-lyrics cache path for a query key under an explicit
+/// cache directory.
+pub fn plain_lyrics_cache_path_for_query_in(dir: &Path, title: &str, artist: &str) -> PathBuf {
     dir.join(format!("{}.txt", cache_file_name_for_query(title, artist)))
 }
 
@@ -446,7 +450,7 @@ pub fn lyrics_cache_path_for_audio(audio_path: &Path) -> PathBuf {
 /// Deterministic cache path for a non-local/stream track keyed by title and
 /// artist.
 pub fn lyrics_cache_path_for_query(title: &str, artist: &str) -> PathBuf {
-    cache_path_for_query_in(&lyrics_cache_dir(), title, artist)
+    lyrics_cache_path_for_query_in(&lyrics_cache_dir(), title, artist)
 }
 
 /// Directory holding explicitly saved unsynced plain-text lyrics. Kept in a
@@ -464,7 +468,7 @@ pub fn plain_lyrics_cache_path_for_audio(audio_path: &Path) -> PathBuf {
 /// Deterministic plain-text lyrics cache path for a non-local/stream/CUE track
 /// keyed by title and artist.
 pub fn plain_lyrics_cache_path_for_query(title: &str, artist: &str) -> PathBuf {
-    plain_cache_path_for_query_in(&plain_lyrics_cache_dir(), title, artist)
+    plain_lyrics_cache_path_for_query_in(&plain_lyrics_cache_dir(), title, artist)
 }
 
 /// True when `path` has the `<data>/lyrics-cache/plain/<key>.txt` cache layout
@@ -509,7 +513,7 @@ fn save_plain_lyrics_in(
     let text = validate_plain_lyrics(raw_plain)?;
     let cache_path = match audio_path {
         Some(path) => plain_cache_path_for_audio_in(plain_cache_dir, path),
-        None => plain_cache_path_for_query_in(plain_cache_dir, title, artist),
+        None => plain_lyrics_cache_path_for_query_in(plain_cache_dir, title, artist),
     };
     write_atomic(&cache_path, text.as_bytes())?;
     Ok(cache_path)
@@ -523,7 +527,7 @@ fn clear_plain_lyrics_in(
 ) -> Result<bool, CoreError> {
     let cache_path = match audio_path {
         Some(path) => plain_cache_path_for_audio_in(plain_cache_dir, path),
-        None => plain_cache_path_for_query_in(plain_cache_dir, title, artist),
+        None => plain_lyrics_cache_path_for_query_in(plain_cache_dir, title, artist),
     };
     match std::fs::remove_file(cache_path) {
         Ok(()) => Ok(true),
@@ -554,6 +558,48 @@ pub fn load_cached_plain_lyrics_for_audio(audio_path: &Path) -> Option<Lyrics> {
 /// track.
 pub fn load_cached_plain_lyrics_for_query(title: &str, artist: &str) -> Option<Lyrics> {
     load_plain_lyrics_cache_file(&plain_lyrics_cache_path_for_query(title, artist))
+}
+
+fn load_synced_lyrics_cache_file(path: &Path) -> Option<Lyrics> {
+    let bytes = std::fs::read(path).ok()?;
+    let raw = decode_lyrics_bytes(&bytes);
+    let mut lyrics = parse_lrc(&raw, LyricsSource::SidecarFile)?;
+    if !lyrics.synced {
+        return None;
+    }
+    lyrics.source_path = Some(path.to_path_buf());
+    Some(lyrics)
+}
+
+/// Load cached synchronized lyrics for a query-keyed (stream/CUE) track from
+/// explicit cache directories, falling back to explicitly saved unsynced plain
+/// lyrics. Synchronized cache entries take precedence over plain-text entries.
+pub fn load_cached_lyrics_for_query_in(
+    cache_dir: &Path,
+    plain_cache_dir: &Path,
+    title: &str,
+    artist: &str,
+) -> Option<Lyrics> {
+    load_synced_lyrics_cache_file(&lyrics_cache_path_for_query_in(cache_dir, title, artist))
+        .or_else(|| {
+            load_plain_lyrics_cache_file(&plain_lyrics_cache_path_for_query_in(
+                plain_cache_dir,
+                title,
+                artist,
+            ))
+        })
+}
+
+/// Load cached synchronized or saved plain lyrics for a non-local/stream/CUE
+/// track keyed by title and artist. Synchronized cache entries take precedence
+/// over plain-text entries.
+pub fn load_cached_lyrics_for_query(title: &str, artist: &str) -> Option<Lyrics> {
+    load_cached_lyrics_for_query_in(
+        &lyrics_cache_dir(),
+        &plain_lyrics_cache_dir(),
+        title,
+        artist,
+    )
 }
 
 /// Persist unsynced plain-text lyrics in
@@ -625,7 +671,7 @@ fn save_fetched_lyrics_in(
     }
     let cache_path = match audio_path {
         Some(path) => cache_path_for_audio_in(cache_dir, path),
-        None => cache_path_for_query_in(cache_dir, title, artist),
+        None => lyrics_cache_path_for_query_in(cache_dir, title, artist),
     };
     write_atomic(&cache_path, raw_lrc.as_bytes())?;
     Ok(cache_path)
@@ -1091,5 +1137,39 @@ mod tests {
         let corrupt = plain_dir.join("timestamped.txt");
         std::fs::write(&corrupt, "[00:01.00]Stray synced line").unwrap();
         assert!(load_plain_lyrics_cache_file(&corrupt).is_none());
+    }
+
+    #[test]
+    fn query_cache_loader_prefers_synced_and_falls_back_to_plain() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache_dir = dir.path().join("lyrics-cache");
+        let plain_dir = cache_dir.join("plain");
+        let title = "Stream Title";
+        let artist = "Stream Artist";
+
+        let plain_path =
+            save_plain_lyrics_in(&plain_dir, None, title, artist, "Plain line").unwrap();
+        let loaded = load_cached_lyrics_for_query_in(&cache_dir, &plain_dir, title, artist)
+            .expect("plain query cache loads");
+        assert!(!loaded.synced);
+        assert_eq!(loaded.lines[0].text, "Plain line");
+        assert_eq!(loaded.source_path.as_deref(), Some(plain_path.as_path()));
+
+        let synced_path =
+            save_fetched_lyrics_in(&cache_dir, None, title, artist, "[00:02.00]Synced line")
+                .unwrap();
+        let loaded = load_cached_lyrics_for_query_in(&cache_dir, &plain_dir, title, artist)
+            .expect("synced query cache wins");
+        assert!(loaded.synced);
+        assert_eq!(loaded.lines[0].text, "Synced line");
+        assert_eq!(loaded.source_path.as_deref(), Some(synced_path.as_path()));
+
+        // A malformed/unsynced `.lrc` cache entry must not shadow the saved
+        // plain lyrics fallback.
+        std::fs::write(&synced_path, "Stray plain text").unwrap();
+        let loaded = load_cached_lyrics_for_query_in(&cache_dir, &plain_dir, title, artist)
+            .expect("plain fallback still loads");
+        assert!(!loaded.synced);
+        assert_eq!(loaded.lines[0].text, "Plain line");
     }
 }

@@ -183,6 +183,18 @@ pub(crate) fn plain_lyrics_save_target(
     }
 }
 
+/// Query-keyed cache target `(title, artist)` for streams and ranged CUE
+/// tracks, matching the key used when saving online or plain lyrics. Ordinary
+/// local files use path-keyed caches and return `None`.
+pub(crate) fn lyrics_query_cache_key(
+    snapshot: &lumina_core::PlayerSnapshot,
+    metadata: Option<&AudioMetadata>,
+    audio_path: Option<&std::path::Path>,
+) -> Option<(String, String)> {
+    let (target, title, artist) = plain_lyrics_save_target(snapshot, metadata, audio_path);
+    target.is_none().then_some((title, artist))
+}
+
 fn preferred_online_lyrics_title(
     snapshot: &lumina_core::PlayerSnapshot,
     metadata_title: Option<&str>,
