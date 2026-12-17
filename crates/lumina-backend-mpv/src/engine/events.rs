@@ -536,11 +536,6 @@ fn handle_file_loaded(mpv: &Mpv, state: &mut EngineState, event_hub: &EventHub<P
     let has_video = !tracks.video.is_empty() || width.is_some();
     state.has_video = has_video;
     state.loaded_video_size = width.zip(height);
-    if has_video {
-        // Draw the first frame even if the update callback raced
-        // ahead of FileLoaded.
-        state.force_redraw = true;
-    }
     let has_audio = !tracks.audio.is_empty() || audio_codec.is_some();
     state.has_audio = has_audio;
     // --- Audio Visuals, Tags & Groups ---

@@ -148,6 +148,7 @@ pub struct EglHeadless {
     display: egl::Display,
     context: egl::Context,
     surface: Option<egl::Surface>,
+    renderer: String,
 }
 
 impl EglHeadless {
@@ -194,11 +195,12 @@ impl EglHeadless {
             }
         };
 
-        let headless = Self {
+        let mut headless = Self {
             core,
             display,
             context,
             surface,
+            renderer: String::new(),
         };
         let loader = headless.loader();
         // Serialize loading of the process-global GL function table so
@@ -221,7 +223,13 @@ impl EglHeadless {
             // Drop runs while the context is still current.
             return Err("headless OpenGL context did not expose GL_VERSION".to_string());
         }
+        headless.renderer = renderer.unwrap_or_default();
         Ok(headless)
+    }
+
+    /// GL_RENDERER string reported by the current headless context.
+    pub fn renderer(&self) -> &str {
+        &self.renderer
     }
 
     fn loader(&self) -> GlProcLoader {
@@ -494,6 +502,29 @@ impl<'a> EglRenderer<'a> {
     ) -> Result<Self, String> {
         let (width, height) = sanitize_dimensions(width, height);
         let gl_ctx = EglHeadless::new()?;
+        // Mesa software rasterizers (llvmpipe/softpipe/swrast) can intermittently
+        // render completely black frames through mpv 0.37's default RGBA16F
+        // intermediate OpenGL FBO pipeline. Use an 8-bit intermediate format
+        // when running on a software GL renderer; hardware drivers keep the
+        // default high-precision FBO format.
+        let gl_renderer = gl_ctx.renderer().to_ascii_lowercase();
+        if gl_renderer.contains("llvmpipe")
+            || gl_renderer.contains("softpipe")
+            || gl_renderer.contains("swrast")
+        {
+            if let Err(err) = mpv.set_property("fbo-format", "rgba8") {
+                tracing::warn!(
+                    %err,
+                    renderer = gl_ctx.renderer(),
+                    "failed to set fbo-format=rgba8 for software OpenGL renderer"
+                );
+            } else {
+                tracing::debug!(
+                    renderer = gl_ctx.renderer(),
+                    "using rgba8 intermediate FBO for software OpenGL renderer"
+                );
+            }
+        }
         let resources = GlResources::new(width, height)?;
         let loader = Box::new(gl_ctx.loader());
         let mut init_params = sys::mpv_opengl_init_params {
@@ -591,6 +622,16 @@ impl<'a> EglRenderer<'a> {
 
     pub fn has_pending(&self) -> bool {
         self.pending.is_some()
+    }
+
+    /// Advance the libmpv render API update state and return its flags.
+    pub fn update(&mut self) -> u64 {
+        if self.ctx.is_null() {
+            return 0;
+        }
+        // SAFETY: `ctx` is a live render context until dropped, and this is
+        // called on the engine thread with the GL context current.
+        unsafe { sys::mpv_render_context_update(self.ctx) }
     }
 
     /// Discard an in-flight PBO readback without publishing it. Used when a
