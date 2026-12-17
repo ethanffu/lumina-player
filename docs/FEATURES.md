@@ -87,9 +87,13 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
   LRCLIB fetches never overwrite an existing local sidecar `.lrc` (they fall back to the lyrics
   cache), and stale fetch results are rejected before saving after a track switch. Empty timed
   LRC lines act as instrumental-break clear markers without discarding same-timestamp lyrics or
-  translations; when LRCLIB only provides plain lyrics they load in memory as **Unsynced** without
-  replacing existing synced lyrics or writing a `.lrc` beside the audio, while CUE tracks keep
-  their per-track lyric cache.
+  translations; when LRCLIB only provides plain lyrics they load as **Unsynced** without replacing
+  existing synced lyrics or writing a `.lrc` beside the audio, while CUE tracks keep their
+  per-track lyric cache. Unsynced lyrics can be explicitly saved/pinned from the lyrics toolbar
+  into `$XDG_DATA_HOME/lumina-player/lyrics-cache/plain/` as `.txt` files keyed by the media path
+  (or per-track query key for streams/CUE ranges), reloaded on the next open, and cleared again;
+  this cache never touches `.lrc` sidecars, and synced sidecar, cached online, or embedded lyrics
+  always take precedence over cached plain lyrics.
 - **Chapters & A-B loop**: container chapter parsing from libmpv `chapter-list`, subtle chapter
   tick marks on the seek bar, a scrollable chapter menu with timestamps and Prev/Next navigation,
   and a three-state A-B loop (`A → A–B → Clear`) with a translucent range highlight on the seek bar.
@@ -278,10 +282,14 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
 - **Live LRC offset & online lyrics**: `Lyrics` tracks `source_path` with `adjust_offset`,
   `reset_offset`, `update_lrc_offset_tag` and atomic `save_lrc_offset`; the audio view toolbar
   (`crates/lumina-ui/src/lyrics_bar.rs`) renders `-0.5s`, click-to-reset offset pill, `+0.5s`,
-  **Save** and **Fetch Online Lyrics** controls (with `Alt+[` / `Alt+]` shortcuts). Online lookup
+  **Save** and **Fetch Online Lyrics** controls (with `Alt+[` / `Alt+]` shortcuts). Offset and
+  save actions are hidden and refused (including keyboard/command-palette shortcuts) for unsynced
+  lyrics, which instead show the **Unsynced** badge plus **Save Plain Lyrics** / **Clear Cached
+  Plain Lyrics** controls backed by the separate plain-text cache. Online lookup
   queries LRCLIB `/api/get` with `/api/search` fallback via pure-Rust `ureq` + rustls with bounded
-  timeouts, saving fetched `.lrc` beside the audio file or under
-  `$XDG_DATA_HOME/lumina-player/lyrics-cache/`.
+  timeouts, saving fetched synchronized `.lrc` beside the audio file or under
+  `$XDG_DATA_HOME/lumina-player/lyrics-cache/`, and explicit plain-text saves under
+  `$XDG_DATA_HOME/lumina-player/lyrics-cache/plain/`.
 
 ## Subtitle Study Tools
 

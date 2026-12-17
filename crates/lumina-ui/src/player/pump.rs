@@ -920,6 +920,7 @@ impl PlayerView {
                                 .and_then(|metadata| metadata.lyrics.as_deref());
                             let cached_track = ranged
                                 .then(|| lumina_core::lyrics_cache_path_for_query(&key_string, ""));
+                            let fallback = load_lyrics_for_audio(&load_path, embedded_lyrics);
                             let lyrics = cached_track
                                 .and_then(|path| {
                                     let bytes = std::fs::read(&path).ok()?;
@@ -930,7 +931,20 @@ impl PlayerView {
                                     lyrics.source_path = Some(path);
                                     Some(lyrics)
                                 })
-                                .or_else(|| load_lyrics_for_audio(&load_path, embedded_lyrics));
+                                .or_else(|| {
+                                    if fallback.as_ref().is_some_and(|lyrics| lyrics.synced) {
+                                        return fallback;
+                                    }
+                                    if ranged
+                                        && let Some(plain) = lumina_core::lyrics_online::load_cached_plain_lyrics_for_query(
+                                            &key_string,
+                                            "",
+                                        )
+                                    {
+                                        return Some(plain);
+                                    }
+                                    fallback
+                                });
                             AudioViewLoadResult {
                                 token: load_token,
                                 key: key_string,

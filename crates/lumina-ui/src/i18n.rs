@@ -791,6 +791,14 @@ catalog! {
     LyricsPlainLoaded => "Plain lyrics loaded (unsynced)", "已加载纯文本歌词（未同步）";
     LyricsPlainKeptSynced => "Online lyrics are unsynced; keeping existing synced lyrics", "在线歌词未同步，已保留现有同步歌词";
     LyricsUnsynced => "Unsynced", "未同步";
+    SavePlainLyrics => "Save Plain Lyrics", "保存纯文本歌词";
+    ClearPlainLyrics => "Clear Cached Plain Lyrics", "清除缓存的纯文本歌词";
+    LyricsPlainSaved => "Plain lyrics saved: {0}", "纯文本歌词已保存：{0}";
+    LyricsPlainSaveFailed => "Failed to save plain lyrics: {0}", "保存纯文本歌词失败：{0}";
+    LyricsPlainSaveSynced => "Synced lyrics are saved as LRC instead", "同步歌词请保存为 LRC";
+    LyricsPlainCleared => "Cached plain lyrics cleared", "已清除缓存的纯文本歌词";
+    LyricsPlainClearFailed => "Failed to clear cached plain lyrics: {0}", "清除缓存纯文本歌词失败：{0}";
+    LyricsPlainNotCached => "No cached plain lyrics to clear", "没有可清除的缓存纯文本歌词";
     ActionLyricsOffsetDown => "Lyrics Offset Down", "歌词偏移减";
     ActionLyricsOffsetUp => "Lyrics Offset Up", "歌词偏移加";
     InfoReplayGain => "ReplayGain", "ReplayGain";
@@ -1995,6 +2003,29 @@ mod tests {
                 assert!(!text.trim().is_empty(), "{locale:?} {key:?} is empty");
             }
         }
+    }
+
+    #[test]
+    fn unsynced_lyrics_lifecycle_keys_are_localized() {
+        for key in [
+            Key::LyricsUnsynced,
+            Key::SavePlainLyrics,
+            Key::ClearPlainLyrics,
+            Key::LyricsPlainSaved,
+            Key::LyricsPlainSaveFailed,
+            Key::LyricsPlainSaveSynced,
+            Key::LyricsPlainCleared,
+            Key::LyricsPlainClearFailed,
+            Key::LyricsPlainNotCached,
+        ] {
+            let en = translate(Locale::En, key);
+            let zh = translate(Locale::ZhCn, key);
+            assert!(!en.trim().is_empty(), "{key:?} English is empty");
+            assert!(!zh.trim().is_empty(), "{key:?} Chinese is empty");
+            assert_ne!(en, zh, "{key:?} should be localized");
+        }
+        assert_eq!(translate(Locale::En, Key::LyricsUnsynced), "Unsynced");
+        assert_eq!(translate(Locale::ZhCn, Key::LyricsUnsynced), "未同步");
     }
 
     #[test]

@@ -86,6 +86,64 @@ pub(crate) fn apply_plain_lyrics_over_existing(existing: Option<&lumina_core::Ly
     !existing.is_some_and(|lyrics| lyrics.synced)
 }
 
+/// Localized error key blocking offset adjustment for unsynced lyrics, or
+/// `None` when the lyrics can be offset.
+pub(crate) fn lyrics_offset_blocked_key(lyrics: Option<&lumina_core::Lyrics>) -> Option<Key> {
+    match lyrics {
+        Some(lyrics) if !lyrics.synced => Some(Key::LyricsUnsynced),
+        _ => None,
+    }
+}
+
+/// Localized error key blocking the save-offset action (missing lyrics,
+/// unsynced lyrics, or no backing `.lrc` file), or `None` when save may run.
+pub(crate) fn lyrics_save_offset_blocked_key(lyrics: Option<&lumina_core::Lyrics>) -> Option<Key> {
+    match lyrics {
+        None => Some(Key::NoLyricsAvailable),
+        Some(lyrics) if !lyrics.synced => Some(Key::LyricsUnsynced),
+        Some(lyrics) if lyrics.source_path.is_none() => Some(Key::LyricsNoFile),
+        Some(_) => None,
+    }
+}
+
+/// Reconstruct plain text for explicitly saving unsynced lyrics. Synced
+/// lyrics and empty line sets are rejected.
+pub(crate) fn plain_lyrics_save_text(lyrics: &lumina_core::Lyrics) -> Option<String> {
+    if lyrics.synced {
+        return None;
+    }
+    let text = lyrics
+        .lines
+        .iter()
+        .map(|line| line.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    (!text.trim().is_empty()).then_some(text)
+}
+
+/// Cache key target for saved plain lyrics: CUE track ranges use a per-track
+/// query key so the album backing file is never reused, while local files use
+/// their canonical path and streams use title/artist.
+pub(crate) fn plain_lyrics_save_target(
+    snapshot: &lumina_core::PlayerSnapshot,
+    metadata: Option<&AudioMetadata>,
+    audio_path: Option<&std::path::Path>,
+) -> (Option<PathBuf>, String, String) {
+    let title = preferred_online_lyrics_title(
+        snapshot,
+        metadata.and_then(|meta| meta.title.as_deref()),
+        audio_path,
+    );
+    let artist = metadata
+        .and_then(|meta| meta.artist.clone())
+        .unwrap_or_default();
+    if snapshot.has_track_range() {
+        (None, audio_track_key(snapshot), String::new())
+    } else {
+        (audio_path.map(Path::to_path_buf), title, artist)
+    }
+}
+
 fn preferred_online_lyrics_title(
     snapshot: &lumina_core::PlayerSnapshot,
     metadata_title: Option<&str>,
@@ -1190,6 +1248,12 @@ impl PlayerView {
             crate::lyrics_bar::LyricsBarAction::Save => {
                 self.action_save_lyrics_offset(cx);
             }
+            crate::lyrics_bar::LyricsBarAction::SavePlain => {
+                self.action_save_plain_lyrics(cx);
+            }
+            crate::lyrics_bar::LyricsBarAction::ClearPlain => {
+                self.action_clear_plain_lyrics(cx);
+            }
             crate::lyrics_bar::LyricsBarAction::FetchOnline => {
                 self.action_fetch_online_lyrics(cx);
             }
@@ -1197,6 +1261,14 @@ impl PlayerView {
     }
 
     pub(crate) fn action_adjust_lyrics_offset(&mut self, delta_secs: f64, cx: &mut Context<Self>) {
+        if let Some(key) = lyrics_offset_blocked_key(self.audio_lyrics.as_ref()) {
+            self.osd
+                .show(i18n::translate(self.locale, key), Instant::now());
+            self.controls_visible = true;
+            self.last_mouse_activity = Instant::now();
+            cx.notify();
+            return;
+        }
         let Some(lyrics) = self.audio_lyrics.as_mut() else {
             self.osd.show(
                 i18n::translate(self.locale, Key::NoLyricsAvailable),
@@ -1220,6 +1292,14 @@ impl PlayerView {
     }
 
     pub(crate) fn action_reset_lyrics_offset(&mut self, cx: &mut Context<Self>) {
+        if let Some(key) = lyrics_offset_blocked_key(self.audio_lyrics.as_ref()) {
+            self.osd
+                .show(i18n::translate(self.locale, key), Instant::now());
+            self.controls_visible = true;
+            self.last_mouse_activity = Instant::now();
+            cx.notify();
+            return;
+        }
         let Some(lyrics) = self.audio_lyrics.as_mut() else {
             return;
         };
@@ -1233,15 +1313,88 @@ impl PlayerView {
     }
 
     pub(crate) fn action_save_lyrics_offset(&mut self, cx: &mut Context<Self>) {
-        let message = match self.audio_lyrics.as_ref() {
-            None => i18n::translate(self.locale, Key::NoLyricsAvailable).to_string(),
-            Some(lyrics) if lyrics.source_path.is_none() => {
-                i18n::translate(self.locale, Key::LyricsNoFile).to_string()
-            }
-            Some(lyrics) => match lyrics.save_lrc_offset() {
-                Ok(()) => i18n::translate(self.locale, Key::LyricsSaved).to_string(),
-                Err(err) => self.locale.fmt(Key::LyricsSaveFailed, &[&err.to_string()]),
+        let message = match lyrics_save_offset_blocked_key(self.audio_lyrics.as_ref()) {
+            Some(key) => i18n::translate(self.locale, key).to_string(),
+            None => match self.audio_lyrics.as_ref() {
+                Some(lyrics) => match lyrics.save_lrc_offset() {
+                    Ok(()) => i18n::translate(self.locale, Key::LyricsSaved).to_string(),
+                    Err(err) => self.locale.fmt(Key::LyricsSaveFailed, &[&err.to_string()]),
+                },
+                None => i18n::translate(self.locale, Key::NoLyricsAvailable).to_string(),
             },
+        };
+        self.osd.show(message, Instant::now());
+        self.controls_visible = true;
+        self.last_mouse_activity = Instant::now();
+        cx.notify();
+    }
+
+    pub(crate) fn action_save_plain_lyrics(&mut self, cx: &mut Context<Self>) {
+        let message = if self.audio_lyrics.is_none() {
+            i18n::translate(self.locale, Key::NoLyricsAvailable).to_string()
+        } else if self
+            .audio_lyrics
+            .as_ref()
+            .is_some_and(|lyrics| lyrics.synced)
+        {
+            i18n::translate(self.locale, Key::LyricsPlainSaveSynced).to_string()
+        } else if let Some(raw) = self.audio_lyrics.as_ref().and_then(plain_lyrics_save_text) {
+            let snapshot = self.controller.snapshot().clone();
+            let metadata = self.audio_metadata.clone();
+            let (audio_path, title, artist) =
+                plain_lyrics_save_target(&snapshot, metadata.as_ref(), self.audio_path.as_deref());
+            match lumina_core::lyrics_online::save_plain_lyrics(
+                audio_path.as_deref(),
+                &title,
+                &artist,
+                &raw,
+            ) {
+                Ok(saved) => {
+                    if let Some(lyrics) = self.audio_lyrics.as_mut() {
+                        lyrics.source_path = Some(saved.clone());
+                    }
+                    self.locale
+                        .fmt(Key::LyricsPlainSaved, &[&saved.display().to_string()])
+                }
+                Err(err) => self
+                    .locale
+                    .fmt(Key::LyricsPlainSaveFailed, &[&err.to_string()]),
+            }
+        } else {
+            i18n::translate(self.locale, Key::NoLyricsAvailable).to_string()
+        };
+        self.osd.show(message, Instant::now());
+        self.controls_visible = true;
+        self.last_mouse_activity = Instant::now();
+        cx.notify();
+    }
+
+    pub(crate) fn action_clear_plain_lyrics(&mut self, cx: &mut Context<Self>) {
+        let snapshot = self.controller.snapshot().clone();
+        let metadata = self.audio_metadata.clone();
+        let (audio_path, title, artist) =
+            plain_lyrics_save_target(&snapshot, metadata.as_ref(), self.audio_path.as_deref());
+        let message = match lumina_core::lyrics_online::clear_plain_lyrics(
+            audio_path.as_deref(),
+            &title,
+            &artist,
+        ) {
+            Ok(true) => {
+                if let Some(lyrics) = self.audio_lyrics.as_mut()
+                    && !lyrics.synced
+                    && lyrics
+                        .source_path
+                        .as_deref()
+                        .is_some_and(lumina_core::lyrics_online::is_plain_lyrics_cache_path)
+                {
+                    lyrics.source_path = None;
+                }
+                i18n::translate(self.locale, Key::LyricsPlainCleared).to_string()
+            }
+            Ok(false) => i18n::translate(self.locale, Key::LyricsPlainNotCached).to_string(),
+            Err(err) => self
+                .locale
+                .fmt(Key::LyricsPlainClearFailed, &[&err.to_string()]),
         };
         self.osd.show(message, Instant::now());
         self.controls_visible = true;
@@ -2025,5 +2178,126 @@ mod tests {
             is_synced: true,
         };
         assert!(fetched_lyrics_for_display(&mismatch).is_err());
+    }
+
+    #[test]
+    fn unsynced_lyrics_offset_and_save_actions_are_blocked() {
+        let unsynced = lumina_core::Lyrics {
+            lines: vec![lumina_core::LyricLine {
+                time_secs: 0.0,
+                text: "plain".into(),
+                translation: None,
+            }],
+            offset_secs: 0.0,
+            synced: false,
+            source: lumina_core::LyricsSource::ManualFile,
+            source_path: Some(PathBuf::from(
+                "/data/lumina-player/lyrics-cache/plain/song-1234.txt",
+            )),
+        };
+        assert_eq!(
+            lyrics_offset_blocked_key(Some(&unsynced)),
+            Some(Key::LyricsUnsynced)
+        );
+        assert_eq!(
+            lyrics_save_offset_blocked_key(Some(&unsynced)),
+            Some(Key::LyricsUnsynced)
+        );
+
+        let mut synced = lumina_core::Lyrics {
+            synced: true,
+            source_path: None,
+            ..unsynced.clone()
+        };
+        assert_eq!(lyrics_offset_blocked_key(Some(&synced)), None);
+        assert_eq!(
+            lyrics_save_offset_blocked_key(Some(&synced)),
+            Some(Key::LyricsNoFile)
+        );
+        synced.source_path = Some(PathBuf::from("/music/song.lrc"));
+        assert_eq!(lyrics_save_offset_blocked_key(Some(&synced)), None);
+        assert_eq!(
+            lyrics_save_offset_blocked_key(None),
+            Some(Key::NoLyricsAvailable)
+        );
+        assert_eq!(lyrics_offset_blocked_key(None), None);
+
+        // Core methods also refuse to mutate unsynced offsets.
+        let mut unsynced = unsynced;
+        unsynced.adjust_offset(0.5);
+        assert_eq!(unsynced.offset_secs, 0.0);
+        unsynced.reset_offset();
+        assert_eq!(unsynced.offset_secs, 0.0);
+        assert!(unsynced.save_lrc_offset().is_err());
+    }
+
+    #[test]
+    fn plain_lyrics_save_text_and_target_scope_cue_tracks() {
+        let plain = lumina_core::Lyrics {
+            lines: vec![
+                lumina_core::LyricLine {
+                    time_secs: 0.0,
+                    text: "Line one".into(),
+                    translation: None,
+                },
+                lumina_core::LyricLine {
+                    time_secs: 0.0,
+                    text: "Line two".into(),
+                    translation: None,
+                },
+            ],
+            offset_secs: 0.0,
+            synced: false,
+            source: lumina_core::LyricsSource::SidecarFile,
+            source_path: None,
+        };
+        assert_eq!(
+            plain_lyrics_save_text(&plain).as_deref(),
+            Some("Line one\nLine two")
+        );
+        let synced = lumina_core::Lyrics {
+            synced: true,
+            ..plain.clone()
+        };
+        assert!(plain_lyrics_save_text(&synced).is_none());
+        let empty = lumina_core::Lyrics {
+            lines: Vec::new(),
+            ..plain.clone()
+        };
+        assert!(plain_lyrics_save_text(&empty).is_none());
+
+        let ranged = lumina_core::PlayerSnapshot {
+            title: "Track Two".into(),
+            source: Some(MediaSource::LocalPath("album.flac".into())),
+            track_range_start: Some(60.0),
+            track_range_end: Some(120.0),
+            ..lumina_core::PlayerSnapshot::default()
+        };
+        let metadata = AudioMetadata {
+            title: Some("Tagged Album".into()),
+            artist: Some("Artist".into()),
+            ..AudioMetadata::default()
+        };
+        let (target, title, artist) = plain_lyrics_save_target(
+            &ranged,
+            Some(&metadata),
+            Some(std::path::Path::new("/music/album.flac")),
+        );
+        assert!(target.is_none());
+        assert_eq!(title, audio_track_key(&ranged));
+        assert!(artist.is_empty());
+
+        let ordinary = lumina_core::PlayerSnapshot {
+            title: "Snapshot Title".into(),
+            ..lumina_core::PlayerSnapshot::default()
+        };
+        let (target, title, artist) = plain_lyrics_save_target(
+            &ordinary,
+            Some(&metadata),
+            Some(std::path::Path::new("/music/song.flac")),
+        );
+        assert_eq!(target, Some(PathBuf::from("/music/song.flac")));
+        assert_eq!(title, "Tagged Album");
+        assert_eq!(artist, "Artist");
     }
 }
