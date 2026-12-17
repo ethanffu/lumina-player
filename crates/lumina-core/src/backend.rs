@@ -128,7 +128,7 @@ impl MediaSource {
 
     /// Inverse of [`MediaSource::storage_uri`] for persisted queues.
     pub fn from_storage_uri(uri: &str) -> Self {
-        if uri.contains("://") {
+        if crate::playlist::has_uri_scheme(uri) {
             Self::Uri(uri.to_string())
         } else {
             Self::LocalPath(PathBuf::from(uri))
@@ -1623,6 +1623,38 @@ mod tests {
             .storage_uri(),
             "fd://clip.mp4"
         );
+    }
+
+    #[test]
+    fn from_storage_uri_requires_a_valid_scheme_prefix() {
+        for local in [
+            "/tmp/a://b.mp3",
+            "/media/foo/bar://baz.mkv",
+            "relative/a://b.mp3",
+            "1abc://not-a-scheme",
+            "abc_def://not-a-scheme",
+            "://missing-scheme",
+            "file:/single-slash",
+        ] {
+            assert_eq!(
+                MediaSource::from_storage_uri(local),
+                MediaSource::LocalPath(PathBuf::from(local)),
+                "{local} should restore as a local path"
+            );
+        }
+        for uri in [
+            "https://example.com/live.m3u8",
+            "http://127.0.0.1:8080/stream",
+            "file:///tmp/movie.mkv",
+            "fd://clip.mp4",
+            "a+b-c.d://host/path",
+        ] {
+            assert_eq!(
+                MediaSource::from_storage_uri(uri),
+                MediaSource::Uri(uri.to_string()),
+                "{uri} should restore as a URI"
+            );
+        }
     }
 
     #[test]
