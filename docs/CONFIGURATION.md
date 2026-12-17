@@ -46,9 +46,12 @@ desktop_notifications = false
 # overrides; fields left on Inherit (or empty speed/subtitle scale) use the
 # base setting, and overrides not changed by the editor are preserved.
 # Profile names must be non-empty and unique case-insensitively (Unicode-aware,
-# including non-ASCII case variants); duplicates are rejected with a validation
-# error instead of being silently dropped. Profile order is preserved because
-# the earliest profile wins specificity ties.
+# including non-ASCII case variants) for new edits/saves; duplicates are rejected
+# with a validation error instead of being silently dropped. Existing legacy
+# files with blank or duplicate names are normalized on load by dropping blank
+# names and later duplicate names with a warning while keeping the first profile
+# for each name. Profile order is preserved because the earliest profile wins
+# specificity ties.
 [[profiles]]
 name = "Anime"
 
@@ -88,12 +91,12 @@ border_size = 2.5           # clamped 0.0..=6.0
 border_color = "#CC000000"
 bg_opacity = 0.0            # clamped 0.0..=0.85
 bold = false
-override_ass = false
+override_ass = false        # apply configured style to ASS/SSA in player and export; false preserves authored style
 preferred_languages = ""    # slang preference, e.g. "zh,chs,chi,sc,en"
-secondary_color = "#FFFFFF" # bilingual secondary subtitle color
+secondary_color = "#FFFFFF" # bilingual secondary subtitle color (player and export burn-in)
 secondary_pos = 10          # secondary vertical position 0..=100
 secondary_scale = 1.0       # clamped 0.5..=2.5
-secondary_bold = false
+secondary_bold = false      # secondary subtitle bold weight
 # opensubtitles_api_key = "your-api-key"  # optional; never logged
 
 [video]
@@ -212,7 +215,7 @@ directory, falling back to `$XDG_DATA_HOME/lumina-player/screenshots`; filenames
 and collision-free (`<title>-<timestamp>.<ext>`). Embedded audio artwork is cached under
 `$XDG_DATA_HOME/lumina-player/artwork-cache/` (64 most recent files) for MPRIS2 `mpris:artUrl`.
 
-`library.db` (schema v11) stores `playback_history` (resume position, preferred tracks, play
+`library.db` (schema v12) stores `playback_history` (resume position, preferred tracks, play
 count, watched state and accumulated `total_watch_secs`), `playlists` / `playlist_items` (saved
 queue and user playlists with CUE range boundaries), `bookmarks` (per-media timestamp bookmarks
 with optional segment ranges/notes), `library_folders` (`id`, `path` unique, `added_at`,
@@ -221,16 +224,28 @@ duration, nullable `video_width`/`video_height`, file size/modified fingerprints
 first-seen `added_at`, indexed by folder and `(media_kind, title)`), `library_folder_items`
 (many-to-many memberships for nested/overlapping roots, idempotently backfilled from older
 databases), `media_tags`, `favorites` (`uri` primary key, title, `media_kind`, `added_at`, indexed
-newest-first), `custom_smart_playlists` and app state. `custom_smart_playlists` (added in v10 by
-the idempotent `ensure_custom_smart_playlists_table` migration and extended in v11 by
-`ensure_custom_smart_playlist_rule_columns`) stores user-defined dynamic smart playlist rules:
+newest-first), `custom_smart_playlists`, `custom_smart_playlist_folders` and app state.
+`custom_smart_playlists` (added in v10 by the idempotent
+`ensure_custom_smart_playlists_table` migration, extended in v11 by
+`ensure_custom_smart_playlist_rule_columns`, and extended in v12 by
+`ensure_custom_smart_playlist_scope_columns`) stores user-defined dynamic smart playlist rules:
 unique `name`, `media_kind` (`any`/`video`/`audio`), `search_query` matched case-insensitively
 against title/artist/album/URI with `%` and `_` escaped as literals, `watched`
 (`any`/`unwatched`/`watched` using the same 90%-progress predicate as the Library), nullable
 `min_play_count`, allowlisted `sort` (`recently_added`/`most_played`/`title`/`duration`),
-`item_limit` (`1..=500`, default `50`), `tag` matched case-insensitively against `media_tags`,
+`item_limit` (`1..=500`, default `50`), `tag` (comma-separated required tags, normalized with
+`#` stripped and duplicates removed, matched case-insensitively against `media_tags`),
+`require_all_tags` (boolean, default true; require every required tag instead of any),
+`excluded_tags` (comma-separated tags; any matching tag excludes the item case-insensitively),
 nullable `min_duration_secs`/`max_duration_secs`, nullable `added_within_days` (relative window
 over `COALESCE(added_at, scanned_at)`), `resume` (`any`/`in_progress`/`not_in_progress` using the
-same resume predicate as History), and `created_at` / `updated_at` timestamps. Existing v1–v10
-databases migrate automatically to v11 without data loss; the v10 → v11 migration is purely
-additive and idempotent, with defaults preserving existing rules.
+same resume predicate as History), `folder_scope` (`any`/`all` over selected library folders),
+and `created_at` / `updated_at` timestamps. The v12
+`custom_smart_playlist_folders` join table (created idempotently by
+`ensure_custom_smart_playlist_folders_table`) stores `(playlist_id, folder_id)` selections with
+`ON DELETE CASCADE` only from playlist deletion; `folder_id` is intentionally not constrained to
+`library_folders` so deleting a folder keeps a scoped rule scoped (matching no stale items via
+`library_folder_items` membership rather than becoming unrestricted). Existing v1–v11 databases
+migrate automatically to v12 without data loss; the v10 → v11 and v11 → v12 migrations are purely
+additive and idempotent, with defaults preserving existing rules (no exclusions, require-all with
+the existing single tag semantics, no folder selection).

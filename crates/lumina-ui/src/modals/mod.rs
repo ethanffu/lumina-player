@@ -160,6 +160,12 @@ pub(crate) struct CustomSmartPlaylistPreview {
     pub titles: Vec<String>,
 }
 
+/// Folder choices and current selection shown in the smart playlist editor.
+pub(crate) struct CustomSmartPlaylistFolders {
+    pub available: Vec<lumina_core::LibraryFolder>,
+    pub selected_ids: Vec<i64>,
+}
+
 /// Create/edit modal for a custom dynamic smart playlist rule.
 pub(crate) struct CustomSmartPlaylistModal {
     /// `None` creates a new rule; `Some(id)` edits an existing rule.
@@ -167,6 +173,7 @@ pub(crate) struct CustomSmartPlaylistModal {
     pub name_input: Entity<InputState>,
     pub query_input: Entity<InputState>,
     pub tag_input: Entity<InputState>,
+    pub excluded_tags_input: Entity<InputState>,
     pub min_duration_input: Entity<InputState>,
     pub max_duration_input: Entity<InputState>,
     pub added_within_input: Entity<InputState>,
@@ -176,6 +183,9 @@ pub(crate) struct CustomSmartPlaylistModal {
     pub watched: lumina_core::SmartPlaylistWatched,
     pub resume: lumina_core::SmartPlaylistResume,
     pub sort: lumina_core::SmartPlaylistSort,
+    pub require_all_tags: bool,
+    pub folder_scope: lumina_core::SmartPlaylistFolderScope,
+    pub folders: Box<CustomSmartPlaylistFolders>,
     pub preview: Option<CustomSmartPlaylistPreview>,
     pub _subscriptions: Vec<Subscription>,
 }

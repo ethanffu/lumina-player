@@ -13,7 +13,7 @@ workspace tests on Ubuntu 24.04 for pushes to `main` and pull requests.
 release artifacts when triggered by a `v*` tag or manual dispatch.
 
 - `lumina-core`: unit tests covering state machine, auto-advance, resume boundaries, storage
-  upserts, queue persistence, schema migrations from v1 through v11, watch-time
+  upserts, queue persistence, schema migrations from v1 through v12, watch-time
   accumulation/seek filtering, `playback_stats` / `reset_watch_stats`, library folder
   sync/cascade and nested membership, favorites CRUD, cross-table search, global search merging,
   `is_favorite` sync, appearance/network/video/audio/extended subtitle config persistence and
@@ -21,7 +21,9 @@ release artifacts when triggered by a `v*` tag or manual dispatch.
   false-positive guards), Prompt/Auto-Skip/dismiss/anti-loop state tests, shader stack CRUD and
   presets, queue sort/reverse/deduplicate cursor preservation, schema v8→v9 video metadata
   migration/backfill, v9→v10 custom smart playlist table migration/idempotency and
-  v10→v11 smart playlist rule-column migration/idempotency (defaults preserving existing rules), stale
+  v10→v11 and v11→v12 smart playlist rule/scope migration/idempotency (defaults preserving
+  existing rules), folder-scoped (`any`/`all`) nested membership, deleted/nonexistent folder
+  handling, tag require-all/match-any/exclusion case-insensitive filtering, stale
   probe-write rejection (including NULL `modified_at`), rescan
   preservation, probed duration re-sorting across `DurationDesc`/`DurationAsc`, missing-metadata
   keyset paging and all five library sort orders, library scan skipping dangling media,
@@ -146,10 +148,11 @@ release artifacts when triggered by a `v*` tag or manual dispatch.
     switches preserve probed metadata and discard stale thumbnails); use `H`/heart buttons to
     favorite/unfavorite from title bar, audio view, audio mini player and context menu; verify
     Favorites Play All and search; open Global Search (`Ctrl+F`) and test category chips, Up/Down
-    selection, Enter play, Shift+Enter enqueue and Esc close; test opening an existing v1–v10
-    `library.db` migrates to v11 without history/bookmark loss or losing existing rows while
-    adding `custom_smart_playlists` (v10) and its v11 rule columns, with existing rules keeping
-    their behavior.
+    selection, Enter play, Shift+Enter enqueue and Esc close; test opening an existing v1–v11
+    `library.db` migrates to v12 without history/bookmark loss or losing existing rows while
+    adding `custom_smart_playlists` (v10), its v11 rule columns and its v12 tag-exclusion/
+    require-all/folder-scope columns plus `custom_smart_playlist_folders`, with existing rules
+    keeping their behavior.
 20. **Advanced A/V, subtitle styling, audio devices, sleep timer & stats**: test video zoom
     (`Ctrl+=` / `Ctrl+-` / `Ctrl+0`), pan (`←`/`↑`/`↓`/`→`/Center), deinterlace (`D`), and HDR tone
     mapping in the Video menu and Settings → Playback; adjust subtitle scale (`Shift+G` / `Shift+F`)

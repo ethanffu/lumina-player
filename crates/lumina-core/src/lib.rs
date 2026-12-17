@@ -85,12 +85,15 @@ pub use danmaku::{
 pub use export::{
     CONTACT_SHEET_GAP, CONTACT_SHEET_HEADER_HEIGHT, CONTACT_SHEET_LABEL_HEIGHT,
     CONTACT_SHEET_PADDING, CONTACT_SHEET_TILE_HEIGHT, CONTACT_SHEET_TILE_WIDTH,
-    CONTACT_SHEET_TIMEOUT_SECS, ContactSheetGrid, EXPORT_TIMEOUT_SECS, ExportError, ExportFormat,
-    ExportRequest, ExportReservation, build_ffmpeg_args, build_frame_extract_args,
+    CONTACT_SHEET_TIMEOUT_SECS, ContactSheetGrid, EXPORT_TIMEOUT_SECS, EmbeddedSubtitleFormat,
+    ExportError, ExportFormat, ExportRequest, ExportReservation, ExportSubtitle,
+    ExportSubtitleStyle, ExtractedExportSubtitle, build_embedded_subtitle_extract_args,
+    build_embedded_subtitle_extract_args_for_format, build_ffmpeg_args, build_frame_extract_args,
     compose_contact_sheet_png, contact_sheet_dimensions, contact_sheet_timestamps,
-    detect_ffmpeg_binary, reserve_contact_sheet_file_path, reserve_export_file_path,
-    run_contact_sheet_export, run_contact_sheet_export_reserved, run_ffmpeg_export,
-    run_ffmpeg_export_reserved_with_progress, run_ffmpeg_export_with_progress,
+    detect_ffmpeg_binary, extract_embedded_subtitle_for_export,
+    extract_embedded_subtitle_for_export_with_format, reserve_contact_sheet_file_path,
+    reserve_export_file_path, run_contact_sheet_export, run_contact_sheet_export_reserved,
+    run_ffmpeg_export, run_ffmpeg_export_reserved_with_progress, run_ffmpeg_export_with_progress,
     sanitize_export_title,
 };
 // --- Profiles & Workflow ---
@@ -105,9 +108,10 @@ pub use lyrics::{
 };
 pub use lyrics_online::{
     FetchedLyrics, LRCLIB_API_BASE, LRCLIB_TIMEOUT_SECS, LrclibTrack, build_lrclib_get_url,
-    build_lrclib_search_url, fetch_lrclib_lyrics, fetch_online_lyrics, lyrics_cache_dir,
-    lyrics_cache_path_for_audio, lyrics_cache_path_for_query, parse_lrclib_response,
-    parse_lrclib_search_response, parse_lrclib_track_response, save_fetched_lyrics,
+    build_lrclib_search_url, fetch_lrclib_lyrics, fetch_online_lyrics,
+    load_cached_lyrics_for_query, lyrics_cache_dir, lyrics_cache_path_for_audio,
+    lyrics_cache_path_for_query, parse_lrclib_response, parse_lrclib_search_response,
+    parse_lrclib_track_response, save_fetched_lyrics,
 };
 pub use metadata::{
     AudioArtwork, AudioMetadata, AudioTagEdit, extract_artwork, extract_audio_metadata,
@@ -134,11 +138,13 @@ pub use storage::{
     AudioLibraryGroup, Bookmark, CUSTOM_SMART_PLAYLIST_DEFAULT_LIMIT,
     CUSTOM_SMART_PLAYLIST_MAX_LIMIT, CUSTOM_SMART_PLAYLIST_MIN_LIMIT, CustomSmartPlaylist,
     CustomSmartPlaylistDraft, FavoriteEntry, HistoryEntry, LibraryDb, LibraryFolder, LibraryItem,
-    LibrarySortBy, PlaybackStatsSummary, PlaylistRecord, ResumeEntry, SmartPlaylistKind,
-    SmartPlaylistMediaKind, SmartPlaylistResume, SmartPlaylistSort, SmartPlaylistWatched,
-    TopPlayedItem, VideoMetadataProbeCursor, VideoMetadataUpdateOutcome,
-    ensure_custom_smart_playlist_rule_columns, ensure_custom_smart_playlists_table,
+    LibrarySortBy, PlaybackStatsSummary, PlaylistRecord, ResumeEntry, SmartPlaylistFolderScope,
+    SmartPlaylistKind, SmartPlaylistMediaKind, SmartPlaylistResume, SmartPlaylistSort,
+    SmartPlaylistWatched, TopPlayedItem, VideoMetadataProbeCursor, VideoMetadataUpdateOutcome,
+    ensure_custom_smart_playlist_folders_table, ensure_custom_smart_playlist_rule_columns,
+    ensure_custom_smart_playlist_scope_columns, ensure_custom_smart_playlists_table,
     ensure_media_tags_table, group_audio_by_album, group_audio_by_artist, normalize_media_tag,
+    normalize_media_tag_list,
 };
 // --- Subtitle Study Tools ---
 pub use storage::ensure_bookmark_segment_columns;

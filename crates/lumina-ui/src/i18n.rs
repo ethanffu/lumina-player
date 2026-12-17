@@ -5,8 +5,9 @@ use lumina_core::backend::TrackLabel;
 use lumina_core::{
     AspectRatio, AudioNormalization, BookmarkExportFormat, ChapterInfo, ChapterSkipKind,
     DanmakuRegion, DeinterlaceMode, ExportFormat, HwDecMode, Language, OsdMessage, QueueSortBy,
-    RepeatMode, SkipChapterMode, SmartPlaylistMediaKind, SmartPlaylistResume, SmartPlaylistSort,
-    SmartPlaylistWatched, StreamQuality, ToneMappingMode, TrackInfo, VideoCropMode, format_speed,
+    RepeatMode, SkipChapterMode, SmartPlaylistFolderScope, SmartPlaylistMediaKind,
+    SmartPlaylistResume, SmartPlaylistSort, SmartPlaylistWatched, StreamQuality, ToneMappingMode,
+    TrackInfo, VideoCropMode, format_speed,
 };
 
 /// Resolved display locale.
@@ -366,8 +367,19 @@ catalog! {
     SmartPlaylistNamePlaceholder => "Smart playlist name", "智能播放列表名称";
     SmartPlaylistQueryLabel => "Search query", "搜索关键词";
     SmartPlaylistQueryPlaceholder => "Search title, artist, album or URI", "搜索标题、艺术家、专辑或 URI";
-    SmartPlaylistTagLabel => "Tag", "标签";
-    SmartPlaylistTagPlaceholder => "Tag name (optional)", "标签名（可选）";
+    SmartPlaylistTagLabel => "Tags", "标签";
+    SmartPlaylistTagPlaceholder => "Comma-separated tags (optional)", "标签（逗号分隔，可选）";
+    SmartPlaylistExcludedTagsLabel => "Exclude tags", "排除标签";
+    SmartPlaylistExcludedTagsPlaceholder => "Comma-separated tags to exclude", "要排除的标签（逗号分隔）";
+    SmartPlaylistTagMatchLabel => "Tag matching", "标签匹配";
+    SmartPlaylistTagMatchAll => "Require all tags", "必须包含所有标签";
+    SmartPlaylistTagMatchAny => "Match any tag", "匹配任意标签";
+    SmartPlaylistFolderScopeLabel => "Library folders", "媒体库文件夹";
+    SmartPlaylistFolderScopeHint => "Select folders to limit matches (none = all).", "选择文件夹以限定匹配范围（不选则不限）。";
+    SmartPlaylistFolderAny => "Any selected folder", "任一选中文件夹";
+    SmartPlaylistFolderAll => "All selected folders", "所有选中文件夹";
+    SmartPlaylistFoldersClear => "Clear folders", "清除文件夹";
+    SmartPlaylistFolderMissingHint => "Some selected folders are no longer in the library.", "部分选中的文件夹已不在媒体库中。";
     SmartPlaylistMediaKindLabel => "Media kind", "媒体类型";
     SmartPlaylistMediaAny => "Any", "任意";
     SmartPlaylistMediaVideo => "Video", "视频";
@@ -912,6 +924,7 @@ catalog! {
     ExportFormatGif => "Animated GIF", "动态 GIF";
     ExportFormatWebP => "Animated WebP", "动态 WebP";
     ExportBurnSubtitleToggle => "Burn active subtitle (external or embedded)", "烧录当前字幕（外挂或内嵌）";
+    ExportBurnSecondarySubtitleToggle => "Also burn secondary subtitle (bilingual)", "同时烧录次字幕（双语）";
     ExportApplyCropRotationToggle => "Apply active crop & rotation", "应用当前裁切与旋转";
     ExportCropUnresolvedNoRotation => "Active crop can't be carried into this export (auto-detect or unknown video dimensions); set a rotation or use a numeric crop", "当前裁切无法带入导出（自动检测或未知视频尺寸）；请设置旋转或改用数值裁切";
     ExportCropUnresolvedRotationOnly => "Active crop can't be carried into this export (auto-detect or unknown video dimensions); only rotation will be applied", "当前裁切无法带入导出（自动检测或未知视频尺寸）；将仅应用旋转";
@@ -966,6 +979,7 @@ catalog! {
     ProfileNotFound => "Profile not found: {0}", "未找到配置：{0}";
     ProfileCleared => "Profile cleared", "已清除配置";
     ProfileSaved => "Profile saved: {0}", "已保存配置：{0}";
+    ProfileSaveFailed => "Failed to save profile: {0}", "保存配置失败：{0}";
     ProfileNameEmpty => "Profile name cannot be empty", "配置名称不能为空";
     ProfileNoProfiles => "No playback profiles configured", "尚未配置播放配置";
     ProfileConditionsCount => "{0} conditions", "{0} 个条件";
@@ -1648,6 +1662,17 @@ pub fn smart_playlist_sort_label(locale: Locale, sort: SmartPlaylistSort) -> &'s
     }
 }
 
+/// Localized folder-scope label for custom smart playlists.
+pub fn smart_playlist_folder_scope_label(
+    locale: Locale,
+    scope: SmartPlaylistFolderScope,
+) -> &'static str {
+    match scope {
+        SmartPlaylistFolderScope::Any => translate(locale, Key::SmartPlaylistFolderAny),
+        SmartPlaylistFolderScope::All => translate(locale, Key::SmartPlaylistFolderAll),
+    }
+}
+
 fn on_off_state(locale: Locale, enabled: bool) -> &'static str {
     translate(locale, if enabled { Key::OsdOn } else { Key::OsdOff })
 }
@@ -2050,6 +2075,7 @@ pub fn format_osd(locale: Locale, message: &OsdMessage) -> String {
         ProfileNotFound(name) => locale.fmt(Key::ProfileNotFound, &[name]),
         ProfileNameEmpty => translate(locale, Key::ProfileNameEmpty).to_string(),
         ProfileSaved(name) => locale.fmt(Key::ProfileSaved, &[name]),
+        ProfileSaveFailed(error) => locale.fmt(Key::ProfileSaveFailed, &[error]),
         ProfileAuto(name) => {
             let label = profile_name_label(locale, name);
             locale.fmt(Key::ProfileBadge, &[&label])
@@ -2182,6 +2208,15 @@ mod tests {
     }
 
     #[test]
+    fn bilingual_export_subtitle_toggle_is_localized() {
+        let en = translate(Locale::En, Key::ExportBurnSecondarySubtitleToggle);
+        let zh = translate(Locale::ZhCn, Key::ExportBurnSecondarySubtitleToggle);
+        assert!(en.contains("secondary") && en.contains("bilingual"), "{en}");
+        assert!(zh.contains("次字幕") && zh.contains("双语"), "{zh}");
+        assert_ne!(en, zh);
+    }
+
+    #[test]
     fn bookmark_export_copy_and_labels_are_localized() {
         for key in [
             Key::ExportBookmarks,
@@ -2292,6 +2327,13 @@ mod tests {
             assert!(!zh.trim().is_empty());
             assert_ne!(en, zh, "{sort:?} sort label should be localized");
         }
+        for scope in SmartPlaylistFolderScope::ALL {
+            let en = smart_playlist_folder_scope_label(Locale::En, scope);
+            let zh = smart_playlist_folder_scope_label(Locale::ZhCn, scope);
+            assert!(!en.trim().is_empty());
+            assert!(!zh.trim().is_empty());
+            assert_ne!(en, zh, "{scope:?} folder scope label should be localized");
+        }
         for key in [
             Key::SmartPlaylistNew,
             Key::SmartPlaylistEditTitle,
@@ -2310,6 +2352,17 @@ mod tests {
             Key::SmartPlaylistInvalidMinPlayCount,
             Key::SmartPlaylistTagLabel,
             Key::SmartPlaylistTagPlaceholder,
+            Key::SmartPlaylistExcludedTagsLabel,
+            Key::SmartPlaylistExcludedTagsPlaceholder,
+            Key::SmartPlaylistTagMatchLabel,
+            Key::SmartPlaylistTagMatchAll,
+            Key::SmartPlaylistTagMatchAny,
+            Key::SmartPlaylistFolderScopeLabel,
+            Key::SmartPlaylistFolderScopeHint,
+            Key::SmartPlaylistFolderAny,
+            Key::SmartPlaylistFolderAll,
+            Key::SmartPlaylistFoldersClear,
+            Key::SmartPlaylistFolderMissingHint,
             Key::SmartPlaylistResumeLabel,
             Key::SmartPlaylistMinDurationLabel,
             Key::SmartPlaylistMaxDurationLabel,
@@ -2633,6 +2686,7 @@ mod tests {
             Key::ProfileDuplicate,
             Key::ProfileDuplicated,
             Key::ProfileOrderUpdated,
+            Key::ProfileSaveFailed,
         ] {
             let en = translate(Locale::En, key);
             let zh = translate(Locale::ZhCn, key);
@@ -2795,6 +2849,7 @@ mod tests {
             OsdMessage::Danmaku(true),
             OsdMessage::ContactSheetGrid(lumina_core::ContactSheetGrid::FourByFour),
             OsdMessage::ProfileApplied("Anime".into()),
+            OsdMessage::ProfileSaveFailed("denied".into()),
             OsdMessage::ProfileAuto("Cinema".into()),
             OsdMessage::ProfileNotFound("Missing".into()),
             OsdMessage::NoPlaybackProfiles,
@@ -2965,6 +3020,17 @@ mod tests {
                 &OsdMessage::ProfileApplied("Custom Profile".into())
             ),
             "已应用配置：Custom Profile"
+        );
+        assert_eq!(
+            format_osd(Locale::En, &OsdMessage::ProfileSaveFailed("denied".into())),
+            "Failed to save profile: denied"
+        );
+        assert_eq!(
+            format_osd(
+                Locale::ZhCn,
+                &OsdMessage::ProfileSaveFailed("denied".into())
+            ),
+            "保存配置失败：denied"
         );
         assert_eq!(
             format_osd(Locale::En, &OsdMessage::ProfileAuto("Music".into())),

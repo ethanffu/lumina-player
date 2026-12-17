@@ -17,7 +17,8 @@ use crate::chapters::{
     ActiveSkipPrompt, ChapterSkipConfig, ChapterSkipKind, SkipChapterMode, classify_chapter,
 };
 use crate::config::{
-    AppearanceConfig, Config, NetworkConfig, normalize_language_codes, reserve_next_screenshot_path,
+    AppearanceConfig, Config, NetworkConfig, normalize_language_codes, profile_names_equal,
+    reserve_next_screenshot_path,
 };
 use crate::library::{ExistingMediaFingerprint, MediaKind, ScannedMediaItem, classify_media_path};
 // --- Profiles & Workflow ---
@@ -3499,13 +3500,66 @@ impl PlaybackController {
             self.state.snapshot.repeat_mode = next.default_repeat_mode;
         }
         // --- Profiles & Workflow ---
-        self.profile_manual_pin_uri = None;
+        let previous_active = self.state.snapshot.active_profile.clone();
+        let was_manually_pinned = self.profile_is_manually_pinned();
+        let active_in_next = previous_active.as_deref().and_then(|active| {
+            self.config
+                .profiles
+                .iter()
+                .find(|profile| profile_names_equal(&profile.name, active))
+                .cloned()
+        });
+        let active_overrides_changed = previous_active
+            .as_deref()
+            .map(|active| {
+                let old = previous
+                    .profiles
+                    .iter()
+                    .find(|profile| profile_names_equal(&profile.name, active));
+                let new = self
+                    .config
+                    .profiles
+                    .iter()
+                    .find(|profile| profile_names_equal(&profile.name, active));
+                match (old, new) {
+                    (Some(old), Some(new)) => old.overrides != new.overrides,
+                    (None, Some(_)) => true,
+                    _ => false,
+                }
+            })
+            .unwrap_or(false);
+        let preserve_manual_pin = was_manually_pinned && active_in_next.is_some();
+        if !preserve_manual_pin {
+            self.profile_manual_pin_uri = None;
+        }
         self.profile_stats_evaluated = None;
         let mut events = reload_events;
-        if self.config.auto_profiles_enabled {
-            events.extend(self.evaluate_auto_profile());
-        } else if self.profile_is_active() {
-            events.extend(self.apply_profile_state(None, None));
+        let mut active_profile_handled = false;
+        if preserve_manual_pin {
+            let profile = active_in_next.expect("checked above");
+            let reapply = active_overrides_changed
+                || self.state.snapshot.active_profile.as_deref() != Some(profile.name.as_str());
+            if reapply {
+                events
+                    .extend(self.apply_profile_state(Some(profile.overrides), Some(profile.name)));
+            }
+            active_profile_handled = true;
+        } else if !self.config.auto_profiles_enabled {
+            if let Some(profile) = active_in_next {
+                let reapply = active_overrides_changed
+                    || self.state.snapshot.active_profile.as_deref() != Some(profile.name.as_str());
+                if reapply {
+                    events.extend(
+                        self.apply_profile_state(Some(profile.overrides), Some(profile.name)),
+                    );
+                }
+            } else if self.profile_is_active() {
+                events.extend(self.apply_profile_state(None, None));
+            }
+            active_profile_handled = true;
+        }
+        if !active_profile_handled && self.config.auto_profiles_enabled {
+            events.extend(self.evaluate_auto_profile_with_reapply(active_overrides_changed));
         }
         if codepage_changed {
             self.reload_selected_subtitle_document();
@@ -4267,7 +4321,7 @@ impl PlaybackController {
     }
 
     // ------------------------------------------------------------------
-    // Custom smart playlists (schema v10, extended in v11)
+    // Custom smart playlists (schema v10, extended in v11/v12)
     // ------------------------------------------------------------------
 
     /// List user-defined dynamic smart playlist rules.
@@ -5397,7 +5451,7 @@ impl PlaybackController {
             .config
             .profiles
             .iter()
-            .find(|profile| profile.name.eq_ignore_ascii_case(trimmed))
+            .find(|profile| profile_names_equal(&profile.name, trimmed))
             .cloned()
         else {
             return vec![ControllerEvent::Osd(OsdMessage::ProfileNotFound(
@@ -5442,7 +5496,7 @@ impl PlaybackController {
             .and_then(|active| {
                 profiles
                     .iter()
-                    .position(|profile| profile.name.eq_ignore_ascii_case(active))
+                    .position(|profile| profile_names_equal(&profile.name, active))
             });
         let next = match current {
             None => Some(profiles[0].name.clone()),
@@ -5491,15 +5545,28 @@ impl PlaybackController {
         if let Some(existing) = next
             .profiles
             .iter_mut()
-            .find(|candidate| candidate.name.eq_ignore_ascii_case(&profile.name))
+            .find(|candidate| profile_names_equal(&candidate.name, &profile.name))
         {
             *existing = profile;
         } else {
             next.profiles.push(profile);
         }
         next.validate();
+        if let Err(err) = next.validate_profile_names() {
+            tracing::warn!(%err, "refusing to capture playback profile with invalid name");
+            return vec![ControllerEvent::Osd(OsdMessage::ProfileSaveFailed(
+                err.to_string(),
+            ))];
+        }
+        if let Some(path) = &self.config_path
+            && let Err(err) = next.save_to(path)
+        {
+            tracing::warn!(%err, path = %path.display(), "failed to persist captured profile");
+            return vec![ControllerEvent::Osd(OsdMessage::ProfileSaveFailed(
+                err.to_string(),
+            ))];
+        }
         self.config = next;
-        self.persist_config_best_effort();
         vec![
             ControllerEvent::StateChanged,
             ControllerEvent::Osd(OsdMessage::ProfileSaved(name)),
@@ -5507,6 +5574,10 @@ impl PlaybackController {
     }
 
     fn evaluate_auto_profile(&mut self) -> Vec<ControllerEvent> {
+        self.evaluate_auto_profile_with_reapply(false)
+    }
+
+    fn evaluate_auto_profile_with_reapply(&mut self, reapply_same: bool) -> Vec<ControllerEvent> {
         if !self.config.auto_profiles_enabled || self.profile_is_manually_pinned() {
             return Vec::new();
         }
@@ -5517,12 +5588,16 @@ impl PlaybackController {
                 let mut profile = self.config.profiles[index].clone();
                 profile.validate();
                 let name = profile.name.clone();
-                if name.is_empty() || self.state.snapshot.active_profile.as_deref() == Some(&name) {
+                let same_active =
+                    self.state.snapshot.active_profile.as_deref() == Some(name.as_str());
+                if name.is_empty() || (same_active && !reapply_same) {
                     return Vec::new();
                 }
                 let mut events =
                     self.apply_profile_state(Some(profile.overrides), Some(name.clone()));
-                events.push(ControllerEvent::Osd(OsdMessage::ProfileAuto(name)));
+                if !same_active {
+                    events.push(ControllerEvent::Osd(OsdMessage::ProfileAuto(name)));
+                }
                 events
             }
             None => {

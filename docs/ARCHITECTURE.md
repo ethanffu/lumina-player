@@ -74,14 +74,23 @@ reuse the state machine, playlist, SQLite storage, metadata and configuration un
   Ownership verification and the following unlink/rename are separate filesystem operations, so a
   concurrent replacement racing between verification and publication/cleanup remains a residual
   check-to-rename race.
-- Subtitle burn-in is carried on `ExportRequest::burn_subtitle` as an `ExportSubtitle`
-  (`path`, `delay_secs`, optional libass-mapped `style` and `encoding`). `build_ffmpeg_args` wraps
-  the `subtitles` filter with paired `setpts` filters for non-zero delays so cue timing stays in
-  the original media timeline; style/encoding become escaped `force_style`/`charenc` filter
-  options. Embedded text subtitle tracks are extracted by `extract_embedded_subtitle_for_export`
-  using a private temporary `.srt` owned by `ExtractedExportSubtitle` (removed on drop on success,
-  error, timeout or cancellation) before burning that file. Embedded extraction never touches the
-  reserved export output; `ExportReservation` remains the sole owner of the published clip path.
+- Subtitle burn-in is carried on `ExportRequest::burn_subtitle` (primary) and the additive,
+  serde-defaulted `ExportRequest::burn_secondary_subtitle` (bilingual secondary) as `ExportSubtitle`
+  values (`path`, `delay_secs`, optional libass-mapped `style` and `encoding`).
+  `ExportSubtitleStyle` carries `override_ass` from `SubtitleConfig`: for `.ass`/`.ssa` paths,
+  `force_style` is omitted when `override_ass = false` to preserve authored styles like the
+  player's `sub-ass-override`, while SRT/VTT and `override_ass = true` keep the configured style
+  mapping. `build_ffmpeg_args` emits the primary and optional secondary `subtitles` filters in
+  order, wrapping equal non-zero delays in one shared pair of `setpts` filters (and isolating
+  per-track delays otherwise) so cue timing stays in the original media timeline;
+  style/encoding become escaped `force_style`/`charenc` filter options. Embedded text subtitle
+  tracks are extracted by `extract_embedded_subtitle_for_export` /
+  `extract_embedded_subtitle_for_export_with_format` (`EmbeddedSubtitleFormat::Srt` for plain
+  text, `Ass` to keep ASS/SSA styling) using private temporary files owned by
+  `ExtractedExportSubtitle` (removed on drop on success, error, timeout or cancellation) before
+  burning those files; primary and secondary extraction guards stay alive for the whole export
+  and clean up on early failure or cancellation. Embedded extraction never touches the reserved
+  export output; `ExportReservation` remains the sole owner of the published clip path.
 - Migration note: the public `export_file_path` and `contact_sheet_file_path` helpers were removed
   because they returned unowned empty placeholders that could leak and were incompatible with the
   raw noclobber runners. Use `reserve_export_file_path` with
@@ -90,6 +99,16 @@ reuse the state machine, playlist, SQLite storage, metadata and configuration un
   `run_ffmpeg_export_with_progress`, `run_contact_sheet_export` and `compose_contact_sheet_png`
   for caller-selected paths; they publish with noclobber semantics and must not receive a reserved
   placeholder.
+
+### Smart playlist queries
+
+- Custom smart playlist rules live in `lumina-core::storage` (`custom_smart_playlists` plus the
+  `custom_smart_playlist_folders` selection table since schema v12). Queries remain parameterized
+  and evaluate tags against `media_tags` case-insensitively (`require_all_tags` / `excluded_tags`)
+  and folder scope against `library_folder_items` memberships (`folder_scope` `any`/`all`), so
+  nested/overlapping roots work without path parsing. Deleted or unknown folder ids retain their
+  scope rows and simply match no stale memberships; deleting a playlist cascades its selection
+  rows.
 
 ### Linux desktop integration
 
@@ -127,9 +146,12 @@ reuse the state machine, playlist, SQLite storage, metadata and configuration un
   `.lrc` files over embedded tags and feeds `audio_view`'s synchronized split view; the scroll
   handle auto-scrolls only when the active line index changes.
 - **Config writes & credentials**: `Config::save_to` validates profile names (non-empty and
-  Unicode case-insensitive unique) before writing, then publishes via a same-directory temp file
-  opened owner-only (`0600` on Unix) and atomic rename while preserving symlinks; the final file
-  is always `0600` on Unix. Invalid/unreadable existing configs are never overwritten. Credentials
+  Unicode case-insensitive unique) before writing. Legacy config files are normalized on load
+  (blank names and later duplicate names are dropped with warnings while the first profile for
+  each name is kept) so existing files remain loadable with persistence enabled. Writes publish
+  via a same-directory temp file opened owner-only (`0600` on Unix) and atomic rename while
+  preserving symlinks; the final file is always `0600` on Unix. Invalid/unreadable existing
+  configs are never overwritten. Credentials
   forwarded to yt-dlp (proxy, User-Agent, Referer, custom headers) are written to a private
   temporary config file referenced via `--config-locations`, never argv or `ytdl-raw-options`, and
   are never logged.

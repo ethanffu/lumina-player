@@ -6129,6 +6129,289 @@ fn capture_profile_records_eq_preset_only_when_enabled_and_not_custom() {
 }
 
 #[test]
+fn capture_profile_updates_unicode_case_variant_and_persists() {
+    use crate::profiles::{PlaybackProfile, ProfileConditions, ProfileOverrides};
+
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("config.toml");
+    let mut base = config();
+    base.profiles = vec![PlaybackProfile::new(
+        "Änime",
+        ProfileConditions::default(),
+        ProfileOverrides {
+            speed: Some(1.25),
+            ..ProfileOverrides::default()
+        },
+    )];
+    base.save_to(&config_path).unwrap();
+    let mut h = Harness::with_config_path(base, config_path.clone());
+
+    let events = h.controller.capture_current_as_profile("änime");
+    assert!(events.iter().any(|event| matches!(
+        event,
+        ControllerEvent::Osd(OsdMessage::ProfileSaved(name)) if name == "änime"
+    )));
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        ControllerEvent::Osd(OsdMessage::ProfileSaveFailed(_))
+    )));
+    let profiles = &h.controller.config().profiles;
+    assert_eq!(profiles.len(), 1);
+    assert_eq!(profiles[0].name, "änime");
+    assert_eq!(profiles[0].overrides.speed, Some(1.0));
+    let persisted = Config::load_from(&config_path).unwrap();
+    assert_eq!(persisted.profiles.len(), 1);
+    assert_eq!(persisted.profiles[0].name, "änime");
+    assert_eq!(persisted.profiles[0].overrides.speed, Some(1.0));
+    persisted.validate_profile_names().unwrap();
+}
+
+#[test]
+fn capture_profile_failures_do_not_mutate_config_or_report_success() {
+    use crate::profiles::{PlaybackProfile, ProfileConditions, ProfileOverrides};
+
+    let make = |name: &str| {
+        PlaybackProfile::new(
+            name,
+            ProfileConditions::default(),
+            ProfileOverrides::default(),
+        )
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let blocker = dir.path().join("not-a-directory");
+    std::fs::write(&blocker, b"blocker").unwrap();
+    let blocked_config_path = blocker.join("config.toml");
+    let mut base = config();
+    base.profiles = vec![make("Existing")];
+    let mut h = Harness::with_config_path(base.clone(), blocked_config_path);
+    let events = h.controller.capture_current_as_profile("New Profile");
+    assert!(events.iter().any(|event| matches!(
+        event,
+        ControllerEvent::Osd(OsdMessage::ProfileSaveFailed(_))
+    )));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, ControllerEvent::Osd(OsdMessage::ProfileSaved(_))))
+    );
+    assert_eq!(h.controller.config(), &base);
+
+    let mut duplicate = config();
+    duplicate.profiles = vec![make("Anime"), make("anime")];
+    let mut h = Harness::new(duplicate.clone());
+    let events = h.controller.capture_current_as_profile("Music");
+    assert!(events.iter().any(|event| matches!(
+        event,
+        ControllerEvent::Osd(OsdMessage::ProfileSaveFailed(_))
+    )));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, ControllerEvent::Osd(OsdMessage::ProfileSaved(_))))
+    );
+    assert_eq!(h.controller.config(), &duplicate);
+}
+
+#[test]
+fn legacy_duplicate_profile_config_keeps_path_and_persists_profile_updates() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("config.toml");
+    std::fs::write(
+        &config_path,
+        r#"
+            [[profiles]]
+            name = "Änime"
+            [profiles.overrides]
+            speed = 1.25
+
+            [[profiles]]
+            name = "änime"
+
+            [[profiles]]
+            name = "  "
+        "#,
+    )
+    .unwrap();
+    let loaded = Config::load_from(&config_path).unwrap();
+    assert_eq!(loaded.profiles.len(), 1);
+    assert_eq!(loaded.profiles[0].name, "Änime");
+    let mut h = Harness::with_config_path(loaded, config_path.clone());
+
+    let events = h.controller.capture_current_as_profile("Saved");
+    assert!(events.iter().any(|event| matches!(
+        event,
+        ControllerEvent::Osd(OsdMessage::ProfileSaved(name)) if name == "Saved"
+    )));
+    let persisted = Config::load_from(&config_path).unwrap();
+    assert_eq!(persisted.profiles.len(), 2);
+    assert!(persisted.profiles.iter().any(|p| p.name == "Änime"));
+    assert!(persisted.profiles.iter().any(|p| p.name == "Saved"));
+    persisted.validate_profile_names().unwrap();
+}
+
+#[test]
+fn update_config_reapplies_edited_active_auto_profile_overrides() {
+    use crate::profiles::{PlaybackProfile, ProfileConditions, ProfileOverrides};
+
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("config.toml");
+    let mut cfg = config();
+    cfg.auto_profiles_enabled = true;
+    cfg.profiles.push(PlaybackProfile::new(
+        "Movie",
+        ProfileConditions {
+            path_patterns: vec!["movie".into()],
+            ..ProfileConditions::default()
+        },
+        ProfileOverrides {
+            speed: Some(1.25),
+            shaders: Some(vec!["/old.glsl".into()]),
+            ..ProfileOverrides::default()
+        },
+    ));
+    cfg.save_to(&config_path).unwrap();
+    let mut h = Harness::with_config_path(cfg.clone(), config_path.clone());
+    h.controller.load_playlist_and_play(
+        vec![MediaSource::Uri("https://example.com/movie.mkv".into())],
+        0,
+    );
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("movie", 120.0, true)));
+    let _ = h.drain_commands();
+    assert_eq!(
+        h.controller.snapshot().active_profile.as_deref(),
+        Some("Movie")
+    );
+    assert_eq!(h.controller.snapshot().speed, 1.25);
+    assert_eq!(h.controller.snapshot().active_shaders, vec!["/old.glsl"]);
+
+    let mut next = cfg;
+    next.profiles[0].overrides.speed = Some(1.75);
+    next.profiles[0].overrides.shaders = Some(vec!["/new.glsl".into()]);
+    let events = h.controller.update_config(next).unwrap();
+    assert!(events.contains(&ControllerEvent::StateChanged));
+    assert_eq!(
+        h.controller.snapshot().active_profile.as_deref(),
+        Some("Movie")
+    );
+    assert_eq!(h.controller.snapshot().speed, 1.75);
+    assert_eq!(h.controller.snapshot().active_shaders, vec!["/new.glsl"]);
+    let commands = h.drain_commands();
+    assert!(commands.contains(&PlaybackCommand::SetSpeed(1.75)));
+    assert!(
+        commands.contains(&PlaybackCommand::SetGlslShaders(vec![PathBuf::from(
+            "/new.glsl"
+        )]))
+    );
+    assert!(
+        !commands
+            .iter()
+            .any(|command| matches!(command, PlaybackCommand::SetSpeed(1.0)))
+    );
+    let persisted = Config::load_from(&config_path).unwrap();
+    assert_eq!(persisted.profiles[0].overrides.speed, Some(1.75));
+    assert_eq!(
+        persisted.profiles[0].overrides.shaders,
+        Some(vec!["/new.glsl".to_string()])
+    );
+}
+
+#[test]
+fn update_config_reapplies_edited_active_manual_profile_and_preserves_pin() {
+    use crate::profiles::{PlaybackProfile, ProfileConditions, ProfileOverrides};
+
+    let mut cfg = config();
+    cfg.auto_profiles_enabled = true;
+    cfg.profiles.push(PlaybackProfile::new(
+        "Manual",
+        ProfileConditions::default(),
+        ProfileOverrides {
+            speed: Some(1.5),
+            shaders: Some(vec!["/old.glsl".into()]),
+            ..ProfileOverrides::default()
+        },
+    ));
+    let mut h = Harness::new(cfg.clone());
+    h.controller.load_playlist_and_play(
+        vec![MediaSource::Uri("https://example.com/clip.mkv".into())],
+        0,
+    );
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("clip", 120.0, true)));
+    let _ = h.drain_commands();
+    h.controller.apply_profile("Manual");
+    let _ = h.drain_commands();
+    assert_eq!(
+        h.controller.snapshot().active_profile.as_deref(),
+        Some("Manual")
+    );
+    assert_eq!(h.controller.snapshot().speed, 1.5);
+
+    let mut next = cfg;
+    next.profiles[0].overrides.speed = Some(2.0);
+    next.profiles[0].overrides.shaders = Some(vec!["/new.glsl".into()]);
+    h.controller.update_config(next).unwrap();
+    assert_eq!(
+        h.controller.snapshot().active_profile.as_deref(),
+        Some("Manual")
+    );
+    assert_eq!(h.controller.snapshot().speed, 2.0);
+    assert_eq!(h.controller.snapshot().active_shaders, vec!["/new.glsl"]);
+    let commands = h.drain_commands();
+    assert!(commands.contains(&PlaybackCommand::SetSpeed(2.0)));
+    assert!(
+        commands.contains(&PlaybackCommand::SetGlslShaders(vec![PathBuf::from(
+            "/new.glsl"
+        )]))
+    );
+
+    // The manual pin survives the config edit so later media/stat events do
+    // not clear or replace the edited profile.
+    h.controller
+        .handle_backend_event(PlaybackEvent::MediaLoaded(metadata("clip", 120.0, true)));
+    let _ = h.drain_commands();
+    assert_eq!(
+        h.controller.snapshot().active_profile.as_deref(),
+        Some("Manual")
+    );
+    assert_eq!(h.controller.snapshot().speed, 2.0);
+    assert_eq!(h.controller.snapshot().active_shaders, vec!["/new.glsl"]);
+}
+
+#[test]
+fn update_config_reapplies_edited_active_profile_when_auto_profiles_disabled() {
+    use crate::profiles::{PlaybackProfile, ProfileConditions, ProfileOverrides};
+
+    let mut cfg = config();
+    cfg.auto_profiles_enabled = false;
+    cfg.profiles.push(PlaybackProfile::new(
+        "Preset",
+        ProfileConditions::default(),
+        ProfileOverrides {
+            speed: Some(1.5),
+            ..ProfileOverrides::default()
+        },
+    ));
+    let mut h = Harness::new(cfg.clone());
+    h.controller.apply_profile("Preset");
+    let _ = h.drain_commands();
+    assert_eq!(
+        h.controller.snapshot().active_profile.as_deref(),
+        Some("Preset")
+    );
+    let mut next = cfg;
+    next.profiles[0].overrides.speed = Some(2.0);
+    h.controller.update_config(next).unwrap();
+    assert_eq!(
+        h.controller.snapshot().active_profile.as_deref(),
+        Some("Preset")
+    );
+    assert_eq!(h.controller.snapshot().speed, 2.0);
+    assert!(h.drain_commands().contains(&PlaybackCommand::SetSpeed(2.0)));
+}
+
+#[test]
 fn pending_external_subtitles_are_cleared_on_failure_switch_and_clear() {
     let sub = PathBuf::from("/tmp/pending.srt");
     let mut h = Harness::new(config());
@@ -10013,6 +10296,10 @@ fn custom_smart_playlist_controller_crud_play_and_enqueue() {
         added_within_days: None,
         sort: SmartPlaylistSort::Title,
         limit: 50,
+        excluded_tags: String::new(),
+        require_all_tags: true,
+        folder_ids: Vec::new(),
+        folder_scope: SmartPlaylistFolderScope::Any,
     };
     let events = h.controller.create_custom_smart_playlist(&draft);
     assert!(events.contains(&ControllerEvent::SavedPlaylistsChanged));
@@ -10134,6 +10421,10 @@ fn custom_smart_playlist_controller_crud_play_and_enqueue() {
         added_within_days: None,
         sort: SmartPlaylistSort::Duration,
         limit: 1,
+        excluded_tags: String::new(),
+        require_all_tags: true,
+        folder_ids: Vec::new(),
+        folder_scope: SmartPlaylistFolderScope::Any,
     };
     let events = h
         .controller

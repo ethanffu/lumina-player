@@ -1,6 +1,6 @@
 //! A-B clip / GIF / WebP export modal and contact-sheet generation actions.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -10,7 +10,8 @@ use gpui_component::Disableable;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::switch::Switch;
 use lumina_core::export::{
-    ExportSubtitle, ExportSubtitleStyle, extract_embedded_subtitle_for_export,
+    EmbeddedSubtitleFormat, ExportSubtitle, ExportSubtitleStyle, ExtractedExportSubtitle,
+    extract_embedded_subtitle_for_export_with_format,
 };
 use lumina_core::{
     CONTACT_SHEET_TIMEOUT_SECS, ContactSheetGrid, EMBEDDED_SUBTITLE_EXTRACTION_TIMEOUT_SECS,
@@ -31,6 +32,7 @@ pub(crate) struct ExportClipModal {
     pub end_input: Entity<InputState>,
     pub format: ExportFormat,
     pub burn_subtitle: bool,
+    pub burn_secondary_subtitle: bool,
     pub apply_crop_rotation: bool,
     pub exporting: bool,
     pub progress: f32,
@@ -44,11 +46,29 @@ const EXPORT_TIME_PLACEHOLDER: &str = "0.00";
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ActiveExportSubtitle {
     External(PathBuf),
-    Embedded { stream_ordinal: usize },
+    Embedded {
+        stream_ordinal: usize,
+        format: EmbeddedSubtitleFormat,
+    },
 }
 
-fn active_export_subtitle(snapshot: &PlayerSnapshot) -> Option<ActiveExportSubtitle> {
-    let id = snapshot.active_subtitle_track?;
+fn embedded_export_format(codec: Option<&str>) -> EmbeddedSubtitleFormat {
+    match codec
+        .map(str::trim)
+        .filter(|codec| !codec.is_empty())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("ass" | "ssa") => EmbeddedSubtitleFormat::Ass,
+        _ => EmbeddedSubtitleFormat::Srt,
+    }
+}
+
+fn export_subtitle_for_track(
+    snapshot: &PlayerSnapshot,
+    track_id: Option<i64>,
+) -> Option<ActiveExportSubtitle> {
+    let id = track_id?;
     let track = snapshot
         .subtitle_tracks
         .iter()
@@ -68,7 +88,22 @@ fn active_export_subtitle(snapshot: &PlayerSnapshot) -> Option<ActiveExportSubti
         .iter()
         .filter(|track| track.track_type == TrackType::Subtitle && !track.external)
         .position(|track| track.id == id)?;
-    Some(ActiveExportSubtitle::Embedded { stream_ordinal })
+    Some(ActiveExportSubtitle::Embedded {
+        stream_ordinal,
+        format: embedded_export_format(track.codec.as_deref()),
+    })
+}
+
+fn active_export_subtitle(snapshot: &PlayerSnapshot) -> Option<ActiveExportSubtitle> {
+    export_subtitle_for_track(snapshot, snapshot.active_subtitle_track)
+}
+
+fn active_secondary_export_subtitle(snapshot: &PlayerSnapshot) -> Option<ActiveExportSubtitle> {
+    let id = snapshot.active_secondary_subtitle_track?;
+    if snapshot.active_subtitle_track == Some(id) {
+        return None;
+    }
+    export_subtitle_for_track(snapshot, Some(id))
 }
 
 fn snapshot_video_dimensions(snapshot: &PlayerSnapshot) -> Option<(u32, u32)> {
@@ -136,6 +171,57 @@ fn active_crop_unresolved(snapshot: &PlayerSnapshot) -> bool {
 
 fn burn_subtitle_toggle_enabled(format: ExportFormat, snapshot: &PlayerSnapshot) -> bool {
     format.reencodes_video() && active_export_subtitle(snapshot).is_some()
+}
+
+fn burn_secondary_subtitle_toggle_enabled(format: ExportFormat, snapshot: &PlayerSnapshot) -> bool {
+    format.reencodes_video()
+        && active_export_subtitle(snapshot).is_some()
+        && active_secondary_export_subtitle(snapshot).is_some()
+}
+
+struct ResolvedExportSubtitle {
+    path: PathBuf,
+    encoding: Option<String>,
+    _extracted: Option<ExtractedExportSubtitle>,
+}
+
+fn resolve_export_subtitle(
+    ffmpeg: &Path,
+    input: &Path,
+    target: Option<&ActiveExportSubtitle>,
+    default_encoding: Option<&str>,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Result<Option<ResolvedExportSubtitle>, lumina_core::ExportError> {
+    let Some(target) = target else {
+        return Ok(None);
+    };
+    match target {
+        ActiveExportSubtitle::External(path) => Ok(Some(ResolvedExportSubtitle {
+            path: path.clone(),
+            encoding: default_encoding.map(str::to_string),
+            _extracted: None,
+        })),
+        ActiveExportSubtitle::Embedded {
+            stream_ordinal,
+            format,
+        } => {
+            let extracted = extract_embedded_subtitle_for_export_with_format(
+                ffmpeg,
+                input,
+                *stream_ordinal,
+                *format,
+                timeout,
+                cancel,
+            )?;
+            let path = extracted.path().to_path_buf();
+            Ok(Some(ResolvedExportSubtitle {
+                path,
+                encoding: None,
+                _extracted: Some(extracted),
+            }))
+        }
+    }
 }
 
 fn crop_rotation_toggle_enabled(format: ExportFormat, snapshot: &PlayerSnapshot) -> bool {
@@ -252,6 +338,8 @@ pub(crate) fn render_export_clip(
 
     let snapshot = view.controller.snapshot();
     let burn_subtitle_enabled = burn_subtitle_toggle_enabled(modal.format, snapshot);
+    let burn_secondary_enabled =
+        modal.burn_subtitle && burn_secondary_subtitle_toggle_enabled(modal.format, snapshot);
     let crop_rotation_enabled = crop_rotation_toggle_enabled(modal.format, snapshot);
     let crop_rotation_hint =
         crop_rotation_hint_key(modal.format, snapshot).map(|key| i18n::translate(locale, key));
@@ -356,6 +444,38 @@ pub(crate) fn render_export_clip(
                                 .on_change(cx.listener(|this, checked: &bool, _, cx| {
                                     if let Some(Modal::ExportClip(modal)) = &mut this.modal {
                                         modal.burn_subtitle = *checked;
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(if burn_secondary_enabled {
+                                    TEXT
+                                } else {
+                                    TEXT_MUTED
+                                })
+                                .child(i18n::translate(
+                                    locale,
+                                    Key::ExportBurnSecondarySubtitleToggle,
+                                )),
+                        )
+                        .child(
+                            Switch::new("export-burn-secondary-subtitle")
+                                .checked(modal.burn_secondary_subtitle && burn_secondary_enabled)
+                                .disabled(!burn_secondary_enabled || modal.exporting)
+                                .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                    if let Some(Modal::ExportClip(modal)) = &mut this.modal {
+                                        modal.burn_secondary_subtitle = *checked;
                                     }
                                     cx.notify();
                                 })),
@@ -605,6 +725,7 @@ impl PlayerView {
             end_input: end_input.clone(),
             format: ExportFormat::CopyVideo,
             burn_subtitle: false,
+            burn_secondary_subtitle: false,
             apply_crop_rotation: false,
             exporting: false,
             progress: 0.0,
@@ -630,6 +751,7 @@ impl PlayerView {
             end_text,
             format,
             burn_subtitle_checked,
+            burn_secondary_subtitle_checked,
             crop_rotation_checked,
             ffmpeg_binary,
         ) = match self.modal.as_ref() {
@@ -644,6 +766,7 @@ impl PlayerView {
                     modal.end_input.read(cx).value().to_string(),
                     modal.format,
                     modal.burn_subtitle,
+                    modal.burn_secondary_subtitle,
                     modal.apply_crop_rotation,
                     modal.ffmpeg_binary.clone(),
                 )
@@ -694,8 +817,18 @@ impl PlayerView {
         } else {
             None
         };
+        let burn_secondary_subtitle_target = if burn_subtitle_target.is_some()
+            && burn_secondary_subtitle_checked
+            && format.reencodes_video()
+        {
+            active_secondary_export_subtitle(&snapshot)
+        } else {
+            None
+        };
         let subtitle_delay = snapshot.subtitle_delay;
         let subtitle_style = ExportSubtitleStyle::from_config(&config.subtitles);
+        let secondary_subtitle_style =
+            ExportSubtitleStyle::secondary_from_config(&config.subtitles);
         let subtitle_encoding = config.subtitles.codepage.clone();
         let (video_crop, rotation) =
             if crop_rotation_checked && crop_rotation_toggle_enabled(format, &snapshot) {
@@ -714,6 +847,7 @@ impl PlayerView {
             end_secs: end,
             format,
             burn_subtitle: None,
+            burn_secondary_subtitle: None,
             video_crop,
             rotation,
         };
@@ -780,7 +914,9 @@ impl PlayerView {
             let task_request = request.clone();
             let task_input = request.input.clone();
             let task_subtitle_target = burn_subtitle_target;
+            let task_secondary_subtitle_target = burn_secondary_subtitle_target;
             let task_subtitle_style = subtitle_style;
+            let task_secondary_subtitle_style = secondary_subtitle_style;
             let task_subtitle_encoding = subtitle_encoding;
             let task_output = output.clone();
             let progress_worker = progress.clone();
@@ -788,44 +924,51 @@ impl PlayerView {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let extracted_subtitle = match &task_subtitle_target {
-                        Some(ActiveExportSubtitle::Embedded { stream_ordinal }) => {
-                            let extraction_timeout =
-                                Duration::from_secs(EMBEDDED_SUBTITLE_EXTRACTION_TIMEOUT_SECS)
-                                    .min(Duration::from_secs(EXPORT_TIMEOUT_SECS));
-                            match extract_embedded_subtitle_for_export(
-                                &ffmpeg,
-                                &task_input,
-                                *stream_ordinal,
-                                extraction_timeout,
-                                &task_cancel,
-                            ) {
-                                Ok(extracted) => Some(extracted),
-                                Err(err) => {
-                                    finished_worker.store(true, Ordering::SeqCst);
-                                    return Err(err);
-                                }
-                            }
+                    let extraction_timeout =
+                        Duration::from_secs(EMBEDDED_SUBTITLE_EXTRACTION_TIMEOUT_SECS)
+                            .min(Duration::from_secs(EXPORT_TIMEOUT_SECS));
+                    let primary_subtitle = match resolve_export_subtitle(
+                        &ffmpeg,
+                        &task_input,
+                        task_subtitle_target.as_ref(),
+                        Some(&task_subtitle_encoding),
+                        extraction_timeout,
+                        &task_cancel,
+                    ) {
+                        Ok(resolved) => resolved,
+                        Err(err) => {
+                            finished_worker.store(true, Ordering::SeqCst);
+                            return Err(err);
                         }
-                        _ => None,
                     };
-                    let subtitle_path = match &task_subtitle_target {
-                        Some(ActiveExportSubtitle::External(path)) => Some(path.clone()),
-                        Some(ActiveExportSubtitle::Embedded { .. }) => extracted_subtitle
-                            .as_ref()
-                            .map(|extracted| extracted.path().to_path_buf()),
-                        None => None,
-                    };
-                    let subtitle_encoding = match &task_subtitle_target {
-                        Some(ActiveExportSubtitle::External(_)) => Some(task_subtitle_encoding),
-                        _ => None,
+                    let secondary_subtitle = match resolve_export_subtitle(
+                        &ffmpeg,
+                        &task_input,
+                        task_secondary_subtitle_target.as_ref(),
+                        Some(&task_subtitle_encoding),
+                        extraction_timeout,
+                        &task_cancel,
+                    ) {
+                        Ok(resolved) => resolved,
+                        Err(err) => {
+                            finished_worker.store(true, Ordering::SeqCst);
+                            return Err(err);
+                        }
                     };
                     let task_request = ExportRequest {
-                        burn_subtitle: subtitle_path.map(|path| ExportSubtitle {
-                            path,
+                        burn_subtitle: primary_subtitle.as_ref().map(|subtitle| ExportSubtitle {
+                            path: subtitle.path.clone(),
                             delay_secs: subtitle_delay,
-                            style: Some(task_subtitle_style),
-                            encoding: subtitle_encoding,
+                            style: Some(task_subtitle_style.clone()),
+                            encoding: subtitle.encoding.clone(),
+                        }),
+                        burn_secondary_subtitle: secondary_subtitle.as_ref().map(|subtitle| {
+                            ExportSubtitle {
+                                path: subtitle.path.clone(),
+                                delay_secs: subtitle_delay,
+                                style: Some(task_secondary_subtitle_style.clone()),
+                                encoding: subtitle.encoding.clone(),
+                            }
                         }),
                         ..task_request
                     };
@@ -848,7 +991,8 @@ impl PlayerView {
                         &task_cancel,
                         progress_callback,
                     );
-                    drop(extracted_subtitle);
+                    drop(primary_subtitle);
+                    drop(secondary_subtitle);
                     finished_worker.store(true, Ordering::SeqCst);
                     result
                 })
@@ -1112,7 +1256,10 @@ mod tests {
         snapshot.active_subtitle_track = Some(1);
         assert_eq!(
             active_export_subtitle(&snapshot),
-            Some(ActiveExportSubtitle::Embedded { stream_ordinal: 0 })
+            Some(ActiveExportSubtitle::Embedded {
+                stream_ordinal: 0,
+                format: EmbeddedSubtitleFormat::Srt,
+            })
         );
         snapshot.active_subtitle_track = Some(3);
         assert_eq!(active_export_subtitle(&snapshot), None);
@@ -1150,7 +1297,10 @@ mod tests {
         };
         assert_eq!(
             active_export_subtitle(&snapshot),
-            Some(ActiveExportSubtitle::Embedded { stream_ordinal: 1 })
+            Some(ActiveExportSubtitle::Embedded {
+                stream_ordinal: 1,
+                format: EmbeddedSubtitleFormat::Ass,
+            })
         );
         assert!(burn_subtitle_toggle_enabled(
             ExportFormat::EncodeMp4,
@@ -1160,7 +1310,10 @@ mod tests {
         snapshot.active_subtitle_track = Some(10);
         assert_eq!(
             active_export_subtitle(&snapshot),
-            Some(ActiveExportSubtitle::Embedded { stream_ordinal: 0 })
+            Some(ActiveExportSubtitle::Embedded {
+                stream_ordinal: 0,
+                format: EmbeddedSubtitleFormat::Srt,
+            })
         );
 
         snapshot.active_subtitle_track = Some(13);
@@ -1171,6 +1324,72 @@ mod tests {
 
         snapshot.active_subtitle_track = None;
         assert_eq!(active_export_subtitle(&snapshot), None);
+    }
+
+    #[test]
+    fn secondary_export_subtitle_resolves_only_with_distinct_primary_and_reencode() {
+        let mut snapshot = PlayerSnapshot {
+            subtitle_tracks: vec![
+                subtitle_track_with_codec(10, "subrip"),
+                subtitle_track_with_codec(11, "ssa"),
+                subtitle_track(12, true, Some("/tmp/secondary.srt")),
+                subtitle_track_with_codec(13, "hdmv_pgs_subtitle"),
+            ],
+            active_subtitle_track: Some(10),
+            ..PlayerSnapshot::default()
+        };
+
+        assert_eq!(active_secondary_export_subtitle(&snapshot), None);
+        assert!(!burn_secondary_subtitle_toggle_enabled(
+            ExportFormat::EncodeMp4,
+            &snapshot
+        ));
+
+        snapshot.active_secondary_subtitle_track = Some(11);
+        assert_eq!(
+            active_secondary_export_subtitle(&snapshot),
+            Some(ActiveExportSubtitle::Embedded {
+                stream_ordinal: 1,
+                format: EmbeddedSubtitleFormat::Ass,
+            })
+        );
+        snapshot.active_secondary_subtitle_track = Some(12);
+        assert_eq!(
+            active_secondary_export_subtitle(&snapshot),
+            Some(ActiveExportSubtitle::External(PathBuf::from(
+                "/tmp/secondary.srt"
+            )))
+        );
+        assert!(burn_secondary_subtitle_toggle_enabled(
+            ExportFormat::EncodeMp4,
+            &snapshot
+        ));
+        assert!(burn_secondary_subtitle_toggle_enabled(
+            ExportFormat::WebP,
+            &snapshot
+        ));
+        for format in [ExportFormat::CopyVideo, ExportFormat::AudioOnly] {
+            assert!(!burn_secondary_subtitle_toggle_enabled(format, &snapshot));
+        }
+
+        // The secondary track is ignored when it duplicates the primary or is
+        // a non-extractable bitmap track.
+        snapshot.active_secondary_subtitle_track = Some(10);
+        assert_eq!(active_secondary_export_subtitle(&snapshot), None);
+        snapshot.active_secondary_subtitle_track = Some(13);
+        assert_eq!(active_secondary_export_subtitle(&snapshot), None);
+        assert!(!burn_secondary_subtitle_toggle_enabled(
+            ExportFormat::EncodeMp4,
+            &snapshot
+        ));
+
+        snapshot.active_secondary_subtitle_track = Some(12);
+        snapshot.active_subtitle_track = None;
+        assert!(active_secondary_export_subtitle(&snapshot).is_some());
+        assert!(!burn_secondary_subtitle_toggle_enabled(
+            ExportFormat::EncodeMp4,
+            &snapshot
+        ));
     }
 
     #[test]
