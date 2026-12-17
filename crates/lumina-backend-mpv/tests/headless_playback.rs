@@ -502,6 +502,39 @@ fn frame_fingerprint_diagnostic(frame: &VideoFrame) -> String {
     )
 }
 
+/// True when a BGRA buffer at `stride` bytes per row has two distinct BGR
+/// pixels and at least one BGR channel brighter than 32. Alpha is ignored: the
+/// EGL PBO path may return arbitrary alpha bytes, and an opaque black frame
+/// (`0, 0, 0, 255`) must never count as visible content.
+fn bgr_pixels_have_visible_content(pixels: &[u8], stride: usize, width: u32, height: u32) -> bool {
+    let row_bytes = width as usize * 4;
+    let Some(total_bytes) = stride.checked_mul(height as usize) else {
+        return false;
+    };
+    if width == 0 || height == 0 || stride < row_bytes || pixels.len() < total_bytes {
+        return false;
+    }
+    let mut first_bgr: Option<[u8; 3]> = None;
+    let mut differs = false;
+    let mut max_bgr = 0u8;
+    for row in 0..height as usize {
+        let start = row * stride;
+        let Some(row_pixels) = pixels.get(start..start + row_bytes) else {
+            return false;
+        };
+        for pixel in row_pixels.as_chunks::<4>().0 {
+            let bgr = [pixel[0], pixel[1], pixel[2]];
+            match first_bgr {
+                Some(first) if bgr != first => differs = true,
+                None => first_bgr = Some(bgr),
+                _ => {}
+            }
+            max_bgr = max_bgr.max(pixel[0]).max(pixel[1]).max(pixel[2]);
+        }
+    }
+    differs && max_bgr > 32
+}
+
 fn frame_has_visible_content(
     frame: &VideoFrame,
     expected_width: u32,
@@ -515,9 +548,12 @@ fn frame_has_visible_content(
     {
         return false;
     }
-    let first = frame.pixels[0];
-    frame.pixels.iter().step_by(257).any(|&byte| byte != first)
-        && frame.pixels.iter().step_by(101).copied().max().unwrap_or(0) > 32
+    bgr_pixels_have_visible_content(
+        &frame.pixels,
+        frame.stride as usize,
+        frame.width,
+        frame.height,
+    )
 }
 
 fn wait_for_stable_frame_fingerprint(
@@ -620,14 +656,18 @@ fn assert_frame_has_content(frame: &VideoFrame, expected_width: u32, expected_he
     assert!(frame.is_consistent());
     assert_eq!(frame.format, lumina_backend_mpv::PixelFormat::Bgra8);
     assert!(frame.pts_generation > 0);
-    // testsrc produces color bars, so the frame must not be uniform.
-    let first = frame.pixels[0];
+    // testsrc produces color bars, so the BGR channels must not be uniform or
+    // all-black; alpha is ignored because the EGL readback alpha is arbitrary.
     assert!(
-        frame.pixels.iter().step_by(257).any(|&byte| byte != first),
-        "frame looks uniform/blank"
+        bgr_pixels_have_visible_content(
+            &frame.pixels,
+            frame.stride as usize,
+            frame.width,
+            frame.height
+        ),
+        "frame looks uniform/blank or all black: {}",
+        frame_fingerprint_diagnostic(frame)
     );
-    let max = frame.pixels.iter().step_by(101).copied().max().unwrap_or(0);
-    assert!(max > 32, "frame appears to be all black (max byte {max})");
 }
 
 #[test]
@@ -1618,12 +1658,10 @@ fn thumbnail_service_renders_caches_and_shuts_down() {
             .iter()
             .all(|px| px[3] == 255)
     );
-    let first = frame.pixels[0];
     assert!(
-        frame.pixels.iter().step_by(257).any(|&byte| byte != first),
-        "thumbnail looks blank"
+        bgr_pixels_have_visible_content(&frame.pixels, 200 * 4, 200, 112),
+        "thumbnail looks blank or all black"
     );
-    assert!(frame.pixels.iter().step_by(101).copied().max().unwrap_or(0) > 32);
 
     // Same bucket (even at a slightly different timestamp) is a cache hit.
     let cached = service
@@ -1721,14 +1759,8 @@ fn non_utf8_local_path_plays_and_renders_thumbnail() {
     assert_eq!(thumbnail.width, 200);
     assert_eq!(thumbnail.height, 112);
     assert!(
-        thumbnail
-            .pixels
-            .iter()
-            .step_by(101)
-            .copied()
-            .max()
-            .unwrap_or(0)
-            > 32
+        bgr_pixels_have_visible_content(&thumbnail.pixels, 200 * 4, 200, 112),
+        "thumbnail from non-UTF-8 path looks blank or all black"
     );
     service.shutdown();
 }
@@ -3352,4 +3384,68 @@ fn egl_transitions_discard_stale_pending_frames() {
         assert_frame_has_content(&new_frame, 160, 90);
     }
     backend.shutdown();
+}
+
+fn test_bgra_frame(width: u32, height: u32, pixels: Vec<u8>) -> VideoFrame {
+    let mut frame = VideoFrame::new(
+        width,
+        height,
+        width * 4,
+        pixels,
+        lumina_backend_mpv::PixelFormat::Bgra8,
+    );
+    frame.pts_generation = 1;
+    frame
+}
+
+fn solid_bgra_frame(width: u32, height: u32, bgra: [u8; 4]) -> VideoFrame {
+    let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+    for _ in 0..width * height {
+        pixels.extend_from_slice(&bgra);
+    }
+    test_bgra_frame(width, height, pixels)
+}
+
+#[test]
+fn completely_black_opaque_frame_is_not_visible_content() {
+    let black = solid_bgra_frame(8, 4, [0, 0, 0, 255]);
+    assert!(!bgr_pixels_have_visible_content(&black.pixels, 32, 8, 4));
+    assert!(!frame_has_visible_content(&black, 8, 4));
+}
+
+#[test]
+fn alpha_variation_alone_is_not_visible_content() {
+    let mut pixels = Vec::with_capacity(8 * 4 * 4);
+    for index in 0..8 * 4 {
+        let alpha = if index % 2 == 0 { 0 } else { 255 };
+        pixels.extend_from_slice(&[0, 0, 0, alpha]);
+    }
+    let frame = test_bgra_frame(8, 4, pixels);
+    assert!(!bgr_pixels_have_visible_content(&frame.pixels, 32, 8, 4));
+    assert!(!frame_has_visible_content(&frame, 8, 4));
+}
+
+#[test]
+fn colored_frame_is_visible_content_regardless_of_alpha() {
+    for alpha in [0, 255] {
+        let mut pixels = Vec::with_capacity(8 * 4 * 4);
+        for index in 0..8 * 4 {
+            if index % 2 == 0 {
+                pixels.extend_from_slice(&[0, 0, 200, alpha]);
+            } else {
+                pixels.extend_from_slice(&[200, 200, 0, alpha]);
+            }
+        }
+        let frame = test_bgra_frame(8, 4, pixels);
+        assert!(bgr_pixels_have_visible_content(&frame.pixels, 32, 8, 4));
+        assert!(frame_has_visible_content(&frame, 8, 4));
+        assert_frame_has_content(&frame, 8, 4);
+    }
+}
+
+#[test]
+#[should_panic(expected = "frame looks uniform/blank or all black")]
+fn assert_frame_has_content_rejects_opaque_black_frame() {
+    let black = solid_bgra_frame(8, 4, [0, 0, 0, 255]);
+    assert_frame_has_content(&black, 8, 4);
 }
