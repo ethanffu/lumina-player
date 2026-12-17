@@ -1297,6 +1297,14 @@ pub fn parse_extra_mpv_options(raw: &str) -> BTreeMap<String, String> {
     options
 }
 
+/// Unicode-aware case-insensitive uniqueness key for playback profile names.
+///
+/// Shared by configuration validation and the Settings profile editor so
+/// duplicate detection stays consistent across both paths.
+pub fn profile_name_key(name: &str) -> String {
+    name.trim().to_lowercase()
+}
+
 /// Format extra mpv options for editing in Settings → Playback, one entry per
 /// line.
 pub fn format_extra_mpv_options(options: &BTreeMap<String, String>) -> String {
@@ -1687,7 +1695,7 @@ impl Config {
         }
         let mut seen_names = std::collections::HashSet::new();
         self.profiles.retain(|profile| {
-            !profile.name.is_empty() && seen_names.insert(profile.name.to_lowercase())
+            !profile.name.is_empty() && seen_names.insert(profile_name_key(&profile.name))
         });
         // --- Library Watch, Grid, Gestures & Tray ---
         self.advanced.validate();
@@ -2705,6 +2713,85 @@ mod tests {
         assert!(!reparsed.auto_profiles_enabled);
         assert_eq!(reparsed.hold_speed, 2.5);
         assert_eq!(reparsed.profiles.len(), 3);
+    }
+
+    #[test]
+    fn profile_name_dedup_is_unicode_aware_and_preserves_config_order() {
+        let make = |name: &str| {
+            crate::profiles::PlaybackProfile::new(
+                name,
+                crate::profiles::ProfileConditions::default(),
+                crate::profiles::ProfileOverrides::default(),
+            )
+        };
+        let mut config = Config {
+            profiles: vec![
+                make(" Änime "),
+                make("änime"),
+                make("Anime"),
+                make("anime"),
+                make("Music"),
+            ],
+            ..Config::default()
+        };
+        config.validate();
+        let names: Vec<&str> = config
+            .profiles
+            .iter()
+            .map(|profile| profile.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["Änime", "Anime", "Music"]);
+        assert_eq!(profile_name_key(" Änime "), "änime");
+        assert_eq!(profile_name_key("Änime"), profile_name_key("änime"));
+    }
+
+    #[test]
+    fn profile_overrides_round_trip_clamps_and_defaults_missing_fields() {
+        let legacy = Config::from_toml_str(
+            r#"
+                [[profiles]]
+                name = "Legacy"
+
+                [profiles.conditions]
+                path_patterns = ["anime"]
+            "#,
+        )
+        .unwrap();
+        assert_eq!(legacy.profiles.len(), 1);
+        assert_eq!(legacy.profiles[0].name, "Legacy");
+        assert!(legacy.profiles[0].overrides.is_empty());
+
+        let parsed = Config::from_toml_str(
+            r#"
+                [[profiles]]
+                name = "Overrides"
+
+                [profiles.overrides]
+                speed = 99.0
+                subtitle_scale = 9.0
+                eq_preset = "cinema"
+                shaders = [" /tmp/a.glsl ", "/tmp/a.glsl", "/tmp/bad.txt"]
+                preferred_audio_langs = " JA, zh,ja "
+                preferred_subtitle_langs = " ZH, chs,zh "
+            "#,
+        )
+        .unwrap();
+        let overrides = &parsed.profiles[0].overrides;
+        assert_eq!(overrides.speed, Some(4.0));
+        assert_eq!(overrides.subtitle_scale, Some(2.5));
+        assert_eq!(
+            overrides.eq_preset,
+            Some(crate::backend::AudioEqPreset::Cinema)
+        );
+        assert_eq!(overrides.shaders, Some(vec!["/tmp/a.glsl".to_string()]));
+        assert_eq!(overrides.preferred_audio_langs.as_deref(), Some("ja,zh"));
+        assert_eq!(
+            overrides.preferred_subtitle_langs.as_deref(),
+            Some("zh,chs")
+        );
+        let serialized = parsed.to_toml_string().unwrap();
+        let reparsed = Config::from_toml_str(&serialized).unwrap();
+        assert_eq!(parsed, reparsed);
     }
 
     #[test]

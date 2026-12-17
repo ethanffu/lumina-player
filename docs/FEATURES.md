@@ -298,16 +298,27 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
   case-insensitive `path_patterns` with `*`/`?` wildcards, `min_height`, `hdr_only`,
   `network_only`) and deterministic specificity scoring (highest active-condition count wins,
   config order breaks ties; empty conditions are manual-only). Settings → Playback includes an
-  inline profile editor to create, rename, delete and edit those conditions (media type, path
-  patterns, minimum height, HDR/network-only) without hand-editing `config.toml`; editing keeps
-  the profile's existing overrides, validates duplicate names and minimum heights, and applies
-  changes immediately. Starter templates (Anime, HDR Cinema, Music) are opt-in from Settings →
-  Playback and are never added to existing configs.
+  inline profile editor to create, rename, delete and edit both match conditions (media type,
+  path patterns, minimum height, HDR/network-only) and playback overrides (hardware decoding,
+  deinterlace, tone mapping, deband, interpolation, shaders, normalization, EQ preset, speed,
+  chapter skip mode, subtitle scale and preferred audio/subtitle languages) without hand-editing
+  `config.toml`. Override fields left on Inherit use the base configuration; empty speed and
+  subtitle scale fields inherit too, while shaders and language preferences can explicitly
+  override with an empty value. Existing/advanced overrides round-trip through the editor, values
+  are validated and clamped with the same rules as `config.toml` (invalid numbers are rejected),
+  and changes apply immediately. The editor also offers Move Up/Move Down to change config order
+  (earliest profile still wins specificity ties) and Duplicate, which copies a profile's
+  conditions and overrides under a unique case-insensitive Unicode-aware name (`… Copy`,
+  `… Copy 2`, ...); duplicate names and invalid minimum heights are rejected. Starter templates
+  (Anime, HDR Cinema, Music) are opt-in from Settings → Playback and are never added to existing
+  configs.
   Overrides layer over the base config without changing saved defaults and restore cleanly when
   cleared (including the pre-profile session equalizer, and backend overrides are cleared when the
   queue resets). Auto-matching runs on media load and on the first stats update carrying height/HDR
   transfer unless manually pinned for the current file. Use the clickable title-bar badge, Video
-  menu quick-switch chips, `Ctrl+P` (`cycle_profile`), or **Save Current…** (`Modal::SaveProfile`).
+  menu quick-switch chips, `Ctrl+P` (`cycle_profile`), **Save Current…**
+  (`Modal::SaveProfile`) to capture the active playback settings, or the profile editor for
+  fine-grained override changes.
 - **Command palette** (`Ctrl+Shift+P`, action `open_command_palette`; also in the title bar and
   stage context menu): fuzzy/substring search over all shortcuts/actions, profiles, shader
   presets, audio/subtitle tracks and settings tabs with live shortcut hints and
