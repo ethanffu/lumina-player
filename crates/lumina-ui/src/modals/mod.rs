@@ -64,8 +64,8 @@ mod command_palette;
 mod save_profile;
 
 pub(crate) use dialogs::{
-    render_bookmark_label, render_media_info, render_open_url, render_playlist_name,
-    render_save_eq_preset, render_save_shader_preset,
+    render_bookmark_label, render_custom_smart_playlist, render_media_info, render_open_url,
+    render_playlist_name, render_save_eq_preset, render_save_shader_preset,
 };
 // --- Audio Visuals, Tags & Groups ---
 pub(crate) use edit_tags::render_edit_tags;
@@ -152,6 +152,20 @@ pub(crate) struct PlaylistNameModal {
     /// Name awaiting explicit overwrite confirmation for Save Queue.
     pub pending_overwrite: Option<String>,
     pub _subscription: Subscription,
+}
+
+/// Create/edit modal for a custom dynamic smart playlist rule.
+pub(crate) struct CustomSmartPlaylistModal {
+    /// `None` creates a new rule; `Some(id)` edits an existing rule.
+    pub editing_id: Option<i64>,
+    pub name_input: Entity<InputState>,
+    pub query_input: Entity<InputState>,
+    pub min_play_count_input: Entity<InputState>,
+    pub limit_input: Entity<InputState>,
+    pub media_kind: lumina_core::SmartPlaylistMediaKind,
+    pub watched: lumina_core::SmartPlaylistWatched,
+    pub sort: lumina_core::SmartPlaylistSort,
+    pub _subscriptions: Vec<Subscription>,
 }
 
 pub(crate) struct BookmarkLabelModal {
@@ -325,6 +339,7 @@ pub(crate) struct EditTagsModal {
 pub(crate) enum ModalKind {
     OpenUrl(OpenUrlModal),
     PlaylistName(PlaylistNameModal),
+    CustomSmartPlaylist(CustomSmartPlaylistModal),
     BookmarkLabel(BookmarkLabelModal),
     Settings(Box<SettingsModal>),
     GlobalSearch(GlobalSearchModal),
@@ -348,6 +363,7 @@ pub(crate) type Modal = ModalKind;
 pub(crate) enum ModalDismissKind {
     OpenUrl,
     PlaylistName,
+    CustomSmartPlaylist,
     BookmarkLabel,
     Settings,
     GlobalSearch,
@@ -363,9 +379,10 @@ pub(crate) enum ModalDismissKind {
 
 impl ModalDismissKind {
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 13] = [
+    pub(crate) const ALL: [Self; 14] = [
         Self::OpenUrl,
         Self::PlaylistName,
+        Self::CustomSmartPlaylist,
         Self::BookmarkLabel,
         Self::Settings,
         Self::GlobalSearch,
@@ -395,6 +412,7 @@ impl ModalKind {
         match self {
             Self::OpenUrl(_) => ModalDismissKind::OpenUrl,
             Self::PlaylistName(_) => ModalDismissKind::PlaylistName,
+            Self::CustomSmartPlaylist(_) => ModalDismissKind::CustomSmartPlaylist,
             Self::BookmarkLabel(_) => ModalDismissKind::BookmarkLabel,
             Self::Settings(_) => ModalDismissKind::Settings,
             Self::GlobalSearch(_) => ModalDismissKind::GlobalSearch,
@@ -618,6 +636,9 @@ pub(crate) fn render_modal(view: &PlayerView, cx: &mut Context<PlayerView>) -> O
     let panel = match modal {
         Modal::OpenUrl(modal) => render_open_url(view, modal, cx),
         Modal::PlaylistName(modal) => render_playlist_name(modal, locale, palette, cx),
+        Modal::CustomSmartPlaylist(modal) => {
+            render_custom_smart_playlist(modal, locale, palette, cx)
+        }
         Modal::BookmarkLabel(modal) => render_bookmark_label(modal, locale, palette, cx),
         Modal::Settings(modal) => render_settings(view, modal, cx),
         Modal::GlobalSearch(modal) => render_global_search(view, modal, cx),
@@ -746,6 +767,7 @@ mod tests {
         assert!(!ModalDismissKind::Settings.allows_backdrop_dismiss());
         assert!(!ModalDismissKind::ExportClip.allows_backdrop_dismiss());
         assert!(!ModalDismissKind::SaveEqPreset.allows_backdrop_dismiss());
+        assert!(!ModalDismissKind::CustomSmartPlaylist.allows_backdrop_dismiss());
     }
 
     #[test]

@@ -134,6 +134,23 @@ impl PlayerView {
                         state.set_placeholder(placeholder, window, cx);
                     });
                 }
+                Modal::CustomSmartPlaylist(modal) => {
+                    let name_placeholder =
+                        i18n::translate(locale, Key::SmartPlaylistNamePlaceholder);
+                    modal.name_input.update(cx, |state, cx| {
+                        state.set_placeholder(name_placeholder, window, cx);
+                    });
+                    let query_placeholder =
+                        i18n::translate(locale, Key::SmartPlaylistQueryPlaceholder);
+                    modal.query_input.update(cx, |state, cx| {
+                        state.set_placeholder(query_placeholder, window, cx);
+                    });
+                    let min_play_count_placeholder =
+                        i18n::translate(locale, Key::SmartPlaylistMinPlayCountPlaceholder);
+                    modal.min_play_count_input.update(cx, |state, cx| {
+                        state.set_placeholder(min_play_count_placeholder, window, cx);
+                    });
+                }
                 Modal::BookmarkLabel(modal) => {
                     let placeholder = i18n::translate(locale, Key::BookmarkLabelPlaceholder);
                     modal.input.update(cx, |state, cx| {

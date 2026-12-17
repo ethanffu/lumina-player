@@ -14,8 +14,9 @@ use gpui_component::input::Input;
 use gpui_component::{ActiveTheme, Sizable};
 use gpui_kit_assets::IconName;
 use lumina_core::{
-    FavoriteEntry, HistoryEntry, LibraryItem, LibrarySortBy, MediaKind, MediaSource, PlaylistItem,
-    PlaylistRecord, QueueSortBy, RepeatMode, SmartPlaylistKind, format_duration,
+    CustomSmartPlaylist, FavoriteEntry, HistoryEntry, LibraryItem, LibrarySortBy, MediaKind,
+    MediaSource, PlaylistItem, PlaylistRecord, QueueSortBy, RepeatMode, SmartPlaylistKind,
+    format_duration,
 };
 
 use crate::i18n::{self, Key, Locale, repeat_label};
@@ -111,6 +112,15 @@ impl PlayerView {
 #[derive(Clone)]
 pub(crate) struct SmartPlaylistState {
     pub(crate) kind: SmartPlaylistKind,
+    pub(crate) items: Vec<LibraryItem>,
+    pub(crate) expanded: bool,
+}
+
+/// Cached custom smart-playlist row, rule and expansion state in the Saved
+/// sidebar tab.
+#[derive(Clone)]
+pub(crate) struct CustomSmartPlaylistState {
+    pub(crate) playlist: CustomSmartPlaylist,
     pub(crate) items: Vec<LibraryItem>,
     pub(crate) expanded: bool,
 }
@@ -746,7 +756,7 @@ fn render_smart_playlists_section(
         return section.into_any_element();
     }
 
-    let rows = view
+    let mut rows: Vec<AnyElement> = view
         .smart_playlists
         .iter()
         .enumerate()
@@ -896,7 +906,183 @@ fn render_smart_playlists_section(
                 column = column.child(item_rows);
             }
             column.into_any_element()
-        });
+        })
+        .collect();
+
+    for state in &view.custom_smart_playlists {
+        let id = state.playlist.id;
+        let name = state.playlist.name.clone();
+        let rule = state.playlist.clone();
+        let expanded = state.expanded;
+        let items = state.items.clone();
+        let count = if items.len() == 1 {
+            locale.fmt(Key::ItemCountOne, &[&items.len().to_string()])
+        } else {
+            locale.fmt(Key::ItemCountMany, &[&items.len().to_string()])
+        };
+        let header = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_wrap()
+            .gap(px(4.))
+            .px(px(4.))
+            .py(px(4.))
+            .rounded_md()
+            .child(
+                div()
+                    .id(("custom-smart-playlist-toggle", id as usize))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.))
+                    .flex_1()
+                    .min_w(px(0.))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        cx.stop_propagation();
+                        this.toggle_custom_smart_playlist_expanded(id, cx);
+                    }))
+                    .child(div().text_size(px(10.5)).text_color(colors.muted_fg).child(
+                        if expanded {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        },
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w(px(0.))
+                            .gap(px(1.))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(colors.fg)
+                                    .child(name),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.))
+                                    .text_color(colors.muted_fg)
+                                    .child(count),
+                            ),
+                    ),
+            )
+            .child(labeled_action_button(
+                ("custom-smart-playlist-play", id as usize),
+                i18n::translate(locale, Key::PlayAll),
+                IconName::Play,
+                colors,
+                cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                    cx.stop_propagation();
+                    let events = this.controller.play_custom_smart_playlist(id);
+                    this.apply_and_show(events, cx);
+                }),
+            ))
+            .child(labeled_action_button(
+                ("custom-smart-playlist-enqueue", id as usize),
+                i18n::translate(locale, Key::Enqueue),
+                IconName::Plus,
+                colors,
+                cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                    cx.stop_propagation();
+                    let events = this.controller.enqueue_custom_smart_playlist(id);
+                    this.apply_and_show(events, cx);
+                }),
+            ))
+            .child(
+                small_action(
+                    ("custom-smart-playlist-edit", id as usize),
+                    IconName::PencilLine,
+                    colors.subtle,
+                    colors.fg,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.open_custom_smart_playlist_modal(Some(rule.clone()), window, cx);
+                })),
+            )
+            .child(
+                small_action(
+                    ("custom-smart-playlist-delete", id as usize),
+                    IconName::Trash,
+                    colors.subtle,
+                    colors.muted_fg,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                    cx.stop_propagation();
+                    let events = this.controller.delete_custom_smart_playlist(id);
+                    this.apply_and_show(events, cx);
+                })),
+            );
+
+        let mut column = div().flex().flex_col().child(header);
+        if expanded {
+            let item_rows: AnyElement = if items.is_empty() {
+                div()
+                    .px(px(24.))
+                    .pb(px(5.))
+                    .text_size(px(10.5))
+                    .text_color(colors.muted_fg)
+                    .child(i18n::translate(locale, Key::SmartPlaylistEmpty))
+                    .into_any_element()
+            } else {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.))
+                    .pl(px(22.))
+                    .pr(px(4.))
+                    .pb(px(5.))
+                    .children(items.into_iter().enumerate().map(|(position, item)| {
+                        let source = item.source();
+                        let title = if item.title.trim().is_empty() {
+                            source.display_name()
+                        } else {
+                            item.title
+                        };
+                        div()
+                            .id((
+                                "custom-smart-playlist-item",
+                                (id as usize).wrapping_mul(1000).wrapping_add(position),
+                            ))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.))
+                            .px(px(4.))
+                            .py(px(2.))
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(colors.hover))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                cx.stop_propagation();
+                                let events = this
+                                    .controller
+                                    .load_playlist_and_play(vec![source.clone()], 0);
+                                this.apply_and_show(events, cx);
+                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .truncate()
+                                    .text_size(px(11.))
+                                    .text_color(colors.fg)
+                                    .child(title),
+                            )
+                            .into_any_element()
+                    }))
+                    .into_any_element()
+            };
+            column = column.child(item_rows);
+        }
+        rows.push(column.into_any_element());
+    }
 
     section = section.children(rows);
     section.into_any_element()
@@ -935,6 +1121,16 @@ fn render_saved_tab(
             cx.listener(|this, _, window, cx| {
                 cx.stop_propagation();
                 this.open_playlist_name_modal(PlaylistNamePurpose::SaveQueue, None, window, cx);
+            }),
+        ))
+        .child(pill_button(
+            "saved-new-smart-playlist",
+            i18n::translate(locale, Key::SmartPlaylistNew),
+            Some(IconName::Plus),
+            colors,
+            cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.open_custom_smart_playlist_modal(None, window, cx);
             }),
         ));
 
@@ -2394,6 +2590,43 @@ mod tests {
             assert!(!en.trim().is_empty());
             assert!(!zh.trim().is_empty());
             assert_ne!(en, zh, "{kind:?} should be localized");
+        }
+    }
+
+    #[test]
+    fn custom_smart_playlist_filter_labels_are_localized() {
+        for kind in lumina_core::SmartPlaylistMediaKind::ALL {
+            let en = i18n::smart_playlist_media_label(Locale::En, kind);
+            let zh = i18n::smart_playlist_media_label(Locale::ZhCn, kind);
+            assert!(!en.trim().is_empty());
+            assert!(!zh.trim().is_empty());
+            assert_ne!(en, zh);
+        }
+        for watched in lumina_core::SmartPlaylistWatched::ALL {
+            let en = i18n::smart_playlist_watched_label(Locale::En, watched);
+            let zh = i18n::smart_playlist_watched_label(Locale::ZhCn, watched);
+            assert!(!en.trim().is_empty());
+            assert!(!zh.trim().is_empty());
+            assert_ne!(en, zh);
+        }
+        for sort in lumina_core::SmartPlaylistSort::ALL {
+            let en = i18n::smart_playlist_sort_label(Locale::En, sort);
+            let zh = i18n::smart_playlist_sort_label(Locale::ZhCn, sort);
+            assert!(!en.trim().is_empty());
+            assert!(!zh.trim().is_empty());
+            assert_ne!(en, zh);
+        }
+        for key in [
+            Key::SmartPlaylistNew,
+            Key::SmartPlaylistEditTitle,
+            Key::SmartPlaylistNamePlaceholder,
+            Key::SmartPlaylistQueryLabel,
+        ] {
+            let en = i18n::translate(Locale::En, key);
+            let zh = i18n::translate(Locale::ZhCn, key);
+            assert!(!en.trim().is_empty());
+            assert!(!zh.trim().is_empty());
+            assert_ne!(en, zh, "{key:?}");
         }
     }
 }

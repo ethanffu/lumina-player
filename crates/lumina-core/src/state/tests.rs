@@ -9593,3 +9593,251 @@ fn metadata_updated_live_icy_title_static_fallback_and_clear() {
     assert_eq!(metadata.artist, None);
     assert_eq!(metadata.album, None);
 }
+
+#[test]
+fn custom_smart_playlist_controller_crud_play_and_enqueue() {
+    let db = LibraryDb::open_in_memory().unwrap();
+    let folder = db.add_library_folder("/smart/custom").unwrap();
+    let items = vec![
+        ScannedMediaItem {
+            uri: "https://example.com/custom/keep-1.mp4".into(),
+            title: "Keep One".into(),
+            artist: Some("Artist".into()),
+            album: Some("Album".into()),
+            media_kind: MediaKind::Video,
+            duration_secs: Some(60.0),
+            file_size: None,
+            modified_at: None,
+        },
+        ScannedMediaItem {
+            uri: "https://example.com/custom/keep-2.mp4".into(),
+            title: "Keep Two".into(),
+            artist: Some("Artist".into()),
+            album: Some("Album".into()),
+            media_kind: MediaKind::Video,
+            duration_secs: Some(90.0),
+            file_size: None,
+            modified_at: None,
+        },
+        ScannedMediaItem {
+            uri: "https://example.com/custom/skip.mp4".into(),
+            title: "Skip Me".into(),
+            artist: Some("Other".into()),
+            album: Some("Other".into()),
+            media_kind: MediaKind::Video,
+            duration_secs: Some(30.0),
+            file_size: None,
+            modified_at: None,
+        },
+    ];
+    db.sync_folder_items(folder.id, &items).unwrap();
+    let mut h = Harness::with_db(db, config());
+
+    let draft = CustomSmartPlaylistDraft {
+        name: "Keep Videos".into(),
+        media_kind: SmartPlaylistMediaKind::Video,
+        query: "keep".into(),
+        watched: SmartPlaylistWatched::Any,
+        min_play_count: None,
+        sort: SmartPlaylistSort::Title,
+        limit: 50,
+    };
+    let events = h.controller.create_custom_smart_playlist(&draft);
+    assert!(events.contains(&ControllerEvent::SavedPlaylistsChanged));
+    assert!(
+        events.contains(&ControllerEvent::Osd(OsdMessage::SmartPlaylistCreated(
+            "Keep Videos".into()
+        )))
+    );
+    let rules = h.controller.custom_smart_playlists();
+    assert_eq!(rules.len(), 1);
+    let id = rules[0].id;
+    assert_eq!(
+        h.controller
+            .custom_smart_playlist_items(id)
+            .into_iter()
+            .map(|item| item.title)
+            .collect::<Vec<_>>(),
+        vec!["Keep One", "Keep Two"]
+    );
+
+    // Duplicate, empty-name and invalid-limit inputs emit localized OSDs.
+    let events = h.controller.create_custom_smart_playlist(&draft);
+    assert_eq!(
+        events,
+        vec![ControllerEvent::Osd(
+            OsdMessage::SmartPlaylistAlreadyExists("Keep Videos".into())
+        )]
+    );
+    let empty_name = CustomSmartPlaylistDraft {
+        name: "   ".into(),
+        ..draft.clone()
+    };
+    assert_eq!(
+        h.controller.create_custom_smart_playlist(&empty_name),
+        vec![ControllerEvent::Osd(OsdMessage::SmartPlaylistNameEmpty)]
+    );
+    for limit in [0, 501] {
+        let bad_limit = CustomSmartPlaylistDraft {
+            name: "Bad Limit".into(),
+            limit,
+            ..draft.clone()
+        };
+        assert_eq!(
+            h.controller.create_custom_smart_playlist(&bad_limit),
+            vec![ControllerEvent::Osd(OsdMessage::SmartPlaylistInvalidLimit)]
+        );
+        assert_eq!(
+            h.controller.update_custom_smart_playlist(id, &bad_limit),
+            vec![ControllerEvent::Osd(OsdMessage::SmartPlaylistInvalidLimit)]
+        );
+    }
+    assert_eq!(h.controller.custom_smart_playlists().len(), 1);
+
+    // Play All replaces the queue and starts the first item.
+    let _ = h.drain_commands();
+    let events = h.controller.play_custom_smart_playlist(id);
+    assert!(events.contains(&ControllerEvent::PlaylistChanged));
+    assert_eq!(h.controller.playlist().len(), 2);
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::Load {
+            source: MediaSource::Uri("https://example.com/custom/keep-1.mp4".into()),
+            start_position_secs: None,
+        })
+    );
+
+    // Enqueue appends the matching items to the current queue.
+    let events = h.controller.enqueue_custom_smart_playlist(id);
+    assert!(events.contains(&ControllerEvent::PlaylistChanged));
+    assert_eq!(h.controller.playlist().len(), 4);
+
+    // Update persists the new rule and emits the sidebar refresh event.
+    let updated_draft = CustomSmartPlaylistDraft {
+        name: "Keep Two".into(),
+        media_kind: SmartPlaylistMediaKind::Video,
+        query: "two".into(),
+        watched: SmartPlaylistWatched::Any,
+        min_play_count: Some(0),
+        sort: SmartPlaylistSort::Duration,
+        limit: 1,
+    };
+    let events = h
+        .controller
+        .update_custom_smart_playlist(id, &updated_draft);
+    assert!(events.contains(&ControllerEvent::SavedPlaylistsChanged));
+    assert!(
+        events.contains(&ControllerEvent::Osd(OsdMessage::SmartPlaylistUpdated(
+            "Keep Two".into()
+        )))
+    );
+    let rules = h.controller.custom_smart_playlists();
+    assert_eq!(rules[0].name, "Keep Two");
+    assert_eq!(rules[0].min_play_count, Some(0));
+    assert_eq!(
+        h.controller
+            .custom_smart_playlist_items(id)
+            .into_iter()
+            .map(|item| item.title)
+            .collect::<Vec<_>>(),
+        vec!["Keep Two"]
+    );
+
+    // Duplicate names and missing ids are reported without mutating rules.
+    let other = CustomSmartPlaylistDraft {
+        name: "Other Rule".into(),
+        ..updated_draft.clone()
+    };
+    assert!(
+        h.controller
+            .create_custom_smart_playlist(&other)
+            .contains(&ControllerEvent::SavedPlaylistsChanged)
+    );
+    assert_eq!(
+        h.controller.update_custom_smart_playlist(id, &other),
+        vec![ControllerEvent::Osd(
+            OsdMessage::SmartPlaylistAlreadyExists("Other Rule".into())
+        )]
+    );
+    let missing = CustomSmartPlaylistDraft {
+        name: "Missing Rule".into(),
+        ..updated_draft.clone()
+    };
+    assert_eq!(
+        h.controller.update_custom_smart_playlist(9_999, &missing),
+        vec![ControllerEvent::Osd(OsdMessage::SmartPlaylistNotFound)]
+    );
+    let blank_update = CustomSmartPlaylistDraft {
+        name: " ".into(),
+        ..updated_draft.clone()
+    };
+    assert_eq!(
+        h.controller.update_custom_smart_playlist(id, &blank_update),
+        vec![ControllerEvent::Osd(OsdMessage::SmartPlaylistNameEmpty)]
+    );
+
+    // Updated rule Play All / Enqueue starts at Keep Two.
+    let _ = h.drain_commands();
+    let events = h.controller.play_custom_smart_playlist(id);
+    assert!(events.contains(&ControllerEvent::PlaylistChanged));
+    assert_eq!(h.controller.playlist().len(), 1);
+    assert_eq!(
+        h.take_command(),
+        Some(PlaybackCommand::Load {
+            source: MediaSource::Uri("https://example.com/custom/keep-2.mp4".into()),
+            start_position_secs: None,
+        })
+    );
+    let events = h.controller.enqueue_custom_smart_playlist(id);
+    assert!(events.contains(&ControllerEvent::PlaylistChanged));
+    assert_eq!(h.controller.playlist().len(), 2);
+
+    // Empty matches and unknown ids return the structured empty OSD without
+    // changing the queue.
+    let empty = CustomSmartPlaylistDraft {
+        name: "Empty Rule".into(),
+        query: "no-such-match".into(),
+        ..updated_draft.clone()
+    };
+    let events = h.controller.create_custom_smart_playlist(&empty);
+    assert!(events.contains(&ControllerEvent::SavedPlaylistsChanged));
+    let empty_id = h
+        .controller
+        .custom_smart_playlists()
+        .into_iter()
+        .find(|rule| rule.name == "Empty Rule")
+        .unwrap()
+        .id;
+    assert_eq!(
+        h.controller.play_custom_smart_playlist(empty_id),
+        vec![ControllerEvent::Osd(OsdMessage::SmartPlaylistEmpty)]
+    );
+    assert_eq!(
+        h.controller.enqueue_custom_smart_playlist(empty_id),
+        vec![ControllerEvent::Osd(OsdMessage::SmartPlaylistEmpty)]
+    );
+    assert_eq!(
+        h.controller.play_custom_smart_playlist(9_999),
+        vec![ControllerEvent::Osd(OsdMessage::SmartPlaylistEmpty)]
+    );
+    assert_eq!(h.controller.playlist().len(), 2);
+
+    // Delete refreshes the sidebar, rejects repeat deletions and removes rule.
+    let events = h.controller.delete_custom_smart_playlist(id);
+    assert!(events.contains(&ControllerEvent::SavedPlaylistsChanged));
+    assert!(events.contains(&ControllerEvent::Osd(OsdMessage::SmartPlaylistDeleted)));
+    assert_eq!(
+        h.controller.delete_custom_smart_playlist(id),
+        vec![ControllerEvent::Osd(OsdMessage::SmartPlaylistNotFound)]
+    );
+    assert_eq!(
+        h.controller.play_custom_smart_playlist(id),
+        vec![ControllerEvent::Osd(OsdMessage::SmartPlaylistEmpty)]
+    );
+    assert!(
+        h.controller
+            .custom_smart_playlists()
+            .iter()
+            .all(|rule| rule.id != id)
+    );
+}
