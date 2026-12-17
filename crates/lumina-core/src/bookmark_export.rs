@@ -81,13 +81,17 @@ fn bookmark_time_label(bookmark: &Bookmark) -> String {
     }
 }
 
-/// Replace embedded tabs and line breaks with `<br>` for single-cell TSV
-/// output. CRLF is treated as one break.
+/// HTML-escape a cell for Anki's `#html:true` importer, replacing embedded tabs
+/// and line breaks with `<br>` for single-line TSV output. CRLF is treated as
+/// one break.
 fn sanitize_tsv_cell(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     let mut chars = value.chars().peekable();
     while let Some(ch) = chars.next() {
         match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
             '\r' => {
                 if chars.peek() == Some(&'\n') {
                     chars.next();
@@ -99,6 +103,14 @@ fn sanitize_tsv_cell(value: &str) -> String {
         }
     }
     out
+}
+
+/// Anki treats lines beginning with `#` as directives/comments, so protect a
+/// data row whose first cell starts with `#` by emitting the HTML entity.
+fn protect_tsv_row_start(cell: &mut String) {
+    if cell.starts_with('#') {
+        cell.replace_range(..1, "&#35;");
+    }
 }
 
 fn export_anki_tsv(media_title: &str, bookmarks: &[Bookmark]) -> String {
@@ -114,7 +126,9 @@ fn export_anki_tsv(media_title: &str, bookmarks: &[Bookmark]) -> String {
             back_parts.push(bookmark.note.trim());
         }
         let back = back_parts.join("\n");
-        out.push_str(&sanitize_tsv_cell(&front));
+        let mut front = sanitize_tsv_cell(&front);
+        protect_tsv_row_start(&mut front);
+        out.push_str(&front);
         out.push('\t');
         out.push_str(&sanitize_tsv_cell(&back));
         out.push('\t');
@@ -335,6 +349,38 @@ mod tests {
             ]
         );
         assert!(!tsv.lines().skip(3).any(|line| line == "Front\tBack\tTags"));
+    }
+
+    #[test]
+    fn anki_tsv_escapes_html_and_protects_leading_hash_rows() {
+        let bookmarks = vec![
+            bookmark(
+                12.0,
+                None,
+                "vector<int> & \"quotes\"",
+                "a < b & c > d\tnext\nline",
+            ),
+            bookmark(65.0, Some(90.0), "plain", ""),
+        ];
+        let tsv = export_bookmarks(
+            BookmarkExportFormat::AnkiTsv,
+            "#1 Hit <Live> & More",
+            &bookmarks,
+        );
+        assert_eq!(
+            tsv,
+            "#separator:tab\n\
+             #html:true\n\
+             #columns:Front\tBack\tTags\n\
+             &#35;1 Hit &lt;Live&gt; &amp; More — 0:12\tvector&lt;int&gt; &amp; \"quotes\"<br>a &lt; b &amp; c &gt; d<br>next<br>line\tlumina-player\n\
+             &#35;1 Hit &lt;Live&gt; &amp; More — 1:05 - 1:30\tplain\tlumina-player\n"
+        );
+        let lines: Vec<&str> = tsv.lines().collect();
+        assert_eq!(lines.len(), 5);
+        assert!(lines[3..].iter().all(|line| !line.starts_with('#')));
+        for line in &lines[3..] {
+            assert_eq!(line.split('\t').count(), 3);
+        }
     }
 
     #[test]
