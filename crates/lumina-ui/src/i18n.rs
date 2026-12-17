@@ -911,7 +911,7 @@ catalog! {
     ExportFormatAudioOnly => "Audio Only (MKA)", "仅音频（MKA）";
     ExportFormatGif => "Animated GIF", "动态 GIF";
     ExportFormatWebP => "Animated WebP", "动态 WebP";
-    ExportBurnSubtitleToggle => "Burn active external subtitle", "烧录当前外挂字幕";
+    ExportBurnSubtitleToggle => "Burn active subtitle (external or embedded)", "烧录当前字幕（外挂或内嵌）";
     ExportApplyCropRotationToggle => "Apply active crop & rotation", "应用当前裁切与旋转";
     ExportCropUnresolvedNoRotation => "Active crop can't be carried into this export (auto-detect or unknown video dimensions); set a rotation or use a numeric crop", "当前裁切无法带入导出（自动检测或未知视频尺寸）；请设置旋转或改用数值裁切";
     ExportCropUnresolvedRotationOnly => "Active crop can't be carried into this export (auto-detect or unknown video dimensions); only rotation will be applied", "当前裁切无法带入导出（自动检测或未知视频尺寸）；将仅应用旋转";

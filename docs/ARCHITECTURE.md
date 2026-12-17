@@ -126,6 +126,13 @@ reuse the state machine, playlist, SQLite storage, metadata and configuration un
 - **Lyrics**: `lumina-core::lyrics` is pure Rust (`encoding_rs` GB18030 fallback), prefers sidecar
   `.lrc` files over embedded tags and feeds `audio_view`'s synchronized split view; the scroll
   handle auto-scrolls only when the active line index changes.
+- **Config writes & credentials**: `Config::save_to` validates profile names (non-empty and
+  Unicode case-insensitive unique) before writing, then publishes via a same-directory temp file
+  opened owner-only (`0600` on Unix) and atomic rename while preserving symlinks; the final file
+  is always `0600` on Unix. Invalid/unreadable existing configs are never overwritten. Credentials
+  forwarded to yt-dlp (proxy, User-Agent, Referer, custom headers) are written to a private
+  temporary config file referenced via `--config-locations`, never argv or `ytdl-raw-options`, and
+  are never logged.
 
 ## Multi-platform roadmap (Phase 2+)
 
