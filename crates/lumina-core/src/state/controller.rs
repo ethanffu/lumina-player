@@ -2411,6 +2411,65 @@ impl PlaybackController {
         }
     }
 
+    pub fn set_bookmark_note(&mut self, id: i64, note: impl Into<String>) -> Vec<ControllerEvent> {
+        let note = note.into().trim().to_string();
+        if !self
+            .state
+            .snapshot
+            .bookmarks
+            .iter()
+            .any(|bookmark| bookmark.id == id)
+        {
+            return vec![ControllerEvent::Osd(OsdMessage::BookmarkNotFound)];
+        }
+        match self.db.set_bookmark_note(id, &note) {
+            Ok(()) => {
+                self.refresh_bookmarks();
+                vec![
+                    ControllerEvent::StateChanged,
+                    ControllerEvent::Osd(OsdMessage::BookmarkNoteUpdated),
+                ]
+            }
+            Err(err) => vec![ControllerEvent::Osd(OsdMessage::BookmarkNoteUpdateFailed(
+                err.to_string(),
+            ))],
+        }
+    }
+
+    pub fn update_bookmark(
+        &mut self,
+        id: i64,
+        label: impl Into<String>,
+        note: impl Into<String>,
+    ) -> Vec<ControllerEvent> {
+        let label = label.into().trim().to_string();
+        if label.is_empty() {
+            return vec![ControllerEvent::Osd(OsdMessage::BookmarkLabelEmpty)];
+        }
+        let note = note.into().trim().to_string();
+        if !self
+            .state
+            .snapshot
+            .bookmarks
+            .iter()
+            .any(|bookmark| bookmark.id == id)
+        {
+            return vec![ControllerEvent::Osd(OsdMessage::BookmarkNotFound)];
+        }
+        match self.db.update_bookmark(id, &label, &note) {
+            Ok(()) => {
+                self.refresh_bookmarks();
+                vec![
+                    ControllerEvent::StateChanged,
+                    ControllerEvent::Osd(OsdMessage::BookmarkUpdated),
+                ]
+            }
+            Err(err) => vec![ControllerEvent::Osd(OsdMessage::BookmarkUpdateFailed(
+                err.to_string(),
+            ))],
+        }
+    }
+
     pub fn delete_bookmark(&mut self, id: i64) -> Vec<ControllerEvent> {
         match self.db.delete_bookmark(id) {
             Ok(()) => {

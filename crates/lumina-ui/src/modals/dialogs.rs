@@ -876,7 +876,19 @@ pub(crate) fn render_bookmark_label(
         .child(
             div()
                 .w_full()
-                .child(Input::new(&modal.input).w_full().cleanable(true)),
+                .child(Input::new(&modal.label_input).w_full().cleanable(true)),
+        )
+        .child(
+            div()
+                .pt(px(4.))
+                .text_size(px(11.5))
+                .text_color(TEXT_MUTED)
+                .child(i18n::translate(locale, Key::BookmarkNoteHint)),
+        )
+        .child(
+            div()
+                .w_full()
+                .child(Input::new(&modal.note_input).w_full().cleanable(true)),
         )
         .into_any_element();
     let footer = div()
@@ -900,7 +912,7 @@ pub(crate) fn render_bookmark_label(
         .child(
             modal_button(
                 "modal-bookmark-confirm",
-                i18n::translate(locale, Key::Rename),
+                i18n::translate(locale, Key::Save),
                 true,
                 palette,
             )
@@ -1004,44 +1016,67 @@ impl PlayerView {
         &mut self,
         bookmark_id: i64,
         initial_label: String,
+        initial_note: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.open_menu = None;
         self.context_menu = None;
         let locale = self.locale;
-        let placeholder = i18n::translate(locale, Key::BookmarkLabelPlaceholder);
-        let input = cx.new(|cx| {
-            let mut state = InputState::new(window, cx).placeholder(placeholder);
+        let label_placeholder = i18n::translate(locale, Key::BookmarkLabelPlaceholder);
+        let note_placeholder = i18n::translate(locale, Key::BookmarkNotePlaceholder);
+        let label_input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder(label_placeholder);
             if !initial_label.is_empty() {
                 state = state.default_value(initial_label);
             }
             state
         });
-        let subscription =
-            cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+        let note_input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder(note_placeholder);
+            if !initial_note.is_empty() {
+                state = state.default_value(initial_note);
+            }
+            state
+        });
+        let label_subscription = cx.subscribe_in(
+            &label_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     this.submit_bookmark_label(window, cx);
                 }
-            });
+            },
+        );
+        let note_subscription = cx.subscribe_in(
+            &note_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.submit_bookmark_label(window, cx);
+                }
+            },
+        );
         self.modal = Some(Modal::BookmarkLabel(BookmarkLabelModal {
             bookmark_id,
-            input: input.clone(),
-            _subscription: subscription,
+            label_input: label_input.clone(),
+            note_input,
+            _subscriptions: vec![label_subscription, note_subscription],
         }));
-        input.update(cx, |state, cx| state.focus(window, cx));
+        label_input.update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
     }
 
     pub(crate) fn submit_bookmark_label(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (bookmark_id, value) = match self.modal.as_ref() {
+        let (bookmark_id, label, note) = match self.modal.as_ref() {
             Some(Modal::BookmarkLabel(modal)) => (
                 modal.bookmark_id,
-                modal.input.read(cx).value().trim().to_string(),
+                modal.label_input.read(cx).value().trim().to_string(),
+                modal.note_input.read(cx).value().trim().to_string(),
             ),
             _ => return,
         };
-        if value.is_empty() {
+        if label.is_empty() {
             self.osd.show(
                 i18n::translate(self.locale, Key::BookmarkLabelEmpty),
                 Instant::now(),
@@ -1050,7 +1085,7 @@ impl PlayerView {
             return;
         }
         self.close_modal(window, cx);
-        let events = self.controller.rename_bookmark(bookmark_id, value);
+        let events = self.controller.update_bookmark(bookmark_id, label, note);
         self.apply_and_show(events, cx);
     }
 

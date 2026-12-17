@@ -405,11 +405,13 @@ catalog! {
     PlaylistOverwriteTitle => "Replace Playlist", "替换播放列表";
     PlaylistOverwriteHint => "A playlist with this name already exists. Saving will replace its items.", "已存在同名播放列表。保存将替换其中的项目。";
     Overwrite => "Replace", "替换";
-    BookmarkRenameTitle => "Rename Bookmark", "重命名书签";
-    BookmarkRenameSubtitle => "Update the bookmark label", "更新书签标签";
+    BookmarkRenameTitle => "Edit Bookmark", "编辑书签";
+    BookmarkRenameSubtitle => "Update the bookmark label and note", "更新书签标签和备注";
     BookmarkLabelHint => "Enter a new label for this bookmark.", "输入此书签的新标签。";
     BookmarkLabelPlaceholder => "Bookmark label", "书签标签";
     BookmarkLabelEmpty => "Bookmark label cannot be empty", "书签标签不能为空";
+    BookmarkNoteHint => "Optional note; leave empty to clear it.", "可选备注；留空即可清除。";
+    BookmarkNotePlaceholder => "Bookmark note", "书签备注";
 
     // Settings modal
     SettingsTitle => "Settings", "设置";
@@ -1074,9 +1076,13 @@ catalog! {
     OsdBookmarkAdded => "Bookmark added: {0}", "已添加书签：{0}";
     OsdBookmarkJumped => "Bookmark: {0}", "书签：{0}";
     OsdBookmarkRenamed => "Bookmark renamed", "书签已重命名";
+    OsdBookmarkUpdated => "Bookmark updated", "书签已更新";
+    OsdBookmarkNoteUpdated => "Bookmark note updated", "书签备注已更新";
     OsdBookmarkDeleted => "Bookmark deleted", "书签已删除";
     OsdBookmarkAddFailed => "Failed to add bookmark: {0}", "添加书签失败：{0}";
     OsdBookmarkRenameFailed => "Failed to rename bookmark: {0}", "重命名书签失败：{0}";
+    OsdBookmarkUpdateFailed => "Failed to update bookmark: {0}", "更新书签失败：{0}";
+    OsdBookmarkNoteUpdateFailed => "Failed to update bookmark note: {0}", "更新书签备注失败：{0}";
     OsdBookmarkDeleteFailed => "Failed to delete bookmark: {0}", "删除书签失败：{0}";
     OsdBookmarkNotSegment => "Bookmark is not a segment", "书签不是片段";
     OsdNoAbLoopOrSubtitleCue => "No A-B loop or active subtitle cue", "没有 A-B 循环或可用字幕台词";
@@ -1714,9 +1720,13 @@ pub fn format_osd(locale: Locale, message: &OsdMessage) -> String {
         }
         BookmarkLabelEmpty => translate(locale, Key::BookmarkLabelEmpty).to_string(),
         BookmarkRenamed => translate(locale, Key::OsdBookmarkRenamed).to_string(),
+        BookmarkUpdated => translate(locale, Key::OsdBookmarkUpdated).to_string(),
+        BookmarkNoteUpdated => translate(locale, Key::OsdBookmarkNoteUpdated).to_string(),
         BookmarkDeleted => translate(locale, Key::OsdBookmarkDeleted).to_string(),
         BookmarkAddFailed(error) => locale.fmt(Key::OsdBookmarkAddFailed, &[error]),
         BookmarkRenameFailed(error) => locale.fmt(Key::OsdBookmarkRenameFailed, &[error]),
+        BookmarkUpdateFailed(error) => locale.fmt(Key::OsdBookmarkUpdateFailed, &[error]),
+        BookmarkNoteUpdateFailed(error) => locale.fmt(Key::OsdBookmarkNoteUpdateFailed, &[error]),
         BookmarkDeleteFailed(error) => locale.fmt(Key::OsdBookmarkDeleteFailed, &[error]),
         BookmarkNotSegment => translate(locale, Key::OsdBookmarkNotSegment).to_string(),
         NoAbLoopOrSubtitleCue => translate(locale, Key::OsdNoAbLoopOrSubtitleCue).to_string(),
@@ -1913,6 +1923,37 @@ mod tests {
             assert!(!en.trim().is_empty());
             assert!(!zh.trim().is_empty());
             assert_ne!(en, zh);
+        }
+    }
+
+    #[test]
+    fn bookmark_edit_modal_and_note_osd_are_localized() {
+        for key in [
+            Key::BookmarkRenameTitle,
+            Key::BookmarkRenameSubtitle,
+            Key::BookmarkLabelHint,
+            Key::BookmarkLabelPlaceholder,
+            Key::BookmarkLabelEmpty,
+            Key::BookmarkNoteHint,
+            Key::BookmarkNotePlaceholder,
+        ] {
+            let en = translate(Locale::En, key);
+            let zh = translate(Locale::ZhCn, key);
+            assert!(!en.trim().is_empty(), "{key:?} English is empty");
+            assert!(!zh.trim().is_empty(), "{key:?} Chinese is empty");
+            assert_ne!(en, zh, "{key:?} should be localized");
+        }
+        for message in [
+            OsdMessage::BookmarkUpdated,
+            OsdMessage::BookmarkNoteUpdated,
+            OsdMessage::BookmarkUpdateFailed("locked".into()),
+            OsdMessage::BookmarkNoteUpdateFailed("locked".into()),
+        ] {
+            let en = format_osd(Locale::En, &message);
+            let zh = format_osd(Locale::ZhCn, &message);
+            assert!(!en.trim().is_empty(), "{message:?} English is empty");
+            assert!(!zh.trim().is_empty(), "{message:?} Chinese is empty");
+            assert_ne!(en, zh, "{message:?} should be localized");
         }
     }
 
@@ -2190,6 +2231,10 @@ mod tests {
                 time: "0:12".into(),
             },
             OsdMessage::BookmarkLabelEmpty,
+            OsdMessage::BookmarkUpdated,
+            OsdMessage::BookmarkNoteUpdated,
+            OsdMessage::BookmarkUpdateFailed("missing".into()),
+            OsdMessage::BookmarkNoteUpdateFailed("readonly".into()),
             OsdMessage::SegmentBookmarkAdded {
                 label: "Lesson".into(),
                 start: "0:10".into(),

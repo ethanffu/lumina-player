@@ -135,9 +135,13 @@ impl PlayerView {
                     });
                 }
                 Modal::BookmarkLabel(modal) => {
-                    let placeholder = i18n::translate(locale, Key::BookmarkLabelPlaceholder);
-                    modal.input.update(cx, |state, cx| {
-                        state.set_placeholder(placeholder, window, cx);
+                    let label_placeholder = i18n::translate(locale, Key::BookmarkLabelPlaceholder);
+                    modal.label_input.update(cx, |state, cx| {
+                        state.set_placeholder(label_placeholder, window, cx);
+                    });
+                    let note_placeholder = i18n::translate(locale, Key::BookmarkNotePlaceholder);
+                    modal.note_input.update(cx, |state, cx| {
+                        state.set_placeholder(note_placeholder, window, cx);
                     });
                 }
                 Modal::Settings(modal) => {
