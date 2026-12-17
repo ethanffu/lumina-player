@@ -1,5 +1,7 @@
 # Lumina Player
 
+English | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md)
+
 A fast, native cross-platform media player built with **Rust**, **GPUI 0.3** and **libmpv**.
 
 [![CI](https://github.com/ethanffu/lumina-player/actions/workflows/ci.yml/badge.svg)](https://github.com/ethanffu/lumina-player/actions/workflows/ci.yml)
