@@ -3,7 +3,10 @@
 //! Supports multi-timestamp lines, `[offset:]` tags, bilingual translations,
 //! sidecar `.lrc` discovery and UTF-8 / UTF-16 / GB18030 decoding.
 
+use std::fs::{File, OpenOptions};
+use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::backend::CoreError;
 
@@ -95,9 +98,10 @@ impl Lyrics {
             CoreError::InvalidInput("lyrics have no backing LRC file to save".to_string())
         })?;
         let bytes = std::fs::read(path)?;
-        let raw = decode_lyrics_bytes(&bytes);
+        let (raw, encoding) = decode_lyrics_bytes_with_encoding(&bytes);
         let updated = self.update_lrc_offset_tag(&raw);
-        write_atomic(path, updated.as_bytes())
+        let encoded = encode_lyrics_bytes(&updated, encoding)?;
+        write_atomic(path, &encoded)
     }
 }
 
@@ -139,7 +143,8 @@ fn rewrite_offset_tags_in_line(
     (out, removed_duplicate)
 }
 
-/// Rewrite or insert the LRC `[offset:ms]` metadata tag in `raw`.
+/// Rewrite or insert the LRC `[offset:ms]` metadata tag in `raw`, preserving
+/// the source's line endings (`\n`, `\r\n`, `\r`) and trailing newline.
 pub fn update_lrc_offset_tag(raw: &str, offset_secs: f64) -> String {
     let offset = if offset_secs.is_finite() {
         offset_secs
@@ -155,88 +160,344 @@ pub fn update_lrc_offset_tag(raw: &str, offset_secs: f64) -> String {
     if raw.is_empty() {
         return format!("{tag}\n");
     }
-    let mut lines = Vec::new();
+
+    let mut lines: Vec<(&str, &str)> = Vec::new();
+    let bytes = raw.as_bytes();
+    let mut line_start = 0usize;
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index] == b'\r' || bytes[index] == b'\n' {
+            let body = &raw[line_start..index];
+            let ending = if bytes[index] == b'\r' && bytes.get(index + 1) == Some(&b'\n') {
+                index += 2;
+                "\r\n"
+            } else if bytes[index] == b'\r' {
+                index += 1;
+                "\r"
+            } else {
+                index += 1;
+                "\n"
+            };
+            lines.push((body, ending));
+            line_start = index;
+        } else {
+            index += 1;
+        }
+    }
+    if line_start < bytes.len() {
+        lines.push((&raw[line_start..], ""));
+    }
+
+    let default_ending = lines
+        .first()
+        .map(|(_, ending)| *ending)
+        .filter(|ending| !ending.is_empty())
+        .unwrap_or("\n");
     let mut replaced = false;
-    for line in raw.lines() {
-        let (rewritten, removed_duplicate) = rewrite_offset_tags_in_line(line, &tag, &mut replaced);
+    let mut rewritten_lines: Vec<(String, &str)> = Vec::with_capacity(lines.len() + 1);
+    for (body, ending) in lines {
+        let (rewritten, removed_duplicate) = rewrite_offset_tags_in_line(body, &tag, &mut replaced);
         if removed_duplicate && rewritten.trim().is_empty() {
             continue;
         }
-        lines.push(rewritten);
+        rewritten_lines.push((rewritten, ending));
     }
     if !replaced {
-        lines.insert(0, tag);
+        rewritten_lines.insert(0, (tag, default_ending));
     }
-    let mut out = lines.join("\n");
-    if raw.ends_with('\n') {
-        out.push('\n');
+    let mut out = String::with_capacity(raw.len() + 32);
+    for (body, ending) in rewritten_lines {
+        out.push_str(&body);
+        out.push_str(ending);
     }
     out
 }
 
-/// Write bytes atomically via a sibling temporary file + rename.
-pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
-    use std::io::Write as _;
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(parent)?;
+const MAX_TEMP_FILE_ATTEMPTS: u64 = 64;
+static TEMP_NONCE: AtomicU64 = AtomicU64::new(0);
+
+struct OwnedTempFile {
+    path: PathBuf,
+    owned: bool,
+}
+
+impl OwnedTempFile {
+    fn new(path: PathBuf) -> Self {
+        Self { path, owned: true }
+    }
+
+    fn disarm(&mut self) {
+        self.owned = false;
+    }
+}
+
+impl Drop for OwnedTempFile {
+    fn drop(&mut self) {
+        if self.owned {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn temp_file_path(path: &Path, nonce: u64) -> PathBuf {
     let file_name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "lyrics.lrc".to_string());
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
-    let temp = parent.join(format!(".{file_name}.{}.{}.tmp", std::process::id(), nonce));
-    let write_result = (|| -> std::io::Result<()> {
-        let mut file = std::fs::File::create(&temp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        Ok(())
-    })();
-    if let Err(err) = write_result {
-        let _ = std::fs::remove_file(&temp);
-        return Err(err.into());
+    path.with_file_name(format!(".{file_name}.{}.{nonce}.tmp", std::process::id()))
+}
+
+fn open_private_temp_file(path: &Path) -> std::io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
-    if let Err(err) = std::fs::rename(&temp, path) {
-        let _ = std::fs::remove_file(&temp);
-        // Fallback for filesystems where rename over an existing file fails.
-        if let Err(write_err) = std::fs::write(path, bytes) {
-            return Err(CoreError::Io(write_err));
+    options.open(path)
+}
+
+fn create_private_temp_with_retry(
+    path: &Path,
+    start_nonce: u64,
+) -> Result<(PathBuf, File), CoreError> {
+    let mut last_collision = None;
+    for offset in 0..MAX_TEMP_FILE_ATTEMPTS {
+        let temp_path = temp_file_path(path, start_nonce.wrapping_add(offset));
+        match open_private_temp_file(&temp_path) {
+            Ok(file) => return Ok((temp_path, file)),
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => last_collision = Some(err),
+            Err(err) => return Err(err.into()),
         }
-        tracing::debug!(%err, path = %path.display(), "atomic rename failed; wrote in place");
     }
+    let detail = last_collision
+        .map(|err| err.to_string())
+        .unwrap_or_else(|| "temporary file already exists".to_string());
+    Err(CoreError::InvalidInput(format!(
+        "could not allocate a temporary lyrics file for {} after {MAX_TEMP_FILE_ATTEMPTS} attempts: {detail}",
+        path.display()
+    )))
+}
+
+fn validate_writable_regular_target(
+    path: &Path,
+) -> Result<Option<std::fs::Permissions>, CoreError> {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err.into()),
+    };
+    let file_type = metadata.file_type();
+    if file_type.is_symlink() {
+        return Err(CoreError::InvalidInput(format!(
+            "refusing to write through symlink: {}",
+            path.display()
+        )));
+    }
+    if !file_type.is_file() {
+        return Err(CoreError::InvalidInput(format!(
+            "refusing to replace non-regular lyrics target: {}",
+            path.display()
+        )));
+    }
+    if metadata.permissions().readonly() {
+        return Err(CoreError::InvalidInput(format!(
+            "refusing to replace read-only lyrics target: {}",
+            path.display()
+        )));
+    }
+    let mut options = OpenOptions::new();
+    options.write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = options.open(path).map_err(|err| {
+        CoreError::InvalidInput(format!(
+            "lyrics target is not writable ({}): {err}",
+            path.display()
+        ))
+    })?;
+    let opened_metadata = file.metadata()?;
+    if !opened_metadata.file_type().is_file() {
+        return Err(CoreError::InvalidInput(format!(
+            "refusing to replace non-regular lyrics target: {}",
+            path.display()
+        )));
+    }
+    if opened_metadata.permissions().readonly() {
+        return Err(CoreError::InvalidInput(format!(
+            "refusing to replace read-only lyrics target: {}",
+            path.display()
+        )));
+    }
+    Ok(Some(opened_metadata.permissions()))
+}
+
+fn next_temp_nonce() -> u64 {
+    TEMP_NONCE.fetch_add(MAX_TEMP_FILE_ATTEMPTS, Ordering::Relaxed)
+}
+
+fn write_atomic_with_nonce(path: &Path, bytes: &[u8], start_nonce: u64) -> Result<(), CoreError> {
+    let original_permissions = validate_writable_regular_target(path)?;
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    let (temp_path, mut file) = create_private_temp_with_retry(path, start_nonce)?;
+    let mut owned = OwnedTempFile::new(temp_path.clone());
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    let permissions_before_replace = validate_writable_regular_target(path)?;
+    if original_permissions.is_some() && permissions_before_replace.is_none() {
+        return Err(CoreError::InvalidInput(format!(
+            "lyrics target disappeared before replacement: {}",
+            path.display()
+        )));
+    }
+    if let Some(permissions) = permissions_before_replace.or(original_permissions) {
+        file.set_permissions(permissions)?;
+    }
+    drop(file);
+    std::fs::rename(&temp_path, path)?;
+    owned.disarm();
     Ok(())
+}
+
+/// Write bytes atomically via a private sibling temporary file + rename.
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
+    write_atomic_with_nonce(path, bytes, next_temp_nonce())
+}
+
+/// Publish bytes at `path` atomically only when no directory entry already
+/// exists there. Returns `Ok(true)` when the new file was published and
+/// `Ok(false)` when `path` already exists (including symlinks), leaving any
+/// existing entry untouched.
+pub(crate) fn write_atomic_no_clobber(path: &Path, bytes: &[u8]) -> Result<bool, CoreError> {
+    write_atomic_no_clobber_with_nonce(path, bytes, next_temp_nonce())
+}
+
+fn write_atomic_no_clobber_with_nonce(
+    path: &Path,
+    bytes: &[u8],
+    start_nonce: u64,
+) -> Result<bool, CoreError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => return Ok(false),
+        Err(err) if err.kind() == ErrorKind::NotFound => {}
+        Err(err) => return Err(err.into()),
+    }
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    let (temp_path, mut file) = create_private_temp_with_retry(path, start_nonce)?;
+    let owned = OwnedTempFile::new(temp_path.clone());
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    let link_result = std::fs::hard_link(&temp_path, path);
+    drop(owned);
+    match link_result {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == ErrorKind::AlreadyExists => Ok(false),
+        Err(err) => Err(err.into()),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LyricsEncoding {
+    Utf8 { bom: bool },
+    Utf16Le,
+    Utf16Be,
+    Gb18030,
+}
+
+fn decode_lyrics_bytes_with_encoding(bytes: &[u8]) -> (String, LyricsEncoding) {
+    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        return (
+            String::from_utf8_lossy(rest).into_owned(),
+            LyricsEncoding::Utf8 { bom: true },
+        );
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        return (
+            encoding_rs::UTF_16LE
+                .decode_without_bom_handling(rest)
+                .0
+                .into_owned(),
+            LyricsEncoding::Utf16Le,
+        );
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        return (
+            encoding_rs::UTF_16BE
+                .decode_without_bom_handling(rest)
+                .0
+                .into_owned(),
+            LyricsEncoding::Utf16Be,
+        );
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(text) => (text.to_string(), LyricsEncoding::Utf8 { bom: false }),
+        Err(_) => (
+            encoding_rs::GB18030
+                .decode_without_bom_handling(bytes)
+                .0
+                .into_owned(),
+            LyricsEncoding::Gb18030,
+        ),
+    }
+}
+
+fn encode_lyrics_bytes(text: &str, encoding: LyricsEncoding) -> Result<Vec<u8>, CoreError> {
+    match encoding {
+        LyricsEncoding::Utf8 { bom } => {
+            let mut out = Vec::with_capacity(text.len() + if bom { 3 } else { 0 });
+            if bom {
+                out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+            }
+            out.extend_from_slice(text.as_bytes());
+            Ok(out)
+        }
+        LyricsEncoding::Utf16Le => {
+            let mut out = Vec::with_capacity(2 + text.len() * 2);
+            out.extend_from_slice(&[0xFF, 0xFE]);
+            for unit in text.encode_utf16() {
+                out.extend_from_slice(&unit.to_le_bytes());
+            }
+            Ok(out)
+        }
+        LyricsEncoding::Utf16Be => {
+            let mut out = Vec::with_capacity(2 + text.len() * 2);
+            out.extend_from_slice(&[0xFE, 0xFF]);
+            for unit in text.encode_utf16() {
+                out.extend_from_slice(&unit.to_be_bytes());
+            }
+            Ok(out)
+        }
+        LyricsEncoding::Gb18030 => {
+            let (encoded, _, had_errors) = encoding_rs::GB18030.encode(text);
+            if had_errors {
+                return Err(CoreError::InvalidInput(
+                    "updated lyrics contain characters that GB18030 cannot encode".to_string(),
+                ));
+            }
+            Ok(encoded.into_owned())
+        }
+    }
 }
 
 /// Decode raw lyric bytes, handling UTF-8 BOM, UTF-16 LE/BE BOM, strict UTF-8
 /// and a GB18030 (superset of GBK/GB2312) fallback for Chinese files.
 pub fn decode_lyrics_bytes(bytes: &[u8]) -> String {
-    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
-        return String::from_utf8_lossy(rest).into_owned();
-    }
-    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
-        return encoding_rs::UTF_16LE
-            .decode_without_bom_handling(rest)
-            .0
-            .into_owned();
-    }
-    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
-        return encoding_rs::UTF_16BE
-            .decode_without_bom_handling(rest)
-            .0
-            .into_owned();
-    }
-    match std::str::from_utf8(bytes) {
-        Ok(text) => text.to_string(),
-        Err(_) => encoding_rs::GB18030
-            .decode_without_bom_handling(bytes)
-            .0
-            .into_owned(),
-    }
+    decode_lyrics_bytes_with_encoding(bytes).0
 }
 
 fn parse_offset_tag(tag: &str) -> Option<f64> {
@@ -837,5 +1098,261 @@ mod tests {
         assert!((parsed.offset_secs - 0.5).abs() < 1e-9);
         assert_eq!(parsed.lines.len(), 1);
         assert_eq!(parsed.lines[0].time_secs, 1.0);
+    }
+
+    #[test]
+    fn update_offset_preserves_crlf_cr_and_trailing_newline() {
+        assert_eq!(
+            update_lrc_offset_tag("[offset:+100]\r\n[00:01.00]Line\r\n", 0.5),
+            "[offset:+500]\r\n[00:01.00]Line\r\n"
+        );
+        assert_eq!(
+            update_lrc_offset_tag("[00:01.00]Line\r[offset:+100]\r", -0.25),
+            "[00:01.00]Line\r[offset:-250]\r"
+        );
+        // A missing trailing newline stays missing.
+        assert_eq!(
+            update_lrc_offset_tag("[00:01.00]Line", 0.5),
+            "[offset:+500]\n[00:01.00]Line"
+        );
+        // Inserting into a CRLF document uses the detected CRLF ending.
+        assert_eq!(
+            update_lrc_offset_tag("[00:01.00]A\r\n[00:02.00]B\r\n", 0.0),
+            "[offset:0]\r\n[00:01.00]A\r\n[00:02.00]B\r\n"
+        );
+    }
+
+    #[test]
+    fn save_lrc_offset_preserves_original_encoding_and_bom() {
+        fn save_and_read(
+            raw_text: &str,
+            file_bytes: &[u8],
+            delta: f64,
+        ) -> (Vec<u8>, LyricsEncoding) {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("song.lrc");
+            std::fs::write(&path, file_bytes).unwrap();
+            let mut lyrics = parse_lrc(raw_text, LyricsSource::SidecarFile).unwrap();
+            lyrics.source_path = Some(path.clone());
+            lyrics.adjust_offset(delta);
+            lyrics.save_lrc_offset().unwrap();
+            let bytes = std::fs::read(&path).unwrap();
+            let (_, encoding) = decode_lyrics_bytes_with_encoding(&bytes);
+            (bytes, encoding)
+        }
+
+        let raw = "[offset:+100]\n[00:01.00]Line\n";
+        let expected = update_lrc_offset_tag(raw, 0.6);
+
+        let mut utf8_bom = vec![0xEF, 0xBB, 0xBF];
+        utf8_bom.extend_from_slice(raw.as_bytes());
+        let (saved, encoding) = save_and_read(raw, &utf8_bom, 0.5);
+        assert_eq!(encoding, LyricsEncoding::Utf8 { bom: true });
+        assert!(saved.starts_with(&[0xEF, 0xBB, 0xBF]));
+        assert_eq!(&saved[3..], expected.as_bytes());
+
+        let (saved, encoding) = save_and_read(raw, raw.as_bytes(), 0.5);
+        assert_eq!(encoding, LyricsEncoding::Utf8 { bom: false });
+        assert_eq!(saved, expected.as_bytes());
+
+        let mut utf16_le = vec![0xFF, 0xFE];
+        for unit in raw.encode_utf16() {
+            utf16_le.extend_from_slice(&unit.to_le_bytes());
+        }
+        let (saved, encoding) = save_and_read(raw, &utf16_le, 0.5);
+        assert_eq!(encoding, LyricsEncoding::Utf16Le);
+        assert!(saved.starts_with(&[0xFF, 0xFE]));
+        assert_eq!(decode_lyrics_bytes(&saved), expected);
+
+        let mut utf16_be = vec![0xFE, 0xFF];
+        for unit in raw.encode_utf16() {
+            utf16_be.extend_from_slice(&unit.to_be_bytes());
+        }
+        let (saved, encoding) = save_and_read(raw, &utf16_be, 0.5);
+        assert_eq!(encoding, LyricsEncoding::Utf16Be);
+        assert!(saved.starts_with(&[0xFE, 0xFF]));
+        assert_eq!(decode_lyrics_bytes(&saved), expected);
+
+        let raw_cjk = "[offset:+100]\n[00:01.00]你好\n";
+        let expected_cjk = update_lrc_offset_tag(raw_cjk, 0.6);
+        let (gbk_bytes, _, had_errors) = encoding_rs::GB18030.encode(raw_cjk);
+        assert!(!had_errors);
+        let (saved, encoding) = save_and_read(raw_cjk, &gbk_bytes, 0.5);
+        assert_eq!(encoding, LyricsEncoding::Gb18030);
+        assert!(std::str::from_utf8(&saved).is_err());
+        assert_eq!(decode_lyrics_bytes(&saved), expected_cjk);
+    }
+
+    #[test]
+    fn write_atomic_retries_collisions_and_preserves_foreign_temp_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("song.lrc");
+        std::fs::write(&path, b"original").unwrap();
+        let start_nonce = 4242u64;
+        let first = temp_file_path(&path, start_nonce);
+        let second = temp_file_path(&path, start_nonce + 1);
+        std::fs::write(&first, b"foreign-1").unwrap();
+        std::fs::write(&second, b"foreign-2").unwrap();
+
+        write_atomic_with_nonce(&path, b"updated", start_nonce).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"updated");
+        assert_eq!(std::fs::read(&first).unwrap(), b"foreign-1");
+        assert_eq!(std::fs::read(&second).unwrap(), b"foreign-2");
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .map(|entry| entry.path())
+            .collect();
+        assert_eq!(leftovers.len(), 2, "{leftovers:?}");
+    }
+
+    #[test]
+    fn write_atomic_concurrent_same_target_leaves_no_temps() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("song.lrc");
+        let handles: Vec<_> = (0..8)
+            .map(|index| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    let content = format!("[00:0{index}.00]line {index}\n");
+                    write_atomic(&path, content.as_bytes()).unwrap();
+                    content
+                })
+            })
+            .collect();
+        let contents: Vec<String> = handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            contents.contains(&saved),
+            "partial or corrupt write: {saved:?}"
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+
+    #[test]
+    fn no_clobber_publish_is_exclusive_and_symlink_safe() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("track.lrc");
+        assert!(write_atomic_no_clobber(&path, b"first").unwrap());
+        assert!(!write_atomic_no_clobber(&path, b"second").unwrap());
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+
+        let race_path = dir.path().join("race.lrc");
+        let handles: Vec<_> = (0..8)
+            .map(|index| {
+                let race_path = race_path.clone();
+                std::thread::spawn(move || {
+                    write_atomic_no_clobber(&race_path, format!("winner-{index}").as_bytes())
+                        .unwrap()
+                })
+            })
+            .collect();
+        let winners: Vec<bool> = handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect();
+        assert_eq!(winners.iter().filter(|won| **won).count(), 1);
+        let published = std::fs::read_to_string(&race_path).unwrap();
+        assert!(published.starts_with("winner-"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let real = dir.path().join("real.lrc");
+            std::fs::write(&real, b"real").unwrap();
+            let link = dir.path().join("link.lrc");
+            symlink(&real, &link).unwrap();
+            assert!(!write_atomic_no_clobber(&link, b"hostile").unwrap());
+            assert_eq!(std::fs::read(&real).unwrap(), b"real");
+            assert!(
+                std::fs::symlink_metadata(&link)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
+        }
+
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn write_atomic_refuses_symlink_readonly_and_nonregular_targets() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real.lrc");
+        std::fs::write(&real, b"real").unwrap();
+        let link = dir.path().join("link.lrc");
+        symlink(&real, &link).unwrap();
+        let err = write_atomic(&link, b"hostile").unwrap_err();
+        assert!(matches!(err, CoreError::InvalidInput(_)));
+        assert_eq!(std::fs::read(&real).unwrap(), b"real");
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+
+        let missing = dir.path().join("missing.lrc");
+        let dangling = dir.path().join("dangling.lrc");
+        symlink(&missing, &dangling).unwrap();
+        let err = write_atomic(&dangling, b"hostile").unwrap_err();
+        assert!(matches!(err, CoreError::InvalidInput(_)));
+        assert!(!missing.exists());
+        assert!(
+            std::fs::symlink_metadata(&dangling)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+
+        let readonly = dir.path().join("readonly.lrc");
+        std::fs::write(&readonly, b"keep").unwrap();
+        std::fs::set_permissions(&readonly, std::fs::Permissions::from_mode(0o444)).unwrap();
+        let err = write_atomic(&readonly, b"hostile").unwrap_err();
+        assert!(matches!(err, CoreError::InvalidInput(_)));
+        assert_eq!(std::fs::read(&readonly).unwrap(), b"keep");
+
+        let directory = dir.path().join("directory.lrc");
+        std::fs::create_dir(&directory).unwrap();
+        let err = write_atomic(&directory, b"hostile").unwrap_err();
+        assert!(matches!(err, CoreError::InvalidInput(_)));
+        assert!(directory.is_dir());
+
+        let fresh = dir.path().join("fresh.lrc");
+        write_atomic(&fresh, b"fresh").unwrap();
+        let mode = std::fs::metadata(&fresh).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+
+        let existing = dir.path().join("existing.lrc");
+        std::fs::write(&existing, b"old").unwrap();
+        std::fs::set_permissions(&existing, std::fs::Permissions::from_mode(0o640)).unwrap();
+        write_atomic(&existing, b"new").unwrap();
+        assert_eq!(std::fs::read(&existing).unwrap(), b"new");
+        let mode = std::fs::metadata(&existing).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o640);
+
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
     }
 }

@@ -100,6 +100,7 @@ impl SubtitleDocument {
     /// Detect the format from the extension (falling back to content sniffing)
     /// and parse a subtitle file using an optional encoding override.
     pub fn from_path(path: &Path, encoding_override: Option<&str>) -> Result<Self, CoreError> {
+        validate_encoding_override_label(encoding_override)?;
         let bytes = std::fs::read(path)?;
         let content = decode_subtitle_bytes(&bytes, encoding_override);
         let format = SubtitleFormat::from_path(path)
@@ -261,10 +262,25 @@ fn decode_subtitle_bytes_with_encoding(
         .unwrap_or((UTF_8, String::new()))
 }
 
+fn validate_encoding_override_label(encoding_override: Option<&str>) -> Result<(), CoreError> {
+    let Some(raw) = encoding_override else {
+        return Ok(());
+    };
+    let label = normalize_codepage(raw);
+    if label == SUBTITLE_CODEPAGE_AUTO || encoding_for_label(&label).is_some() {
+        Ok(())
+    } else {
+        Err(CoreError::InvalidInput(format!(
+            "unsupported subtitle encoding label: {raw}"
+        )))
+    }
+}
+
 fn decode_subtitle_bytes_checked(
     bytes: &[u8],
     encoding_override: Option<&str>,
 ) -> Result<(&'static Encoding, String), CoreError> {
+    validate_encoding_override_label(encoding_override)?;
     let label = encoding_override
         .map(normalize_codepage)
         .unwrap_or_else(|| SUBTITLE_CODEPAGE_AUTO.to_string());
@@ -531,6 +547,19 @@ fn strip_vtt_markup(line: &str) -> String {
         .replace("&amp;", "&")
 }
 
+fn is_vtt_keyword_line(line: &str, keyword: &str) -> bool {
+    let trimmed = line.trim_start_matches('\u{feff}').trim_start();
+    trimmed
+        .strip_prefix(keyword)
+        .is_some_and(|rest| rest.is_empty() || rest.chars().next().is_some_and(char::is_whitespace))
+}
+
+fn is_vtt_metadata_block_header(line: &str) -> bool {
+    is_vtt_keyword_line(line, "NOTE")
+        || is_vtt_keyword_line(line, "STYLE")
+        || is_vtt_keyword_line(line, "REGION")
+}
+
 /// Parse a WebVTT (`.vtt`) document.
 pub fn parse_vtt(content: &str) -> Vec<SubtitleCue> {
     let normalized = normalize_newlines(content);
@@ -538,7 +567,7 @@ pub fn parse_vtt(content: &str) -> Vec<SubtitleCue> {
     let mut cues = Vec::new();
     let mut index = 0usize;
     if let Some(first) = lines.first()
-        && first.trim_start().starts_with("WEBVTT")
+        && is_vtt_keyword_line(first, "WEBVTT")
     {
         index = 1;
     }
@@ -550,10 +579,7 @@ pub fn parse_vtt(content: &str) -> Vec<SubtitleCue> {
             break;
         }
         let trimmed = lines[index].trim();
-        if trimmed.starts_with("NOTE")
-            || trimmed.starts_with("STYLE")
-            || trimmed.starts_with("REGION")
-        {
+        if is_vtt_metadata_block_header(trimmed) {
             while index < lines.len() && !lines[index].trim().is_empty() {
                 index += 1;
             }
@@ -792,17 +818,25 @@ fn shift_srt_line_if_timing(
         *cue_index_line = false;
         return body.to_string();
     }
-    let is_timing = parse_timing_line(body, false).is_some();
+    let (bom, content) = match body.strip_prefix('\u{feff}') {
+        Some(rest) => ("\u{feff}", rest),
+        None => ("", body),
+    };
+    let is_timing = parse_timing_line(content, false).is_some();
     let should_shift = if *block_line == 0 {
-        *cue_index_line = !is_timing && is_srt_cue_index_line(body);
+        *cue_index_line = !is_timing && is_srt_cue_index_line(content);
         is_timing
     } else {
         *block_line == 1 && *cue_index_line && is_timing
     };
     *block_line += 1;
-    if should_shift && let Some(shifted) = shift_srt_timing_line(body, delta_secs) {
+    if should_shift && let Some(shifted) = shift_srt_timing_line(content, delta_secs) {
         *shifted_lines += 1;
-        shifted
+        if bom.is_empty() {
+            shifted
+        } else {
+            format!("{bom}{shifted}")
+        }
     } else {
         body.to_string()
     }
@@ -980,31 +1014,32 @@ fn shift_vtt_timestamps_counted(content: &str, delta_secs: f64) -> (String, usiz
     };
     let mut block_line = 0usize;
     let mut skip_block = false;
+    let mut timing_shifted = false;
     let mut shifted_lines = 0usize;
     let shifted = map_lines_preserving_endings(content, |body| {
         if body.trim().is_empty() {
             block_line = 0;
             skip_block = false;
+            timing_shifted = false;
             return body.to_string();
         }
         let line_index = block_line;
         block_line += 1;
         if line_index == 0 {
-            let trimmed = body.trim_start_matches('\u{feff}').trim_start();
-            if trimmed.starts_with("WEBVTT")
-                || trimmed.starts_with("NOTE")
-                || trimmed.starts_with("STYLE")
-                || trimmed.starts_with("REGION")
-            {
+            timing_shifted = false;
+            if is_vtt_keyword_line(body, "WEBVTT") || is_vtt_metadata_block_header(body) {
                 skip_block = true;
                 return body.to_string();
             }
+            skip_block = false;
         }
         if !skip_block
+            && !timing_shifted
             && line_index <= 1
             && body.contains("-->")
             && let Some(shifted_line) = shift_vtt_timing_line(body, delta)
         {
+            timing_shifted = true;
             shifted_lines += 1;
             return shifted_line;
         }
@@ -1658,6 +1693,66 @@ Hi\n",
             1.0,
         );
         assert_eq!(long, "WEBVTT\n\n00:01.500 --> 01:00:00.500\nHi\n");
+    }
+
+    #[test]
+    fn shift_vtt_only_shifts_first_valid_timing_line_per_cue() {
+        let content = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n00:00:05.000 --> 00:00:06.000\n\nid-1\n00:00:03.000 --> 00:00:04.000\n00:00:07.000 --> 00:00:08.000\ntail\n";
+        let (shifted, count) = shift_vtt_timestamps_counted(content, 1.0);
+        assert_eq!(count, 2);
+        assert_eq!(
+            shifted,
+            "WEBVTT\n\n00:02.000 --> 00:03.000\n00:00:05.000 --> 00:00:06.000\n\nid-1\n00:04.000 --> 00:05.000\n00:00:07.000 --> 00:00:08.000\ntail\n"
+        );
+    }
+
+    #[test]
+    fn vtt_keyword_blocks_require_boundaries_and_identifier_cues_are_shifted() {
+        let content = "WEBVTT\n\nNOTEWORTHY\n00:00:01.000 --> 00:00:02.000\nCue A\n\nSTYLE1\n00:00:03.000 --> 00:00:04.000\nCue B\n";
+        let cues = parse_vtt(content);
+        assert_eq!(cues.len(), 2);
+        assert_eq!(cues[0].text, "Cue A");
+        assert_eq!(cues[1].text, "Cue B");
+
+        let (shifted, count) = shift_vtt_timestamps_counted(content, 1.0);
+        assert_eq!(count, 2);
+        assert_eq!(
+            shifted,
+            "WEBVTT\n\nNOTEWORTHY\n00:02.000 --> 00:03.000\nCue A\n\nSTYLE1\n00:04.000 --> 00:05.000\nCue B\n"
+        );
+
+        // A cue identifier starting with WEBVTT is not the WEBVTT header.
+        let (header_boundary, count) =
+            shift_vtt_timestamps_counted("WEBVTTX\n00:00:01.000 --> 00:00:02.000\nHi\n", 1.0);
+        assert_eq!(count, 1);
+        assert_eq!(header_boundary, "WEBVTTX\n00:02.000 --> 00:03.000\nHi\n");
+    }
+
+    #[test]
+    fn shift_srt_handles_utf8_bom_without_cue_index_and_preserves_bom() {
+        let content = "\u{feff}00:00:01,000 --> 00:00:02,000\nLine\n";
+        let (shifted, count) = shift_srt_timestamps_counted(content, 1.0);
+        assert_eq!(count, 1);
+        assert_eq!(shifted, "\u{feff}00:00:02,000 --> 00:00:03,000\nLine\n");
+
+        let crlf = "\u{feff}00:00:01,000 --> 00:00:02,000\r\nLine\r\n";
+        assert_eq!(
+            shift_srt_timestamps(crlf, 0.5),
+            "\u{feff}00:00:01,500 --> 00:00:02,500\r\nLine\r\n"
+        );
+    }
+
+    #[test]
+    fn explicit_unknown_codepage_label_is_rejected_in_parse_and_writeback() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sub.srt");
+        std::fs::write(&path, SAMPLE_SRT).unwrap();
+        let parse_err = load_subtitle_file(&path, Some("not-a-codepage")).unwrap_err();
+        assert!(matches!(parse_err, CoreError::InvalidInput(_)));
+        let write_err =
+            save_shifted_srt_with_encoding(&path, 1.0, Some("not-a-codepage")).unwrap_err();
+        assert!(matches!(write_err, CoreError::InvalidInput(_)));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), SAMPLE_SRT);
     }
 
     #[test]
