@@ -1,6 +1,6 @@
 # Lumina Player
 
-[English](README.md) | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | 日本語
+[English](README.md) | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | 日本語 | [Русский](README.ru.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Español](README.es.md) | [한국어](README.ko.md) | [Português (Brasil)](README.pt-BR.md)
 
 **Rust**、**GPUI 0.3**、**libmpv** で構築された、高速でネイティブなクロスプラットフォームメディアプレーヤーです。
 
