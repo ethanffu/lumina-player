@@ -24,7 +24,7 @@ use lumina_core::PlaybackProfile;
 use lumina_core::{
     AccentColor, AppThemeMode, AudioChannelMix, AudioNormalization, ChapterSkipConfig, Config,
     CustomEqPreset, DeinterlaceMode, GaplessAudioMode, GlobalSearchHit, GlobalSearchKind,
-    HwDecMode, Language, MediaSource, NetworkConfig, PlaybackStatsSummary, RepeatMode,
+    HwDecMode, Language, MediaKind, MediaSource, NetworkConfig, PlaybackStatsSummary, RepeatMode,
     ReplayGainMode, ScreenshotFormat, ShaderPreset, SkipChapterMode, StreamQuality,
     ToneMappingMode, detect_ytdl_binary, discover_shader_files, format_duration,
     format_extra_mpv_options, format_speed, is_shader_path, parse_custom_headers,
@@ -53,6 +53,7 @@ mod settings_appearance;
 mod settings_audio;
 mod settings_network;
 mod settings_playback;
+mod settings_profiles;
 mod settings_shortcuts;
 mod settings_stats;
 mod settings_subtitles;
@@ -251,6 +252,7 @@ pub(crate) struct SettingsModal {
     // --- Profiles & Workflow ---
     pub auto_profiles_enabled: bool,
     pub profiles: Vec<PlaybackProfile>,
+    pub profile_editor: Option<settings_profiles::ProfileEditorDraft>,
     pub hold_space_2x: bool,
     pub hold_speed: f64,
     // --- Library Watch, Grid, Gestures & Tray ---
