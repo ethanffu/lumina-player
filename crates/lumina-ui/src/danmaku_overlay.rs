@@ -86,12 +86,24 @@ impl DanmakuOverlayState {
         self.layout_key = None;
     }
 
-    pub fn clear(&mut self) {
+    fn clear_comments(&mut self) {
         self.comments.clear();
         self.source_path = None;
-        self.media_source = None;
         self.manual = false;
         self.invalidate_layout();
+    }
+
+    pub fn clear(&mut self) {
+        self.clear_comments();
+        self.media_source = None;
+    }
+
+    /// A failed manual load that targeted a different source must not leave the
+    /// previous source's comments/layout over the new media.
+    fn apply_manual_load_failure(&mut self, source_changed: bool) {
+        if source_changed {
+            self.clear_comments();
+        }
     }
 
     pub fn set_comments(
@@ -132,6 +144,26 @@ impl DanmakuOverlayState {
             .map(|layout| layout.visible_at(position_secs))
             .unwrap_or_default()
     }
+}
+
+/// Bind the overlay to a manual danmaku target source. Switching to a different
+/// source key clears stale comments/layout and bumps the load token before the
+/// async read starts so late old-source results are rejected.
+fn prepare_manual_danmaku_load(
+    state: &mut DanmakuOverlayState,
+    load_token: &mut u64,
+    source: MediaSource,
+    key: String,
+) -> bool {
+    let source_changed = state.media_key.as_deref() != Some(key.as_str());
+    if source_changed {
+        state.clear();
+        *load_token = load_token.wrapping_add(1);
+    }
+    state.media_source = Some(source);
+    state.media_key = Some(key.clone());
+    state.auto_attempted_key = Some(key);
+    source_changed
 }
 
 impl PlayerView {
@@ -261,7 +293,7 @@ impl PlayerView {
             {
                 self.danmaku.auto_attempted_key = Some(key.clone());
                 if let Some(sidecar) = discover_sidecar_danmaku(local) {
-                    self.spawn_danmaku_load(sidecar, key.clone(), false, cx);
+                    self.spawn_danmaku_load(sidecar, key.clone(), false, false, cx);
                 }
             }
         } else if auto_discover && !self.danmaku.manual {
@@ -278,7 +310,7 @@ impl PlayerView {
             {
                 self.danmaku.auto_attempted_key = Some(key.clone());
                 if let Some(sidecar) = discover_sidecar_danmaku(&local) {
-                    self.spawn_danmaku_load(sidecar, key, false, cx);
+                    self.spawn_danmaku_load(sidecar, key, false, false, cx);
                 }
             }
         }
@@ -314,6 +346,7 @@ impl PlayerView {
         path: PathBuf,
         media_key: String,
         manual: bool,
+        source_changed: bool,
         cx: &mut Context<Self>,
     ) {
         let load_token = self.danmaku_load_token.wrapping_add(1);
@@ -349,6 +382,7 @@ impl PlayerView {
                         this.osd.show(message, Instant::now());
                     }
                     Err(err) => {
+                        this.danmaku.apply_manual_load_failure(source_changed);
                         let message = this.locale.fmt(Key::DanmakuLoadFailed, &[&err]);
                         this.osd.show(message, Instant::now());
                     }
@@ -379,10 +413,13 @@ impl PlayerView {
             let _ = self.apply_controller_events(events, cx);
         }
         let key = source.storage_uri();
-        self.danmaku.media_source = Some(source);
-        self.danmaku.media_key = Some(key.clone());
-        self.danmaku.auto_attempted_key = Some(key.clone());
-        self.spawn_danmaku_load(path, key, true, cx);
+        let source_changed = prepare_manual_danmaku_load(
+            &mut self.danmaku,
+            &mut self.danmaku_load_token,
+            source,
+            key.clone(),
+        );
+        self.spawn_danmaku_load(path, key, true, source_changed, cx);
     }
 
     pub(crate) fn load_danmaku_dialog(&mut self, cx: &mut Context<Self>) {
@@ -476,5 +513,99 @@ mod tests {
             "file:///a.mp4"
         ));
         assert!(!danmaku_load_result_is_current(2, 2, None, "file:///a.mp4"));
+    }
+
+    fn comment(text: &str) -> DanmakuComment {
+        DanmakuComment {
+            time_secs: 1.0,
+            mode: Default::default(),
+            font_size: 25.0,
+            color: 0xFF_FFFF,
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn manual_danmaku_source_change_clears_old_state_and_applies_new_comments() {
+        let mut state = DanmakuOverlayState::new();
+        let source_a = MediaSource::Uri("https://example.com/a.mp4".into());
+        let key_a = source_a.storage_uri();
+        state.media_source = Some(source_a);
+        state.set_comments(
+            vec![comment("old")],
+            Some(PathBuf::from("/danmaku/a.xml")),
+            Some(key_a),
+            true,
+        );
+        state.sync_layout(&DanmakuConfig::default(), 1280.0, 720.0);
+        assert!(state.layout.is_some());
+
+        let source_b = MediaSource::Uri("https://example.com/b.mp4".into());
+        let key_b = source_b.storage_uri();
+        let mut load_token = 7;
+        let source_changed = prepare_manual_danmaku_load(
+            &mut state,
+            &mut load_token,
+            source_b.clone(),
+            key_b.clone(),
+        );
+        assert!(source_changed);
+        assert_eq!(load_token, 8);
+        assert!(state.comments.is_empty());
+        assert!(state.layout.is_none());
+        assert_eq!(state.media_source, Some(source_b.clone()));
+        assert_eq!(state.media_key.as_deref(), Some(key_b.as_str()));
+
+        let new_path = PathBuf::from("/danmaku/b.xml");
+        state.set_comments(
+            vec![comment("new")],
+            Some(new_path.clone()),
+            Some(key_b.clone()),
+            true,
+        );
+        assert_eq!(state.comments.len(), 1);
+        assert_eq!(state.comments[0].text, "new");
+        assert_eq!(state.source_path, Some(new_path));
+        assert!(state.manual);
+        assert_eq!(state.media_source, Some(source_b));
+        assert_eq!(state.media_key.as_deref(), Some(key_b.as_str()));
+    }
+
+    #[test]
+    fn failed_manual_danmaku_load_for_different_source_clears_comments_and_layout() {
+        let mut state = DanmakuOverlayState::new();
+        let source_a = MediaSource::Uri("https://example.com/a.mp4".into());
+        let key_a = source_a.storage_uri();
+        state.media_source = Some(source_a);
+        state.set_comments(
+            vec![comment("old")],
+            Some(PathBuf::from("/danmaku/a.xml")),
+            Some(key_a),
+            true,
+        );
+        state.sync_layout(&DanmakuConfig::default(), 1280.0, 720.0);
+        assert!(state.layout.is_some());
+
+        let source_b = MediaSource::Uri("https://example.com/b.mp4".into());
+        let key_b = source_b.storage_uri();
+        let mut load_token = 11;
+        let source_changed =
+            prepare_manual_danmaku_load(&mut state, &mut load_token, source_b, key_b.clone());
+        assert!(source_changed);
+        // Even if stale comments were still present, a failed load for the
+        // changed source must drop them and the cached layout.
+        state.set_comments(
+            vec![comment("stale")],
+            Some(PathBuf::from("/danmaku/a.xml")),
+            Some(key_b.clone()),
+            false,
+        );
+        state.sync_layout(&DanmakuConfig::default(), 1280.0, 720.0);
+        assert!(state.layout.is_some());
+        state.apply_manual_load_failure(source_changed);
+        assert!(state.comments.is_empty());
+        assert!(state.source_path.is_none());
+        assert!(state.layout.is_none());
+        assert_eq!(state.media_key.as_deref(), Some(key_b.as_str()));
     }
 }
