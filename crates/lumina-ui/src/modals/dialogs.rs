@@ -607,6 +607,38 @@ fn open_url_resolver_is_current(active_modal_token: Option<u64>, request_token: 
     active_modal_token == Some(request_token)
 }
 
+fn open_url_resolver_generation_is_current(
+    active_generation: u64,
+    request_generation: u64,
+) -> bool {
+    active_generation == request_generation
+}
+
+fn invalidate_open_url_resolver_on_input_change(
+    resolve_generation: &mut u64,
+    resolving: &mut bool,
+) {
+    *resolve_generation = resolve_generation.wrapping_add(1);
+    *resolving = false;
+}
+
+fn update_open_url_quality_draft(draft: &mut StreamQuality, selected: StreamQuality) {
+    *draft = selected;
+}
+
+/// Persist the modal's selected quality through the validated network config path.
+fn commit_open_url_quality(
+    controller: &mut lumina_core::state::PlaybackController,
+    quality: StreamQuality,
+) -> Result<(), lumina_core::CoreError> {
+    let mut network = controller.config().network.clone();
+    if network.ytdl_quality == quality {
+        return Ok(());
+    }
+    network.ytdl_quality = quality;
+    controller.update_network_config(network).map(|_| ())
+}
+
 pub(crate) fn render_open_url(
     view: &PlayerView,
     modal: &OpenUrlModal,
@@ -632,9 +664,8 @@ pub(crate) fn render_open_url(
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 if let Some(Modal::OpenUrl(modal)) = &mut this.modal {
-                    modal.quality = quality;
+                    update_open_url_quality_draft(&mut modal.quality, quality);
                 }
-                this.apply_open_url_quality(quality);
                 cx.notify();
             }))
         })
@@ -1677,11 +1708,23 @@ pub(crate) fn render_bookmark_label(
 }
 
 impl PlayerView {
-    fn apply_open_url_quality(&mut self, quality: StreamQuality) {
-        let mut network = self.controller.config().network.clone();
-        if network.ytdl_quality != quality {
-            network.ytdl_quality = quality;
-            let _ = self.controller.update_network_config(network);
+    fn try_commit_open_url_quality(
+        &mut self,
+        quality: StreamQuality,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match commit_open_url_quality(&mut self.controller, quality) {
+            Ok(()) => true,
+            Err(err) => {
+                self.osd.show(
+                    self.locale
+                        .fmt(Key::FailedSaveSettings, &[&err.to_string()]),
+                    Instant::now(),
+                );
+                self.controls_visible = true;
+                cx.notify();
+                false
+            }
         }
     }
 
@@ -1698,7 +1741,15 @@ impl PlayerView {
                 InputEvent::PressEnter { .. } => {
                     this.submit_open_url(false, window, cx);
                 }
-                InputEvent::Change => cx.notify(),
+                InputEvent::Change => {
+                    if let Some(Modal::OpenUrl(modal)) = &mut this.modal {
+                        invalidate_open_url_resolver_on_input_change(
+                            &mut modal.resolve_generation,
+                            &mut modal.resolving,
+                        );
+                    }
+                    cx.notify();
+                }
                 _ => {}
             },
         );
@@ -1710,6 +1761,7 @@ impl PlayerView {
             quality,
             resolving: false,
             token: self.open_url_modal_token,
+            resolve_generation: 0,
             ytdl_binary,
             _subscription: subscription,
         }));
@@ -2112,13 +2164,15 @@ impl PlayerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let value = match self.modal.as_ref() {
-            Some(Modal::OpenUrl(modal)) => modal.input.read(cx).value().trim().to_string(),
+        let (value, quality) = match self.modal.as_ref() {
+            Some(Modal::OpenUrl(modal)) => (
+                modal.input.read(cx).value().trim().to_string(),
+                modal.quality,
+            ),
             _ => return,
         };
-        if let Some(Modal::OpenUrl(modal)) = self.modal.as_ref() {
-            let quality = modal.quality;
-            self.apply_open_url_quality(quality);
+        if !self.try_commit_open_url_quality(quality, cx) {
+            return;
         }
         self.close_modal(window, cx);
         let events = self.controller.open_url(&value, enqueue);
@@ -2131,22 +2185,21 @@ impl PlayerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (url, quality, modal_token, already_resolving, ytdl_binary) = match self.modal.as_ref()
-        {
-            Some(Modal::OpenUrl(modal)) => (
-                modal.input.read(cx).value().trim().to_string(),
-                modal.quality,
-                modal.token,
-                modal.resolving,
-                modal.ytdl_binary.clone(),
-            ),
-            _ => return,
-        };
+        let (url, quality, modal_token, resolve_generation, already_resolving, ytdl_binary) =
+            match self.modal.as_ref() {
+                Some(Modal::OpenUrl(modal)) => (
+                    modal.input.read(cx).value().trim().to_string(),
+                    modal.quality,
+                    modal.token,
+                    modal.resolve_generation,
+                    modal.resolving,
+                    modal.ytdl_binary.clone(),
+                ),
+                _ => return,
+            };
         if url.is_empty() || already_resolving {
             return;
         }
-        self.apply_open_url_quality(quality);
-        let network = self.controller.config().network.clone();
         let Some(binary) = ytdl_binary else {
             self.osd.show(
                 i18n::translate(self.locale, Key::SettingsYtdlNotFound),
@@ -2155,6 +2208,10 @@ impl PlayerView {
             cx.notify();
             return;
         };
+        if !self.try_commit_open_url_quality(quality, cx) {
+            return;
+        }
+        let network = self.controller.config().network.clone();
         if let Some(Modal::OpenUrl(modal)) = self.modal.as_mut() {
             modal.resolving = true;
         }
@@ -2166,12 +2223,22 @@ impl PlayerView {
                 .spawn(async move { resolve_ytdl_playlist(&binary, &url, &network) })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
-                let active_token = match &this.modal {
-                    Some(Modal::OpenUrl(modal)) => Some(modal.token),
-                    _ => None,
+                let (active_token, active_generation) = match &this.modal {
+                    Some(Modal::OpenUrl(modal)) => (Some(modal.token), modal.resolve_generation),
+                    _ => (None, 0),
                 };
-                if !open_url_resolver_is_current(active_token, modal_token) {
-                    tracing::debug!(modal_token, "discarding stale yt-dlp resolver result");
+                if !open_url_resolver_is_current(active_token, modal_token)
+                    || !open_url_resolver_generation_is_current(
+                        active_generation,
+                        resolve_generation,
+                    )
+                {
+                    tracing::debug!(
+                        modal_token,
+                        resolve_generation,
+                        active_generation,
+                        "discarding stale yt-dlp resolver result"
+                    );
                     return;
                 }
                 if let Some(Modal::OpenUrl(modal)) = this.modal.as_mut() {
@@ -2538,6 +2605,151 @@ mod tests {
         assert!(open_url_resolver_is_current(Some(7), 7));
         assert!(!open_url_resolver_is_current(None, 7));
         assert!(!open_url_resolver_is_current(Some(8), 7));
+    }
+
+    #[test]
+    fn stale_open_url_resolver_is_rejected_after_url_edit() {
+        let mut resolve_generation = 4u64;
+        let mut resolving = true;
+        let request_generation = resolve_generation;
+        assert!(open_url_resolver_is_current(Some(7), 7));
+        assert!(open_url_resolver_generation_is_current(
+            resolve_generation,
+            request_generation
+        ));
+
+        invalidate_open_url_resolver_on_input_change(&mut resolve_generation, &mut resolving);
+        assert!(!resolving, "editing the URL must re-enable the UI");
+        assert!(
+            !open_url_resolver_generation_is_current(resolve_generation, request_generation),
+            "late resolver result for the previous URL must be discarded"
+        );
+
+        let request_generation = resolve_generation;
+        assert!(open_url_resolver_generation_is_current(
+            resolve_generation,
+            request_generation
+        ));
+    }
+
+    struct OpenUrlTestBackend {
+        commands: crossbeam_channel::Sender<lumina_core::PlaybackCommand>,
+        events: crossbeam_channel::Receiver<lumina_core::PlaybackEvent>,
+    }
+
+    impl lumina_core::PlaybackBackend for OpenUrlTestBackend {
+        fn send_command(
+            &self,
+            cmd: lumina_core::PlaybackCommand,
+        ) -> Result<(), lumina_core::CoreError> {
+            self.commands
+                .send(cmd)
+                .map_err(|err| lumina_core::CoreError::Backend(err.to_string()))
+        }
+
+        fn subscribe_events(&self) -> crossbeam_channel::Receiver<lumina_core::PlaybackEvent> {
+            self.events.clone()
+        }
+
+        fn shutdown(&self) {}
+    }
+
+    fn open_url_test_controller(
+        config: Config,
+        config_path: std::path::PathBuf,
+    ) -> (
+        lumina_core::PlaybackController,
+        crossbeam_channel::Receiver<lumina_core::PlaybackCommand>,
+    ) {
+        let db = lumina_core::LibraryDb::open_in_memory().unwrap();
+        let (command_tx, commands) = crossbeam_channel::unbounded();
+        let (_event_tx, events) = crossbeam_channel::unbounded();
+        let backend = std::sync::Arc::new(OpenUrlTestBackend {
+            commands: command_tx,
+            events,
+        });
+        let controller =
+            lumina_core::PlaybackController::new(backend, db, config).with_config_path(config_path);
+        (controller, commands)
+    }
+
+    fn open_url_test_dir(label: &str) -> std::path::PathBuf {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "lumina-open-url-{label}-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn open_url_quality_draft_waits_for_confirm_before_persisting() {
+        let dir = open_url_test_dir("quality");
+        let config_path = dir.join("config.toml");
+        let initial = Config::default();
+        let initial_quality = initial.network.ytdl_quality;
+        let selected = StreamQuality::ALL
+            .into_iter()
+            .find(|quality| *quality != initial_quality)
+            .expect("expected another stream quality");
+        initial.save_to(&config_path).unwrap();
+        let (mut controller, commands) = open_url_test_controller(initial, config_path.clone());
+
+        // Opening the modal seeds a draft; clicking a quality chip only updates
+        // the draft, so cancel/close leaves config and playback untouched.
+        let mut draft = controller.config().network.ytdl_quality;
+        update_open_url_quality_draft(&mut draft, selected);
+        assert_eq!(draft, selected);
+        assert_eq!(controller.config().network.ytdl_quality, initial_quality);
+        assert!(commands.try_recv().is_err());
+        assert_eq!(
+            Config::load_from(&config_path)
+                .unwrap()
+                .network
+                .ytdl_quality,
+            initial_quality
+        );
+
+        // Confirming persists the draft through the validated config path and
+        // updates the backend.
+        commit_open_url_quality(&mut controller, draft).unwrap();
+        assert_eq!(controller.config().network.ytdl_quality, selected);
+        assert_eq!(
+            Config::load_from(&config_path)
+                .unwrap()
+                .network
+                .ytdl_quality,
+            selected
+        );
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(lumina_core::PlaybackCommand::UpdateNetworkConfig(network))
+                if network.ytdl_quality == selected
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_url_quality_commit_surfaces_config_save_errors() {
+        let dir = open_url_test_dir("quality-error");
+        let initial = Config::default();
+        let initial_quality = initial.network.ytdl_quality;
+        let selected = StreamQuality::ALL
+            .into_iter()
+            .find(|quality| *quality != initial_quality)
+            .expect("expected another stream quality");
+        // Pointing at an existing directory forces the atomic save to fail.
+        let (mut controller, commands) = open_url_test_controller(initial, dir.clone());
+
+        let err = commit_open_url_quality(&mut controller, selected).unwrap_err();
+        assert!(!err.to_string().trim().is_empty());
+        assert_eq!(controller.config().network.ytdl_quality, initial_quality);
+        assert!(commands.try_recv().is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
