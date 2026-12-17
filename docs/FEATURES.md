@@ -63,7 +63,8 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
 - **Timestamp bookmarks**: SQLite-persisted per-media bookmarks (current schema v9, migrated additively from v1), amber
   markers on the seek bar, `Ctrl+D` quick add (auto-labelled from the active chapter), a `K`
   Bookmarks menu with jump/rename/delete and scrollable list, plus a label-rename modal.
-  Bookmarks export to Anki TSV (`Front` / `Back` / `Tags`), RFC 4180 CSV and Markdown from the
+  Bookmarks export to Anki TSV (`Front` / `Back` / `Tags`, with `#separator`, `#html` and `#columns`
+  directives), RFC 4180 CSV and Markdown from the
   Bookmarks menu and command palette with atomic temp-file replacement and localized native
   dialog titles/filters plus OSD feedback.
 - **Stage context menu**: right-clicking the video or audio stage opens an IINA-style floating
