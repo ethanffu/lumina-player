@@ -2640,11 +2640,29 @@ mod tests {
             assert!(!zh.trim().is_empty());
             assert_ne!(en, zh);
         }
+        for scope in lumina_core::SmartPlaylistFolderScope::ALL {
+            let en = i18n::smart_playlist_folder_scope_label(Locale::En, scope);
+            let zh = i18n::smart_playlist_folder_scope_label(Locale::ZhCn, scope);
+            assert!(!en.trim().is_empty());
+            assert!(!zh.trim().is_empty());
+            assert_ne!(en, zh);
+        }
         for key in [
             Key::SmartPlaylistNew,
             Key::SmartPlaylistEditTitle,
             Key::SmartPlaylistNamePlaceholder,
             Key::SmartPlaylistQueryLabel,
+            Key::SmartPlaylistExcludedTagsLabel,
+            Key::SmartPlaylistExcludedTagsPlaceholder,
+            Key::SmartPlaylistTagMatchLabel,
+            Key::SmartPlaylistTagMatchAll,
+            Key::SmartPlaylistTagMatchAny,
+            Key::SmartPlaylistFolderScopeLabel,
+            Key::SmartPlaylistFolderScopeHint,
+            Key::SmartPlaylistFolderAny,
+            Key::SmartPlaylistFolderAll,
+            Key::SmartPlaylistFoldersClear,
+            Key::SmartPlaylistFolderMissingHint,
         ] {
             let en = i18n::translate(Locale::En, key);
             let zh = i18n::translate(Locale::ZhCn, key);

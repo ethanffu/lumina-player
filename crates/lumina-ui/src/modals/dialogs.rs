@@ -2,8 +2,8 @@ use super::*;
 
 use lumina_core::{
     CUSTOM_SMART_PLAYLIST_MAX_LIMIT, CUSTOM_SMART_PLAYLIST_MIN_LIMIT, CustomSmartPlaylist,
-    CustomSmartPlaylistDraft, SmartPlaylistMediaKind, SmartPlaylistResume, SmartPlaylistSort,
-    SmartPlaylistWatched, normalize_media_tag,
+    CustomSmartPlaylistDraft, SmartPlaylistFolderScope, SmartPlaylistMediaKind,
+    SmartPlaylistResume, SmartPlaylistSort, SmartPlaylistWatched, normalize_media_tag_list,
 };
 
 /// Format a byte count as a compact human-readable file size.
@@ -894,6 +894,8 @@ pub(crate) struct CustomSmartPlaylistFormValues<'a> {
     pub name: &'a str,
     pub query: &'a str,
     pub tag: &'a str,
+    pub excluded_tags: &'a str,
+    pub require_all_tags: bool,
     pub media_kind: SmartPlaylistMediaKind,
     pub watched: SmartPlaylistWatched,
     pub resume: SmartPlaylistResume,
@@ -903,6 +905,8 @@ pub(crate) struct CustomSmartPlaylistFormValues<'a> {
     pub max_duration_secs: &'a str,
     pub added_within_days: &'a str,
     pub limit: &'a str,
+    pub folder_ids: &'a [i64],
+    pub folder_scope: SmartPlaylistFolderScope,
 }
 
 fn parse_optional_u32(
@@ -957,11 +961,17 @@ pub(crate) fn build_custom_smart_playlist_draft(
     if added_within_days == Some(0) {
         return Err(CustomSmartPlaylistFormError::InvalidAddedWithin);
     }
+    let mut folder_ids = values.folder_ids.to_vec();
+    folder_ids.retain(|id| *id > 0);
+    folder_ids.sort_unstable();
+    folder_ids.dedup();
     Ok(CustomSmartPlaylistDraft {
         name: name.to_string(),
         media_kind: values.media_kind,
         query: values.query.trim().to_string(),
-        tag: normalize_media_tag(values.tag),
+        tag: normalize_media_tag_list(values.tag),
+        excluded_tags: normalize_media_tag_list(values.excluded_tags),
+        require_all_tags: values.require_all_tags,
         watched: values.watched,
         resume: values.resume,
         min_play_count,
@@ -970,6 +980,8 @@ pub(crate) fn build_custom_smart_playlist_draft(
         added_within_days,
         sort: values.sort,
         limit,
+        folder_ids,
+        folder_scope: values.folder_scope,
     })
 }
 
@@ -1121,6 +1133,92 @@ pub(crate) fn render_custom_smart_playlist(
             }))
         })
         .collect::<Vec<_>>();
+    let tag_mode_buttons = [
+        (true, Key::SmartPlaylistTagMatchAll),
+        (false, Key::SmartPlaylistTagMatchAny),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, (require_all, key))| {
+        let selected = modal.require_all_tags == require_all;
+        choice_button(
+            ("smart-playlist-tag-mode", index),
+            i18n::translate(locale, key),
+            selected,
+            palette,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            if let Some(Modal::CustomSmartPlaylist(modal)) = &mut this.modal {
+                modal.require_all_tags = require_all;
+                modal.preview = None;
+            }
+            cx.notify();
+        }))
+    })
+    .collect::<Vec<_>>();
+    let folder_buttons = modal
+        .folders
+        .available
+        .iter()
+        .enumerate()
+        .map(|(index, folder)| {
+            let folder_id = folder.id;
+            let selected = modal.folders.selected_ids.contains(&folder_id);
+            let label = folder.path.clone();
+            choice_button(("smart-playlist-folder", index), label, selected, palette).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    if let Some(Modal::CustomSmartPlaylist(modal)) = &mut this.modal {
+                        if let Some(position) = modal
+                            .folders
+                            .selected_ids
+                            .iter()
+                            .position(|id| *id == folder_id)
+                        {
+                            modal.folders.selected_ids.remove(position);
+                        } else {
+                            modal.folders.selected_ids.push(folder_id);
+                            modal.folders.selected_ids.sort_unstable();
+                            modal.folders.selected_ids.dedup();
+                        }
+                        modal.preview = None;
+                    }
+                    cx.notify();
+                }),
+            )
+        })
+        .collect::<Vec<_>>();
+    let folder_scope_buttons = SmartPlaylistFolderScope::ALL
+        .into_iter()
+        .enumerate()
+        .map(|(index, scope)| {
+            let selected = modal.folder_scope == scope;
+            choice_button(
+                ("smart-playlist-folder-scope", index),
+                i18n::smart_playlist_folder_scope_label(locale, scope),
+                selected,
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                if let Some(Modal::CustomSmartPlaylist(modal)) = &mut this.modal {
+                    modal.folder_scope = scope;
+                    modal.preview = None;
+                }
+                cx.notify();
+            }))
+        })
+        .collect::<Vec<_>>();
+    let has_selected_folders = !modal.folders.selected_ids.is_empty();
+    let has_missing_folders = modal.folders.selected_ids.iter().any(|id| {
+        !modal
+            .folders
+            .available
+            .iter()
+            .any(|folder| folder.id == *id)
+    });
+    let folders_empty = modal.folders.available.is_empty();
 
     let mut body = div()
         .id("custom-smart-playlist-form")
@@ -1168,13 +1266,110 @@ pub(crate) fn render_custom_smart_playlist(
                         .flex_1()
                         .min_w(px(0.))
                         .child(smart_playlist_form_field(
-                            i18n::translate(locale, Key::SmartPlaylistAddedWithinLabel),
-                            Input::new(&modal.added_within_input)
+                            i18n::translate(locale, Key::SmartPlaylistExcludedTagsLabel),
+                            Input::new(&modal.excluded_tags_input)
                                 .w_full()
                                 .cleanable(true)
                                 .into_any_element(),
                         )),
                 ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(TEXT_MUTED)
+                        .child(i18n::translate(locale, Key::SmartPlaylistTagMatchLabel)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(6.))
+                        .children(tag_mode_buttons),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(TEXT_MUTED)
+                        .child(i18n::translate(locale, Key::SmartPlaylistFolderScopeLabel)),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(TEXT_MUTED)
+                        .child(i18n::translate(locale, Key::SmartPlaylistFolderScopeHint)),
+                )
+                .when(folders_empty, |el| {
+                    el.child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(TEXT_MUTED)
+                            .child(i18n::translate(locale, Key::LibraryNoFolders)),
+                    )
+                })
+                .when(!folders_empty, |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap(px(6.))
+                            .children(folder_buttons),
+                    )
+                })
+                .when(has_missing_folders, |el| {
+                    el.child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(TEXT_MUTED)
+                            .child(i18n::translate(locale, Key::SmartPlaylistFolderMissingHint)),
+                    )
+                })
+                .when(has_selected_folders, |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(6.))
+                            .children(folder_scope_buttons)
+                            .child(
+                                choice_button(
+                                    "smart-playlist-folders-clear",
+                                    i18n::translate(locale, Key::SmartPlaylistFoldersClear),
+                                    false,
+                                    palette,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        if let Some(Modal::CustomSmartPlaylist(modal)) =
+                                            &mut this.modal
+                                        {
+                                            modal.folders.selected_ids.clear();
+                                            modal.preview = None;
+                                        }
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    )
+                }),
         )
         .child(
             div()
@@ -1276,6 +1471,18 @@ pub(crate) fn render_custom_smart_playlist(
                         .child(smart_playlist_form_field(
                             i18n::translate(locale, Key::SmartPlaylistMaxDurationLabel),
                             Input::new(&modal.max_duration_input)
+                                .w_full()
+                                .cleanable(true)
+                                .into_any_element(),
+                        )),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .child(smart_playlist_form_field(
+                            i18n::translate(locale, Key::SmartPlaylistAddedWithinLabel),
+                            Input::new(&modal.added_within_input)
                                 .w_full()
                                 .cleanable(true)
                                 .into_any_element(),
@@ -1592,6 +1799,10 @@ impl PlayerView {
         let default_name = draft.name;
         let default_query = draft.query;
         let default_tag = draft.tag;
+        let default_excluded_tags = draft.excluded_tags;
+        let default_require_all_tags = draft.require_all_tags;
+        let default_folder_scope = draft.folder_scope;
+        let default_folder_ids = draft.folder_ids;
         let default_limit = draft.limit.to_string();
         let default_min_play_count = draft
             .min_play_count
@@ -1613,6 +1824,7 @@ impl PlayerView {
         let watched = draft.watched;
         let resume = draft.resume;
         let sort = draft.sort;
+        let available_folders = self.controller.library_folders();
 
         let name_placeholder = i18n::translate(locale, Key::SmartPlaylistNamePlaceholder);
         let name_input = cx.new(|cx| {
@@ -1635,6 +1847,15 @@ impl PlayerView {
             let mut state = InputState::new(window, cx).placeholder(tag_placeholder);
             if !default_tag.is_empty() {
                 state = state.default_value(default_tag);
+            }
+            state
+        });
+        let excluded_tags_placeholder =
+            i18n::translate(locale, Key::SmartPlaylistExcludedTagsPlaceholder);
+        let excluded_tags_input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder(excluded_tags_placeholder);
+            if !default_excluded_tags.is_empty() {
+                state = state.default_value(default_excluded_tags);
             }
             state
         });
@@ -1675,6 +1896,7 @@ impl PlayerView {
             name_input.clone(),
             query_input.clone(),
             tag_input.clone(),
+            excluded_tags_input.clone(),
             min_duration_input.clone(),
             max_duration_input.clone(),
             added_within_input.clone(),
@@ -1710,6 +1932,7 @@ impl PlayerView {
             name_input: name_input.clone(),
             query_input,
             tag_input,
+            excluded_tags_input,
             min_duration_input,
             max_duration_input,
             added_within_input,
@@ -1719,6 +1942,12 @@ impl PlayerView {
             watched,
             resume,
             sort,
+            require_all_tags: default_require_all_tags,
+            folder_scope: default_folder_scope,
+            folders: Box::new(CustomSmartPlaylistFolders {
+                available: available_folders,
+                selected_ids: default_folder_ids,
+            }),
             preview: None,
             _subscriptions: subscriptions,
         }));
@@ -1733,6 +1962,7 @@ impl PlayerView {
         let mut name = modal.name_input.read(cx).value().to_string();
         let query = modal.query_input.read(cx).value().to_string();
         let tag = modal.tag_input.read(cx).value().to_string();
+        let excluded_tags = modal.excluded_tags_input.read(cx).value().to_string();
         let min_duration = modal.min_duration_input.read(cx).value().to_string();
         let max_duration = modal.max_duration_input.read(cx).value().to_string();
         let added_within = modal.added_within_input.read(cx).value().to_string();
@@ -1742,6 +1972,9 @@ impl PlayerView {
         let watched = modal.watched;
         let resume = modal.resume;
         let sort = modal.sort;
+        let require_all_tags = modal.require_all_tags;
+        let folder_scope = modal.folder_scope;
+        let folder_ids = modal.folders.selected_ids.clone();
         if name.trim().is_empty() {
             name = "Preview".to_string();
         }
@@ -1749,6 +1982,8 @@ impl PlayerView {
             name: &name,
             query: &query,
             tag: &tag,
+            excluded_tags: &excluded_tags,
+            require_all_tags,
             media_kind,
             watched,
             resume,
@@ -1758,6 +1993,8 @@ impl PlayerView {
             max_duration_secs: &max_duration,
             added_within_days: &added_within,
             limit: &limit,
+            folder_ids: &folder_ids,
+            folder_scope,
         };
         let draft = match build_custom_smart_playlist_draft(&values) {
             Ok(draft) => draft,
@@ -2027,6 +2264,7 @@ impl PlayerView {
         let name = modal.name_input.read(cx).value().to_string();
         let query = modal.query_input.read(cx).value().to_string();
         let tag = modal.tag_input.read(cx).value().to_string();
+        let excluded_tags = modal.excluded_tags_input.read(cx).value().to_string();
         let min_duration = modal.min_duration_input.read(cx).value().to_string();
         let max_duration = modal.max_duration_input.read(cx).value().to_string();
         let added_within = modal.added_within_input.read(cx).value().to_string();
@@ -2036,10 +2274,15 @@ impl PlayerView {
         let watched = modal.watched;
         let resume = modal.resume;
         let sort = modal.sort;
+        let require_all_tags = modal.require_all_tags;
+        let folder_scope = modal.folder_scope;
+        let folder_ids = modal.folders.selected_ids.clone();
         let values = CustomSmartPlaylistFormValues {
             name: &name,
             query: &query,
             tag: &tag,
+            excluded_tags: &excluded_tags,
+            require_all_tags,
             media_kind,
             watched,
             resume,
@@ -2049,6 +2292,8 @@ impl PlayerView {
             max_duration_secs: &max_duration,
             added_within_days: &added_within,
             limit: &limit,
+            folder_ids: &folder_ids,
+            folder_scope,
         };
         let draft = match build_custom_smart_playlist_draft(&values) {
             Ok(draft) => draft,
@@ -2486,6 +2731,8 @@ mod tests {
             name,
             query,
             tag,
+            excluded_tags: "",
+            require_all_tags: true,
             media_kind,
             watched,
             resume,
@@ -2495,6 +2742,8 @@ mod tests {
             max_duration_secs,
             added_within_days,
             limit,
+            folder_ids: &[],
+            folder_scope: SmartPlaylistFolderScope::Any,
         }
     }
 
@@ -2527,6 +2776,11 @@ mod tests {
         assert_eq!(draft.max_duration_secs, Some(3600));
         assert_eq!(draft.added_within_days, Some(30));
         assert_eq!(draft.limit, 50);
+        assert_eq!(draft.tag, "Road");
+        assert_eq!(draft.excluded_tags, "");
+        assert!(draft.require_all_tags);
+        assert!(draft.folder_ids.is_empty());
+        assert_eq!(draft.folder_scope, SmartPlaylistFolderScope::Any);
 
         let with_min = build_custom_smart_playlist_draft(&form_values(
             "Played",
@@ -2732,7 +2986,9 @@ mod tests {
             name: "Deep Focus".into(),
             media_kind: SmartPlaylistMediaKind::Audio,
             query: "night".into(),
-            tag: "ambient".into(),
+            tag: "ambient, focus".into(),
+            excluded_tags: "sleep, intro".into(),
+            require_all_tags: false,
             watched: SmartPlaylistWatched::Unwatched,
             resume: SmartPlaylistResume::InProgress,
             min_play_count: Some(2),
@@ -2741,28 +2997,62 @@ mod tests {
             added_within_days: Some(14),
             sort: SmartPlaylistSort::Duration,
             limit: 25,
+            folder_ids: vec![2, 5],
+            folder_scope: SmartPlaylistFolderScope::All,
         };
         let min_play_count = stored.min_play_count.unwrap().to_string();
         let min_duration = stored.min_duration_secs.unwrap().to_string();
         let max_duration = stored.max_duration_secs.unwrap().to_string();
         let added_within = stored.added_within_days.unwrap().to_string();
         let limit = stored.limit.to_string();
-        let rebuilt = build_custom_smart_playlist_draft(&form_values(
-            &stored.name,
-            &stored.query,
-            &format!("#{}", stored.tag),
-            stored.media_kind,
-            stored.watched,
-            stored.resume,
-            stored.sort,
-            &min_play_count,
-            &min_duration,
-            &max_duration,
-            &added_within,
-            &limit,
-        ))
+        let rebuilt = build_custom_smart_playlist_draft(&CustomSmartPlaylistFormValues {
+            name: &stored.name,
+            query: &stored.query,
+            tag: "#ambient, focus",
+            excluded_tags: "sleep, #intro",
+            require_all_tags: stored.require_all_tags,
+            media_kind: stored.media_kind,
+            watched: stored.watched,
+            resume: stored.resume,
+            sort: stored.sort,
+            min_play_count: &min_play_count,
+            min_duration_secs: &min_duration,
+            max_duration_secs: &max_duration,
+            added_within_days: &added_within,
+            limit: &limit,
+            folder_ids: &[5, 2, 5, 0, -3],
+            folder_scope: stored.folder_scope,
+        })
         .unwrap();
         assert_eq!(rebuilt, stored);
+    }
+
+    #[test]
+    fn custom_smart_playlist_form_normalizes_tags_and_folders() {
+        let draft = build_custom_smart_playlist_draft(&CustomSmartPlaylistFormValues {
+            name: "Scoped",
+            query: "",
+            tag: " #Road , chill, ROAD ",
+            excluded_tags: "#Skip, road, SKIP",
+            require_all_tags: false,
+            media_kind: SmartPlaylistMediaKind::Any,
+            watched: SmartPlaylistWatched::Any,
+            resume: SmartPlaylistResume::Any,
+            sort: SmartPlaylistSort::RecentlyAdded,
+            min_play_count: "",
+            min_duration_secs: "",
+            max_duration_secs: "",
+            added_within_days: "",
+            limit: "50",
+            folder_ids: &[4, 2, 4, 0, -7],
+            folder_scope: SmartPlaylistFolderScope::All,
+        })
+        .unwrap();
+        assert_eq!(draft.tag, "Road, chill");
+        assert_eq!(draft.excluded_tags, "Skip, road");
+        assert!(!draft.require_all_tags);
+        assert_eq!(draft.folder_ids, vec![2, 4]);
+        assert_eq!(draft.folder_scope, SmartPlaylistFolderScope::All);
     }
 
     #[test]

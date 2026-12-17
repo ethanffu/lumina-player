@@ -4321,7 +4321,7 @@ impl PlaybackController {
     }
 
     // ------------------------------------------------------------------
-    // Custom smart playlists (schema v10, extended in v11)
+    // Custom smart playlists (schema v10, extended in v11/v12)
     // ------------------------------------------------------------------
 
     /// List user-defined dynamic smart playlist rules.
