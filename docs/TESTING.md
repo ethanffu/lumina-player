@@ -22,7 +22,9 @@ release artifacts when triggered by a `v*` tag or manual dispatch.
   presets, queue sort/reverse/deduplicate cursor preservation, schema v8→v9 video metadata
   migration/backfill, stale probe-write rejection (including NULL `modified_at`), rescan
   preservation, probed duration re-sorting across `DurationDesc`/`DurationAsc`, missing-metadata
-  keyset paging and all five library sort orders,
+  keyset paging and all five library sort orders, library scan skipping dangling media,
+  non-media and directory symlinks while indexing valid symlinks and still failing atomically on
+  unreadable directories,
   hex color normalization, sleep timer countdown / extend / cancel / Pause vs Quit expiry / EOF
   interception, yt-dlp JSON parsing/options/headers, metadata/artwork/embedded-lyrics extraction,
   LRC parsing, playlist/discovery, config parsing including default keybindings and clamping,

@@ -184,13 +184,7 @@ impl PlayerView {
                 .placeholder(i18n::translate(locale, Key::SettingsReferrerPlaceholder))
                 .default_value(config.network.referrer.clone().unwrap_or_default())
         });
-        let headers_initial = config
-            .network
-            .headers
-            .iter()
-            .map(|(name, value)| format!("{name}: {value}"))
-            .collect::<Vec<_>>()
-            .join("; ");
+        let headers_initial = lumina_core::format_custom_headers(&config.network.headers);
         let headers_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(i18n::translate(locale, Key::SettingsHeadersPlaceholder))
@@ -414,6 +408,7 @@ impl PlayerView {
             // --- Profiles & Workflow ---
             auto_profiles_enabled: config.auto_profiles_enabled,
             profiles: config.profiles.clone(),
+            profile_editor: None,
             hold_space_2x: config.hold_space_2x,
             hold_speed: config.hold_speed,
             // --- Library Watch, Grid, Gestures & Tray ---
@@ -601,6 +596,7 @@ impl PlayerView {
         // --- Profiles & Workflow ---
         settings.auto_profiles_enabled = defaults.auto_profiles_enabled;
         settings.profiles = defaults.profiles.clone();
+        settings.profile_editor = None;
         settings.hold_space_2x = defaults.hold_space_2x;
         settings.hold_speed = defaults.hold_speed;
         // --- Library Watch, Grid, Gestures & Tray ---

@@ -172,14 +172,34 @@ fn scan_audio_item(
     }
 }
 
+fn is_dangling_symlink_error(error: &std::io::Error) -> bool {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        matches!(error.raw_os_error(), Some(code) if code == libc::ELOOP || code == libc::ENOTDIR)
+    }
+    #[cfg(windows)]
+    {
+        // ERROR_CANT_RESOLVE_FILENAME: the reparse point target cannot be resolved.
+        error.raw_os_error() == Some(1921)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        false
+    }
+}
+
 /// Recursively scan `root` for media files (max depth 16, hidden files and
 /// directories skipped, symlink cycles guarded via canonical visited
 /// directories).
 ///
-/// Any directory read, traversal or metadata error is returned to the caller
-/// instead of yielding a partial result, so callers must not synchronize a
-/// partial scan into the library database (which would prune still-present
-/// items).
+/// Dangling or unresolvable symbolic links are logged and skipped so one
+/// broken link cannot block a scan. Real directory read, traversal or metadata
+/// errors are returned to the caller instead of yielding a partial result, so
+/// callers must not synchronize a partial scan into the library database
+/// (which would prune still-present items).
 pub fn scan_library_folder(
     root: &Path,
     existing: &HashMap<String, ExistingMediaFingerprint>,
@@ -218,7 +238,18 @@ pub fn scan_library_folder(
         let mut child_dirs: Vec<PathBuf> = Vec::new();
         for (path, is_symlink, entry_is_dir) in paths {
             let metadata = if is_symlink {
-                Some(std::fs::metadata(&path)?)
+                match std::fs::metadata(&path) {
+                    Ok(metadata) => Some(metadata),
+                    Err(error) if is_dangling_symlink_error(&error) => {
+                        tracing::debug!(
+                            %error,
+                            path = %path.display(),
+                            "skipping dangling symbolic link during library scan"
+                        );
+                        continue;
+                    }
+                    Err(error) => return Err(error.into()),
+                }
             } else {
                 None
             };
@@ -513,13 +544,51 @@ mod tests {
             assert!(scan.is_err(), "unreadable directory must fail scan");
         }
 
-        // A metadata failure on a media symlink is also surfaced as an error.
+        // A dangling media symlink is skipped and valid siblings still scan.
         let broken_dir = tempfile::tempdir().unwrap();
-        symlink(
-            broken_dir.path().join("missing-target"),
-            broken_dir.path().join("broken.mp4"),
-        )
-        .unwrap();
-        assert!(scan_library_folder(broken_dir.path(), &HashMap::new()).is_err());
+        let root = broken_dir.path();
+        std::fs::write(root.join("valid.mp4"), b"valid").unwrap();
+        symlink(root.join("missing-target"), root.join("broken.mp4")).unwrap();
+        let items = scan_library_folder(root, &HashMap::new()).unwrap();
+        assert_eq!(items.len(), 1);
+        assert!(items[0].uri.ends_with("valid.mp4"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_symlinks_are_skipped_and_valid_media_symlinks_index() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let targets = tempfile::tempdir().unwrap();
+        silent_wav(&targets.path().join("linked.wav"));
+        let nested_targets = tempfile::tempdir().unwrap();
+        silent_wav(&nested_targets.path().join("nested.wav"));
+        std::fs::write(root.join("local.mp4"), b"local").unwrap();
+
+        // Dangling links: media, non-media, and a directory link.
+        symlink(root.join("missing-video.mp4"), root.join("broken.mp4")).unwrap();
+        symlink(root.join("missing-notes.txt"), root.join("broken.txt")).unwrap();
+        symlink(root.join("missing-dir"), root.join("broken-dir")).unwrap();
+
+        // Valid symlinks to a media file and a directory containing valid media.
+        symlink(targets.path().join("linked.wav"), root.join("linked.wav")).unwrap();
+        symlink(nested_targets.path(), root.join("linked-dir")).unwrap();
+
+        let items = scan_library_folder(root, &HashMap::new()).unwrap();
+        let uris: Vec<&str> = items.iter().map(|item| item.uri.as_str()).collect();
+        assert_eq!(items.len(), 3, "unexpected items: {uris:?}");
+        assert!(
+            items.iter().any(
+                |item| item.uri == MediaSource::LocalPath(root.join("local.mp4")).storage_uri()
+            )
+        );
+        assert!(items.iter().any(|item| {
+            item.uri == MediaSource::LocalPath(targets.path().join("linked.wav")).storage_uri()
+        }));
+        assert!(items.iter().any(|item| {
+            item.uri
+                == MediaSource::LocalPath(nested_targets.path().join("nested.wav")).storage_uri()
+        }));
     }
 }

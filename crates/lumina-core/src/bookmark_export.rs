@@ -21,7 +21,7 @@ pub const BOOKMARK_EXPORT_TAG: &str = "lumina-player";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BookmarkExportFormat {
-    /// Tab-separated `Front`, `Back`, `Tags` rows for Anki import.
+    /// Anki-importable tab-separated `Front`, `Back`, `Tags` rows with header directives.
     AnkiTsv,
     /// RFC 4180 CSV with a header row.
     Csv,
@@ -103,7 +103,7 @@ fn sanitize_tsv_cell(value: &str) -> String {
 
 fn export_anki_tsv(media_title: &str, bookmarks: &[Bookmark]) -> String {
     let title = export_media_title(media_title);
-    let mut out = String::from("Front\tBack\tTags\n");
+    let mut out = String::from("#separator:tab\n#html:true\n#columns:Front\tBack\tTags\n");
     for bookmark in bookmarks {
         let front = format!("{title} — {}", bookmark_time_label(bookmark));
         let mut back_parts = Vec::new();
@@ -295,20 +295,54 @@ mod tests {
             "My\tMovie\r\nTitle",
             &bookmarks,
         );
-        let lines: Vec<&str> = tsv.lines().collect();
         assert!(tsv.ends_with('\n'));
-        assert_eq!(lines[0], "Front\tBack\tTags");
         assert_eq!(
-            lines[1],
-            "My<br>Movie<br>Title — 0:12\tOpening<br>Hook<br>First line<br>Second line\tlumina-player"
+            tsv,
+            "#separator:tab\n\
+             #html:true\n\
+             #columns:Front\tBack\tTags\n\
+             My<br>Movie<br>Title — 0:12\tOpening<br>Hook<br>First line<br>Second line\tlumina-player\n\
+             My<br>Movie<br>Title — 1:05 - 1:30\tChorus\tlumina-player\n"
+        );
+
+        let lines: Vec<&str> = tsv.lines().collect();
+        assert_eq!(
+            &lines[..3],
+            &["#separator:tab", "#html:true", "#columns:Front\tBack\tTags"]
+        );
+        let data_lines = &lines[3..];
+        assert_eq!(data_lines.len(), bookmarks.len());
+        assert!(data_lines.iter().all(|line| !line.starts_with('#')));
+        for line in data_lines {
+            let cells: Vec<&str> = line.split('\t').collect();
+            assert_eq!(cells.len(), 3);
+            assert_eq!(cells[2], BOOKMARK_EXPORT_TAG);
+        }
+        assert_eq!(
+            data_lines[0].split('\t').collect::<Vec<_>>(),
+            vec![
+                "My<br>Movie<br>Title — 0:12",
+                "Opening<br>Hook<br>First line<br>Second line",
+                BOOKMARK_EXPORT_TAG,
+            ]
         );
         assert_eq!(
-            lines[2],
-            "My<br>Movie<br>Title — 1:05 - 1:30\tChorus\tlumina-player"
+            data_lines[1].split('\t').collect::<Vec<_>>(),
+            vec![
+                "My<br>Movie<br>Title — 1:05 - 1:30",
+                "Chorus",
+                BOOKMARK_EXPORT_TAG,
+            ]
         );
-        // Keep header + one row per bookmark with exactly three tab-separated cells.
-        assert_eq!(lines.len(), 3);
-        assert!(lines.iter().all(|line| line.matches('\t').count() == 2));
+        assert!(!tsv.lines().skip(3).any(|line| line == "Front\tBack\tTags"));
+    }
+
+    #[test]
+    fn anki_tsv_empty_export_contains_only_directives() {
+        assert_eq!(
+            export_bookmarks(BookmarkExportFormat::AnkiTsv, "Movie", &[]),
+            "#separator:tab\n#html:true\n#columns:Front\tBack\tTags\n"
+        );
     }
 
     #[test]
@@ -398,7 +432,7 @@ mod tests {
         );
         assert_eq!(
             export_bookmarks(BookmarkExportFormat::AnkiTsv, "", &[]),
-            "Front\tBack\tTags\n"
+            "#separator:tab\n#html:true\n#columns:Front\tBack\tTags\n"
         );
         assert_eq!(
             export_bookmarks(BookmarkExportFormat::Csv, "", &[]),

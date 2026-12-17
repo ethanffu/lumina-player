@@ -1001,6 +1001,26 @@ impl PlayerView {
                 expanded: expanded.contains(&kind),
             })
             .collect();
+        let expanded_custom: std::collections::HashSet<i64> = self
+            .custom_smart_playlists
+            .iter()
+            .filter(|state| state.expanded)
+            .map(|state| state.playlist.id)
+            .collect();
+        self.custom_smart_playlists = self
+            .controller
+            .custom_smart_playlists()
+            .into_iter()
+            .map(|playlist| {
+                let items = self.controller.custom_smart_playlist_items(playlist.id);
+                let expanded = expanded_custom.contains(&playlist.id);
+                sidebar::CustomSmartPlaylistState {
+                    playlist,
+                    items,
+                    expanded,
+                }
+            })
+            .collect();
     }
 
     pub(crate) fn toggle_smart_playlists_expanded(&mut self, cx: &mut Context<Self>) {
@@ -1017,6 +1037,21 @@ impl PlayerView {
             .smart_playlists
             .iter_mut()
             .find(|state| state.kind == kind)
+        {
+            state.expanded = !state.expanded;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_custom_smart_playlist_expanded(
+        &mut self,
+        id: i64,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(state) = self
+            .custom_smart_playlists
+            .iter_mut()
+            .find(|state| state.playlist.id == id)
         {
             state.expanded = !state.expanded;
         }

@@ -30,9 +30,10 @@ use crate::profiles::{
     color_transfer_is_hdr, media_source_is_network,
 };
 use crate::storage::{
-    Bookmark, FavoriteEntry, HistoryEntry, LibraryDb, LibraryFolder, LibraryItem, LibrarySortBy,
-    PlaybackStatsSummary, PlaylistRecord, ResumeEntry, SAVED_QUEUE_NAME, SmartPlaylistKind,
-    VideoMetadataProbeCursor, VideoMetadataUpdateOutcome,
+    Bookmark, CustomSmartPlaylist, CustomSmartPlaylistDraft, FavoriteEntry, HistoryEntry,
+    LibraryDb, LibraryFolder, LibraryItem, LibrarySortBy, PlaybackStatsSummary, PlaylistRecord,
+    ResumeEntry, SAVED_QUEUE_NAME, SmartPlaylistKind, VideoMetadataProbeCursor,
+    VideoMetadataUpdateOutcome,
 };
 use crate::stream::StreamQuality;
 // --- Subtitle Study Tools ---
@@ -2411,6 +2412,65 @@ impl PlaybackController {
         }
     }
 
+    pub fn set_bookmark_note(&mut self, id: i64, note: impl Into<String>) -> Vec<ControllerEvent> {
+        let note = note.into().trim().to_string();
+        if !self
+            .state
+            .snapshot
+            .bookmarks
+            .iter()
+            .any(|bookmark| bookmark.id == id)
+        {
+            return vec![ControllerEvent::Osd(OsdMessage::BookmarkNotFound)];
+        }
+        match self.db.set_bookmark_note(id, &note) {
+            Ok(()) => {
+                self.refresh_bookmarks();
+                vec![
+                    ControllerEvent::StateChanged,
+                    ControllerEvent::Osd(OsdMessage::BookmarkNoteUpdated),
+                ]
+            }
+            Err(err) => vec![ControllerEvent::Osd(OsdMessage::BookmarkNoteUpdateFailed(
+                err.to_string(),
+            ))],
+        }
+    }
+
+    pub fn update_bookmark(
+        &mut self,
+        id: i64,
+        label: impl Into<String>,
+        note: impl Into<String>,
+    ) -> Vec<ControllerEvent> {
+        let label = label.into().trim().to_string();
+        if label.is_empty() {
+            return vec![ControllerEvent::Osd(OsdMessage::BookmarkLabelEmpty)];
+        }
+        let note = note.into().trim().to_string();
+        if !self
+            .state
+            .snapshot
+            .bookmarks
+            .iter()
+            .any(|bookmark| bookmark.id == id)
+        {
+            return vec![ControllerEvent::Osd(OsdMessage::BookmarkNotFound)];
+        }
+        match self.db.update_bookmark(id, &label, &note) {
+            Ok(()) => {
+                self.refresh_bookmarks();
+                vec![
+                    ControllerEvent::StateChanged,
+                    ControllerEvent::Osd(OsdMessage::BookmarkUpdated),
+                ]
+            }
+            Err(err) => vec![ControllerEvent::Osd(OsdMessage::BookmarkUpdateFailed(
+                err.to_string(),
+            ))],
+        }
+    }
+
     pub fn delete_bookmark(&mut self, id: i64) -> Vec<ControllerEvent> {
         match self.db.delete_bookmark(id) {
             Ok(()) => {
@@ -3359,8 +3419,12 @@ impl PlaybackController {
                 effective.audio.normalization,
             ));
         }
+        let mut reload_events = Vec::new();
         if previous.network != next.network {
             let _ = self.send_command(PlaybackCommand::UpdateNetworkConfig(next.network.clone()));
+            if previous.network.ytdl_quality != next.network.ytdl_quality {
+                reload_events = self.reload_active_uri_after_quality_change();
+            }
         }
         // --- Audiophile Engine ---
         if previous.audio.replaygain_mode != next.audio.replaygain_mode
@@ -3434,7 +3498,7 @@ impl PlaybackController {
         // --- Profiles & Workflow ---
         self.profile_manual_pin_uri = None;
         self.profile_stats_evaluated = None;
-        let mut events = Vec::new();
+        let mut events = reload_events;
         if self.config.auto_profiles_enabled {
             events.extend(self.evaluate_auto_profile());
         } else if self.profile_is_active() {
@@ -3450,11 +3514,12 @@ impl PlaybackController {
             ControllerEvent::PlaylistChanged,
             ControllerEvent::Osd(OsdMessage::SettingsSaved),
         ];
-        events_out.extend(
-            events
-                .into_iter()
-                .filter(|event| !matches!(event, ControllerEvent::StateChanged)),
-        );
+        events_out.extend(events.into_iter().filter(|event| {
+            !matches!(
+                event,
+                ControllerEvent::StateChanged | ControllerEvent::PlaylistChanged
+            )
+        }));
         Ok(events_out)
     }
 
@@ -3487,26 +3552,31 @@ impl PlaybackController {
         }
         let mut events = Vec::new();
         if changed {
-            let status = self.state.snapshot.status;
-            let source = self.state.snapshot.source.clone();
-            if status != PlaybackStatus::Stopped
-                && let Some(source @ MediaSource::Uri(_)) = source
-            {
-                let position = self.state.snapshot.position;
-                let position = if position.is_finite() {
-                    position.max(0.0)
-                } else {
-                    0.0
-                };
-                let was_paused = status == PlaybackStatus::Paused;
-                events.extend(self.reload_active_uri_at(source, position, was_paused));
-            }
+            events.extend(self.reload_active_uri_after_quality_change());
         }
         if !events.contains(&ControllerEvent::StateChanged) {
             events.push(ControllerEvent::StateChanged);
         }
         events.push(ControllerEvent::Osd(OsdMessage::StreamQuality(quality)));
         events
+    }
+
+    fn reload_active_uri_after_quality_change(&mut self) -> Vec<ControllerEvent> {
+        let status = self.state.snapshot.status;
+        if matches!(status, PlaybackStatus::Stopped | PlaybackStatus::Idle) {
+            return Vec::new();
+        }
+        let Some(source @ MediaSource::Uri(_)) = self.state.snapshot.source.clone() else {
+            return Vec::new();
+        };
+        let position = self.state.snapshot.position;
+        let position = if position.is_finite() {
+            position.max(0.0)
+        } else {
+            0.0
+        };
+        let was_paused = status == PlaybackStatus::Paused;
+        self.reload_active_uri_at(source, position, was_paused)
     }
 
     fn reload_active_uri_at(
@@ -4184,6 +4254,171 @@ impl PlaybackController {
     pub fn enqueue_smart_playlist(&mut self, kind: SmartPlaylistKind) -> Vec<ControllerEvent> {
         let sources: Vec<MediaSource> = self
             .smart_playlist_items(kind)
+            .iter()
+            .map(LibraryItem::source)
+            .collect();
+        if sources.is_empty() {
+            return vec![ControllerEvent::Osd(OsdMessage::SmartPlaylistEmpty)];
+        }
+        self.enqueue_sources(sources)
+    }
+
+    // ------------------------------------------------------------------
+    // Custom smart playlists (schema v10)
+    // ------------------------------------------------------------------
+
+    /// List user-defined dynamic smart playlist rules.
+    pub fn custom_smart_playlists(&self) -> Vec<CustomSmartPlaylist> {
+        match self.db.list_custom_smart_playlists() {
+            Ok(rules) => rules,
+            Err(err) => {
+                tracing::warn!(%err, "failed to list custom smart playlists");
+                Vec::new()
+            }
+        }
+    }
+
+    /// Return the indexed library items currently matching a custom rule.
+    pub fn custom_smart_playlist_items(&self, id: i64) -> Vec<LibraryItem> {
+        match self.db.custom_smart_playlist_items(id) {
+            Ok(items) => items,
+            Err(err) => {
+                tracing::warn!(%err, id, "failed to load custom smart playlist items");
+                Vec::new()
+            }
+        }
+    }
+
+    /// Validate a rule draft, mapping storage/input errors to localized OSD
+    /// events with distinct messages for empty names and out-of-range limits.
+    fn custom_smart_playlist_validation_error(
+        err: &CoreError,
+        create_failed: fn(String) -> OsdMessage,
+    ) -> OsdMessage {
+        let message = err.to_string();
+        if message.contains("name cannot be empty") {
+            OsdMessage::SmartPlaylistNameEmpty
+        } else if message.contains("limit must be between") {
+            OsdMessage::SmartPlaylistInvalidLimit
+        } else {
+            create_failed(message)
+        }
+    }
+
+    /// Create a custom smart playlist from a user-edited draft.
+    pub fn create_custom_smart_playlist(
+        &mut self,
+        draft: &CustomSmartPlaylistDraft,
+    ) -> Vec<ControllerEvent> {
+        let draft = match draft.normalized() {
+            Ok(draft) => draft,
+            Err(err) => {
+                return vec![ControllerEvent::Osd(
+                    Self::custom_smart_playlist_validation_error(
+                        &err,
+                        OsdMessage::SmartPlaylistCreateFailed,
+                    ),
+                )];
+            }
+        };
+        match self.db.custom_smart_playlist_by_name(&draft.name) {
+            Ok(Some(_)) => {
+                return vec![ControllerEvent::Osd(
+                    OsdMessage::SmartPlaylistAlreadyExists(draft.name),
+                )];
+            }
+            Ok(None) => {}
+            Err(err) => {
+                return vec![ControllerEvent::Osd(OsdMessage::SmartPlaylistCreateFailed(
+                    err.to_string(),
+                ))];
+            }
+        }
+        match self.db.create_custom_smart_playlist(&draft) {
+            Ok(rule) => vec![
+                ControllerEvent::SavedPlaylistsChanged,
+                ControllerEvent::Osd(OsdMessage::SmartPlaylistCreated(rule.name)),
+            ],
+            Err(err) => vec![ControllerEvent::Osd(OsdMessage::SmartPlaylistCreateFailed(
+                err.to_string(),
+            ))],
+        }
+    }
+
+    /// Update an existing custom smart playlist rule.
+    pub fn update_custom_smart_playlist(
+        &mut self,
+        id: i64,
+        draft: &CustomSmartPlaylistDraft,
+    ) -> Vec<ControllerEvent> {
+        let draft = match draft.normalized() {
+            Ok(draft) => draft,
+            Err(err) => {
+                return vec![ControllerEvent::Osd(
+                    Self::custom_smart_playlist_validation_error(
+                        &err,
+                        OsdMessage::SmartPlaylistUpdateFailed,
+                    ),
+                )];
+            }
+        };
+        match self.db.custom_smart_playlist_by_name(&draft.name) {
+            Ok(Some(existing)) if existing.id != id => {
+                return vec![ControllerEvent::Osd(
+                    OsdMessage::SmartPlaylistAlreadyExists(draft.name),
+                )];
+            }
+            Ok(_) => {}
+            Err(err) => {
+                return vec![ControllerEvent::Osd(OsdMessage::SmartPlaylistUpdateFailed(
+                    err.to_string(),
+                ))];
+            }
+        }
+        match self.db.update_custom_smart_playlist(id, &draft) {
+            Ok(true) => vec![
+                ControllerEvent::SavedPlaylistsChanged,
+                ControllerEvent::Osd(OsdMessage::SmartPlaylistUpdated(draft.name)),
+            ],
+            Ok(false) => vec![ControllerEvent::Osd(OsdMessage::SmartPlaylistNotFound)],
+            Err(err) => vec![ControllerEvent::Osd(OsdMessage::SmartPlaylistUpdateFailed(
+                err.to_string(),
+            ))],
+        }
+    }
+
+    /// Delete a custom smart playlist rule.
+    pub fn delete_custom_smart_playlist(&mut self, id: i64) -> Vec<ControllerEvent> {
+        match self.db.delete_custom_smart_playlist(id) {
+            Ok(true) => vec![
+                ControllerEvent::SavedPlaylistsChanged,
+                ControllerEvent::Osd(OsdMessage::SmartPlaylistDeleted),
+            ],
+            Ok(false) => vec![ControllerEvent::Osd(OsdMessage::SmartPlaylistNotFound)],
+            Err(err) => vec![ControllerEvent::Osd(OsdMessage::SmartPlaylistDeleteFailed(
+                err.to_string(),
+            ))],
+        }
+    }
+
+    /// Replace the queue with the items of a custom smart playlist and start
+    /// playing. Empty or unknown rules emit a structured OSD message.
+    pub fn play_custom_smart_playlist(&mut self, id: i64) -> Vec<ControllerEvent> {
+        let sources: Vec<MediaSource> = self
+            .custom_smart_playlist_items(id)
+            .iter()
+            .map(LibraryItem::source)
+            .collect();
+        if sources.is_empty() {
+            return vec![ControllerEvent::Osd(OsdMessage::SmartPlaylistEmpty)];
+        }
+        self.load_playlist_and_play(sources, 0)
+    }
+
+    /// Append the items of a custom smart playlist to the current queue.
+    pub fn enqueue_custom_smart_playlist(&mut self, id: i64) -> Vec<ControllerEvent> {
+        let sources: Vec<MediaSource> = self
+            .custom_smart_playlist_items(id)
             .iter()
             .map(LibraryItem::source)
             .collect();
