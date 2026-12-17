@@ -115,6 +115,10 @@ format = "png"              # png | jpeg
 # directory = "/path/to/exports"      # optional; default ~/Videos/Lumina Player
 # ffmpeg_path = "/usr/bin/ffmpeg"     # optional; auto-detected on PATH (exports and video probes)
 contact_sheet_grid = "3x3"            # 3x3 | 4x4 | 5x5
+# Re-encoded clip exports can burn in the active subtitle. Subtitle burn-in maps the active
+# delay and the [subtitles] styling (font, scale, pos, colors, border, bg_opacity, bold) and
+# codepage (as ffmpeg `charenc` when not auto) into the ffmpeg subtitles filter; embedded text
+# tracks are extracted to an owned temporary file first.
 
 [danmaku]
 enabled = false
