@@ -91,12 +91,12 @@ border_size = 2.5           # clamped 0.0..=6.0
 border_color = "#CC000000"
 bg_opacity = 0.0            # clamped 0.0..=0.85
 bold = false
-override_ass = false
+override_ass = false        # apply configured style to ASS/SSA in player and export; false preserves authored style
 preferred_languages = ""    # slang preference, e.g. "zh,chs,chi,sc,en"
-secondary_color = "#FFFFFF" # bilingual secondary subtitle color
+secondary_color = "#FFFFFF" # bilingual secondary subtitle color (player and export burn-in)
 secondary_pos = 10          # secondary vertical position 0..=100
 secondary_scale = 1.0       # clamped 0.5..=2.5
-secondary_bold = false
+secondary_bold = false      # secondary subtitle bold weight
 # opensubtitles_api_key = "your-api-key"  # optional; never logged
 
 [video]

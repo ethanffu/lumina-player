@@ -256,10 +256,15 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
   progress bar and run on GPUI's background executor with bounded timeout, cooperative cancel and
   OSD completion/error feedback, writing sanitized collision-free paths under
   `[export].directory`. Re-encoded formats can burn in the active subtitle, whether an external
-  subtitle file or an embedded text subtitle track (extracted to an owned temporary `.srt` with
-  cancellation and cleanup), honoring the active subtitle delay as a timed filter offset plus configured font,
-  size/scale, colors, outline, bold, position, background opacity and explicit codepage/encoding
-  where ffmpeg/libass supports them; stream-copy and audio-only exports ignore burn-in. Clips and
+  subtitle file or an embedded text subtitle track (extracted to an owned temporary file with
+  cancellation and cleanup), honoring the active subtitle delay as a timed filter offset plus
+  configured font, size/scale, colors, outline, bold, position, background opacity and explicit
+  codepage/encoding where ffmpeg/libass supports them. A localized **Also burn secondary subtitle
+  (bilingual)** toggle renders both the active primary and secondary subtitle tracks in one export
+  with independent primary/secondary styles and separate two-`subtitles`-filter inputs; ASS/SSA
+  authored styles are preserved unless `override_ass = true`, matching player `sub-ass-override`
+  behavior, and embedded ASS/SSA tracks are extracted as `.ass` to keep those styles. Stream-copy
+  and audio-only exports ignore burn-in. Clips and
   contact sheets reserve empty placeholders atomically through `ExportReservation`
   (`reserve_export_file_path` / `reserve_contact_sheet_file_path` paired with the reserved
   runners) and write through temporary files without replacing existing destinations; the removed

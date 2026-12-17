@@ -2313,6 +2313,7 @@ fn clip_export_runs_on_generated_media_and_honors_cancellation() {
             end_secs: 1.5,
             format,
             burn_subtitle: None,
+            burn_secondary_subtitle: None,
             video_crop: None,
             rotation: VideoRotation::Deg0,
         };
@@ -2345,6 +2346,7 @@ fn clip_export_runs_on_generated_media_and_honors_cancellation() {
         end_secs: 1.0,
         format: ExportFormat::CopyVideo,
         burn_subtitle: None,
+        burn_secondary_subtitle: None,
         video_crop: None,
         rotation: VideoRotation::Deg0,
     };
