@@ -197,8 +197,9 @@ Detailed feature reference for Lumina Player. For a quick overview, see the [REA
   `library_items` and `favorites` (introduced in schema v3) with automatic v1–v8 → v9 migrations. Library tab (sidebar
   widened to `344px`) adds folders via the portal picker, scans recursively asynchronously
   (max depth 16, hidden files and directories skipped, canonical symlink-cycle protection,
-  incremental audio fingerprints skipping unchanged `lofty` parsing, and atomic failure reporting
-  so partial directory/traversal/metadata errors never prune indexed items), rescans with a
+  dangling symbolic links logged and skipped without failing the scan, incremental audio
+  fingerprints skipping unchanged `lofty` parsing, and atomic failure reporting so partial
+  directory/traversal/real-file metadata errors never prune indexed items), rescans with a
   scanning indicator, filters by `All` / `Video` / `Audio` and search, and offers Play / Enqueue /
   Favorite actions. Watched/tag filters are applied in SQL before pagination and `Load more`
   exposes matches past the first 500 rows. Nested or overlapping library roots share item
