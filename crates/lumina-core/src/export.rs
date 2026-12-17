@@ -142,7 +142,7 @@ impl FromStr for ExportFormat {
 ///
 /// This is a deliberate subset of [`SubtitleConfig`] that ffmpeg's
 /// `subtitles` filter can apply through `force_style`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExportSubtitleStyle {
     pub font: String,
     pub font_size: f32,
@@ -153,10 +153,14 @@ pub struct ExportSubtitleStyle {
     pub border_color: String,
     pub bg_opacity: f32,
     pub bold: bool,
+    /// Apply the configured style to authored ASS/SSA styles through
+    /// `force_style`; when false, ASS/SSA tracks keep their authored style.
+    #[serde(default)]
+    pub override_ass: bool,
 }
 
 impl ExportSubtitleStyle {
-    /// Capture the active subtitle appearance from the user configuration.
+    /// Capture the active primary subtitle appearance from the user configuration.
     pub fn from_config(config: &SubtitleConfig) -> Self {
         Self {
             font: config.font.clone(),
@@ -168,12 +172,30 @@ impl ExportSubtitleStyle {
             border_color: config.border_color.clone(),
             bg_opacity: config.bg_opacity,
             bold: config.bold,
+            override_ass: config.override_ass,
+        }
+    }
+
+    /// Capture the secondary (bilingual) subtitle appearance from the user
+    /// configuration while keeping the shared border/background settings.
+    pub fn secondary_from_config(config: &SubtitleConfig) -> Self {
+        Self {
+            font: config.font.clone(),
+            font_size: config.secondary_font_size,
+            scale: config.secondary_scale,
+            pos: config.secondary_pos,
+            color: config.secondary_color.clone(),
+            border_size: config.border_size,
+            border_color: config.border_color.clone(),
+            bg_opacity: config.bg_opacity,
+            bold: config.secondary_bold,
+            override_ass: config.override_ass,
         }
     }
 }
 
 /// Subtitle burn-in settings for re-encoded exports.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExportSubtitle {
     /// Subtitle file path (an external subtitle or an extracted embedded track).
     pub path: PathBuf,
@@ -199,8 +221,34 @@ impl ExportSubtitle {
     }
 }
 
-/// Temporary `.srt` file extracted from an embedded subtitle track for an
-/// export. Dropping it removes the owned temporary file.
+/// Output format for extracting an embedded subtitle track for export burn-in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EmbeddedSubtitleFormat {
+    /// Convert text tracks to SubRip (`.srt`) for libass burn-in.
+    #[default]
+    Srt,
+    /// Keep ASS/SSA styles by converting the track to `.ass`.
+    Ass,
+}
+
+impl EmbeddedSubtitleFormat {
+    /// Temporary file extension used for extracted tracks.
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Srt => "srt",
+            Self::Ass => "ass",
+        }
+    }
+
+    /// True when the extracted file carries ASS/SSA styling.
+    pub fn preserves_authored_style(self) -> bool {
+        matches!(self, Self::Ass)
+    }
+}
+
+/// Temporary subtitle file extracted from an embedded track for an export.
+/// Dropping it removes the owned temporary file.
 #[derive(Debug)]
 pub struct ExtractedExportSubtitle {
     path: tempfile::TempPath,
@@ -214,15 +262,19 @@ impl ExtractedExportSubtitle {
 }
 
 /// A single clip export request.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExportRequest {
     pub input: PathBuf,
     pub output: PathBuf,
     pub start_secs: f64,
     pub end_secs: f64,
     pub format: ExportFormat,
-    /// Optional subtitle burn-in settings for re-encoded formats.
+    /// Optional primary subtitle burn-in settings for re-encoded formats.
     pub burn_subtitle: Option<ExportSubtitle>,
+    /// Optional secondary (bilingual) subtitle burn-in settings rendered
+    /// alongside [`Self::burn_subtitle`] for re-encoded formats.
+    #[serde(default)]
+    pub burn_secondary_subtitle: Option<ExportSubtitle>,
     /// Optional active numeric crop geometry (`w:h:x:y`) for re-encoded formats.
     pub video_crop: Option<String>,
     /// Active playback rotation carried into re-encoded formats.
@@ -676,6 +728,14 @@ fn subtitle_delay_filters(delay_secs: f64) -> Result<Option<(String, String)>, E
     Ok(Some((enter, leave)))
 }
 
+fn is_ass_subtitle_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(OsStr::to_str)
+        .is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("ass") || extension.eq_ignore_ascii_case("ssa")
+        })
+}
+
 fn build_subtitle_filter(subtitle: &ExportSubtitle) -> Result<String, ExportError> {
     if subtitle.path.as_os_str().is_empty() {
         return Err(ExportError::InvalidRequest(
@@ -692,10 +752,17 @@ fn build_subtitle_filter(subtitle: &ExportSubtitle) -> Result<String, ExportErro
         filter.push_str(&escape_filter_option_value(&encoding));
     }
     if let Some(style) = subtitle.style.as_ref() {
-        let force_style = build_export_subtitle_force_style(style);
-        if !force_style.is_empty() {
-            filter.push_str(":force_style=");
-            filter.push_str(&escape_filter_option_value(&force_style));
+        // Match the player's `sub-ass-override` behavior: by default authored
+        // ASS/SSA styles are preserved, while SRT/VTT burn-in still receives
+        // the configured libass style mapping. `override_ass` enables
+        // `force_style` for ASS/SSA as well.
+        let preserve_authored_ass = !style.override_ass && is_ass_subtitle_path(&subtitle.path);
+        if !preserve_authored_ass {
+            let force_style = build_export_subtitle_force_style(style);
+            if !force_style.is_empty() {
+                filter.push_str(":force_style=");
+                filter.push_str(&escape_filter_option_value(&force_style));
+            }
         }
     }
     Ok(filter)
@@ -712,15 +779,43 @@ fn build_effect_filters(request: &ExportRequest) -> Result<Vec<String>, ExportEr
     if let Some(rotation) = rotation_filter(request.rotation) {
         filters.push(rotation.to_string());
     }
-    if let Some(subtitle) = request.burn_subtitle.as_ref() {
-        let delay = subtitle_delay_filters(subtitle.delay_secs)?;
-        let subtitle_filter = build_subtitle_filter(subtitle)?;
-        if let Some((enter, _)) = delay.as_ref() {
-            filters.push(enter.clone());
+    let subtitles: Vec<&ExportSubtitle> = [
+        request.burn_subtitle.as_ref(),
+        request.burn_secondary_subtitle.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if !subtitles.is_empty() {
+        let mut prepared = Vec::with_capacity(subtitles.len());
+        for subtitle in subtitles {
+            let delay = subtitle_delay_filters(subtitle.delay_secs)?;
+            let subtitle_filter = build_subtitle_filter(subtitle)?;
+            prepared.push((delay, subtitle_filter));
         }
-        filters.push(subtitle_filter);
-        if let Some((_, leave)) = delay {
-            filters.push(leave);
+        let shared_delay = prepared.iter().all(|(delay, _)| delay == &prepared[0].0);
+        if shared_delay {
+            // Both tracks share one timeline shift so the subtitles filters
+            // see the same delay and the original PTS is restored once.
+            if let Some((enter, _)) = prepared[0].0.as_ref() {
+                filters.push(enter.clone());
+            }
+            for (_, subtitle_filter) in &prepared {
+                filters.push(subtitle_filter.clone());
+            }
+            if let Some((_, leave)) = prepared[0].0.as_ref() {
+                filters.push(leave.clone());
+            }
+        } else {
+            for (delay, subtitle_filter) in prepared {
+                if let Some((enter, _)) = delay.as_ref() {
+                    filters.push(enter.clone());
+                }
+                filters.push(subtitle_filter);
+                if let Some((_, leave)) = delay {
+                    filters.push(leave);
+                }
+            }
         }
     }
     Ok(filters)
@@ -858,6 +953,27 @@ pub fn build_embedded_subtitle_extract_args(
     stream_ordinal: usize,
     output: &Path,
 ) -> Vec<OsString> {
+    build_embedded_subtitle_extract_args_for_format(
+        input,
+        stream_ordinal,
+        output,
+        EmbeddedSubtitleFormat::Srt,
+    )
+}
+
+/// Build the pure `ffmpeg` argv for extracting one embedded subtitle stream in
+/// `format`. ASS/SSA tracks can be converted to `.ass` to preserve authored
+/// styling when `override_ass` is disabled.
+pub fn build_embedded_subtitle_extract_args_for_format(
+    input: &Path,
+    stream_ordinal: usize,
+    output: &Path,
+    format: EmbeddedSubtitleFormat,
+) -> Vec<OsString> {
+    let codec = match format {
+        EmbeddedSubtitleFormat::Srt => "srt",
+        EmbeddedSubtitleFormat::Ass => "ass",
+    };
     vec![
         "-hide_banner".into(),
         "-loglevel".into(),
@@ -871,7 +987,7 @@ pub fn build_embedded_subtitle_extract_args(
         "-map".into(),
         format!("0:s:{stream_ordinal}").into(),
         "-c:s".into(),
-        "srt".into(),
+        codec.into(),
         local_file_arg(output),
     ]
 }
@@ -888,15 +1004,59 @@ pub fn extract_embedded_subtitle_for_export(
     timeout: Duration,
     cancel: &AtomicBool,
 ) -> Result<ExtractedExportSubtitle, ExportError> {
+    extract_embedded_subtitle_for_export_with_format(
+        ffmpeg,
+        input,
+        stream_ordinal,
+        EmbeddedSubtitleFormat::Srt,
+        timeout,
+        cancel,
+    )
+}
+
+/// Extract embedded subtitle stream `stream_ordinal` into a private temporary
+/// file in `format` for export burn-in.
+///
+/// The returned guard owns the temporary file and removes it on drop, so
+/// success, failure, timeout and cancellation all clean up the extraction.
+pub fn extract_embedded_subtitle_for_export_with_format(
+    ffmpeg: &Path,
+    input: &Path,
+    stream_ordinal: usize,
+    format: EmbeddedSubtitleFormat,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Result<ExtractedExportSubtitle, ExportError> {
+    extract_embedded_subtitle_for_export_in(
+        ffmpeg,
+        input,
+        stream_ordinal,
+        format,
+        &std::env::temp_dir(),
+        timeout,
+        cancel,
+    )
+}
+
+fn extract_embedded_subtitle_for_export_in(
+    ffmpeg: &Path,
+    input: &Path,
+    stream_ordinal: usize,
+    format: EmbeddedSubtitleFormat,
+    temp_dir: &Path,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Result<ExtractedExportSubtitle, ExportError> {
     if cancel.load(Ordering::SeqCst) {
         return Err(ExportError::Cancelled);
     }
     let placeholder = tempfile::Builder::new()
         .prefix(".lumina-export-subtitle-")
-        .suffix(".srt")
-        .tempfile_in(std::env::temp_dir())?;
+        .suffix(&format!(".{}", format.extension()))
+        .tempfile_in(temp_dir)?;
     let path = placeholder.into_temp_path();
-    let args = build_embedded_subtitle_extract_args(input, stream_ordinal, &path);
+    let args =
+        build_embedded_subtitle_extract_args_for_format(input, stream_ordinal, &path, format);
     let output = run_command_with_control(ffmpeg, &args, timeout, Some(cancel), false)?;
     if cancel.load(Ordering::SeqCst) {
         return Err(ExportError::Cancelled);
@@ -1750,6 +1910,7 @@ mod tests {
             end_secs: 22.0,
             format,
             burn_subtitle: None,
+            burn_secondary_subtitle: None,
             video_crop: None,
             rotation: VideoRotation::Deg0,
         }
@@ -2023,6 +2184,236 @@ mod tests {
     }
 
     #[test]
+    fn override_ass_controls_force_style_for_ass_ssa_and_plain_subtitles() {
+        let mut style = ExportSubtitleStyle::from_config(&SubtitleConfig::default());
+        assert!(!style.override_ass);
+
+        for path in ["/tmp/subs.ass", "/tmp/subs.SSA"] {
+            let mut req = request(ExportFormat::EncodeMp4);
+            req.burn_subtitle = Some(ExportSubtitle {
+                path: PathBuf::from(path),
+                delay_secs: 0.0,
+                style: Some(style.clone()),
+                encoding: None,
+            });
+            let vf = arg_strings(&build_ffmpeg_args(&req).unwrap())
+                .windows(2)
+                .find(|w| w[0] == "-vf")
+                .map(|w| w[1].clone())
+                .unwrap();
+            assert!(
+                !vf.contains("force_style="),
+                "ASS/SSA authored style should be preserved: {vf}"
+            );
+            assert!(vf.starts_with(&format!("subtitles={path}")), "{vf}");
+        }
+
+        for path in ["/tmp/subs.srt", "/tmp/subs.vtt"] {
+            let mut req = request(ExportFormat::EncodeMp4);
+            req.burn_subtitle = Some(ExportSubtitle {
+                path: PathBuf::from(path),
+                delay_secs: 0.0,
+                style: Some(style.clone()),
+                encoding: None,
+            });
+            let vf = arg_strings(&build_ffmpeg_args(&req).unwrap())
+                .windows(2)
+                .find(|w| w[0] == "-vf")
+                .map(|w| w[1].clone())
+                .unwrap();
+            assert!(
+                vf.contains(":force_style="),
+                "plain subtitles should still receive style mapping: {vf}"
+            );
+        }
+
+        style.override_ass = true;
+        let mut req = request(ExportFormat::EncodeMp4);
+        req.burn_subtitle = Some(ExportSubtitle {
+            path: PathBuf::from("/tmp/subs.ass"),
+            delay_secs: 0.0,
+            style: Some(style),
+            encoding: None,
+        });
+        let vf = arg_strings(&build_ffmpeg_args(&req).unwrap())
+            .windows(2)
+            .find(|w| w[0] == "-vf")
+            .map(|w| w[1].clone())
+            .unwrap();
+        assert!(
+            vf.starts_with("subtitles=/tmp/subs.ass:force_style="),
+            "override_ass should force configured style onto ASS: {vf}"
+        );
+
+        let config = SubtitleConfig {
+            override_ass: true,
+            secondary_color: "#7DD3FC".to_string(),
+            secondary_pos: 12,
+            secondary_font_size: 28.0,
+            secondary_scale: 1.25,
+            secondary_bold: true,
+            ..SubtitleConfig::default()
+        };
+        let primary = ExportSubtitleStyle::from_config(&config);
+        assert!(primary.override_ass);
+        let secondary = ExportSubtitleStyle::secondary_from_config(&config);
+        assert!(secondary.override_ass);
+        assert_eq!(secondary.font_size, 28.0);
+        assert_eq!(secondary.scale, 1.25);
+        assert_eq!(secondary.pos, 12);
+        assert_eq!(secondary.color, "#7DD3FC");
+        assert!(secondary.bold);
+    }
+
+    #[test]
+    fn export_request_and_subtitle_style_deserialize_backwards_compatibly() {
+        let json = serde_json::json!({
+            "input": "/tmp/in.mp4",
+            "output": "/tmp/out.mp4",
+            "start_secs": 0.0,
+            "end_secs": 1.0,
+            "format": "encode_mp4",
+            "burn_subtitle": {
+                "path": "/tmp/subs.srt",
+                "delay_secs": 0.25,
+                "style": {
+                    "font": "Noto Sans CJK SC",
+                    "font_size": 42.0,
+                    "scale": 1.0,
+                    "pos": 100,
+                    "color": "#FFFFFF",
+                    "border_size": 2.5,
+                    "border_color": "#CC000000",
+                    "bg_opacity": 0.0,
+                    "bold": false
+                },
+                "encoding": "UTF-8"
+            },
+            "video_crop": null,
+            "rotation": "deg0"
+        });
+        let request: ExportRequest = serde_json::from_value(json).unwrap();
+        assert!(request.burn_secondary_subtitle.is_none());
+        let style = request
+            .burn_subtitle
+            .as_ref()
+            .and_then(|subtitle| subtitle.style.as_ref())
+            .unwrap();
+        assert!(!style.override_ass);
+
+        let serialized = serde_json::to_value(&request).unwrap();
+        assert!(
+            serialized
+                .get("burn_secondary_subtitle")
+                .is_some_and(serde_json::Value::is_null)
+        );
+        let round_trip: ExportRequest = serde_json::from_value(serialized).unwrap();
+        assert_eq!(round_trip, request);
+    }
+
+    #[test]
+    fn bilingual_burn_in_builds_two_subtitle_filters_with_per_track_style_and_shared_delay() {
+        let mut primary_style = ExportSubtitleStyle::from_config(&SubtitleConfig::default());
+        primary_style.color = "#FF0000".to_string();
+        let mut secondary_style =
+            ExportSubtitleStyle::secondary_from_config(&SubtitleConfig::default());
+        secondary_style.color = "#0000FF".to_string();
+        secondary_style.override_ass = false;
+
+        let mut req = request(ExportFormat::EncodeMp4);
+        req.burn_subtitle = Some(ExportSubtitle {
+            path: PathBuf::from("/tmp/primary.srt"),
+            delay_secs: 0.5,
+            style: Some(primary_style),
+            encoding: None,
+        });
+        req.burn_secondary_subtitle = Some(ExportSubtitle {
+            path: PathBuf::from("/tmp/secondary.ass"),
+            delay_secs: 0.5,
+            style: Some(secondary_style),
+            encoding: None,
+        });
+        let vf = arg_strings(&build_ffmpeg_args(&req).unwrap())
+            .windows(2)
+            .find(|w| w[0] == "-vf")
+            .map(|w| w[1].clone())
+            .unwrap();
+        assert_eq!(vf.matches("setpts=PTS-0.500/TB").count(), 1, "{vf}");
+        assert_eq!(vf.matches("setpts=PTS+0.500/TB").count(), 1, "{vf}");
+        let primary_index = vf.find("subtitles=/tmp/primary.srt:force_style=").unwrap();
+        let secondary_index = vf.find("subtitles=/tmp/secondary.ass").unwrap();
+        assert!(primary_index < secondary_index, "{vf}");
+        assert_eq!(
+            vf.matches("force_style=").count(),
+            1,
+            "ASS secondary track should preserve authored style: {vf}"
+        );
+        assert!(
+            vf.starts_with("setpts=PTS-0.500/TB,") && vf.ends_with(",setpts=PTS+0.500/TB"),
+            "{vf}"
+        );
+
+        // Different per-track delays stay isolated around each subtitles filter.
+        req.burn_subtitle.as_mut().unwrap().delay_secs = 0.5;
+        req.burn_subtitle.as_mut().unwrap().style = None;
+        req.burn_secondary_subtitle.as_mut().unwrap().delay_secs = -0.25;
+        req.burn_secondary_subtitle.as_mut().unwrap().style = None;
+        let vf = arg_strings(&build_ffmpeg_args(&req).unwrap())
+            .windows(2)
+            .find(|w| w[0] == "-vf")
+            .map(|w| w[1].clone())
+            .unwrap();
+        assert_eq!(
+            vf,
+            "setpts=PTS-0.500/TB,subtitles=/tmp/primary.srt,setpts=PTS+0.500/TB,\
+             setpts=PTS+0.250/TB,subtitles=/tmp/secondary.ass,setpts=PTS-0.250/TB"
+        );
+
+        req.burn_secondary_subtitle.as_mut().unwrap().delay_secs = f64::NAN;
+        assert!(matches!(
+            build_ffmpeg_args(&req),
+            Err(ExportError::InvalidRequest(_))
+        ));
+        req.burn_secondary_subtitle.as_mut().unwrap().delay_secs = 0.0;
+        req.burn_secondary_subtitle.as_mut().unwrap().path = PathBuf::new();
+        assert!(matches!(
+            build_ffmpeg_args(&req),
+            Err(ExportError::InvalidRequest(_))
+        ));
+    }
+
+    #[test]
+    fn bilingual_burn_in_composes_with_gif_and_webp_filters() {
+        let mut req = request(ExportFormat::Gif);
+        req.burn_subtitle = Some(ExportSubtitle::external("/tmp/primary.srt"));
+        req.burn_secondary_subtitle = Some(ExportSubtitle::external("/tmp/secondary.srt"));
+        let gif = arg_strings(&build_ffmpeg_args(&req).unwrap());
+        let graph = gif
+            .windows(2)
+            .find(|w| w[0] == "-filter_complex")
+            .map(|w| w[1].clone())
+            .unwrap();
+        assert!(
+            graph.starts_with(
+                "[0:v]subtitles=/tmp/primary.srt,subtitles=/tmp/secondary.srt,fps=15,"
+            ),
+            "{graph}"
+        );
+
+        req.format = ExportFormat::WebP;
+        let webp = arg_strings(&build_ffmpeg_args(&req).unwrap());
+        let vf = webp
+            .windows(2)
+            .find(|w| w[0] == "-filter:v")
+            .map(|w| w[1].clone())
+            .unwrap();
+        assert!(
+            vf.starts_with("subtitles=/tmp/primary.srt,subtitles=/tmp/secondary.srt,fps=15,"),
+            "{vf}"
+        );
+    }
+
+    #[test]
     fn embedded_subtitle_extract_args_map_stream_ordinal_and_escape_paths() {
         let args = arg_strings(&build_embedded_subtitle_extract_args(
             Path::new("/tmp/in put: 'a'.mkv"),
@@ -2047,6 +2438,53 @@ mod tests {
             Path::new("extracted.srt"),
         ));
         assert!(first.windows(2).any(|w| w == ["-map", "0:s:0"]));
+
+        let ass = arg_strings(&build_embedded_subtitle_extract_args_for_format(
+            Path::new("input.mkv"),
+            1,
+            Path::new("extracted.ass"),
+            EmbeddedSubtitleFormat::Ass,
+        ));
+        assert!(ass.windows(2).any(|w| w == ["-map", "0:s:1"]));
+        assert!(ass.windows(2).any(|w| w == ["-c:s", "ass"]));
+        assert_eq!(ass.last().map(String::as_str), Some("file:extracted.ass"));
+        assert_eq!(EmbeddedSubtitleFormat::Ass.extension(), "ass");
+        assert!(EmbeddedSubtitleFormat::Ass.preserves_authored_style());
+        assert_eq!(EmbeddedSubtitleFormat::Srt.extension(), "srt");
+        assert!(!EmbeddedSubtitleFormat::Srt.preserves_authored_style());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn embedded_subtitle_export_extraction_cancellation_removes_owned_temp_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let script = dir.path().join("hang-extract.sh");
+        std::fs::write(&script, "#!/bin/sh\nwhile true; do sleep 1; done\n").unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let cancel_worker = cancel.clone();
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            cancel_worker.store(true, Ordering::SeqCst);
+        });
+        let started = Instant::now();
+        let result = extract_embedded_subtitle_for_export_in(
+            &script,
+            &dir.path().join("muxed.mkv"),
+            0,
+            EmbeddedSubtitleFormat::Srt,
+            scratch.path(),
+            Duration::from_secs(10),
+            &cancel,
+        );
+        canceller.join().unwrap();
+        assert!(matches!(result, Err(ExportError::Cancelled)));
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert_eq!(std::fs::read_dir(scratch.path()).unwrap().count(), 0);
     }
 
     #[cfg(unix)]
@@ -2414,6 +2852,7 @@ mod tests {
             end_secs: 1.0,
             format: ExportFormat::CopyVideo,
             burn_subtitle: None,
+            burn_secondary_subtitle: None,
             video_crop: None,
             rotation: VideoRotation::Deg0,
         };
@@ -2453,6 +2892,7 @@ mod tests {
             end_secs: 1.0,
             format: ExportFormat::CopyVideo,
             burn_subtitle: None,
+            burn_secondary_subtitle: None,
             video_crop: None,
             rotation: VideoRotation::Deg0,
         };
@@ -2518,6 +2958,7 @@ mod tests {
             end_secs: 1.0,
             format: ExportFormat::CopyVideo,
             burn_subtitle: None,
+            burn_secondary_subtitle: None,
             video_crop: None,
             rotation: VideoRotation::Deg0,
         };
@@ -2561,6 +3002,7 @@ mod tests {
             end_secs: 1.0,
             format: ExportFormat::CopyVideo,
             burn_subtitle: None,
+            burn_secondary_subtitle: None,
             video_crop: None,
             rotation: VideoRotation::Deg0,
         };
@@ -2612,6 +3054,7 @@ mod tests {
             end_secs: 1.0,
             format: ExportFormat::CopyVideo,
             burn_subtitle: None,
+            burn_secondary_subtitle: None,
             video_crop: None,
             rotation: VideoRotation::Deg0,
         };
@@ -2655,6 +3098,7 @@ mod tests {
             end_secs: 1.0,
             format: ExportFormat::CopyVideo,
             burn_subtitle: None,
+            burn_secondary_subtitle: None,
             video_crop: None,
             rotation: VideoRotation::Deg0,
         };
@@ -2701,6 +3145,7 @@ mod tests {
             end_secs: 2.0,
             format: ExportFormat::CopyVideo,
             burn_subtitle: None,
+            burn_secondary_subtitle: None,
             video_crop: None,
             rotation: VideoRotation::Deg0,
         };
@@ -2760,6 +3205,7 @@ mod tests {
             end_secs: 1.0,
             format: ExportFormat::CopyVideo,
             burn_subtitle: None,
+            burn_secondary_subtitle: None,
             video_crop: None,
             rotation: VideoRotation::Deg0,
         };
@@ -2834,6 +3280,7 @@ mod tests {
             end_secs: 2.0,
             format: ExportFormat::CopyVideo,
             burn_subtitle: None,
+            burn_secondary_subtitle: None,
             video_crop: None,
             rotation: VideoRotation::Deg0,
         };
@@ -2902,6 +3349,7 @@ mod tests {
             end_secs: 1.0,
             format: ExportFormat::CopyVideo,
             burn_subtitle: None,
+            burn_secondary_subtitle: None,
             video_crop: None,
             rotation: VideoRotation::Deg0,
         };
@@ -3010,6 +3458,24 @@ mod tests {
         output.stdout
     }
 
+    fn count_red_and_blue(frame: &[u8], width: u32, y_start: u32, y_end: u32) -> (usize, usize) {
+        let mut red = 0;
+        let mut blue = 0;
+        for y in y_start..y_end {
+            for x in 0..width {
+                let offset = ((y * width + x) * 3) as usize;
+                let (r, g, b) = (frame[offset], frame[offset + 1], frame[offset + 2]);
+                if r > 120 && r > g.saturating_add(50) && r > b.saturating_add(50) {
+                    red += 1;
+                }
+                if b > 120 && b > r.saturating_add(50) && b > g.saturating_add(50) {
+                    blue += 1;
+                }
+            }
+        }
+        (red, blue)
+    }
+
     fn generate_real_quadrant_source(ffmpeg: &Path, output: &Path) {
         let status = Command::new(ffmpeg)
             .args([
@@ -3067,6 +3533,7 @@ mod tests {
             end_secs: 2.5,
             format: ExportFormat::EncodeMp4,
             burn_subtitle: Some(ExportSubtitle::external(subtitle.clone())),
+            burn_secondary_subtitle: None,
             video_crop: None,
             rotation: VideoRotation::Deg0,
         };
@@ -3130,6 +3597,7 @@ mod tests {
                 style: Some(style.clone()),
                 encoding: Some("UTF-8".to_string()),
             }),
+            burn_secondary_subtitle: None,
             video_crop: None,
             rotation: VideoRotation::Deg0,
         };
@@ -3162,6 +3630,456 @@ mod tests {
             frame.iter().all(|&pixel| pixel <= 60),
             "cue should be absent without the delay shift"
         );
+    }
+
+    #[test]
+    fn real_ffmpeg_bilingual_external_burn_in_renders_styled_top_and_bottom_tracks() {
+        let Some(ffmpeg) = detect_ffmpeg_binary(None) else {
+            eprintln!("skipping: ffmpeg is not installed");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("source.mp4");
+        generate_real_export_source(&ffmpeg, &input);
+        let primary = dir.path().join("primary.srt");
+        std::fs::write(&primary, "1\n00:00:00,200 --> 00:00:00,700\nBOTTOM\n").unwrap();
+        let secondary = dir.path().join("secondary.srt");
+        std::fs::write(&secondary, "1\n00:00:00,200 --> 00:00:00,700\nTOP\n").unwrap();
+        let config = SubtitleConfig {
+            color: "#FF0000".to_string(),
+            pos: 100,
+            secondary_color: "#0000FF".to_string(),
+            secondary_pos: 10,
+            ..SubtitleConfig::default()
+        };
+        let primary_style = ExportSubtitleStyle::from_config(&config);
+        let secondary_style = ExportSubtitleStyle::secondary_from_config(&config);
+        let output = dir.path().join("bilingual.mp4");
+        let request = ExportRequest {
+            input,
+            output: output.clone(),
+            // The shared +0.3 s delay moves the 0.2..0.7 cues to 0.5..1.0.
+            start_secs: 0.6,
+            end_secs: 0.9,
+            format: ExportFormat::EncodeMp4,
+            burn_subtitle: Some(ExportSubtitle {
+                path: primary,
+                delay_secs: 0.3,
+                style: Some(primary_style),
+                encoding: None,
+            }),
+            burn_secondary_subtitle: Some(ExportSubtitle {
+                path: secondary,
+                delay_secs: 0.3,
+                style: Some(secondary_style),
+                encoding: None,
+            }),
+            video_crop: None,
+            rotation: VideoRotation::Deg0,
+        };
+        run_ffmpeg_export(
+            &ffmpeg,
+            &request,
+            Duration::from_secs(60),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let frame = extract_rgb_frame(&ffmpeg, &output);
+        assert_eq!(frame.len(), 320 * 180 * 3);
+        let (top_red, top_blue) = count_red_and_blue(&frame, 320, 0, 90);
+        let (bottom_red, bottom_blue) = count_red_and_blue(&frame, 320, 90, 180);
+        assert!(
+            bottom_red > 20 && bottom_red > bottom_blue,
+            "expected red primary subtitle at the bottom, got red={bottom_red} blue={bottom_blue}"
+        );
+        assert!(
+            top_blue > 20 && top_blue > top_red,
+            "expected blue secondary subtitle at the top, got red={top_red} blue={top_blue}"
+        );
+    }
+
+    #[test]
+    fn real_ffmpeg_mixed_embedded_and_external_bilingual_burn_in_cleans_temp_files() {
+        let Some(ffmpeg) = detect_ffmpeg_binary(None) else {
+            eprintln!("skipping: ffmpeg is not installed");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("source.mp4");
+        generate_real_export_source(&ffmpeg, &input);
+        let embedded_source = dir.path().join("embedded.srt");
+        std::fs::write(
+            &embedded_source,
+            "1\n00:00:00,000 --> 00:00:03,000\nEMBEDDED\n",
+        )
+        .unwrap();
+        let external_source = dir.path().join("external.srt");
+        std::fs::write(
+            &external_source,
+            "1\n00:00:00,000 --> 00:00:03,000\nEXTERNAL\n",
+        )
+        .unwrap();
+        let muxed = dir.path().join("muxed.mkv");
+        let status = Command::new(&ffmpeg)
+            .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
+            .arg(&input)
+            .arg("-i")
+            .arg(&embedded_source)
+            .args(["-map", "0", "-map", "1", "-c", "copy", "-c:s", "srt"])
+            .arg(&muxed)
+            .status()
+            .unwrap();
+        assert!(status.success(), "failed to mux embedded subtitle fixture");
+
+        let extracted = extract_embedded_subtitle_for_export(
+            &ffmpeg,
+            &muxed,
+            0,
+            Duration::from_secs(30),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let extracted_path = extracted.path().to_path_buf();
+        let config = SubtitleConfig {
+            color: "#FF0000".to_string(),
+            pos: 100,
+            secondary_color: "#0000FF".to_string(),
+            secondary_pos: 10,
+            ..SubtitleConfig::default()
+        };
+        let primary_style = ExportSubtitleStyle::from_config(&config);
+        let secondary_style = ExportSubtitleStyle::secondary_from_config(&config);
+
+        // Embedded primary + external secondary.
+        let output = dir.path().join("embedded-primary.mp4");
+        let request = ExportRequest {
+            input: muxed.clone(),
+            output: output.clone(),
+            start_secs: 0.2,
+            end_secs: 0.8,
+            format: ExportFormat::EncodeMp4,
+            burn_subtitle: Some(ExportSubtitle {
+                path: extracted_path.clone(),
+                delay_secs: 0.0,
+                style: Some(primary_style.clone()),
+                encoding: None,
+            }),
+            burn_secondary_subtitle: Some(ExportSubtitle {
+                path: external_source.clone(),
+                delay_secs: 0.0,
+                style: Some(secondary_style.clone()),
+                encoding: None,
+            }),
+            video_crop: None,
+            rotation: VideoRotation::Deg0,
+        };
+        run_ffmpeg_export(
+            &ffmpeg,
+            &request,
+            Duration::from_secs(60),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let frame = extract_rgb_frame(&ffmpeg, &output);
+        let (bottom_red, _) = count_red_and_blue(&frame, 320, 90, 180);
+        let (_, top_blue) = count_red_and_blue(&frame, 320, 0, 90);
+        assert!(bottom_red > 20, "embedded primary should render red");
+        assert!(top_blue > 20, "external secondary should render blue");
+
+        // External primary + embedded secondary.
+        let output = dir.path().join("embedded-secondary.mp4");
+        let request = ExportRequest {
+            output: output.clone(),
+            burn_subtitle: Some(ExportSubtitle {
+                path: external_source,
+                delay_secs: 0.0,
+                style: Some(primary_style),
+                encoding: None,
+            }),
+            burn_secondary_subtitle: Some(ExportSubtitle {
+                path: extracted_path.clone(),
+                delay_secs: 0.0,
+                style: Some(secondary_style),
+                encoding: None,
+            }),
+            ..request
+        };
+        run_ffmpeg_export(
+            &ffmpeg,
+            &request,
+            Duration::from_secs(60),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let frame = extract_rgb_frame(&ffmpeg, &output);
+        let (bottom_red, _) = count_red_and_blue(&frame, 320, 90, 180);
+        let (_, top_blue) = count_red_and_blue(&frame, 320, 0, 90);
+        assert!(bottom_red > 20, "external primary should render red");
+        assert!(top_blue > 20, "embedded secondary should render blue");
+
+        drop(extracted);
+        assert!(!extracted_path.exists());
+    }
+
+    #[test]
+    fn real_ffmpeg_embedded_primary_and_secondary_extraction_cleans_up_on_cancel() {
+        let Some(ffmpeg) = detect_ffmpeg_binary(None) else {
+            eprintln!("skipping: ffmpeg is not installed");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("source.mp4");
+        generate_real_export_source(&ffmpeg, &input);
+        let primary_source = dir.path().join("primary.srt");
+        std::fs::write(
+            &primary_source,
+            "1\n00:00:00,000 --> 00:00:03,000\nPRIMARY\n",
+        )
+        .unwrap();
+        let secondary_source = dir.path().join("secondary.srt");
+        std::fs::write(
+            &secondary_source,
+            "1\n00:00:00,000 --> 00:00:03,000\nSECONDARY\n",
+        )
+        .unwrap();
+        let muxed = dir.path().join("muxed-two-subs.mkv");
+        let status = Command::new(&ffmpeg)
+            .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
+            .arg(&input)
+            .arg("-i")
+            .arg(&primary_source)
+            .arg("-i")
+            .arg(&secondary_source)
+            .args([
+                "-map", "0", "-map", "1", "-map", "2", "-c", "copy", "-c:s", "srt",
+            ])
+            .arg(&muxed)
+            .status()
+            .unwrap();
+        assert!(status.success(), "failed to mux two embedded subtitles");
+
+        let extracted_primary = extract_embedded_subtitle_for_export(
+            &ffmpeg,
+            &muxed,
+            0,
+            Duration::from_secs(30),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let extracted_secondary = extract_embedded_subtitle_for_export(
+            &ffmpeg,
+            &muxed,
+            1,
+            Duration::from_secs(30),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let primary_path = extracted_primary.path().to_path_buf();
+        let secondary_path = extracted_secondary.path().to_path_buf();
+        assert!(
+            std::fs::read_to_string(&primary_path)
+                .unwrap()
+                .contains("PRIMARY")
+        );
+        assert!(
+            std::fs::read_to_string(&secondary_path)
+                .unwrap()
+                .contains("SECONDARY")
+        );
+
+        let config = SubtitleConfig {
+            color: "#FF0000".to_string(),
+            pos: 100,
+            secondary_color: "#0000FF".to_string(),
+            secondary_pos: 10,
+            ..SubtitleConfig::default()
+        };
+        let output = dir.path().join("both-embedded.mp4");
+        let request = ExportRequest {
+            input: muxed,
+            output: output.clone(),
+            start_secs: 0.2,
+            end_secs: 0.8,
+            format: ExportFormat::EncodeMp4,
+            burn_subtitle: Some(ExportSubtitle {
+                path: primary_path.clone(),
+                delay_secs: 0.0,
+                style: Some(ExportSubtitleStyle::from_config(&config)),
+                encoding: None,
+            }),
+            burn_secondary_subtitle: Some(ExportSubtitle {
+                path: secondary_path.clone(),
+                delay_secs: 0.0,
+                style: Some(ExportSubtitleStyle::secondary_from_config(&config)),
+                encoding: None,
+            }),
+            video_crop: None,
+            rotation: VideoRotation::Deg0,
+        };
+        run_ffmpeg_export(
+            &ffmpeg,
+            &request,
+            Duration::from_secs(60),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let frame = extract_rgb_frame(&ffmpeg, &output);
+        let (bottom_red, _) = count_red_and_blue(&frame, 320, 90, 180);
+        let (_, top_blue) = count_red_and_blue(&frame, 320, 0, 90);
+        assert!(bottom_red > 20, "embedded primary should render red");
+        assert!(top_blue > 20, "embedded secondary should render blue");
+
+        // A cancelled export returns immediately and dropping the guards owns
+        // cleanup of both extracted temporary files.
+        let cancelled = dir.path().join("cancelled-bilingual.mp4");
+        let cancelled_request = ExportRequest {
+            output: cancelled.clone(),
+            ..request
+        };
+        let result = run_ffmpeg_export(
+            &ffmpeg,
+            &cancelled_request,
+            Duration::from_secs(10),
+            &AtomicBool::new(true),
+        );
+        assert!(matches!(result, Err(ExportError::Cancelled)));
+        assert!(!cancelled.exists());
+        drop(extracted_primary);
+        drop(extracted_secondary);
+        assert!(!primary_path.exists());
+        assert!(!secondary_path.exists());
+    }
+
+    fn write_ass_fixture(path: &Path) {
+        std::fs::write(
+            path,
+            "[Script Info]\n\
+             ScriptType: v4.00+\n\
+             PlayResX: 320\n\
+             PlayResY: 180\n\
+             ScaledBorderAndShadow: yes\n\n\
+             [V4+ Styles]\n\
+             Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n\
+             Style: Default,Noto Sans CJK SC,42,&H000000FF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1\n\n\
+             [Events]\n\
+             Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n\
+             Dialogue: 0,0:00:00.00,0:00:03.00,Default,,0,0,0,,ASS\n",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn real_ffmpeg_ass_burn_in_respects_override_ass_and_preserves_embedded_ass() {
+        let Some(ffmpeg) = detect_ffmpeg_binary(None) else {
+            eprintln!("skipping: ffmpeg is not installed");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("source.mp4");
+        generate_real_export_source(&ffmpeg, &input);
+        let ass = dir.path().join("authored.ass");
+        write_ass_fixture(&ass);
+        let config = SubtitleConfig {
+            color: "#0000FF".to_string(),
+            pos: 100,
+            ..SubtitleConfig::default()
+        };
+        let style = ExportSubtitleStyle::from_config(&config);
+        assert!(!style.override_ass);
+
+        let preserved = dir.path().join("preserved-ass.mp4");
+        let request = ExportRequest {
+            input: input.clone(),
+            output: preserved.clone(),
+            start_secs: 0.2,
+            end_secs: 0.8,
+            format: ExportFormat::EncodeMp4,
+            burn_subtitle: Some(ExportSubtitle {
+                path: ass.clone(),
+                delay_secs: 0.0,
+                style: Some(style.clone()),
+                encoding: None,
+            }),
+            burn_secondary_subtitle: None,
+            video_crop: None,
+            rotation: VideoRotation::Deg0,
+        };
+        run_ffmpeg_export(
+            &ffmpeg,
+            &request,
+            Duration::from_secs(60),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let frame = extract_rgb_frame(&ffmpeg, &preserved);
+        let (red, blue) = count_red_and_blue(&frame, 320, 0, 180);
+        assert!(
+            red > 20 && red > blue,
+            "authored red ASS style should be preserved, got red={red} blue={blue}"
+        );
+
+        let mut override_style = style;
+        override_style.override_ass = true;
+        let overridden = dir.path().join("overridden-ass.mp4");
+        let request = ExportRequest {
+            output: overridden.clone(),
+            burn_subtitle: Some(ExportSubtitle {
+                path: ass.clone(),
+                delay_secs: 0.0,
+                style: Some(override_style),
+                encoding: None,
+            }),
+            ..request
+        };
+        run_ffmpeg_export(
+            &ffmpeg,
+            &request,
+            Duration::from_secs(60),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let frame = extract_rgb_frame(&ffmpeg, &overridden);
+        let (red, blue) = count_red_and_blue(&frame, 320, 0, 180);
+        assert!(
+            blue > 20 && blue > red,
+            "override_ass should apply the blue configured style, got red={red} blue={blue}"
+        );
+
+        // Embedded ASS tracks extracted as .ass keep their authored style.
+        let muxed = dir.path().join("muxed-ass.mkv");
+        let status = Command::new(&ffmpeg)
+            .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
+            .arg(&input)
+            .arg("-i")
+            .arg(&ass)
+            .args([
+                "-map", "0", "-map", "1", "-c:v", "copy", "-c:a", "copy", "-c:s", "ass",
+            ])
+            .arg(&muxed)
+            .status()
+            .unwrap();
+        assert!(status.success(), "failed to mux ASS subtitle fixture");
+        let extracted = extract_embedded_subtitle_for_export_with_format(
+            &ffmpeg,
+            &muxed,
+            0,
+            EmbeddedSubtitleFormat::Ass,
+            Duration::from_secs(30),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let extracted_path = extracted.path().to_path_buf();
+        assert_eq!(
+            extracted_path.extension().and_then(OsStr::to_str),
+            Some("ass")
+        );
+        let content = std::fs::read_to_string(&extracted_path).unwrap();
+        assert!(
+            content.contains("[V4+ Styles]") && content.contains("Style: Default"),
+            "extracted ASS should preserve styles: {content}"
+        );
+        drop(extracted);
+        assert!(!extracted_path.exists());
     }
 
     #[test]
@@ -3209,6 +4127,7 @@ mod tests {
             end_secs: 2.5,
             format: ExportFormat::EncodeMp4,
             burn_subtitle: Some(ExportSubtitle::external(extracted_path.clone())),
+            burn_secondary_subtitle: None,
             video_crop: None,
             rotation: VideoRotation::Deg0,
         };
@@ -3246,6 +4165,7 @@ mod tests {
             end_secs: 2.0,
             format: ExportFormat::EncodeMp4,
             burn_subtitle: None,
+            burn_secondary_subtitle: None,
             video_crop: None,
             rotation: VideoRotation::Deg0,
         };
@@ -3297,6 +4217,7 @@ mod tests {
             end_secs: 1.5,
             format: ExportFormat::EncodeMp4,
             burn_subtitle: Some(ExportSubtitle::external(subtitle)),
+            burn_secondary_subtitle: None,
             video_crop: Some("160:120:80:30".to_string()),
             rotation: VideoRotation::Deg90,
         };
@@ -3343,6 +4264,7 @@ mod tests {
                 end_secs: 1.2,
                 format: ExportFormat::EncodeMp4,
                 burn_subtitle: None,
+                burn_secondary_subtitle: None,
                 video_crop: Some("120:100:40:60".to_string()),
                 rotation,
             };
@@ -3385,6 +4307,7 @@ mod tests {
             end_secs: 1.5,
             format: ExportFormat::CopyVideo,
             burn_subtitle: Some(ExportSubtitle::external(subtitle.clone())),
+            burn_secondary_subtitle: None,
             video_crop: Some("150:200:0:0".to_string()),
             rotation: VideoRotation::Deg90,
         };
@@ -3440,6 +4363,7 @@ mod tests {
             end_secs: 1.0,
             format: ExportFormat::CopyVideo,
             burn_subtitle: None,
+            burn_secondary_subtitle: None,
             video_crop: None,
             rotation: VideoRotation::Deg0,
         };
@@ -3489,6 +4413,7 @@ mod tests {
             end_secs: 1.0,
             format: ExportFormat::CopyVideo,
             burn_subtitle: None,
+            burn_secondary_subtitle: None,
             video_crop: None,
             rotation: VideoRotation::Deg0,
         };
@@ -3691,6 +4616,7 @@ mod tests {
             end_secs: 1.0,
             format: ExportFormat::CopyVideo,
             burn_subtitle: None,
+            burn_secondary_subtitle: None,
             video_crop: None,
             rotation: VideoRotation::Deg0,
         };

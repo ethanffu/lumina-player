@@ -912,6 +912,7 @@ catalog! {
     ExportFormatGif => "Animated GIF", "动态 GIF";
     ExportFormatWebP => "Animated WebP", "动态 WebP";
     ExportBurnSubtitleToggle => "Burn active subtitle (external or embedded)", "烧录当前字幕（外挂或内嵌）";
+    ExportBurnSecondarySubtitleToggle => "Also burn secondary subtitle (bilingual)", "同时烧录次字幕（双语）";
     ExportApplyCropRotationToggle => "Apply active crop & rotation", "应用当前裁切与旋转";
     ExportCropUnresolvedNoRotation => "Active crop can't be carried into this export (auto-detect or unknown video dimensions); set a rotation or use a numeric crop", "当前裁切无法带入导出（自动检测或未知视频尺寸）；请设置旋转或改用数值裁切";
     ExportCropUnresolvedRotationOnly => "Active crop can't be carried into this export (auto-detect or unknown video dimensions); only rotation will be applied", "当前裁切无法带入导出（自动检测或未知视频尺寸）；将仅应用旋转";
@@ -2179,6 +2180,15 @@ mod tests {
         assert!(zh.contains("0600"), "{zh}");
         assert!(zh.contains("yt-dlp"), "{zh}");
         assert!(zh.contains("配置文件"), "{zh}");
+    }
+
+    #[test]
+    fn bilingual_export_subtitle_toggle_is_localized() {
+        let en = translate(Locale::En, Key::ExportBurnSecondarySubtitleToggle);
+        let zh = translate(Locale::ZhCn, Key::ExportBurnSecondarySubtitleToggle);
+        assert!(en.contains("secondary") && en.contains("bilingual"), "{en}");
+        assert!(zh.contains("次字幕") && zh.contains("双语"), "{zh}");
+        assert_ne!(en, zh);
     }
 
     #[test]
