@@ -137,93 +137,17 @@ pub enum PlatformError {
     Other(String),
 }
 
-fn hex_value(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
-}
-
-fn percent_decode_bytes(input: &str) -> Vec<u8> {
-    let bytes = input.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'%'
-            && index + 2 < bytes.len()
-            && let (Some(high), Some(low)) =
-                (hex_value(bytes[index + 1]), hex_value(bytes[index + 2]))
-        {
-            decoded.push((high << 4) | low);
-            index += 3;
-            continue;
-        }
-        decoded.push(bytes[index]);
-        index += 1;
-    }
-    decoded
-}
-
-fn local_file_uri_path(rest: &str) -> Option<&str> {
-    if rest.starts_with('/') {
-        return Some(rest);
-    }
-    let host_prefix = b"localhost";
-    if rest.len() >= host_prefix.len()
-        && rest.as_bytes()[..host_prefix.len()].eq_ignore_ascii_case(host_prefix)
-    {
-        let after_host = &rest[host_prefix.len()..];
-        if after_host.is_empty() {
-            return Some("/");
-        }
-        if after_host.starts_with('/') {
-            return Some(after_host);
-        }
-    }
-    None
-}
-
-fn strip_file_scheme(raw: &str) -> Option<&str> {
-    let prefix_len = "file://".len();
-    if raw.len() >= prefix_len && raw.as_bytes()[..prefix_len].eq_ignore_ascii_case(b"file://") {
-        Some(&raw[prefix_len..])
-    } else {
-        None
-    }
-}
-
-fn has_uri_scheme(raw: &str) -> bool {
-    let Some((scheme, _)) = raw.split_once("://") else {
-        return false;
-    };
-    let mut bytes = scheme.bytes();
-    let Some(first) = bytes.next() else {
-        return false;
-    };
-    first.is_ascii_alphabetic()
-        && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
-}
-
-fn percent_decode_path(input: &str) -> std::ffi::OsString {
-    let bytes = percent_decode_bytes(input);
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStringExt;
-        std::ffi::OsString::from_vec(bytes)
-    }
-    #[cfg(not(unix))]
-    {
-        String::from_utf8_lossy(&bytes).into_owned().into()
-    }
-}
+use lumina_core::playlist::{
+    has_uri_scheme, local_file_uri_path, percent_decode_path, strip_file_scheme,
+};
 
 /// Converts a CLI/IPC path or URI string into a [`MediaSource`].
 ///
 /// Local paths preserve their exact bytes, including leading/trailing spaces.
 /// Only strings with a valid `scheme://` prefix are treated as URIs. Local
-/// `file:///...` and `file://localhost/...` URIs decode to local paths; remote
+/// `file:///...` and `file://localhost/...` URIs decode to local paths; on
+/// Windows `file:///C:/...` and `file://localhost/C:/...` map to drive-letter
+/// paths and `file:////server/share/...` maps to a UNC path. Remote
 /// `file://host/...` URIs are reported as unsupported and kept as URIs instead
 /// of being misread as relative local paths.
 pub fn source_from_arg(raw: &str) -> MediaSource {
@@ -669,6 +593,39 @@ mod tests {
                 other => panic!("unexpected source: {other:?}"),
             }
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn source_from_arg_normalizes_windows_drive_and_unc_paths() {
+        assert_eq!(
+            source_from_arg("file:///C:/Users/me/My%20Movie.mp4"),
+            MediaSource::LocalPath(std::path::PathBuf::from(r"C:\Users\me\My Movie.mp4"))
+        );
+        assert_eq!(
+            source_from_arg("file://localhost/C:/Users/me/%E7%94%B5%E5%BD%B1.mkv"),
+            MediaSource::LocalPath(std::path::PathBuf::from(r"C:\Users\me\电影.mkv"))
+        );
+        assert_eq!(
+            source_from_arg("file:////server/share/clip%201.mp4"),
+            MediaSource::LocalPath(std::path::PathBuf::from(r"\\server\share\clip 1.mp4"))
+        );
+        assert_eq!(
+            source_from_arg(r"C:\Users\me\clip.mp4"),
+            MediaSource::LocalPath(std::path::PathBuf::from(r"C:\Users\me\clip.mp4"))
+        );
+        assert_eq!(
+            source_from_arg("C:/Users/me/clip.mp4"),
+            MediaSource::LocalPath(std::path::PathBuf::from("C:/Users/me/clip.mp4"))
+        );
+        assert_eq!(
+            source_from_arg(r"\\server\share\clip.mp4"),
+            MediaSource::LocalPath(std::path::PathBuf::from(r"\\server\share\clip.mp4"))
+        );
+        assert_eq!(
+            source_from_arg("file://remotehost/C:/clip.mp4"),
+            MediaSource::Uri("file://remotehost/C:/clip.mp4".into())
+        );
     }
 
     #[test]
