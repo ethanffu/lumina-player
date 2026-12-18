@@ -7,7 +7,7 @@
 //! hanging the caller. It also points the MPRIS startup at an unresponsive
 //! session-bus socket to exercise the readiness timeout path directly.
 
-#![cfg(target_os = "linux")]
+#![cfg(all(target_os = "linux", not(target_env = "ohos")))]
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
