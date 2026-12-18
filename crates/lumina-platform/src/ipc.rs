@@ -1075,14 +1075,20 @@ mod tests {
         let oversized = vec![b'a'; MAX_IPC_LINE_BYTES + 256];
         // The server stops reading at the 64 KiB bound, writes its rejection,
         // and closes while the client may still be writing the trailing bytes.
-        // On macOS the smaller socket buffer can surface that expected close as
-        // BrokenPipe/ConnectionReset before `write_all` finishes.
+        // On macOS the smaller socket buffer can surface that expected close
+        // before `write_all` finishes as EPIPE(32), ECONNRESET(54) or
+        // ENOTCONN(57) (BrokenPipe/ConnectionReset/NotConnected); a close can
+        // also surface as ConnectionAborted. Treat all of them as the expected
+        // early close, since which one wins the race is timing-dependent.
         let closed_during_write = match stream.write_all(&oversized) {
             Ok(()) => false,
             Err(err)
                 if matches!(
                     err.kind(),
-                    io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+                    io::ErrorKind::BrokenPipe
+                        | io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::NotConnected
+                        | io::ErrorKind::ConnectionAborted
                 ) =>
             {
                 true
@@ -1097,9 +1103,20 @@ mod tests {
                 assert!(reply.contains("too long"), "unexpected reply: {reply:?}");
             }
             // If the close has already raced the write, the client may also
-            // observe the connection reset instead of the queued reply.
+            // observe the connection reset/close instead of the queued reply.
             Err(err)
-                if closed_during_write && matches!(err.kind(), io::ErrorKind::ConnectionReset) => {}
+                if closed_during_write
+                    && matches!(
+                        err.kind(),
+                        io::ErrorKind::BrokenPipe
+                            | io::ErrorKind::ConnectionReset
+                            | io::ErrorKind::NotConnected
+                            | io::ErrorKind::ConnectionAborted
+                    ) =>
+            {
+                // The server closed before the reply could be read; the
+                // assertion below still verifies the handler was not invoked.
+            }
             Err(err) => panic!("unexpected read error: {err}"),
         }
         assert!(!called.load(Ordering::SeqCst));
