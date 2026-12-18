@@ -6,9 +6,12 @@
 //! speed changes, pause/resize behavior, resume offsets, EOF handling and
 //! clean shutdown.
 
+use std::io::{Read, Write};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError};
@@ -321,6 +324,242 @@ fn generate_test_audio_with_duration(path: &Path, duration_secs: &str) {
 
 fn generate_test_audio(path: &Path) {
     generate_test_audio_with_duration(path, "1.5");
+}
+
+fn generate_multitrack_video(path: &Path, english_sub: &Path, spanish_sub: &Path) {
+    let status = ffmpeg_command()
+        .args([
+            "-nostdin",
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=6:size=160x90:rate=15",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=6",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=880:duration=6",
+            "-i",
+        ])
+        .arg(english_sub)
+        .arg("-i")
+        .arg(spanish_sub)
+        .args([
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a:0",
+            "-map",
+            "2:a:0",
+            "-map",
+            "3:0",
+            "-map",
+            "4:0",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "64k",
+            "-c:s",
+            "srt",
+            "-metadata:s:a:0",
+            "language=eng",
+            "-metadata:s:a:0",
+            "title=English audio",
+            "-metadata:s:a:1",
+            "language=jpn",
+            "-metadata:s:a:1",
+            "title=Japanese audio",
+            "-metadata:s:s:0",
+            "language=eng",
+            "-metadata:s:s:0",
+            "title=English subtitles",
+            "-metadata:s:s:1",
+            "language=spa",
+            "-metadata:s:s:1",
+            "title=Spanish subtitles",
+            "-disposition:s:0",
+            "default",
+        ])
+        .arg(path)
+        .status()
+        .expect("failed to run ffmpeg");
+    assert!(
+        status.success(),
+        "ffmpeg failed to generate {}",
+        path.display()
+    );
+}
+
+struct LocalHttpMediaServer {
+    addr: SocketAddr,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl LocalHttpMediaServer {
+    fn start(path: PathBuf) -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind local HTTP media server");
+        let addr = listener.local_addr().expect("local HTTP media address");
+        listener
+            .set_nonblocking(true)
+            .expect("set local HTTP listener nonblocking");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_thread = Arc::clone(&stop);
+        let thread = std::thread::Builder::new()
+            .name("local-http-media-server".into())
+            .spawn(move || {
+                while !stop_thread.load(Ordering::Acquire) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => serve_local_http_request(&mut stream, &path),
+                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            })
+            .expect("spawn local HTTP media server");
+        Self {
+            addr,
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    fn url(&self) -> String {
+        format!("http://{}/stream.mkv", self.addr)
+    }
+}
+
+impl Drop for LocalHttpMediaServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn serve_local_http_request(stream: &mut TcpStream, path: &Path) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    let mut request = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => {
+                request.extend_from_slice(&chunk[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n")
+                    || request.len() > 16 * 1024
+                {
+                    break;
+                }
+            }
+            Err(_) => return,
+        }
+    }
+    let text = String::from_utf8_lossy(&request);
+    let mut lines = text.split("\r\n");
+    let Some(request_line) = lines.next() else {
+        return;
+    };
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let target = parts.next().unwrap_or("");
+    if !matches!(method, "GET" | "HEAD") || !target.starts_with("/stream.mkv") {
+        let _ = stream
+            .write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+        let _ = stream.flush();
+        let _ = stream.shutdown(Shutdown::Both);
+        return;
+    }
+    let data = match std::fs::read(path) {
+        Ok(data) => data,
+        Err(_) => {
+            let _ = stream.write_all(
+                b"HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+            );
+            let _ = stream.flush();
+            let _ = stream.shutdown(Shutdown::Both);
+            return;
+        }
+    };
+    let total = data.len();
+    let mut range_start = 0usize;
+    let mut range_end = total.saturating_sub(1);
+    let mut partial = false;
+    for line in lines {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        if !name.eq_ignore_ascii_case("range") {
+            continue;
+        }
+        let Some(spec) = value.trim().strip_prefix("bytes=") else {
+            continue;
+        };
+        let first = spec.split(',').next().unwrap_or("").trim();
+        let Some((start_raw, end_raw)) = first.split_once('-') else {
+            continue;
+        };
+        if start_raw.is_empty() {
+            if let Ok(suffix) = end_raw.parse::<usize>() {
+                range_start = total.saturating_sub(suffix);
+                range_end = total.saturating_sub(1);
+                partial = true;
+            }
+        } else if let Ok(start) = start_raw.parse::<usize>() {
+            range_start = start.min(total.saturating_sub(1));
+            range_end = if end_raw.is_empty() {
+                total.saturating_sub(1)
+            } else {
+                end_raw
+                    .parse::<usize>()
+                    .unwrap_or(total.saturating_sub(1))
+                    .min(total.saturating_sub(1))
+            };
+            if range_end < range_start {
+                range_end = total.saturating_sub(1);
+            }
+            partial = true;
+        }
+    }
+    let body = if method == "HEAD" || total == 0 {
+        &[][..]
+    } else {
+        &data[range_start..=range_end]
+    };
+    let status = if partial {
+        "206 Partial Content"
+    } else {
+        "200 OK"
+    };
+    let mut header = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: video/x-matroska\r\nAccept-Ranges: bytes\r\nConnection: close\r\n"
+    );
+    if partial {
+        header.push_str(&format!(
+            "Content-Range: bytes {range_start}-{range_end}/{total}\r\n"
+        ));
+    }
+    header.push_str(&format!("Content-Length: {}\r\n\r\n", body.len()));
+    let _ = stream.write_all(header.as_bytes());
+    let _ = stream.write_all(body);
+    let _ = stream.flush();
+    let _ = stream.shutdown(Shutdown::Both);
 }
 
 fn wait_for_event<F>(
@@ -3403,6 +3642,358 @@ fn egl_transitions_discard_stale_pending_frames() {
         assert_frame_has_content(&new_frame, 160, 90);
     }
     backend.shutdown();
+}
+
+#[test]
+fn p1_audio_and_subtitle_track_selection_headless() {
+    init_tracing();
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg with libx264 is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let english_sub = dir.path().join("english.srt");
+    let spanish_sub = dir.path().join("spanish.srt");
+    std::fs::write(
+        &english_sub,
+        "1\n00:00:00,500 --> 00:00:05,500\nEnglish acceptance cue\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &spanish_sub,
+        "1\n00:00:00,500 --> 00:00:05,500\nSpanish acceptance cue\n",
+    )
+    .unwrap();
+    let video = dir.path().join("multitrack.mkv");
+    generate_multitrack_video(&video, &english_sub, &spanish_sub);
+
+    let mut engine_config = headless_engine_config(&Config::default());
+    engine_config.initial_viewport = (160, 90);
+    engine_config.force_software_renderer = true;
+    let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
+    let events = backend.subscribe_events();
+    load(&backend, &video, None);
+
+    let tracks_event = wait_for_event(&events, Duration::from_secs(10), |event| {
+        matches!(
+            event,
+            PlaybackEvent::TracksUpdated { audio, subtitle }
+                if audio.len() == 2 && subtitle.len() == 2
+        )
+    })
+    .expect("TracksUpdated with two audio and two subtitle tracks");
+    let PlaybackEvent::TracksUpdated { audio, subtitle } = tracks_event else {
+        unreachable!()
+    };
+    let english_audio = audio
+        .iter()
+        .find(|track| track.lang.as_deref() == Some("eng"))
+        .unwrap_or_else(|| panic!("missing English audio track: {audio:?}"));
+    let japanese_audio = audio
+        .iter()
+        .find(|track| track.lang.as_deref() == Some("jpn"))
+        .unwrap_or_else(|| panic!("missing Japanese audio track: {audio:?}"));
+    let english_subtitle = subtitle
+        .iter()
+        .find(|track| track.lang.as_deref() == Some("eng"))
+        .unwrap_or_else(|| panic!("missing English subtitle track: {subtitle:?}"));
+    let spanish_subtitle = subtitle
+        .iter()
+        .find(|track| track.lang.as_deref() == Some("spa"))
+        .unwrap_or_else(|| panic!("missing Spanish subtitle track: {subtitle:?}"));
+    assert_eq!(
+        audio.iter().filter(|track| track.selected).count(),
+        1,
+        "exactly one audio track should be selected: {audio:?}"
+    );
+    assert_eq!(
+        subtitle.iter().filter(|track| track.selected).count(),
+        1,
+        "exactly one subtitle track should be selected: {subtitle:?}"
+    );
+
+    let selected_audio = audio
+        .iter()
+        .find(|track| track.selected)
+        .expect("selected audio track")
+        .id;
+    let target_audio = if selected_audio == english_audio.id {
+        japanese_audio.id
+    } else {
+        english_audio.id
+    };
+    let selected_subtitle = subtitle
+        .iter()
+        .find(|track| track.selected)
+        .expect("selected subtitle track")
+        .id;
+    let (initial_cue, target_cue, target_subtitle) = if selected_subtitle == english_subtitle.id {
+        (
+            "English acceptance cue",
+            "Spanish acceptance cue",
+            spanish_subtitle.id,
+        )
+    } else {
+        (
+            "Spanish acceptance cue",
+            "English acceptance cue",
+            english_subtitle.id,
+        )
+    };
+    wait_for_event(&events, Duration::from_secs(8), |event| {
+        matches!(
+            event,
+            PlaybackEvent::ActiveSubtitleCueChanged { text: Some(text), .. }
+                if text.contains(initial_cue)
+        )
+    })
+    .unwrap_or_else(|| panic!("expected subtitle cue {initial_cue:?}"));
+
+    backend
+        .send_command(PlaybackCommand::SetAudioTrack(Some(target_audio)))
+        .unwrap();
+    let switched_audio = wait_for_event(&events, Duration::from_secs(5), |event| {
+        matches!(
+            event,
+            PlaybackEvent::TracksUpdated { audio, .. }
+                if audio
+                    .iter()
+                    .find(|track| track.selected)
+                    .is_some_and(|track| track.id == target_audio)
+        )
+    })
+    .expect("TracksUpdated after audio track switch");
+    let PlaybackEvent::TracksUpdated { audio, .. } = switched_audio else {
+        unreachable!()
+    };
+    assert_eq!(
+        audio
+            .iter()
+            .filter(|track| track.selected)
+            .map(|track| track.id)
+            .collect::<Vec<_>>(),
+        vec![target_audio],
+        "audio track switch should select exactly the requested track"
+    );
+
+    backend
+        .send_command(PlaybackCommand::SetSubtitleTrack(Some(target_subtitle)))
+        .unwrap();
+    let switched_subtitle = wait_for_event(&events, Duration::from_secs(5), |event| {
+        matches!(
+            event,
+            PlaybackEvent::TracksUpdated { subtitle, .. }
+                if subtitle
+                    .iter()
+                    .find(|track| track.selected)
+                    .is_some_and(|track| track.id == target_subtitle)
+        )
+    })
+    .expect("TracksUpdated after subtitle track switch");
+    let PlaybackEvent::TracksUpdated { subtitle, .. } = switched_subtitle else {
+        unreachable!()
+    };
+    assert_eq!(
+        subtitle
+            .iter()
+            .filter(|track| track.selected)
+            .map(|track| track.id)
+            .collect::<Vec<_>>(),
+        vec![target_subtitle],
+        "subtitle track switch should select exactly the requested track"
+    );
+    backend
+        .send_command(PlaybackCommand::SeekAbsolute(1.0))
+        .unwrap();
+    let _ = wait_for_event(&events, Duration::from_secs(5), |event| {
+        matches!(
+            event,
+            PlaybackEvent::PositionChanged { position, .. } if *position >= 0.9 && *position < 1.5
+        )
+    })
+    .expect("position after seeking to the switched subtitle track");
+    wait_for_event(&events, Duration::from_secs(8), |event| {
+        matches!(
+            event,
+            PlaybackEvent::ActiveSubtitleCueChanged { text: Some(text), .. }
+                if text.contains(target_cue)
+        )
+    })
+    .unwrap_or_else(|| panic!("expected subtitle cue {target_cue:?} after switching tracks"));
+
+    backend.send_command(PlaybackCommand::Pause).unwrap();
+    let _ = wait_for_event(&events, Duration::from_secs(5), |event| {
+        matches!(event, PlaybackEvent::StateChanged(PlaybackStatus::Paused))
+    })
+    .expect("paused state after track selection");
+    let deadline = Instant::now() + Duration::from_millis(300);
+    let mut errors = Vec::new();
+    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+        match events.recv_timeout(remaining) {
+            Ok(PlaybackEvent::Error(message)) => errors.push(message),
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    assert!(
+        errors.is_empty(),
+        "unexpected backend errors during track selection: {errors:?}"
+    );
+    backend.shutdown();
+}
+
+#[test]
+fn p1_local_http_url_opens_plays_and_seeks_headless() {
+    init_tracing();
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg with libx264 is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let media = dir.path().join("stream.mkv");
+    generate_test_video(&media);
+    let server = LocalHttpMediaServer::start(media);
+
+    let mut engine_config = headless_engine_config(&Config::default());
+    engine_config.initial_viewport = (160, 90);
+    engine_config.force_software_renderer = true;
+    let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
+    let events = backend.subscribe_events();
+    let frame_rx = backend.subscribe_frames();
+    backend
+        .send_command(PlaybackCommand::Load {
+            source: MediaSource::Uri(server.url()),
+            start_position_secs: None,
+        })
+        .unwrap();
+
+    let loaded = wait_for_event(&events, Duration::from_secs(12), |event| {
+        matches!(event, PlaybackEvent::MediaLoaded(metadata) if metadata.has_video && metadata.has_audio)
+    })
+    .expect("MediaLoaded from local HTTP URL");
+    let PlaybackEvent::MediaLoaded(metadata) = loaded else {
+        unreachable!()
+    };
+    assert!(
+        (metadata.duration_secs - 3.0).abs() < 0.6,
+        "unexpected HTTP media duration: {}",
+        metadata.duration_secs
+    );
+    let frame = wait_for_frame(&backend, &frame_rx, 0, Duration::from_secs(10))
+        .expect("frame from local HTTP URL");
+    assert_frame_has_content(&frame, 160, 90);
+
+    backend
+        .send_command(PlaybackCommand::SeekAbsolute(1.5))
+        .unwrap();
+    let _ = wait_for_event(&events, Duration::from_secs(5), |event| {
+        matches!(
+            event,
+            PlaybackEvent::PositionChanged { position, .. } if *position >= 1.35 && *position < 2.7
+        )
+    })
+    .expect("position after seeking HTTP stream");
+    backend.send_command(PlaybackCommand::Pause).unwrap();
+    let _ = wait_for_event(&events, Duration::from_secs(5), |event| {
+        matches!(event, PlaybackEvent::StateChanged(PlaybackStatus::Paused))
+    })
+    .expect("paused state after HTTP playback");
+    backend.shutdown();
+    drop(server);
+}
+
+#[test]
+fn p1_playlist_queue_advances_navigates_and_restores_headless() {
+    init_tracing();
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg with libx264 is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("first.m4a");
+    let second = dir.path().join("second.m4a");
+    generate_test_audio_with_duration(&first, "1.5");
+    generate_test_audio_with_duration(&second, "1.5");
+    let first_source = MediaSource::LocalPath(std::fs::canonicalize(&first).unwrap());
+    let second_source = MediaSource::LocalPath(std::fs::canonicalize(&second).unwrap());
+
+    let mut engine_config = headless_engine_config(&Config::default());
+    engine_config.initial_viewport = (160, 90);
+    engine_config.force_software_renderer = true;
+    let backend = Arc::new(MpvBackend::spawn(engine_config).expect("spawn mpv backend"));
+    let db_path = dir.path().join("library.db");
+    let db = LibraryDb::open(&db_path).unwrap();
+    let mut controller = PlaybackController::new(backend.clone(), db, Config::default());
+    let events = controller.subscribe_backend_events();
+
+    let open_events =
+        controller.load_playlist_and_play(vec![first_source.clone(), second_source.clone()], 0);
+    assert!(
+        open_events.contains(&ControllerEvent::PlaylistChanged),
+        "loading a queue should report PlaylistChanged: {open_events:?}"
+    );
+    assert_eq!(controller.playlist().len(), 2);
+    assert_eq!(controller.playlist().current_index(), Some(0));
+    assert!(
+        pump_controller_until(
+            &mut controller,
+            &events,
+            Duration::from_secs(10),
+            |controller| controller.playlist().current_index() == Some(0)
+                && controller.snapshot().source.as_ref() == Some(&first_source)
+                && controller.snapshot().status == PlaybackStatus::Playing
+                && controller.snapshot().metadata.is_some(),
+        ),
+        "first queue item should load and start playing"
+    );
+    assert!(
+        pump_controller_until(
+            &mut controller,
+            &events,
+            Duration::from_secs(15),
+            |controller| controller.playlist().current_index() == Some(1)
+                && controller.snapshot().source.as_ref() == Some(&second_source)
+                && controller.snapshot().status == PlaybackStatus::Playing
+                && controller.snapshot().metadata.is_some(),
+        ),
+        "queue should auto-advance to the second item at EOF"
+    );
+
+    let _ = controller.previous_track();
+    assert!(
+        pump_controller_until(
+            &mut controller,
+            &events,
+            Duration::from_secs(10),
+            |controller| controller.playlist().current_index() == Some(0)
+                && controller.snapshot().source.as_ref() == Some(&first_source)
+                && controller.snapshot().metadata.is_some(),
+        ),
+        "previous_track should reload the first queue item"
+    );
+    let _ = controller.pause();
+    assert!(
+        pump_controller_until(
+            &mut controller,
+            &events,
+            Duration::from_secs(5),
+            |controller| controller.snapshot().status == PlaybackStatus::Paused,
+        ),
+        "controller pause should reach the paused state"
+    );
+    let _ = controller.set_volume(60.0);
+    let _ = controller.set_speed(1.5);
+    assert_eq!(controller.snapshot().volume, 60.0);
+    assert_eq!(controller.snapshot().speed, 1.5);
+
+    controller.shutdown();
+    drop(controller);
+    let db = LibraryDb::open(&db_path).unwrap();
+    let (queue, cursor) = db.load_queue().unwrap();
+    assert_eq!(queue.len(), 2);
+    assert_eq!(cursor, Some(0));
+    assert_eq!(queue[0].source, first_source);
+    assert_eq!(queue[1].source, second_source);
 }
 
 fn test_bgra_frame(width: u32, height: u32, pixels: Vec<u8>) -> VideoFrame {
