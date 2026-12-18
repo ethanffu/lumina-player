@@ -5,7 +5,9 @@
 # DRAFT / UNVERIFIED: this script has never been executed against Apple's
 # signing or notarization services. It performs real codesign/notarytool/
 # stapler operations when run on macOS, so only run it when explicitly
-# authorized with real owner credentials.
+# authorized with real owner credentials. It is intentionally NOT invoked by
+# the unsigned skeleton in .github/workflows/release-macos.yml; signing,
+# notarization, credentials and release publication are owner-deferred.
 #
 # No secrets are read from or stored in the repository. Create a notarytool
 # keychain profile once, interactively, on the signing machine:

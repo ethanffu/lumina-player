@@ -6,7 +6,8 @@
   Placeholder tokens are substituted by build-app.sh with python3/plistlib:
     @@VERSION@@       CFBundleShortVersionString (workspace version)
     @@BUILD_NUMBER@@  CFBundleVersion (numeric dot-separated build number)
-    @@MIN_MACOS@@     LSMinimumSystemVersion (13.0 placeholder; confirm on hardware)
+    @@MIN_MACOS@@     LSMinimumSystemVersion (owner-approved default 13.0;
+                      confirm against GPUI/libmpv on a real Mac)
 
   Document types mirror the extension lists in crates/lumina-core/src/playlist.rs:
     VIDEO_EXTENSIONS     mp4 mkv webm mov avi flv ts m4v

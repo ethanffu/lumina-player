@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Assemble an unsigned Lumina Player.app bundle from a built executable.
 #
-# This draft is intentionally runnable on Linux so bundle layout assembly can
-# be validated in CI; it does NOT codesign, notarize, or verify launchability
-# on macOS. See packaging/macos/README.md and docs/MACOS.md.
+# This skeleton script renders Info.plist and assembles the bundle layout; it is
+# intentionally runnable on Linux so layout and metadata can be checked in CI.
+# It does NOT codesign, notarize, or verify launchability on macOS. Signing and
+# notarization are owner-deferred; see packaging/macos/README.md and
+# docs/MACOS.md.
 #
 # Usage: packaging/macos/build-app.sh [OPTIONS]
 
@@ -32,7 +34,11 @@ Options:
   --build-number STR   CFBundleVersion value, numeric dots only
                        (default: $LUMINA_BUILD_NUMBER or "1")
   --min-macos STR      LSMinimumSystemVersion value
-                       (default: $LUMINA_MIN_MACOS or "13.0")
+                       (default: $LUMINA_MIN_MACOS or owner-approved "13.0")
+  --arch ARCH          Expected executable architecture: arm64, x86_64 or
+                       universal. On macOS the binary is checked with lipo;
+                       on other hosts the check is skipped with a note.
+                       (default: no architecture check)
   --icon PATH          Path to an .icns file to copy as LuminaPlayer.icns
                        (default: assets/macos/LuminaPlayer.icns if present;
                        missing default icon warns and skips)
@@ -59,6 +65,7 @@ OUT_DIR="$ROOT/dist"
 VERSION=""
 BUILD_NUMBER="${LUMINA_BUILD_NUMBER:-1}"
 MIN_MACOS="${LUMINA_MIN_MACOS:-13.0}"
+ARCH=""
 ICON=""
 ICON_EXPLICIT=0
 FRAMEWORKS_DIR=""
@@ -92,6 +99,11 @@ while [ "$#" -gt 0 ]; do
         --min-macos)
             [ "$#" -ge 2 ] || die "--min-macos requires a value"
             MIN_MACOS="$2"
+            shift 2
+            ;;
+        --arch)
+            [ "$#" -ge 2 ] || die "--arch requires a value"
+            ARCH="$2"
             shift 2
             ;;
         --icon)
@@ -156,6 +168,12 @@ esac
 case "$VERSION$BUILD_NUMBER$MIN_MACOS" in
     *@@*) die "substituted plist values must not contain @@ placeholder tokens" ;;
 esac
+if [ -n "$ARCH" ]; then
+    case "$ARCH" in
+        arm64|x86_64|universal) ;;
+        *) die "invalid --arch '$ARCH'; use arm64, x86_64 or universal" ;;
+    esac
+fi
 
 [ -f "$TEMPLATE" ] || die "Info.plist template not found: $TEMPLATE"
 command -v python3 >/dev/null 2>&1 || die "python3 is required to substitute Info.plist tokens"
@@ -168,6 +186,26 @@ fi
 
 if [ -n "$FRAMEWORKS_DIR" ]; then
     [ -d "$FRAMEWORKS_DIR" ] || die "frameworks directory not found: $FRAMEWORKS_DIR"
+fi
+
+if [ -n "$ARCH" ]; then
+    if [ "$(uname -s)" = "Darwin" ]; then
+        command -v lipo >/dev/null 2>&1 || die "--arch requires lipo (macOS Xcode command line tools)"
+        BIN_ARCHS="$(lipo -archs "$BIN" 2>/dev/null)" || die "could not inspect binary architectures with lipo: $BIN"
+        case "$ARCH" in
+            universal) REQUIRED_ARCHS="arm64 x86_64" ;;
+            *) REQUIRED_ARCHS="$ARCH" ;;
+        esac
+        for required_arch in $REQUIRED_ARCHS; do
+            case " $BIN_ARCHS " in
+                *" $required_arch "*) ;;
+                *) die "architecture check failed: $BIN has '$BIN_ARCHS'; required $ARCH" ;;
+            esac
+        done
+        echo "verified binary architectures ($ARCH): $BIN_ARCHS" >&2
+    else
+        echo "note: --arch $ARCH check requires macOS lipo; skipped on $(uname -s)" >&2
+    fi
 fi
 
 mkdir -p "$OUT_DIR"
@@ -232,6 +270,10 @@ if info.get("LSMinimumSystemVersion") != min_macos:
 with open(output_path, "wb") as handle:
     plistlib.dump(info, handle, fmt=plistlib.FMT_XML, sort_keys=False)
 PY
+
+if command -v plutil >/dev/null 2>&1; then
+    plutil -lint "$CONTENTS/Info.plist" >/dev/null
+fi
 
 if [ -f "$ICON" ]; then
     install -m 644 "$ICON" "$RESOURCES/LuminaPlayer.icns"

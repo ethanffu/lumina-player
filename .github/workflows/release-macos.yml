@@ -1,0 +1,118 @@
+name: Release macOS package (unsigned skeleton)
+
+on:
+  workflow_dispatch:
+  # Deferred: tag builds require owner approval for signed/notarized releases.
+  # Enable after signing/notarization credentials and release publication policy
+  # are approved.
+  # push:
+  #   tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  unsigned:
+    name: Unsigned macOS app + DMG
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Validate packaging metadata statically
+        run: packaging/macos/validate-static.sh
+
+      - name: Check version parity
+        env:
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+        run: ./.github/scripts/check-release-versions.sh
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Install media dependencies (Homebrew)
+        timeout-minutes: 10
+        run: |
+          brew list mpv >/dev/null 2>&1 || brew install mpv
+          brew list ffmpeg >/dev/null 2>&1 || brew install ffmpeg
+          echo "HOMEBREW_PREFIX=$(brew --prefix)" >> "$GITHUB_ENV"
+
+      - name: Build unsigned release binary
+        env:
+          LIBRARY_PATH: ${{ env.HOMEBREW_PREFIX }}/lib
+          DYLD_FALLBACK_LIBRARY_PATH: ${{ env.HOMEBREW_PREFIX }}/lib
+        run: |
+          uname -a
+          rustc --version
+          cargo build --release --locked -p lumina-app
+
+      - name: Assemble unsigned .app bundle
+        run: |
+          set -euo pipefail
+          packaging/macos/build-app.sh \
+            --bin target/release/lumina-player \
+            --out dist \
+            --min-macos 13.0
+          APP="dist/Lumina Player.app"
+          test -x "$APP/Contents/MacOS/lumina-player"
+          plutil -lint "$APP/Contents/Info.plist"
+          lipo -archs "$APP/Contents/MacOS/lumina-player"
+
+      - name: Determine release version
+        run: |
+          set -euo pipefail
+          VERSION="$(awk -F'"' '
+              /^\[workspace\.package\]/ { in_pkg = 1; next }
+              /^\[/ { in_pkg = 0 }
+              in_pkg && /^version[[:space:]]*=/ { print $2; exit }
+          ' Cargo.toml)"
+          test -n "$VERSION"
+          echo "APP_VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Build unsigned DMG
+        run: |
+          set -euo pipefail
+          packaging/macos/build-dmg.sh \
+            --app "dist/Lumina Player.app" \
+            --out "dist/Lumina_Player-${APP_VERSION}.dmg"
+
+      - name: Archive .app and generate checksums
+        run: |
+          set -euo pipefail
+          ditto -c -k --keepParent "dist/Lumina Player.app" "dist/Lumina_Player-${APP_VERSION}.app.zip"
+          (
+            cd dist
+            shasum -a 256 \
+              "Lumina_Player-${APP_VERSION}.dmg" \
+              "Lumina_Player-${APP_VERSION}.app.zip" > SHA256SUMS
+            cat SHA256SUMS
+          )
+
+      - name: Upload unsigned artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lumina-player-macos-unsigned
+          path: |
+            dist/*.dmg
+            dist/*.app.zip
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
+
+      # Deferred owner-approved stages (intentionally not implemented in this unsigned skeleton):
+      # - Developer ID codesigning and notarization of nested dylibs, the app and DMG via
+      #   packaging/macos/sign-and-notarize.sh with owner-held certificate/notarytool profile.
+      # - Pinned libmpv/codec dylib bundling in Contents/Frameworks with install_name_tool/rpath
+      #   rewrite and LGPL/GPL notices (this skeleton links Homebrew mpv on the runner only).
+      # - GitHub Release creation/attachment and tag push trigger.
+      # - Homebrew cask publication/tap push (manual owner step using
+      #   packaging/macos/render-homebrew-cask.sh after a signed-and-notarized DMG exists).

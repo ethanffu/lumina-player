@@ -1,12 +1,16 @@
-# Homebrew cask template for Lumina Player (draft, not yet published).
+# Homebrew cask template for Lumina Player (owner-prepared; not published).
 #
-# Placeholders to substitute when a release artifact exists:
+# Placeholders to substitute when a signed-and-notarized release artifact exists:
 #   @@VERSION@@  release version (for example 0.1.0)
 #   @@DMG_URL@@  https://github.com/ethanffu/lumina-player/releases/download/v@@VERSION@@/Lumina_Player-@@VERSION@@.dmg
 #   @@SHA256@@   sha256 of the DMG
 #
-# Publishing requires owner approval for a Homebrew tap/repository and a
-# release workflow; this repository does not create a tap or release secrets.
+# Render with packaging/macos/render-homebrew-cask.sh (manual owner step). The
+# script performs no network access, signing, upload or tap push. Publishing the
+# cask requires owner approval for a Homebrew tap/repository and the first
+# signed-and-notarized DMG; this repository creates no tap, release secrets or
+# publication workflow. Verify zap paths against the directories crate on macOS
+# before publishing.
 cask "lumina-player" do
   version "@@VERSION@@"
   sha256 "@@SHA256@@"

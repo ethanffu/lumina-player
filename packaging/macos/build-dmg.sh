@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Build an unsigned, compressed UDZO DMG from a Lumina Player.app bundle.
 #
-# Draft: this script requires macOS because it uses Apple's hdiutil. It does
-# NOT sign or notarize the app or DMG; see sign-and-notarize.sh and
-# docs/MACOS.md. Generation of the DMG itself is unverified on Linux.
+# UNVERIFIED: this script requires macOS because it uses Apple's hdiutil and
+# ditto. DMG creation and mounting have not been verified on a real Mac or
+# macOS runner yet. It does NOT sign or notarize the app or DMG; see
+# sign-and-notarize.sh and docs/MACOS.md.
 #
 # Usage: packaging/macos/build-dmg.sh [OPTIONS]
 
@@ -104,6 +105,7 @@ hdiutil create \
     -ov \
     -format UDZO \
     "$OUT"
+hdiutil verify "$OUT"
 
 echo "built unsigned DMG: $OUT"
 echo "note: sign and notarize both the app and DMG before distribution (packaging/macos/sign-and-notarize.sh)" >&2
