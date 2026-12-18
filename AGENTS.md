@@ -27,7 +27,7 @@ Apply instructions in descending order of priority.
 ## Project Context
 
 - Lumina Player is a native Rust media player with a GPUI interface and a libmpv playback backend.
-- Rust 1.95 or newer, edition 2024. The Cargo workspace has five desktop crates on `main` (not
+- Rust 1.100 or newer, edition 2024. The Cargo workspace has five desktop crates on `main` (not
   all crates exist on every branch):
   - `crates/lumina-core` — pure-Rust core: state, storage, library, config, queue, study tools.
   - `crates/lumina-backend-mpv` — libmpv playback backend.

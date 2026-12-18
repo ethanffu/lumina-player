@@ -5,7 +5,7 @@ checks and pull request expectations.
 
 ## Development setup
 
-Lumina Player requires Rust 1.95 or newer (edition 2024) and the Linux system libraries needed by
+Lumina Player requires Rust 1.100 or newer (edition 2024) and the Linux system libraries needed by
 GPUI, libmpv and the desktop integrations.
 
 ### System dependencies
