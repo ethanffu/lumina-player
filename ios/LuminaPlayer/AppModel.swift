@@ -51,10 +51,10 @@ final class AppModel {
     var noticeText: String?
     var isFullScreenPlayerPresented = false
 
-    private(set) var defaultVolume: Double = 100.0
-    private(set) var defaultSpeed: Double = 1.0
-    private(set) var autoPlay: Bool = true
-    private(set) var repeatMode: String = "off"
+    var defaultVolume: Double = 100.0
+    var defaultSpeed: Double = 1.0
+    var autoPlay: Bool = true
+    var repeatMode: String = "off"
 
     let host = AVPlayerHost()
     private let bridge: any BridgeClient
@@ -259,6 +259,10 @@ final class AppModel {
 
     var supportsNetworkPlayback: Bool {
         capabilities?.supports(.networkPlayback) ?? true
+    }
+
+    func select(_ section: AppSection) {
+        selectedSection = section
     }
 
     // MARK: - Playback controls

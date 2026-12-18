@@ -422,7 +422,7 @@ final class AVPlayerHost: NSObject {
 
     private func seekImmediate(to seconds: Double) {
         let time = CMTime(seconds: max(0.0, seconds), preferredTimescale: 600)
-        player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
+        player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { _ in }
     }
 
     private func loadSelectionGroups(for item: AVPlayerItem) {
