@@ -4,7 +4,8 @@ use std::sync::Arc;
 use crossbeam_channel::{Receiver, TryRecvError};
 use lumina_backend_ohos::{
     AvPlayerBackend, AvPlayerCapabilities, AvPlayerEvent, AvPlayerEventKind, AvPlayerOpKind,
-    AvPlayerState, CommandKind, OHOS_API_VERSION, SpeedRange, ViewportSize,
+    AvPlayerState, BridgeCapabilitiesResponse, BridgeCapabilityMetadata, CommandKind,
+    OHOS_API_VERSION, SpeedRange, ViewportSize,
 };
 use lumina_core::backend::{MAX_SPEED, MIN_SPEED};
 use lumina_core::{
@@ -933,32 +934,146 @@ fn degraded_commands_warn_once_per_kind_and_keep_core_consistent() {
 fn hard_unavailable_transport_and_input_commands_return_err() {
     let backend = AvPlayerBackend::new();
     let rx = backend.subscribe_events();
-    let cases = vec![
-        (
-            PlaybackCommand::SetAudioTrack(Some(1)),
-            "audio track selection",
-        ),
-        (
-            PlaybackCommand::SetSubtitleTrack(None),
-            "subtitle track selection",
-        ),
-        (PlaybackCommand::SeekChapter(0), "chapter seek"),
-    ];
-    for (command, needle) in cases {
-        match backend.send_command(command) {
-            Err(CoreError::Backend(message)) => {
-                assert!(message.starts_with("ohos: "), "message: {message}");
-                assert!(
-                    message.contains("unsupported on OHOS AVPlayer"),
-                    "message: {message}"
-                );
-                assert!(message.contains(needle), "message: {message}");
-            }
-            other => panic!("expected backend error, got {other:?}"),
+    match backend.send_command(PlaybackCommand::SeekChapter(0)) {
+        Err(CoreError::Backend(message)) => {
+            assert!(message.starts_with("ohos: "), "message: {message}");
+            assert!(
+                message.contains("unsupported on OHOS AVPlayer"),
+                "message: {message}"
+            );
+            assert!(message.contains("chapter seek"), "message: {message}");
         }
+        other => panic!("expected backend error, got {other:?}"),
     }
     assert!(backend.drain_ops().is_empty());
     assert!(drain(&rx).is_empty());
+}
+
+#[test]
+fn track_selection_commands_emit_select_ops_and_preserve_generation() {
+    let backend = AvPlayerBackend::new();
+    let rx = backend.subscribe_events();
+    backend
+        .send_command(PlaybackCommand::Load {
+            source: uri_source("clip.mkv"),
+            start_position_secs: None,
+        })
+        .unwrap();
+    let load_op = backend.drain_ops().remove(0);
+    let _ = drain(&rx);
+
+    backend
+        .send_command(PlaybackCommand::SetAudioTrack(Some(2)))
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::SetSubtitleTrack(None))
+        .unwrap();
+    let ops = backend.drain_ops();
+    assert_eq!(ops.len(), 2);
+    assert_eq!(ops[0].generation, load_op.generation);
+    assert_eq!(ops[0].seq, load_op.seq + 1);
+    assert!(matches!(
+        ops[0].op,
+        AvPlayerOpKind::SelectAudioTrack { track_id: Some(2) }
+    ));
+    assert!(matches!(
+        ops[1].op,
+        AvPlayerOpKind::SelectSubtitleTrack { track_id: None }
+    ));
+    assert!(drain(&rx).is_empty());
+}
+
+#[test]
+fn uri_source_validation_and_network_gating_are_ohos_prefixed() {
+    use lumina_backend_ohos::{
+        source_requires_network, url_requires_network, validate_media_source, validate_uri_source,
+        validate_url,
+    };
+
+    assert!(validate_uri_source("file:///sandbox/a.mp4", false).is_ok());
+    assert!(validate_uri_source("https://example.com/a.m3u8", true).is_ok());
+    assert!(validate_uri_source("http://example.com/a.mp4", true).is_ok());
+    let gated = validate_uri_source("https://example.com/a.m3u8", false).unwrap_err();
+    assert!(gated.starts_with("ohos: "), "{gated}");
+    assert!(gated.contains("INTERNET"), "{gated}");
+
+    let unsupported = validate_media_source(
+        &MediaSource::Uri("ftp://example.com/a.mp4".to_string()),
+        true,
+    )
+    .unwrap_err();
+    assert!(unsupported.starts_with("ohos: "), "{unsupported}");
+    assert!(
+        unsupported.contains("unsupported URI scheme"),
+        "{unsupported}"
+    );
+    let invalid = validate_uri_source("not-a-uri", true).unwrap_err();
+    assert!(invalid.starts_with("ohos: "), "{invalid}");
+    let spaced = validate_uri_source("https://example.com/a b.mp4", true).unwrap_err();
+    assert!(spaced.starts_with("ohos: "), "{spaced}");
+    assert!(
+        validate_media_source(
+            &MediaSource::LocalPath(PathBuf::from("/sandbox/a.mp4")),
+            false
+        )
+        .is_ok()
+    );
+    assert!(validate_url("https://example.com/live.m3u8", true).is_ok());
+    assert!(
+        validate_url("   ", true)
+            .unwrap_err()
+            .contains("must not be empty")
+    );
+
+    assert!(source_requires_network(&MediaSource::Uri(
+        "https://example.com/a.mp4".to_string()
+    )));
+    assert!(source_requires_network(&MediaSource::Uri(
+        "http://example.com/a.mp4".to_string()
+    )));
+    assert!(!source_requires_network(&uri_source("a.mp4")));
+    assert!(url_requires_network("https://example.com/a.mp4"));
+    assert!(!url_requires_network("file:///sandbox/a.mp4"));
+
+    // Backend Load accepts network URLs when enabled and rejects unsupported
+    // schemes without advancing the generation or emitting LoadStarted.
+    let backend = AvPlayerBackend::new();
+    let rx = backend.subscribe_events();
+    assert!(
+        backend
+            .send_command(PlaybackCommand::Load {
+                source: MediaSource::Uri("https://example.com/live.m3u8".to_string()),
+                start_position_secs: None,
+            })
+            .is_ok()
+    );
+    let network_ops = backend.drain_ops();
+    assert_eq!(network_ops.len(), 1);
+    assert!(matches!(network_ops[0].op, AvPlayerOpKind::Load { .. }));
+    assert_eq!(network_ops[0].generation, 1);
+    let markers = drain(&rx);
+    assert!(matches!(
+        markers.as_slice(),
+        [PlaybackEvent::LoadStarted { source: MediaSource::Uri(uri) }]
+            if uri == "https://example.com/live.m3u8"
+    ));
+
+    let rejected = backend
+        .send_command(PlaybackCommand::Load {
+            source: MediaSource::Uri("ftp://example.com/a.mp4".to_string()),
+            start_position_secs: None,
+        })
+        .unwrap_err();
+    match rejected {
+        CoreError::Backend(message) => {
+            assert!(message.starts_with("ohos: "), "{message}");
+            assert!(message.contains("unsupported URI scheme"), "{message}");
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+    assert!(backend.drain_ops().is_empty());
+    assert!(drain(&rx).is_empty());
+    assert_eq!(backend.current_generation(), 1);
 }
 
 #[test]
@@ -980,6 +1095,8 @@ fn capability_flags_and_hwdec_modes_match_skeleton_contract() {
             CommandKind::SetMute,
             CommandKind::SetSpeed,
             CommandKind::ResizeViewport,
+            CommandKind::SetAudioTrack,
+            CommandKind::SetSubtitleTrack,
         ]
     );
     assert_eq!(caps.hwdec_modes, vec!["auto-safe", "off"]);
@@ -991,10 +1108,10 @@ fn capability_flags_and_hwdec_modes_match_skeleton_contract() {
         }
     );
     assert_eq!(caps.volume_max_percent, 100);
-    assert!(!caps.supports_network);
+    assert!(caps.supports_network);
     assert!(caps.supports_fd);
     assert!(caps.supports_surface);
-    assert!(!caps.supports_track_select);
+    assert!(caps.supports_track_select);
     assert!(!caps.supports_external_subtitle);
     assert!(!caps.supports_screenshot);
     assert!(!caps.supports_ab_loop);
@@ -1016,7 +1133,10 @@ fn shared_playback_capabilities_project_ohos_v1_contract() {
         caps.features,
         vec![
             BackendFeature::FileDescriptorSource,
+            BackendFeature::NetworkUriSource,
             BackendFeature::LocalPathSource,
+            BackendFeature::AudioTrackSelection,
+            BackendFeature::SubtitleTrackSelection,
         ]
     );
     assert_eq!(caps.hwdec.modes, vec![HwDecMode::AutoSafe, HwDecMode::Off]);
@@ -1032,12 +1152,16 @@ fn shared_playback_capabilities_project_ohos_v1_contract() {
     assert_eq!(caps.revision, 0);
     assert_eq!(backend.hwdec_capabilities().modes, caps.hwdec.modes);
 
-    // Only the genuinely supported source features are advertised; network,
+    // Only the genuinely supported source and track features are advertised;
     // volume boost and every degraded feature family stay absent.
     for absent in BackendFeature::ALL {
         if !matches!(
             absent,
-            BackendFeature::FileDescriptorSource | BackendFeature::LocalPathSource
+            BackendFeature::FileDescriptorSource
+                | BackendFeature::NetworkUriSource
+                | BackendFeature::LocalPathSource
+                | BackendFeature::AudioTrackSelection
+                | BackendFeature::SubtitleTrackSelection
         ) {
             assert!(!caps.supports(absent), "{absent} must be absent");
         }
@@ -1057,10 +1181,12 @@ fn shared_playback_capabilities_project_ohos_v1_contract() {
         },
         start_position_secs: None,
     }));
-    assert!(!caps.supports_command(&PlaybackCommand::Load {
+    assert!(caps.supports_command(&PlaybackCommand::Load {
         source: MediaSource::Uri("https://example.com/live.m3u8".to_string()),
         start_position_secs: None,
     }));
+    assert!(caps.supports_command(&PlaybackCommand::SetAudioTrack(Some(1))));
+    assert!(caps.supports_command(&PlaybackCommand::SetSubtitleTrack(None)));
     assert!(caps.supports_command(&PlaybackCommand::SetVolume(100.0)));
     assert!(!caps.supports_command(&PlaybackCommand::SetVolume(120.0)));
     assert!(caps.supports_command(&PlaybackCommand::SetSpeed(1.5)));
@@ -1083,7 +1209,12 @@ fn shared_playback_capabilities_track_platform_flags() {
     platform.supports_fd = false;
     assert_eq!(
         platform.shared_playback_capabilities().features,
-        vec![BackendFeature::LocalPathSource]
+        vec![
+            BackendFeature::NetworkUriSource,
+            BackendFeature::LocalPathSource,
+            BackendFeature::AudioTrackSelection,
+            BackendFeature::SubtitleTrackSelection,
+        ]
     );
 
     platform.supports_fd = true;
@@ -1129,15 +1260,17 @@ fn avplayer_capabilities_wire_json_shape_is_unchanged() {
                 "set_volume",
                 "set_mute",
                 "set_speed",
-                "resize_viewport"
+                "resize_viewport",
+                "set_audio_track",
+                "set_subtitle_track"
             ],
             "hwdec_modes": ["auto-safe", "off"],
             "speed_range": {"min": MIN_SPEED, "max": MAX_SPEED},
             "volume_max_percent": 100,
-            "supports_network": false,
+            "supports_network": true,
             "supports_fd": true,
             "supports_surface": true,
-            "supports_track_select": false,
+            "supports_track_select": true,
             "supports_external_subtitle": false,
             "supports_screenshot": false,
             "supports_ab_loop": false
@@ -1312,4 +1445,71 @@ fn no_is_panics_on_non_finite_or_extreme_command_values() {
             _ => {}
         }
     }
+}
+
+#[test]
+fn capabilities_response_keeps_platform_fields_and_adds_shared_projections() {
+    let caps = AvPlayerCapabilities::ohos_v1();
+    let response = BridgeCapabilitiesResponse::from_capabilities(caps.clone());
+    let value = serde_json::to_value(&response).unwrap();
+
+    // Existing platform fields remain at the top level (additive contract).
+    assert_eq!(value["api_version"], 18);
+    assert_eq!(value["supports_network"], true);
+    assert_eq!(value["supports_fd"], true);
+    assert_eq!(value["supports_surface"], true);
+    assert_eq!(value["supports_track_select"], true);
+    assert_eq!(value["supports_external_subtitle"], false);
+    assert_eq!(value["supports_screenshot"], false);
+    assert_eq!(value["supports_ab_loop"], false);
+    assert_eq!(value["volume_max_percent"], 100);
+    let commands = value["supported_commands"].as_array().unwrap();
+    assert!(commands.contains(&serde_json::json!("set_audio_track")));
+    assert!(commands.contains(&serde_json::json!("set_subtitle_track")));
+
+    // Shared lumina-core PlaybackCapabilities JSON projection.
+    let playback = &value["playbackCapabilities"];
+    assert_eq!(
+        playback["features"],
+        serde_json::json!([
+            "file_descriptor_source",
+            "network_uri_source",
+            "local_path_source",
+            "audio_track_selection",
+            "subtitle_track_selection"
+        ])
+    );
+    assert_eq!(
+        playback["hwdec"]["modes"],
+        serde_json::json!(["auto-safe", "off"])
+    );
+    assert_eq!(playback["volume_min"], 0.0);
+    assert_eq!(playback["volume_max"], 100.0);
+    assert_eq!(
+        playback["speed_range"],
+        serde_json::json!({"min": MIN_SPEED, "max": MAX_SPEED})
+    );
+    assert_eq!(playback["revision"], 0);
+
+    // UI capability snapshot projection parseable by UiCapabilitySnapshot::from_parts.
+    let ui = &value["uiCapabilities"];
+    assert_eq!(ui["features"], playback["features"]);
+    assert_eq!(ui["unknown_features"], serde_json::json!([]));
+    assert_eq!(ui["hwdec_modes"], serde_json::json!(["auto-safe", "off"]));
+    assert_eq!(ui["volume_min"], 0.0);
+    assert_eq!(ui["volume_max"], 100.0);
+    assert_eq!(ui["speed_min"], MIN_SPEED);
+    assert_eq!(ui["speed_max"], MAX_SPEED);
+    assert_eq!(ui["revision"], 0);
+
+    // init/health embed the same metadata under camelCase keys.
+    let metadata = BridgeCapabilityMetadata::from_capabilities(&caps);
+    let metadata_value = serde_json::to_value(&metadata).unwrap();
+    assert_eq!(metadata_value["playbackCapabilities"], *playback);
+    assert_eq!(metadata_value["uiCapabilities"], *ui);
+    assert!(metadata_value.get("capabilities").is_none());
+
+    // The full capabilities response round-trips with both old and new fields.
+    let parsed: BridgeCapabilitiesResponse = serde_json::from_value(value).unwrap();
+    assert_eq!(parsed, response);
 }

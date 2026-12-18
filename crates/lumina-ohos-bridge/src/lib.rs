@@ -17,11 +17,14 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use crossbeam_channel::Receiver;
 use lumina_backend_ohos::{
-    AvPlayerBackend, AvPlayerCapabilities, BridgeEvent, BridgeEventsResponse, BridgeSnapshot,
-    execute_action, parse_av_player_event, parse_bridge_action,
+    AvPlayerBackend, AvPlayerCapabilities, BridgeCapabilitiesResponse, BridgeCapabilityMetadata,
+    BridgeEvent, BridgeEventsResponse, BridgeSnapshot, execute_action_with_backend,
+    parse_av_player_event, parse_bridge_action, validate_bridge_action,
 };
-use lumina_core::config::{CONFIG_FILE_NAME, DATABASE_FILE_NAME, ENV_CONFIG_DIR, ENV_DATA_DIR};
-use lumina_core::{Config, LibraryDb, PlaybackBackend, PlaybackController, PlaybackEvent};
+use lumina_core::config::{AppPaths, CONFIG_FILE_NAME, DATABASE_FILE_NAME, init_app_paths};
+use lumina_core::{
+    Config, CoreError, LibraryDb, PlaybackBackend, PlaybackController, PlaybackEvent,
+};
 use napi_derive_ohos::napi;
 use napi_ohos::Error;
 use serde::{Deserialize, Serialize};
@@ -38,6 +41,12 @@ const TARGET: &str = "ohos";
 struct InitOptions {
     data_dir: String,
     config_dir: String,
+    /// Optional explicit cache directory; defaults to `<dataDir>/cache`.
+    #[serde(default)]
+    cache_dir: Option<String>,
+    /// Optional explicit temp directory; defaults to `<cacheDir>/tmp`.
+    #[serde(default)]
+    temp_dir: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -47,6 +56,8 @@ struct InitResponse {
     bridge_version: &'static str,
     core_version: &'static str,
     capabilities: AvPlayerCapabilities,
+    #[serde(flatten)]
+    capability_metadata: BridgeCapabilityMetadata,
 }
 
 #[derive(Debug, Serialize)]
@@ -57,6 +68,8 @@ struct HealthResponse {
     api_version: u32,
     target: &'static str,
     capabilities: AvPlayerCapabilities,
+    #[serde(flatten)]
+    capability_metadata: BridgeCapabilityMetadata,
 }
 
 #[derive(Debug, Serialize)]
@@ -68,8 +81,7 @@ struct BridgeState {
     backend: Arc<AvPlayerBackend>,
     controller: PlaybackController,
     event_rx: Receiver<PlaybackEvent>,
-    data_dir: PathBuf,
-    config_dir: PathBuf,
+    paths: AppPaths,
 }
 
 impl BridgeState {
@@ -110,22 +122,37 @@ fn serialize<T: Serialize>(value: &T) -> napi_ohos::Result<String> {
 }
 
 fn init_response() -> InitResponse {
+    let capabilities = AvPlayerBackend::avplayer_capabilities();
+    let capability_metadata = BridgeCapabilityMetadata::from_capabilities(&capabilities);
     InitResponse {
         ok: true,
         bridge_version: BRIDGE_VERSION,
         core_version: CORE_VERSION,
-        capabilities: AvPlayerBackend::avplayer_capabilities(),
+        capabilities,
+        capability_metadata,
     }
 }
 
 fn health_response() -> HealthResponse {
+    let capabilities = AvPlayerBackend::avplayer_capabilities();
+    let capability_metadata = BridgeCapabilityMetadata::from_capabilities(&capabilities);
     HealthResponse {
         bridge_version: BRIDGE_VERSION,
         core_version: CORE_VERSION,
         api_version: BRIDGE_API_VERSION,
         target: TARGET,
-        capabilities: AvPlayerBackend::avplayer_capabilities(),
+        capabilities,
+        capability_metadata,
     }
+}
+
+fn ensure_app_dir(path: &std::path::Path, label: &str) -> napi_ohos::Result<()> {
+    std::fs::create_dir_all(path).map_err(|err| {
+        Error::from_reason(format!(
+            "core: failed to create {label} directory {}: {err}",
+            path.display()
+        ))
+    })
 }
 
 fn guard<F>(f: F) -> napi_ohos::Result<String>
@@ -163,9 +190,21 @@ fn init_inner(options_json: &str) -> napi_ohos::Result<String> {
     }
     let data_dir = PathBuf::from(options.data_dir);
     let config_dir = PathBuf::from(options.config_dir);
+    let cache_dir = options
+        .cache_dir
+        .filter(|value| !value.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| data_dir.join("cache"));
+    let temp_dir = options
+        .temp_dir
+        .filter(|value| !value.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| cache_dir.join("tmp"));
+    let paths = AppPaths::new(config_dir, data_dir, cache_dir, temp_dir);
+
     let mut guard = lock_state();
     if let Some(existing) = guard.as_ref() {
-        if existing.0.data_dir == data_dir && existing.0.config_dir == config_dir {
+        if existing.0.paths == paths {
             return serialize(&init_response());
         }
         return Err(Error::from_reason(
@@ -173,31 +212,32 @@ fn init_inner(options_json: &str) -> napi_ohos::Result<String> {
         ));
     }
 
-    std::fs::create_dir_all(&data_dir).map_err(|err| {
-        Error::from_reason(format!(
-            "core: failed to create data directory {}: {err}",
-            data_dir.display()
-        ))
-    })?;
-    std::fs::create_dir_all(&config_dir).map_err(|err| {
-        Error::from_reason(format!(
-            "core: failed to create config directory {}: {err}",
-            config_dir.display()
-        ))
-    })?;
-
-    // SAFETY: initialization runs once on the ArkTS main thread under the
-    // state mutex before any playback/NAPI worker uses the environment.
-    unsafe {
-        std::env::set_var(ENV_CONFIG_DIR, &config_dir);
-        std::env::set_var(ENV_DATA_DIR, &data_dir);
+    // Validate explicit paths before touching the filesystem, then install
+    // them through the shared T3 AppPaths contract instead of process-wide
+    // environment variables.
+    paths
+        .validate()
+        .map_err(|err| Error::from_reason(format!("invalid_json: {err}")))?;
+    ensure_app_dir(&paths.data_dir, "data")?;
+    ensure_app_dir(&paths.config_dir, "config")?;
+    ensure_app_dir(&paths.cache_dir, "cache")?;
+    ensure_app_dir(&paths.temp_dir, "temp")?;
+    match init_app_paths(paths.clone()) {
+        Ok(()) => {}
+        Err(CoreError::InvalidInput(err)) => {
+            return Err(Error::from_reason(format!("invalid_json: {err}")));
+        }
+        Err(CoreError::Config(err)) => {
+            return Err(Error::from_reason(format!("already_initialized: {err}")));
+        }
+        Err(err) => return Err(Error::from_reason(format!("core: {err}"))),
     }
 
-    let config_path = config_dir.join(CONFIG_FILE_NAME);
+    let config_path = paths.config_dir.join(CONFIG_FILE_NAME);
     let config = Config::load_from(&config_path)
         .map_err(|err| Error::from_reason(format!("core: {err}")))?;
 
-    let db_path = data_dir.join(DATABASE_FILE_NAME);
+    let db_path = paths.data_dir.join(DATABASE_FILE_NAME);
     let db = match LibraryDb::open(&db_path) {
         Ok(db) => db,
         Err(err) => {
@@ -219,8 +259,7 @@ fn init_inner(options_json: &str) -> napi_ohos::Result<String> {
         backend,
         controller,
         event_rx,
-        data_dir,
-        config_dir,
+        paths,
     }));
     serialize(&init_response())
 }
@@ -237,10 +276,16 @@ pub fn bridge_health() -> napi_ohos::Result<String> {
     guard(|| serialize(&health_response()))
 }
 
-/// Static OHOS AVPlayer capability snapshot (JSON).
+/// OHOS AVPlayer capability snapshot (JSON), including additive
+/// `playbackCapabilities` and `uiCapabilities` fields alongside the existing
+/// platform capability object.
 #[napi]
 pub fn capabilities() -> napi_ohos::Result<String> {
-    guard(|| serialize(&AvPlayerBackend::avplayer_capabilities()))
+    guard(|| {
+        serialize(&BridgeCapabilitiesResponse::from_capabilities(
+            AvPlayerBackend::avplayer_capabilities(),
+        ))
+    })
 }
 
 /// Initialize the process-wide bridge singleton with app sandbox directories.
@@ -270,10 +315,11 @@ pub fn snapshot() -> napi_ohos::Result<String> {
             return Err(not_initialized());
         };
         let state = &send_state.0;
-        let snapshot = BridgeSnapshot::project(
+        let snapshot = BridgeSnapshot::project_with_surface(
             state.controller.snapshot(),
             state.controller.playlist(),
             state.backend.viewport(),
+            state.backend.surface_id().as_deref(),
         );
         serialize(&snapshot)
     })
@@ -288,11 +334,15 @@ pub fn dispatch(action_json: String) -> napi_ohos::Result<String> {
             return Err(not_initialized());
         };
         let action = parse_bridge_action(&action_json).map_err(Error::from_reason)?;
+        let capabilities = AvPlayerBackend::avplayer_capabilities();
+        validate_bridge_action(&action, &capabilities).map_err(Error::from_reason)?;
         let state = &mut send_state.0;
-        let mut events: Vec<BridgeEvent> = execute_action(&mut state.controller, action)
-            .into_iter()
-            .map(BridgeEvent::from)
-            .collect();
+        let backend = state.backend.clone();
+        let mut events: Vec<BridgeEvent> =
+            execute_action_with_backend(&mut state.controller, &backend, action)
+                .into_iter()
+                .map(BridgeEvent::from)
+                .collect();
         state.pump_backend_events(&mut events);
         serialize(&BridgeEventsResponse::new(events))
     })

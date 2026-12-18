@@ -17,7 +17,7 @@ use lumina_core::{
 
 use crate::avplayer::{
     AVPLAYER_VOLUME_MAX_PERCENT, AvPlayerCapabilities, AvPlayerEvent, AvPlayerEventKind,
-    AvPlayerOp, AvPlayerOpKind, AvPlayerState, ViewportSize,
+    AvPlayerOp, AvPlayerOpKind, AvPlayerState, ViewportSize, validate_media_source,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -37,6 +37,7 @@ struct Inner {
     duration_secs: f64,
     pending_start_position: Option<f64>,
     viewport: ViewportSize,
+    surface_id: Option<String>,
     warned_kinds: HashSet<&'static str>,
     pending_ops: HashMap<u64, PendingOp>,
     ops: VecDeque<AvPlayerOp>,
@@ -56,6 +57,7 @@ impl Inner {
             duration_secs: 0.0,
             pending_start_position: None,
             viewport: ViewportSize::default(),
+            surface_id: None,
             warned_kinds: HashSet::new(),
             pending_ops: HashMap::new(),
             ops: VecDeque::new(),
@@ -133,6 +135,14 @@ fn pending_op_info(op: &AvPlayerOpKind) -> PendingOp {
         },
         AvPlayerOpKind::SetSpeed { .. } => PendingOp {
             label: "set_speed",
+            is_load: false,
+        },
+        AvPlayerOpKind::SelectAudioTrack { .. } => PendingOp {
+            label: "select_audio_track",
+            is_load: false,
+        },
+        AvPlayerOpKind::SelectSubtitleTrack { .. } => PendingOp {
+            label: "select_subtitle_track",
             is_load: false,
         },
     }
@@ -215,6 +225,9 @@ impl AvPlayerBackend {
                 source,
                 start_position_secs,
             } => {
+                let capabilities = AvPlayerBackend::avplayer_capabilities();
+                validate_media_source(&source, capabilities.supports_network)
+                    .map_err(CoreError::Backend)?;
                 inner.generation = inner.generation.wrapping_add(1);
                 inner.reset_media_state();
                 let start = start_position_secs.and_then(|value| {
@@ -344,12 +357,24 @@ impl AvPlayerBackend {
             PlaybackCommand::SetAbLoop { .. } => {
                 self.degraded(&mut inner, "set_ab_loop", "A-B loop")
             }
-            PlaybackCommand::SetAudioTrack(_) => Err(CoreError::Backend(
-                "ohos: unsupported on OHOS AVPlayer: audio track selection".to_string(),
-            )),
-            PlaybackCommand::SetSubtitleTrack(_) => Err(CoreError::Backend(
-                "ohos: unsupported on OHOS AVPlayer: subtitle track selection".to_string(),
-            )),
+            PlaybackCommand::SetAudioTrack(track_id) => {
+                if !AvPlayerBackend::avplayer_capabilities().supports_track_select {
+                    return Err(CoreError::Backend(
+                        "ohos: unsupported on OHOS AVPlayer: audio track selection".to_string(),
+                    ));
+                }
+                inner.enqueue(AvPlayerOpKind::SelectAudioTrack { track_id });
+                Ok(())
+            }
+            PlaybackCommand::SetSubtitleTrack(track_id) => {
+                if !AvPlayerBackend::avplayer_capabilities().supports_track_select {
+                    return Err(CoreError::Backend(
+                        "ohos: unsupported on OHOS AVPlayer: subtitle track selection".to_string(),
+                    ));
+                }
+                inner.enqueue(AvPlayerOpKind::SelectSubtitleTrack { track_id });
+                Ok(())
+            }
             PlaybackCommand::SeekChapter(_) => Err(CoreError::Backend(
                 "ohos: unsupported on OHOS AVPlayer: chapter seek".to_string(),
             )),
@@ -468,6 +493,7 @@ impl AvPlayerBackend {
         }
         inner.generation = inner.generation.wrapping_add(1);
         inner.closed = true;
+        inner.surface_id = None;
         inner.reset_media_state();
         inner.enqueue(AvPlayerOpKind::Release);
         drop(inner);
@@ -492,6 +518,28 @@ impl AvPlayerBackend {
     /// Current logical viewport updated by `ResizeViewport`.
     pub fn viewport(&self) -> ViewportSize {
         self.lock_inner().viewport
+    }
+
+    /// Record the ArkTS-owned XComponent surface id bound to the AVPlayer host.
+    ///
+    /// Empty/whitespace-only ids clear the binding. The id itself is never sent
+    /// back as an op; it is reported in [`crate::bridge::BridgeSnapshot`] for
+    /// observability and capability/debug projections.
+    pub fn set_surface(&self, surface_id: Option<String>) {
+        let normalized = surface_id
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        self.lock_inner().surface_id = normalized;
+    }
+
+    /// Surface id most recently reported by ArkTS, if any.
+    pub fn surface_id(&self) -> Option<String> {
+        self.lock_inner().surface_id.clone()
+    }
+
+    /// True when ArkTS has reported a bound XComponent surface id.
+    pub fn surface_bound(&self) -> bool {
+        self.lock_inner().surface_id.is_some()
     }
 
     /// Convenience tuple form of [`Self::viewport`].

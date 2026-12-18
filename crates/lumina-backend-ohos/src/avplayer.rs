@@ -31,6 +31,112 @@ pub enum CommandKind {
     SetMute,
     SetSpeed,
     ResizeViewport,
+    SetAudioTrack,
+    SetSubtitleTrack,
+}
+
+/// Classify a URI accepted by the OHOS AVPlayer host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UriKind {
+    File,
+    Network,
+}
+
+fn classify_uri(uri: &str) -> Result<UriKind, String> {
+    let trimmed = uri.trim();
+    if trimmed.is_empty() || trimmed != uri {
+        return Err(
+            "ohos: URI source must be non-empty and contain no surrounding whitespace".to_string(),
+        );
+    }
+    let Some((scheme, rest)) = trimmed.split_once("://") else {
+        return Err(format!(
+            "ohos: unsupported URI source '{trimmed}' (expected scheme://...)"
+        ));
+    };
+    if scheme.is_empty()
+        || rest.is_empty()
+        || !scheme.starts_with(|ch: char| ch.is_ascii_alphabetic())
+        || !scheme
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.'))
+    {
+        return Err(format!("ohos: invalid URI source '{trimmed}'"));
+    }
+    let scheme_lower = scheme.to_ascii_lowercase();
+    match scheme_lower.as_str() {
+        // Local sandbox paths may be forwarded with unescaped spaces by older
+        // callers; the ArkTS host percent-encodes local_path and passes
+        // file:// URLs through to AVPlayer verbatim.
+        "file" => Ok(UriKind::File),
+        "http" | "https" => {
+            if trimmed
+                .chars()
+                .any(|ch| ch.is_whitespace() || ch.is_control())
+            {
+                return Err(
+                    "ohos: network URL must not contain whitespace or control characters"
+                        .to_string(),
+                );
+            }
+            Ok(UriKind::Network)
+        }
+        other => Err(format!(
+            "ohos: unsupported URI scheme '{other}' for OHOS AVPlayer (supported: file, http, https)"
+        )),
+    }
+}
+
+/// Validate that a URI string is playable given the network capability.
+///
+/// Error strings are human-readable and always start with `ohos: `.
+pub fn validate_uri_source(uri: &str, supports_network: bool) -> Result<(), String> {
+    match classify_uri(uri)? {
+        UriKind::File => Ok(()),
+        UriKind::Network => {
+            if supports_network {
+                Ok(())
+            } else {
+                Err(
+                    "ohos: network URI playback requires the network capability and ohos.permission.INTERNET"
+                        .to_string(),
+                )
+            }
+        }
+    }
+}
+
+/// Validate a raw URL string supplied to the `open_url` bridge action.
+pub fn validate_url(url: &str, supports_network: bool) -> Result<(), String> {
+    if url.trim().is_empty() {
+        return Err("ohos: media URL must not be empty".to_string());
+    }
+    validate_uri_source(url.trim(), supports_network)
+}
+
+/// Validate a [`MediaSource`] given the network capability.
+///
+/// Local paths and file descriptors are accepted (the ArkTS host maps them to
+/// sandbox files / `fdSrc`); URI sources are restricted to `file://`,
+/// `http://` and `https://` with network URIs gated on `supports_network`.
+pub fn validate_media_source(source: &MediaSource, supports_network: bool) -> Result<(), String> {
+    match source {
+        MediaSource::LocalPath(_) | MediaSource::FileDescriptor { .. } => Ok(()),
+        MediaSource::Uri(uri) => validate_uri_source(uri, supports_network),
+    }
+}
+
+/// True when the source is a network URI (`http://` or `https://`).
+pub fn source_requires_network(source: &MediaSource) -> bool {
+    match source {
+        MediaSource::Uri(uri) => classify_uri(uri).ok() == Some(UriKind::Network),
+        _ => false,
+    }
+}
+
+/// True when the raw URL is a network URL (`http://` or `https://`).
+pub fn url_requires_network(url: &str) -> bool {
+    classify_uri(url.trim()).ok() == Some(UriKind::Network)
 }
 
 /// Supported playback speed interval.
@@ -74,6 +180,8 @@ impl AvPlayerCapabilities {
                 CommandKind::SetMute,
                 CommandKind::SetSpeed,
                 CommandKind::ResizeViewport,
+                CommandKind::SetAudioTrack,
+                CommandKind::SetSubtitleTrack,
             ],
             hwdec_modes: vec!["auto-safe".to_string(), "off".to_string()],
             speed_range: SpeedRange {
@@ -81,11 +189,18 @@ impl AvPlayerCapabilities {
                 max: MAX_SPEED,
             },
             volume_max_percent: AVPLAYER_VOLUME_MAX_PERCENT,
-            supports_network: false,
+            // Network URL playback is wired end-to-end (bridge URL action, host
+            // HTTP(S) URL loading and the INTERNET permission); runtime playback
+            // remains device-unverified.
+            supports_network: true,
             // fdSrc mapping is implemented by ArkTS but remains unverified on device.
             supports_fd: true,
             supports_surface: true,
-            supports_track_select: false,
+            // Track discovery/selection is wired through `tracks` host events and
+            // `select_audio_track`/`select_subtitle_track` ops (AVPlayer
+            // getTrackDescription/selectTrack/deselectTrack); device runtime is
+            // still unverified.
+            supports_track_select: true,
             supports_external_subtitle: false,
             supports_screenshot: false,
             supports_ab_loop: false,
@@ -141,6 +256,55 @@ impl AvPlayerCapabilities {
             revision: 0,
         }
     }
+
+    /// Project the shared capability contract onto the additive UI capability
+    /// snapshot shape consumed by mobile hosts.
+    pub fn ui_capability_projection(&self) -> UiCapabilityProjection {
+        let shared = self.shared_playback_capabilities();
+        UiCapabilityProjection {
+            features: shared
+                .features
+                .iter()
+                .map(|feature| feature.as_str().to_string())
+                .collect(),
+            unknown_features: Vec::new(),
+            hwdec_modes: shared
+                .hwdec
+                .modes
+                .iter()
+                .map(|mode| mode.as_str().to_string())
+                .collect(),
+            volume_min: shared.volume_min,
+            volume_max: shared.volume_max,
+            speed_min: shared.speed_range.min,
+            speed_max: shared.speed_range.max,
+            revision: shared.revision,
+        }
+    }
+}
+
+/// Additive UI capability projection aligned with the shared mobile
+/// `UiCapabilitySnapshot::from_parts` inputs (39 feature identifiers, hwdec
+/// modes, normalized bounds and revision).
+///
+/// Kept as a plain serde DTO in this crate so the NAPI bridge can expose it
+/// without depending on `lumina-mobile-core` internals and host tests can pin
+/// the wire shape.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UiCapabilityProjection {
+    /// Known `BackendFeature` snake_case identifiers in canonical order.
+    pub features: Vec<String>,
+    /// Unknown/future feature identifiers forwarded by a backend (empty for
+    /// the static OHOS AVPlayer capability set).
+    #[serde(default)]
+    pub unknown_features: Vec<String>,
+    /// Hardware-decoding modes in canonical menu order.
+    pub hwdec_modes: Vec<String>,
+    pub volume_min: f64,
+    pub volume_max: f64,
+    pub speed_min: f64,
+    pub speed_max: f64,
+    pub revision: u32,
 }
 
 /// Logical viewport tracked by the adapter from `ResizeViewport`.
@@ -191,6 +355,12 @@ pub enum AvPlayerOpKind {
     },
     SetSpeed {
         speed: f64,
+    },
+    SelectAudioTrack {
+        track_id: Option<i64>,
+    },
+    SelectSubtitleTrack {
+        track_id: Option<i64>,
     },
 }
 

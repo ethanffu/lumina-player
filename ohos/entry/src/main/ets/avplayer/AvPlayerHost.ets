@@ -29,6 +29,27 @@ interface AvCommandPayload {
   volume_percent?: number;
   muted?: boolean;
   speed?: number;
+  track_id?: number | null;
+}
+
+interface BridgeTrackInfo {
+  id: number;
+  track_type: string;
+  title: string | null;
+  lang: string | null;
+  codec: string | null;
+  selected: boolean;
+  external: boolean;
+  external_filename: string | null;
+  default: boolean;
+}
+
+interface TrackCollection {
+  audio: BridgeTrackInfo[];
+  subtitle: BridgeTrackInfo[];
+  hasVideo: boolean;
+  hasAudio: boolean;
+  trackCount: number;
 }
 
 interface AvPlayerEventPayload {
@@ -49,6 +70,8 @@ interface AvPlayerEventPayload {
   code?: number;
   ok?: boolean;
   error?: string;
+  audio?: BridgeTrackInfo[];
+  subtitle?: BridgeTrackInfo[];
 }
 
 interface OpResult {
@@ -94,6 +117,11 @@ export class AvPlayerHost {
   /** Linear AVPlayer volume 0..1 and mute state, preserved across ops/loads. */
   private volume: number = 1.0;
   private muted: boolean = false;
+  /** Desired playback speed, applied after prepare and whenever the player exists. */
+  private playbackSpeed: number = 1.0;
+  /** Last reported track lists; used for deselect and refreshed selection events. */
+  private lastAudioTracks: BridgeTrackInfo[] = [];
+  private lastSubtitleTracks: BridgeTrackInfo[] = [];
 
   start(): void {
     if (this.disposed || this.pollTimer !== -1) {
@@ -333,27 +361,12 @@ export class AvPlayerHost {
       const e = err as BusinessError;
       hilog.warn(DOMAIN, TAG, 'read video size failed: %{public}s', e.message);
     }
-    let hasVideo: boolean = width > 0 && height > 0;
-    let hasAudio: boolean = false;
-    let trackCount = 0;
-    try {
-      const tracks: media.MediaDescription[] = await player.getTrackDescription();
-      trackCount = tracks.length;
-      for (let i = 0; i < tracks.length; i++) {
-        const rawType: Object = tracks[i][media.MediaDescriptionKey.MD_KEY_TRACK_TYPE];
-        const typeNumber: number = rawType as number;
-        const typeText: string = rawType as string;
-        if (typeNumber === media.MediaType.MEDIA_TYPE_VID || typeText === 'video') {
-          hasVideo = true;
-        } else if (typeNumber === media.MediaType.MEDIA_TYPE_AUD || typeText === 'audio') {
-          hasAudio = true;
-        }
-      }
-    } catch (err) {
-      const e = err as BusinessError;
-      hilog.warn(DOMAIN, TAG, 'getTrackDescription failed: %{public}s', e.message);
-    }
-    if (trackCount === 0) {
+    const collection: TrackCollection = await this.collectTracks(player);
+    this.lastAudioTracks = collection.audio;
+    this.lastSubtitleTracks = collection.subtitle;
+    let hasVideo: boolean = (width > 0 && height > 0) || collection.hasVideo;
+    let hasAudio: boolean = collection.hasAudio;
+    if (collection.trackCount === 0) {
       // Track discovery unavailable/failed: assume audio-only unless a video
       // surface size was already reported.
       hasAudio = true;
@@ -372,6 +385,7 @@ export class AvPlayerHost {
       title: this.currentTitle
     };
     this.emitEvent(prepared);
+    this.emitTracksEvent();
 
     const startSecs = this.pendingStartPositionSecs;
     this.pendingStartPositionSecs = null;
@@ -389,6 +403,143 @@ export class AvPlayerHost {
         const e = err as BusinessError;
         this.emitWarning('ohos: failed to apply start position: ' + this.errorMessage(e));
       }
+    }
+  }
+
+  private descriptionString(desc: media.MediaDescription, key: media.MediaDescriptionKey): string | null {
+    try {
+      const raw: Object = desc[key];
+      if (typeof raw === 'string') {
+        const text = raw as string;
+        return text.length > 0 ? text : null;
+      }
+    } catch (err) {
+      const e = err as BusinessError;
+      hilog.debug(DOMAIN, TAG, 'read track description string failed: %{public}s', e.message);
+    }
+    return null;
+  }
+
+  private descriptionNumber(desc: media.MediaDescription, key: media.MediaDescriptionKey): number | null {
+    try {
+      const raw: Object = desc[key];
+      if (typeof raw === 'number') {
+        const value = raw as number;
+        if (Number.isFinite(value)) {
+          return Math.round(value);
+        }
+      }
+    } catch (err) {
+      const e = err as BusinessError;
+      hilog.debug(DOMAIN, TAG, 'read track description number failed: %{public}s', e.message);
+    }
+    return null;
+  }
+
+  private async collectTracks(player: media.AVPlayer): Promise<TrackCollection> {
+    const collection: TrackCollection = {
+      audio: [],
+      subtitle: [],
+      hasVideo: false,
+      hasAudio: false,
+      trackCount: 0
+    };
+    let selectedIndexes: number[] = [];
+    try {
+      const selected = await player.getSelectedTracks();
+      if (selected !== undefined && selected !== null) {
+        for (let i = 0; i < selected.length; i++) {
+          const value = selected[i];
+          if (typeof value === 'number' && Number.isFinite(value)) {
+            selectedIndexes.push(Math.round(value));
+          }
+        }
+      }
+    } catch (err) {
+      const e = err as BusinessError;
+      hilog.warn(DOMAIN, TAG, 'getSelectedTracks failed: %{public}s', e.message);
+    }
+    let descriptions: media.MediaDescription[] = [];
+    try {
+      const tracks = await player.getTrackDescription();
+      if (tracks !== undefined && tracks !== null) {
+        descriptions = tracks;
+      }
+    } catch (err) {
+      const e = err as BusinessError;
+      hilog.warn(DOMAIN, TAG, 'getTrackDescription failed: %{public}s', e.message);
+    }
+    collection.trackCount = descriptions.length;
+    for (let i = 0; i < descriptions.length; i++) {
+      const desc = descriptions[i];
+      const index = this.descriptionNumber(desc, media.MediaDescriptionKey.MD_KEY_TRACK_INDEX);
+      if (index === null || index < 0) {
+        continue;
+      }
+      let rawType: Object = -1;
+      try {
+        rawType = desc[media.MediaDescriptionKey.MD_KEY_TRACK_TYPE];
+      } catch (err) {
+        const e = err as BusinessError;
+        hilog.debug(DOMAIN, TAG, 'read track type failed: %{public}s', e.message);
+      }
+      let typeNumber: number = -1;
+      let typeText: string = '';
+      if (typeof rawType === 'number') {
+        typeNumber = rawType as number;
+      } else if (typeof rawType === 'string') {
+        typeText = rawType as string;
+      }
+      const isVideo = typeNumber === media.MediaType.MEDIA_TYPE_VID || typeText === 'video';
+      const isAudio = typeNumber === media.MediaType.MEDIA_TYPE_AUD || typeText === 'audio';
+      const isSubtitle = typeNumber === media.MediaType.MEDIA_TYPE_SUBTITLE || typeText === 'subtitle';
+      if (isVideo) {
+        collection.hasVideo = true;
+      } else if (isAudio) {
+        collection.hasAudio = true;
+        collection.audio.push(this.buildTrackInfo(desc, index, 'audio', selectedIndexes));
+      } else if (isSubtitle) {
+        collection.subtitle.push(this.buildTrackInfo(desc, index, 'subtitle', selectedIndexes));
+      }
+    }
+    return collection;
+  }
+
+  private buildTrackInfo(
+    desc: media.MediaDescription,
+    index: number,
+    trackType: string,
+    selectedIndexes: number[]
+  ): BridgeTrackInfo {
+    const info: BridgeTrackInfo = {
+      id: index,
+      track_type: trackType,
+      title: this.descriptionString(desc, media.MediaDescriptionKey.MD_KEY_TRACK_NAME),
+      lang: this.descriptionString(desc, media.MediaDescriptionKey.MD_KEY_LANGUAGE),
+      codec: this.descriptionString(desc, media.MediaDescriptionKey.MD_KEY_CODEC_MIME),
+      selected: selectedIndexes.indexOf(index) >= 0,
+      external: false,
+      external_filename: null,
+      default: false
+    };
+    return info;
+  }
+
+  private emitTracksEvent(): void {
+    if (this.disposed) {
+      return;
+    }
+    const payload: AvPlayerEventPayload = {
+      type: 'tracks',
+      generation: this.generation,
+      audio: this.lastAudioTracks,
+      subtitle: this.lastSubtitleTracks
+    };
+    try {
+      bridge.onAvPlayerEvent(JSON.stringify(payload));
+    } catch (err) {
+      const e = err as BusinessError;
+      hilog.error(DOMAIN, TAG, 'onAvPlayerEvent(tracks) failed: %{public}s', e.message);
     }
   }
 
@@ -662,6 +813,12 @@ export class AvPlayerHost {
       if (op.op === 'set_speed') {
         return this.executeSetSpeed(op);
       }
+      if (op.op === 'select_audio_track') {
+        return await this.executeSelectTrack(op, true);
+      }
+      if (op.op === 'select_subtitle_track') {
+        return await this.executeSelectTrack(op, false);
+      }
       return { ok: false, error: 'ohos: unsupported AVPlayer op: ' + op.op };
     } catch (err) {
       const e = err as BusinessError;
@@ -687,6 +844,8 @@ export class AvPlayerHost {
     this.videoHeight = 0;
     this.buffering = false;
     this.bufferingPercent = null;
+    this.lastAudioTracks = [];
+    this.lastSubtitleTracks = [];
 
     const player = await this.ensurePlayer();
     if (player.state !== 'idle') {
@@ -702,10 +861,13 @@ export class AvPlayerHost {
       }
       player.url = this.toFileUri(source.local_path);
     } else if (source.uri !== undefined && source.uri.length > 0) {
-      if (!source.uri.startsWith('file://')) {
-        throw new Error('ohos: only file:// URIs are supported in v1 (no network playback)');
+      const uri = source.uri.trim();
+      if (uri.startsWith('file://') || uri.startsWith('http://') || uri.startsWith('https://') ||
+        uri.startsWith('HTTP://') || uri.startsWith('HTTPS://')) {
+        player.url = uri;
+      } else {
+        throw new Error('ohos: only file://, http:// and https:// URIs are supported');
       }
-      player.url = source.uri;
     } else if (source.file_descriptor !== undefined) {
       const avFd: media.AVFileDescriptor = {
         fd: source.file_descriptor.fd,
@@ -734,6 +896,7 @@ export class AvPlayerHost {
     }
     await this.emitPreparedOnce();
     this.applyHostVolume(player);
+    this.applyHostSpeed(player);
     return { ok: true };
   }
 
@@ -786,16 +949,21 @@ export class AvPlayerHost {
   }
 
   private executeSetSpeed(op: AvCommandPayload): OpResult {
-    const player = this.avPlayer;
-    if (player === undefined) {
-      return { ok: false, error: 'ohos: AVPlayer not initialized' };
-    }
     const speed = op.speed !== undefined ? op.speed : 1.0;
     const mapped = this.mapPlaybackSpeed(speed);
     if (mapped === undefined) {
       const message = 'ohos: AVPlayer does not support playback speed ' + speed.toString();
       this.emitWarning(message);
       return { ok: false, error: message };
+    }
+    this.playbackSpeed = speed;
+    const player = this.avPlayer;
+    if (player === undefined) {
+      // Store the desired speed; executeLoad applies it after prepare.
+      return { ok: true };
+    }
+    if (player.state !== 'prepared' && player.state !== 'playing' && player.state !== 'paused') {
+      return { ok: true };
     }
     try {
       player.setSpeed(mapped);
@@ -805,6 +973,72 @@ export class AvPlayerHost {
       const message = 'ohos: AVPlayer setSpeed failed: ' + this.errorMessage(e);
       this.emitWarning(message);
       return { ok: false, error: message };
+    }
+  }
+
+  private async executeSelectTrack(op: AvCommandPayload, audio: boolean): Promise<OpResult> {
+    const player = this.avPlayer;
+    if (player === undefined) {
+      return { ok: false, error: 'ohos: AVPlayer not initialized' };
+    }
+    if (player.state !== 'prepared' && player.state !== 'playing' && player.state !== 'paused') {
+      return { ok: false, error: 'ohos: AVPlayer is not prepared for track selection' };
+    }
+    const tracks: BridgeTrackInfo[] = audio ? this.lastAudioTracks : this.lastSubtitleTracks;
+    const trackId = op.track_id;
+    try {
+      if (trackId !== undefined && trackId !== null) {
+        await player.selectTrack(trackId);
+        this.applyLocalTrackSelection(audio, trackId);
+        return { ok: true };
+      }
+      let deselected = false;
+      for (let i = 0; i < tracks.length; i++) {
+        const track = tracks[i];
+        if (track.selected) {
+          await player.deselectTrack(track.id);
+          deselected = true;
+        }
+      }
+      if (deselected) {
+        this.applyLocalTrackSelection(audio, null);
+      }
+      return { ok: true };
+    } catch (err) {
+      const e = err as BusinessError;
+      return { ok: false, error: 'ohos: AVPlayer track selection failed: ' + this.errorMessage(e) };
+    }
+  }
+
+  private applyLocalTrackSelection(audio: boolean, trackId: number | null): void {
+    if (audio) {
+      for (let i = 0; i < this.lastAudioTracks.length; i++) {
+        this.lastAudioTracks[i].selected = trackId !== null && this.lastAudioTracks[i].id === trackId;
+      }
+    } else {
+      for (let i = 0; i < this.lastSubtitleTracks.length; i++) {
+        this.lastSubtitleTracks[i].selected = trackId !== null && this.lastSubtitleTracks[i].id === trackId;
+      }
+    }
+    this.emitTracksEvent();
+  }
+
+  private applyHostSpeed(player: media.AVPlayer): void {
+    if (Math.abs(this.playbackSpeed - 1.0) < 0.0001) {
+      return;
+    }
+    const mapped = this.mapPlaybackSpeed(this.playbackSpeed);
+    if (mapped === undefined) {
+      return;
+    }
+    if (player.state !== 'prepared' && player.state !== 'playing' && player.state !== 'paused') {
+      return;
+    }
+    try {
+      player.setSpeed(mapped);
+    } catch (err) {
+      const e = err as BusinessError;
+      this.emitWarning('ohos: failed to apply stored speed: ' + this.errorMessage(e));
     }
   }
 

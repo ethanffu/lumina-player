@@ -86,6 +86,22 @@ fn playback_command_json_shapes_and_round_trips() {
             }),
         ),
         (
+            PlaybackCommand::SetAudioTrack(Some(2)),
+            json!({"SetAudioTrack": 2}),
+        ),
+        (
+            PlaybackCommand::SetAudioTrack(None),
+            json!({"SetAudioTrack": null}),
+        ),
+        (
+            PlaybackCommand::SetSubtitleTrack(Some(4)),
+            json!({"SetSubtitleTrack": 4}),
+        ),
+        (
+            PlaybackCommand::SetSubtitleTrack(None),
+            json!({"SetSubtitleTrack": null}),
+        ),
+        (
             PlaybackCommand::SetHwDecMode(lumina_core::HwDecMode::AutoSafe),
             json!({"SetHwDecMode": "auto-safe"}),
         ),
@@ -339,6 +355,22 @@ fn av_player_op_json_shapes_and_round_trips() {
             },
             json!({"seq": 9, "generation": 2, "op": "set_speed", "speed": 1.25}),
         ),
+        (
+            AvPlayerOp {
+                seq: 10,
+                generation: 2,
+                op: AvPlayerOpKind::SelectAudioTrack { track_id: Some(3) },
+            },
+            json!({"seq": 10, "generation": 2, "op": "select_audio_track", "track_id": 3}),
+        ),
+        (
+            AvPlayerOp {
+                seq: 11,
+                generation: 2,
+                op: AvPlayerOpKind::SelectSubtitleTrack { track_id: None },
+            },
+            json!({"seq": 11, "generation": 2, "op": "select_subtitle_track", "track_id": null}),
+        ),
     ];
     for (op, expected) in cases {
         let value = serde_json::to_value(&op).unwrap();
@@ -560,6 +592,105 @@ fn resize_viewport_action_json_round_trip() {
     );
     let parsed: BridgeAction = serde_json::from_value(value).unwrap();
     assert_eq!(parsed, action);
+}
+
+#[test]
+fn p1_bridge_action_json_shapes_round_trip() {
+    use lumina_core::RepeatMode;
+
+    let cases = vec![
+        (
+            BridgeAction::OpenUrl {
+                url: "https://example.com/live.m3u8".to_string(),
+                enqueue: false,
+            },
+            json!({"action": "open_url", "url": "https://example.com/live.m3u8", "enqueue": false}),
+        ),
+        (
+            BridgeAction::OpenUrl {
+                url: "http://example.com/a.mp4".to_string(),
+                enqueue: true,
+            },
+            json!({"action": "open_url", "url": "http://example.com/a.mp4", "enqueue": true}),
+        ),
+        (
+            BridgeAction::RestoreSavedQueue,
+            json!({"action": "restore_saved_queue"}),
+        ),
+        (
+            BridgeAction::PlayIndex { index: 1 },
+            json!({"action": "play_index", "index": 1}),
+        ),
+        (
+            BridgeAction::RemovePlaylistItem { index: 2 },
+            json!({"action": "remove_playlist_item", "index": 2}),
+        ),
+        (
+            BridgeAction::ClearPlaylist,
+            json!({"action": "clear_playlist"}),
+        ),
+        (
+            BridgeAction::SetRepeatMode {
+                mode: RepeatMode::RepeatOne,
+            },
+            json!({"action": "set_repeat_mode", "mode": "repeat_one"}),
+        ),
+        (
+            BridgeAction::CycleRepeatMode,
+            json!({"action": "cycle_repeat_mode"}),
+        ),
+        (
+            BridgeAction::SetAudioTrack { track_id: Some(5) },
+            json!({"action": "set_audio_track", "track_id": 5}),
+        ),
+        (
+            BridgeAction::SetAudioTrack { track_id: None },
+            json!({"action": "set_audio_track", "track_id": null}),
+        ),
+        (
+            BridgeAction::CycleAudioTrack,
+            json!({"action": "cycle_audio_track"}),
+        ),
+        (
+            BridgeAction::SetSubtitleTrack { track_id: Some(6) },
+            json!({"action": "set_subtitle_track", "track_id": 6}),
+        ),
+        (
+            BridgeAction::SetSubtitleTrack { track_id: None },
+            json!({"action": "set_subtitle_track", "track_id": null}),
+        ),
+        (
+            BridgeAction::CycleSubtitleTrack,
+            json!({"action": "cycle_subtitle_track"}),
+        ),
+        (
+            BridgeAction::SetSurface {
+                surface_id: Some("surface-9".to_string()),
+            },
+            json!({"action": "set_surface", "surface_id": "surface-9"}),
+        ),
+        (
+            BridgeAction::SetSurface { surface_id: None },
+            json!({"action": "set_surface", "surface_id": null}),
+        ),
+    ];
+    for (action, expected) in cases {
+        let value = serde_json::to_value(&action).unwrap();
+        assert_eq!(value, expected);
+        let parsed: BridgeAction = serde_json::from_value(value).unwrap();
+        assert_eq!(parsed, action);
+    }
+
+    // Omitting enqueue defaults to false for open_url (additive optional field).
+    let parsed: BridgeAction =
+        serde_json::from_value(json!({"action": "open_url", "url": "file:///a.mp4"})).unwrap();
+    assert_eq!(
+        parsed,
+        BridgeAction::OpenUrl {
+            url: "file:///a.mp4".to_string(),
+            enqueue: false,
+        }
+    );
 }
 
 #[test]
