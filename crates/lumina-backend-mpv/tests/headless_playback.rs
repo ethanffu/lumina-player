@@ -55,6 +55,19 @@ fn headless_engine_config(config: &Config) -> EngineConfig {
     engine_config
 }
 
+fn ffmpeg_has_encoder(encoder: &str) -> bool {
+    ffmpeg_command()
+        .args(["-hide_banner", "-encoders"])
+        .output()
+        .map(|out| {
+            out.status.success()
+                && String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .any(|line| line.split_whitespace().nth(1) == Some(encoder))
+        })
+        .unwrap_or(false)
+}
+
 fn ffmpeg_available() -> bool {
     let version_ok = ffmpeg_command()
         .arg("-version")
@@ -66,16 +79,7 @@ fn ffmpeg_available() -> bool {
     }
     // The tests encode fixtures with libx264; distro builds such as Fedora's
     // ffmpeg-free omit it, so skip cleanly instead of failing fixture creation.
-    ffmpeg_command()
-        .args(["-hide_banner", "-encoders"])
-        .output()
-        .map(|out| {
-            out.status.success()
-                && String::from_utf8_lossy(&out.stdout)
-                    .lines()
-                    .any(|line| line.split_whitespace().nth(1) == Some("libx264"))
-        })
-        .unwrap_or(false)
+    ffmpeg_has_encoder("libx264")
 }
 
 fn generate_test_video(path: &Path) {
@@ -979,28 +983,30 @@ fn software_fallback_renders_bgra_frames_and_resizes() {
             height: 136,
         })
         .unwrap();
-    let resized = wait_for_frame(
-        &backend,
-        &frame_rx,
-        first.pts_generation,
-        Duration::from_secs(8),
-    )
-    .map(|frame| {
-        // Skip any frame still produced at the old size before the resize
-        // command was processed.
+    // Skip frames still produced at the old size while the asynchronous
+    // ResizeViewport command was in flight, until the resized frame arrives.
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut seen_generation = first.pts_generation;
+    let mut last_observed = (first.width, first.height);
+    let resized = loop {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            panic!(
+                "no resized frame produced before timeout: last observed {}x{} at generation {seen_generation}",
+                last_observed.0, last_observed.1
+            );
+        };
+        let Some(frame) = wait_for_frame(&backend, &frame_rx, seen_generation, remaining) else {
+            panic!(
+                "no resized frame produced before timeout: last observed {}x{} at generation {seen_generation}",
+                last_observed.0, last_observed.1
+            );
+        };
+        seen_generation = frame.pts_generation;
+        last_observed = (frame.width, frame.height);
         if frame.width == 240 && frame.height == 136 {
-            frame
-        } else {
-            wait_for_frame(
-                &backend,
-                &frame_rx,
-                frame.pts_generation,
-                Duration::from_secs(8),
-            )
-            .expect("resized frame")
+            break frame;
         }
-    })
-    .expect("frame after resize");
+    };
     assert_frame_has_content(&resized, 240, 136);
     assert!(
         resized
@@ -1709,7 +1715,9 @@ fn thumbnail_service_renders_caches_and_shuts_down() {
     assert!(service.request(&source, 0.0, 3.0).is_none());
 }
 
-#[cfg(unix)]
+// macOS ffmpeg rejects non-UTF-8 filenames with "Illegal byte sequence", and
+// Windows paths are UTF-16, so this test only applies to Linux desktop.
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 #[test]
 fn non_utf8_local_path_plays_and_renders_thumbnail() {
     use std::ffi::OsString;
@@ -2473,23 +2481,21 @@ fn software_rotation_applies_after_crop_in_source_coordinates() {
         matches!(event, PlaybackEvent::StateChanged(PlaybackStatus::Paused))
     })
     .expect("paused");
-    std::thread::sleep(Duration::from_millis(200));
 
     for rotation in [VideoRotation::Deg90, VideoRotation::Deg270] {
         backend
             .send_command(PlaybackCommand::SetVideoCrop(VideoCropMode::Off))
             .unwrap();
-        let generation = backend.frames().latest_generation();
+        let before_rotation = backend.frames().latest_generation();
         backend
             .send_command(PlaybackCommand::SetVideoTransform(VideoTransform {
                 rotation,
                 ..VideoTransform::default()
             }))
             .unwrap();
-        let _ = wait_for_frame(&backend, &frame_rx, generation, Duration::from_secs(5))
+        let _ = wait_for_frame(&backend, &frame_rx, before_rotation, Duration::from_secs(5))
             .expect("frame after rotation");
-        std::thread::sleep(Duration::from_millis(200));
-        let generation = backend.frames().latest_generation();
+        let before_crop = backend.frames().latest_generation();
         backend
             .send_command(PlaybackCommand::SetVideoCrop(VideoCropMode::Custom {
                 w: 80,
@@ -2498,11 +2504,14 @@ fn software_rotation_applies_after_crop_in_source_coordinates() {
                 y: 0,
             }))
             .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut frame = wait_for_frame(&backend, &frame_rx, generation, Duration::from_secs(5))
+        let crop_started = Instant::now();
+        let deadline = crop_started + Duration::from_secs(5);
+        let mut frame = wait_for_frame(&backend, &frame_rx, before_crop, Duration::from_secs(5))
             .expect("frame after rotation then crop");
         let mut saw_red = false;
+        let mut checked = 0usize;
         loop {
+            checked += 1;
             let x = frame.width / 2;
             let y = frame.height / 2;
             let offset = (y * frame.stride + x * 4) as usize;
@@ -2516,20 +2525,25 @@ fn software_rotation_applies_after_crop_in_source_coordinates() {
             let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
                 break;
             };
-            let next_generation = backend.frames().latest_generation();
-            match wait_for_frame(
-                &backend,
-                &frame_rx,
-                next_generation,
-                remaining.min(Duration::from_millis(250)),
-            ) {
+            match wait_for_frame(&backend, &frame_rx, frame.pts_generation, remaining) {
                 Some(next) => frame = next,
                 None => break,
             }
         }
+        let x = frame.width / 2;
+        let y = frame.height / 2;
+        let offset = (y * frame.stride + x * 4) as usize;
+        let (blue, green, red, alpha) = (
+            frame.pixels[offset],
+            frame.pixels[offset + 1],
+            frame.pixels[offset + 2],
+            frame.pixels[offset + 3],
+        );
         assert!(
             saw_red,
-            "{rotation:?} should crop source top-left red before rotating"
+            "{rotation:?} should crop source top-left red before rotating: checked {checked} frame(s) through generation {}, last center BGRA=({blue}, {green}, {red}, {alpha}), elapsed {:.1?}",
+            frame.pts_generation,
+            crop_started.elapsed()
         );
     }
     backend.shutdown();
@@ -2546,6 +2560,7 @@ fn clip_export_runs_on_generated_media_and_honors_cancellation() {
     let video = dir.path().join("export_source.mp4");
     generate_test_video(&video);
     let ffmpeg = detect_ffmpeg_binary(None).expect("ffmpeg binary");
+    let has_libwebp = ffmpeg_has_encoder("libwebp");
 
     for format in [
         ExportFormat::CopyVideo,
@@ -2554,6 +2569,10 @@ fn clip_export_runs_on_generated_media_and_honors_cancellation() {
         ExportFormat::Gif,
         ExportFormat::WebP,
     ] {
+        if format == ExportFormat::WebP && !has_libwebp {
+            eprintln!("skipping WebP export: ffmpeg lacks libwebp encoder");
+            continue;
+        }
         let output = dir.path().join(format!("clip.{}", format.extension()));
         let request = ExportRequest {
             input: video.clone(),
