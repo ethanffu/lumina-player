@@ -1,12 +1,12 @@
 import Foundation
 
-/// Async-free client boundary between the SwiftUI app and the Rust C ABI
+/// Synchronous client boundary between the SwiftUI app and the Rust C ABI
 /// library.
 ///
-/// P0 ships only a placeholder implementation in the app target; C3 links
-/// `lumina_ios_*` from `ios/Frameworks/LuminaIOSBridge.xcframework` and
-/// decodes the JSON envelopes defined in `crates/lumina-backend-ios` /
-/// `crates/lumina-ios-bridge`.
+/// The app target's `CABridgeClient` calls the `lumina_ios_*` functions
+/// declared in `crates/lumina-ios-bridge/include/lumina_ios_bridge.h` (linked
+/// through the Xcode Rust build phase) and decodes the JSON envelopes defined
+/// in `crates/lumina-backend-ios` / `crates/lumina-ios-bridge`.
 public protocol BridgeClient: Sendable {
     func bridgeVersion() -> String
     func capabilities() throws -> BridgeCapabilities

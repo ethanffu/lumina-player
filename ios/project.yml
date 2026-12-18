@@ -1,7 +1,7 @@
 # XcodeGen regeneration aid for ios/LuminaPlayer.xcodeproj.
 #
-# The hand-maintained LuminaPlayer.xcodeproj is the source of truth for P0 so
-# the repository needs no extra tooling; regenerate with:
+# The hand-maintained LuminaPlayer.xcodeproj is the source of truth so the
+# repository needs no extra tooling; regenerate with:
 #   xcodegen generate --spec ios/project.yml --project ios
 # then review the diff (XcodeGen may bump objectVersion and rewrite the shared
 # scheme). UNVERIFIED on Linux: neither xcodegen nor Xcode is installed here.

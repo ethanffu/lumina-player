@@ -1,18 +1,22 @@
 # iOS/iPadOS platform plan
 
-Status: initial P0 skeleton (W1, 2026-12-18; branch `ethanffu/ios-p0-skeleton`).
-iOS and iPadOS share **one** Swift/SwiftUI codebase and **one** universal Xcode
-app target (`TARGETED_DEVICE_FAMILY = "1,2"`); macOS remains Rust GPUI under
-Tiller and is out of scope. This document is Sextant-owned and lives beside
+Status: P1 basic playback loop implemented (W2, branch `ethanffu/ios-p1-playback`,
+PR #101), building on the P0 skeleton (W1). iOS and iPadOS share **one**
+Swift/SwiftUI codebase and **one** universal Xcode app target
+(`TARGETED_DEVICE_FAMILY = "1,2"`); macOS remains Rust GPUI under Tiller and is
+out of scope. This document is Sextant-owned and lives beside
 `docs/OWNERSHIP.md`; shared docs/CI changes go through Helm -> Beacon.
 
 Verification ceiling: the work host is Linux x86_64 (`rustc 1.100.0`) with **no**
-`swift`, `swiftc`, `xcodebuild`, `clang` or Apple SDKs. Every Swift/SwiftUI
-compile, Xcode project/scheme setting, Simulator run, AVFoundation/TestFlight
-step and iOS Rust cross-compile is **UNVERIFIED** here. Verified locally:
-`cargo fmt`/`clippy`/`test` for the two new pure-Rust crates, the host
-`liblumina_ios_bridge.a` release build and exported C symbols, `bash -n` for the
-packaging scripts, plist/JSON/XML/YAML parsing, and `git diff --check`.
+`swift`, `swiftc`, `xcodebuild`, `clang` or Apple SDKs. Verified locally:
+`cargo fmt`/`clippy`/`test` for `lumina-backend-ios`/`lumina-ios-bridge`,
+`bash -n` for packaging/Xcode scripts, plist/JSON/XML parsing, pbxproj
+structural checks and `git diff --check`. The shared macOS `ios-simulator` CI
+job (Beacon PR #88) compiles and links the Xcode app target with the Rust
+static library. **UNVERIFIED**: simulator/device runtime behavior,
+AVFoundation playback/track selection/AB loop/fullscreen/PiP, Swift/XCTest
+runtime execution, Rust iOS device cross-compile, xcframework assembly,
+signing/TestFlight/App Store, and macOS runner Xcode/SDK version specifics.
 
 ## Owner-approved decisions and ownership boundaries
 
@@ -20,245 +24,308 @@ packaging scripts, plist/JSON/XML/YAML parsing, and `git diff --check`.
   mirroring the OHOS `lumina-backend-ohos`/`lumina-ohos-bridge` precedent.
 - Minimum deployment target iOS/iPadOS **18.0**; bundle id
   **`io.github.ethanffu.luminaplayer`**.
-- Sextant-owned paths changed in P0: `ios/**`, `crates/lumina-backend-ios/**`,
+- Sextant-owned paths: `ios/**`, `crates/lumina-backend-ios/**`,
   `crates/lumina-ios-bridge/**`, `packaging/ios/**`, `docs/IOS.md`,
-  `.github/workflows/release-ios.yml`. `assets/ios/**` is planned Sextant-owned
-  but not created here; future icon source is Compass-owned
+  `.github/workflows/release-ios.yml` (not modified in W2). `assets/ios/**` is
+  planned Sextant-owned but not created; future icon source is Compass-owned
   `assets/icons/lumina-player.svg`.
-- Untouched: root `Cargo.toml`/`Cargo.lock`, shared crates (`lumina-core`,
-  `lumina-ui`, `lumina-platform`, `lumina-backend-mpv`, `lumina-app`), OHOS
-  crates, shared CI workflows (`ci.yml`, `cross-platform.yml`, `ohos.yml`,
-  `quality.yml`), other OS paths/docs, `assets/icons/**`,
-  `.github/scripts/check-release-versions.sh`, secrets.
-- Workspace membership: both new crates carry concrete metadata (version
-  `0.1.0`, edition 2024, Apache-2.0, Rust 1.100) plus an empty `[workspace]`
-  opt-out so they build/test standalone via `--manifest-path`. **Compass adds
-  root workspace membership and converts them to workspace inheritance after
-  merge**; `Cargo.lock` is untouched and no crate-local lockfile is committed.
+- Shared-layer status already landed on `main`: Compass PR #86 added root
+  workspace membership for both iOS crates (workspace inheritance);
+  Keel/Compass added generic `PlaybackCapabilities`/`BackendFeature`/
+  `PlaybackBackend::capabilities()` in `lumina-core`; Compass T3 added
+  `AppPaths`/`init_app_paths` in `lumina-core::config`; Beacon PR #88 added the
+  shared `ios-simulator` job to `.github/workflows/cross-platform.yml`; Keel
+  PR #94 added the T4 FFI bridge alignment doc.
+- Untouched in W2: root `Cargo.toml`/`Cargo.lock`, shared crates (`lumina-core`,
+  `lumina-mobile-core`, `lumina-ui`, `lumina-platform`, `lumina-backend-mpv`,
+  `lumina-app`), OHOS/Android/macOS/Windows paths, shared CI workflows, other
+  shared docs, `assets/**`, secrets.
 
 ## Architecture
 
-### Swift app shell and `LuminaCoreKit` (`ios/**`)
+### SwiftUI P1 app (`ios/LuminaPlayer/**`, `ios/LuminaCoreKit/**`)
 
-- `ios/LuminaPlayer.xcodeproj` is hand-authored, Xcode 15/16-compatible
-  `objectVersion = 56`, with one app target `LuminaPlayer`: `SDKROOT =
-  iphoneos`, `SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"`,
-  `IPHONEOS_DEPLOYMENT_TARGET = 18.0`, `TARGETED_DEVICE_FAMILY = "1,2"`,
-  `SWIFT_VERSION = 5.0`, `GENERATE_INFOPLIST_FILE = NO` with
-  `LuminaPlayer/Info.plist`, `ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon`,
-  `CODE_SIGN_STYLE = Automatic`, `DEVELOPMENT_TEAM = ""` (signing blank/off by
-  default), `MARKETING_VERSION = 0.1.0`, `CURRENT_PROJECT_VERSION = 1`.
-  `project.pbxproj` is **UNVERIFIED** (cannot open Xcode on Linux).
-- Local Swift Package `ios/LuminaCoreKit` (`swift-tools-version: 6.0`,
-  targets in Swift 5 language mode, `platforms: [.iOS(.v18)]`, no external
-  deps, pure Swift without UIKit/SwiftUI) holds the `BridgeClient` protocol,
-  Codable DTOs mirroring Rust JSON field names (capabilities, snapshot/
-  playlist/tracks/chapters, events, actions, op subset with forward-compatible
-  unknown-op fallback), capability gating helpers (`supports(_:)`,
-  `showsTrackSelectionControls`, ...) and XCTest fixtures asserting unsupported
-  features hide controls. Swift compile/tests are **UNVERIFIED**.
-- SwiftUI shell: `LuminaPlayerApp.swift` (`@main` WindowGroup;
-  `NavigationSplitView` for regular-width iPad, `NavigationStack` single column
-  for compact iPhone via `horizontalSizeClass`), `AppModel.swift` (`@Observable`),
-  `ContentView.swift`, `LibraryView.swift`, `PlayerView.swift` (transport
-  placeholder), `SettingsView.swift` (bridge status/capability gating + About)
-  and `Bridge/LuminaBridgeClient.swift` (`PlaceholderBridgeClient` stub with a
-  `#if canImport(LuminaIOSBridge)` note for C3). P0 links no C ABI library so
-  the project builds before the xcframework exists.
-- `Info.plist` is valid XML plist: display name, bundle id/version variables,
-  `LSRequiresIPhoneOS`, empty `UILaunchScreen`, scene manifest, background
-  `audio`, iPhone/iPad orientations, `ITSAppUsesNonExemptEncryption = false`,
-  no `UIRequiresFullScreen`, no ATS exceptions, no `CFBundleDocumentTypes` in
-  P0 (planned C4/C5). `PrivacyInfo.xcprivacy` is a valid minimal manifest
-  (`NSPrivacyTracking false`; empty domains/collected/accessed arrays);
-  required-reason API inventory lands with C5.
-- `Assets.xcassets` has valid JSON catalogs only (single 1024 AppIcon entry,
-  AccentColor, no binary files), matching the no-binary-placeholder policy in
-  `assets/macos/README.md`. `ios/project.yml` is an optional XcodeGen
-  regeneration aid; the committed `.xcodeproj` is the source of truth.
+- `ios/LuminaCoreKit` (local SwiftPM package, Swift tools 6.0, targets in Swift
+  5 language mode, iOS 18, pure Swift) holds `BridgeClient`, Codable DTOs and
+  capability gating. P1 adds the generic `PlaybackCapabilities` DTO
+  (`features`, `hwdec.modes`, `volume_min/max`, `speed_range`, `revision`) and
+  gating helpers (`supportsFeature(_:)`, `clampVolume(_:)`, `clampSpeed(_:)`,
+  `supportsAudioTrackSelection`, `supportsSubtitleTrackSelection`, hwdec mode
+  checks). `BridgeCapabilities` decodes the additive `playbackCapabilities`
+  field as optional so legacy bridge JSON still works; legacy helpers fall back
+  to the old flags. New bridge actions/ops (`set_audio_track`,
+  `set_subtitle_track`, `play_playlist_index`, `remove_playlist_item`,
+  `clear_playlist`, `set_repeat_mode`, `add_external_subtitle`) are modelled in
+  the DTOs. XCTest fixtures cover JSON decoding/gating and legacy fallback;
+  Swift test execution is UNVERIFIED locally/CI.
+- `Bridge/LuminaBridgeClient.swift`: `CABridgeClient` (typealias
+  `LuminaBridgeClient`) replaces the P0 placeholder. It calls the 10
+  `lumina_ios_*` C symbols through the bridging header, initializes with four
+  app-sandbox directories (`Application Support/LuminaPlayer/Config`,
+  `Application Support/LuminaPlayer/Data`, `Caches/LuminaPlayer`,
+  `tmp/LuminaPlayer`), decodes JSON envelopes, frees every returned string via
+  `lumina_ios_free_string`, and reports bridge errors. All calls happen on the
+  main thread; Rust serializes entry points with one process-wide mutex.
+- `AppModel.swift` (`@Observable`) owns the bridge client, capability matrix,
+  snapshot, persisted settings (`UserDefaults`: default volume, default speed,
+  autoplay, queue/repeat mode), scoped-URL access for document picker files,
+  a 0.2 s main-run-loop timer that drains host ops/controller events and
+  refreshes snapshots, and user actions (open/enqueue files and URLs, transport,
+  seek, volume/mute, speed, track selection, queue play/remove/clear, next/
+  previous). Capability gating clamps volume/speed and disables unsupported
+  network/track actions.
+- `Player/AVPlayerHost.swift`: owns `AVPlayer`/`AVPlayerItem`, executes queued
+  `IosOp`s (`load` local path/direct URL, `play`/`pause`/`stop`/`release`,
+  absolute zero-tolerance `seek`, volume 0–100% -> 0.0–1.0, mute, speed/rate,
+  viewport no-op, A-B loop, track selection, degraded warning/no-op for
+  future C4 ops) and reports host events (`prepared`, `state`, `position`,
+  `buffering`, `completed`, `error`, `warning`, `tracks`,
+  `screenshot_failed`, `command_result`) back through `lumina_ios_on_host_event`.
+  Item readiness/duration/dimensions/tracks are read from AVFoundation; audio/
+  subtitle options come from `AVMediaSelectionGroup` (`.audible`/`.legible`)
+  and selection uses `AVPlayerItem.select(_:in:)`; KVO/notification/timer
+  observers are cleaned up on item swap/stop/deinit.
+- `Player/PlayerSurfaceView.swift`: `UIView` backed by `AVPlayerLayer`
+  (`videoGravity = .resizeAspect`) wrapped in `UIViewRepresentable`.
+- SwiftUI P1 UI: `LibraryView` uses `.fileImporter` (media UTTypes incl.
+  mkv/m4v when registered; security-scoped URLs retained for the session) plus a
+  direct http(s)/HLS URL input sheet with empty/malformed URL validation, lists
+  the core playlist queue with tap-to-play, swipe delete and clear; `PlayerView`
+  shows the video surface/placeholder, buffering/loading state, error banner,
+  scrubber that avoids fighting while dragging, play/pause/toggle, stop,
+  ±10 s skip, next/previous, volume slider capped by capabilities (100% default),
+  mute, capability-limited speed menu, track pickers (audio/subtitle)
+  gated/disabled with explanation, and a full-screen cover
+  (`FullScreenPlayerView`) with adaptive GeometryReader layout;
+  `SettingsView` shows bridge status, generic capability summary (feature
+  count, volume/speed ranges, hwdec modes), persisted defaults/autoplay/queue
+  mode, platform feature flags and About (`0.1.0 (1)`, bundle id, iOS/iPadOS
+  18.0+). `ContentView` keeps `NavigationSplitView` for regular-width iPad and
+  `NavigationStack` for compact iPhone. All runtime UI/AVFoundation behavior is
+  **UNVERIFIED** until run on simulator/device.
 
 ### Pure-Rust AVFoundation contract (`crates/lumina-backend-ios/**`)
 
 `IosBackend` implements `lumina_core::PlaybackBackend` (`send_command`,
 `subscribe_events`, `shutdown`, `sequences_events() == true`,
-`hwdec_capabilities() -> [AutoSafe, VideoToolbox]`) with no Swift/AVFoundation/
-libmpv/GPUI/desktop dependencies, so contract logic is host-testable.
+`hwdec_capabilities() -> [AutoSafe, VideoToolbox]`, and now
+`capabilities()`), with no Swift/AVFoundation/libmpv/GPUI/desktop dependencies.
 
-- Wire JSON (`src/avplayer.rs`): `IosOp` (`{seq, generation, op, ...}`) op kinds
-  `load/play/pause/stop/release/seek/set_volume/set_mute/set_speed/set_viewport/
-  set_ab_loop/seek_chapter/take_screenshot/add_external_subtitle/
-  set_video_transform/set_video_adjustments`; `IosEvent` host events
-  (`prepared/state/position/buffering/completed/error/warning/tracks/chapters/
-  current_chapter/screenshot_saved/screenshot_failed/command_result`); and the
-  `IosCapabilities` feature/limits matrix.
+- Generic capabilities: `IosCapabilities::shared_playback_capabilities()`
+  projects the legacy platform flags onto `lumina_core::PlaybackCapabilities`
+  in canonical `BackendFeature::ALL` order (`volume_min = 0.0`,
+  `volume_max = 100.0`, `speed_range = 0.25..=4.0`, `hwdec.modes = auto-safe +
+  videotoolbox`, `revision = 0`, no `VolumeBoost`). P1 advertises
+  `local_path_source`, `network_uri_source`, `audio_track_selection`,
+  `subtitle_track_selection`, plus the existing contract flags
+  (`external_subtitles`, `chapters`, `ab_loop`, `screenshot`, `video_transform`,
+  `video_adjustments`, `stats`); desktop/libmpv features (fd source, secondary
+  subtitles, subtitle delay/style, crop, frame step, deinterlace/tone-map/
+  deband/interpolation/GLSL, audio DSP/EQ/devices/normalization/ReplayGain,
+  gapless, channel mix/crossfade, visualizer, network config, live metadata,
+  active subtitle cue) remain absent. `IosBackend::capabilities()` returns this
+  projection so `PlaybackController` no longer sees `desktop_full`; tests assert
+  it differs from `desktop_full` and matches the legacy matrix.
+- `IosCapabilities::ios_v1()` now sets `supports_track_select: true` and adds
+  `CommandKind::SetAudioTrack`/`SetSubtitleTrack`; the legacy flags and the
+  generic `playbackCapabilities` field are populated from one source so they
+  cannot contradict each other. The field serializes as camelCase
+  `playbackCapabilities` with the exact shared `PlaybackCapabilities` shape
+  (`features` snake_case array, `hwdec.modes`, `volume_min`, `volume_max`,
+  `speed_range{min,max}`, `revision`).
+- Wire JSON (`src/avplayer.rs`): `IosOp` op kinds
+  `load/play/pause/stop/release/seek/set_volume/set_mute/set_speed/
+  set_audio_track/set_subtitle_track/set_viewport/set_ab_loop/seek_chapter/
+  take_screenshot/add_external_subtitle/set_video_transform/
+  set_video_adjustments`; `IosEvent` host events
+  `prepared/state/position/buffering/completed/error/warning/tracks/chapters/
+  current_chapter/screenshot_saved/screenshot_failed/command_result`.
 - Command policy (`src/backend.rs`) is an exhaustive `match` over all core
   `PlaybackCommand` variants (future variants fail compile; no `todo!`/
-  `unimplemented!`/panics). Supported commands enqueue host ops or update
-  core-side viewport/timing state with clamped/sanitized values. Unsupported
-  **cosmetic/config** commands (subtitle delay/style/visibility/cue/codepage,
-  frame steps, crop, deinterlace, tone mapping, deband, interpolation, GLSL
-  shaders, audio delay/EQ/device/normalization, network config, preferred
-  languages, ReplayGain, gapless, channel mix, crossfade gain, visualizer)
-  emit **one** `PlaybackEvent::Warning` (`ios: ... is not supported ...;
-  ignored`) and return `Ok(())`. **Identity-critical** unsupported commands
-  (`SetAudioTrack`, `SetSubtitleTrack`, `SetSecondarySubtitleTrack`) return
-  `CoreError::Backend`; `Load` with `MediaSource::FileDescriptor` also returns
-  `CoreError::Backend` (AVFoundation has no fdSrc; pass a sandbox path/URL).
-- Generation/seq tracking mirrors OHOS: `Load`/`Stop` advance `generation`,
-  publish `LoadStarted`/`StopApplied` before ops, drop stale/pre-load/closed
-  host events without mutation, apply the pending start seek once on
-  `Prepared`, and resolve `CommandResult` seq to a load error or non-load
-  warning. `shutdown()` queues `Release`, invalidates the generation and closes
-  subscribers idempotently.
-- `src/bridge.rs` provides serde projections (`BridgeAction`, `BridgeEvent`,
-  `BridgeSnapshot`, `BridgePlaylist`) and `parse_bridge_action`/
-  `parse_ios_event` with prefixes `invalid_json:`/`invalid_action:`.
-- Tests: `tests/wire_contract.rs` (JSON shapes/round-trips, capability flags,
-  core DTO subset), `tests/backend_contract.rs` (markers/generation, stale
-  events, pending seek, controller integration, host-event/command-result
-  mapping, volume clamp, hwdec acceptance, degraded no-op policy over every
-  unsupported kind, identity-critical errors, shutdown),
-  `tests/bridge_contract.rs` (action/event JSON, snapshot projection, dispatch).
+  `unimplemented!`/panics). `SetAudioTrack`/`SetSubtitleTrack` enqueue
+  `set_audio_track`/`set_subtitle_track` ops (a `None` subtitle id deselects
+  subtitles); `SetSecondarySubtitleTrack` still returns `CoreError::Backend`.
+  Unsupported cosmetic/config commands emit one `PlaybackEvent::Warning` and
+  return `Ok(())`; `Load` with `MediaSource::FileDescriptor` returns
+  `CoreError::Backend`. Generation/seq tracking, pending start seek and
+  `CommandResult` handling mirror the previous contract.
+- `src/bridge.rs` projects `BridgeAction` (now including track selection,
+  `add_external_subtitle`, `play_playlist_index`, `remove_playlist_item`,
+  `clear_playlist`, `set_repeat_mode`), `BridgeEvent`, `BridgeSnapshot` (adds
+  `last_error`) and `BridgePlaylist`; tests cover JSON shapes, dispatch and
+  controller state.
+- Tests: `tests/wire_contract.rs`, `tests/backend_contract.rs` (including
+  shared capability projection and track-selection flow),
+  `tests/bridge_contract.rs`, and `crates/lumina-ios-bridge/tests/c_abi.rs`.
 
 ### Capability matrix (iOS v1 contract, AVFoundation feasibility)
 
-Based on the Phase 0 survey (`/tmp/opencode/sextant-item94-ios-survey.md`);
-runtime behavior is **UNVERIFIED** until C3/C4 on simulator/device.
+Runtime behavior remains **UNVERIFIED** until simulator/device validation.
+`playbackCapabilities` is derived from these flags; UI controls consult the
+generic capabilities.
 
-| Area | iOS v1 capability flags | Notes |
+| Area | iOS v1 capability flags | P1 host notes |
 | :--- | :--- | :--- |
-| Transport, local + direct URL/HLS | `supports_local_playback`, `supports_network`, `supports_direct_url`, `supports_surface` = true; `supports_custom_headers`, `supports_network_config` = false | `AVURLAsset`/`AVPlayer`; HTTPS default, no ATS exceptions; `supports_ytdl`/`supports_ffmpeg` false. |
+| Transport, local + direct URL/HLS | `supports_local_playback`, `supports_network`, `supports_direct_url`, `supports_surface` = true; `supports_custom_headers`, `supports_network_config` = false | `AVURLAsset`/`AVPlayer`; HTTPS default, no ATS exceptions; no yt-dlp/ffmpeg. |
 | File descriptors | `supports_fd = false` | `FileDescriptor` load returns `CoreError::Backend`. |
-| Volume/speed/hwdec | `volume_max_percent = 100`, speed `0.25..=4.0`, `hwdec_modes = ["auto-safe","videotoolbox"]`, `supports_hwdec_control = false` | >100% clamps with one warning; other hwdec modes warn/ignore; AVFoundation chooses decoding. |
-| Subtitles | `supports_external_subtitle = true`; `supports_ass_styling`, `supports_dual_subtitles`, `supports_subtitle_delay`, `supports_subtitle_style`, `supports_embedded_subtitle_extraction` = false v1 | External overlay contract only; no libass/ASS styling; richer overlay controls land in C4. |
-| Chapters, A-B loop, screenshots, transforms/adjustments | `supports_chapters`, `supports_ab_loop`, `supports_screenshot`, `supports_video_transform`, `supports_video_adjustments` = true | Ops + host events in contract; AVFoundation/Core Image implementation lands in C3/C4. |
-| Track select, crop, frame step | `supports_track_select`, `supports_video_crop`, `supports_frame_step` = false | Track selection is identity-critical until `AVMediaSelectionGroup`; crop/frame step warn/no-op. |
+| Volume/speed/hwdec | `volume_max_percent = 100`, speed `0.25..=4.0`, `hwdec_modes = ["auto-safe","videotoolbox"]`, `supports_hwdec_control = false` | Host maps 0–100% to `AVPlayer.volume` 0–1, clamps speed, sets `player.rate`; >100% clamps with warning; AVFoundation chooses decoding. |
+| Tracks | `supports_track_select = true`; `supports_dual_subtitles` = false | Host enumerates `AVMediaSelectionGroup` audible/legible options, reports `tracks` events and selects via `AVPlayerItem.select(_:in:)`. Secondary subtitles remain unsupported. |
+| Subtitles | `supports_external_subtitle = true`; `supports_ass_styling`, `supports_subtitle_delay`, `supports_subtitle_style`, `supports_embedded_subtitle_extraction` = false | Embedded selection works via media selection; external subtitle overlay is not implemented in the P1 host (op reports a warning) and lands in C4. |
+| Chapters, A-B loop, screenshots, transforms/adjustments | `supports_chapters`, `supports_ab_loop`, `supports_screenshot`, `supports_video_transform`, `supports_video_adjustments` = true | P1 host implements A-B loop in the time observer; chapter seek/screenshot/transform/adjustments are contract-claimed but degraded warning/no-op in the P1 host and not exposed in P1 UI (C4). |
+| Crop, frame step | `supports_video_crop`, `supports_frame_step` = false | Warning/no-op. |
 | libmpv effects | `supports_deinterlace`, `supports_tone_mapping_modes`, `supports_deband`, `supports_interpolation`, `supports_glsl_shaders` = false | Warning/no-op, never panics. |
-| Audio DSP/audiophile | `supports_audio_delay`, `supports_audio_eq`, `supports_audio_normalization`, `supports_replaygain`, `supports_gapless`, `supports_channel_mix`, `supports_visualizer`, `supports_audio_devices` = false v1 | Deferred; system route UI owns devices; no mpv-style sink list. |
-| Diagnostics/background | `supports_stats`, `supports_background_audio`, `supports_picture_in_picture` = true | Best-effort stats; background audio mode declared in Info.plist. |
+| Audio DSP/audiophile | `supports_audio_delay`, `supports_audio_eq`, `supports_audio_normalization`, `supports_replaygain`, `supports_gapless`, `supports_channel_mix`, `supports_visualizer`, `supports_audio_devices` = false | Deferred; system route UI owns devices. |
+| Diagnostics/background | `supports_stats = true`, `supports_background_audio = true`, `supports_picture_in_picture = true` | Best-effort/P0 contract flags; background audio mode declared in Info.plist; PiP/stats reporting planned for C4. |
 
-### C ABI/JSON static library (`crates/lumina-ios-bridge/**`)
+### C ABI/JSON static library (`crates/lumina-ios-bridge/**`) — T4 alignment status
 
-- `[lib] crate-type = ["staticlib", "rlib"]` (rlib for host tests, staticlib
-  for iOS linking); no NAPI or desktop dependencies.
-- Exports (`#[unsafe(no_mangle)] pub extern "C"`):
-  `lumina_ios_bridge_version` (static C string, never freed),
-  `lumina_ios_init`, `lumina_ios_capabilities`, `lumina_ios_snapshot`,
-  `lumina_ios_dispatch`, `lumina_ios_poll_events`, `lumina_ios_poll_ops`,
-  `lumina_ios_on_host_event`, `lumina_ios_shutdown`, `lumina_ios_free_string`.
-  Hand-written header: `crates/lumina-ios-bridge/include/lumina_ios_bridge.h`
-  (symbol names match `nm -g` on the host release staticlib).
-- String-returning entry points return heap UTF-8 JSON freed by
-  `lumina_ios_free_string` (NULL-safe); responses are `{"ok":...}` or
-  `{"error":"<prefix>: ..."}` with stable prefixes `invalid_json:`,
-  `invalid_action:`, `not_initialized:`, `already_initialized:`,
-  `null_pointer:` (plus `core:`/`internal:` wrappers). Every entry point
-  catches panics and never unwinds across FFI; calls share one process-wide
-  mutex (threading/ownership documented in the header).
-- `lumina_ios_init` accepts `{"config_dir":"...","data_dir":"..."}`
-  (camelCase aliases also accepted), rejects empty paths and a second init
-  (`already_initialized:`), creates directories, sets
-  `LUMINA_CONFIG_DIR`/`LUMINA_DATA_DIR`, loads `config.toml` (defaults when
-  absent) and opens `library.db` with in-memory fallback, then creates the
-  singleton `IosBackend` + `PlaybackController`. **Swift must pass sandbox
-  Application Support/Caches directories**, not repo/cwd. `shutdown()` is
-  idempotent and resets the singleton; stateful calls afterward return
-  `not_initialized:`.
-- Host tests (`tests/c_abi.rs`) call the C functions under a test mutex:
-  version/null safety, pre-init errors, init/dispatch/poll/snapshot/host-event/
-  shutdown/re-init round-trip, malformed inputs, camelCase options, double init,
-  in-memory DB fallback and unwritable-dir core errors.
+- `[lib] crate-type = ["staticlib", "rlib"]`; no new C ABI exports (still the
+  same 10 `lumina_ios_*` symbols plus version/free). Header:
+  `crates/lumina-ios-bridge/include/lumina_ios_bridge.h`.
+- **T4 alignment done in W2**:
+  - `IosBackend` overrides `PlaybackBackend::capabilities()` (revision 0,
+    volume max 100, AutoSafe+VideoToolbox, narrow feature matrix) — see above.
+  - Init paths now use `lumina_core::init_app_paths(AppPaths::new(config_dir,
+    data_dir, cache_dir, temp_dir))`; `std::env::set_var` was removed. Existing
+    `config_dir`/`data_dir` options stay compatible; optional snake/camel
+    `cache_dir`/`cacheDir` and `temp_dir`/`tempDir` are accepted with defaults
+    `data_dir/cache` and `cache_dir/tmp`. All four paths must be non-empty
+    absolute paths; directories are created by the bridge. `config.toml` and
+    `library.db` resolve from the injected directories (`LUMINA_*` env vars
+    remain a lower-precedence fallback in `lumina-core` for non-FFI callers).
+    Same-directory re-init after `shutdown` works; a conflicting re-init
+    returns `already_initialized:` (and a second init while initialized remains
+    `already_initialized:`).
+  - Every error response keeps the legacy `"error": "<prefix>: <detail>"`
+    string and adds `"errorCode"` with stable mobile snake_case codes:
+    `not_initialized`, `already_initialized`, `invalid_input` (invalid_json /
+    invalid_action / null_pointer / CoreError::Config/Metadata/InvalidInput),
+    `unsupported_feature`, `backend`, `storage`, `io` (CoreError::Io and
+    directory I/O failures), `internal`. Panics/invalid UTF-8 are wrapped and
+    never unwind across FFI.
+  - Both `lumina_ios_capabilities()` and the init response expose
+    `playbackCapabilities` containing the shared `PlaybackCapabilities` JSON
+    (`features` snake_case array, `hwdec.modes`, `volume_min`, `volume_max`,
+    `speed_range{min,max}`, `revision`) additively alongside all legacy fields.
+    Optional `uiCapabilities` (`UiCapabilitySnapshot` shape) was **not** added
+    in W2; follow-up below. `HostBridge`/`HostSession`/`MobileError` type
+    adoption was skipped to avoid adding `lumina-mobile-core` to
+    `Cargo.lock`/root manifests; the wire-compatible `errorCode` and behavior
+    match the shared contract.
+- Wire actions now include `set_audio_track`/`set_subtitle_track` (nullable
+  `track_id`), `add_external_subtitle`, `play_playlist_index`,
+  `remove_playlist_item`, `clear_playlist`, `set_repeat_mode`; responses are
+  `{"ok":true}` or `{"events":[...]}` as before; `poll_ops` returns the queued
+  `IosOp` array; `on_host_event` translates `IosEvent` JSON.
+- Host tests (`tests/c_abi.rs`) cover 10-symbol round-trip, null/pre-init
+  errors, errorCode mapping, four-directory init/AppPaths injection,
+  relative/empty path rejection, conflicting re-init, in-memory DB fallback,
+  malformed inputs, capability JSON, track-selection flow, queue actions and
+  shutdown/re-init.
 
-### Packaging and workflow drafts (`packaging/ios/**`, `.github/workflows/release-ios.yml`)
+### Packaging and shared CI (`packaging/ios/**`, `ios/scripts/**`)
 
-- `packaging/ios/build-rust-xcframework.sh` builds the staticlib for
-  `aarch64-apple-ios` and `aarch64-apple-ios-sim` (optionally lipo-ing
-  `x86_64-apple-ios` when installed), checks targets with an actionable
-  `rustup target add ...` error, and runs `xcodebuild -create-xcframework` with
-  `crates/lumina-ios-bridge/include` into
-  `ios/Frameworks/LuminaIOSBridge.xcframework` (generated, ignored via
-  `ios/.gitignore`). `CARGO_TARGET_DIR` defaults to `<repo>/target`; uses
-  `--manifest-path` and no `--locked`/`-p` until Compass adds workspace
-  membership.
-- `packaging/ios/import-signing.sh` and `ExportOptions.plist` are
-  macOS/owner-gated drafts: no secrets/certificates in the repo;
-  `import-signing.sh` reads only env vars by name (`IOS_CERT_P12_BASE64`,
-  `IOS_CERT_PASSWORD`, `IOS_PROVISIONING_PROFILE_BASE64`, `IOS_TEAM_ID`) and
-  never echoes values; `ExportOptions.plist` is a valid template with
-  `YOUR_TEAM_ID` substituted to a temporary copy in CI
-  (`method = app-store-connect`, `destination = upload`,
-  `manageAppVersionAndBuildNumber = false`).
-- `.github/workflows/release-ios.yml` (`name: iOS release (draft; gated)`) has
-  only `workflow_dispatch` and `push: tags: ['v*']` — **no `pull_request`
-  trigger** — `permissions: contents: read`, concurrency cancellation, and two
-  variable-gated jobs: `simulator-build-test` (`macos-15`,
-  `IOS_CI_ENABLED == 'true'`, unsigned Rust staticlib/xcframework build, host
-  cargo tests, `xcodebuild` simulator build/test) and `archive-testflight`
-  (`macos-15`, `needs` simulator job, `v*` tag + `IOS_CI_ENABLED` +
-  `IOS_SIGNING_ENABLED`, signs/archives/exports, no upload step). Action SHAs
-  match `ci.yml` exactly (`actions/checkout` v7.0.1,
-  `dtolnay/rust-toolchain`, `Swatinem/rust-cache` v2). All commands and the
-  simulator device name are **UNVERIFIED** comments/drafts.
+- `ios/scripts/build-rust-bridge.sh` (called by the Xcode Run Script phase
+  `Build Rust Bridge` before Sources) prepends `$HOME/.cargo/bin`, maps
+  `PLATFORM_NAME`/`ARCHS` to `aarch64-apple-ios`, `aarch64-apple-ios-sim` and
+  `x86_64-apple-ios`, installs missing targets with `rustup target add`, runs
+  `cargo build --locked -p lumina-ios-bridge --lib --release --target <triple>`
+  with `CARGO_TARGET_DIR` defaulting to repo `target/`, and writes
+  `ios/Frameworks/liblumina_ios_bridge.a` (lipo when multiple simulator slices
+  are requested; gitignored).
+- Xcode target (`project.pbxproj` objectVersion 56, one app target): adds
+  `SWIFT_OBJC_BRIDGING_HEADER`, `HEADER_SEARCH_PATHS` including
+  `$(SRCROOT)/../crates/lumina-ios-bridge/include`, `LIBRARY_SEARCH_PATHS`
+  including `$(SRCROOT)/Frameworks`, `OTHER_LDFLAGS` with
+  `-llumina_ios_bridge` plus Security/CoreFoundation/SystemConfiguration,
+  `ENABLE_USER_SCRIPT_SANDBOXING = NO`, the Rust bridge build phase and all new
+  Swift file references/sources. `ios/project.yml` is kept as an optional
+  XcodeGen regeneration aid; the committed `.xcodeproj` remains the source of
+  truth. The project is structurally checked locally and compiled/linked in
+  macOS CI; Xcode opening/runtime remains UNVERIFIED.
+- `packaging/ios/build-rust-xcframework.sh` now builds the workspace member
+  with `--manifest-path <repo>/Cargo.toml --locked -p lumina-ios-bridge --lib
+  --release --target <triple>` and assembles
+  `ios/Frameworks/LuminaIOSBridge.xcframework` for device + simulator; macOS
+  execution is UNVERIFIED.
+- Shared CI: Beacon PR #88 added `ios-simulator` to
+  `.github/workflows/cross-platform.yml` (`macos-15`: host `cargo fmt --all --
+  --check`, `cargo clippy -p lumina-backend-ios -p lumina-ios-bridge
+  --all-targets --locked -- -D warnings`, `cargo test -p lumina-backend-ios -p
+  lumina-ios-bridge --locked`, unsigned `xcodebuild ... -sdk iphonesimulator
+  ... CODE_SIGNING_ALLOWED=NO build`). `release-ios.yml` remains a gated draft
+  with only `workflow_dispatch`/`v*` tag triggers and no signing/upload runs by
+  default.
+- `packaging/ios/import-signing.sh` and `ExportOptions.plist` remain owner-gated
+  macOS drafts (no secrets in repo; `YOUR_TEAM_ID` placeholder; upload not
+  wired).
 
 ## Build and verification
 
-Verified on Linux host (exact evidence in the P0 PR body):
-`cargo fmt --manifest-path ... -- --check`,
-`cargo clippy --manifest-path ... --all-targets -- -D warnings`,
-`cargo test --manifest-path ...` for both `lumina-backend-ios` (23 tests) and
-`lumina-ios-bridge` (7 tests); host
-`cargo build --manifest-path crates/lumina-ios-bridge/Cargo.toml --release`
-plus `nm -g` symbol check; `bash -n packaging/ios/*.sh`; `plistlib` parsing of
-`Info.plist`, `PrivacyInfo.xcprivacy`, `ExportOptions.plist`; JSON parsing of
-asset catalogs; pbxproj/scheme structural balance/ID checks; PyYAML parse of
-`release-ios.yml` (no `pull_request` trigger); `git diff --check`/status check
-confirming root manifests/shared paths and crate-local lockfiles are untouched.
+Local Linux validation performed for this PR (exact commands/evidence in the PR
+body): `cargo fmt --all -- --check`; `cargo clippy -p lumina-backend-ios -p
+lumina-ios-bridge --all-targets --locked -- -D warnings`; `cargo test -p
+lumina-backend-ios -p lumina-ios-bridge --locked`; `bash -n packaging/ios/*.sh
+ios/scripts/*.sh`; plistlib/JSON/XML parsing; pbxproj structural checks
+(balanced braces, unique IDs, all file references exist, new Swift files in
+Sources, shell phase present); `git diff --check`.
 
-Requires macOS/Xcode and remains **UNVERIFIED**: all Swift/SwiftUI compile and
-runtime; Xcode project/scheme opening or `xcodebuild` build/test; simulator
-boot/destination names; AVFoundation/AVPlayer/AVAudioSession runtime; Rust iOS
-cross-compile and xcframework assembly; signing/keychain/profile import,
-archive/export, App Store Connect/TestFlight processing and device behavior. CI
-activation: Beacon owns the shared PR `ios-simulator` job (not added in this
-Sextant PR); `release-ios.yml` stays gated off until
-`IOS_CI_ENABLED`/`IOS_SIGNING_ENABLED` are set after owner approval.
+CI (`iOS simulator build check` on `macos-15`): validates Rust fmt/clippy/tests
+and compiles/links the SwiftUI app + Rust static library for the iOS Simulator.
+Device cross-compile, xcframework assembly, simulator runtime, AVFoundation
+playback/tracks/fullscreen, Swift XCTest execution, signing/TestFlight/App
+Store remain **UNVERIFIED**; see PR #101 checks for the latest status.
+
+## T4 alignment status (Item 111 / Keel doc PR #94)
+
+- Done: `IosBackend::capabilities()` narrow projection (`revision = 0`,
+  volume 0–100, AutoSafe+VideoToolbox); `init_app_paths(AppPaths)` with four
+  absolute sandbox dirs and no `env::set_var`; additive `playbackCapabilities`
+  JSON in both init and capabilities responses; additive `errorCode` on every
+  error response preserving legacy `"error"` strings; tests for all of the
+  above (including relative/empty path rejection and conflicting re-init).
+- Not adopted (follow-up, requires shared/Compass decision because it would
+  touch root manifest/`Cargo.lock`): direct `lumina-mobile-core`
+  `HostBridge`/`HostSession`/`MobileError` types and `UiCapabilitySnapshot`/
+  `uiCapabilities` JSON. The current op/event envelopes and error codes remain
+  wire-compatible. Keel/Compass/Beacon items previously listed as pending
+  (workspace membership, generic core capabilities, shared `ios-simulator` CI)
+  are now complete on `main`.
 
 ## Roadmap and follow-ups
 
-- **C1 (done skeleton scope here):** pure-Rust `lumina-backend-ios` contract,
-  capability matrix, degraded/no-op policy, generation/seq tests;
-  `lumina-ios-bridge` C ABI/JSON singleton API, header and host tests.
-- **C2 (shell skeleton here; macOS validation pending):** universal Xcode app
-  target, adaptive SwiftUI shell, local `LuminaCoreKit` package with DTOs and
-  gating tests, plist/privacy/asset catalogs, packaging drafts, docs.
-- **C3 (next):** wire `LuminaIOSBridge.xcframework` + header into the app
-  target, replace `PlaceholderBridgeClient` with C ABI calls, pass sandbox
-  Application Support/Caches directories to `lumina_ios_init`, implement
-  `AVPlayerHost.swift` basic ops (local file, transport, seek, speed, volume
-  <=100%, mute, position/buffering/EOF/error), add a tiny licensed simulator
-  fixture and init→dispatch→op→host event→snapshot smoke test.
-- **C4:** AVFoundation parity slice: external subtitle overlay via core parsing,
-  chapters, A-B loop, screenshots via `AVPlayerItemVideoOutput`/Core Image,
-  transforms/adjustments, embedded track selection (`AVMediaSelectionGroup`),
-  PiP/background audio, app document types; still no ASS styling, deinterlace/
-  deband/interpolation/GLSL/tone-map modes, audio DSP v1 or yt-dlp/ffmpeg.
-- **C5:** finalize privacy manifest required-reason inventory, app icon from
-  `assets/icons/lumina-player.svg` to planned `assets/ios/**`, version/build
-  parity integration, CI signing/TestFlight activation after owner
-  prerequisites and approval.
+- **P0/C1/C2 (done earlier):** pure-Rust `lumina-backend-ios` contract,
+  capability matrix, degraded/no-op policy, tests; `lumina-ios-bridge` C ABI
+  singleton/header; universal Xcode target, adaptive SwiftUI shell, local
+  `LuminaCoreKit`, plist/privacy/assets, packaging drafts.
+- **P1/W2 (this PR):** generic `PlaybackCapabilities` in Rust/bridge/Swift
+  with gating; embedded audio/subtitle track selection end-to-end; SwiftUI P1
+  player/library/settings/fullscreen; `AVPlayerHost` transport/seek/volume/
+  mute/speed/AB loop/tracks/events; C ABI client wired to the sandbox-init Rust
+  staticlib via Xcode build phase; packaging/docs/T4 alignment updates.
+- **C4 (next):** complete AVFoundation parity: external subtitle overlay and
+  rendering, chapters metadata/seek, screenshot via
+  `AVPlayerItemVideoOutput`/Core Image, transforms/adjustments, PiP/background
+  audio, app document types/Open-in-place, stats reporting, error/edge-case
+  polish; avoid false capability claims (either implement or downgrade
+  contract flags/UI exposure). Still no ASS styling, deinterlace/deband/
+  interpolation/GLSL/tone-map modes, audio DSP v1 or yt-dlp/ffmpeg.
+- **C5:** finalize privacy manifest required-reason API inventory, app icon
+  from `assets/icons/lumina-player.svg` to planned `assets/ios/**`,
+  version/build parity integration, CI signing/TestFlight activation after
+  owner prerequisites and approval.
+- **Optional T4 follow-up:** add `uiCapabilities` (`UiCapabilitySnapshot`
+  fields) and adopt shared `HostBridge`/`HostSession` types if Compass approves
+  the dependency/manifest change; add simulator XCTest execution to a Sextant
+  or Beacon-owned macOS job when runtime validation is available.
 
 Owner prerequisites: paid Apple Developer Program membership and Team ID,
 App Store Connect app record reserving `io.github.ethanffu.luminaplayer`,
 Distribution certificate/profile or App Store Connect API key stored as secrets
 (never in repo), at least one physical device or TestFlight internal tester, and
-App Store metadata/screenshots (iPhone + iPad for a universal app). Shared
-follow-ups: **Compass** adds root workspace membership/`Cargo.lock` for both
-crates and converts standalone metadata to workspace inheritance, adds generic
-`BackendCapabilities`/`PlaybackBackend::capabilities()` to `lumina-core` with
-back-compatible defaults, and decides iOS-aware `config_dir`/`data_dir` defaults
-(bridge env overrides remain the P0 contract); **Beacon** records Sextant paths
-in `docs/OWNERSHIP.md` (already listed as planned) and adds the shared PR
-`ios-simulator` compile-only job to shared CI with review. Risks: hand-authored
-pbxproj/scheme drift (structurally checked until Xcode opens it), untested
-Swift/DTO drift (JSON fixtures mirror Rust), macOS runner Xcode/simulator device
-assumptions, and all AVFoundation behavior on simulator/device.
+App Store metadata/screenshots (iPhone + iPad for a universal app). Risks:
+hand-authored pbxproj/scheme drift (structurally checked and CI-compiled, not
+opened in Xcode locally), Swift/DTO/Rust JSON drift (fixtures/tests mirror
+each other), first cross-compile of `lumina-core` dependencies (aws-lc-sys/
+libsqlite3-sys/ring) for iOS simulator may reveal CMake/SDK issues, macOS
+runner Xcode/SDK assumptions, and all AVFoundation behavior on simulator/device.

@@ -1,10 +1,12 @@
-# iOS/iPadOS packaging skeleton
+# iOS/iPadOS packaging
 
-Status: P0 draft (unsigned by default). Everything that runs `xcodebuild`,
-`rustc --target *-apple-ios*`, `lipo` or Apple signing is **UNVERIFIED** on
-this Linux host. Only `bash -n`, plist parsing and Rust host tests are verified
-locally. See [`docs/IOS.md`](../../docs/IOS.md) for architecture, capability
-matrix, roadmap and owner prerequisites.
+Status: P1 implementation draft (unsigned by default). Everything that runs
+`xcodebuild`, `rustc --target *-apple-ios*`, `lipo` or Apple signing is
+**UNVERIFIED** on the Linux work host. Only `bash -n`, plist/JSON parsing and
+Rust host tests are verified locally; the unsigned simulator compile/link runs
+in the shared `ios-simulator` macOS CI job. See [`docs/IOS.md`](../../docs/IOS.md)
+for architecture, capability matrix, T4 alignment status and owner
+prerequisites.
 
 ## Layout
 
@@ -19,10 +21,43 @@ packaging/ios/
 Related paths:
 
 - `crates/lumina-ios-bridge/**` — C ABI/JSON static library
-  (`liblumina_ios_bridge.a`) and `include/lumina_ios_bridge.h`.
-- `ios/**` — universal Xcode app target, SwiftUI shell and local
-  `LuminaCoreKit` Swift package.
+  (`liblumina_ios_bridge.a`) and `include/lumina_ios_bridge.h`; workspace member
+  via Compass PR #86.
+- `crates/lumina-backend-ios/**` — pure-Rust AVFoundation contract and
+  `PlaybackCapabilities` projection; workspace member.
+- `ios/**` — universal Xcode app target, SwiftUI P1 player, AVPlayer host and
+  local `LuminaCoreKit` Swift package.
+- `ios/scripts/build-rust-bridge.sh` — Xcode Run Script build phase that builds
+  the Rust static library for the active SDK/architecture and writes
+  `ios/Frameworks/liblumina_ios_bridge.a` (gitignored).
+- `.github/workflows/cross-platform.yml` — shared Beacon-owned `ios-simulator`
+  job (PR #88) on `macos-15`.
 - `.github/workflows/release-ios.yml` — draft workflow gated off by default.
+
+## Unsigned simulator CI (`ios-simulator`, shared CI)
+
+Beacon added the shared PR job `ios-simulator` (`iOS simulator build check`) to
+`.github/workflows/cross-platform.yml` in PR #88. It runs on `macos-15`:
+
+1. `cargo fmt --all -- --check`
+2. `cargo clippy -p lumina-backend-ios -p lumina-ios-bridge --all-targets --locked -- -D warnings`
+3. `cargo test -p lumina-backend-ios -p lumina-ios-bridge --locked`
+4. Unsigned simulator build:
+   `xcodebuild -project ios/LuminaPlayer.xcodeproj -scheme LuminaPlayer -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build`
+
+The Xcode target's `Build Rust Bridge` run-script phase builds
+`lumina-ios-bridge` via `ios/scripts/build-rust-bridge.sh` (using
+`cargo build --locked -p lumina-ios-bridge --lib --release --target <triple>`,
+installing missing Rust targets with `rustup target add` and lipo-ing simulator
+slices when multiple `ARCHS` are requested). Swift imports the C header through
+`LuminaPlayer-Bridging-Header.h` with
+`HEADER_SEARCH_PATHS = $(SRCROOT)/../crates/lumina-ios-bridge/include` and links
+`ios/Frameworks/liblumina_ios_bridge.a` via `LIBRARY_SEARCH_PATHS` /
+`OTHER_LDFLAGS`. The app build does not require a prebuilt xcframework.
+
+Swift runtime behavior and tests remain **UNVERIFIED** by the shared job: it
+compiles and links the app target for the simulator but does not boot a
+simulator, run `LuminaCoreKit` XCTest cases or exercise AVFoundation playback.
 
 ## Building the Rust xcframework (macOS only; UNVERIFIED)
 
@@ -38,13 +73,11 @@ The script:
 1. Verifies `cargo`, `xcodebuild`, the bridge manifest/header and the required
    Rust iOS targets, failing with an actionable `rustup target add ...` message
    when missing.
-2. Builds `crates/lumina-ios-bridge` as a release static library via
-   `--manifest-path crates/lumina-ios-bridge/Cargo.toml --release --lib
-   --target <triple>` with `CARGO_TARGET_DIR` defaulting to `<repo>/target`.
-   Both crates currently carry standalone `[workspace]` tables, so no
-   `--locked`/`-p` flag is passed; Compass adds root workspace membership and
-   converts them to workspace inheritance after merge (then `--locked -p` may
-   be used by a follow-up).
+2. Builds workspace member `lumina-ios-bridge` as a release static library via
+   `cargo build --manifest-path <repo>/Cargo.toml --locked -p lumina-ios-bridge
+   --release --lib --target <triple>` with `CARGO_TARGET_DIR` defaulting to
+   `<repo>/target`. Both iOS crates are root workspace members (PR #86), so
+   `--locked -p` matches the root workspace build.
 3. Optionally builds `x86_64-apple-ios` and `lipo -create`s a fat simulator
    library when that target and `lipo` are present; otherwise uses the arm64
    simulator slice only.
@@ -53,10 +86,11 @@ The script:
    `ios/Frameworks/LuminaIOSBridge.xcframework` (replacing any previous
    output; generated output is not committed).
 
-`cargo build --manifest-path crates/lumina-ios-bridge/Cargo.toml --release`
-on a Linux host produces the host `liblumina_ios_bridge.a` used only to verify
-compilation and exported symbol names; it is **not** an iOS device/simulator
-artifact and no iOS cross-compile has been run here.
+`cargo build -p lumina-ios-bridge --release` on a Linux host produces the host
+`liblumina_ios_bridge.a` used only to verify compilation and exported symbol
+names; it is **not** an iOS device/simulator artifact and no iOS cross-compile
+has been run locally. Cross-compilation and xcframework assembly are UNVERIFIED
+until executed on macOS.
 
 ## Signing and TestFlight drafts (owner-gated, OFF by default)
 
@@ -87,8 +121,8 @@ It is a draft and has not been executed on macOS.
 `manageAppVersionAndBuildNumber = false` and a `YOUR_TEAM_ID` placeholder.
 The gated workflow renders a temporary copy with `teamID` from `IOS_TEAM_ID`
 before `xcodebuild -exportArchive`; never commit a rendered file. Upload via
-Transporter/App Store Connect API key is intentionally not wired in P0 and
-requires explicit owner approval plus API key secrets.
+Transporter/App Store Connect API key is intentionally not wired and requires
+explicit owner approval plus API key secrets.
 
 Owner prerequisites for activating signing/TestFlight (see `docs/IOS.md`):
 Apple Developer Program enrollment, Team ID, App Store Connect app record with
@@ -98,24 +132,25 @@ validation.
 
 ## Activation gates
 
-1. Default: nothing runs — `release-ios.yml` has no `pull_request` trigger and
-   both jobs are behind `vars.IOS_CI_ENABLED == 'true'`; the archive job also
-   requires a `v*` tag and `vars.IOS_SIGNING_ENABLED == 'true'`.
-2. Unsigned simulator CI: Beacon adds the shared PR `ios-simulator` job to
-   `.github/workflows/ci.yml`/`cross-platform.yml` (Beacon-owned) or owner/Helm
-   approves enabling `IOS_CI_ENABLED` for manual/tag runs of this draft. All
-   `xcodebuild` steps/simulator device names remain UNVERIFIED until run on a
-   real `macos-15` runner with Xcode 16+.
+1. Default: the draft `release-ios.yml` workflow has no `pull_request` trigger
+   and both jobs are behind `vars.IOS_CI_ENABLED == 'true'`; the archive job
+   also requires a `v*` tag and `vars.IOS_SIGNING_ENABLED == 'true'`.
+2. Unsigned simulator PR CI: the shared `ios-simulator` job in
+   `.github/workflows/cross-platform.yml` is active for every PR (Beacon-owned;
+   it runs the Rust host checks and unsigned `xcodebuild` simulator build). It
+   does not sign, archive, run simulator tests or upload artifacts.
 3. Signed archive: after owner prerequisites and secrets exist, set
    `IOS_SIGNING_ENABLED=true` on a `v*` tag (and extend with owner-approved
    upload). Until then no signing, archive export or TestFlight upload runs.
 
 ## Local Linux validation
 
-- `bash -n packaging/ios/*.sh`
-- `python3` + `plistlib` parse of `ExportOptions.plist` (placeholder token
-  present, `app-store-connect`, `manageAppVersionAndBuildNumber` false).
-- Rust host tests and staticlib build for both crates (see `docs/IOS.md`).
-- macOS-only and unverified: xcframework assembly, `rustc` iOS cross-compile,
-  `import-signing.sh`, keychain/profile handling, `xcodebuild archive`/
-  `-exportArchive`, App Store Connect processing.
+- `bash -n packaging/ios/*.sh ios/scripts/*.sh`
+- `python3` + `plistlib` parse of `ExportOptions.plist`, `Info.plist`,
+  `PrivacyInfo.xcprivacy`; JSON parse of asset catalogs.
+- Rust host tests/clippy for both crates (see `docs/IOS.md`); pbxproj structural
+  checks (braces, unique IDs, path refs exist, new Swift files in Sources).
+- macOS-only and unverified: Xcode/Swift compile/link, AVFoundation runtime,
+  xcframework assembly, `rustc` iOS cross-compile, `import-signing.sh`,
+  keychain/profile handling, `xcodebuild archive`/`-exportArchive`, App Store
+  Connect/TestFlight processing.
