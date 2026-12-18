@@ -528,13 +528,20 @@ fn capabilities_json_matrix_matches_ios_avfoundation_scope() {
         CommandKind::ResizeViewport,
         CommandKind::SetHwDecMode,
         CommandKind::SetAbLoop,
+    ] {
+        assert!(supported.contains(&kind), "missing command kind {kind:?}");
+    }
+    for unsupported in [
         CommandKind::SeekChapter,
         CommandKind::TakeScreenshot,
         CommandKind::AddExternalSubtitle,
         CommandKind::SetVideoTransform,
         CommandKind::SetVideoAdjustments,
     ] {
-        assert!(supported.contains(&kind), "missing command kind {kind:?}");
+        assert!(
+            !supported.contains(&unsupported),
+            "command kind {unsupported:?} must not be advertised"
+        );
     }
 
     assert!(capabilities.supports_local_playback);
@@ -543,18 +550,18 @@ fn capabilities_json_matrix_matches_ios_avfoundation_scope() {
     assert!(!capabilities.supports_custom_headers);
     assert!(!capabilities.supports_fd);
     assert!(capabilities.supports_surface);
-    assert!(capabilities.supports_background_audio);
-    assert!(capabilities.supports_picture_in_picture);
+    assert!(!capabilities.supports_background_audio);
+    assert!(!capabilities.supports_picture_in_picture);
     assert!(capabilities.supports_track_select);
-    assert!(capabilities.supports_external_subtitle);
+    assert!(!capabilities.supports_external_subtitle);
     assert!(!capabilities.supports_ass_styling);
     assert!(!capabilities.supports_dual_subtitles);
-    assert!(capabilities.supports_chapters);
+    assert!(!capabilities.supports_chapters);
     assert!(capabilities.supports_ab_loop);
-    assert!(capabilities.supports_screenshot);
+    assert!(!capabilities.supports_screenshot);
     assert!(!capabilities.supports_frame_step);
-    assert!(capabilities.supports_video_transform);
-    assert!(capabilities.supports_video_adjustments);
+    assert!(!capabilities.supports_video_transform);
+    assert!(!capabilities.supports_video_adjustments);
     assert!(!capabilities.supports_video_crop);
     assert!(!capabilities.supports_deinterlace);
     assert!(!capabilities.supports_tone_mapping_modes);
@@ -573,14 +580,22 @@ fn capabilities_json_matrix_matches_ios_avfoundation_scope() {
     assert!(!capabilities.supports_ytdl);
     assert!(!capabilities.supports_ffmpeg);
     assert!(!capabilities.supports_embedded_subtitle_extraction);
-    assert!(capabilities.supports_stats);
+    assert!(!capabilities.supports_stats);
     assert!(!capabilities.supports_hwdec_control);
 
     let value = serde_json::to_value(&capabilities).unwrap();
     assert_eq!(value["api_version"], 1);
     assert_eq!(value["volume_max_percent"], 100);
     assert_eq!(value["supports_ass_styling"], false);
-    assert_eq!(value["supports_external_subtitle"], true);
+    assert_eq!(value["supports_external_subtitle"], false);
+    assert_eq!(value["supports_chapters"], false);
+    assert_eq!(value["supports_ab_loop"], true);
+    assert_eq!(value["supports_screenshot"], false);
+    assert_eq!(value["supports_video_transform"], false);
+    assert_eq!(value["supports_video_adjustments"], false);
+    assert_eq!(value["supports_stats"], false);
+    assert_eq!(value["supports_background_audio"], false);
+    assert_eq!(value["supports_picture_in_picture"], false);
     assert_eq!(value["hwdec_modes"], json!(["auto-safe", "videotoolbox"]));
     assert_eq!(value["speed_range"], json!({"min": 0.25, "max": 4.0}));
     assert_eq!(value["supports_track_select"], true);
@@ -597,32 +612,29 @@ fn capabilities_json_matrix_matches_ios_avfoundation_scope() {
         json!(["auto-safe", "videotoolbox"])
     );
     let features = generic["features"].as_array().unwrap();
-    for expected in [
-        "local_path_source",
-        "network_uri_source",
-        "audio_track_selection",
-        "subtitle_track_selection",
-        "external_subtitles",
-        "chapters",
-        "ab_loop",
-        "screenshot",
-        "video_transform",
-        "video_adjustments",
-        "stats",
-    ] {
-        assert!(
-            features.iter().any(|feature| feature == expected),
-            "missing generic feature {expected}"
-        );
-    }
+    assert_eq!(
+        features,
+        &vec![
+            json!("network_uri_source"),
+            json!("local_path_source"),
+            json!("audio_track_selection"),
+            json!("subtitle_track_selection"),
+            json!("ab_loop"),
+        ]
+    );
     for absent in [
         "file_descriptor_source",
         "volume_boost",
         "secondary_subtitle",
+        "external_subtitles",
         "subtitle_delay",
         "subtitle_style",
+        "chapters",
+        "screenshot",
         "frame_step",
+        "video_transform",
         "video_crop",
+        "video_adjustments",
         "deinterlace",
         "tone_mapping",
         "deband",
@@ -638,6 +650,7 @@ fn capabilities_json_matrix_matches_ios_avfoundation_scope() {
         "crossfade_gain",
         "visualizer",
         "network_config",
+        "stats",
     ] {
         assert!(
             !features.iter().any(|feature| feature == absent),

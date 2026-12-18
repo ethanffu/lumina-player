@@ -150,7 +150,15 @@ fn version_is_static_c_string_and_null_safety() {
     let capabilities = unsafe { take_json(lumina_ios_capabilities()) };
     assert_eq!(capabilities["api_version"], 1);
     assert_eq!(capabilities["volume_max_percent"], 100);
-    assert_eq!(capabilities["supports_external_subtitle"], true);
+    assert_eq!(capabilities["supports_external_subtitle"], false);
+    assert_eq!(capabilities["supports_chapters"], false);
+    assert_eq!(capabilities["supports_screenshot"], false);
+    assert_eq!(capabilities["supports_video_transform"], false);
+    assert_eq!(capabilities["supports_video_adjustments"], false);
+    assert_eq!(capabilities["supports_stats"], false);
+    assert_eq!(capabilities["supports_background_audio"], false);
+    assert_eq!(capabilities["supports_picture_in_picture"], false);
+    assert_eq!(capabilities["supports_ab_loop"], true);
     assert_eq!(capabilities["supports_ass_styling"], false);
     assert_eq!(capabilities["supports_track_select"], true);
     assert_eq!(
@@ -172,6 +180,7 @@ fn version_is_static_c_string_and_null_safety() {
         "network_uri_source",
         "audio_track_selection",
         "subtitle_track_selection",
+        "ab_loop",
     ] {
         assert!(
             features.iter().any(|feature| feature == expected),
@@ -182,6 +191,12 @@ fn version_is_static_c_string_and_null_safety() {
         "file_descriptor_source",
         "volume_boost",
         "secondary_subtitle",
+        "external_subtitles",
+        "chapters",
+        "screenshot",
+        "video_transform",
+        "video_adjustments",
+        "stats",
         "audio_equalizer",
         "glsl_shaders",
         "network_config",
@@ -205,6 +220,22 @@ fn version_is_static_c_string_and_null_safety() {
             .iter()
             .any(|command| command == "set_subtitle_track")
     );
+    for absent in [
+        "seek_chapter",
+        "take_screenshot",
+        "add_external_subtitle",
+        "set_video_transform",
+        "set_video_adjustments",
+    ] {
+        assert!(
+            !capabilities["supported_commands"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|command| command == absent),
+            "unsupported command {absent} must not be advertised"
+        );
+    }
     reset();
 }
 

@@ -14,9 +14,8 @@ final class BridgeDTOTests: XCTestCase {
       "supported_commands": [
         "load", "play", "pause", "toggle_pause", "stop", "seek_absolute",
         "seek_relative", "set_volume", "set_mute", "set_speed",
-        "resize_viewport", "set_hwdec_mode", "set_ab_loop", "seek_chapter",
-        "take_screenshot", "add_external_subtitle", "set_video_transform",
-        "set_video_adjustments"
+        "set_audio_track", "set_subtitle_track", "resize_viewport",
+        "set_hwdec_mode", "set_ab_loop"
       ],
       "hwdec_modes": ["auto-safe", "videotoolbox"],
       "speed_range": {"min": 0.25, "max": 4.0},
@@ -27,20 +26,20 @@ final class BridgeDTOTests: XCTestCase {
       "supports_custom_headers": false,
       "supports_fd": false,
       "supports_surface": true,
-      "supports_background_audio": true,
-      "supports_picture_in_picture": true,
+      "supports_background_audio": false,
+      "supports_picture_in_picture": false,
       "supports_track_select": true,
-      "supports_external_subtitle": true,
+      "supports_external_subtitle": false,
       "supports_ass_styling": false,
       "supports_dual_subtitles": false,
       "supports_subtitle_delay": false,
       "supports_subtitle_style": false,
-      "supports_chapters": true,
+      "supports_chapters": false,
       "supports_ab_loop": true,
-      "supports_screenshot": true,
+      "supports_screenshot": false,
       "supports_frame_step": false,
-      "supports_video_transform": true,
-      "supports_video_adjustments": true,
+      "supports_video_transform": false,
+      "supports_video_adjustments": false,
       "supports_video_crop": false,
       "supports_deinterlace": false,
       "supports_tone_mapping_modes": false,
@@ -59,13 +58,12 @@ final class BridgeDTOTests: XCTestCase {
       "supports_ytdl": false,
       "supports_ffmpeg": false,
       "supports_embedded_subtitle_extraction": false,
-      "supports_stats": true,
+      "supports_stats": false,
       "supports_hwdec_control": false,
       "playbackCapabilities": {
         "features": [
           "network_uri_source", "local_path_source", "audio_track_selection",
-          "subtitle_track_selection", "external_subtitles", "chapters",
-          "ab_loop", "screenshot", "video_transform", "video_adjustments", "stats"
+          "subtitle_track_selection", "ab_loop"
         ],
         "hwdec": {"modes": ["auto-safe", "videotoolbox"]},
         "volume_min": 0.0,
@@ -89,20 +87,30 @@ final class BridgeDTOTests: XCTestCase {
         // Supported AVFoundation v1 features stay visible.
         XCTAssertTrue(capabilities.supports(.localPlayback))
         XCTAssertTrue(capabilities.supports(.networkPlayback))
-        XCTAssertTrue(capabilities.supports(.externalSubtitles))
-        XCTAssertTrue(capabilities.supports(.chapters))
         XCTAssertTrue(capabilities.supports(.abLoop))
-        XCTAssertTrue(capabilities.supports(.screenshot))
-        XCTAssertTrue(capabilities.supports(.videoTransform))
-        XCTAssertTrue(capabilities.supports(.videoAdjustments))
-        XCTAssertTrue(capabilities.supports(.statistics))
         XCTAssertTrue(capabilities.supports(.trackSelection))
+        XCTAssertTrue(capabilities.supportsFeature(.localPlayback))
+        XCTAssertTrue(capabilities.supportsFeature(.abLoop))
         XCTAssertTrue(capabilities.showsTrackSelectionControls)
         XCTAssertEqual(capabilities.genericCapabilities?.revision, 0)
         XCTAssertTrue(capabilities.supportsAudioTrackSelection)
         XCTAssertTrue(capabilities.supportsSubtitleTrackSelection)
         XCTAssertEqual(capabilities.clampedVolume(180.0), 100.0)
         XCTAssertEqual(capabilities.clampedSpeed(9.0), 4.0)
+
+        // Unimplemented host features render unavailable, not Supported.
+        XCTAssertFalse(capabilities.supports(.externalSubtitles))
+        XCTAssertFalse(capabilities.supports(.chapters))
+        XCTAssertFalse(capabilities.supports(.screenshot))
+        XCTAssertFalse(capabilities.supports(.videoTransform))
+        XCTAssertFalse(capabilities.supports(.videoAdjustments))
+        XCTAssertFalse(capabilities.supports(.statistics))
+        XCTAssertFalse(capabilities.supportsFeature(.externalSubtitles))
+        XCTAssertFalse(capabilities.supportsFeature(.chapters))
+        XCTAssertFalse(capabilities.supportsFeature(.screenshot))
+        XCTAssertFalse(capabilities.supportsBackgroundAudio)
+        XCTAssertFalse(capabilities.supportsPictureInPicture)
+        XCTAssertFalse(capabilities.supportsStats)
 
         // Unsupported desktop/mpv features hide their controls.
         XCTAssertFalse(capabilities.supports(.assStyling))
@@ -123,7 +131,12 @@ final class BridgeDTOTests: XCTestCase {
 
         XCTAssertTrue(capabilities.supportsCommand("load"))
         XCTAssertTrue(capabilities.supportsCommand("set_volume"))
-        XCTAssertTrue(capabilities.supportsCommand("take_screenshot"))
+        XCTAssertTrue(capabilities.supportsCommand("set_ab_loop"))
+        XCTAssertFalse(capabilities.supportsCommand("take_screenshot"))
+        XCTAssertFalse(capabilities.supportsCommand("seek_chapter"))
+        XCTAssertFalse(capabilities.supportsCommand("add_external_subtitle"))
+        XCTAssertFalse(capabilities.supportsCommand("set_video_transform"))
+        XCTAssertFalse(capabilities.supportsCommand("set_video_adjustments"))
         XCTAssertFalse(capabilities.supportsCommand("set_audio_equalizer"))
         XCTAssertTrue(capabilities.acceptsHwdecMode("auto-safe"))
         XCTAssertTrue(capabilities.acceptsHwdecMode("videotoolbox"))

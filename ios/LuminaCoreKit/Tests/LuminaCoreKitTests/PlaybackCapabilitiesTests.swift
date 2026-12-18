@@ -12,13 +12,7 @@ final class PlaybackCapabilitiesTests: XCTestCase {
         "local_path_source",
         "audio_track_selection",
         "subtitle_track_selection",
-        "external_subtitles",
-        "chapters",
-        "ab_loop",
-        "screenshot",
-        "video_transform",
-        "video_adjustments",
-        "stats"
+        "ab_loop"
       ],
       "hwdec": {"modes": ["auto-safe", "videotoolbox"]},
       "volume_min": 0.0,
@@ -47,6 +41,13 @@ final class PlaybackCapabilitiesTests: XCTestCase {
         XCTAssertTrue(caps.supportsSubtitleTrackSelection)
         XCTAssertTrue(caps.supportsTrackSelection)
         XCTAssertFalse(caps.supportsVolumeBoost)
+        XCTAssertTrue(caps.supportsFeature("ab_loop"))
+        XCTAssertFalse(caps.supportsFeature("external_subtitles"))
+        XCTAssertFalse(caps.supportsFeature("chapters"))
+        XCTAssertFalse(caps.supportsFeature("screenshot"))
+        XCTAssertFalse(caps.supportsFeature("video_transform"))
+        XCTAssertFalse(caps.supportsFeature("video_adjustments"))
+        XCTAssertFalse(caps.supportsFeature("stats"))
         XCTAssertFalse(caps.supportsFeature("glsl_shaders"))
         XCTAssertFalse(caps.supportsFeature("audio_equalizer"))
         XCTAssertFalse(caps.supportsFeature("volume_boost"))
@@ -74,20 +75,20 @@ final class PlaybackCapabilitiesTests: XCTestCase {
           "supports_custom_headers": false,
           "supports_fd": false,
           "supports_surface": true,
-          "supports_background_audio": true,
-          "supports_picture_in_picture": true,
+          "supports_background_audio": false,
+          "supports_picture_in_picture": false,
           "supports_track_select": false,
-          "supports_external_subtitle": true,
+          "supports_external_subtitle": false,
           "supports_ass_styling": false,
           "supports_dual_subtitles": false,
           "supports_subtitle_delay": false,
           "supports_subtitle_style": false,
-          "supports_chapters": true,
+          "supports_chapters": false,
           "supports_ab_loop": true,
-          "supports_screenshot": true,
+          "supports_screenshot": false,
           "supports_frame_step": false,
-          "supports_video_transform": true,
-          "supports_video_adjustments": true,
+          "supports_video_transform": false,
+          "supports_video_adjustments": false,
           "supports_video_crop": false,
           "supports_deinterlace": false,
           "supports_tone_mapping_modes": false,
@@ -106,7 +107,7 @@ final class PlaybackCapabilitiesTests: XCTestCase {
           "supports_ytdl": false,
           "supports_ffmpeg": false,
           "supports_embedded_subtitle_extraction": false,
-          "supports_stats": true,
+          "supports_stats": false,
           "supports_hwdec_control": false
         }
         """
@@ -119,6 +120,15 @@ final class PlaybackCapabilitiesTests: XCTestCase {
         XCTAssertFalse(caps.showsTrackSelectionControls)
         XCTAssertFalse(caps.supportsAudioTrackSelection)
         XCTAssertFalse(caps.supportsSubtitleTrackSelection)
+        XCTAssertTrue(caps.supports(.localPlayback))
+        XCTAssertTrue(caps.supports(.networkPlayback))
+        XCTAssertTrue(caps.supports(.abLoop))
+        XCTAssertFalse(caps.supports(.externalSubtitles))
+        XCTAssertFalse(caps.supports(.chapters))
+        XCTAssertFalse(caps.supports(.screenshot))
+        XCTAssertFalse(caps.supports(.videoTransform))
+        XCTAssertFalse(caps.supports(.videoAdjustments))
+        XCTAssertFalse(caps.supports(.statistics))
         XCTAssertEqual(caps.clampedVolume(180.0), 100.0)
         XCTAssertEqual(caps.clampedSpeed(9.0), 4.0)
         XCTAssertEqual(caps.clampedSpeed(0.1), 0.25)

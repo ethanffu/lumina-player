@@ -44,7 +44,68 @@ extension BridgeCapabilities {
     }
 
     /// True when the advertised feature is available on this platform build.
+    ///
+    /// Prefers the generic `playbackCapabilities.features` projection when the
+    /// bridge provides it and falls back to the legacy capability flags for
+    /// older bridge JSON that omits `playbackCapabilities`.
+    public func supportsFeature(_ feature: BridgeFeature) -> Bool {
+        if let generic = playbackCapabilities {
+            switch feature {
+            case .trackSelection:
+                return generic.supportsTrackSelection
+            case .networkPlayback:
+                return generic.supportsNetworkUriSource
+            default:
+                if let identifier = Self.genericFeatureIdentifier(for: feature) {
+                    return generic.supportsFeature(identifier)
+                }
+            }
+        }
+        return legacySupports(feature)
+    }
+
+    /// Legacy `BridgeCapabilities` flag lookup used for older bridge JSON and
+    /// for features without a generic `PlaybackCapabilities` entry.
     public func supports(_ feature: BridgeFeature) -> Bool {
+        supportsFeature(feature)
+    }
+
+    /// Generic `PlaybackCapabilities.features` identifier for a legacy feature,
+    /// or nil when the generic contract has no equivalent entry.
+    private static func genericFeatureIdentifier(for feature: BridgeFeature) -> String? {
+        switch feature {
+        case .localPlayback: return "local_path_source"
+        case .externalSubtitles: return "external_subtitles"
+        case .dualSubtitles: return "secondary_subtitle"
+        case .chapters: return "chapters"
+        case .abLoop: return "ab_loop"
+        case .screenshot: return "screenshot"
+        case .frameStep: return "frame_step"
+        case .videoTransform: return "video_transform"
+        case .videoAdjustments: return "video_adjustments"
+        case .videoCrop: return "video_crop"
+        case .deinterlace: return "deinterlace"
+        case .toneMappingModes: return "tone_mapping"
+        case .deband: return "deband"
+        case .interpolation: return "interpolation"
+        case .glslShaders: return "glsl_shaders"
+        case .audioDelay: return "audio_delay"
+        case .audioEqualizer: return "audio_equalizer"
+        case .audioNormalization: return "audio_normalization"
+        case .replaygain: return "replay_gain"
+        case .gapless: return "gapless_audio"
+        case .channelMix: return "audio_channel_mix"
+        case .visualizer: return "visualizer"
+        case .audioDevices: return "audio_devices"
+        case .networkConfig: return "network_config"
+        case .statistics: return "stats"
+        case .networkPlayback, .trackSelection, .assStyling, .ytdl, .ffmpeg,
+             .embeddedSubtitleExtraction, .hardwareDecodingControl:
+            return nil
+        }
+    }
+
+    private func legacySupports(_ feature: BridgeFeature) -> Bool {
         switch feature {
         case .localPlayback:
             return supportsLocalPlayback
@@ -174,22 +235,22 @@ extension BridgeCapabilities {
     // Explicit UI gating helpers for controls that are hidden when a feature
     // is unavailable on the current platform build.
     public var showsTrackSelectionControls: Bool {
-        supports(.trackSelection)
+        supportsFeature(.trackSelection)
     }
 
     public var showsEqualizerControls: Bool {
-        supports(.audioEqualizer)
+        supportsFeature(.audioEqualizer)
     }
 
     public var showsAssStyleControls: Bool {
-        supports(.assStyling)
+        supportsFeature(.assStyling)
     }
 
     public var showsFrameStepControls: Bool {
-        supports(.frameStep)
+        supportsFeature(.frameStep)
     }
 
     public var showsDeinterlaceControls: Bool {
-        supports(.deinterlace)
+        supportsFeature(.deinterlace)
     }
 }

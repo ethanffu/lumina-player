@@ -870,35 +870,9 @@ fn supported_feature_ops_are_enqueued_and_sanitized() {
             b: Some(f64::INFINITY),
         })
         .unwrap();
-    backend
-        .send_command(PlaybackCommand::SeekChapter(2))
-        .unwrap();
-    backend
-        .send_command(PlaybackCommand::TakeScreenshot {
-            path: PathBuf::from("/sandbox/shot.png"),
-            mode: ScreenshotMode::Subtitles,
-        })
-        .unwrap();
-    backend
-        .send_command(PlaybackCommand::AddExternalSubtitle(PathBuf::from(
-            "/sandbox/subs.srt",
-        )))
-        .unwrap();
-    backend
-        .send_command(PlaybackCommand::SetVideoTransform(VideoTransform {
-            zoom: 99.0,
-            ..VideoTransform::default()
-        }))
-        .unwrap();
-    backend
-        .send_command(PlaybackCommand::SetVideoAdjustments(VideoAdjustments {
-            brightness: 999.0,
-            ..VideoAdjustments::default()
-        }))
-        .unwrap();
 
     let ops = backend.drain_ops();
-    assert_eq!(ops.len(), 6);
+    assert_eq!(ops.len(), 1);
     assert_eq!(
         ops[0].op,
         IosOpKind::SetAbLoop {
@@ -906,32 +880,6 @@ fn supported_feature_ops_are_enqueued_and_sanitized() {
             b: None
         }
     );
-    assert_eq!(ops[1].op, IosOpKind::SeekChapter { index: 2 });
-    assert_eq!(
-        ops[2].op,
-        IosOpKind::TakeScreenshot {
-            path: PathBuf::from("/sandbox/shot.png"),
-            mode: ScreenshotMode::Subtitles,
-        }
-    );
-    assert_eq!(
-        ops[3].op,
-        IosOpKind::AddExternalSubtitle {
-            path: PathBuf::from("/sandbox/subs.srt"),
-        }
-    );
-    match &ops[4].op {
-        IosOpKind::SetVideoTransform { transform } => {
-            assert_eq!(transform.zoom, 3.0);
-        }
-        other => panic!("expected transform op, got {other:?}"),
-    }
-    match &ops[5].op {
-        IosOpKind::SetVideoAdjustments { adjustments } => {
-            assert_eq!(adjustments.brightness, 100.0);
-        }
-        other => panic!("expected adjustments op, got {other:?}"),
-    }
 }
 
 #[test]
@@ -1023,13 +971,7 @@ fn shared_playback_capabilities_match_ios_v1_contract() {
                     | BackendFeature::LocalPathSource
                     | BackendFeature::AudioTrackSelection
                     | BackendFeature::SubtitleTrackSelection
-                    | BackendFeature::ExternalSubtitles
-                    | BackendFeature::Chapters
                     | BackendFeature::AbLoop
-                    | BackendFeature::Screenshot
-                    | BackendFeature::VideoTransform
-                    | BackendFeature::VideoAdjustments
-                    | BackendFeature::Stats
             ))
             .collect::<Vec<_>>()
     );
@@ -1061,13 +1003,7 @@ fn shared_playback_capabilities_match_ios_v1_contract() {
                 | BackendFeature::LocalPathSource
                 | BackendFeature::AudioTrackSelection
                 | BackendFeature::SubtitleTrackSelection
-                | BackendFeature::ExternalSubtitles
-                | BackendFeature::Chapters
                 | BackendFeature::AbLoop
-                | BackendFeature::Screenshot
-                | BackendFeature::VideoTransform
-                | BackendFeature::VideoAdjustments
-                | BackendFeature::Stats
         ) {
             continue;
         }
@@ -1095,6 +1031,28 @@ fn shared_playback_capabilities_match_ios_v1_contract() {
     assert!(caps.supports_command(&PlaybackCommand::SetAudioTrack(Some(1))));
     assert!(caps.supports_command(&PlaybackCommand::SetSubtitleTrack(Some(2))));
     assert!(!caps.supports_command(&PlaybackCommand::SetSecondarySubtitleTrack(Some(3))));
+    assert!(!caps.supports_command(&PlaybackCommand::SeekChapter(0)));
+    assert!(!caps.supports_command(&PlaybackCommand::TakeScreenshot {
+        path: PathBuf::from("/sandbox/shot.png"),
+        mode: ScreenshotMode::Video,
+    }));
+    assert!(
+        !caps.supports_command(&PlaybackCommand::AddExternalSubtitle(PathBuf::from(
+            "/sandbox/subs.srt"
+        )))
+    );
+    assert!(!caps.supports_command(&PlaybackCommand::SetVideoTransform(
+        VideoTransform::default()
+    )));
+    assert!(
+        !caps.supports_command(&PlaybackCommand::SetVideoAdjustments(
+            VideoAdjustments::default()
+        ))
+    );
+    assert!(caps.supports_command(&PlaybackCommand::SetAbLoop {
+        a: Some(1.0),
+        b: None,
+    }));
 
     // A controller constructed with the iOS backend sees the same projection.
     let shared_backend = Arc::new(IosBackend::new());
@@ -1181,6 +1139,14 @@ fn cosmetic_and_config_commands_degrade_noop_with_single_warning_per_kind() {
     let rx = backend.subscribe_events();
 
     let unsupported = vec![
+        PlaybackCommand::SeekChapter(2),
+        PlaybackCommand::TakeScreenshot {
+            path: PathBuf::from("/sandbox/shot.png"),
+            mode: ScreenshotMode::Video,
+        },
+        PlaybackCommand::AddExternalSubtitle(PathBuf::from("/sandbox/subs.srt")),
+        PlaybackCommand::SetVideoTransform(VideoTransform::default()),
+        PlaybackCommand::SetVideoAdjustments(VideoAdjustments::default()),
         PlaybackCommand::SetSubtitleDelay(0.5),
         PlaybackCommand::UpdateSubtitleStyle(SubtitleConfig::default()),
         PlaybackCommand::SetSubtitleVisibility(false),
@@ -1214,8 +1180,8 @@ fn cosmetic_and_config_commands_degrade_noop_with_single_warning_per_kind() {
         PlaybackCommand::SetVisualizerEnabled(false),
     ];
 
-    // Every unsupported cosmetic/config command is accepted, enqueues no host
-    // op and emits exactly one warning.
+    // Every unsupported feature/cosmetic/config command is accepted, enqueues
+    // no host op and emits exactly one warning.
     for command in &unsupported {
         backend.send_command(command.clone()).unwrap();
     }
