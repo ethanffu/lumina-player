@@ -235,6 +235,7 @@ catalog! {
     VaApi => "VA-API", "VA-API";
     NvDec => "NVDEC", "NVDEC";
     VulkanVideo => "Vulkan Video", "Vulkan 视频";
+    VideoToolbox => "VideoToolbox", "VideoToolbox";
     Software => "Software", "软件解码";
     RepeatOff => "Repeat Off", "不循环";
     RepeatAll => "Repeat All", "列表循环";
@@ -1683,6 +1684,7 @@ fn hwdec_label(locale: Locale, mode: HwDecMode) -> &'static str {
         HwDecMode::VaApi => translate(locale, Key::VaApi),
         HwDecMode::NvDec => translate(locale, Key::NvDec),
         HwDecMode::Vulkan => translate(locale, Key::VulkanVideo),
+        HwDecMode::VideoToolbox => translate(locale, Key::VideoToolbox),
         HwDecMode::Off => translate(locale, Key::Software),
     }
 }

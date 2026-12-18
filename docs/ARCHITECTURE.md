@@ -57,9 +57,10 @@ recorded in [`docs/OWNERSHIP.md`](OWNERSHIP.md) (owner-approved 2026-12-17). In 
   `lumina-platform::source_from_arg` only accepts local paths starting with `/`) is planned
   Compass-owned core work with Rudder-provided Windows tests.
 - **Phase 4 renderer/hwdec baseline**: Windows and macOS start on the shared software renderer
-  with `hwdec=auto-safe`; EGL remains gated to Linux desktop. Explicit `D3d11va`/`VideoToolbox`/
-  OHOS capability modes and backend capability queries are later shared-contract items owned by
-  Compass.
+  with `hwdec=auto-safe`; EGL remains gated to Linux desktop. `HwDecMode::VideoToolbox`
+  (`hwdec=videotoolbox-copy`) and the `PlaybackBackend::hwdec_capabilities` query are now part of
+  the shared core contract; explicit `D3d11va`/OHOS capability modes remain later shared-contract
+  items owned by Compass.
 - **OHOS target `cfg` trap**: `aarch64-unknown-linux-ohos` reports `target_os = "linux"`,
   `target_env = "ohos"` and `target_family = "unix"`. `#[cfg(target_os = "linux")]` is therefore
   true on OHOS and `#[cfg(not(target_os = "linux"))]` stubs are not selected; shared Linux

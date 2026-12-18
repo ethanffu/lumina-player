@@ -41,7 +41,7 @@ struct Cli {
     #[arg(long)]
     enqueue: bool,
 
-    /// Hardware decoding mode: auto-safe, vaapi, nvdec, vulkan, off
+    /// Hardware decoding mode: auto-safe, vaapi, nvdec, vulkan, videotoolbox, off
     #[arg(long, value_name = "MODE")]
     hwdec: Option<String>,
 

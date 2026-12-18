@@ -38,8 +38,9 @@ use crate::config::{
 };
 use crate::contact_sheet_text::draw_text;
 use crate::process::{
-    PIPE_DRAIN_TIMEOUT, PIPE_KILLED_DRAIN_TIMEOUT, STDERR_CAPTURE_LIMIT, isolate_process_group,
-    kill_process_tree, spawn_bounded_reader,
+    PIPE_DRAIN_TIMEOUT, PIPE_KILLED_DRAIN_TIMEOUT, STDERR_CAPTURE_LIMIT, find_configured_binary,
+    find_first_binary_in_search_paths, isolate_process_group, kill_process_tree,
+    platform_helper_dirs, spawn_bounded_reader,
 };
 use crate::subtitles::{SUBTITLE_CODEPAGE_AUTO, normalize_codepage};
 
@@ -328,47 +329,22 @@ pub enum ExportError {
     Io(#[from] std::io::Error),
 }
 
-/// Search for an executable in `PATH`.
-fn find_in_path(name: &OsStr) -> Option<PathBuf> {
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        let candidate = dir.join(name);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        #[cfg(windows)]
-        {
-            let mut exe = candidate.clone().into_os_string();
-            exe.push(".exe");
-            let exe = PathBuf::from(exe);
-            if exe.is_file() {
-                return Some(exe);
-            }
-        }
-    }
-    None
-}
-
 /// Detect an `ffmpeg` binary: prefer an explicit configured path, otherwise
-/// search `PATH`. Returns `None` when ffmpeg is unavailable.
+/// search the platform helper directories (including the macOS `.app`
+/// `Contents/Helpers`, Homebrew and system bin directories) and `PATH`.
+/// Returns `None` when ffmpeg is unavailable.
 pub fn detect_ffmpeg_binary(configured: Option<&Path>) -> Option<PathBuf> {
+    let extra_dirs = platform_helper_dirs();
+    let path_var = std::env::var_os("PATH");
+    let windows = cfg!(windows);
     if let Some(path) = configured.filter(|path| !path.as_os_str().is_empty()) {
-        if path.is_file() {
-            return Some(path.to_path_buf());
-        }
-        if path.components().count() == 1 {
-            return find_in_path(path.as_os_str());
-        }
-        return None;
+        return find_configured_binary(path, &extra_dirs, path_var.as_deref(), windows, false);
     }
     #[cfg(windows)]
-    {
-        find_in_path(OsStr::new("ffmpeg")).or_else(|| find_in_path(OsStr::new("ffmpeg.exe")))
-    }
+    let names: &[&str] = &["ffmpeg", "ffmpeg.exe"];
     #[cfg(not(windows))]
-    {
-        find_in_path(OsStr::new("ffmpeg"))
-    }
+    let names: &[&str] = &["ffmpeg"];
+    find_first_binary_in_search_paths(names, &extra_dirs, path_var.as_deref(), windows)
 }
 
 /// Sanitize a media title into a safe filename component for exports.

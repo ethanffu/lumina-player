@@ -206,6 +206,8 @@ pub enum HwDecMode {
     NvDec,
     /// Vulkan Video (copy-back).
     Vulkan,
+    /// Apple VideoToolbox (copy-back so the software renderer can read frames).
+    VideoToolbox,
     /// Software decoding only.
     Off,
 }
@@ -218,6 +220,7 @@ impl HwDecMode {
             Self::VaApi => "vaapi-copy",
             Self::NvDec => "nvdec-copy",
             Self::Vulkan => "vulkan-copy",
+            Self::VideoToolbox => "videotoolbox-copy",
             Self::Off => "no",
         }
     }
@@ -229,6 +232,7 @@ impl HwDecMode {
             Self::VaApi => "vaapi",
             Self::NvDec => "nvdec",
             Self::Vulkan => "vulkan",
+            Self::VideoToolbox => "videotoolbox",
             Self::Off => "off",
         }
     }
@@ -240,16 +244,18 @@ impl HwDecMode {
             Self::VaApi => "VA-API",
             Self::NvDec => "NVDEC",
             Self::Vulkan => "VULKAN",
+            Self::VideoToolbox => "VT",
             Self::Off => "SW",
         }
     }
 
     /// All modes in menu order.
-    pub const ALL: [HwDecMode; 5] = [
+    pub const ALL: [HwDecMode; 6] = [
         HwDecMode::AutoSafe,
         HwDecMode::VaApi,
         HwDecMode::NvDec,
         HwDecMode::Vulkan,
+        HwDecMode::VideoToolbox,
         HwDecMode::Off,
     ];
 }
@@ -270,12 +276,23 @@ impl FromStr for HwDecMode {
             "vaapi" | "va-api" | "vaapi-copy" => Ok(Self::VaApi),
             "nvdec" | "nvdec-copy" | "cuda" => Ok(Self::NvDec),
             "vulkan" | "vulkan-copy" | "vulkan-video" => Ok(Self::Vulkan),
+            "videotoolbox" | "videotoolbox-copy" | "vt" | "vtb" | "h264-videotoolbox" => {
+                Ok(Self::VideoToolbox)
+            }
             "off" | "no" | "none" | "sw" | "software" => Ok(Self::Off),
             other => Err(format!(
-                "unknown hwdec mode '{other}' (expected auto-safe, vaapi, nvdec, vulkan or off)"
+                "unknown hwdec mode '{other}' (expected auto-safe, vaapi, nvdec, vulkan, videotoolbox or off)"
             )),
         }
     }
+}
+
+/// Hardware decoding modes supported by a [`PlaybackBackend`] in its current
+/// runtime environment.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HwDecCapabilities {
+    /// Supported modes in menu order.
+    pub modes: Vec<HwDecMode>,
 }
 
 impl Serialize for HwDecMode {
@@ -297,7 +314,7 @@ impl<'de> Deserialize<'de> for HwDecMode {
             type Value = HwDecMode;
 
             fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("one of auto-safe, vaapi, nvdec, vulkan, off")
+                formatter.write_str("one of auto-safe, vaapi, nvdec, vulkan, videotoolbox, off")
             }
 
             fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
@@ -1534,6 +1551,15 @@ pub trait PlaybackBackend: Send + 'static {
     fn sequences_events(&self) -> bool {
         false
     }
+    /// Hardware decoding modes this backend currently supports.
+    ///
+    /// Backends without a runtime probe keep the conservative default; the
+    /// planner and UI may use this to filter explicit decoder choices.
+    fn hwdec_capabilities(&self) -> HwDecCapabilities {
+        HwDecCapabilities {
+            modes: vec![HwDecMode::AutoSafe, HwDecMode::Off],
+        }
+    }
 }
 
 /// Errors surfaced by `lumina-core`.
@@ -1683,14 +1709,56 @@ mod tests {
         assert_eq!(HwDecMode::VaApi.as_mpv_value(), "vaapi-copy");
         assert_eq!(HwDecMode::NvDec.as_mpv_value(), "nvdec-copy");
         assert_eq!(HwDecMode::Vulkan.as_mpv_value(), "vulkan-copy");
+        assert_eq!(HwDecMode::VideoToolbox.as_mpv_value(), "videotoolbox-copy");
         assert_eq!(HwDecMode::Off.as_mpv_value(), "no");
+        assert_eq!(HwDecMode::VideoToolbox.as_str(), "videotoolbox");
+        assert_eq!(HwDecMode::VideoToolbox.badge_label(), "VT");
+        assert!(HwDecMode::ALL.contains(&HwDecMode::VideoToolbox));
         for mode in HwDecMode::ALL {
             assert_eq!(mode.to_string().parse::<HwDecMode>().unwrap(), mode);
+            let json = serde_json::to_string(&mode).unwrap();
+            assert_eq!(serde_json::from_str::<HwDecMode>(&json).unwrap(), mode);
         }
         assert_eq!("va-api".parse::<HwDecMode>().unwrap(), HwDecMode::VaApi);
         assert_eq!("NVDEC".parse::<HwDecMode>().unwrap(), HwDecMode::NvDec);
         assert_eq!("software".parse::<HwDecMode>().unwrap(), HwDecMode::Off);
+        for alias in [
+            "videotoolbox",
+            "videotoolbox-copy",
+            "vt",
+            "vtb",
+            "h264_videotoolbox",
+            "VideoToolbox",
+            "H264_VIDEOTOOLBOX",
+        ] {
+            assert_eq!(alias.parse::<HwDecMode>().unwrap(), HwDecMode::VideoToolbox);
+        }
         assert!("bogus".parse::<HwDecMode>().is_err());
+    }
+
+    #[test]
+    fn default_hwdec_capabilities_are_auto_safe_and_off() {
+        struct MinimalBackend;
+
+        impl PlaybackBackend for MinimalBackend {
+            fn send_command(&self, _cmd: PlaybackCommand) -> Result<(), CoreError> {
+                Ok(())
+            }
+
+            fn subscribe_events(&self) -> Receiver<PlaybackEvent> {
+                let (_tx, rx) = crossbeam_channel::unbounded();
+                rx
+            }
+
+            fn shutdown(&self) {}
+        }
+
+        let capabilities = MinimalBackend.hwdec_capabilities();
+        assert_eq!(
+            capabilities.modes,
+            vec![HwDecMode::AutoSafe, HwDecMode::Off]
+        );
+        assert_eq!(HwDecCapabilities::default().modes, Vec::<HwDecMode>::new());
     }
 
     #[test]

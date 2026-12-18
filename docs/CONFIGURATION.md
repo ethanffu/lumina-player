@@ -27,7 +27,7 @@
   - `screenshots/` — fallback screenshot directory when no Pictures directory is available
 
 ```toml
-hwdec = "auto-safe"         # auto-safe | vaapi | nvdec | vulkan | off
+hwdec = "auto-safe"         # auto-safe | vaapi | nvdec | vulkan | videotoolbox | off
 volume = 100.0
 speed = 1.0
 resume_playback = true
@@ -135,7 +135,7 @@ format = "png"              # png | jpeg
 
 [export]
 # directory = "/path/to/exports"      # optional; default ~/Videos/Lumina Player
-# ffmpeg_path = "/usr/bin/ffmpeg"     # optional; auto-detected on PATH (exports and video probes)
+# ffmpeg_path = "/usr/bin/ffmpeg"     # optional; auto-detected on PATH and standard macOS locations (exports and video probes)
 contact_sheet_grid = "3x3"            # 3x3 | 4x4 | 5x5
 # Re-encoded clip exports can burn in the active subtitle. Subtitle burn-in maps the active
 # delay and the [subtitles] styling (font, scale, pos, colors, border, bg_opacity, bold) and
@@ -165,7 +165,7 @@ show_remaining_time = false        # HUD seek bar shows remaining time instead o
 
 [network]
 ytdl_enabled = true
-# ytdl_path = "/usr/bin/yt-dlp"
+# ytdl_path = "/usr/bin/yt-dlp"   # optional; auto-detected on PATH and standard macOS locations
 ytdl_quality = "best"       # best | max1080p | max720p | max480p | audio_only; changing it reloads an active URI stream in place
 # proxy = "http://127.0.0.1:8080"
 # user_agent = "Lumina Player"

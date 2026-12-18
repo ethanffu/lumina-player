@@ -10,7 +10,7 @@ Arguments:
 
 Options:
       --enqueue           Append media to the existing queue instead of replacing it
-      --hwdec <MODE>      Hardware decoding mode: auto-safe, vaapi, nvdec, vulkan, off
+      --hwdec <MODE>      Hardware decoding mode: auto-safe, vaapi, nvdec, vulkan, videotoolbox, off
       --software-render   Force the software video renderer (same as LUMINA_RENDERER=sw)
   -h, --help              Print help
   -V, --version           Print version
