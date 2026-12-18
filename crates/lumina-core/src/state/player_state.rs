@@ -607,12 +607,12 @@ impl PlayerState {
                 effects.push(StateEffect::Changed);
             }
             PlaybackEvent::VolumeChanged { volume, muted } => {
-                self.snapshot.volume = clamp_volume(volume);
+                self.snapshot.volume = self.snapshot.capabilities.clamp_volume(volume);
                 self.snapshot.muted = muted;
                 effects.push(StateEffect::Changed);
             }
             PlaybackEvent::SpeedChanged(speed) => {
-                self.snapshot.speed = clamp_speed(speed);
+                self.snapshot.speed = self.snapshot.capabilities.clamp_speed(speed);
                 effects.push(StateEffect::Changed);
             }
             PlaybackEvent::BufferingChanged { buffering, percent } => {
@@ -642,6 +642,15 @@ impl PlayerState {
                 if changed {
                     effects.push(StateEffect::Changed);
                 }
+            }
+            PlaybackEvent::CapabilitiesChanged(capabilities) => {
+                self.snapshot.hwdec_capabilities = capabilities.hwdec.clone();
+                self.snapshot.hwdec_requested =
+                    capabilities.hwdec.resolve(self.snapshot.hwdec_requested);
+                self.snapshot.volume = capabilities.clamp_volume(self.snapshot.volume);
+                self.snapshot.speed = capabilities.clamp_speed(self.snapshot.speed);
+                self.snapshot.capabilities = capabilities;
+                effects.push(StateEffect::Changed);
             }
             PlaybackEvent::EndOfFile { reason } => {
                 // A delayed natural EOF from a previous file must not restart

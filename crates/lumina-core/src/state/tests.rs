@@ -11139,3 +11139,165 @@ fn snapshot_progress_uses_active_cue_track_range() {
     assert!((ordinary.progress() - 0.25).abs() < 1e-6);
     assert_eq!(PlayerSnapshot::default().progress(), 0.0);
 }
+
+// ------------------------------------------------------------------
+// Capability negotiation
+// ------------------------------------------------------------------
+
+fn restricted_capabilities() -> PlaybackCapabilities {
+    PlaybackCapabilities {
+        features: vec![
+            BackendFeature::LocalPathSource,
+            BackendFeature::NetworkUriSource,
+            BackendFeature::Screenshot,
+        ],
+        hwdec: HwDecCapabilities {
+            modes: vec![HwDecMode::AutoSafe, HwDecMode::Off],
+        },
+        volume_min: 0.0,
+        volume_max: 100.0,
+        speed_range: SpeedRange { min: 0.5, max: 2.0 },
+        revision: 4,
+    }
+}
+
+struct RestrictedBackend {
+    commands: crossbeam_channel::Sender<PlaybackCommand>,
+    events: Receiver<PlaybackEvent>,
+}
+
+impl PlaybackBackend for RestrictedBackend {
+    fn send_command(&self, cmd: PlaybackCommand) -> Result<(), CoreError> {
+        self.commands
+            .send(cmd)
+            .map_err(|err| CoreError::Backend(err.to_string()))
+    }
+
+    fn subscribe_events(&self) -> Receiver<PlaybackEvent> {
+        self.events.clone()
+    }
+
+    fn shutdown(&self) {}
+
+    fn capabilities(&self) -> PlaybackCapabilities {
+        restricted_capabilities()
+    }
+}
+
+#[test]
+fn default_backend_capabilities_match_desktop_full() {
+    let h = Harness::new(config());
+    let expected = PlaybackCapabilities::desktop_full(HwDecCapabilities::default());
+    assert_eq!(h.controller.capabilities(), &expected);
+    assert_eq!(h.controller.snapshot().capabilities, expected);
+    assert_eq!(
+        h.controller.snapshot().capabilities,
+        PlaybackCapabilities::default()
+    );
+    assert!(h.controller.snapshot().hwdec_capabilities.is_empty());
+    assert!(h.controller.hwdec_capabilities().is_empty());
+    assert_eq!(h.controller.snapshot().volume, 100.0);
+    assert_eq!(h.controller.snapshot().speed, 1.0);
+}
+
+#[test]
+fn restricted_capabilities_normalize_initial_state_and_skip_unsupported_commands() {
+    let mut cfg = config();
+    cfg.volume = 140.0;
+    cfg.speed = 3.0;
+    cfg.hwdec = HwDecMode::VaApi;
+    let (cmd_tx, commands) = crossbeam_channel::unbounded();
+    let (_event_tx, events) = crossbeam_channel::unbounded();
+    let backend = Arc::new(RestrictedBackend {
+        commands: cmd_tx,
+        events,
+    });
+    let mut controller =
+        PlaybackController::new(backend, LibraryDb::open_in_memory().unwrap(), cfg);
+    let capabilities = restricted_capabilities();
+    assert_eq!(controller.capabilities(), &capabilities);
+    assert_eq!(controller.snapshot().capabilities, capabilities);
+    assert_eq!(controller.snapshot().hwdec_capabilities, capabilities.hwdec);
+    assert_eq!(controller.hwdec_capabilities(), &capabilities.hwdec);
+    assert_eq!(controller.snapshot().hwdec_requested, HwDecMode::AutoSafe);
+    assert_eq!(controller.snapshot().volume, 100.0);
+    assert_eq!(controller.snapshot().speed, 2.0);
+    assert_eq!(controller.config().volume, 100.0);
+    assert_eq!(controller.config().speed, 2.0);
+    assert_eq!(controller.config().hwdec, HwDecMode::AutoSafe);
+
+    // Supported commands are still forwarded after clamping into the range.
+    controller.set_volume(120.0);
+    assert_eq!(
+        commands.try_recv().unwrap(),
+        PlaybackCommand::SetVolume(100.0)
+    );
+    assert_eq!(controller.snapshot().volume, 100.0);
+    controller
+        .send_command(PlaybackCommand::SetSpeed(1.5))
+        .unwrap();
+    assert_eq!(commands.try_recv().unwrap(), PlaybackCommand::SetSpeed(1.5));
+
+    // Unsupported feature and out-of-range commands are skipped without
+    // reaching the backend and without disturbing snapshot state.
+    let before = controller.snapshot().clone();
+    for command in [
+        PlaybackCommand::SetGlslShaders(vec![PathBuf::from("/tmp/a.glsl")]),
+        PlaybackCommand::SetAudioTrack(Some(1)),
+        PlaybackCommand::SetVolume(120.0),
+        PlaybackCommand::SetSpeed(3.0),
+        PlaybackCommand::SetDeband(true),
+    ] {
+        assert!(controller.send_command(command).is_ok());
+    }
+    assert!(commands.try_recv().is_err());
+    assert_eq!(controller.snapshot(), &before);
+
+    // A second call for the same unsupported command is also a quiet no-op.
+    assert!(
+        controller
+            .send_command(PlaybackCommand::SetAudioTrack(Some(2)))
+            .is_ok()
+    );
+    assert!(commands.try_recv().is_err());
+}
+
+#[test]
+fn capabilities_changed_event_updates_snapshot_and_normalizes_state() {
+    let mut h = Harness::new(config());
+    h.controller.set_volume(140.0);
+    h.controller.set_speed(3.0);
+    let _ = h.drain_commands();
+    assert_eq!(h.controller.snapshot().volume, 140.0);
+    assert_eq!(h.controller.snapshot().speed, 3.0);
+
+    let capabilities = restricted_capabilities();
+    let events = h
+        .controller
+        .handle_backend_event(PlaybackEvent::CapabilitiesChanged(capabilities.clone()));
+    assert!(events.contains(&ControllerEvent::StateChanged));
+    assert_eq!(h.controller.capabilities(), &capabilities);
+    assert_eq!(h.controller.snapshot().capabilities, capabilities);
+    assert_eq!(
+        h.controller.snapshot().hwdec_capabilities,
+        capabilities.hwdec
+    );
+    assert_eq!(h.controller.hwdec_capabilities(), &capabilities.hwdec);
+    assert_eq!(h.controller.snapshot().volume, 100.0);
+    assert_eq!(h.controller.snapshot().speed, 2.0);
+    assert_eq!(h.controller.config().volume, 100.0);
+    // Ad-hoc speed changes do not persist into config; the stored default stays
+    // valid within the new range.
+    assert_eq!(h.controller.config().speed, 1.0);
+
+    assert!(
+        h.controller
+            .send_command(PlaybackCommand::SetGlslShaders(Vec::new()))
+            .is_ok()
+    );
+    assert!(h.take_command().is_none());
+    h.controller
+        .send_command(PlaybackCommand::SetVolume(100.0))
+        .unwrap();
+    assert_eq!(h.take_command(), Some(PlaybackCommand::SetVolume(100.0)));
+}
