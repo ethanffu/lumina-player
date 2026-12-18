@@ -1,0 +1,136 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Lumina Player macOS bundle Info.plist template.
+
+  Placeholder tokens are substituted by build-app.sh with python3/plistlib:
+    @@VERSION@@       CFBundleShortVersionString (workspace version)
+    @@BUILD_NUMBER@@  CFBundleVersion (numeric dot-separated build number)
+    @@MIN_MACOS@@     LSMinimumSystemVersion (13.0 placeholder; confirm on hardware)
+
+  Document types mirror the extension lists in crates/lumina-core/src/playlist.rs:
+    VIDEO_EXTENSIONS     mp4 mkv webm mov avi flv ts m4v
+    AUDIO_EXTENSIONS     mp3 flac wav ogg opus m4a aac cue
+    PLAYLIST_EXTENSIONS  m3u m3u8
+    SUBTITLE_EXTENSIONS  srt ass ssa vtt sub
+  (MEDIA_EXTENSIONS is the union of the video and audio lists.)
+-->
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleDisplayName</key>
+    <string>Lumina Player</string>
+    <key>CFBundleExecutable</key>
+    <string>lumina-player</string>
+    <key>CFBundleIconFile</key>
+    <string>LuminaPlayer</string>
+    <key>CFBundleIdentifier</key>
+    <string>io.github.ethanffu.LuminaPlayer</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>Lumina Player</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>@@VERSION@@</string>
+    <key>CFBundleVersion</key>
+    <string>@@BUILD_NUMBER@@</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.video</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>@@MIN_MACOS@@</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSHumanReadableCopyright</key>
+    <string>Copyright © 2026 Lumina Player Contributors. Licensed under the Apache License 2.0.</string>
+    <key>NSPrincipalClass</key>
+    <string>NSApplication</string>
+    <!--
+      Receiving open-document Apple Events (Finder "Open With") does not need
+      NSAppleEventsUsageDescription; that key is required only when the app
+      sends Apple Events to other apps. Add it only if scripting/automation
+      support is introduced later. No CFBundleURLTypes are declared because
+      no custom URL scheme is implemented yet.
+    -->
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Video</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.movie</string>
+            </array>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>mp4</string>
+                <string>mkv</string>
+                <string>webm</string>
+                <string>mov</string>
+                <string>avi</string>
+                <string>flv</string>
+                <string>ts</string>
+                <string>m4v</string>
+            </array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Audio</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.audio</string>
+            </array>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>mp3</string>
+                <string>flac</string>
+                <string>wav</string>
+                <string>ogg</string>
+                <string>opus</string>
+                <string>m4a</string>
+                <string>aac</string>
+                <string>cue</string>
+            </array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Playlist</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>m3u</string>
+                <string>m3u8</string>
+            </array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Subtitle</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>srt</string>
+                <string>ass</string>
+                <string>ssa</string>
+                <string>vtt</string>
+                <string>sub</string>
+            </array>
+        </dict>
+    </array>
+</dict>
+</plist>

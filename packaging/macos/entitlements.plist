@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Hardened-runtime entitlements template for Developer ID distribution of
+  Lumina Player (non-App Store). Keep this list minimal and review with the
+  owner before signing; it is not applied automatically by any build script.
+
+  com.apple.security.cs.disable-library-validation
+    Rationale: Lumina Player loads libmpv and related third-party dylibs
+    (and possibly libmpv plugins) that may be built/signed outside the app's
+    Developer ID Team ID (for example a bundled Homebrew/libmpv build). Under
+    hardened runtime, library validation rejects such libraries unless this
+    entitlement is present or every nested library is signed with the same
+    Team ID. This is the common entitlement for media players that embed
+    libmpv/FFmpeg; re-evaluate and remove it if all bundled dylibs are signed
+    with the same Developer ID Team ID and no third-party plugins are loaded.
+
+  Not enabled: com.apple.security.app-sandbox
+    Rationale: this is a direct-download (Developer ID) app that opens
+    arbitrary user media paths, spawns external helper binaries (ffmpeg,
+    yt-dlp) and reads/writes its library database. App Sandbox would require
+    broad user-selected file access entitlements and a different helper
+    strategy, and is not part of the current distribution plan.
+-->
+<plist version="1.0">
+<dict>
+    <key>com.apple.security.cs.disable-library-validation</key>
+    <true/>
+</dict>
+</plist>
