@@ -1,0 +1,305 @@
+# Linux P1 acceptance verification
+
+Status: Anchor Linux P1 acceptance map and manual checklist (Item 114). This document maps the
+Linux basic-playback P1 loop to automated tests and lists the desktop-only checks that still
+require a real Linux session with an audio output device and compositor. It is Linux-owned; the
+shared-testing summary in `docs/TESTING.md` remains Beacon-owned.
+
+P1 loop items:
+
+1. Open file and open URL
+2. Play / pause / seek / volume / speed
+3. Audio and subtitle track selection
+4. Settings persistence
+5. Fullscreen
+6. Basic playlist
+
+## Verification status on Linux
+
+| P1 item | Automated verification | Manual verification | Notes |
+| :--- | :--- | :--- | :--- |
+| 1. Open file and URL | Yes | Yes | Local path, encoded `file://` URI, CLI forwarding and a real local HTTP URL are automated. Native file dialogs, external network streams/HLS and yt-dlp playlists are manual. |
+| 2. Play / pause / seek / volume / speed | Yes | Yes | Backend headless tests cover play/pause quiescence, absolute/chapter seeks, volume/mute and speed. Audible output, HUD sliders and real volume/speed perception are manual. |
+| 3. Audio and subtitle track selection | Yes | Yes | Headless multi-track MKV test verifies two audio/two subtitle tracks, selected-track state and live cue text changes after switching. Audible track switching, dual subtitles and the track menus are manual. |
+| 4. Settings persistence | Yes | Yes | New Linux XDG acceptance test round-trips `config.toml` (0600) and reopens `library.db` queue/history, including saved track choices. Settings UI controls and appearance/theme updates are manual. |
+| 5. Fullscreen | Partial | Yes | UI helper tests cover double-click/escape/fullscreen ordering and window-size persistence is automated; actual compositor fullscreen across Wayland/X11 is only manual and remains unverified by tests. |
+| 6. Basic playlist | Yes | Yes | Core queue tests plus a new headless real-file queue test verify load, EOF auto-advance, previous navigation and restart persistence. Playlist UI drag/reorder, repeat/shuffle controls and M3U dialogs are manual. |
+
+### Automated tests and what they assert
+
+Linux-owned tests added or strengthened for P1:
+
+- `crates/lumina-platform/tests/linux_p1_acceptance.rs`
+  - `linux_p1_open_file_and_url_source_resolution_acceptance` — resolves an existing local path
+    containing spaces and CJK characters, round-trips its percent-encoded `file://` URI, decodes
+    encoded `file://` paths, keeps network URLs (`http`/`https`/`rtsp`) as `MediaSource::Uri`, and
+    keeps scheme-like local paths as `MediaSource::LocalPath`.
+  - `linux_p1_settings_and_playlist_persist_across_restart` — sets `LUMINA_CONFIG_DIR` and
+    `LUMINA_DATA_DIR` to temp XDG-style directories, verifies path resolution, saves and reloads
+    `config.toml` with volume/speed/window size/subtitle and audio preferences/appearance/network
+    settings, checks Unix mode `0600`, then saves and reopens `library.db` to verify queue items,
+    cursor and history track selections survive restart.
+- `crates/lumina-backend-mpv/tests/headless_playback.rs`
+  - `p1_audio_and_subtitle_track_selection_headless` — generates a two-audio, two-subtitle MKV
+    with `ffmpeg`, asserts both audio and subtitle tracks are reported with language metadata and
+    exactly one selected per type, switches the audio track and verifies the selected track via
+    `TracksUpdated`, switches the subtitle track and verifies the live cue changes from the
+    English to Spanish cue, and checks there are no backend errors.
+  - `p1_local_http_url_opens_plays_and_seeks_headless` — serves generated MKV media from an
+    in-process loopback HTTP server (including byte-range requests), loads it as
+    `MediaSource::Uri("http://127.0.0.1:<port>/stream.mkv")`, verifies metadata and a non-empty
+    rendered frame, seeks, pauses and shuts down cleanly.
+  - `p1_playlist_queue_advances_navigates_and_restores_headless` — drives `PlaybackController`
+    with two real generated audio files and a file-backed `LibraryDb`, verifies queue load,
+    natural EOF auto-advance to the second item, `previous_track` reload, controller pause and
+    volume/speed state, then `shutdown()` and reopens the database to assert the saved queue and
+    cursor.
+
+Existing shared tests that cover the same P1 items (read-only references; owner Compass unless
+noted):
+
+- Item 1 (open file/URL):
+  - `crates/lumina-platform/src/lib.rs`: `source_from_arg_handles_paths_and_uris`,
+    `source_from_arg_preserves_local_spaces_scheme_like_paths_and_remote_file_uris`,
+    `source_from_arg_decodes_file_uris_and_localhost`.
+  - `crates/lumina-core/src/state/tests.rs`: `open_source_scans_siblings_and_resumes`,
+    `open_directory_plays_first_media_file`, `open_url_validates_and_supports_play_now_and_enqueue`,
+    `explicit_missing_or_unrecognized_file_never_opens_siblings`.
+  - `crates/lumina-app/src/main.rs`: `relative_cli_paths_resolve_against_invocation_cwd`,
+    `ipc_request_carries_cli_launch_flags_and_reports_unsupported_forwarding`.
+  - `crates/lumina-platform/src/ipc.rs`: `request_forwarding_round_trip`,
+    `handler_result_is_reflected_in_reply`, `second_instance_is_detected_and_stale_socket_is_replaced`.
+  - `crates/lumina-backend-mpv/tests/headless_playback.rs`:
+    `auto_renderer_loads_plays_seeks_and_shuts_down` (local file load) and
+    `non_utf8_local_path_plays_and_renders_thumbnail`.
+- Item 2 (transport controls):
+  - `crates/lumina-backend-mpv/tests/headless_playback.rs`:
+    `auto_renderer_loads_plays_seeks_and_shuts_down` (play, seek to 1.5 s, speed 2.0, volume 55,
+    mute/unmute, pause quiescence, resume, EOF and resume offset);
+    `software_fallback_renders_bgra_frames_and_resizes`;
+    `chapters_ab_loop_frame_step_screenshots_and_video_audio_controls`.
+  - `crates/lumina-core/src/state/tests.rs`: `volume_speed_and_mute_commands_clamp`,
+    `seek_and_resize_and_hwdec_commands`, `pause_and_eof_persist_position`,
+    `pause_persists_position_and_resume_continues_from_there`.
+  - `crates/lumina-ui/src/keymap.rs`: `all_default_actions_have_bindings`,
+    `all_default_chords_parse_and_match_config_and_action_labels`,
+    `playback_actions_are_scoped_to_player_context`.
+- Item 3 (audio/subtitle track selection):
+  - `crates/lumina-core/src/state/tests.rs`: `track_cycling_for_audio_and_dual_subtitles`,
+    `tracks_updated_adopts_defaults_and_drops_missing_selection`,
+    `tracks_updated_prefers_selected_audio_and_follows_external_subtitle`,
+    `post_load_profile_match_reselects_matching_audio_and_subtitle_tracks`,
+    `subtitle_transcript_and_delay_writeback_bind_to_selected_mpv_external_track`,
+    `live_subtitle_cue_clears_on_load_stop_track_changes_and_eof`.
+  - `crates/lumina-backend-mpv/tests/headless_playback.rs`:
+    `embedded_subtitle_emits_live_cue_events_from_muxed_mkv`,
+    `embedded_subtitle_repeat_applies_sub_delay_once_with_headless_mpv`,
+    `phase6_shaders_enhancements_visibility_sub_seek_languages_and_stats`.
+- Item 4 (settings persistence):
+  - `crates/lumina-core/src/config.rs`: `save_and_load_from_explicit_path`,
+    `toml_round_trip_and_custom_keybindings`, `partial_toml_uses_defaults_and_clamps_values`,
+    `legacy_config_defaults_new_phase_1_5_fields`,
+    `config_files_and_temp_files_are_owner_only_and_existing_modes_are_hardened`,
+    `concurrent_atomic_config_saves_leave_only_complete_files`.
+  - `crates/lumina-core/src/state/tests.rs`: `update_config_persists_and_emits_live_commands`,
+    `runtime_preferences_persist_on_shutdown_but_ad_hoc_speed_does_not`,
+    `shutdown_persists_position_and_queue_once`, `restored_queue_starts_on_toggle_pause`.
+  - `crates/lumina-app/src/main.rs`: `window_size_defaults_and_clamps`,
+    `invalid_or_unreadable_config_disables_persistence_path`,
+    `legacy_duplicate_profile_config_keeps_persistence_path`.
+- Item 5 (fullscreen):
+  - `crates/lumina-ui/src/player/actions.rs`:
+    `double_click_toggles_fullscreen_without_toggling_playback`,
+    `escape_closes_popup_menus_before_exiting_fullscreen`.
+  - `crates/lumina-ui/src/modals/command_palette.rs`:
+    `open_hud_menu_closes_before_exiting_fullscreen`.
+  - `crates/lumina-core/src/config.rs` / `crates/lumina-app/src/main.rs`: window-size
+    persistence and clamping (`window_size_defaults_and_clamps`).
+- Item 6 (basic playlist):
+  - `crates/lumina-core/src/playlist.rs`: `queue_operations_keep_cursor_consistent`,
+    `repeat_off_advances_then_stops`, `repeat_one_repeats_on_eof_but_manual_next_advances`,
+    `repeat_all_wraps_both_directions`, `shuffle_never_repeats_current_until_exhausted`,
+    `parse_m3u_handles_bom_comments_extinf_relative_paths_and_uris`,
+    `format_m3u_emits_extm3u_absolute_paths_uris_and_round_trips`.
+  - `crates/lumina-core/src/state/tests.rs`: `auto_advance_repeat_all_wraps_and_repeat_one_replays`,
+    `manual_next_previous_and_wrap`, `playlist_remove_move_and_clear`,
+    `playlist_move_reorders_and_persists`, `enqueue_starts_when_idle_and_appends_when_playing`,
+    `saved_playlist_workflow`, `m3u_import_and_export_through_controller`,
+    `shutdown_persists_position_and_queue_once`, `restored_queue_starts_on_toggle_pause`.
+
+### Commands verified in this environment
+
+Run from the repository root on Linux with `ffmpeg` (libx264) and `libmpv` available:
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test -p lumina-platform --test linux_p1_acceptance --locked
+cargo test -p lumina-backend-mpv --test headless_playback --locked p1_ -- --nocapture
+cargo test -p lumina-backend-mpv --test headless_playback --locked auto_renderer_loads_plays_seeks_and_shuts_down -- --nocapture
+cargo test --workspace --locked
+git diff --check
+```
+
+The headless playback tests skip cleanly when `ffmpeg` with the `libx264` encoder is unavailable;
+report skips rather than treating them as passes. The D-Bus integration tests skip cleanly when
+`dbus-daemon` is unavailable.
+
+## Manual P1 acceptance checklist
+
+Run these steps on a Linux desktop session (Wayland or X11) with working audio output. Use isolated
+config/data directories so manual checks do not mutate a personal profile:
+
+```bash
+P1_ROOT=$(mktemp -d)
+mkdir -p "$P1_ROOT/media"
+export LUMINA_CONFIG_DIR="$P1_ROOT/config/lumina-player"
+export LUMINA_DATA_DIR="$P1_ROOT/data/lumina-player"
+
+# Reproducible fixtures: one single-stream video, one two-audio/two-subtitle MKV,
+# and two short audio files for playlist checks.
+ffmpeg -nostdin -y -loglevel error \
+  -f lavfi -i testsrc=duration=6:size=640x360:rate=30 \
+  -f lavfi -i sine=frequency=440:duration=6 \
+  -c:v libx264 -preset ultrafast -pix_fmt yuv420p \
+  -c:a aac -b:a 96k "$P1_ROOT/media/single.mkv"
+printf '1\n00:00:00,500 --> 00:00:05,500\nEnglish cue\n' > "$P1_ROOT/media/en.srt"
+printf '1\n00:00:00,500 --> 00:00:05,500\nSpanish cue\n' > "$P1_ROOT/media/es.srt"
+ffmpeg -nostdin -y -loglevel error \
+  -f lavfi -i testsrc=duration=6:size=640x360:rate=30 \
+  -f lavfi -i sine=frequency=440:duration=6 \
+  -f lavfi -i sine=frequency=880:duration=6 \
+  -i "$P1_ROOT/media/en.srt" -i "$P1_ROOT/media/es.srt" \
+  -map 0:v:0 -map 1:a:0 -map 2:a:0 -map 3:0 -map 4:0 \
+  -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac -b:a 96k -c:s srt \
+  -metadata:s:a:0 language=eng -metadata:s:a:0 title="English audio" \
+  -metadata:s:a:1 language=jpn -metadata:s:a:1 title="Japanese audio" \
+  -metadata:s:s:0 language=eng -metadata:s:s:0 title="English subtitles" \
+  -metadata:s:s:1 language=spa -metadata:s:s:1 title="Spanish subtitles" \
+  -disposition:s:0 default "$P1_ROOT/media/multitrack.mkv"
+ffmpeg -nostdin -y -loglevel error -f lavfi -i sine=frequency=330:duration=4 -c:a aac -b:a 96k "$P1_ROOT/media/first.m4a"
+ffmpeg -nostdin -y -loglevel error -f lavfi -i sine=frequency=550:duration=4 -c:a aac -b:a 96k "$P1_ROOT/media/second.m4a"
+
+# Local HTTP server used for direct-URL playback checks.
+python3 -m http.server 8765 --bind 127.0.0.1 --directory "$P1_ROOT/media" &
+HTTP_PID=$!
+```
+
+Launch the app in another terminal with the same exported `LUMINA_CONFIG_DIR` / `LUMINA_DATA_DIR`
+(for example `cargo run --locked -- "$P1_ROOT/media/single.mkv"` or the packaged binary from
+`dist/`). Stop the HTTP server (`kill "$HTTP_PID"`) after the URL check.
+
+### 1. Open file and open URL
+
+1. Launch with `<single.mkv>` on the command line. Expected: the window opens, video plays with
+   visible moving frames, the title bar/window title reflects `single.mkv`, and no error toast or
+   black canvas appears.
+2. While running, launch `lumina-player "$P1_ROOT/media/multitrack.mkv"` in another shell.
+   Expected: the second invocation exits quickly and the existing window loads and raises for
+   `multitrack.mkv` (single-instance IPC). Repeat with `--enqueue` and confirm it appends instead
+   of replacing.
+3. Press `Ctrl+O` and open a file with spaces/non-ASCII in its path. Expected: the file loads and
+   plays; the dialog is a working XDG desktop portal/native picker.
+4. Press `Ctrl+U` and enter `http://127.0.0.1:8765/single.mkv`; test both **Play Now** and
+   **Enqueue** (for Enqueue, first play another file). Expected: the stream loads from the local
+   HTTP server, plays, seeks and reports duration/metadata; an invalid URL shows a localized error
+   and leaves current playback unchanged.
+5. If the environment has network access, repeat with a direct external HTTPS/HLS URL and a
+   yt-dlp-supported URL. Expected: buffering indicator appears only while buffering and playback
+   recovers; external-network behavior is unverified when network access is unavailable.
+
+### 2. Play / pause / seek / volume / speed
+
+1. Start playback of `single.mkv`; press `Space` to pause and `Space` again to resume. Expected:
+   paused video holds the current frame with no continuous CPU/GPU uploads; resume continues from
+   the same position; OSD reflects Paused/Playing.
+2. Seek with `Left`/`Right` (-5 s/+5 s), click on the HUD seek bar, and verify the timestamp and
+   video frame update. Expected: no crash or desync, and position continues from the target.
+3. Adjust volume with `Up`/`Down` and mute with `M`. Expected: OSD percentage changes in 5% steps
+   (clamped 0–150%), audio level changes audibly, and mute/unmute restores the prior level.
+4. Change speed with `]`/`[` and reset with `Backspace`; also try the speed menu presets. Expected:
+   speed changes in 0.25x steps within 0.25x–4.0x, audio remains intelligible/frame advances at the
+   new rate, and reset returns to 1.0x.
+5. Open Settings → Playback after changing volume and verify saved runtime volume persists after
+   restart (speed changes are intentionally ad-hoc and must not overwrite the configured default).
+
+### 3. Audio and subtitle track selection
+
+1. Open `multitrack.mkv`. Press `A` (or use the Audio menu in the HUD). Expected: both
+   "English audio" and "Japanese audio" tracks are listed; cycling selects each track, the active
+   item is highlighted, playback continues without errors, and the audible tone/voice changes
+   between the 440 Hz and 880 Hz test tracks.
+2. Press `V` (or use the Subtitles menu). Expected: "English subtitles" and "Spanish subtitles" are
+   listed; selecting each shows the corresponding cue ("English cue" / "Spanish cue") over the
+   video, and cycling to Off hides subtitles.
+3. Press `Shift+V` to add the other subtitle as secondary bilingual subtitles. Expected: both cues
+   appear without the primary selection being overwritten, and `U` toggles subtitle visibility.
+4. Press `Z`/`X` to adjust subtitle delay. Expected: cue timing shifts by 0.1 s with OSD feedback
+   and returns correctly with the opposite key.
+
+### 4. Settings persistence
+
+1. Open Settings (`Ctrl+,`) and change volume, playback defaults (for example default repeat mode
+   or hardware decoding), subtitle scale/position/preferred languages, appearance language/theme,
+   and network cache/readahead values. Close Settings.
+2. Resize the window to a non-default size, then exit the app normally (`Ctrl+Q` or window close).
+   Expected: a clean exit with no error dialog.
+3. Inspect `$LUMINA_CONFIG_DIR/config.toml` and `$LUMINA_DATA_DIR/`. Expected: the file contains the
+   changed values, `config.toml` has mode `0600`, and `library.db` exists under the data directory.
+4. Relaunch the app with the same directories. Expected: changed settings, language/theme, window
+   size, queue and playback history/resume state are restored; speed ad-hoc changes did not mutate
+   the saved default speed.
+5. Optional compatibility check: replace `config.toml` with invalid TOML and launch. Expected: the
+   app runs with defaults, warns in logs, and does not overwrite the invalid file on exit.
+
+### 5. Fullscreen
+
+1. Play `single.mkv`, then press `F` and double-click the video stage separately. Expected: both
+   toggle fullscreen; double-click does not also toggle play/pause.
+2. While fullscreen, move the mouse and verify HUD controls appear and auto-hide, and playback
+   continues. Press `Esc` (with no menu/modal open) or `F` again. Expected: exits fullscreen and
+   restores the previous windowed size and sidebar state.
+3. With a HUD menu open in fullscreen, press `Esc` twice. Expected: first press closes the menu
+   only, second press exits fullscreen (playback remains unpaused).
+4. Test on Wayland (for example niri/sway/GNOME) and, if available, X11. Expected: compositor
+   fullscreen covers the active monitor and exits cleanly. Note whether the session is Wayland or
+   X11 in the report; runtime compositor behavior is not covered by automated tests.
+5. Enter Mini Player (`Ctrl+M`) while fullscreen and exit it. Expected: fullscreen is exited before
+   entering mini mode and normal window size/state returns cleanly. Relaunch after exiting in mini
+   mode and verify the restored window is a normal windowed size.
+
+### 6. Basic playlist
+
+1. Launch with multiple files (`lumina-player first.m4a second.m4a` or drag/drop two files). Open
+   the Playlist sidebar tab (`L` cycles tabs if hidden). Expected: both items appear in order, the
+   current item is highlighted, and `first.m4a` starts playing.
+2. Let `first.m4a` reach EOF without interaction. Expected: playback automatically advances to
+   `second.m4a` (title/current highlight updates); at the end of the last item playback stops with
+   Repeat Off.
+3. Use `N`/`P` and the HUD previous/next buttons. Expected: navigation moves between queue items
+   without errors; previous at the first item restarts it.
+4. Cycle repeat mode (repeat off/all/one/shuffle) from the HUD. Expected: Repeat All wraps at EOF,
+   Repeat One replays the current item on EOF but manual Next still advances, and Shuffle changes
+   order without repeating the current item until the queue is exhausted.
+5. Reorder queue rows by dragging the grip handle, remove one row, and save/reload a named playlist
+   from the Saved tab. Expected: order and membership survive UI actions; current playback remains
+   consistent with cursor changes.
+6. With Repeat Off and the queue playing, exit and relaunch without CLI media. Expected: the saved
+   queue and cursor are restored from `library.db`; pressing Play (or `Space`) starts the restored
+   current item.
+7. Optional: export the queue to `.m3u` and re-import it. Expected: titles/URIs round-trip and
+   network URIs remain URLs.
+
+## Known automated coverage gaps (out-of-scope owners)
+
+- Real audio output (audible volume/speed, output device routing, audible audio-track switching) is
+  not covered headlessly because tests force `ao=null`; covered by manual items 2–3.
+- Real compositor fullscreen behavior in `crates/lumina-ui/src/player/actions.rs::action_toggle_fullscreen`
+  (GPUI `Window::toggle_fullscreen`) has only pure helper tests; a window-level GPUI test is
+  Compass-owned. Covered by manual item 5.
+- Settings UI save/apply wiring in `crates/lumina-ui/src/modals/settings.rs` and the Open URL modal
+  flow in `crates/lumina-ui/src/player/actions.rs` are not widget-tested; proposed UI-level tests
+  belong to Compass. Core config/controller tests and the new Linux acceptance test cover the
+  persistence and command paths.
+- The shared Linux manual verification checklist is in Beacon-owned `docs/TESTING.md`; a cross-link
+  to this Linux-owned P1 checklist requires a Beacon change (reported separately).

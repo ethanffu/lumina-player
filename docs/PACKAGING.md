@@ -109,6 +109,13 @@ dist/Lumina_Player-*-x86_64.AppImage --appimage-extract-and-run --version
 (cd dist && sha256sum -c SHA256SUMS)
 ```
 
+### Linux P1 playback acceptance
+
+The automated Linux tests and the manual acceptance checklist for the basic playback loop
+(file/URL opening, transport controls, audio/subtitle track selection, settings persistence,
+fullscreen and playlist) are documented in
+[LINUX_P1_ACCEPTANCE.md](LINUX_P1_ACCEPTANCE.md).
+
 ### glibc compatibility & CI
 
 A binary built on Arch Linux's rolling glibc is intended for local verification and Arch-based
