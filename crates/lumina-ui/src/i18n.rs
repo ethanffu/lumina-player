@@ -94,6 +94,21 @@ impl KeyCategory {
 pub const I18N_CATALOG_SCHEMA: &str = "lumina-ui.i18n-catalog.v1";
 pub const I18N_CATALOG_ASSET: &str = include_str!("../assets/i18n_catalog.tsv");
 
+/// Machine-readable mapping from shared `lumina_core::ParityFeature`
+/// identifiers to stable i18n catalog key ids.
+///
+/// The checked-in export lives at
+/// `crates/lumina-ui/assets/parity_feature_keys.tsv` and is included as
+/// [`I18N_PARITY_FEATURE_MAP_ASSET`]. It is tab-separated with columns
+/// `feature` and `keys`; comment lines start with `#`. `feature` is the stable
+/// [`lumina_core::ParityFeature::as_str`] snake_case identifier, and `keys` is
+/// a comma-separated list of [`Key::stable_id`] values. Every
+/// [`lumina_core::ParityFeature::ALL`] identifier appears exactly once, every
+/// mapped key exists in [`Key::ALL`], and no unknown identifiers are allowed;
+/// tests in this module keep the mapping pinned to the shared contract.
+pub const I18N_PARITY_FEATURE_MAP_SCHEMA: &str = "lumina-ui.parity-feature-keys.v1";
+pub const I18N_PARITY_FEATURE_MAP_ASSET: &str = include_str!("../assets/parity_feature_keys.tsv");
+
 macro_rules! catalog {
     (
         $($variant:ident => $en:expr, $zh:expr;)*
@@ -3569,5 +3584,97 @@ mod tests {
             translate(Locale::En, Key::CapabilityExternalFfmpegUnavailable),
             "External ffmpeg is unavailable on this platform"
         );
+    }
+
+    #[test]
+    fn parity_feature_key_map_matches_shared_contract_and_catalog() {
+        use std::collections::{HashMap, HashSet};
+
+        let valid_key_ids: HashSet<&str> = Key::ALL.iter().map(|key| key.stable_id()).collect();
+        let mut seen_features = HashSet::new();
+        let mut mapped: HashMap<&str, Vec<&str>> = HashMap::new();
+        let mut rows = 0usize;
+
+        for line in I18N_PARITY_FEATURE_MAP_ASSET.lines() {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let columns: Vec<&str> = line.split('\t').collect();
+            assert_eq!(columns.len(), 2, "unexpected parity map row: {line}");
+            let feature = columns[0];
+            assert!(!feature.is_empty(), "empty parity feature identifier");
+            assert!(
+                seen_features.insert(feature),
+                "duplicate parity feature identifier {feature}"
+            );
+            let keys: Vec<&str> = columns[1].split(',').collect();
+            assert!(!keys.is_empty(), "{feature} must map to at least one key");
+            for key_id in &keys {
+                assert!(!key_id.is_empty(), "empty key id for {feature}");
+                assert!(
+                    valid_key_ids.contains(key_id),
+                    "{feature} maps to unknown catalog key {key_id}"
+                );
+            }
+            mapped.insert(feature, keys);
+            rows += 1;
+        }
+
+        let contract_ids: Vec<&str> = lumina_core::ParityFeature::ALL
+            .iter()
+            .map(|feature| feature.as_str())
+            .collect();
+        let contract_set: HashSet<&str> = contract_ids.iter().copied().collect();
+        assert_eq!(rows, contract_ids.len(), "parity map row count");
+        assert_eq!(
+            seen_features.len(),
+            contract_ids.len(),
+            "parity map identifier count"
+        );
+
+        for feature in lumina_core::ParityFeature::ALL {
+            let id = feature.as_str();
+            let occurrences = I18N_PARITY_FEATURE_MAP_ASSET
+                .lines()
+                .filter(|line| !line.starts_with('#') && line.split('\t').next() == Some(id))
+                .count();
+            assert_eq!(occurrences, 1, "{id} must appear exactly once");
+            let keys = mapped
+                .get(id)
+                .unwrap_or_else(|| panic!("missing parity mapping for {id}"));
+            assert!(!keys.is_empty(), "{id} must resolve to at least one key");
+            for key_id in keys {
+                assert!(
+                    valid_key_ids.contains(key_id),
+                    "{id} maps to unknown catalog key {key_id}"
+                );
+            }
+        }
+        for mapped_id in mapped.keys() {
+            assert!(
+                contract_set.contains(mapped_id),
+                "unknown parity feature identifier {mapped_id}"
+            );
+        }
+
+        for (feature, expected_key_id) in [
+            ("themes", "P2ThemeLocale"),
+            ("locale", "P2LanguageHint"),
+            ("shortcuts", "P2KeyboardShortcuts"),
+        ] {
+            let keys = mapped
+                .get(feature)
+                .unwrap_or_else(|| panic!("missing parity mapping for {feature}"));
+            assert!(
+                keys.contains(&expected_key_id),
+                "{feature} should map to P2 key {expected_key_id}"
+            );
+            let key = Key::ALL
+                .iter()
+                .copied()
+                .find(|key| key.stable_id() == expected_key_id)
+                .expect("expected P2 key exists");
+            assert_eq!(key.category(), KeyCategory::P2);
+        }
     }
 }

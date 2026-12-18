@@ -1,0 +1,39 @@
+# schema: lumina-ui.parity-feature-keys.v1
+# format: tab-separated columns: feature, keys (comment lines start with #)
+# feature is the stable lumina_core::ParityFeature::as_str() snake_case identifier.
+# keys is a comma-separated list of stable i18n catalog ids (Key::stable_id()).
+subtitle_discovery	P2SubtitleDiscovery,P2SubtitleDiscoveryHint,P2SubtitlesNotFound
+subtitle_basic_styling	P2SubtitleStyling,P2SubtitleStylingHint
+advanced_subtitle_tools	P3SubtitleTools,P3SubtitleSync,P3SubtitleSyncHint,P3SubtitleDownloadHint,P3SubtitleCodepageHint,P3SubtitleStyleHint
+library_scan	P2LibraryScan,P2LibraryScanHint
+library_resume	P2ResumePrompt,P2ResumeAction,P2StartOver
+history	P2ClearHistory,P2ClearHistoryConfirm,P2RemoveFromHistory,History
+playlists	P2SearchPlaylistsPlaceholder,Playlist,PlaylistSaveTitle
+favorites	Favorites,FavoritesEmpty,SearchFavoritesPlaceholder
+search	Search,P2SearchPlaylistsPlaceholder,GlobalSearchTitle
+themes	P2ThemeLocale,P2ThemeHint
+locale	P2ThemeLocale,P2LanguageHint,SettingsLanguage
+shortcuts	P2KeyboardShortcuts,P2RemoteShortcuts,P2MediaKeyShortcuts,P2ShortcutsHint
+background_audio	P2BackgroundAudio,P2BackgroundAudioHint
+mini_player	MiniPlayerEntered,P2MiniPlayerHint,P2PictureInPicture
+media_session	P2MediaSession,P2MediaSessionHint,P2SystemIntegration,P2SystemIntegrationHint
+audio_equalizer	AudioEqualizer,ResetEqualizer,P3EqualizerBands
+audio_crossfade	AudioCrossfade,AudioCrossfadeHint,P3CrossfadeDuration
+audio_gapless	GaplessAudio,GaplessWeak,P3GaplessHint
+audio_replay_gain	ReplayGain,P3ReplayGainHint
+audio_channel_mix	AudioChannelMix,ChannelMixAuto,P3AudioEngineHint
+video_transform	P3VideoTransforms,Geometry
+video_crop	VideoCrop,P3Crop,CropAuto
+video_rotate	Rotate,ActionRotateVideo,P3RotateHint
+video_deinterlace	Deinterlace,P3DeinterlaceHint
+hdr	P3HdrColor
+tone_mapping	HdrToneMapping,ToneMappingAuto,P3ToneMappingHint
+color_management	P3ColorAdjustments,Color,ResetColor
+seek_thumbnails	P3SeekThumbnails,P3SeekThumbnailsHint,SettingsSeekThumbnails
+danmaku	P3DanmakuSettings,P3DanmakuHint,Danmaku
+playback_profiles	Profiles,P3ProfilesHint,ProfilesAuto
+smart_chapter_skip	SettingsChapterSkip,P3ChapterSkipHint,SkipIntro
+bookmarks	Bookmarks,P3BookmarksHint,AddBookmarkAtCurrent
+sleep_timer	SleepTimer,P3SleepTimerHint
+watch_stats	P3WatchStats,P3WatchStatsHint,StatsSummaryWatchTime
+continue_watching	WelcomeContinueWatching,P3ContinueWatchingHint
