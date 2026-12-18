@@ -1,0 +1,133 @@
+//! Pure logic for Windows track-change balloon notifications.
+//!
+//! This module intentionally has no Win32 or crate-local dependencies so it
+//! can be compiled and tested on Linux from
+//! `crates/lumina-platform/tests/windows_tray_notify_logic.rs` with
+//! `#[path = "../src/windows/notify_logic.rs"] mod notify_logic;`.
+//!
+//! The formatter mirrors `crate::notify_desktop` payload semantics (app name,
+//! title/summary, artist/album body with a localized "Now playing" fallback).
+//! `image_path` is preserved on [`TrackNotification`] for contract parity with
+//! the Linux notifier, but `Shell_NotifyIconW` balloons (`NIF_INFO`) have no
+//! arbitrary image-path field (only an `HICON` via `hBalloonIcon` +
+//! `NIIF_USER`), so the Windows renderer intentionally omits artwork.
+
+/// Application name passed to the notification presenter.
+pub const APP_NAME: &str = "Lumina Player";
+/// Desktop entry / icon identifier used for notifications.
+pub const APP_ICON: &str = "lumina-player";
+/// Preferred notification timeout (milliseconds), matching the Linux notifier.
+/// Modern Windows balloon notifications ignore `uTimeout` (Vista+), but the
+/// field is retained for payload parity.
+pub const NOTIFICATION_TIMEOUT_MS: i32 = 3000;
+
+/// `NOTIFYICONDATAW::szInfoTitle` buffer length in UTF-16 code units,
+/// including the NUL terminator.
+pub const BALLOON_TITLE_BUFFER_LEN: usize = 64;
+/// Maximum UTF-16 code units usable for the balloon title (63 + NUL).
+pub const BALLOON_TITLE_MAX_UTF16_UNITS: usize = BALLOON_TITLE_BUFFER_LEN - 1;
+/// `NOTIFYICONDATAW::szInfo` buffer length in UTF-16 code units, including
+/// the NUL terminator.
+pub const BALLOON_BODY_BUFFER_LEN: usize = 256;
+/// Maximum UTF-16 code units usable for the balloon body (255 + NUL).
+pub const BALLOON_BODY_MAX_UTF16_UNITS: usize = BALLOON_BODY_BUFFER_LEN - 1;
+
+/// Balloons cannot render arbitrary artwork paths; see module docs.
+pub const ARTWORK_PATH_SUPPORTED: bool = false;
+
+/// Formatted track-change notification payload (pure data, unit-testable).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackNotification {
+    pub app_name: String,
+    pub summary: String,
+    pub body: String,
+    pub icon: String,
+    pub timeout_ms: i32,
+    /// Optional local path to cached cover artwork. Retained for parity with
+    /// the Linux notifier; Win32 balloons do not display arbitrary image paths.
+    pub image_path: Option<String>,
+}
+
+/// Build the notification payload for a track change using the English
+/// "Now playing" fallback.
+pub fn format_track_notification(
+    title: &str,
+    artist: Option<&str>,
+    album: Option<&str>,
+) -> TrackNotification {
+    format_track_notification_with_fallback(title, artist, album, "Now playing", None)
+}
+
+/// Build the notification payload with a localized fallback body and an
+/// optional local artwork path (kept in the payload, omitted from balloons).
+pub fn format_track_notification_with_fallback(
+    title: &str,
+    artist: Option<&str>,
+    album: Option<&str>,
+    now_playing_fallback: &str,
+    image_path: Option<&str>,
+) -> TrackNotification {
+    let title = title.trim();
+    let summary = if title.is_empty() {
+        APP_NAME.to_string()
+    } else {
+        title.to_string()
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    if let Some(artist) = artist.map(str::trim).filter(|value| !value.is_empty()) {
+        parts.push(artist);
+    }
+    if let Some(album) = album.map(str::trim).filter(|value| !value.is_empty()) {
+        parts.push(album);
+    }
+    let fallback = now_playing_fallback.trim();
+    let body = if parts.is_empty() {
+        if fallback.is_empty() {
+            "Now playing".to_string()
+        } else {
+            fallback.to_string()
+        }
+    } else {
+        parts.join(" · ")
+    };
+    TrackNotification {
+        app_name: APP_NAME.to_string(),
+        summary,
+        body,
+        icon: APP_ICON.to_string(),
+        timeout_ms: NOTIFICATION_TIMEOUT_MS,
+        image_path: image_path
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string),
+    }
+}
+
+fn wide_truncated(text: &str, max_units: usize) -> Vec<u16> {
+    let mut wide = Vec::with_capacity(max_units.min(text.len()) + 1);
+    for character in text.chars() {
+        if character == '\0' {
+            continue;
+        }
+        let mut encoded = [0u16; 2];
+        let units = character.encode_utf16(&mut encoded);
+        if wide.len() + units.len() > max_units {
+            break;
+        }
+        wide.extend_from_slice(units);
+    }
+    wide.push(0);
+    wide
+}
+
+/// Encode the balloon title (`szInfoTitle`, 64-wide-char buffer) as a
+/// NUL-terminated UTF-16 string.
+pub fn balloon_title_wide(notification: &TrackNotification) -> Vec<u16> {
+    wide_truncated(&notification.summary, BALLOON_TITLE_MAX_UTF16_UNITS)
+}
+
+/// Encode the balloon body (`szInfo`, 256-wide-char buffer) as a
+/// NUL-terminated UTF-16 string.
+pub fn balloon_body_wide(notification: &TrackNotification) -> Vec<u16> {
+    wide_truncated(&notification.body, BALLOON_BODY_MAX_UTF16_UNITS)
+}
