@@ -34,6 +34,17 @@ RPATHs instead of overriding `LD_LIBRARY_PATH`; the build script resolves the
 release binary from `LUMINA_BIN`, then `$CARGO_TARGET_DIR/release/lumina-player`,
 then `target/release/lumina-player`. AppImage bundling fails if `ldd` exits non-zero
 or reports an unresolved (`not found`) dependency rather than emitting an incomplete AppImage.
+The AppRun sets no AppImage-specific environment markers; it only relies on the
+`$ORIGIN`-patched RPATHs described above.
+
+### Runtime requirements
+
+Video is rendered through a headless EGL/OpenGL path (`khronos-egl` dynamically loads EGL, with a
+`libGL.so.1` / `libGL.so` dynamic fallback via `libloading`). OpenGL/EGL/Mesa and the GPU drivers
+(VA-API, NVDEC and Vulkan as available) must come from the host; packages intentionally do not
+bundle `libGL`, `libEGL`, `libvulkan`, `libva` or `libdrm` (see the dependency strategy table
+above). When EGL/OpenGL is unavailable the engine falls back to the libmpv software renderer; it
+can also be forced with `LUMINA_RENDERER=sw` (or `software`) or the `--software-render` CLI flag.
 
 ### Verifying the artifacts
 
@@ -69,7 +80,10 @@ systems. For distribution to other distributions, the GitHub Actions workflow
 - `.pacman` inside an **Arch Linux** container via `makepkg`,
 
 and verifies each artifact in its target environment before uploading (and attaching to a GitHub
-Release for `v*` tags). `packaging/docker/` provides matching Ubuntu/Fedora builder images and a
+Release for `v*` tags). Workspace tests run in the Ubuntu 24.04 and Fedora jobs with `ffmpeg`
+installed; the Arch job builds and verifies the `.pacman` package without running `cargo test`,
+though `ffmpeg` is installed in the Arch build image so ffmpeg-dependent tests would not skip if a
+test step is added there. `packaging/docker/` provides matching Ubuntu/Fedora builder images and a
 `verify-packages.sh` helper for local use.
 
 ### License compliance
