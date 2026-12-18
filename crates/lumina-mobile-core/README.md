@@ -29,15 +29,23 @@ Keel-owned mobile shared-core crate for **Lumina Player** (Item 100, W1 T1/T2).
   and `failure` are public so the mpv worker can keep calling them unchanged
   after re-export. `VideoProbeWorker` and ffmpeg/libmpv probing stay in
   `lumina-backend-mpv`.
-- `src/host.rs`, `src/session.rs` — minimal std-only host/session contract
-  skeleton for T4: host-polled ops/events, monotonic sequence numbers, media
-  generation isolation, idempotent shutdown and the `MobileError` error surface.
-  Rustdoc explains the T4 extension points; no `lumina-core`/`serde` dependency
-  yet.
+- `src/host.rs`, `src/session.rs` — std-only host/session contract for T4:
+  host-polled FIFO ops/events, monotonic wrapping-safe sequence numbers
+  (zero reserved, pending-collision skipping), media generation isolation,
+  pending sequence completion semantics, stale/malformed/duplicate/unknown
+  host-event rejection (`HostEventStatus`), idempotent `close`/`shutdown`,
+  start-after-shutdown rejection, poison-lock recovery, and the stable
+  `MobileError` code/Display mapping surface with constructors. Rustdoc
+  explains the T4 extension points; no `lumina-core`/`serde` dependency yet.
 - `docs/playback-capabilities-spec.md` — Chinese T2 specification for
   `BackendFeature`, `PlaybackCapabilities`, `SpeedRange`, backend capability
   defaults, controller/snapshot/config normalization, unsupported-command
   behavior and `CapabilitiesChanged`, ready for Helm to forward to Compass.
+- `docs/mobile-adaptation-t3-spec.md` — Chinese T3 specification for
+  `lumina-core`: `AppPaths` explicit path injection, `PlatformCapabilities`
+  external `ffmpeg`/`yt-dlp` gating, Android `fontdb` font-directory fallback,
+  exact Compass file list and acceptance matrix, Beacon docs updates and an
+  explicit unverified-platform list.
 
 The only external dependency is `parking_lot = "0.12"` (matches the workspace
 pin) for `FrameExchange`. There are no GPUI, libmpv, `lumina-core` or serde
