@@ -106,6 +106,17 @@ pub(crate) fn hold_speed_presets_for(capabilities: &PlaybackCapabilities) -> Vec
     filter_speed_presets(capabilities, &HOLD_SPEED_PRESETS)
 }
 
+/// Whether online subtitle search/download can attach results to playback.
+///
+/// Search requires network access (modeled by `NetworkUriSource`), and the
+/// downloaded result is attached through `ExternalSubtitles`; without either
+/// capability the entry points are hidden/guarded rather than failing after
+/// spawning a background HTTP request.
+pub(crate) fn online_subtitle_search_available_with(capabilities: &PlaybackCapabilities) -> bool {
+    supports_feature(capabilities, BackendFeature::ExternalSubtitles)
+        && supports_feature(capabilities, BackendFeature::NetworkUriSource)
+}
+
 /// Whether external `ffmpeg` may be discovered and spawned on this platform.
 pub(crate) fn external_ffmpeg_available_with(capabilities: PlatformCapabilities) -> bool {
     capabilities.external_ffmpeg
@@ -259,6 +270,23 @@ mod tests {
             vec![0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
         );
         assert_eq!(hold_speed_presets_for(&capabilities), vec![1.25, 1.5, 2.0]);
+    }
+
+    #[test]
+    fn online_subtitle_search_requires_external_subtitles_and_network() {
+        let mut capabilities = PlaybackCapabilities::default();
+        assert!(online_subtitle_search_available_with(&capabilities));
+
+        capabilities
+            .features
+            .retain(|feature| *feature != BackendFeature::ExternalSubtitles);
+        assert!(!online_subtitle_search_available_with(&capabilities));
+
+        let mut local_only = PlaybackCapabilities::default();
+        local_only
+            .features
+            .retain(|feature| *feature != BackendFeature::NetworkUriSource);
+        assert!(!online_subtitle_search_available_with(&local_only));
     }
 
     #[test]

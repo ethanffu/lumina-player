@@ -1162,18 +1162,20 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     palette,
                 ));
             }
-            rows.push(menu_row(
-                "sub-online-search",
-                i18n::translate(locale, Key::OnlineSubtitleSearch).to_string(),
-                false,
-                cx,
-                |this, _window, cx| {
-                    this.open_menu = None;
-                    this.pending_subtitle_search_modal = true;
-                    cx.notify();
-                },
-                palette,
-            ));
+            if capabilities::online_subtitle_search_available_with(&snapshot.capabilities) {
+                rows.push(menu_row(
+                    "sub-online-search",
+                    i18n::translate(locale, Key::OnlineSubtitleSearch).to_string(),
+                    false,
+                    cx,
+                    |this, _window, cx| {
+                        this.open_menu = None;
+                        this.pending_subtitle_search_modal = true;
+                        cx.notify();
+                    },
+                    palette,
+                ));
+            }
             rows.push(menu_row(
                 "sub-open-transcript",
                 i18n::translate(locale, Key::OpenTranscriptSidebar).to_string(),

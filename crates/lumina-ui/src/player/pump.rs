@@ -1805,7 +1805,11 @@ impl PlayerView {
             }
             PlatformCommand::OpenPaths { paths, enqueue } => {
                 let route = route_open_paths(&mut self.controller, &paths, enqueue);
+                let ignored_subtitles = route.ignored_subtitles;
                 self.apply_and_show(route.events, cx);
+                if ignored_subtitles {
+                    self.show_subtitle_capability_hint(cx);
+                }
                 if let Some(path) = route.danmaku_paths.into_iter().next() {
                     if self.controller.snapshot().source.is_some() {
                         self.load_danmaku_from_path(path, cx);
@@ -1878,6 +1882,16 @@ impl PlayerView {
     // Dialogs and drag-and-drop
     // ------------------------------------------------------------------
 
+    fn show_subtitle_capability_hint(&mut self, cx: &mut Context<Self>) {
+        self.osd.show(
+            i18n::translate(self.locale, Key::CapabilityBackendUnsupported),
+            Instant::now(),
+        );
+        self.controls_visible = true;
+        self.last_mouse_activity = Instant::now();
+        cx.notify();
+    }
+
     pub(super) fn handle_drop_paths(
         &mut self,
         paths: Vec<PathBuf>,
@@ -1908,6 +1922,13 @@ impl PlayerView {
             }
         }
 
+        let subtitles_supported =
+            self.supports_feature(lumina_core::BackendFeature::ExternalSubtitles);
+        let ignored_subtitles = !subtitles_supported && !subtitles.is_empty();
+        if ignored_subtitles {
+            subtitles.clear();
+        }
+
         // A manual LRC can only be paired when the drop unambiguously carries
         // one local audio file and one lyric file for it.
         let drop_lyric_pair =
@@ -1928,10 +1949,16 @@ impl PlayerView {
                 events.extend(self.controller.import_m3u_file(&playlist, index > 0));
             }
             self.apply_and_show(events, cx);
+            if ignored_subtitles {
+                self.show_subtitle_capability_hint(cx);
+            }
             return;
         }
 
         if media_sources.is_empty() {
+            if ignored_subtitles {
+                self.show_subtitle_capability_hint(cx);
+            }
             // --- Video Crop, Export & Danmaku ---
             let had_danmaku = !danmaku_paths.is_empty();
             if had_danmaku && !had_source {
@@ -1992,6 +2019,9 @@ impl PlayerView {
             .iter()
             .any(|event| matches!(event, ControllerEvent::StateChanged));
         self.apply_and_show(events, cx);
+        if ignored_subtitles {
+            self.show_subtitle_capability_hint(cx);
+        }
         if let Some(pair) = drop_lyric_pair {
             let expected_key = drop_lyric_target_key(&pair.media_path);
             let source_matches = self
@@ -2103,6 +2133,7 @@ struct OpenPathsRoute {
     events: Vec<ControllerEvent>,
     danmaku_paths: Vec<PathBuf>,
     lyrics_paths: Vec<PathBuf>,
+    ignored_subtitles: bool,
 }
 
 fn classify_open_paths(paths: &[String]) -> OpenPathsBatch {
@@ -2139,10 +2170,17 @@ fn route_open_paths(
     let OpenPathsBatch {
         media_sources,
         playlists,
-        subtitles,
+        mut subtitles,
         danmaku_paths,
         lyrics_paths,
     } = batch;
+    let subtitles_supported = controller
+        .capabilities()
+        .supports(lumina_core::BackendFeature::ExternalSubtitles);
+    let ignored_subtitles = !subtitles_supported && !subtitles.is_empty();
+    if ignored_subtitles {
+        subtitles.clear();
+    }
 
     if media_sources.is_empty() && !playlists.is_empty() {
         for (index, playlist) in playlists.iter().enumerate() {
@@ -2152,6 +2190,7 @@ fn route_open_paths(
             events,
             danmaku_paths: Vec::new(),
             lyrics_paths: Vec::new(),
+            ignored_subtitles,
         };
     }
 
@@ -2169,6 +2208,7 @@ fn route_open_paths(
             events,
             danmaku_paths,
             lyrics_paths,
+            ignored_subtitles,
         };
     }
 
@@ -2195,6 +2235,7 @@ fn route_open_paths(
         events,
         danmaku_paths,
         lyrics_paths,
+        ignored_subtitles,
     }
 }
 
@@ -2773,6 +2814,7 @@ mod tests {
     struct OpenPathsTestBackend {
         commands: crossbeam_channel::Sender<lumina_core::PlaybackCommand>,
         events: crossbeam_channel::Receiver<lumina_core::PlaybackEvent>,
+        capabilities: lumina_core::PlaybackCapabilities,
     }
 
     impl lumina_core::PlaybackBackend for OpenPathsTestBackend {
@@ -2790,9 +2832,22 @@ mod tests {
         }
 
         fn shutdown(&self) {}
+
+        fn capabilities(&self) -> lumina_core::PlaybackCapabilities {
+            self.capabilities.clone()
+        }
     }
 
     fn open_paths_test_controller() -> (
+        lumina_core::PlaybackController,
+        crossbeam_channel::Receiver<lumina_core::PlaybackCommand>,
+    ) {
+        open_paths_test_controller_with_capabilities(lumina_core::PlaybackCapabilities::default())
+    }
+
+    fn open_paths_test_controller_with_capabilities(
+        capabilities: lumina_core::PlaybackCapabilities,
+    ) -> (
         lumina_core::PlaybackController,
         crossbeam_channel::Receiver<lumina_core::PlaybackCommand>,
     ) {
@@ -2802,6 +2857,7 @@ mod tests {
         let backend = std::sync::Arc::new(OpenPathsTestBackend {
             commands: command_tx,
             events,
+            capabilities,
         });
         let controller =
             lumina_core::PlaybackController::new(backend, db, lumina_core::Config::default());
@@ -2981,6 +3037,57 @@ mod tests {
             command,
             lumina_core::PlaybackCommand::AddExternalSubtitle(path) if path == &canonical_subtitle
         )));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_paths_ignores_external_subtitles_without_backend_support() {
+        let dir = open_paths_test_dir("subtitle-unsupported");
+        let media = dir.join("movie.mp4");
+        let subtitle = dir.join("track.srt");
+        std::fs::write(&media, b"").unwrap();
+        std::fs::write(&subtitle, "1\n00:00:00,000 --> 00:00:01,000\nHi\n").unwrap();
+        let media_arg = media.to_string_lossy().into_owned();
+        let subtitle_arg = subtitle.to_string_lossy().into_owned();
+        let mut capabilities = lumina_core::PlaybackCapabilities::default();
+        capabilities
+            .features
+            .retain(|feature| *feature != lumina_core::BackendFeature::ExternalSubtitles);
+        let (mut controller, commands) = open_paths_test_controller_with_capabilities(capabilities);
+
+        // Mixed media + subtitle open keeps the media load but does not queue
+        // or report an unsupported external subtitle attachment.
+        let route = route_open_paths(&mut controller, &[media_arg, subtitle_arg.clone()], false);
+        assert!(route.ignored_subtitles);
+        assert!(controller.snapshot().source.is_some());
+        assert!(
+            !route
+                .events
+                .iter()
+                .any(|event| matches!(event, ControllerEvent::Osd(OsdMessage::SubtitleLoaded(_))))
+        );
+        assert!(
+            !drain_open_path_commands(&commands)
+                .iter()
+                .any(|command| matches!(
+                    command,
+                    lumina_core::PlaybackCommand::AddExternalSubtitle(_)
+                ))
+        );
+
+        // A standalone subtitle path with active media is ignored and flagged.
+        let route = route_open_paths(&mut controller, std::slice::from_ref(&subtitle_arg), false);
+        assert!(route.ignored_subtitles);
+        assert!(route.events.is_empty());
+        assert!(
+            !drain_open_path_commands(&commands)
+                .iter()
+                .any(|command| matches!(
+                    command,
+                    lumina_core::PlaybackCommand::AddExternalSubtitle(_)
+                ))
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

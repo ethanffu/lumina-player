@@ -16,9 +16,9 @@ use serde::{Deserialize, Serialize};
 use crate::backend::CoreError;
 use crate::backend::{
     AudioChannelMix, AudioNormalization, CustomEqPreset, DeinterlaceMode, GaplessAudioMode,
-    HwDecCapabilities, HwDecMode, MAX_SPEED, MAX_VOLUME, MIN_SPEED, MIN_VOLUME, ReplayGainMode,
-    ScreenshotFormat, ToneMappingMode, clamp_crossfade_secs, clamp_replaygain_preamp_db,
-    clamp_speed, clamp_volume,
+    HwDecCapabilities, HwDecMode, MAX_SPEED, MAX_VOLUME, MIN_SPEED, MIN_VOLUME,
+    PlaybackCapabilities, ReplayGainMode, ScreenshotFormat, ToneMappingMode, clamp_crossfade_secs,
+    clamp_replaygain_preamp_db, clamp_speed, clamp_volume,
 };
 use crate::chapters::ChapterSkipConfig;
 use crate::danmaku::DanmakuConfig;
@@ -1905,6 +1905,22 @@ impl Config {
         }
     }
 
+    /// Normalize persisted playback choices for a backend capability set.
+    ///
+    /// Hardware decoding resolves through [`Self::normalize_hwdec_for_capabilities`], while
+    /// the base volume/speed and per-profile speed overrides clamp into the backend's declared
+    /// ranges. Desktop full capabilities leave existing values unchanged.
+    pub fn normalize_for_capabilities(&mut self, capabilities: &PlaybackCapabilities) {
+        self.normalize_hwdec_for_capabilities(&capabilities.hwdec);
+        self.volume = capabilities.clamp_volume(self.volume);
+        self.speed = capabilities.clamp_speed(self.speed);
+        for profile in &mut self.profiles {
+            if let Some(speed) = profile.overrides.speed {
+                profile.overrides.speed = Some(capabilities.clamp_speed(speed));
+            }
+        }
+    }
+
     /// Clamp all numeric fields into supported ranges.
     pub fn validate(&mut self) {
         self.volume = clamp_volume(self.volume);
@@ -2006,8 +2022,8 @@ impl Config {
 mod tests {
     use super::*;
     use crate::backend::{
-        AudioChannelMix, AudioEqPreset, AudioEqualizer, GaplessAudioMode, ReplayGainMode,
-        migrate_legacy_eq_bands,
+        AudioChannelMix, AudioEqPreset, AudioEqualizer, BackendFeature, GaplessAudioMode,
+        ReplayGainMode, SpeedRange, migrate_legacy_eq_bands,
     };
     use crate::chapters::SkipChapterMode;
 
@@ -2230,6 +2246,62 @@ mod tests {
         };
         unchanged.normalize_hwdec_for_capabilities(&HwDecCapabilities::default());
         assert_eq!(unchanged.hwdec, HwDecMode::NvDec);
+    }
+
+    #[test]
+    fn normalize_for_capabilities_clamps_profile_speed_and_preserves_desktop_defaults() {
+        let mut config = Config {
+            volume: 140.0,
+            speed: 3.0,
+            hwdec: HwDecMode::VaApi,
+            ..Config::default()
+        };
+        config.profiles.push(PlaybackProfile::new(
+            "Mobile",
+            crate::profiles::ProfileConditions::default(),
+            crate::profiles::ProfileOverrides {
+                hwdec: Some(HwDecMode::NvDec),
+                speed: Some(3.5),
+                ..crate::profiles::ProfileOverrides::default()
+            },
+        ));
+        let capabilities = PlaybackCapabilities {
+            features: vec![BackendFeature::LocalPathSource],
+            hwdec: HwDecCapabilities {
+                modes: vec![HwDecMode::AutoSafe, HwDecMode::Off],
+            },
+            volume_min: 0.0,
+            volume_max: 100.0,
+            speed_range: SpeedRange { min: 0.5, max: 2.0 },
+            revision: 0,
+        };
+        config.normalize_for_capabilities(&capabilities);
+        assert_eq!(config.volume, 100.0);
+        assert_eq!(config.speed, 2.0);
+        assert_eq!(config.hwdec, HwDecMode::AutoSafe);
+        assert_eq!(config.profiles[0].overrides.speed, Some(2.0));
+        assert_eq!(
+            config.profiles[0].overrides.hwdec,
+            Some(HwDecMode::AutoSafe)
+        );
+
+        let mut desktop = Config {
+            volume: 140.0,
+            speed: 3.0,
+            ..Config::default()
+        };
+        desktop.profiles.push(PlaybackProfile::new(
+            "Fast",
+            crate::profiles::ProfileConditions::default(),
+            crate::profiles::ProfileOverrides {
+                speed: Some(3.5),
+                ..crate::profiles::ProfileOverrides::default()
+            },
+        ));
+        desktop.normalize_for_capabilities(&PlaybackCapabilities::default());
+        assert_eq!(desktop.volume, 140.0);
+        assert_eq!(desktop.speed, 3.0);
+        assert_eq!(desktop.profiles[0].overrides.speed, Some(3.5));
     }
 
     #[test]
