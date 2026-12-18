@@ -203,12 +203,11 @@ impl ParkedWindow {
             .into_iter()
             .find(|window| window.id == self.id && is_player(window, pid))
             .ok_or_else(|| io::Error::other("parked Niri player window is unavailable"))?;
-        if let Ok(workspaces) = workspaces(&self.socket)
-            && let Some(target) = restore_target(&workspaces, self.origin, &self.output)
+        let workspaces = workspaces(&self.socket)?;
+        if let Some(target) = restore_target(&workspaces, self.origin, &self.output)
             && Some(target) != current.workspace_id
-            && let Err(err) = move_window(&self.socket, self.id, target)
         {
-            tracing::debug!(%err, "could not return player to the original Niri workspace");
+            move_window(&self.socket, self.id, target)?;
         }
         action(&self.socket, json!({ "FocusWindow": { "id": self.id } }))
     }
@@ -393,5 +392,136 @@ mod tests {
         assert!(ParkedWindow::hide(mock.socket.clone()).is_err());
         let requests = mock.finish();
         assert_eq!(requests.len(), 3);
+    }
+
+    fn parked_window(socket: PathBuf, origin: u64, output: &str) -> ParkedWindow {
+        ParkedWindow {
+            socket,
+            id: 10,
+            origin,
+            output: output.into(),
+        }
+    }
+
+    #[test]
+    fn show_moves_window_to_origin_and_focuses_it() {
+        let mock = MockNiri::start(vec![
+            player_windows_reply(&[(10, Some(2))]),
+            workspaces_reply(),
+            json!({ "Ok": "Handled" }),
+            json!({ "Ok": "Handled" }),
+        ]);
+        let parked = parked_window(mock.socket.clone(), 1, "DP-1");
+
+        parked
+            .show()
+            .expect("restoring to the original workspace must succeed");
+
+        assert_eq!(parked.id, 10);
+        assert_eq!(parked.origin, 1);
+        assert_eq!(parked.output, "DP-1");
+        let requests = mock.finish();
+        assert_eq!(
+            requests,
+            vec![
+                json!("Windows"),
+                json!("Workspaces"),
+                json!({
+                    "Action": {
+                        "MoveWindowToWorkspace": {
+                            "window_id": 10,
+                            "reference": { "Id": 1 },
+                            "focus": false
+                        }
+                    }
+                }),
+                json!({ "Action": { "FocusWindow": { "id": 10 } } }),
+            ]
+        );
+    }
+
+    #[test]
+    fn show_falls_back_to_active_workspace_when_origin_is_gone() {
+        let mock = MockNiri::start(vec![
+            player_windows_reply(&[(10, Some(2))]),
+            workspaces_reply(),
+            json!({ "Ok": "Handled" }),
+            json!({ "Ok": "Handled" }),
+        ]);
+        let parked = parked_window(mock.socket.clone(), 9, "DP-1");
+
+        parked
+            .show()
+            .expect("restoring to the fallback workspace must succeed");
+
+        let requests = mock.finish();
+        assert_eq!(
+            requests,
+            vec![
+                json!("Windows"),
+                json!("Workspaces"),
+                json!({
+                    "Action": {
+                        "MoveWindowToWorkspace": {
+                            "window_id": 10,
+                            "reference": { "Id": 1 },
+                            "focus": false
+                        }
+                    }
+                }),
+                json!({ "Action": { "FocusWindow": { "id": 10 } } }),
+            ]
+        );
+    }
+
+    #[test]
+    fn show_fails_and_skips_focus_when_move_is_rejected() {
+        let mock = MockNiri::start(vec![
+            player_windows_reply(&[(10, Some(2))]),
+            workspaces_reply(),
+            json!({ "Err": "workspace unavailable" }),
+        ]);
+        let parked = parked_window(mock.socket.clone(), 1, "DP-1");
+
+        let err = parked
+            .show()
+            .expect_err("a rejected move must fail the restore");
+        assert!(
+            err.to_string().contains("workspace unavailable"),
+            "unexpected error: {err}"
+        );
+        let requests = mock.finish();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(
+            requests[2],
+            json!({
+                "Action": {
+                    "MoveWindowToWorkspace": {
+                        "window_id": 10,
+                        "reference": { "Id": 1 },
+                        "focus": false
+                    }
+                }
+            })
+        );
+    }
+
+    #[test]
+    fn show_fails_when_workspaces_query_is_rejected() {
+        let mock = MockNiri::start(vec![
+            player_windows_reply(&[(10, Some(2))]),
+            json!({ "Err": "workspaces unavailable" }),
+        ]);
+        let parked = parked_window(mock.socket.clone(), 1, "DP-1");
+
+        let err = parked
+            .show()
+            .expect_err("a workspaces query failure must fail the restore");
+        assert!(
+            err.to_string().contains("workspaces unavailable"),
+            "unexpected error: {err}"
+        );
+        let requests = mock.finish();
+        assert_eq!(requests, vec![json!("Windows"), json!("Workspaces")]);
     }
 }
