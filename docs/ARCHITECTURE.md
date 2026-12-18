@@ -18,9 +18,10 @@ lumina-player/
 │   │   ├── src/danmaku_overlay.rs  # cached layout + GPUI danmaku text overlay
 │   │   └── src/{controls,modals,player}/  # HUD/title_bar/menus, dialogs/settings*/export_clip, player view submodules
 │   └── lumina-app/           # `lumina-player` binary, CLI, packaging metadata
-├── assets/                   # SVG icon, .desktop entry, AppStream metainfo
+├── assets/                   # Shared icons (icons/) and Linux desktop entry + AppStream (linux/)
 ├── packaging/                # Arch PKGBUILD, AppImage script, packaging orchestrator, Docker
-├── .github/workflows/        # Cross-distribution release matrix
+├── docs/                     # Architecture, ownership, configuration, features, keybindings, packaging, testing
+├── .github/workflows/        # ci.yml, cross-platform.yml and release-linux.yml workflows
 └── Cargo.toml                # Workspace, pinned dependencies, release LTO/strip profile
 ```
 
@@ -64,8 +65,14 @@ recorded in [`docs/OWNERSHIP.md`](OWNERSHIP.md) (owner-approved 2026-12-17). In 
   true on OHOS and `#[cfg(not(target_os = "linux"))]` stubs are not selected; shared Linux
   desktop gates must exclude `target_env = "ohos"` (or exclude OHOS from desktop workspace
   builds) and must not compile Linux desktop deps or `gpui_platform` Linux features for OHOS.
-  Current Linux-only modules/target deps in `lumina-platform` still use plain
-  `target_os = "linux"` gates pending Compass's C4-0 portability gating.
+  Compass's C4-0 portability gating is merged on main: Linux-desktop-only target dependencies
+  (`gpui_platform` `wayland`/`x11` features, EGL/OpenGL, D-Bus/MPRIS, X11 and Linux platform
+  deps) and shared desktop modules/call sites in `lumina-app`, `lumina-backend-mpv`,
+  `lumina-platform` and `lumina-ui` use `all(target_os = "linux", not(target_env = "ohos"))` or
+  the negated fallback, while `lumina-platform` IPC compiles its shared protocol everywhere with
+  the Unix transport behind `cfg(unix)`. Remaining plain `target_os = "linux"` checks in shared
+  `engine/mod.rs` and `engine/commands.rs` (subtitle-font probe fast path and `/proc/self/fd`
+  descriptor path) are a non-blocking cleanup item.
 
 ## Architecture notes
 
@@ -197,5 +204,6 @@ recorded in [`docs/OWNERSHIP.md`](OWNERSHIP.md) (owner-approved 2026-12-17). In 
 `lumina-core` is already free of desktop-only dependencies and exposes its DTO/state API through
 `ohos-rs` (NAPI) to ArkTS for `aarch64-unknown-linux-ohos`. Because that target reports
 `target_os = "linux"` with `target_env = "ohos"`, shared Linux desktop code and target deps must
-gate on `not(target_env = "ohos")` (or OHOS must be excluded from desktop workspace builds)
-before cross-platform compilation; see [`docs/OWNERSHIP.md`](OWNERSHIP.md).
+gate on `not(target_env = "ohos")` (or OHOS must be excluded from desktop workspace builds);
+Compass's merged C4-0 gating applies that predicate across the shared crates. See
+[`docs/OWNERSHIP.md`](OWNERSHIP.md).
