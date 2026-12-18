@@ -35,6 +35,9 @@ libc.workspace = true
 [target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies]
 gpui_platform = { workspace = true, features = ["wayland", "x11"] }
 
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"
+
 [target.'cfg(not(all(target_os = "linux", not(target_env = "ohos"))))'.dependencies]
 gpui_platform.workspace = true
 

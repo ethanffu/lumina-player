@@ -6,10 +6,16 @@
 //! the player continues unaffected.
 
 use std::collections::HashMap;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use parking_lot::Mutex;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+const DBUS_METHOD_TIMEOUT: Duration = Duration::from_millis(500);
+const DBUS_CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
+const SHUTDOWN_WAIT_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// Application name passed to the notification daemon.
 pub const APP_NAME: &str = "Lumina Player";
@@ -142,19 +148,25 @@ impl ReplacementId {
 pub struct DesktopNotifier {
     tx: Option<UnboundedSender<TrackNotification>>,
     thread: Mutex<Option<JoinHandle<()>>>,
+    done_rx: Mutex<Option<Receiver<()>>>,
 }
 
 impl DesktopNotifier {
     /// Spawn the notification worker thread.
     pub fn start() -> Self {
         let (tx, rx) = unbounded_channel::<TrackNotification>();
+        let (done_tx, done_rx) = std::sync::mpsc::sync_channel::<()>(1);
         let thread = thread::Builder::new()
             .name("lumina-notify".into())
-            .spawn(move || worker(rx))
+            .spawn(move || {
+                worker(rx);
+                let _ = done_tx.send(());
+            })
             .ok();
         Self {
             tx: Some(tx),
             thread: Mutex::new(thread),
+            done_rx: Mutex::new(Some(done_rx)),
         }
     }
 
@@ -165,11 +177,28 @@ impl DesktopNotifier {
         }
     }
 
-    /// Stop the worker and join it.
+    /// Stop the worker and wait briefly for it to exit, detaching it if a
+    /// stuck D-Bus call outlives the shutdown deadline.
     pub fn shutdown(&mut self) {
         self.tx.take();
-        if let Some(thread) = self.thread.lock().take() {
-            let _ = thread.join();
+        let thread = self.thread.lock().take();
+        let done_rx = self.done_rx.lock().take();
+        if let Some(thread) = thread {
+            let finished = match done_rx {
+                Some(rx) => !matches!(
+                    rx.recv_timeout(SHUTDOWN_WAIT_TIMEOUT),
+                    Err(RecvTimeoutError::Timeout)
+                ),
+                None => false,
+            };
+            if finished {
+                let _ = thread.join();
+            } else {
+                tracing::warn!(
+                    timeout_ms = SHUTDOWN_WAIT_TIMEOUT.as_millis(),
+                    "desktop notification worker did not stop before timeout; detaching"
+                );
+            }
         }
     }
 }
@@ -192,10 +221,22 @@ fn worker(mut rx: UnboundedReceiver<TrackNotification>) {
         }
     };
     runtime.block_on(async move {
-        let connection = match zbus::Connection::session().await {
-            Ok(connection) => connection,
-            Err(err) => {
+        let connection = match tokio::time::timeout(
+            DBUS_CONNECT_TIMEOUT,
+            zbus::connection::Builder::session()
+                .method_timeout(DBUS_METHOD_TIMEOUT)
+                .build(),
+        )
+        .await
+        {
+            Ok(Ok(connection)) => connection,
+            Ok(Err(err)) => {
                 tracing::debug!(%err, "desktop notifications disabled: no D-Bus session bus");
+                while rx.recv().await.is_some() {}
+                return;
+            }
+            Err(_) => {
+                tracing::debug!("desktop notifications disabled: D-Bus connection timed out");
                 while rx.recv().await.is_some() {}
                 return;
             }
@@ -239,7 +280,6 @@ fn worker(mut rx: UnboundedReceiver<TrackNotification>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     #[test]
     fn track_notification_payload_formats_title_and_metadata() {
