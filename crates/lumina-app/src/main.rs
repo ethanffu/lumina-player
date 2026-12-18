@@ -28,6 +28,9 @@ use lumina_platform::{PlatformBridge, PlatformCommand};
 use lumina_ui::{PlayerView, keymap};
 use tracing_subscriber::EnvFilter;
 
+#[cfg(target_os = "macos")]
+mod macos;
+
 /// Lumina Player — a fast, native cross-platform media player.
 #[derive(Debug, Parser)]
 #[command(
@@ -253,6 +256,8 @@ fn run(mut cli: Cli) -> Result<()> {
     // Create the platform command channel before binding IPC so requests that
     // arrive during initialization are buffered instead of dropped.
     let (platform_sender, platform_commands) = crossbeam_channel::unbounded::<PlatformCommand>();
+    #[cfg(target_os = "macos")]
+    let macos_platform_sender = platform_sender.clone();
     let request = build_ipc_request(&cli);
     let _ipc_server = if ipc_disabled() {
         None
@@ -316,45 +321,46 @@ fn run(mut cli: Cli) -> Result<()> {
     // already feeds this shared command channel.
     let platform = PlatformBridge::start_with_channel(platform_sender, platform_commands);
 
-    application()
-        .with_assets(gpui_kit_assets::AllAssets)
-        .run(move |cx| {
-            gpui_component::init(cx);
-            keymap::register(cx, &ui_config);
+    let app = application().with_assets(gpui_kit_assets::AllAssets);
+    #[cfg(target_os = "macos")]
+    macos::install(&app, macos_platform_sender);
+    app.run(move |cx| {
+        gpui_component::init(cx);
+        keymap::register(cx, &ui_config);
 
-            let bounds = Bounds::centered(None, size(px(initial_width), px(initial_height)), cx);
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Lumina Player".into()),
-                    ..Default::default()
-                }),
-                // Borderless client-side decorations: the UI draws its own
-                // IINA-style title bar and drag region.
-                window_decorations: Some(WindowDecorations::Client),
-                window_background: WindowBackgroundAppearance::Opaque,
-                app_id: Some("io.github.ethanffu.LuminaPlayer".to_string()),
-                // Allow shrinking down to Mini Player dimensions.
-                window_min_size: Some(size(px(320.), px(120.))),
+        let bounds = Bounds::centered(None, size(px(initial_width), px(initial_height)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Lumina Player".into()),
                 ..Default::default()
-            };
-            let open_task = cx.open_window(options, move |window, cx| {
-                let view = cx.new(|cx| {
-                    PlayerView::new(window, cx, controller, frames, event_rx, Some(platform))
-                });
-                // --- Audio Visuals, Tags & Groups ---
-                view.update(cx, |view, _cx| view.set_audio_analysis(analysis));
-                cx.new(|cx| Root::new(view, window, cx))
+            }),
+            // Borderless client-side decorations: the UI draws its own
+            // IINA-style title bar and drag region.
+            window_decorations: Some(WindowDecorations::Client),
+            window_background: WindowBackgroundAppearance::Opaque,
+            app_id: Some("io.github.ethanffu.LuminaPlayer".to_string()),
+            // Allow shrinking down to Mini Player dimensions.
+            window_min_size: Some(size(px(320.), px(120.))),
+            ..Default::default()
+        };
+        let open_task = cx.open_window(options, move |window, cx| {
+            let view = cx.new(|cx| {
+                PlayerView::new(window, cx, controller, frames, event_rx, Some(platform))
             });
-            cx.spawn(async move |cx| {
-                if let Err(err) = open_task.await {
-                    tracing::error!(%err, "failed to open the Lumina Player window");
-                    cx.update(|cx| cx.quit());
-                }
-            })
-            .detach();
-            cx.activate(true);
+            // --- Audio Visuals, Tags & Groups ---
+            view.update(cx, |view, _cx| view.set_audio_analysis(analysis));
+            cx.new(|cx| Root::new(view, window, cx))
         });
+        cx.spawn(async move |cx| {
+            if let Err(err) = open_task.await {
+                tracing::error!(%err, "failed to open the Lumina Player window");
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
+        cx.activate(true);
+    });
     Ok(())
 }
 
