@@ -5,8 +5,8 @@ Keel-owned mobile shared-core crate for **Lumina Player** (Item 100, W1 T1/T2).
 ## Ownership
 
 - **Owner:** Keel (mobile shared core lead). The crate is created under
-  `crates/lumina-mobile-core/**` per `docs/OWNERSHIP.md` and is not yet listed
-  as a root workspace member.
+  `crates/lumina-mobile-core/**` per `docs/OWNERSHIP.md` and is a root
+  workspace member wired in the root `Cargo.toml`.
 - **Workspace manifest changes are Compass-owned.** Do not edit root
   `Cargo.toml`, `Cargo.lock` or existing shared crates from this branch; use
   the follow-up list below.
