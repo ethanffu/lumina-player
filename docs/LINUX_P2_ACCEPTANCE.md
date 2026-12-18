@@ -1,11 +1,13 @@
 # Linux P2 acceptance verification
 
-Status: Anchor Linux P2 acceptance map and manual checklist (Item 125). This document maps the
-Linux P2 core-experience items to automated tests and lists the desktop-only checks that still
-require a real Linux session with a compositor (Wayland/X11), audio output and a desktop session
-bus. Automated verification was run in a headless Linux environment; the manual desktop checklist
-was NOT executed in this environment and remains unverified until run in a real desktop session.
-This document is Linux-owned; the shared testing summary in `docs/TESTING.md` remains Beacon-owned.
+Status: Anchor Linux P2 acceptance map and manual checklist (Item 125; refined by Item 15 as the
+Linux reference behavior contract for all platforms). This document maps the Linux P2
+core-experience items to observable behavior criteria, exact automated tests and the desktop-only
+checks that still require a real Linux session with a compositor (Wayland/X11), audio output and
+a desktop session bus. Automated verification was run in a headless Linux environment; the manual
+desktop checklist was NOT executed in this environment and remains unverified until run in a real
+desktop session. This document is Linux-owned; the shared testing summary in `docs/TESTING.md`
+remains Beacon-owned.
 
 P2 items:
 
@@ -15,6 +17,23 @@ P2 items:
 4. Theme / i18n (internationalization)
 5. Mini player / background behavior
 6. MPRIS media session
+7. Keyboard / pointer shortcuts
+
+## P2 parity coverage and observable behavior criteria
+
+The seven P2 rows in `docs/PARITY.md` map to the items above. Every platform compares against
+these observable criteria; capability-gated staged rollout is not an exemption, and only the
+owner-approved mobile exemptions in `docs/PARITY.md` may be marked unsupported.
+
+| P2 parity row | Linux reference observable behavior criteria | Automated verification map | Manual / unverified boundary |
+| :--- | :--- | :--- | :--- |
+| Subtitle discovery + basic styling | Exact and fuzzy/language sidecar subtitles (`.srt`/`.vtt`/`.ass`) are discovered in deterministic order, ignoring non-subtitles/unrelated stems/directories; sidecar/GBK/ASS encoding loads without mojibake; subtitle scale/position/color/outline/background opacity/bold/ASS override/auto-load/preferred languages persist through XDG config with clamping; live style updates apply without backend warnings; dual subtitles and cue events work. | `linux_p2_subtitle_discovery_and_basic_styling_acceptance`, `p2_external_subtitle_discovery_and_basic_styling_headless`, `discover_external_subtitles`/`sibling_media_and_subtitle_discovery`, SRT/VTT/ASS parse tests, `subtitle_style_and_hwdec_switching_execute_cleanly`, `phase5_av_controls_subtitle_styling_normalization_and_audio_devices`, `phase6_shaders_enhancements_visibility_sub_seek_languages_and_stats` | Rendered subtitle pixels/fonts, bilingual visual layout, Settings → Subtitles widgets and portal subtitle picker are manual (unverified here). |
+| Media library (scan/grid/resume) | Recursive library scan indexes videos/audio, skips hidden/non-media and unsafe symlink cycles, handles CUE/audio metadata/authored metadata and incremental fingerprints; SQLite folder sync/counts/filters/search/sorts/tags/watched state persist; grid/list rendering virtualizes thumbnails with LRU drop cleanup and stale-generation invalidation; resume ignores first 5 s/last 10 s, stores track selections, and recent-in-progress/history progress reflect the rule; background metadata probe fills missing duration/dimensions; watcher triggers debounced incremental rescans; artist/album groups and audio metadata editor update rows/artwork. | `linux_p2_library_scan_grid_and_resume_acceptance`, `crates/lumina-core/src/library.rs` 9 scan/CUE/symlink/depth tests, storage `library_folders_sync_preserve_metadata_and_cascade`, `nested_overlapping_roots_keep_items_and_counts_on_sync_and_remove`, `recent_in_progress_filters_resume_rules_and_orders_newest_first`, `filtered_library_queries_apply_watched_and_tag_before_limit_and_page_beyond_500`, `list_library_items_sorted_supports_all_five_orders`, `missing_video_metadata_query_filters_local_incomplete_videos_and_rescan_preserves`, `probed_video_metadata_updates_duration_sort_order`, `audio_grouping_by_artist_and_album_handles_missing_tags_and_updates_library`, `media_tag_crud_filtering_and_watched_state`, state `library_controller_scan_and_global_search_merge_sources`, `live_playback_backfills_library_video_metadata`, `probed_metadata_controller_pages_and_rejects_stale_replaced_rows`, `library_grid.rs` virtualization/LRU tests, `library_groups.rs::grouping_modes_have_stable_keys_and_labels`, `edit_tags.rs` tests, metadata tests, `watcher.rs` debounce/policy tests, headless `video_probe_worker_extracts_duration_and_resolution` | Actual GPUI grid/thumbnail display, portal folder picker, metadata probe rendering, drag/drop and live watcher UI are manual (unverified here). |
+| History / playlists / favorites / search | History orders newest-first, round-trips local/URI sources and progress, supports delete/clear and cross-table search; saved playlists support create/idempotency/append/replace/CUE ranges/rename/remove/delete and never leak the internal saved queue; M3U round-trip preserves titles/URIs/CUE ranges and GBK/UTF-16 imports; queue sort/reverse/deduplicate preserve cursor; smart playlists (built-in + custom rules/folder/tag/resume/watched/sort/limit) filter/sort/preview/play/enqueue; favorites CRUD/toggle sync Play All beyond 500; global search merges queue/library/favorites/history/saved playlists with localized categories and keyboard navigation. | `linux_p2_history_and_saved_playlists_acceptance`, storage history/queue/saved playlist/favorites/smart playlist tests listed below, playlist queue/repeat/shuffle/M3U tests, state `history_deletion_through_controller`, `favorite_toggle_syncs_snapshot_and_remove_clears_it`, `favorite_uri_set_only_contains_stored_favorites`, `saved_playlist_workflow`, `saved_playlist_track_starts_at_selected_index`, `m3u_import_and_export_through_controller`, `save_queue_overwrite_requires_confirmation_and_duplicate_create_reports_exists`, `custom_smart_playlist_controller_crud_play_and_enqueue`, `smart_playlist_controller_plays_and_enqueues_library_items`, `phase_6_controller_queue_sort_reverse_and_deduplicate_persist`, `favorites_controller_lists_entries_beyond_500`, `favorite_play_all_uses_only_the_provided_filtered_entries`, `favorite_heart_reflects_membership`, global search tests `library_controller_scan_and_global_search_merge_sources`, `search_subtitles_localize_media_kind_and_playlist_counts`, `cached_results_filter_without_requerying`, `all_search_kind_labels_are_localized_and_match_filter_labels` | Sidebar tab rendering, drag-and-drop reorder, dialogs, saved-playlist buttons, favorites/global-search UI chips and keyboard navigation are manual (unverified here). |
+| Themes / locale | English and 简体中文 catalogs cover every user-visible key with non-empty translations; `Language::resolve_from_env` precedence is `LC_ALL` > `LC_MESSAGES` > `LANG` for `zh*`; OSD/platform/tray/dialog/placeholder/track/chapter labels localize; System/Dark/Light and six accent palettes, HUD opacity/auto-hide presets, legacy `[appearance]` defaults and clamping round-trip through config; immediate language switching refreshes UI strings/placeholders and MPRIS/tray labels. | `linux_p2_theme_and_i18n_config_acceptance`, config `phase_4_defaults_and_keybindings`, `phase_4_legacy_configs_default_and_clamp_new_sections`, `language_resolution_checks_environment_precedence`, `phase_6_video_shader_chapter_and_language_config_round_trip`, `library_watch_input_tray_and_advanced_config_defaults_and_round_trip`, `config_files_and_temp_files_are_owner_only_and_existing_modes_are_hardened`, state `appearance_and_network_config_persist_and_send_commands`, i18n 17 tests, theme tests (`all_six_accent_palettes_are_distinct_and_valid`, `hud_opacity_is_clamped_and_non_finite_falls_back`, `surface_hover_contrasts_in_dark_and_light_modes`), `controller_osd_messages_are_localized_for_the_active_locale`, settings draft/save tests | Applying live GPUI theme/locale to every widget/placeholder and visual contrast in light/dark mode are manual (unverified here). |
+| Background audio / mini player | Mini Player window computes aspect/audio sizes (video ~420 px wide with 180-320 px height clamp; audio 400x124 card), compact controls/seek work, double-click/Expand/Esc restores normal window/sidebar/pin, fullscreen exits mini first; while playing audio continues when minimized/tray-hidden; `close_to_tray` hides only with a registered tray; tray StatusNotifierItem/DBusMenu payloads and lifecycle are stable; notifications format title/artist/album/artwork and survive no daemon; idle inhibitor acquires once/releases on pause/stop/shutdown; Niri park/show and Wayland/X11 always-on-top outcomes handled; library watcher and window-size persistence behave; audio title/artist fallback uses tags/stream metadata/CUE track. | `linux_p2_mini_player_and_background_config_acceptance`, `linux_p2_idle_inhibitor_acquires_releases_and_cleans_up_on_shutdown`, mini_player 6 tests, `mini_click_sequence_cancels_deferred_single_click_on_double_click`, `close_request_policy_respects_close_to_tray`, `fullscreen_toggle_plan_enters_exits_and_exits_mini_first`, `explicit_playback_and_overlays_cancel_deferred_stage_click`, keymap tests, `tray.rs` 12 tests, `notify_desktop.rs` tests, `inhibit.rs::inhibitor_worker_lifecycle_never_panics_without_backend`, `niri.rs` 8 tests, `window.rs` tests, `watcher.rs` tests, `linux_p1_settings_and_playlist_persist_across_restart` | Real window resize/drag/compositor Mini Player, tray host menu, desktop notifications, real idle inhibition, tray click behavior and Niri workspace parking are manual (unverified here). |
+| System media session / integration | MPRIS owns `org.mpris.MediaPlayer2.lumina_player`, publishes PlaybackStatus/Metadata(title/artist/album/trackid/artUrl)/Volume/Rate/LoopStatus/Shuffle/CanGoNext/CanGoPrevious with stable track ids and deduplicated PropertiesChanged; remote Raise/Quit/Play/Pause/PlayPause/Stop/Next/Previous/Seek/OpenUri and property setters route to platform/controller commands; SetPosition rejects stale track ids and maps cue-track relative micros; bounded shutdown against hanging D-Bus; desktop-equivalent tray/notifications/inhibitor/IPC/single-instance integration works and non-fatal when services are absent. | `mpris_remote_controls_and_state_publication_acceptance`, `dbus_workers_shutdown_and_mpris_start_are_bounded`, `mpris_emits_same_uri_metadata_changes_without_redundant_signals`, `mpris.rs` unit tests listed below, `tray.rs`/`notify_desktop.rs`/`inhibit.rs` tests, IPC/single-instance tests | Desktop shell media widget, hardware media keys, real user session bus with `playerctl`/`busctl`, tray hosts and notification daemon are manual (unverified here). |
+| Keyboard / pointer shortcuts | All 64 default actions have parseable keybindings scoped to player context/modals; config overrides merge defaults and tooltips/hints follow active chords; shortcut editor validates chords, bounds interning, reports duplicate conflicts and rejects invalid drafts without losing changes; command palette fuzzy/substring searches actions/profiles/presets/tracks/settings tabs with reliable keyboard navigation; hold-Space toggles on short tap and temporarily boosts to 2.0x after 280 ms restoring prior speed without pausing; trackpad swipe seek deadzone, Ctrl/pinch zoom, right-drag half/axis gestures keep normal right-click context menu; stage context menu clamps to viewport, hides audio-only rows, shows shortcut hints and dismisses on Esc/outside click; file/subtitle/lyric drag/drop routes correctly; modal inputs isolate playback shortcuts. | `crates/lumina-ui/src/keymap.rs` 12 tests, `gestures.rs` 6 tests, `context_menu.rs` 5 tests, `hold_speed.rs` 4 tests, `command_palette.rs` 8 tests, `modals/mod.rs` 2 tests, settings shortcut tests (`invalid_shortcut_message_has_single_quotes_and_localized_label`, `duplicate_shortcut_draft_is_rejected_with_localized_warning`, `valid_shortcut_draft_only_returns_changed_bindings`, `shortcut_errors_route_settings_to_shortcuts_tab`), `player/actions.rs` click/overlay/fullscreen tests, `player/pump.rs` `open_paths_routes_m3u_playlists_and_respects_enqueue_semantics`, `open_paths_attaches_standalone_subtitles_only_when_media_is_active`, `open_paths_mixed_media_and_subtitle_defers_subtitle_until_media_load`, `open_paths_ignores_external_subtitles_without_backend_support`, `dropped_lrc_files_are_classified_as_lyrics_not_media`, `single_audio_and_manual_lrc_drop_binds_pending_lyric`, `ambiguous_or_non_audio_drops_do_not_bind_lyrics`, `pending_drop_lyric_waits_for_audio_initialization_and_invalidates`; item 7 test subsection below | Real GPUI key-event routing, modal focus isolation, physical trackpad/mouse gestures, drag-and-drop, command palette UI and shortcut editor live validation are manual (unverified here). |
 
 ## Verification status on Linux
 
@@ -26,6 +45,7 @@ P2 items:
 | 4. Theme / i18n (internationalization) | Partial | NOT executed in this headless environment (unverified; requires Wayland/X11) | i18n catalog completeness in English/简体中文, locale environment resolution, OSD/platform label localization, six accent palettes, HUD opacity clamping, theme/accent TOML round-trips and Linux config persistence/clamping are automated. Applying `AppThemeMode` to a live GPUI window and immediate visual refresh of every widget/placeholder in Settings → Appearance are not widget-tested. |
 | 5. Mini player / background behavior | Partial | NOT executed in this headless environment (unverified; requires Wayland/X11 + audio output + tray/session bus) | Mini Player size math/aspect cases, stage click behavior, audio title/artist fallbacks, fullscreen/mini transition plan, `close_to_tray` policy, Mini Player/background config persistence, Niri park/show logic, tray/menu/notification payloads, library watcher policy and a real isolated-bus idle-inhibitor acquire/release/shutdown cycle are automated. Actual GPUI window resize/drag/edge resize/compositor behavior, tray host integration, desktop notifications and real desktop idle inhibition are manual. |
 | 6. MPRIS media session | Automated verified | NOT executed in this headless environment (unverified; desktop shell/media-key integration requires a real session bus/desktop environment) | Isolated-bus tests verify Metadata `PropertiesChanged` deduplication, all root/Player remote commands and property setters routing to `PlatformCommand`, playback/metadata/volume/rate/loop/shuffle/can-go-next/previous publication, stale `SetPosition` rejection and bounded error/shutdown behavior. Desktop media widgets, media keys via the compositor/desktop environment and `playerctl` against the real user session bus remain manual. |
+| 7. Keyboard / pointer shortcuts | Partial | NOT executed in this headless environment (unverified; requires Wayland/X11 for live key events, pointer/trackpad gestures, drag-and-drop, context menu and command palette interaction) | Pure keymap resolution/validation/conflict/tooltip tests, gesture math/deadzone tests, hold-to-2x timer/state tests, context-menu layout/hint tests, command-palette filtering/routing tests, shortcut-draft tests and drop-routing helper tests are automated. Real GPUI key-event delivery, modal focus isolation, physical gestures, drag-and-drop and shortcut editor live behavior are not widget/input-tested. |
 
 ### Automated coverage map (test names and what they assert)
 
@@ -168,7 +188,15 @@ Shared core/UI tests (Item 2 — library):
   `recently_added_order_is_stable_across_rescans`,
   `missing_video_metadata_query_filters_local_incomplete_videos_and_rescan_preserves`,
   `stale_probe_write_after_file_replacement_is_rejected`,
-  `probed_video_metadata_updates_duration_sort_order`.
+  `probed_video_metadata_updates_duration_sort_order`,
+  `audio_grouping_by_artist_and_album_handles_missing_tags_and_updates_library`,
+  `media_tag_crud_filtering_and_watched_state`.
+- `crates/lumina-core/src/metadata.rs`: `reads_lossless_properties_and_tags`,
+  `write_audio_metadata_round_trips_and_replaces_cover`,
+  `write_audio_metadata_replaces_only_front_cover_and_preserves_other_pictures`,
+  `untagged_file_falls_back_to_file_stem_and_no_artwork`,
+  `missing_or_garbage_file_returns_metadata_error` — assert audio tag/artwork read/write and
+  preservation of non-front embedded pictures.
 - `crates/lumina-core/src/state/tests.rs`: `open_source_scans_siblings_and_resumes`,
   `resume_is_ignored_near_start_and_end`, `disabling_resume_ignores_existing_history`,
   `library_controller_scan_and_global_search_merge_sources`,
@@ -215,14 +243,19 @@ Shared core/UI tests (Item 3 — history and playlists):
   `smart_playlist_controller_plays_and_enqueues_library_items`,
   `restored_queue_starts_on_toggle_pause`,
   `export_queue_to_m3u_creates_parents_and_atomically_replaces_existing_file`,
-  `import_m3u_file_decodes_gbk_and_utf16_playlists`.
+  `import_m3u_file_decodes_gbk_and_utf16_playlists`,
+  `favorite_toggle_syncs_snapshot_and_remove_clears_it`,
+  `favorites_controller_lists_entries_beyond_500`,
+  `phase_6_controller_queue_sort_reverse_and_deduplicate_persist`.
 - `crates/lumina-ui/src/sidebar.rs`: `favorite_play_all_uses_only_the_provided_filtered_entries`,
   `favorite_heart_reflects_membership`, `smart_playlist_labels_are_localized_for_all_kinds`,
   `custom_smart_playlist_filter_labels_are_localized`.
 - `crates/lumina-ui/src/modals/dialogs.rs`: custom smart playlist form validation/round-trip/
   normalization/duplicate name tests.
 - `crates/lumina-ui/src/modals/global_search.rs`:
-  `search_subtitles_localize_media_kind_and_playlist_counts`.
+  `all_search_kind_labels_are_localized_and_match_filter_labels`,
+  `search_subtitles_localize_media_kind_and_playlist_counts`,
+  `cached_results_filter_without_requerying`.
 
 Shared core/UI tests (Item 4 — theme/i18n):
 
@@ -268,6 +301,76 @@ Shared core/UI tests (Item 5 — mini/background):
 - `crates/lumina-platform` Linux module tests are listed above (tray, notify, watcher, inhibit,
   niri, window), plus the new isolated-bus inhibitor test.
 
+Shared core/UI tests (Item 7 — keyboard/pointer shortcuts):
+
+- `crates/lumina-ui/src/keymap.rs` (12): `defaults_and_overrides_resolve`,
+  `all_default_actions_have_bindings`,
+  `all_default_chords_parse_and_match_config_and_action_labels`,
+  `playback_actions_are_scoped_to_player_context`,
+  `chord_validation_rejects_garbage_and_bounds_length`,
+  `repeated_invalid_validation_does_not_exhaust_intern_pool`,
+  `duplicate_chords_are_reported_case_insensitively`,
+  `duplicate_chords_resolve_modifier_and_key_aliases`,
+  `tooltip_chords_format_and_follow_config_overrides`,
+  `shortcut_hints_follow_validated_config_chords_and_formatting`,
+  `tooltip_bindings_lookup_uses_prebuilt_map`,
+  `profiles_and_command_palette_shortcuts_are_registered` — assert all 64 default
+  actions/keybindings, player-context scoping, override merge/tooltips, bounded chord validation,
+  duplicate conflict detection and profile/command-palette chords.
+- `crates/lumina-ui/src/gestures.rs` (6):
+  `scroll_axis_classification_preserves_vertical_volume`,
+  `swipe_seek_applies_deadzone_and_accumulates_delta`,
+  `ctrl_scroll_and_pinch_zoom_math_is_smooth_and_clamped`,
+  `right_drag_threshold_preserves_context_click`,
+  `right_drag_disambiguates_half_and_axis_and_locks_mode`,
+  `right_drag_resets_when_button_release_is_lost` — assert trackpad/mouse gesture math, deadzone,
+  zoom clamping, right-click vs right-drag threshold and stale-state reset.
+- `crates/lumina-ui/src/context_menu.rs` (5):
+  `menu_position_clamps_to_inside_viewport_edges`,
+  `menu_position_handles_viewport_smaller_than_menu`,
+  `estimated_menu_size_hides_video_only_rows_for_audio`,
+  `menu_size_with_skip_prompt_keeps_last_row_above_bottom_edge`,
+  `shortcut_hints_format_modifiers_and_keys` — assert viewport clamping, audio-only row hiding,
+  skip-prompt sizing and shortcut hint formatting.
+- `crates/lumina-ui/src/player/hold_speed.rs` (4):
+  `short_tap_toggles_and_long_hold_restores_prior_speed`, `hold_pill_label_is_compact`,
+  `hold_space_only_intercepts_when_play_pause_is_bound_to_space`,
+  `hold_pill_moves_below_visible_osd` — assert hold-Space tap vs 280 ms hold-to-2x behavior,
+  binding guard and pill placement.
+- `crates/lumina-ui/src/modals/command_palette.rs` (8):
+  `palette_filters_by_substring_and_fuzzy_subsequence`,
+  `palette_ranks_title_substring_before_fuzzy`,
+  `palette_offers_bookmark_export_actions_for_every_format`,
+  `every_action_label_has_a_palette_dispatcher`,
+  `palette_lists_every_settings_tab_in_both_locales`,
+  `palette_selection_clamps_to_rendered_row_count`,
+  `palette_fullscreen_shortcut_uses_shared_toggle_plan`,
+  `open_hud_menu_closes_before_exiting_fullscreen` — assert palette filtering/ranking, action
+  dispatch coverage, localized tabs and selection/backdrop behavior.
+- `crates/lumina-ui/src/modals/mod.rs` (2):
+  `only_non_destructive_modals_dismiss_on_backdrop_click`,
+  `settings_tab_catalog_includes_all_tabs_and_routes_shaders_to_video`;
+  `crates/lumina-ui/src/modals/settings.rs` shortcut tests:
+  `invalid_shortcut_message_has_single_quotes_and_localized_label`,
+  `duplicate_shortcut_draft_is_rejected_with_localized_warning`,
+  `valid_shortcut_draft_only_returns_changed_bindings`,
+  `shortcut_errors_route_settings_to_shortcuts_tab`,
+  `settings_tab_routes_shader_management_to_video_tab`.
+- `crates/lumina-ui/src/player/actions.rs`: `double_click_toggles_fullscreen_without_toggling_playback`,
+  `escape_closes_popup_menus_before_exiting_fullscreen`,
+  `mini_click_sequence_cancels_deferred_single_click_on_double_click`,
+  `explicit_playback_and_overlays_cancel_deferred_stage_click`.
+- `crates/lumina-ui/src/player/pump.rs` drop routing:
+  `open_paths_routes_m3u_playlists_and_respects_enqueue_semantics`,
+  `open_paths_attaches_standalone_subtitles_only_when_media_is_active`,
+  `open_paths_mixed_media_and_subtitle_defers_subtitle_until_media_load`,
+  `open_paths_ignores_external_subtitles_without_backend_support`,
+  `dropped_lrc_files_are_classified_as_lyrics_not_media`,
+  `single_audio_and_manual_lrc_drop_binds_pending_lyric`,
+  `ambiguous_or_non_audio_drops_do_not_bind_lyrics`,
+  `pending_drop_lyric_waits_for_audio_initialization_and_invalidates` — assert dropped files
+  route to playlists/subtitles/lyrics/media with correct pending state.
+
 ### Automated check gaps (out-of-scope shared owners)
 
 - GPUI widget/window tests for Settings → Subtitles subtitle style controls
@@ -280,6 +383,10 @@ Shared core/UI tests (Item 5 — mini/background):
   window transitions, real `rfd` portal dialogs, desktop tray hosts and desktop shell MPRIS/media
   keys remain manual because headless tests use `ao=null`, software rendering and a private
   session bus.
+- GPUI input delivery for Item 7 (live key events in player vs modal/input contexts, physical
+  trackpad/mouse gesture streams, drag-and-drop payload delivery, command palette rendering and
+  shortcut-editor widgets) is not widget-tested; only the pure keymap/gesture/hold-speed/
+  context-menu/palette/draft helpers are automated.
 - `docs/TESTING.md` is Beacon-owned; a cross-link from its Linux manual checklist to
   `docs/LINUX_P2_ACCEPTANCE.md` needs a Beacon change (reported via Helm).
 
@@ -470,9 +577,39 @@ example `cargo run --locked -- "$P2_ROOT/media/subtitles/movie.mkv"` or the pack
 4. Test cue-track identity if using a CUE sheet/album: next/previous expose separate track
    positions and stale cue track seeks do not jump the new track.
 
+### 7. Keyboard / pointer shortcuts
+
+1. Play the movie and exercise default keyboard controls: `Space` tap pause/resume and hold
+   ~300 ms for the `2.0x >>` pill then restore prior speed; `Left`/`Right` seek, `Up`/`Down`/`M`
+   volume/mute, `[`/`]`/`Backspace` speed, `A`/`V`/`Shift+V`/`U` tracks/subtitles, `Z`/`X` delay,
+   `F` fullscreen, `Ctrl+M` mini, `Ctrl+T` sleep timer, `I` stats, `Ctrl+I` Media Info,
+   `Ctrl+F` global search, `Ctrl+Shift+P` command palette. Expected: each action matches its HUD/
+   menu hint and focus stays isolated while typing in Settings, Open URL, search or bookmark
+   fields.
+2. Open Settings → Shortcuts and attempt valid, invalid and duplicate chord edits. Expected: live
+   validation/conflict badges update, invalid drafts are rejected with localized errors, and
+   applying persists/reloads the active keymap and tooltip hints immediately. Reset/close must
+   not discard unrelated settings.
+3. Open the command palette and navigate with `Up`/`Down`/`Enter`/`Esc`; search actions,
+   profiles, shader presets, tracks and settings tabs. Expected: fuzzy/substring ranking, shortcut
+   hints and selection clamping behave as tested.
+4. Right-click the video stage at edges/corners, and with an audio-only source. Expected: the
+   IINA-style context menu clamps inside the viewport, hides video-only rows for audio, shows
+   live shortcut hints, and dismisses on `Esc`/outside click without toggling playback.
+5. Exercise pointer/trackpad gestures on the stage: horizontal two-finger swipe seek with
+   deadzone/OSD, Ctrl+scroll and pinch zoom with OSD, right-button vertical drag on left half
+   (brightness) and right half (volume), horizontal right-drag seek, and confirm a normal short
+   right-click still opens the context menu. Use Settings → Playback to disable `swipe_seek`,
+   `pinch_zoom` and `right_drag_gestures` individually and confirm they disable.
+6. Drag media files, `.m3u` playlists, external subtitles and `.lrc` files onto the window. Expected:
+   media/playlist replaces or enqueues per drop semantics, standalone subtitle attaches only to
+   active media, mixed media+subtitle defers subtitle until media loads, lyrics bind only to
+   matching audio, and modal inputs do not trigger playback shortcuts.
+
 ## Known automated coverage gaps (out-of-scope owners)
 
 - `lumina-ui` GPUI widget/window tests (settings subtitles/appearance widgets, sidebar tabs,
-  library grid rendering, Mini Player window behavior, live theme application) belong to Compass;
-  add them in shared `lumina-ui` rather than Linux platform tests.
+  library grid rendering, Mini Player window behavior, live theme application, live key-event
+  delivery, physical gesture/drag-and-drop input and command palette rendering) belong to
+  Compass; add them in shared `lumina-ui` rather than Linux platform tests.
 - `docs/TESTING.md` cross-link to this Linux P2 checklist is Beacon-owned; request via Helm.

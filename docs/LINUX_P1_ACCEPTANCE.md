@@ -1,11 +1,13 @@
 # Linux P1 acceptance verification
 
-Status: Anchor Linux P1 acceptance map and manual checklist (Item 114). This document maps the
-Linux basic-playback P1 loop to automated tests and lists the desktop-only checks that still
-require a real Linux session with an audio output device and compositor. Automated verification
-was run in this headless environment; manual desktop verification was NOT executed here and
-remains unverified until run in a Wayland/X11 session with audio output. It is Linux-owned; the
-shared-testing summary in `docs/TESTING.md` remains Beacon-owned.
+Status: Anchor Linux P1 acceptance map and manual checklist (Item 114; refined by Item 15 as the
+Linux reference behavior contract for all platforms). This document maps the Linux
+basic-playback P1 loop to observable behavior criteria, exact automated tests and the
+desktop-only checks that still require a real Linux session with an audio output device and
+compositor. Automated verification was run in the Linux headless environment documented below;
+manual desktop verification was NOT executed here and remains unverified until run in a
+Wayland/X11 session with audio output. It is Linux-owned; the shared-testing summary in
+`docs/TESTING.md` remains Beacon-owned.
 
 P1 loop items:
 
@@ -15,6 +17,26 @@ P1 loop items:
 4. Settings persistence
 5. Fullscreen
 6. Basic playlist
+
+## P1 parity coverage and observable behavior criteria
+
+The seven P1 rows in `docs/PARITY.md` map to the P1 loop above. Every platform compares against
+these observable criteria; platform equivalents are allowed only where `docs/PARITY.md` says so,
+and lower current statuses are rollout gaps rather than different scopes.
+
+| P1 parity row | Linux reference observable behavior criteria | Automated verification map | Manual / unverified boundary |
+| :--- | :--- | :--- | :--- |
+| Local playback (picker/URI) | Opening an existing local path (including spaces/CJK/non-UTF-8 bytes), percent-encoded `file://` URI or CLI argument resolves to the local media source and plays with audio/video; directories play their first media file; missing/unrecognized files never open siblings; second CLI invocation forwards to the single running instance (and `--enqueue` appends); the native picker opens a file. | `linux_p1_open_file_and_url_source_resolution_acceptance`, `auto_renderer_loads_plays_seeks_and_shuts_down`, `non_utf8_local_path_plays_and_renders_thumbnail`, `source_from_arg_handles_paths_and_uris`, `source_from_arg_preserves_local_spaces_scheme_like_paths_and_remote_file_uris`, `source_from_arg_decodes_file_uris_and_localhost`, `open_source_scans_siblings_and_resumes`, `open_directory_plays_first_media_file`, `explicit_missing_or_unrecognized_file_never_opens_siblings`, CLI/IPC tests listed below | Native portal file picker and real desktop drag/drop require a Wayland/X11 session (unverified here). |
+| Network URL playback (direct HTTP/HTTPS/HLS) | Direct HTTP/HTTPS/RTSP URLs remain `MediaSource::Uri`; a loopback HTTP stream opens, plays, seeks and reports metadata; Open URL accepts Play Now and Enqueue, rejects invalid URLs with a localized error without changing playback, and hides buffering indicator when not buffering. Direct playback must work without yt-dlp; HLS/external-network buffering and recovery are manual. | `linux_p1_open_file_and_url_source_resolution_acceptance`, `p1_local_http_url_opens_plays_and_seeks_headless`, `open_url_validates_and_supports_play_now_and_enqueue`, `open_url_modal_token_guard_rejects_stale_resolver_results`, `open_url_submit_flow_dispatches_trimmed_uri_play_now_and_enqueue` | Real external HTTPS/HLS/RTSP/RTMP streams, portal/network errors and buffering UI need network access and a desktop session (unverified here; yt-dlp playlist resolution is P3). |
+| Transport: play/pause/seek/volume/speed | Play/pause halts frame uploads and resumes from the same position; absolute/chapter seeks land at the target; volume/mute/clamp 0-150% and speed 0.25x-4.0x persist only runtime volume and never overwrite the configured ad-hoc speed default; HUD/OSD reflects state and keybindings. | `auto_renderer_loads_plays_seeks_and_shuts_down`, `software_fallback_renders_bgra_frames_and_resizes`, `chapters_ab_loop_frame_step_screenshots_and_video_audio_controls`, `volume_speed_and_mute_commands_clamp`, `seek_and_resize_and_hwdec_commands`, `pause_and_eof_persist_position`, `pause_persists_position_and_resume_continues_from_there`, keymap/playback-action tests | Audible volume/speed changes, HUD sliders/key feedback and real audio-device output are manual (unverified here). |
+| Audio/subtitle track switch | Multi-track MKV lists both audio and both subtitle tracks with language metadata and exactly one selected per type; switching audio updates selected state; switching subtitle updates the live cue; cycling/dual-subtitle state, track defaults and missing-track cleanup work; explicit audio/subtitle selections persist. | `p1_audio_and_subtitle_track_selection_headless`, `track_cycling_for_audio_and_dual_subtitles`, `tracks_updated_adopts_defaults_and_drops_missing_selection`, `tracks_updated_prefers_selected_audio_and_follows_external_subtitle`, `post_load_profile_match_reselects_matching_audio_and_subtitle_tracks`, `subtitle_transcript_and_delay_writeback_bind_to_selected_mpv_external_track`, `live_subtitle_cue_clears_on_load_stop_track_changes_and_eof`, `embedded_subtitle_emits_live_cue_events_from_muxed_mkv`, `embedded_subtitle_repeat_applies_sub_delay_once_with_headless_mpv`, `phase6_shaders_enhancements_visibility_sub_seek_languages_and_stats` | Audible audio-track switching, visible dual-subtitle rendering and track menus are manual (unverified here). |
+| Settings persistence | XDG-style `LUMINA_CONFIG_DIR`/`LUMINA_DATA_DIR` resolve config/data paths; `config.toml` round-trips settings with Unix mode `0600`; `library.db` persists queue, cursor, history and track selections across restart; invalid TOML falls back to defaults without overwriting; runtime volume/window changes persist while ad-hoc speed does not. | `linux_p1_settings_and_playlist_persist_across_restart`, config save/load/clamp/legacy/atomic/mode tests, state `update_config_persists_and_emits_live_commands`, `runtime_preferences_persist_on_shutdown_but_ad_hoc_speed_does_not`, `shutdown_persists_position_and_queue_once`, `restored_queue_starts_on_toggle_pause`, `window_size_defaults_and_clamps`, `invalid_or_unreadable_config_disables_persistence_path`, `legacy_duplicate_profile_config_keeps_persistence_path` | Settings modal controls, live theme/language refresh and actual restart UI are manual (unverified here). |
+| Basic playlist/queue | Launching/dragging multiple files loads ordered queue and plays the first; EOF auto-advances and stops at queue end with Repeat Off; previous/next and restart-first work; repeat off/all/one/shuffle semantics hold; reorder/remove/save/load named playlist and M3U import/export preserve order/URIs; saved queue/cursor restore from `library.db` and Play/Space resumes. | `p1_playlist_queue_advances_navigates_and_restores_headless`, `queue_operations_keep_cursor_consistent`, `repeat_off_advances_then_stops`, `repeat_one_repeats_on_eof_but_manual_next_advances`, `repeat_all_wraps_both_directions`, `shuffle_never_repeats_current_until_exhausted`, M3U parser/formatter tests, `auto_advance_repeat_all_wraps_and_repeat_one_replays`, `manual_next_previous_and_wrap`, `playlist_remove_move_and_clear`, `playlist_move_reorders_and_persists`, `enqueue_starts_when_idle_and_appends_when_playing`, `saved_playlist_workflow`, `m3u_import_and_export_through_controller` | Playlist drag grip reorder, repeat/shuffle HUD controls and native M3U dialogs are manual (unverified here). |
+| Fullscreen / rotation / window | `F` and stage double-click toggle fullscreen without double-click toggling playback; Esc closes HUD menus before exiting fullscreen; Mini Player exits fullscreen first and normal window size/sidebar/pin restore; window size clamps/persists; desktop window resizing works. Desktop orientation rotation is not applicable on Linux/X11/Wayland; video rotation/pan/crop is the P3 transform contract. | `double_click_toggles_fullscreen_without_toggling_playback`, `escape_closes_popup_menus_before_exiting_fullscreen`, `open_hud_menu_closes_before_exiting_fullscreen`, `fullscreen_toggle_plan_enters_exits_and_exits_mini_first`, `window_size_defaults_and_clamps`, `software_fallback_renders_bgra_frames_and_resizes` | Real Wayland/X11 compositor fullscreen, monitor coverage, window-menu behavior and X11 pin are manual (unverified here). |
+
+Additional parity note: item 1 above combines the two open-source parity rows (local picker/URI and
+direct network URL); its automated tests cover both local and loopback-HTTP paths, while HLS and
+external-network behavior remain manual checklist items.
 
 ## Verification status on Linux
 
