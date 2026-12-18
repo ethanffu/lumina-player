@@ -1,0 +1,28 @@
+{
+  "color": [
+    {
+      "name": "start_window_background",
+      "value": "#0B1220"
+    },
+    {
+      "name": "page_background",
+      "value": "#0B1220"
+    },
+    {
+      "name": "video_background",
+      "value": "#000000"
+    },
+    {
+      "name": "primary_text",
+      "value": "#F3F4F6"
+    },
+    {
+      "name": "secondary_text",
+      "value": "#9CA3AF"
+    },
+    {
+      "name": "warning_text",
+      "value": "#FBBF24"
+    }
+  ]
+}

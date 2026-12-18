@@ -26,7 +26,9 @@ declare module 'liblumina_ohos_bridge.so' {
     /**
      * Dispatch a high-level action.
      * Actions: open_source, play, pause, toggle_pause, stop, seek_absolute,
-     * seek_relative, set_volume, set_muted, set_speed.
+     * seek_relative, set_volume, set_muted, set_speed, resize_viewport
+     * ({"action":"resize_viewport","width":<vp>,"height":<vp>}; zero and
+     * non-positive dimensions are ignored, values are clamped by the bridge).
      * Returns {"events":[BridgeEvent...]}.
      */
     dispatch(actionJson: string): string;
