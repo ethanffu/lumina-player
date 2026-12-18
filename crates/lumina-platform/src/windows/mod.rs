@@ -15,6 +15,8 @@ pub mod notify;
 pub mod notify_logic;
 pub mod power;
 pub mod power_logic;
+pub mod smtc;
+pub mod smtc_logic;
 pub mod tray;
 pub mod tray_logic;
 pub mod watcher;
