@@ -1,8 +1,8 @@
 use crate::backend::{
     AudioChannelMix, AudioDeviceInfo, AudioEqualizer, AudioNormalization, ChapterInfo,
     DeinterlaceMode, GaplessAudioMode, HwDecCapabilities, HwDecMode, MediaMetadata, MediaSource,
-    MediaStats, PlaybackStatus, ReplayGainMode, ToneMappingMode, TrackInfo, VideoAdjustments,
-    VideoTransform,
+    MediaStats, PlaybackCapabilities, PlaybackStatus, ReplayGainMode, ToneMappingMode, TrackInfo,
+    VideoAdjustments, VideoTransform,
 };
 use crate::chapters::ActiveSkipPrompt;
 use crate::library::MediaKind;
@@ -173,6 +173,9 @@ pub struct PlayerSnapshot {
     /// Runtime hardware-decoding capabilities reported by the current backend.
     /// Default (empty) means unspecified, where UIs fall back to all modes.
     pub hwdec_capabilities: HwDecCapabilities,
+    /// Runtime playback capabilities reported by the current backend.
+    /// Defaults to the full desktop capability set.
+    pub capabilities: PlaybackCapabilities,
     pub stats: MediaStats,
     pub repeat_mode: RepeatMode,
     pub has_video: bool,
@@ -249,6 +252,7 @@ impl Default for PlayerSnapshot {
             hwdec_requested: HwDecMode::AutoSafe,
             hwdec_current: String::new(),
             hwdec_capabilities: HwDecCapabilities::default(),
+            capabilities: PlaybackCapabilities::default(),
             stats: MediaStats::default(),
             repeat_mode: RepeatMode::Off,
             has_video: false,

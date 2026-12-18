@@ -5,13 +5,13 @@ use std::sync::Arc;
 use crossbeam_channel::Receiver;
 
 use crate::backend::{
-    AspectRatio, AudioChannelMix, AudioEqPreset, AudioEqualizer, AudioNormalization, CoreError,
-    CustomEqPreset, DeinterlaceMode, EofReason, GaplessAudioMode, HwDecCapabilities, HwDecMode,
-    MediaSource, MediaStats, PlaybackBackend, PlaybackCommand, PlaybackEvent, PlaybackStatus,
-    ReplayGainMode, ScreenshotMode, ToneMappingMode, TrackInfo, TrackLabel, TrackType,
-    VideoAdjustments, VideoRotation, VideoTransform, clamp_audio_delay, clamp_crossfade_secs,
-    clamp_replaygain_preamp_db, clamp_speed, clamp_video_adjustment, clamp_video_pan,
-    clamp_video_zoom, clamp_volume, format_duration,
+    AspectRatio, AudioChannelMix, AudioEqPreset, AudioEqualizer, AudioNormalization,
+    BackendFeature, CoreError, CustomEqPreset, DeinterlaceMode, EofReason, GaplessAudioMode,
+    HwDecCapabilities, HwDecMode, MediaSource, MediaStats, PlaybackBackend, PlaybackCapabilities,
+    PlaybackCommand, PlaybackEvent, PlaybackStatus, ReplayGainMode, ScreenshotMode,
+    ToneMappingMode, TrackInfo, TrackLabel, TrackType, VideoAdjustments, VideoRotation,
+    VideoTransform, clamp_audio_delay, clamp_crossfade_secs, clamp_replaygain_preamp_db,
+    clamp_video_adjustment, clamp_video_pan, clamp_video_zoom, format_duration,
 };
 use crate::chapters::{
     ActiveSkipPrompt, ChapterSkipConfig, ChapterSkipKind, SkipChapterMode, classify_chapter,
@@ -87,7 +87,10 @@ pub struct PlaybackController {
     db: LibraryDb,
     config: Config,
     config_path: Option<PathBuf>,
+    capabilities: PlaybackCapabilities,
     hwdec_capabilities: HwDecCapabilities,
+    warned_unsupported_features: HashSet<BackendFeature>,
+    warned_unsupported_commands: HashSet<std::mem::Discriminant<PlaybackCommand>>,
     state: PlayerState,
     pending_track_restore: Option<ResumeEntry>,
     pending_audio_languages: Option<String>,
@@ -204,12 +207,16 @@ fn first_track_for_languages(tracks: &[TrackInfo], preferred_languages: &str) ->
 
 impl PlaybackController {
     pub fn new(backend: Arc<dyn PlaybackBackend>, db: LibraryDb, mut config: Config) -> Self {
-        let hwdec_capabilities = backend.hwdec_capabilities();
+        let capabilities = backend.capabilities();
+        let hwdec_capabilities = capabilities.hwdec.clone();
         // Unsupported persisted hwdec selections (base config or a profile
         // override) normalize to AutoSafe for this backend so UI, effective
         // state and subsequent saves all agree.
         config.normalize_hwdec_for_capabilities(&hwdec_capabilities);
+        config.volume = capabilities.clamp_volume(config.volume);
+        config.speed = capabilities.clamp_speed(config.speed);
         let mut state = PlayerState::new(&config);
+        state.snapshot.capabilities = capabilities.clone();
         state.snapshot.hwdec_capabilities = hwdec_capabilities.clone();
         state.snapshot.hwdec_requested = hwdec_capabilities.resolve(state.snapshot.hwdec_requested);
         let backend_sequences_events = backend.sequences_events();
@@ -218,7 +225,10 @@ impl PlaybackController {
             db,
             config,
             config_path: None,
+            capabilities,
             hwdec_capabilities,
+            warned_unsupported_features: HashSet::new(),
+            warned_unsupported_commands: HashSet::new(),
             state,
             pending_track_restore: None,
             pending_audio_languages: None,
@@ -269,6 +279,11 @@ impl PlaybackController {
         &self.hwdec_capabilities
     }
 
+    /// Feature, hwdec, volume and speed capabilities of the active backend.
+    pub fn capabilities(&self) -> &PlaybackCapabilities {
+        &self.capabilities
+    }
+
     pub fn db(&self) -> &LibraryDb {
         &self.db
     }
@@ -306,7 +321,38 @@ impl PlaybackController {
     // Internal helpers
     // ------------------------------------------------------------------
 
-    fn send_command(&mut self, command: PlaybackCommand) -> Result<(), CoreError> {
+    fn apply_capabilities(&mut self, capabilities: PlaybackCapabilities) {
+        self.hwdec_capabilities = capabilities.hwdec.clone();
+        self.config
+            .normalize_hwdec_for_capabilities(&self.hwdec_capabilities);
+        self.config.volume = capabilities.clamp_volume(self.config.volume);
+        self.config.speed = capabilities.clamp_speed(self.config.speed);
+        self.capabilities = capabilities;
+        self.warned_unsupported_features.clear();
+        self.warned_unsupported_commands.clear();
+    }
+
+    pub(super) fn send_command(&mut self, command: PlaybackCommand) -> Result<(), CoreError> {
+        if !self.capabilities.supports_command(&command) {
+            if let Some(feature) = command.required_feature() {
+                if self.warned_unsupported_features.insert(feature) {
+                    tracing::warn!(
+                        feature = %feature,
+                        command = ?command,
+                        "playback backend does not support feature; skipping command"
+                    );
+                }
+            } else {
+                let discriminant = std::mem::discriminant(&command);
+                if self.warned_unsupported_commands.insert(discriminant) {
+                    tracing::warn!(
+                        command = ?command,
+                        "playback backend does not support command; skipping command"
+                    );
+                }
+            }
+            return Ok(());
+        }
         let expects_marker = self.backend_sequences_events
             && matches!(
                 &command,
@@ -1190,7 +1236,7 @@ impl PlaybackController {
     // ------------------------------------------------------------------
 
     pub fn set_volume(&mut self, volume: f64) -> Vec<ControllerEvent> {
-        let volume = clamp_volume(volume);
+        let volume = self.capabilities.clamp_volume(volume);
         let _ = self.send_command(PlaybackCommand::SetVolume(volume));
         self.state.snapshot.volume = volume;
         self.config.volume = volume;
@@ -1224,7 +1270,7 @@ impl PlaybackController {
     }
 
     pub fn set_speed(&mut self, speed: f64) -> Vec<ControllerEvent> {
-        let speed = clamp_speed(speed);
+        let speed = self.capabilities.clamp_speed(speed);
         let _ = self.send_command(PlaybackCommand::SetSpeed(speed));
         self.state.snapshot.speed = speed;
         vec![
@@ -3396,6 +3442,8 @@ impl PlaybackController {
     pub fn update_config(&mut self, mut next: Config) -> Result<Vec<ControllerEvent>, CoreError> {
         next.validate();
         next.normalize_hwdec_for_capabilities(&self.hwdec_capabilities);
+        next.volume = self.capabilities.clamp_volume(next.volume);
+        next.speed = self.capabilities.clamp_speed(next.speed);
         if let Some(path) = &self.config_path {
             next.save_to(path)?;
         }
@@ -4947,6 +4995,7 @@ impl PlaybackController {
                     | PlaybackEvent::SpeedChanged(_)
                     | PlaybackEvent::ScreenshotSaved(_)
                     | PlaybackEvent::ScreenshotFailed(_)
+                    | PlaybackEvent::CapabilitiesChanged(_)
             );
             if !global_event {
                 return Vec::new();
@@ -5015,6 +5064,9 @@ impl PlaybackController {
         let restore_paused_after_load = is_media_loaded && self.pending_load_pause;
         if is_media_loaded || load_failed {
             self.pending_load_pause = false;
+        }
+        if let PlaybackEvent::CapabilitiesChanged(capabilities) = &event {
+            self.apply_capabilities(capabilities.clone());
         }
         let effects = self.state.on_event(event);
         if restore_paused_after_load {
@@ -5351,7 +5403,7 @@ impl PlaybackController {
                 effective.audio.normalization = mode;
             }
             if let Some(speed) = overrides.speed {
-                effective.speed = clamp_speed(speed);
+                effective.speed = self.capabilities.clamp_speed(speed);
             }
             if let Some(mode) = overrides.chapter_skip_mode {
                 effective.chapter_skip.mode = mode;
@@ -5367,6 +5419,8 @@ impl PlaybackController {
             }
         }
         effective.hwdec = self.hwdec_capabilities.resolve(effective.hwdec);
+        effective.volume = self.capabilities.clamp_volume(effective.volume);
+        effective.speed = self.capabilities.clamp_speed(effective.speed);
         effective
     }
 

@@ -289,9 +289,10 @@ impl FromStr for HwDecMode {
 
 /// Hardware decoding modes supported by a [`PlaybackBackend`] in its current
 /// runtime environment.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct HwDecCapabilities {
     /// Supported modes in menu order.
+    #[serde(default)]
     pub modes: Vec<HwDecMode>,
 }
 
@@ -333,6 +334,333 @@ impl HwDecCapabilities {
             HwDecMode::AutoSafe
         } else {
             available.first().copied().unwrap_or(requested)
+        }
+    }
+}
+
+/// Backend capability flag covering command/event families and source kinds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackendFeature {
+    // Transport / source
+    FileDescriptorSource,
+    NetworkUriSource,
+    LocalPathSource,
+    VolumeBoost,
+    // Tracks / subtitles
+    AudioTrackSelection,
+    SubtitleTrackSelection,
+    SecondarySubtitle,
+    ExternalSubtitles,
+    SubtitleDelay,
+    SubtitleStyle,
+    SubtitleVisibility,
+    SubtitleCodepage,
+    SubtitleCueSeek,
+    PreferredLanguages,
+    // Video
+    Chapters,
+    AbLoop,
+    Screenshot,
+    FrameStep,
+    VideoTransform,
+    VideoCrop,
+    VideoAdjustments,
+    Deinterlace,
+    ToneMapping,
+    Deband,
+    Interpolation,
+    GlslShaders,
+    // Audio
+    AudioDelay,
+    AudioEqualizer,
+    AudioDevices,
+    AudioNormalization,
+    ReplayGain,
+    GaplessAudio,
+    AudioChannelMix,
+    CrossfadeGain,
+    Visualizer,
+    // Network / metadata
+    NetworkConfig,
+    LiveMetadata,
+    Stats,
+    ActiveSubtitleCue,
+}
+
+impl BackendFeature {
+    /// All known features in canonical order.
+    pub const ALL: [BackendFeature; 39] = [
+        BackendFeature::FileDescriptorSource,
+        BackendFeature::NetworkUriSource,
+        BackendFeature::LocalPathSource,
+        BackendFeature::VolumeBoost,
+        BackendFeature::AudioTrackSelection,
+        BackendFeature::SubtitleTrackSelection,
+        BackendFeature::SecondarySubtitle,
+        BackendFeature::ExternalSubtitles,
+        BackendFeature::SubtitleDelay,
+        BackendFeature::SubtitleStyle,
+        BackendFeature::SubtitleVisibility,
+        BackendFeature::SubtitleCodepage,
+        BackendFeature::SubtitleCueSeek,
+        BackendFeature::PreferredLanguages,
+        BackendFeature::Chapters,
+        BackendFeature::AbLoop,
+        BackendFeature::Screenshot,
+        BackendFeature::FrameStep,
+        BackendFeature::VideoTransform,
+        BackendFeature::VideoCrop,
+        BackendFeature::VideoAdjustments,
+        BackendFeature::Deinterlace,
+        BackendFeature::ToneMapping,
+        BackendFeature::Deband,
+        BackendFeature::Interpolation,
+        BackendFeature::GlslShaders,
+        BackendFeature::AudioDelay,
+        BackendFeature::AudioEqualizer,
+        BackendFeature::AudioDevices,
+        BackendFeature::AudioNormalization,
+        BackendFeature::ReplayGain,
+        BackendFeature::GaplessAudio,
+        BackendFeature::AudioChannelMix,
+        BackendFeature::CrossfadeGain,
+        BackendFeature::Visualizer,
+        BackendFeature::NetworkConfig,
+        BackendFeature::LiveMetadata,
+        BackendFeature::Stats,
+        BackendFeature::ActiveSubtitleCue,
+    ];
+
+    /// Stable snake_case identifier used in logs, JSON and FFI payloads.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FileDescriptorSource => "file_descriptor_source",
+            Self::NetworkUriSource => "network_uri_source",
+            Self::LocalPathSource => "local_path_source",
+            Self::VolumeBoost => "volume_boost",
+            Self::AudioTrackSelection => "audio_track_selection",
+            Self::SubtitleTrackSelection => "subtitle_track_selection",
+            Self::SecondarySubtitle => "secondary_subtitle",
+            Self::ExternalSubtitles => "external_subtitles",
+            Self::SubtitleDelay => "subtitle_delay",
+            Self::SubtitleStyle => "subtitle_style",
+            Self::SubtitleVisibility => "subtitle_visibility",
+            Self::SubtitleCodepage => "subtitle_codepage",
+            Self::SubtitleCueSeek => "subtitle_cue_seek",
+            Self::PreferredLanguages => "preferred_languages",
+            Self::Chapters => "chapters",
+            Self::AbLoop => "ab_loop",
+            Self::Screenshot => "screenshot",
+            Self::FrameStep => "frame_step",
+            Self::VideoTransform => "video_transform",
+            Self::VideoCrop => "video_crop",
+            Self::VideoAdjustments => "video_adjustments",
+            Self::Deinterlace => "deinterlace",
+            Self::ToneMapping => "tone_mapping",
+            Self::Deband => "deband",
+            Self::Interpolation => "interpolation",
+            Self::GlslShaders => "glsl_shaders",
+            Self::AudioDelay => "audio_delay",
+            Self::AudioEqualizer => "audio_equalizer",
+            Self::AudioDevices => "audio_devices",
+            Self::AudioNormalization => "audio_normalization",
+            Self::ReplayGain => "replay_gain",
+            Self::GaplessAudio => "gapless_audio",
+            Self::AudioChannelMix => "audio_channel_mix",
+            Self::CrossfadeGain => "crossfade_gain",
+            Self::Visualizer => "visualizer",
+            Self::NetworkConfig => "network_config",
+            Self::LiveMetadata => "live_metadata",
+            Self::Stats => "stats",
+            Self::ActiveSubtitleCue => "active_subtitle_cue",
+        }
+    }
+}
+
+impl fmt::Display for BackendFeature {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Inclusive playback speed range supported by a backend.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SpeedRange {
+    pub min: f64,
+    pub max: f64,
+}
+
+impl Default for SpeedRange {
+    fn default() -> Self {
+        Self {
+            min: MIN_SPEED,
+            max: MAX_SPEED,
+        }
+    }
+}
+
+impl SpeedRange {
+    /// True when `speed` is finite and inside the inclusive range.
+    pub fn contains(&self, speed: f64) -> bool {
+        speed.is_finite() && speed >= self.min && speed <= self.max
+    }
+
+    /// Clamp a speed into the range, preserving the two-decimal rounding used
+    /// by [`clamp_speed`].
+    pub fn clamp(&self, speed: f64) -> f64 {
+        if !speed.is_finite() {
+            return 1.0_f64.clamp(self.min, self.max);
+        }
+        let clamped = speed.clamp(self.min, self.max);
+        (clamped * 100.0).round() / 100.0
+    }
+}
+
+/// Serializable capability declaration for a [`PlaybackBackend`].
+///
+/// Backends declare the feature bits, hardware-decoding modes, volume range
+/// and speed range they support. [`Self::default`] represents the full desktop
+/// libmpv capability set.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlaybackCapabilities {
+    /// Supported features in canonical order, ordered and deduplicated.
+    pub features: Vec<BackendFeature>,
+    #[serde(default)]
+    pub hwdec: HwDecCapabilities,
+    pub volume_min: f64,
+    pub volume_max: f64,
+    pub speed_range: SpeedRange,
+    #[serde(default)]
+    pub revision: u32,
+}
+
+impl Default for PlaybackCapabilities {
+    fn default() -> Self {
+        Self::desktop_full(HwDecCapabilities::default())
+    }
+}
+
+impl PlaybackCapabilities {
+    /// Full desktop libmpv capabilities with the supplied hwdec modes.
+    pub fn desktop_full(hwdec: HwDecCapabilities) -> Self {
+        Self {
+            features: BackendFeature::ALL.to_vec(),
+            hwdec,
+            volume_min: MIN_VOLUME,
+            volume_max: MAX_VOLUME,
+            speed_range: SpeedRange {
+                min: MIN_SPEED,
+                max: MAX_SPEED,
+            },
+            revision: 0,
+        }
+    }
+
+    /// True when `feature` is declared by this backend.
+    pub fn supports(&self, feature: BackendFeature) -> bool {
+        self.features.contains(&feature)
+    }
+
+    /// True when `cmd` can be forwarded to this backend.
+    pub fn supports_command(&self, cmd: &PlaybackCommand) -> bool {
+        if let Some(feature) = cmd.required_feature()
+            && !self.supports(feature)
+        {
+            return false;
+        }
+        match cmd {
+            PlaybackCommand::Load { source, .. } => self.supports(source_required_feature(source)),
+            PlaybackCommand::SetVolume(volume) => {
+                volume.is_finite() && *volume >= self.volume_min && *volume <= self.volume_max
+            }
+            PlaybackCommand::SetSpeed(speed) => self.speed_range.contains(*speed),
+            PlaybackCommand::SetHwDecMode(mode) => self.hwdec.supports(*mode),
+            _ => true,
+        }
+    }
+
+    /// Clamp a volume percentage into this backend's inclusive volume range.
+    pub fn clamp_volume(&self, volume: f64) -> f64 {
+        if !volume.is_finite() {
+            return 100.0_f64.clamp(self.volume_min, self.volume_max);
+        }
+        volume.clamp(self.volume_min, self.volume_max)
+    }
+
+    /// Clamp a playback speed into this backend's inclusive speed range.
+    pub fn clamp_speed(&self, speed: f64) -> f64 {
+        self.speed_range.clamp(speed)
+    }
+}
+
+fn source_required_feature(source: &MediaSource) -> BackendFeature {
+    match source {
+        MediaSource::LocalPath(_) => BackendFeature::LocalPathSource,
+        MediaSource::FileDescriptor { .. } => BackendFeature::FileDescriptorSource,
+        MediaSource::Uri(uri) => {
+            let normalized = uri.trim_start().to_ascii_lowercase();
+            if normalized.starts_with("file://") {
+                BackendFeature::LocalPathSource
+            } else {
+                BackendFeature::NetworkUriSource
+            }
+        }
+    }
+}
+
+impl PlaybackCommand {
+    /// Static feature bit required by this command, if any.
+    ///
+    /// `Load` maps its [`MediaSource`] kind to the matching source feature.
+    pub fn required_feature(&self) -> Option<BackendFeature> {
+        match self {
+            Self::Load { source, .. } => Some(source_required_feature(source)),
+            Self::Play => None,
+            Self::Pause => None,
+            Self::TogglePause => None,
+            Self::Stop => None,
+            Self::SeekAbsolute(_) => None,
+            Self::SeekRelative(_) => None,
+            Self::SetVolume(volume) => (*volume > 100.0).then_some(BackendFeature::VolumeBoost),
+            Self::SetMute(_) => None,
+            Self::SetSpeed(_) => None,
+            Self::SetAudioTrack(_) => Some(BackendFeature::AudioTrackSelection),
+            Self::SetSubtitleTrack(_) => Some(BackendFeature::SubtitleTrackSelection),
+            Self::SetSecondarySubtitleTrack(_) => Some(BackendFeature::SecondarySubtitle),
+            Self::AddExternalSubtitle(_) => Some(BackendFeature::ExternalSubtitles),
+            Self::SetSubtitleDelay(_) => Some(BackendFeature::SubtitleDelay),
+            Self::UpdateSubtitleStyle(_) => Some(BackendFeature::SubtitleStyle),
+            Self::SetHwDecMode(_) => None,
+            Self::ResizeViewport { .. } => None,
+            Self::SeekChapter(_) => Some(BackendFeature::Chapters),
+            Self::SetAbLoop { .. } => Some(BackendFeature::AbLoop),
+            Self::TakeScreenshot { .. } => Some(BackendFeature::Screenshot),
+            Self::FrameStepForward | Self::FrameStepBackward => Some(BackendFeature::FrameStep),
+            Self::SetVideoTransform(_) => Some(BackendFeature::VideoTransform),
+            Self::SetVideoAdjustments(_) => Some(BackendFeature::VideoAdjustments),
+            Self::SetDeinterlace(_) => Some(BackendFeature::Deinterlace),
+            Self::SetToneMapping(_) => Some(BackendFeature::ToneMapping),
+            Self::SetAudioDelay(_) => Some(BackendFeature::AudioDelay),
+            Self::SetAudioEqualizer(_) => Some(BackendFeature::AudioEqualizer),
+            Self::SetAudioDevice(_) | Self::RefreshAudioDevices => {
+                Some(BackendFeature::AudioDevices)
+            }
+            Self::SetAudioNormalization(_) => Some(BackendFeature::AudioNormalization),
+            Self::UpdateNetworkConfig(_) => Some(BackendFeature::NetworkConfig),
+            Self::SetDeband(_) => Some(BackendFeature::Deband),
+            Self::SetInterpolation(_) => Some(BackendFeature::Interpolation),
+            Self::SetGlslShaders(_) => Some(BackendFeature::GlslShaders),
+            Self::SetSubtitleVisibility(_) => Some(BackendFeature::SubtitleVisibility),
+            Self::SeekSubtitle(_) => Some(BackendFeature::SubtitleCueSeek),
+            Self::SetPreferredLanguages { .. } => Some(BackendFeature::PreferredLanguages),
+            Self::SetReplayGain { .. } => Some(BackendFeature::ReplayGain),
+            Self::SetGaplessAudio(_) => Some(BackendFeature::GaplessAudio),
+            Self::SetAudioChannelMix(_) => Some(BackendFeature::AudioChannelMix),
+            Self::SetCrossfadeGain(_) => Some(BackendFeature::CrossfadeGain),
+            Self::SetVisualizerEnabled(_) => Some(BackendFeature::Visualizer),
+            Self::SetSubtitleCodepage(_) => Some(BackendFeature::SubtitleCodepage),
+            Self::SetVideoCrop(_) => Some(BackendFeature::VideoCrop),
         }
     }
 }
@@ -1580,6 +1908,8 @@ pub enum PlaybackEvent {
         start_secs: Option<f64>,
         end_secs: Option<f64>,
     },
+    /// Runtime capability declaration changed (for example a backend refresh).
+    CapabilitiesChanged(PlaybackCapabilities),
 }
 
 /// Abstract playback backend implemented by libmpv (desktop), AVPlayer
@@ -1602,6 +1932,13 @@ pub trait PlaybackBackend: Send + 'static {
             modes: vec![HwDecMode::AutoSafe, HwDecMode::Off],
         }
     }
+    /// Feature, hwdec, volume and speed capabilities declared by this backend.
+    ///
+    /// Backends that do not override this get the full desktop libmpv
+    /// capability set paired with their reported hardware-decoding modes.
+    fn capabilities(&self) -> PlaybackCapabilities {
+        PlaybackCapabilities::desktop_full(self.hwdec_capabilities())
+    }
 }
 
 /// Errors surfaced by `lumina-core`.
@@ -1619,6 +1956,8 @@ pub enum CoreError {
     Metadata(String),
     #[error("invalid input: {0}")]
     InvalidInput(String),
+    #[error("unsupported backend feature: {0}")]
+    UnsupportedFeature(BackendFeature),
 }
 
 /// Clamp a speed into the supported range, rounding to two decimals.
@@ -1801,6 +2140,347 @@ mod tests {
             vec![HwDecMode::AutoSafe, HwDecMode::Off]
         );
         assert_eq!(HwDecCapabilities::default().modes, Vec::<HwDecMode>::new());
+        assert_eq!(
+            MinimalBackend.capabilities(),
+            PlaybackCapabilities::desktop_full(capabilities)
+        );
+    }
+
+    #[test]
+    fn desktop_full_capabilities_are_default_and_cover_all_features() {
+        let capabilities = PlaybackCapabilities::desktop_full(HwDecCapabilities::default());
+        assert_eq!(capabilities, PlaybackCapabilities::default());
+        assert_eq!(capabilities.features, BackendFeature::ALL.to_vec());
+        assert_eq!(capabilities.volume_min, MIN_VOLUME);
+        assert_eq!(capabilities.volume_max, MAX_VOLUME);
+        assert_eq!(
+            capabilities.speed_range,
+            SpeedRange {
+                min: MIN_SPEED,
+                max: MAX_SPEED,
+            }
+        );
+        assert_eq!(capabilities.revision, 0);
+        let unique: std::collections::HashSet<_> = BackendFeature::ALL.into_iter().collect();
+        assert_eq!(unique.len(), BackendFeature::ALL.len());
+        for feature in BackendFeature::ALL {
+            assert!(capabilities.supports(feature));
+            assert_eq!(feature.to_string(), feature.as_str());
+            assert_eq!(
+                serde_json::to_value(feature).unwrap(),
+                serde_json::Value::String(feature.as_str().to_string())
+            );
+        }
+    }
+
+    #[test]
+    fn command_required_features_and_full_support() {
+        let full = PlaybackCapabilities::default();
+        let cases = [
+            (
+                PlaybackCommand::Load {
+                    source: MediaSource::LocalPath(PathBuf::from("/tmp/a.mkv")),
+                    start_position_secs: None,
+                },
+                Some(BackendFeature::LocalPathSource),
+            ),
+            (
+                PlaybackCommand::Load {
+                    source: MediaSource::Uri("https://example.com/a.m3u8".into()),
+                    start_position_secs: None,
+                },
+                Some(BackendFeature::NetworkUriSource),
+            ),
+            (
+                PlaybackCommand::Load {
+                    source: MediaSource::FileDescriptor {
+                        fd: 4,
+                        display_name: "a.mkv".into(),
+                    },
+                    start_position_secs: None,
+                },
+                Some(BackendFeature::FileDescriptorSource),
+            ),
+            (PlaybackCommand::Play, None),
+            (PlaybackCommand::Pause, None),
+            (PlaybackCommand::TogglePause, None),
+            (PlaybackCommand::Stop, None),
+            (PlaybackCommand::SeekAbsolute(1.0), None),
+            (PlaybackCommand::SeekRelative(1.0), None),
+            (
+                PlaybackCommand::SetVolume(120.0),
+                Some(BackendFeature::VolumeBoost),
+            ),
+            (PlaybackCommand::SetVolume(100.0), None),
+            (PlaybackCommand::SetMute(true), None),
+            (PlaybackCommand::SetSpeed(1.25), None),
+            (
+                PlaybackCommand::SetAudioTrack(Some(1)),
+                Some(BackendFeature::AudioTrackSelection),
+            ),
+            (
+                PlaybackCommand::SetSubtitleTrack(Some(1)),
+                Some(BackendFeature::SubtitleTrackSelection),
+            ),
+            (
+                PlaybackCommand::SetSecondarySubtitleTrack(Some(1)),
+                Some(BackendFeature::SecondarySubtitle),
+            ),
+            (
+                PlaybackCommand::AddExternalSubtitle(PathBuf::from("/tmp/a.srt")),
+                Some(BackendFeature::ExternalSubtitles),
+            ),
+            (
+                PlaybackCommand::SetSubtitleDelay(0.5),
+                Some(BackendFeature::SubtitleDelay),
+            ),
+            (
+                PlaybackCommand::UpdateSubtitleStyle(SubtitleConfig::default()),
+                Some(BackendFeature::SubtitleStyle),
+            ),
+            (PlaybackCommand::SetHwDecMode(HwDecMode::Off), None),
+            (
+                PlaybackCommand::ResizeViewport {
+                    width: 640,
+                    height: 360,
+                },
+                None,
+            ),
+            (
+                PlaybackCommand::SeekChapter(0),
+                Some(BackendFeature::Chapters),
+            ),
+            (
+                PlaybackCommand::SetAbLoop { a: None, b: None },
+                Some(BackendFeature::AbLoop),
+            ),
+            (
+                PlaybackCommand::TakeScreenshot {
+                    path: PathBuf::from("/tmp/a.png"),
+                    mode: ScreenshotMode::default(),
+                },
+                Some(BackendFeature::Screenshot),
+            ),
+            (
+                PlaybackCommand::FrameStepForward,
+                Some(BackendFeature::FrameStep),
+            ),
+            (
+                PlaybackCommand::FrameStepBackward,
+                Some(BackendFeature::FrameStep),
+            ),
+            (
+                PlaybackCommand::SetVideoTransform(VideoTransform::default()),
+                Some(BackendFeature::VideoTransform),
+            ),
+            (
+                PlaybackCommand::SetVideoAdjustments(VideoAdjustments::default()),
+                Some(BackendFeature::VideoAdjustments),
+            ),
+            (
+                PlaybackCommand::SetDeinterlace(DeinterlaceMode::default()),
+                Some(BackendFeature::Deinterlace),
+            ),
+            (
+                PlaybackCommand::SetToneMapping(ToneMappingMode::default()),
+                Some(BackendFeature::ToneMapping),
+            ),
+            (
+                PlaybackCommand::SetAudioDelay(0.1),
+                Some(BackendFeature::AudioDelay),
+            ),
+            (
+                PlaybackCommand::SetAudioEqualizer(AudioEqualizer::default()),
+                Some(BackendFeature::AudioEqualizer),
+            ),
+            (
+                PlaybackCommand::SetAudioDevice("default".into()),
+                Some(BackendFeature::AudioDevices),
+            ),
+            (
+                PlaybackCommand::RefreshAudioDevices,
+                Some(BackendFeature::AudioDevices),
+            ),
+            (
+                PlaybackCommand::SetAudioNormalization(AudioNormalization::default()),
+                Some(BackendFeature::AudioNormalization),
+            ),
+            (
+                PlaybackCommand::UpdateNetworkConfig(NetworkConfig::default()),
+                Some(BackendFeature::NetworkConfig),
+            ),
+            (
+                PlaybackCommand::SetDeband(true),
+                Some(BackendFeature::Deband),
+            ),
+            (
+                PlaybackCommand::SetInterpolation(true),
+                Some(BackendFeature::Interpolation),
+            ),
+            (
+                PlaybackCommand::SetGlslShaders(Vec::new()),
+                Some(BackendFeature::GlslShaders),
+            ),
+            (
+                PlaybackCommand::SetSubtitleVisibility(true),
+                Some(BackendFeature::SubtitleVisibility),
+            ),
+            (
+                PlaybackCommand::SeekSubtitle(1),
+                Some(BackendFeature::SubtitleCueSeek),
+            ),
+            (
+                PlaybackCommand::SetPreferredLanguages {
+                    audio: "eng".into(),
+                    subtitle: "eng".into(),
+                },
+                Some(BackendFeature::PreferredLanguages),
+            ),
+            (
+                PlaybackCommand::SetReplayGain {
+                    mode: ReplayGainMode::default(),
+                    preamp_db: 0.0,
+                },
+                Some(BackendFeature::ReplayGain),
+            ),
+            (
+                PlaybackCommand::SetGaplessAudio(GaplessAudioMode::default()),
+                Some(BackendFeature::GaplessAudio),
+            ),
+            (
+                PlaybackCommand::SetAudioChannelMix(AudioChannelMix::default()),
+                Some(BackendFeature::AudioChannelMix),
+            ),
+            (
+                PlaybackCommand::SetCrossfadeGain(0.5),
+                Some(BackendFeature::CrossfadeGain),
+            ),
+            (
+                PlaybackCommand::SetVisualizerEnabled(true),
+                Some(BackendFeature::Visualizer),
+            ),
+            (
+                PlaybackCommand::SetSubtitleCodepage("auto".into()),
+                Some(BackendFeature::SubtitleCodepage),
+            ),
+            (
+                PlaybackCommand::SetVideoCrop(VideoCropMode::default()),
+                Some(BackendFeature::VideoCrop),
+            ),
+        ];
+        for (command, expected) in cases {
+            assert_eq!(
+                command.required_feature(),
+                expected,
+                "unexpected feature mapping for {command:?}"
+            );
+            assert!(
+                full.supports_command(&command),
+                "desktop_full should support {command:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn restricted_capabilities_gate_commands_and_ranges() {
+        let capabilities = PlaybackCapabilities {
+            features: vec![
+                BackendFeature::LocalPathSource,
+                BackendFeature::NetworkUriSource,
+                BackendFeature::Screenshot,
+            ],
+            hwdec: HwDecCapabilities {
+                modes: vec![HwDecMode::AutoSafe, HwDecMode::Off],
+            },
+            volume_min: 0.0,
+            volume_max: 100.0,
+            speed_range: SpeedRange { min: 0.5, max: 2.0 },
+            revision: 3,
+        };
+        assert!(capabilities.supports_command(&PlaybackCommand::SetVolume(100.0)));
+        assert!(!capabilities.supports_command(&PlaybackCommand::SetVolume(100.1)));
+        assert!(!capabilities.supports_command(&PlaybackCommand::SetVolume(-1.0)));
+        assert!(capabilities.supports_command(&PlaybackCommand::SetSpeed(0.5)));
+        assert!(!capabilities.supports_command(&PlaybackCommand::SetSpeed(0.49)));
+        assert!(!capabilities.supports_command(&PlaybackCommand::SetSpeed(2.01)));
+        assert!(capabilities.supports_command(&PlaybackCommand::SetHwDecMode(HwDecMode::AutoSafe)));
+        assert!(!capabilities.supports_command(&PlaybackCommand::SetHwDecMode(HwDecMode::VaApi)));
+        assert!(capabilities.supports_command(&PlaybackCommand::Load {
+            source: MediaSource::LocalPath(PathBuf::from("/tmp/a.mkv")),
+            start_position_secs: None,
+        }));
+        assert!(capabilities.supports_command(&PlaybackCommand::Load {
+            source: MediaSource::Uri("https://example.com/a.m3u8".into()),
+            start_position_secs: None,
+        }));
+        assert!(!capabilities.supports_command(&PlaybackCommand::Load {
+            source: MediaSource::FileDescriptor {
+                fd: 1,
+                display_name: "a".into(),
+            },
+            start_position_secs: None,
+        }));
+        assert!(!capabilities.supports_command(&PlaybackCommand::SetGlslShaders(Vec::new())));
+        assert!(!capabilities.supports_command(&PlaybackCommand::SetAudioTrack(Some(1))));
+        assert!(capabilities.supports_command(&PlaybackCommand::Play));
+        assert_eq!(capabilities.clamp_volume(140.0), 100.0);
+        assert_eq!(capabilities.clamp_volume(f64::NAN), 100.0);
+        assert_eq!(capabilities.clamp_speed(3.0), 2.0);
+        assert_eq!(capabilities.clamp_speed(0.1), 0.5);
+
+        let no_boost = PlaybackCapabilities {
+            features: BackendFeature::ALL
+                .into_iter()
+                .filter(|feature| *feature != BackendFeature::VolumeBoost)
+                .collect(),
+            ..PlaybackCapabilities::desktop_full(HwDecCapabilities::default())
+        };
+        assert!(!no_boost.supports_command(&PlaybackCommand::SetVolume(120.0)));
+        assert!(no_boost.supports_command(&PlaybackCommand::SetVolume(100.0)));
+    }
+
+    #[test]
+    fn playback_capabilities_and_event_serde_round_trip() {
+        let capabilities = PlaybackCapabilities {
+            features: vec![
+                BackendFeature::LocalPathSource,
+                BackendFeature::VolumeBoost,
+                BackendFeature::Screenshot,
+            ],
+            hwdec: HwDecCapabilities {
+                modes: vec![HwDecMode::AutoSafe, HwDecMode::Off],
+            },
+            volume_min: 0.0,
+            volume_max: 150.0,
+            speed_range: SpeedRange {
+                min: 0.25,
+                max: 4.0,
+            },
+            revision: 7,
+        };
+        let json = serde_json::to_string(&capabilities).unwrap();
+        assert_eq!(
+            serde_json::from_str::<PlaybackCapabilities>(&json).unwrap(),
+            capabilities
+        );
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["features"][0], "local_path_source");
+        assert_eq!(value["hwdec"]["modes"][0], "auto-safe");
+        assert_eq!(value["revision"], 7);
+
+        let minimal: PlaybackCapabilities = serde_json::from_str(
+            r#"{"features":["screenshot"],"volume_min":0.0,"volume_max":100.0,"speed_range":{"min":0.5,"max":2.0}}"#,
+        )
+        .unwrap();
+        assert_eq!(minimal.revision, 0);
+        assert!(minimal.hwdec.is_empty());
+
+        let event = PlaybackEvent::CapabilitiesChanged(capabilities);
+        let json = serde_json::to_string(&event).unwrap();
+        assert_eq!(serde_json::from_str::<PlaybackEvent>(&json).unwrap(), event);
+
+        let err = CoreError::UnsupportedFeature(BackendFeature::GlslShaders);
+        assert_eq!(err.to_string(), "unsupported backend feature: glsl_shaders");
     }
 
     #[test]
