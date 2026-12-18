@@ -20,6 +20,13 @@
 //!   [`UiCapabilitySnapshot::normalize_speed`] and
 //!   [`UiCapabilitySnapshot::normalize_command`] produce effective values or a
 //!   structured supported/unsupported result for bridge and UI logic.
+//! * [`UiP2SubtitleCapabilities`], [`UiP2PlatformCapabilities`], [`UiP2Group`]
+//!   and [`UiP2CapabilityView`] provide additive P2 core-experience views:
+//!   subtitle/audio-track helpers derive only from the T2 feature bits while
+//!   media library, history/playlists/favorites/search, themes/locale,
+//!   background audio/mini player, system media session and
+//!   keyboard/pointer shortcuts use conservative platform-level flags because
+//!   they have no T2 feature identifiers.
 //!
 //! `lumina-core` remains the source of truth for the capability contract and
 //! the command-to-feature mapping. The crate intentionally does not depend on
@@ -856,6 +863,364 @@ impl UiCapabilitySnapshot {
                 })
             }
         }
+    }
+
+    // --- P2 core-experience helpers derived from merged T2 feature bits ---
+    //
+    // These predicates are pure projections of the core `BackendFeature` bits
+    // carried by this snapshot. `lumina-core` remains the source of truth for
+    // the feature contract; shells use these helpers for P2 UI gating without
+    // inventing new feature identifiers.
+
+    /// True when audio track switching (`audio_track_selection`) is advertised.
+    pub fn supports_audio_track_selection(&self) -> bool {
+        self.supports_feature(UiFeature::AudioTrackSelection)
+    }
+
+    /// True when subtitle track selection (`subtitle_track_selection`) is
+    /// advertised.
+    pub fn supports_subtitle_track_selection(&self) -> bool {
+        self.supports_feature(UiFeature::SubtitleTrackSelection)
+    }
+
+    /// True when both audio and subtitle track switching are advertised.
+    pub fn supports_audio_subtitle_track_switching(&self) -> bool {
+        self.supports_audio_track_selection() && self.supports_subtitle_track_selection()
+    }
+
+    /// True when external subtitle discovery/loading (`external_subtitles`) is
+    /// advertised.
+    pub fn supports_external_subtitles(&self) -> bool {
+        self.supports_feature(UiFeature::ExternalSubtitles)
+    }
+
+    /// True when basic subtitle styling (`subtitle_style`) is advertised.
+    pub fn supports_subtitle_style(&self) -> bool {
+        self.supports_feature(UiFeature::SubtitleStyle)
+    }
+
+    /// True when subtitle visibility toggling (`subtitle_visibility`) is
+    /// advertised.
+    pub fn supports_subtitle_visibility(&self) -> bool {
+        self.supports_feature(UiFeature::SubtitleVisibility)
+    }
+
+    /// True when subtitle delay adjustment (`subtitle_delay`) is advertised.
+    pub fn supports_subtitle_delay(&self) -> bool {
+        self.supports_feature(UiFeature::SubtitleDelay)
+    }
+
+    /// True when subtitle codepage override (`subtitle_codepage`) is
+    /// advertised.
+    pub fn supports_subtitle_codepage(&self) -> bool {
+        self.supports_feature(UiFeature::SubtitleCodepage)
+    }
+
+    /// True when secondary/bilingual subtitles (`secondary_subtitle`) are
+    /// advertised.
+    pub fn supports_secondary_subtitle(&self) -> bool {
+        self.supports_feature(UiFeature::SecondarySubtitle)
+    }
+
+    /// True when subtitle cue seeking (`subtitle_cue_seek`) is advertised.
+    pub fn supports_subtitle_cue_seek(&self) -> bool {
+        self.supports_feature(UiFeature::SubtitleCueSeek)
+    }
+
+    /// True when preferred audio/subtitle languages (`preferred_languages`)
+    /// are advertised.
+    pub fn supports_preferred_languages(&self) -> bool {
+        self.supports_feature(UiFeature::PreferredLanguages)
+    }
+
+    /// Derived P2 subtitle-discovery and basic-styling capability group.
+    ///
+    /// Every field is projected from a core T2 [`UiFeature`] bit on this
+    /// snapshot; no extra capability flags are implied. Unknown/future feature
+    /// strings remain preserved separately in [`Self::unknown_features`].
+    pub fn p2_subtitle_capabilities(&self) -> UiP2SubtitleCapabilities {
+        UiP2SubtitleCapabilities::from_snapshot(self)
+    }
+
+    /// Combine this T2 capability snapshot with platform-level P2 flags that do
+    /// not have T2 feature identifiers.
+    ///
+    /// The snapshot is cloned so the resulting [`UiP2CapabilityView`] is a
+    /// self-contained, comparable value; unknown feature strings are preserved
+    /// unchanged.
+    pub fn p2_view(&self, platform: UiP2PlatformCapabilities) -> UiP2CapabilityView {
+        UiP2CapabilityView::from_snapshot(self, platform)
+    }
+}
+
+/// Derived P2 subtitle discovery and basic styling capability view.
+///
+/// All fields are derived from merged T2 [`UiFeature`] bits in a
+/// [`UiCapabilitySnapshot`]; `lumina-core` remains the source of truth. A
+/// missing bit means the shell should hide or disable the corresponding
+/// control (graceful degradation) rather than assuming support.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct UiP2SubtitleCapabilities {
+    /// `audio_track_selection` is advertised.
+    pub audio_track_selection: bool,
+    /// `subtitle_track_selection` is advertised.
+    pub subtitle_track_selection: bool,
+    /// `external_subtitles` is advertised.
+    pub external_subtitles: bool,
+    /// `subtitle_style` is advertised.
+    pub subtitle_style: bool,
+    /// `subtitle_visibility` is advertised.
+    pub subtitle_visibility: bool,
+    /// `subtitle_delay` is advertised.
+    pub subtitle_delay: bool,
+    /// `subtitle_codepage` is advertised.
+    pub subtitle_codepage: bool,
+    /// `secondary_subtitle` is advertised.
+    pub secondary_subtitle: bool,
+    /// `subtitle_cue_seek` is advertised.
+    pub subtitle_cue_seek: bool,
+    /// `preferred_languages` is advertised.
+    pub preferred_languages: bool,
+}
+
+impl UiP2SubtitleCapabilities {
+    /// Derive the subtitle/audio-track capability group from `snapshot`.
+    pub fn from_snapshot(snapshot: &UiCapabilitySnapshot) -> Self {
+        Self {
+            audio_track_selection: snapshot.supports_audio_track_selection(),
+            subtitle_track_selection: snapshot.supports_subtitle_track_selection(),
+            external_subtitles: snapshot.supports_external_subtitles(),
+            subtitle_style: snapshot.supports_subtitle_style(),
+            subtitle_visibility: snapshot.supports_subtitle_visibility(),
+            subtitle_delay: snapshot.supports_subtitle_delay(),
+            subtitle_codepage: snapshot.supports_subtitle_codepage(),
+            secondary_subtitle: snapshot.supports_secondary_subtitle(),
+            subtitle_cue_seek: snapshot.supports_subtitle_cue_seek(),
+            preferred_languages: snapshot.supports_preferred_languages(),
+        }
+    }
+
+    /// True when both audio and subtitle track switching are available.
+    pub const fn supports_track_switching(&self) -> bool {
+        self.audio_track_selection && self.subtitle_track_selection
+    }
+
+    /// True when the P2 baseline (external subtitle discovery and basic
+    /// styling) is available.
+    ///
+    /// The other fields remain independently queryable so UIs can degrade
+    /// granularly when only a subset of subtitle features is advertised.
+    pub const fn supports_discovery_and_styling(&self) -> bool {
+        self.external_subtitles && self.subtitle_style
+    }
+
+    /// True when any subtitle/audio-track capability bit is advertised.
+    pub const fn supports_any(&self) -> bool {
+        self.audio_track_selection
+            || self.subtitle_track_selection
+            || self.external_subtitles
+            || self.subtitle_style
+            || self.subtitle_visibility
+            || self.subtitle_delay
+            || self.subtitle_codepage
+            || self.secondary_subtitle
+            || self.subtitle_cue_seek
+            || self.preferred_languages
+    }
+}
+
+/// Canonical P2 core-experience feature groups from `docs/PARITY.md`.
+///
+/// [`Self::SubtitleDiscoveryAndStyling`] is derived from existing T2
+/// [`UiFeature`] bits via [`UiCapabilitySnapshot`]. The remaining variants are
+/// platform-shell surfaces without T2 feature identifiers and are reported by
+/// [`UiP2PlatformCapabilities`] instead of fake playback-feature mappings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum UiP2Group {
+    /// Subtitle discovery + basic styling (T2-derived).
+    SubtitleDiscoveryAndStyling,
+    /// Media library (scan/grid/resume) — platform-level.
+    MediaLibrary,
+    /// History / playlists / favorites / search — platform-level.
+    HistoryPlaylistsFavoritesSearch,
+    /// Themes / locale — platform-level.
+    ThemesLocale,
+    /// Background audio / mini player — platform-level.
+    BackgroundAudioMiniPlayer,
+    /// System media session / integration — platform-level.
+    MediaSession,
+    /// Keyboard / pointer shortcuts — platform-level.
+    KeyboardPointerShortcuts,
+}
+
+impl UiP2Group {
+    /// All seven P2 core-experience groups in parity-matrix order.
+    pub const ALL: [Self; 7] = [
+        Self::SubtitleDiscoveryAndStyling,
+        Self::MediaLibrary,
+        Self::HistoryPlaylistsFavoritesSearch,
+        Self::ThemesLocale,
+        Self::BackgroundAudioMiniPlayer,
+        Self::MediaSession,
+        Self::KeyboardPointerShortcuts,
+    ];
+
+    /// Stable snake_case group identifier for diagnostics and wire payloads.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::SubtitleDiscoveryAndStyling => "subtitle_discovery_and_styling",
+            Self::MediaLibrary => "media_library",
+            Self::HistoryPlaylistsFavoritesSearch => "history_playlists_favorites_search",
+            Self::ThemesLocale => "themes_locale",
+            Self::BackgroundAudioMiniPlayer => "background_audio_mini_player",
+            Self::MediaSession => "media_session",
+            Self::KeyboardPointerShortcuts => "keyboard_pointer_shortcuts",
+        }
+    }
+
+    /// True when this group has a T2 `BackendFeature` mapping (currently only
+    /// subtitle discovery/styling); false means it comes from
+    /// [`UiP2PlatformCapabilities`].
+    pub const fn is_t2_derived(self) -> bool {
+        matches!(self, Self::SubtitleDiscoveryAndStyling)
+    }
+}
+
+impl fmt::Display for UiP2Group {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Platform-level P2 capability flags not represented by T2 `BackendFeature`s.
+///
+/// These cover media library, history/playlists/favorites/search, themes/locale,
+/// background audio/mini player, system media session/integration and
+/// keyboard/pointer shortcuts. They are provided by each mobile shell/bridge
+/// because `lumina-core` has no playback feature bits for them.
+///
+/// # Graceful degradation and unknown defaults
+///
+/// The [`Default`] value is all `false`: an older host, bridge or payload that
+/// omits these flags is treated as not advertising them, so the UI hides or
+/// disables the platform-only surface instead of assuming support. These flags
+/// never enable or disable core playback/T2 features; those remain controlled
+/// by [`UiCapabilitySnapshot`]. Unknown/future strings in the snapshot are
+/// preserved separately and do not alter these defaults.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct UiP2PlatformCapabilities {
+    /// Media library scan/grid/resume (e.g. Android MediaStore/SAF, iOS
+    /// document picker, OHOS file picker/ArkUI library UI).
+    pub media_library: bool,
+    /// History, playlists, favorites and search backed by shared persistence.
+    pub history_playlists_favorites_search: bool,
+    /// Theme switching and locale/i18n resources.
+    pub themes_locale: bool,
+    /// Background audio playback and mini/compact player surface.
+    pub background_audio_mini_player: bool,
+    /// System media session/integration (MediaSession/AVAudioSession + Now
+    /// Playing, OHOS AVSession).
+    pub media_session: bool,
+    /// Keyboard/pointer/touch shortcut handling and discoverability.
+    pub keyboard_pointer_shortcuts: bool,
+}
+
+impl UiP2PlatformCapabilities {
+    /// Convenience constructor with every platform-level flag advertised.
+    pub const fn all_supported() -> Self {
+        Self {
+            media_library: true,
+            history_playlists_favorites_search: true,
+            themes_locale: true,
+            background_audio_mini_player: true,
+            media_session: true,
+            keyboard_pointer_shortcuts: true,
+        }
+    }
+}
+
+/// Combined P2 capability view pairing a T2 snapshot with platform flags.
+///
+/// `supports_group` reports one boolean per [`UiP2Group`]; the subtitle group
+/// is derived from the snapshot's T2 feature bits (requiring external subtitle
+/// discovery and basic styling for group-level support), while the other six
+/// groups use [`UiP2PlatformCapabilities`] directly. Granular subtitle and
+/// track-switch helpers remain available on [`Self::snapshot`] and
+/// [`Self::subtitle_capabilities`] for partial degradation. Missing bits/flags
+/// default to unsupported and should hide/disable the related UI rather than
+/// crash or silently fail.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UiP2CapabilityView {
+    /// Core T2 capability snapshot, including preserved unknown feature strings.
+    pub snapshot: UiCapabilitySnapshot,
+    /// Platform-level P2 flags not represented by T2 feature bits.
+    pub platform: UiP2PlatformCapabilities,
+}
+
+impl UiP2CapabilityView {
+    /// Build a combined view by cloning `snapshot` and retaining `platform`.
+    pub fn from_snapshot(
+        snapshot: &UiCapabilitySnapshot,
+        platform: UiP2PlatformCapabilities,
+    ) -> Self {
+        Self {
+            snapshot: snapshot.clone(),
+            platform,
+        }
+    }
+
+    /// Build a combined view from an owned snapshot and platform flags.
+    pub fn new(snapshot: UiCapabilitySnapshot, platform: UiP2PlatformCapabilities) -> Self {
+        Self { snapshot, platform }
+    }
+
+    /// Derived T2-based subtitle/audio-track capability group for this view.
+    pub fn subtitle_capabilities(&self) -> UiP2SubtitleCapabilities {
+        self.snapshot.p2_subtitle_capabilities()
+    }
+
+    /// True when both audio and subtitle track switching are supported by the
+    /// core snapshot.
+    pub fn supports_audio_subtitle_track_switching(&self) -> bool {
+        self.snapshot.supports_audio_subtitle_track_switching()
+    }
+
+    /// Report whether one P2 group is supported by this combined view.
+    ///
+    /// * [`UiP2Group::SubtitleDiscoveryAndStyling`] requires external subtitle
+    ///   discovery and basic styling T2 feature bits.
+    /// * All other groups read their corresponding
+    ///   [`UiP2PlatformCapabilities`] flag (default `false` when unknown).
+    pub fn supports_group(&self, group: UiP2Group) -> bool {
+        match group {
+            UiP2Group::SubtitleDiscoveryAndStyling => self
+                .subtitle_capabilities()
+                .supports_discovery_and_styling(),
+            UiP2Group::MediaLibrary => self.platform.media_library,
+            UiP2Group::HistoryPlaylistsFavoritesSearch => {
+                self.platform.history_playlists_favorites_search
+            }
+            UiP2Group::ThemesLocale => self.platform.themes_locale,
+            UiP2Group::BackgroundAudioMiniPlayer => self.platform.background_audio_mini_player,
+            UiP2Group::MediaSession => self.platform.media_session,
+            UiP2Group::KeyboardPointerShortcuts => self.platform.keyboard_pointer_shortcuts,
+        }
+    }
+
+    /// All supported P2 groups in canonical [`UiP2Group::ALL`] order.
+    pub fn supported_groups(&self) -> Vec<UiP2Group> {
+        UiP2Group::ALL
+            .into_iter()
+            .filter(|group| self.supports_group(*group))
+            .collect()
+    }
+
+    /// All unsupported/degraded P2 groups in canonical [`UiP2Group::ALL`] order.
+    pub fn unsupported_groups(&self) -> Vec<UiP2Group> {
+        UiP2Group::ALL
+            .into_iter()
+            .filter(|group| !self.supports_group(*group))
+            .collect()
     }
 }
 
@@ -2222,5 +2587,311 @@ mod tests {
             hwdec.normalized().unwrap().hwdec_mode,
             Some(UiHwDecMode::VideoToolbox)
         );
+    }
+
+    const P2_SUBTITLE_FEATURES: [UiFeature; 10] = [
+        UiFeature::AudioTrackSelection,
+        UiFeature::SubtitleTrackSelection,
+        UiFeature::ExternalSubtitles,
+        UiFeature::SubtitleStyle,
+        UiFeature::SubtitleVisibility,
+        UiFeature::SubtitleDelay,
+        UiFeature::SubtitleCodepage,
+        UiFeature::SecondarySubtitle,
+        UiFeature::SubtitleCueSeek,
+        UiFeature::PreferredLanguages,
+    ];
+
+    #[test]
+    fn p2_subtitle_helpers_are_false_by_default_and_follow_core_bits() {
+        let empty = UiCapabilitySnapshot::default();
+        assert!(!empty.supports_audio_track_selection());
+        assert!(!empty.supports_subtitle_track_selection());
+        assert!(!empty.supports_audio_subtitle_track_switching());
+        assert!(!empty.supports_external_subtitles());
+        assert!(!empty.supports_subtitle_style());
+        assert!(!empty.supports_subtitle_visibility());
+        assert!(!empty.supports_subtitle_delay());
+        assert!(!empty.supports_subtitle_codepage());
+        assert!(!empty.supports_secondary_subtitle());
+        assert!(!empty.supports_subtitle_cue_seek());
+        assert!(!empty.supports_preferred_languages());
+        assert_eq!(
+            empty.p2_subtitle_capabilities(),
+            UiP2SubtitleCapabilities::default()
+        );
+        assert!(!empty.p2_subtitle_capabilities().supports_any());
+
+        // Each predicate is true only for its matching T2 feature bit.
+        for (feature, check) in [
+            (
+                UiFeature::AudioTrackSelection,
+                (|s: &UiCapabilitySnapshot| s.supports_audio_track_selection())
+                    as fn(&UiCapabilitySnapshot) -> bool,
+            ),
+            (UiFeature::SubtitleTrackSelection, |s| {
+                s.supports_subtitle_track_selection()
+            }),
+            (UiFeature::ExternalSubtitles, |s| {
+                s.supports_external_subtitles()
+            }),
+            (UiFeature::SubtitleStyle, |s| s.supports_subtitle_style()),
+            (UiFeature::SubtitleVisibility, |s| {
+                s.supports_subtitle_visibility()
+            }),
+            (UiFeature::SubtitleDelay, |s| s.supports_subtitle_delay()),
+            (UiFeature::SubtitleCodepage, |s| {
+                s.supports_subtitle_codepage()
+            }),
+            (UiFeature::SecondarySubtitle, |s| {
+                s.supports_secondary_subtitle()
+            }),
+            (UiFeature::SubtitleCueSeek, |s| {
+                s.supports_subtitle_cue_seek()
+            }),
+            (UiFeature::PreferredLanguages, |s| {
+                s.supports_preferred_languages()
+            }),
+        ] {
+            let only = snapshot_with(&[feature]);
+            assert!(check(&only), "{feature} predicate should be true");
+            let other = snapshot_with(&[UiFeature::Screenshot]);
+            assert!(!check(&other), "{feature} predicate should be false");
+        }
+
+        let full = snapshot_with(&P2_SUBTITLE_FEATURES);
+        assert!(full.supports_audio_track_selection());
+        assert!(full.supports_subtitle_track_selection());
+        assert!(full.supports_audio_subtitle_track_switching());
+        assert!(full.supports_external_subtitles());
+        assert!(full.supports_subtitle_style());
+        assert!(full.supports_subtitle_visibility());
+        assert!(full.supports_subtitle_delay());
+        assert!(full.supports_subtitle_codepage());
+        assert!(full.supports_secondary_subtitle());
+        assert!(full.supports_subtitle_cue_seek());
+        assert!(full.supports_preferred_languages());
+        let group = full.p2_subtitle_capabilities();
+        assert_eq!(
+            group,
+            UiP2SubtitleCapabilities {
+                audio_track_selection: true,
+                subtitle_track_selection: true,
+                external_subtitles: true,
+                subtitle_style: true,
+                subtitle_visibility: true,
+                subtitle_delay: true,
+                subtitle_codepage: true,
+                secondary_subtitle: true,
+                subtitle_cue_seek: true,
+                preferred_languages: true,
+            }
+        );
+        assert!(group.supports_track_switching());
+        assert!(group.supports_discovery_and_styling());
+        assert!(group.supports_any());
+    }
+
+    #[test]
+    fn p2_subtitle_group_track_switching_and_baseline_degrade_granularly() {
+        // Audio-only track selection does not claim full A/V track switching.
+        let audio_only = snapshot_with(&[UiFeature::AudioTrackSelection]);
+        assert!(audio_only.supports_audio_track_selection());
+        assert!(!audio_only.supports_audio_subtitle_track_switching());
+        let group = audio_only.p2_subtitle_capabilities();
+        assert!(group.supports_any());
+        assert!(!group.supports_track_switching());
+        assert!(!group.supports_discovery_and_styling());
+
+        // External subtitles alone are not the full P2 baseline without style.
+        let discovery_only = snapshot_with(&[UiFeature::ExternalSubtitles]);
+        assert!(discovery_only.supports_external_subtitles());
+        assert!(!discovery_only.supports_subtitle_style());
+        assert!(
+            !discovery_only
+                .p2_subtitle_capabilities()
+                .supports_discovery_and_styling()
+        );
+
+        // Basic style alone is not the full P2 baseline without discovery.
+        let style_only = snapshot_with(&[UiFeature::SubtitleStyle]);
+        assert!(
+            !style_only
+                .p2_subtitle_capabilities()
+                .supports_discovery_and_styling()
+        );
+
+        let baseline = snapshot_with(&[
+            UiFeature::ExternalSubtitles,
+            UiFeature::SubtitleStyle,
+            UiFeature::SubtitleDelay,
+        ]);
+        let group = baseline.p2_subtitle_capabilities();
+        assert!(group.supports_discovery_and_styling());
+        assert!(group.subtitle_delay);
+        assert!(!group.subtitle_visibility);
+        assert!(!group.supports_track_switching());
+
+        let switching = snapshot_with(&[
+            UiFeature::AudioTrackSelection,
+            UiFeature::SubtitleTrackSelection,
+        ]);
+        assert!(switching.supports_audio_subtitle_track_switching());
+        assert!(
+            switching
+                .p2_subtitle_capabilities()
+                .supports_track_switching()
+        );
+    }
+
+    #[test]
+    fn p2_platform_capabilities_default_to_unsupported_and_can_be_overridden() {
+        let default = UiP2PlatformCapabilities::default();
+        assert!(!default.media_library);
+        assert!(!default.history_playlists_favorites_search);
+        assert!(!default.themes_locale);
+        assert!(!default.background_audio_mini_player);
+        assert!(!default.media_session);
+        assert!(!default.keyboard_pointer_shortcuts);
+
+        let all = UiP2PlatformCapabilities::all_supported();
+        assert!(all.media_library);
+        assert!(all.history_playlists_favorites_search);
+        assert!(all.themes_locale);
+        assert!(all.background_audio_mini_player);
+        assert!(all.media_session);
+        assert!(all.keyboard_pointer_shortcuts);
+
+        let partial = UiP2PlatformCapabilities {
+            media_library: true,
+            media_session: true,
+            ..UiP2PlatformCapabilities::default()
+        };
+        assert!(partial.media_library);
+        assert!(partial.media_session);
+        assert!(!partial.themes_locale);
+        assert!(!partial.background_audio_mini_player);
+        assert!(!partial.keyboard_pointer_shortcuts);
+    }
+
+    #[test]
+    fn p2_group_enum_has_seven_unique_groups_with_t2_mapping_only_for_subtitles() {
+        assert_eq!(UiP2Group::ALL.len(), 7);
+        let mut names = UiP2Group::ALL
+            .iter()
+            .map(|group| group.as_str())
+            .collect::<Vec<_>>();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), 7);
+        for group in UiP2Group::ALL {
+            assert_eq!(group.to_string(), group.as_str());
+            assert_eq!(
+                group.is_t2_derived(),
+                group == UiP2Group::SubtitleDiscoveryAndStyling
+            );
+        }
+        assert_eq!(UiP2Group::MediaLibrary.as_str(), "media_library");
+        assert_eq!(UiP2Group::MediaSession.as_str(), "media_session");
+    }
+
+    #[test]
+    fn p2_combined_view_reports_groups_degrades_unknowns_and_preserves_snapshot() {
+        let empty = UiCapabilitySnapshot::default();
+        let nothing = empty.p2_view(UiP2PlatformCapabilities::default());
+        assert!(nothing.supported_groups().is_empty());
+        assert_eq!(nothing.unsupported_groups(), UiP2Group::ALL.to_vec());
+        for group in UiP2Group::ALL {
+            assert!(!nothing.supports_group(group));
+        }
+        assert!(!nothing.supports_audio_subtitle_track_switching());
+        assert_eq!(
+            nothing.subtitle_capabilities(),
+            UiP2SubtitleCapabilities::default()
+        );
+
+        // All core features plus all platform flags enable every P2 group.
+        let full_snapshot = snapshot_with(&UiFeature::ALL);
+        let full = full_snapshot.p2_view(UiP2PlatformCapabilities::all_supported());
+        assert_eq!(full.supported_groups(), UiP2Group::ALL.to_vec());
+        assert!(full.unsupported_groups().is_empty());
+        for group in UiP2Group::ALL {
+            assert!(full.supports_group(group), "{group} should be supported");
+        }
+        assert!(full.supports_audio_subtitle_track_switching());
+        assert_eq!(full.snapshot, full_snapshot);
+        assert_eq!(
+            full,
+            UiP2CapabilityView::new(
+                full_snapshot.clone(),
+                UiP2PlatformCapabilities::all_supported()
+            )
+        );
+
+        // Platform flags alone never enable T2-derived subtitle support, and
+        // T2 subtitle bits never enable platform-only groups.
+        let platform_only = empty.p2_view(UiP2PlatformCapabilities::all_supported());
+        assert_eq!(
+            platform_only.supported_groups(),
+            vec![
+                UiP2Group::MediaLibrary,
+                UiP2Group::HistoryPlaylistsFavoritesSearch,
+                UiP2Group::ThemesLocale,
+                UiP2Group::BackgroundAudioMiniPlayer,
+                UiP2Group::MediaSession,
+                UiP2Group::KeyboardPointerShortcuts,
+            ]
+        );
+        assert!(!platform_only.supports_group(UiP2Group::SubtitleDiscoveryAndStyling));
+        let core_only =
+            snapshot_with(&P2_SUBTITLE_FEATURES).p2_view(UiP2PlatformCapabilities::default());
+        assert_eq!(
+            core_only.supported_groups(),
+            vec![UiP2Group::SubtitleDiscoveryAndStyling]
+        );
+        assert_eq!(
+            core_only.unsupported_groups(),
+            vec![
+                UiP2Group::MediaLibrary,
+                UiP2Group::HistoryPlaylistsFavoritesSearch,
+                UiP2Group::ThemesLocale,
+                UiP2Group::BackgroundAudioMiniPlayer,
+                UiP2Group::MediaSession,
+                UiP2Group::KeyboardPointerShortcuts,
+            ]
+        );
+
+        // Partial flags and partial core bits degrade without cross-talk.
+        let mixed =
+            snapshot_with(&[UiFeature::ExternalSubtitles]).p2_view(UiP2PlatformCapabilities {
+                themes_locale: true,
+                media_session: true,
+                ..UiP2PlatformCapabilities::default()
+            });
+        assert!(!mixed.supports_group(UiP2Group::SubtitleDiscoveryAndStyling));
+        assert!(mixed.supports_group(UiP2Group::ThemesLocale));
+        assert!(mixed.supports_group(UiP2Group::MediaSession));
+        assert!(!mixed.supports_group(UiP2Group::MediaLibrary));
+        assert!(!mixed.supports_group(UiP2Group::KeyboardPointerShortcuts));
+        assert_eq!(
+            mixed.supported_groups(),
+            vec![UiP2Group::ThemesLocale, UiP2Group::MediaSession]
+        );
+
+        // Unknown/future feature strings survive view construction unchanged.
+        let future = UiCapabilitySnapshot::from_feature_strings([
+            "subtitle_style",
+            "external_subtitles",
+            "future_p2_feature",
+        ]);
+        let future_view = future.p2_view(UiP2PlatformCapabilities::default());
+        assert_eq!(
+            future_view.snapshot.unknown_features,
+            vec!["future_p2_feature".to_string()]
+        );
+        assert!(future_view.snapshot.has_unknown_features());
+        assert!(future_view.snapshot.declares_feature("future_p2_feature"));
+        assert!(future_view.supports_group(UiP2Group::SubtitleDiscoveryAndStyling));
+        assert!(!future_view.platform.media_library);
     }
 }
