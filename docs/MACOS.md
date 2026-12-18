@@ -534,13 +534,14 @@ owner signing credentials where noted).
 - **Item 60** (Compass macOS dispatch wiring, PR #30) is **merged on `main`**;
   runtime checks below still await a Mac.
 - **Item 61** (Compass UI capability filtering and the agreed fallback for
-  unsupported persisted `hwdec` modes) remains **pending** (not on `main`).
+  unsupported persisted `hwdec` modes) is tracked in **PR #46**.
 - **Planned / deferred** marks work with no implementation on `main` yet;
   verify it only once the implementation lands.
 
 `HwDecMode::VideoToolbox` (`videotoolbox-copy` in libmpv) and the static
-`PlaybackBackend::hwdec_capabilities()` query are on `main`; Item 61 wiring
-and every macOS runtime result below remain pending.
+`PlaybackBackend::hwdec_capabilities()` query are on `main`; the Item 61 UI
+capability-filtering wiring is tracked in PR #46, and every macOS runtime
+result below remains pending.
 
 ### M1 — hardware decode and renderer runtime (owner Mac; UNVERIFIED on Linux)
 
