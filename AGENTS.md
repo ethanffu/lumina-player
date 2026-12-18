@@ -103,14 +103,18 @@ Apply instructions in descending order of priority.
 - Required CI gates on `main` span `.github/workflows/ci.yml` (format, Clippy,
   desktop-entry/AppStream validation, release version parity, workspace tests and `android-check`
   host format/check/Clippy/tests for `lumina-backend-android` and `lumina-android-bridge`),
-  `.github/workflows/cross-platform.yml` (Windows and macOS workspace compile checks; macOS
-  headless tests are still landing via open PRs) and `.github/workflows/ohos.yml` (OHOS compile
-  check and unsigned ArkTS/HAP build). Shared quality gates (cargo-deny/audit, action SHA
-  pinning, Dependabot, MSRV) are
-  being added by separate PRs; treat them as required where applicable as they land on `main`.
+  `.github/workflows/cross-platform.yml` (Windows and macOS workspace compile checks, macOS
+  headless tests, and `ios-simulator` host format/locked Clippy/tests for `lumina-backend-ios`
+  and `lumina-ios-bridge` plus an unsigned Xcode simulator build) and `.github/workflows/ohos.yml`
+  (OHOS compile check and unsigned ArkTS/HAP build). Shared quality gates (cargo-deny/audit,
+  action SHA pinning, Dependabot, MSRV) are being added by separate PRs; treat them as required
+  where applicable as they land on `main`.
 - Phase 1 mobile CI: `android-check` is present in `.github/workflows/ci.yml` (host
   format/check/Clippy/tests for `lumina-backend-android` and `lumina-android-bridge`; no release,
-  signing or artifact upload), while `ios-simulator` is still planned and Beacon-owned once added.
+  signing or artifact upload). `ios-simulator` is present in `.github/workflows/cross-platform.yml`
+  (macos-15 host format/Clippy/tests --locked for `lumina-backend-ios` and `lumina-ios-bridge`,
+  plus an unsigned `xcodebuild` simulator build with `CODE_SIGNING_ALLOWED=NO`; read-only, no
+  secrets/signing/artifact upload; simulator/device runtime and signing remain UNVERIFIED).
   The Gradle/Compose Android app build (`android/**`) is not in CI and remains UNVERIFIED.
   `.github/workflows/release-android.yml` and `.github/workflows/release-ios.yml` stay with Skiff
   and Sextant respectively and require later approval.

@@ -32,8 +32,20 @@ and concurrency cancellation. Current `main` has:
   `cargo test -p lumina-platform --locked` and `cargo test -p lumina-backend-mpv --locked`).
 - `Windows platform tests` (`windows-test` job) on `windows-latest`:
   `cargo test -p lumina-platform --tests --locked`.
+- `iOS simulator build check` (`ios-simulator` job) on `macos-15` (45-minute job timeout,
+  inherited read-only `contents: read` permissions and concurrency cancellation, no
+  secrets/signing/artifact upload, no Homebrew dependencies): host `cargo fmt --all -- --check`,
+  `cargo clippy -p lumina-backend-ios -p lumina-ios-bridge --all-targets --locked -- -D warnings`
+  and `cargo test -p lumina-backend-ios -p lumina-ios-bridge --locked`, then an unsigned
+  `xcodebuild -project ios/LuminaPlayer.xcodeproj -scheme LuminaPlayer -configuration Debug -sdk
+  iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build`
+  step (20-minute timeout). The existing `msrv` workspace check on Rust 1.100 also covers both
+  iOS crates because they are workspace members. CI verifies these host checks and the unsigned
+  simulator build only; simulator tests/runtime, device/AVFoundation behavior and signing remain
+  **UNVERIFIED**.
 
-Metal/GPU/GUI coverage on macOS and Windows runtime/device validation remain manual/unverified.
+Metal/GPU/GUI coverage on macOS, iOS simulator/device runtime and Windows runtime/device
+validation remain manual/unverified.
 `.github/workflows/ohos.yml` (approved PR #31) runs unsigned Ubuntu 24.04 OHOS jobs using
 Huawei CLT 5.1.0.840 from `repo.huaweicloud.com` (SHA256-verified; extracted tool tree cached by
 version and SHA), with no secrets or signing. The `OHOS compile check` job loops
