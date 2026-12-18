@@ -41,6 +41,45 @@ parking_lot.workspace = true
 raw-window-handle.workspace = true
 x11rb.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+raw-window-handle.workspace = true
+objc2.workspace = true
+block2.workspace = true
+objc2-foundation = { workspace = true, features = [
+    "NSAppleEventDescriptor",
+    "NSAppleEventManager",
+    "NSArray",
+    "NSBundle",
+    "NSData",
+    "NSDictionary",
+    "NSString",
+    "NSURL",
+] }
+objc2-app-kit = { workspace = true, features = [
+    "NSApplication",
+    "NSEvent",
+    "NSImage",
+    "NSMenu",
+    "NSMenuItem",
+    "NSStatusBar",
+    "NSStatusBarButton",
+    "NSStatusItem",
+    "NSWindow",
+] }
+objc2-media-player = { workspace = true, features = [
+    "MPNowPlayingInfoCenter",
+    "MPRemoteCommand",
+    "MPRemoteCommandCenter",
+    "MPRemoteCommandEvent",
+    "MPRemoteControlTypes",
+] }
+objc2-io-kit = { workspace = true, features = ["pwr_mgt"] }
+objc2-core-foundation = { workspace = true, features = [
+    "CFDictionary",
+    "CFNumber",
+    "CFString",
+] }
+
 [dev-dependencies]
 tempfile.workspace = true
 
