@@ -8,29 +8,28 @@ route A mobile expansion (Item 93, Item 95 handoff), adding Android, iOS/iPadOS,
 shared-core and multi-form HarmonyOS ownership, the Phase 1 mobile CI jobs, and
 `docs/PARITY.md` v1 (Item 105); updated 2026-12-18 (Item 113) to mark landed Android, iOS/iPadOS,
 OHOS, mobile-core, Windows and macOS paths as existing and keep only genuinely future paths
-planned.
+planned; updated 2026-12-18 (Item 5) to add active module leads Prism (shared UI,
+`crates/lumina-ui/**`) and Chord (shared `lumina-backend-mpv` core), moving those paths out of
+Compass ownership while Compass retains `lumina-core`, the `lumina-platform` façade,
+`lumina-app`, root manifests, interface contracts and icons.
 
 This document records who writes each path and the shared contracts that platform work must
 respect. Paths marked **planned** do not exist yet; they describe the agreed location for future
 platform modules or assets. Platform bots never edit gated shared paths directly: request the
-change via Helm; Compass writes shared crates, manifests, interface code and contracts, and
-Beacon writes shared CI workflows and shared documentation.
+change via Helm. Compass writes `lumina-core`, the `lumina-platform` façade, `lumina-app`, root
+manifests, shared interface contracts and icons; Prism writes shared `lumina-ui`; Chord writes the
+shared `lumina-backend-mpv` core; and Beacon writes shared CI workflows and shared documentation.
 
 ## Directory-level ownership
 
-### Compass — shared foundation (sole writer)
+### Compass — shared core, platform façade, app and contracts (sole writer)
 
 - `crates/lumina-core/**` — all shared core, including `backend.rs` (`PlaybackBackend`,
   `HwDecMode` and future capability work), `playlist.rs`/`backend.rs` path and URI helpers,
   `process.rs`, `config.rs`, storage and tests.
-- `crates/lumina-ui/**` — all shared GPUI UI, including current Linux `cfg` blocks. Platform
-  owners request UI changes via Helm/Compass.
 - `crates/lumina-platform/` shared façade: `Cargo.toml`, `src/lib.rs` (`PlatformBridge`,
   `PlatformCommand`, `PlatformError`), `src/dialog.rs`, `src/power.rs`, `src/ipc.rs` (shared
   protocol and Unix transport), and future `cfg` wiring/transport changes.
-- `crates/lumina-backend-mpv/` shared core: `Cargo.toml`, `src/lib.rs`, `src/frame.rs`,
-  `src/engine/**`, `src/thumbnail.rs`, `src/video_probe.rs`, `src/renderer_sw.rs`
-  (cross-platform software fallback).
 - `crates/lumina-app/src/main.rs` — shared startup, CLI and platform wiring; Compass adds `cfg`
   arms and `mod` declarations. Platform owners may add new modules under
   `crates/lumina-app/src/<os>.rs` or `src/platform/<os>.rs` by agreement.
@@ -39,6 +38,18 @@ Beacon writes shared CI workflows and shared documentation.
 - Root `Cargo.toml`, `Cargo.lock`, `.cargo/**`.
 - Shared interface contracts (source-level types and behavior documented below).
 - `assets/icons/**`.
+
+### Prism — UI module lead (active, owner-approved)
+
+- `crates/lumina-ui/**` — all shared GPUI UI, including controls, modals, i18n (`src/i18n.rs`),
+  theme and current Linux `cfg` blocks. Other owners request UI changes via Helm -> Prism.
+
+### Chord — media engine module lead (active, owner-approved)
+
+- `crates/lumina-backend-mpv/**` shared core: `Cargo.toml`, `src/lib.rs`, `src/frame.rs`,
+  `src/engine/**`, `src/thumbnail.rs`, `src/video_probe.rs`, `src/renderer_sw.rs`
+  (cross-platform software fallback). Shared playback-engine changes go via Helm -> Chord;
+  Anchor keeps `src/renderer_egl.rs`, `src/analysis.rs` and `tests/headless_playback.rs`.
 
 ### Beacon — CI, quality gates and shared documentation (sole writer)
 
@@ -162,12 +173,13 @@ Beacon writes shared CI workflows and shared documentation.
   remain future Keel-owned scope; place any new paths via Helm/owner approval. Existing FFI
   bridges stay with their platform owners (`lumina-android-bridge`, `lumina-ios-bridge` under
   Skiff/Sextant; `lumina-ohos-bridge` under Lantern).
-- Root `Cargo.toml`/`Cargo.lock`, workspace membership, existing shared crates
-  (`crates/lumina-core/**`, `crates/lumina-ui/**`, `crates/lumina-platform/**`,
-  `crates/lumina-backend-mpv/**`, `crates/lumina-app/**`) and existing shared interface
-  contracts remain exclusively Compass-owned.
-- Keel proposals for shared crates, manifests or contracts go via Helm -> Compass; Keel never
-  edits shared crates or root manifests directly.
+- Root `Cargo.toml`/`Cargo.lock`, workspace membership and existing shared interface contracts
+  remain Compass-owned; existing shared crates stay with their owners (`crates/lumina-core/**`,
+  `crates/lumina-platform/**` façade and `crates/lumina-app/**` with Compass, `crates/lumina-ui/**`
+  with Prism, and the shared `crates/lumina-backend-mpv/**` core with Chord).
+- Keel proposals for shared crates, manifests or contracts go via Helm to the owning lead
+  (Compass for core/platform/app/root manifests/contracts, Prism for UI, Chord for the shared
+  playback engine); Keel never edits shared crates or root manifests directly.
 
 ### Lantern — HarmonyOS phone/tablet/PC platform lead
 
@@ -182,7 +194,7 @@ Beacon writes shared CI workflows and shared documentation.
 - Still **planned**: `packaging/ohos/**`, `assets/ohos/**`, future
   `.github/workflows/release-ohos.yml` (after approval), `docs/OHOS.md`. The landed shared
   `.github/workflows/ohos.yml` compile-check workflow is Beacon-owned.
-- OHOS-only ArkTS strings first; i18n reconciliation goes through Compass later.
+- OHOS-only ArkTS strings first; i18n reconciliation goes through Helm -> Prism later.
 
 ### Package/bundle identifier root
 
@@ -190,16 +202,22 @@ Beacon writes shared CI workflows and shared documentation.
   identifier for Android, iOS and desktop packaging conventions. Exact per-platform identifiers
   follow each platform's documentation or decision.
 
-### Gated shared paths — request via Helm, written by Compass or Beacon
+### Gated shared paths — request via Helm, written by the owning shared lead or Beacon
 
 Platform bots never edit these directly:
 
-- Compass-written shared code and manifests: existing shared crates
-  (`crates/lumina-core/**`, `crates/lumina-ui/**`, `crates/lumina-platform/**`,
-  `crates/lumina-backend-mpv/**`, `crates/lumina-app/**`), root `Cargo.toml`/`Cargo.lock`,
-  workspace membership and existing shared interface contracts. New mobile-only crates and
-  mobile FFI contracts inside Keel-owned crates are Keel-owned; Keel changes touching shared
-  crates, manifests or contracts go via Helm -> Compass.
+- Compass-written core, platform, app and root manifests: `crates/lumina-core/**`, the
+  `crates/lumina-platform/**` shared façade, `crates/lumina-app/**`, root
+  `Cargo.toml`/`Cargo.lock`, workspace membership and existing shared interface contracts;
+  core/platform/app/root manifests/contracts requests go via Helm -> Compass. New mobile-only
+  crates and mobile FFI contracts inside Keel-owned crates are Keel-owned; Keel changes touching
+  shared crates, manifests or contracts go via Helm to the owning lead.
+- Prism-written shared UI: `crates/lumina-ui/**` (GPUI interface, controls, modals, i18n, theme);
+  UI requests go via Helm -> Prism.
+- Chord-written shared playback engine:
+  `crates/lumina-backend-mpv/{Cargo.toml,src/lib.rs,src/engine/**,src/frame.rs,src/renderer_sw.rs,src/thumbnail.rs,src/video_probe.rs}`;
+  shared playback-engine requests go via Helm -> Chord. Anchor keeps
+  `crates/lumina-backend-mpv/{src/renderer_egl.rs,src/analysis.rs,tests/headless_playback.rs}`.
 - Beacon-written shared CI and docs: `.github/workflows/ci.yml`, `.github/workflows/cross-platform.yml`,
   `.github/workflows/ohos.yml`, Phase 1 mobile CI (`android-check` and `android-build` in
   `ci.yml`; `ios-simulator` in `cross-platform.yml`), shared CI quality gates/configs, and shared docs
@@ -208,7 +226,6 @@ Platform bots never edit these directly:
   approval); `.github/workflows/release-ios.yml` stays with Sextant (landed gated draft on
   `main`; signing/release use requires later approval).
 - `crates/lumina-platform/{Cargo.toml,src/lib.rs,src/dialog.rs,src/power.rs,src/ipc.rs}`.
-- `crates/lumina-backend-mpv/{Cargo.toml,src/lib.rs,src/engine/**,src/frame.rs,src/renderer_sw.rs,src/thumbnail.rs,src/video_probe.rs}`.
 - `crates/lumina-app/{Cargo.toml,src/main.rs}`.
 - `assets/icons/**` (Compass-written). `.github/scripts/check-release-versions.sh` is Anchor-owned;
   cross-platform parity additions via Helm.
@@ -319,10 +336,12 @@ Platform bots never edit these directly:
 - `lumina-ui` imports these types through `lumina_backend_mpv` today:
   `video_canvas.rs:21` and `:181`, `player/mod.rs:22`, `player/probe_queue.rs:12`,
   `library_grid.rs:30`.
-- Changes to existing shared crates or shared contracts follow the ownership flow above
-  (Compass via Helm); mobile-only crate and FFI contract changes are Keel-owned. Compass
-  documents any further chosen boundaries before platform backends depend on them, and mobile
-  FFI contract definitions may live inside Keel-owned mobile-only crates.
+- Changes to existing shared crates or shared contracts follow the ownership flow above via
+  Helm to the owning lead (Compass for core/platform/app/root manifests/contracts, Prism for UI,
+  Chord for the shared playback engine); mobile-only crate and FFI contract changes are
+  Keel-owned. The owning lead documents any further chosen boundaries before platform backends
+  depend on them, and mobile FFI contract definitions may live inside Keel-owned mobile-only
+  crates.
 - Windows file-URI normalization/encoding is implemented in `crates/lumina-core/src/playlist.rs`
   and shared by `lumina-platform::source_from_arg`: drive paths encode as valid
   `file:///C:/...`, `file://localhost/...` decodes locally, and UNC paths use/decode the canonical

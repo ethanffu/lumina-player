@@ -12,16 +12,20 @@ Apply instructions in descending order of priority.
 
 ## Team Bots workflow
 
-- Single intake: owner -> Helm -> owning bot. Compass owns shared crates and existing shared
-  interface contracts, Anchor Linux, Rudder Windows, Tiller macOS, Skiff Android, Sextant
-  iOS/iPadOS, Keel mobile shared core, Lantern HarmonyOS phone/tablet/PC, and Beacon CI, quality
-  gates and shared docs. Work handed off by Helm carries the owner's authorization within the
-  handoff scope.
+- Single intake: owner -> Helm -> owning bot. Compass owns `lumina-core`, the `lumina-platform`
+  façade, `lumina-app`, root manifests and existing shared interface contracts; Prism owns shared
+  `lumina-ui` (GPUI interface, controls, modals, i18n, theme); Chord owns the shared
+  `lumina-backend-mpv` playback-engine core; Anchor Linux, Rudder Windows, Tiller macOS, Skiff
+  Android, Sextant iOS/iPadOS, Keel mobile shared core, Lantern HarmonyOS phone/tablet/PC, and
+  Beacon CI, quality gates and shared docs. Work handed off by Helm carries the owner's
+  authorization within the handoff scope.
 - Only edit paths you own per `docs/OWNERSHIP.md`; never edit shared crates, root
-  manifests/`Cargo.lock`, other OS code, or another bot's paths. Shared-layer needs go to
-  Helm -> Compass (including Keel's proposals for shared crates, manifests or contracts; Keel
-  owns new mobile-only crates and mobile FFI contracts inside them); shared CI, quality gates,
-  docs and `.agents/skills/**` go to Helm -> Beacon.
+  manifests/`Cargo.lock`, other OS code, or another bot's paths. Shared-layer needs go via Helm to
+  the owning module lead: core/platform/app/root manifests/contracts requests via Helm -> Compass
+  (including Keel's proposals for shared crates, manifests or contracts; Keel owns new mobile-only
+  crates and mobile FFI contracts inside them); UI requests via Helm -> Prism; shared
+  playback-engine requests via Helm -> Chord; shared CI, quality gates, docs and
+  `.agents/skills/**` via Helm -> Beacon.
 - One task = one branch/worktree (`new-child`) = one PR; the PR owner (worker) watches
   checks/reviews, fixes failures, and reports to its bot/Helm. No direct commits to `main`.
 - Report to Helm by Orca mail with: status, branches/worktrees, PR link, files touched, exact
@@ -32,6 +36,14 @@ Apply instructions in descending order of priority.
   1 GB)) = 12), with no per-bot cap. Helm runs a 15-minute patrol, dynamically allocates worker
   slots by workload, and notifies each bot of its allocation in the handoff. Stay within the
   current allocation, and ask Helm for more slots when backlog grows.
+
+## Review workflow
+
+- Tier 1 (single-file docs/typo/small change): Helm reviews the diff and requires green CI.
+- Tier 2 (shared crates, shared contracts, >=2 files or >100 changed lines): Helm starts a
+  read-only reviewer worker using the `code-review` skill. The reviewer posts findings on the item
+  or PR line notes, never edits code and never merges; the PR owner fixes findings and Helm
+  merges. At most 2 reviewer slots are active at once, counted in the 12-worker team-wide cap.
 
 ## Project Context
 

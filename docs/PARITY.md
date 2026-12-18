@@ -8,6 +8,7 @@ headless coverage is distinguished from device runtime verification. `docs/FEATU
 the detailed desktop feature reference, and each platform document owns its own verification
 details (`docs/ANDROID.md`, `docs/IOS.md`, `docs/WINDOWS.md`, `docs/MACOS.md`,
 `docs/TESTING.md` and `ohos/README.md` exist on `main`; `docs/OHOS.md` is still planned).
+The living verification register is maintained in [`docs/VERIFICATION.md`](VERIFICATION.md).
 
 ## Parity baseline: Linux MVP feature completeness
 
@@ -45,10 +46,13 @@ The matrix has seven columns, stated explicitly:
 - **HarmonyOS PC (2-in-1)** — Lantern. HarmonyOS phone/tablet and PC/2-in-1 are both part of
   Lantern's multi-form scope.
 
-Shared foundation work (`lumina-core`, shared `lumina-ui`, shared platform façade, shared playback
-contracts, root manifests) is Compass-owned via Helm; mobile-only crates and FFI contracts inside
-them are Keel-owned; shared CI/quality gates/shared docs are Beacon-owned. See
-[`docs/OWNERSHIP.md`](OWNERSHIP.md).
+Shared foundation work is split among active module leads via Helm: `lumina-core`, the
+`lumina-platform` façade, `lumina-app`, root manifests and shared interface contracts are
+Compass-owned; shared `lumina-ui` (GPUI interface, controls, modals, i18n, theme) is owned by
+Prism; the shared `lumina-backend-mpv` playback-engine core is owned by Chord, while Anchor keeps
+Linux EGL/headless integration (`renderer_egl`, `analysis`, `headless_playback`); mobile-only
+crates and FFI contracts inside them are Keel-owned; shared CI/quality gates/shared docs are
+Beacon-owned. See [`docs/OWNERSHIP.md`](OWNERSHIP.md).
 
 ## Tiers
 
