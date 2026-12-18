@@ -1,0 +1,35 @@
+#!/bin/sh
+# Gradle wrapper launcher for the Lumina Player Android shell.
+#
+# The binary gradle/wrapper/gradle-wrapper.jar is intentionally not fabricated
+# here. Bootstrap it once with an installed Gradle 8.13+ JDK 17 toolchain:
+#   cd android && gradle wrapper --gradle-version 8.13 --distribution-type bin
+# See android/README.md.
+
+set -e
+
+APP_HOME=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+WRAPPER_JAR="$APP_HOME/gradle/wrapper/gradle-wrapper.jar"
+WRAPPER_MAIN="org.gradle.wrapper.GradleWrapperMain"
+
+if [ ! -f "$WRAPPER_JAR" ]; then
+    echo "error: missing $WRAPPER_JAR" >&2
+    echo "Bootstrap it with Gradle 8.13+ installed: (cd \"$APP_HOME\" && gradle wrapper --gradle-version 8.13 --distribution-type bin)" >&2
+    exit 1
+fi
+
+if [ -n "${JAVA_HOME:-}" ]; then
+    JAVA_BIN="$JAVA_HOME/bin/java"
+else
+    JAVA_BIN=$(command -v java || true)
+fi
+
+if [ -z "${JAVA_BIN:-}" ] || [ ! -x "$JAVA_BIN" ]; then
+    echo "error: Java 17+ not found; set JAVA_HOME or install a JDK 17 toolchain" >&2
+    exit 1
+fi
+
+exec "$JAVA_BIN" ${JAVA_OPTS:-} ${GRADLE_OPTS:-} \
+    -Dorg.gradle.appname=gradlew \
+    -classpath "$WRAPPER_JAR" \
+    "$WRAPPER_MAIN" "$@"

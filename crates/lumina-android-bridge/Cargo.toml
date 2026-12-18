@@ -1,0 +1,28 @@
+[package]
+name = "lumina-android-bridge"
+description = "JNI cdylib exposing lumina-core playback controller and Media3/ExoPlayer contracts to the Android Kotlin shell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+test = false
+doctest = false
+bench = false
+
+[dependencies]
+lumina-core.workspace = true
+lumina-backend-android.workspace = true
+jni = "0.21.1"
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+crossbeam-channel.workspace = true
+
+[lints]
+workspace = true

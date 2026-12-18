@@ -1,0 +1,23 @@
+[package]
+name = "lumina-backend-android"
+description = "Pure-Rust Android Media3/ExoPlayer playback backend contract, DTOs and capability negotiation for Lumina Player"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+lumina-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+crossbeam-channel.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
