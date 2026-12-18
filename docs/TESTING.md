@@ -7,10 +7,27 @@ cargo test --workspace --locked
 cargo build --release --locked
 ```
 
-`.github/workflows/ci.yml` installs `rustfmt` + `clippy` and runs formatting, Clippy and the
-workspace tests on Ubuntu 24.04 for pushes to `main` and pull requests.
+`.github/workflows/ci.yml` installs `rustfmt` + `clippy` and runs formatting, Clippy,
+desktop-entry and AppStream validation, release-version parity and the workspace tests on Ubuntu
+24.04 for pushes to `main` and pull requests (45-minute job timeout, read-only `contents: read`
+permissions).
+`.github/workflows/cross-platform.yml` runs `Cross-platform compile` with read-only permissions
+and concurrency cancellation: current `main` runs compile checks only, a Windows `windows-latest`
+compile check and a macOS `macos-15` compile check (both `cargo check --workspace --all-targets
+--locked`). Extending the macOS job with headless software-renderer tests (`LUMINA_RENDERER=sw`,
+`cargo test -p lumina-platform --locked` and `cargo test -p lumina-backend-mpv --locked`) with
+Homebrew `mpv`/`ffmpeg` installed is approved and pending PR #32. Metal/GPU/GUI coverage on macOS
+remains manual.
+`.github/workflows/ohos.yml` (approved PR #31) runs an unsigned Ubuntu 24.04 OHOS compile check for
+`aarch64-unknown-linux-ohos` using Huawei CLT 5.1.0.840 from `repo.huaweicloud.com`
+(SHA256-verified; extracted tool tree cached by version and SHA). It uses no secrets or signing,
+currently compiles `lumina-core` only, and has an extensible `CRATES` list for future OHOS crates;
+HAP packaging is deferred.
 `.github/workflows/release-linux.yml` runs the same formatting and Clippy gates before building
 release artifacts when triggered by a `v*` tag or manual dispatch.
+Planned/in-progress quality gates (owner-approved C3, added by separate PRs): action SHA pinning,
+Dependabot configuration, cargo-deny audit (`deny.toml`; advisories/bans/sources) and an MSRV
+(Rust 1.95) job.
 
 - `lumina-core`: unit tests covering state machine, auto-advance, resume boundaries, storage
   upserts, queue persistence, schema migrations from v1 through v12, watch-time
