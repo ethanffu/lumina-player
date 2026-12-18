@@ -187,7 +187,15 @@ fn init_dispatch_poll_snapshot_host_event_and_shutdown_roundtrip() {
             .any(|event| event["event"] == "playlist_changed")
     );
 
-    let expected_path = Value::String(media_path.to_string_lossy().into_owned());
+    // Production canonicalizes existing local files before storing them
+    // (the tempdir may sit behind a symlink, e.g. /var -> /private/var on
+    // macOS), so mirror that runtime result here.
+    let expected_path = Value::String(
+        std::fs::canonicalize(&media_path)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
+    );
     let ops = unsafe { take_json(lumina_ios_poll_ops()) };
     let ops_array = ops.as_array().expect("poll_ops returns an array");
     assert_eq!(ops_array.len(), 1);
