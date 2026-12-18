@@ -324,3 +324,125 @@ fn balloon_title_and_body_truncate_to_win32_buffer_limits() {
         assert_eq!(*pair, [0xD83D, 0xDE00]);
     }
 }
+
+#[test]
+fn p1_tray_actions_and_icon_lifecycle_drive_runtime_updates() {
+    use tray_logic::{TrayAction, TrayIconOperation, TrayState, decide_icon_operation};
+
+    // Every tray action has a distinct menu id and its dynamic label follows
+    // both window visibility and playback state.
+    let actions = [
+        TrayAction::ShowHide,
+        TrayAction::PlayPause,
+        TrayAction::Next,
+        TrayAction::Previous,
+        TrayAction::Quit,
+    ];
+    let ids: Vec<u32> = actions.iter().map(|action| action.menu_id()).collect();
+    let mut unique = ids.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), actions.len());
+
+    let mut state = TrayState::default();
+    assert_eq!(state.action_label(TrayAction::ShowHide), "Hide");
+    assert_eq!(state.action_label(TrayAction::PlayPause), "Play");
+    state.playing = true;
+    state.visible = false;
+    assert_eq!(state.action_label(TrayAction::ShowHide), "Show");
+    assert_eq!(state.action_label(TrayAction::PlayPause), "Pause");
+
+    // Runtime state transitions: add on first update, modify only when the
+    // tooltip changes, ignore menu-only changes, delete when the service stops,
+    // and re-add after an Explorer restart.
+    let initial = TrayState::default();
+    assert_eq!(
+        decide_icon_operation(None, Some(&initial)),
+        TrayIconOperation::Add
+    );
+    let mut playing = initial.clone();
+    playing.playing = true;
+    assert_eq!(
+        decide_icon_operation(Some(&initial), Some(&playing)),
+        TrayIconOperation::None
+    );
+    let mut with_track = playing.clone();
+    with_track.tooltip_title = "New Track".into();
+    with_track.tooltip_description = "Artist".into();
+    assert_eq!(
+        decide_icon_operation(Some(&playing), Some(&with_track)),
+        TrayIconOperation::Modify
+    );
+    assert_eq!(
+        decide_icon_operation(Some(&with_track), Some(&with_track)),
+        TrayIconOperation::None
+    );
+    assert_eq!(
+        decide_icon_operation(Some(&with_track), None),
+        TrayIconOperation::Delete
+    );
+    assert_eq!(
+        decide_icon_operation(None, Some(&with_track)),
+        TrayIconOperation::Add
+    );
+}
+
+#[test]
+fn p1_tooltips_and_notifications_handle_localized_and_long_track_metadata() {
+    let zh = tray_logic::TrayLabels {
+        tooltip_title: "流明播放器".into(),
+        tooltip_description: "媒体播放器".into(),
+        ..tray_logic::TrayLabels::default()
+    };
+    let (title, description) =
+        tray_logic::tooltip_fields(" 歌曲 ", Some(" 歌手 "), Some("专辑"), &zh);
+    assert_eq!(
+        (title.as_str(), description.as_str()),
+        ("歌曲", "歌手 · 专辑")
+    );
+    let state = tray_logic::TrayState {
+        tooltip_title: "歌曲".into(),
+        tooltip_description: "歌手 · 专辑".into(),
+        labels: zh,
+        ..tray_logic::TrayState::default()
+    };
+    let tooltip = tray_logic::tooltip_wide(&state);
+    assert_eq!(*tooltip.last().unwrap(), 0);
+    assert!(tooltip.len() <= tray_logic::TOOLTIP_BUFFER_LEN);
+    assert_eq!(
+        String::from_utf16_lossy(&tooltip[..tooltip.len() - 1]),
+        "歌曲\n歌手 · 专辑"
+    );
+
+    let payload = notify_logic::format_track_notification_with_fallback(
+        " 歌曲 ",
+        Some("歌手"),
+        Some("专辑"),
+        "正在播放",
+        Some(r"C:\Music\cover.jpg"),
+    );
+    assert_eq!(payload.summary, "歌曲");
+    assert_eq!(payload.body, "歌手 · 专辑");
+    assert_eq!(payload.image_path.as_deref(), Some(r"C:\Music\cover.jpg"));
+    let title_wide = notify_logic::balloon_title_wide(&payload);
+    let body_wide = notify_logic::balloon_body_wide(&payload);
+    assert_eq!(*title_wide.last().unwrap(), 0);
+    assert_eq!(*body_wide.last().unwrap(), 0);
+    assert_eq!(
+        String::from_utf16_lossy(&title_wide[..title_wide.len() - 1]),
+        "歌曲"
+    );
+    assert_eq!(
+        String::from_utf16_lossy(&body_wide[..body_wide.len() - 1]),
+        "歌手 · 专辑"
+    );
+
+    // Embedded NULs are stripped from balloon text so notifications cannot
+    // terminate early.
+    let nul = notify_logic::format_track_notification("A\0B", None, None);
+    let nul_wide = notify_logic::balloon_title_wide(&nul);
+    assert_eq!(
+        String::from_utf16_lossy(&nul_wide[..nul_wide.len() - 1]),
+        "AB"
+    );
+}

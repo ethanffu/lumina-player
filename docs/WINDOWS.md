@@ -1,27 +1,31 @@
 # Windows platform
 
 Status: **Phase 4 Windows pilot — platform modules merged and wired into the app; unsigned
-Windows packaging/release skeleton added; Windows runtime/device validation pending (2026-12-18,
-main `16b31c2`).** Since the foundation landed,
-`main` has merged the cross-platform compile checks (PR #14), the packaging/assets foundation
-(PR #16), Windows resource embedding, file-URI normalization and Job Object process-tree
-termination (PR #22), the W3 named-pipe IPC transport (PR #24), its crate wiring and Windows
-integration tests (PR #25, #29), the power/inhibit/always-on-top modules (PR #34), the library
-watcher (PR #35), tray and balloon notifications (PR #40), Windows target dependencies (PR #41,
-#56), SMTC media controls (PR #44), the `PlatformBridge`/app wiring (PR #60), and the
-`windows-test` CI job (PR #63).
+Windows packaging/release skeleton merged in PR #78; Windows P1 manual verification checklist
+added; Windows runtime/device validation pending (2026-12-18, main `4143662`).** Since the
+foundation landed, `main` has merged the cross-platform compile checks (PR #14), the
+packaging/assets foundation (PR #16), Windows resource embedding, file-URI normalization and Job
+Object process-tree termination (PR #22), the W3 named-pipe IPC transport (PR #24), its crate
+wiring and Windows integration tests (PR #25, #29), the power/inhibit/always-on-top modules
+(PR #34), the library watcher (PR #35), tray and balloon notifications (PR #40), Windows target
+dependencies (PR #41, #56), SMTC media controls (PR #44), the `PlatformBridge`/app wiring
+(PR #60), the `windows-test` CI job (PR #63), and the unsigned Windows packaging/release skeleton
+(PR #78).
 
 Automated verification covers compilation on a hosted Windows runner, the Linux pure-logic test
 suites, and the hosted Windows integration tests. **All Windows runtime/device behavior, libmpv
-build/link, resource rendering, packaging/NSIS/MSI installation, the release-workflow build job
-and release/signing steps remain UNVERIFIED on a real Windows 10/11 device.** The Windows
-release workflow (`.github/workflows/release-windows.yml`) is an unsigned skeleton gated to
-`workflow_dispatch` and `v*` tag pushes; it uploads unsigned workflow artifacts only and does not
-create or update a GitHub Release. Signing, certificate/store publishing and winget are deferred;
-SMTC artwork (`Storage_Streams`) is deferred. This PR changes `docs/WINDOWS.md`,
-`packaging/windows/**`, `assets/windows/**` (including removing the duplicate manifest resource
-from `lumina-player.rc` and the unused draft `lumina-player.manifest`) and adds
-`.github/workflows/release-windows.yml`.
+build/link on a device, resource rendering, packaging/NSIS/MSI installation, the
+`workflow_dispatch`/`v*`-triggered release workflow and release/signing steps remain UNVERIFIED on
+a real Windows 10/11 device.** The Windows release workflow
+(`.github/workflows/release-windows.yml`) is an unsigned skeleton gated to `workflow_dispatch`
+and `v*` tag pushes; it uploads unsigned workflow artifacts only and does not create or update a
+GitHub Release. Signing, certificate/store publishing and winget are deferred; SMTC artwork
+(`Storage_Streams`) and re-adding the draft manifest's `longPathAware`/UTF-8
+`activeCodePage`/root `assemblyIdentity` settings via a single upstream-compatible manifest remain
+deferred/open items. This P1-acceptance PR updates `docs/WINDOWS.md` (P1 manual verification
+checklist and manifest open item) and adds Windows-owned pure-logic acceptance tests under
+`crates/lumina-platform/tests/windows_*.rs`; it does not change production code, packaging
+assets, workflows or shared crates.
 
 ## Merged work map
 
@@ -40,6 +44,7 @@ from `lumina-player.rc` and the unused draft `lumina-player.manifest`) and adds
 | #44 | SMTC media-controls provider and pure logic. |
 | #60 | `PlatformBridge` and `lumina-app` wiring for IPC, watcher, power, idle inhibit, always-on-top, tray, notifications and SMTC `attach_window`. |
 | #63 | `windows-test` job (`Windows platform tests`, `cargo test -p lumina-platform --tests --locked` on `windows-latest`). |
+| #78 | Unsigned Windows packaging/release skeleton: portable zip + NSIS + WiX MSI, `check-version-parity.sh`, `provision-libmpv.ps1`, `release-windows.yml`; removed the duplicate `RT_MANIFEST` resource and unused draft manifest; hosted `windows-latest` build/packaging validation passed. |
 
 ## Current Windows state (verified from the Linux checkout)
 
@@ -60,9 +65,9 @@ from `lumina-player.rc` and the unused draft `lumina-player.manifest`) and adds
   gate compiles or links Windows-only native code.
 - **Packaging/assets:** `assets/windows/**` (`.rc`, `.ico`, icon generator) and
   `packaging/windows/**` (portable stage script, NSIS template, provisioning docs) are merged
-  from PR #16. The unsigned release skeleton extends them with the NSIS script, WiX v4/v5 MSI
-  source + `build-msi.sh`, `check-version-parity.sh` and `provision-libmpv.ps1`, and adds
-  `.github/workflows/release-windows.yml`. Resource embedding is wired in
+  from PR #16. The unsigned release skeleton merged in PR #78 extends them with the NSIS script,
+  WiX v4/v5 MSI source + `build-msi.sh`, `check-version-parity.sh`, `provision-libmpv.ps1`, and
+  adds `.github/workflows/release-windows.yml`. Resource embedding is wired in
   `crates/lumina-app/build.rs` (PR #22); on the hosted `windows-latest` runner in PR #78 the
   resource script compiled and linked without the duplicate manifest error, but rendered
   resource/manifest inspection and installer/portable/zip/MSI behavior on a real Windows 10/11
@@ -136,6 +141,16 @@ from `lumina-player.rc` and the unused draft `lumina-player.manifest`) and adds
   Windows 10 `supportedOS`, PerMonitorV2, `SegmentHeap`, Common-Controls v6), so the earlier draft's
   `longPathAware`/UTF-8 `activeCodePage`/root `assemblyIdentity` settings are not embedded unless
   GPUI's manifest is customized upstream.
+  - **Open item — re-add manifest settings via an upstream-compatible single manifest:** the
+    draft manifest removed in PR #78 carried `longPathAware` (`true`), `activeCodePage` (`UTF-8`)
+    and a root `assemblyIdentity` (alongside the GPUI-supplied manifest entries). These settings
+    remain absent on `main`; they must be re-added later through a single-manifest mechanism
+    compatible with upstream (for example customizing GPUI's manifest, or another single-manifest
+    approach), **not** by re-embedding an `RT_MANIFEST` resource in
+    `assets/windows/lumina-player.rc`. Lumina's `.rc` embeds only icon/`VERSIONINFO`; a second
+    manifest resource causes duplicate `MANIFEST` link failures (`CVTRES` `CVT1100` / `LNK1123`).
+    Until then, long-path (>260 characters) behavior, UTF-8 active code page assumptions and any
+    explicit assembly identity remain unverified on Windows 10/11 devices.
 - **Shared Windows fixes merged in PR #22:** `lumina-core/src/playlist.rs` encodes drive paths
   as `file:///C:/...` and UNC paths as `file:////server/share/...`, decodes
   `file:///C:/...`, `file://localhost/C:/...`, UNC/verbatim forms and normalizes separators;
@@ -407,7 +422,7 @@ this docs PR edits only that file.
 - [x] Draft packaging/assets checks (PR #16): shell syntax for `stage-windows-portable.sh` and
   `generate-icon.sh`, XML well-formedness of the WiX manifest/source, icon container/frame checks
   and synthetic-PE smoke stage test (no downloads/signing).
-- [x] Unsigned packaging/release-skeleton Linux checks (this PR): `bash -n` for
+- [x] Unsigned packaging/release-skeleton Linux checks (PR #78): `bash -n` for
   `stage-windows-portable.sh`, `build-msi.sh`, `check-version-parity.sh` and `generate-icon.sh`;
   YAML parse of `.github/workflows/release-windows.yml`; XML parse of `lumina-player.wxs`;
   `packaging/windows/check-version-parity.sh` (Cargo/`.rc`/tag); preflight guard rejecting any
@@ -420,11 +435,28 @@ this docs PR edits only that file.
 - [x] Repository gates: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --
   -D warnings`, workspace tests on Linux (`Format, lint and test`) and `cargo-deny` (advisories,
   bans, sources) on PRs.
-- [x] Repo-scope checks for this PR: `git diff --name-only origin/main...HEAD` shows only
+- [x] Repo-scope checks for PR #78: `git diff --name-only origin/main...HEAD` shows only
   `packaging/windows/**`, `assets/windows/**` (including the duplicate-manifest fix in
   `lumina-player.rc` and deletion of the draft `lumina-player.manifest`),
   `.github/workflows/release-windows.yml` and `docs/WINDOWS.md`; `git diff --check` clean;
   relative links in this file resolve; no Rust files or root manifests/lockfile changed.
+- [x] Windows P1 acceptance pure-logic tests (this PR) added to the Linux-runnable Windows test
+  suites: `windows_named_pipe_ipc.rs` (forward matrix for local/Unicode/UNC/URL paths and
+  enqueue/Play Now requests, launch-flag rejection parity, pipe identity override/length boundary
+  and pipe-path validation), `windows_watcher_logic.rs` (per-root debounce batching across nested
+  roots, rescan, structural events and separator/case-insensitive path normalization),
+  `windows_tray_notify_logic.rs` (tray menu id/icon add-modify-delete lifecycle and localized
+  tooltip/balloon UTF-16 handling), `windows_smtc_logic.rs` (play/pause/seek/track-switch change
+  detection, all control mappings and metadata/timeline sanitization) and
+  `windows_power_inhibit_logic.rs` (playback inhibit/shutdown lifecycle and fullscreen/topmost
+  style-bit preservation). These run on Linux and in the hosted Windows `Windows platform tests`
+  job; they do not execute Win32/GPUI UI or device runtime behavior.
+- [x] W2 P1-acceptance repo-scope checks (this PR): `git diff --name-only origin/main...HEAD`
+  shows only `docs/WINDOWS.md` and `crates/lumina-platform/tests/windows_named_pipe_ipc.rs`,
+  `windows_power_inhibit_logic.rs`, `windows_smtc_logic.rs`, `windows_tray_notify_logic.rs`,
+  `windows_watcher_logic.rs`; no production code, shared crates, root manifests/lockfile,
+  `assets/windows/**`, `packaging/windows/**` or workflow files changed; `git diff --check` clean;
+  relative links in this file resolve; workflow YAML unchanged (re-parsed for validation).
 
 ### Windows runner/device-only (hosted-runner build/packaging ran on PR #78; device/runtime NOT yet run — treat as UNVERIFIED)
 
@@ -509,6 +541,273 @@ this docs PR edits only that file.
       (`detect_subtitle_font` currently returns the preferred font on non-Linux), audio
       visualizer (non-Unix `AnalysisControl` no-op stub), `rfd` file dialogs on Windows.
 
+## Windows P1 manual verification checklist
+
+Status: **UNVERIFIED on Windows 10/11 devices.** This checklist covers the P1 user-facing flows
+for the merged Windows pilot at the test commit. It extends — and does not duplicate — the
+build/link/resource, named-pipe, module-wiring and packaging checklist above; use those items for
+module-level diagnostics and raw artifact checks. Every device item below must stay unchecked until
+a person executes it on a real Windows 10/11 x64 host/device and records the evidence.
+
+### What CI already covers vs what needs a real Windows host/device
+
+- **Verified in hosted CI / Linux checks (not device UI validation):** workspace format, Clippy and
+  tests (`Format, lint and test`); `Windows compile check` (`cargo check --workspace --all-targets
+  --locked` on `windows-latest`); `Windows platform tests` (`cargo test -p lumina-platform --tests
+  --locked` on `windows-latest`, covering the Windows-only named-pipe integration suite and all
+  Linux-runnable pure-logic suites, including the P1 acceptance logic tests added in this PR for IPC
+  forwarding/pipe naming, watcher debounce/path mapping, tray/notification formatting and lifecycle,
+  SMTC change detection/button mapping and inhibit/topmost state); and the hosted `windows-latest`
+  release-windows packaging job on PR #78 (unsigned portable zip/NSIS/MSI build, artifact
+  layout/magic/`SHA256SUMS` checks and artifact upload). Linux checks do not execute Win32/GPUI
+  UI code.
+- **Requires a real Windows 10/11 x64 host/device (all items below UNVERIFIED):** native `rfd`
+  file dialogs, GPUI windowing/fullscreen/focus/DPI and window-size persistence, libmpv playback
+  through the software renderer + `hwdec=auto-safe`, audio/subtitle track switching, the Settings
+  UI and `config.toml`/SQLite persistence across process restart, playlist UI/queue restore,
+  tray/menu/balloon/SMTC/media keys, library watcher notifications, and packaged portable/NSIS/MSI
+  runtime/install behavior. Record the Windows build (`winver`/`systeminfo`), session type (local
+  console or RDP), x64 host, test commit SHA, artifact SHA-256, exact steps and observed result for
+  every run.
+
+### Shared prerequisites
+
+- A real Windows 10/11 x64 device with an interactive desktop session (not headless CI), with the
+  exact Windows build recorded.
+- Test media: at least one local video with audio, a local video with at least two audio tracks and
+  at least two selectable subtitle tracks (or a sidecar `.srt`/`.ass` beside it), a folder with
+  several media files, and a file/path with spaces or non-ASCII characters (plus a long path/UNC
+  path if testing Windows path handling).
+- A reachable direct URL for Open URL (for example an HTTP(S) media/HLS/RTSP test stream on a
+  controlled host) and, for optional checks, `ffmpeg.exe`/`yt-dlp.exe` available on `PATH` or
+  configured explicitly (see [`packaging/windows/external-tools.md`](../packaging/windows/external-tools.md)).
+- An artifact or source build traceable to the recorded commit SHA, following
+  [`packaging/windows/README.md`](../packaging/windows/README.md) for manual builds or the
+  `lumina-player-windows-x64-unsigned` workflow artifact for packaged runs.
+- Back up/clear `%APPDATA%\lumina-player\config.toml` and `library.db` (or use
+  `LUMINA_CONFIG_DIR`/`LUMINA_DATA_DIR` overrides) before persistence tests. Confirm `%APPDATA%`
+  resolution on the device and whether `LUMINA_NO_IPC`/`LUMINA_PIPE` are unset unless a specific
+  diagnostic calls for them.
+- Capture evidence per item: Windows build + session, commit SHA, artifact SHA-256, screenshots or
+  a short screen recording, relevant `%APPDATA%\lumina-player\config.toml` contents (redact
+  credentials such as API keys/proxy auth) and `RUST_LOG=info` console output for debug builds where
+  available, with exact timestamps and any deviation. Pass criteria: expected result matches with no
+  crash, hang, missing-DLL dialog, duplicate instance, stuck child process or unexplained
+  non-fatal error.
+
+### 1. Open local file
+
+- [ ] **Status: UNVERIFIED on Windows 10/11 device.**
+- **Prerequisites:** local media file(s), a folder with media, and a path containing spaces or
+  non-ASCII characters; confirm `rfd` native dialogs work in the recorded session.
+- **Steps:** launch `lumina-player.exe`; from the welcome shelf click `Open File`, or press
+  `Ctrl+O`, or open the sidebar with `L` → Playlist tab → `Open File`; select one local file;
+  repeat selecting multiple files; use `Open Folder`; drag and drop media onto the window; run
+  `lumina-player.exe "C:\path\with spaces\clip.mp4"` from a terminal; launch a second instance
+  with another file to exercise single-instance forwarding; also try a missing or unsupported file.
+- **Expected result:** the native file dialog opens with the current-locale title and media/all-file
+  filters; the chosen media starts playing and appears in the Playlist tab; a single local file
+  expands to sibling media in the same folder per controller behavior, while multi-file selection,
+  drag-and-drop and CLI paths expand explicit sources without unrelated siblings and deduplicate
+  duplicates; paths with spaces/non-ASCII work; the second launch forwards to the primary instance
+  and raises/focuses it (`--enqueue` appends rather than replaces and respects the existing
+  launch-flag rejection); a missing/unsupported path shows an OSD error (`File not found`,
+  `Unsupported media file`, etc.) without changing state or crashing.
+- **Evidence/notes capture:** dialog and playlist screenshots, playlist row titles/count, play state
+  (video frame/audio), OSD text, debug log lines and exact input paths; note any dialog focus,
+  elevation or shell-extension issues under the recorded session.
+
+### 2. Open URL
+
+- [ ] **Status: UNVERIFIED on Windows 10/11 device.**
+- **Prerequisites:** network access and a reachable direct stream URL (for example
+  `https://.../vod.mp4`, HLS `.m3u8`, or an `rtsp://`/`rtmp://` test source); optional `yt-dlp.exe`
+  for playlist resolution/quality checks; record proxy/firewall conditions.
+- **Steps:** launch the app; open the URL modal with `Ctrl+U`, the sidebar Playlist → `Open URL`
+  button, the welcome shelf `Open URL`, or the right-click stage context menu; inspect the modal
+  (title `Open URL`, subtitle `Play a network stream or URL`, hint, stream-quality choices,
+  `Cancel`/`Enqueue`/`Play Now`, and `Resolve Playlist (yt-dlp)`/`Resolve & Enqueue (yt-dlp)`);
+  enter a direct URL and press Enter or click `Play Now`; repeat with `Enqueue` while something is
+  playing; submit an empty and a malformed/whitespace-containing URL; with `yt-dlp.exe` present
+  select a quality, confirm once and cancel once, then exercise `Resolve Playlist` on a playlist URL
+  (and edit the URL/close the modal while resolving if feasible); with `yt-dlp.exe` absent confirm
+  the status line and disabled/failed resolve path.
+- **Expected result:** a valid direct URL closes the modal, plays immediately with `Play Now`
+  (replacing the queue) or appends without interrupting current playback/start-when-idle with
+  `Enqueue`; the item appears in the Playlist tab; invalid/empty URLs produce the OSD validation
+  message and leave the queue unchanged; quality choice is drafted in the modal and only persisted
+  to `[network] ytdl_quality` on confirm (cancel discards it); the modal shows the detected yt-dlp
+  path or `yt-dlp not found`; resolve buttons are disabled without yt-dlp or an empty URL, resolved
+  items load/enqueue as expected, and stale resolver results are discarded after URL edits/close.
+- **Evidence/notes capture:** URL string, modal and Playlist screenshots, OSD text, `[network]`
+  `config.toml` diff (`ytdl_quality`, `ytdl_enabled`, `ytdl_path`) and logs; note network/proxy/TLS
+  or codec constraints separately from app defects.
+
+### 3. Playback controls (play/pause/seek/volume)
+
+- [ ] **Status: UNVERIFIED on Windows 10/11 device.**
+- **Prerequisites:** a local video with audio long enough for multiple seeks; playable output
+  device; note the renderer/hwdec mode shown by startup logs or the `I` diagnostics overlay.
+- **Steps:** open the video; press `Space` to pause and resume; with playback active press
+  `Left`/`Right` (±5 s) and `Shift+Left`/`Shift+Right` (±30 s); click and drag the seek bar; press
+  `Up`/`Down` and use the mouse wheel for volume (±5% per step); press `M` to mute/unmute; repeat
+  near the start/end of the file to check clamping; single-click the stage to toggle playback and
+  double-click the stage to toggle fullscreen without toggling playback; confirm controls auto-hide
+  and reappear on mouse activity; optionally exercise `Home`? (use documented keys only) and the
+  Playback/Skip menus.
+- **Expected result:** `Space` toggles playing/paused (starting from idle when a queue item is
+  loaded) with no audio/video freeze; relative seek moves by the documented step and shows the
+  relative-seek OSD (for example `Seek +5s (0:15)` / localized equivalent), clamps at file bounds,
+  and updates the seek bar/position; volume changes by 5% steps with `Volume NN%` OSD and clamps at
+  the configured range, mute toggles with `Muted`/`Unmuted` OSD; mouse wheel and seek bar dragging
+  behave consistently; A/V stays synchronized via the software renderer and no hang or leak occurs
+  during rapid seeks.
+- **Evidence/notes capture:** before/after position and volume values, OSD screenshots, renderer/
+  `hwdec` mode, audio-device output, and any repeated-seek/memory observations; record Windows
+  media/ETW or app logs for playback failures.
+
+### 4. Audio and subtitle track selection
+
+- [ ] **Status: UNVERIFIED on Windows 10/11 device.**
+- **Prerequisites:** a video with at least two audio tracks and embedded subtitle tracks (plus an
+  external `.srt`/`.ass` file for dialog loading); note which streams are default/auto-selected and
+  test both English and non-English metadata/track names.
+- **Steps:** open the media and wait for the track list to populate; press `A` repeatedly and
+  observe audio changes/OSD; press `V` repeatedly for primary subtitles (Off → tracks) and
+  `Shift+V` for secondary subtitles; open the subtitles/audio HUD menus (or stage right-click
+  context menu) and confirm the listed track names and selection state; select a primary then a
+  secondary track that was primary (and vice versa); use `U` to toggle subtitle visibility; use the
+  Subtitles menu → `Load External Subtitle` to attach the sidecar file and cycle through it; try a
+  subtitle file with non-UTF-8 encoding/codepage or an unsupported/missing path; if configured,
+  check preferred-language selection on a media with matching language tags.
+- **Expected result:** track lists populate after load and display localized track labels; `A`
+  cycles `Off → each audio track → Off` and actually switches the audible stream; `V` cycles primary
+  subtitles skipping the active secondary, `Shift+V` cycles secondary skipping the active primary,
+  and selecting the same track for the other role clears the duplicate role rather than rendering
+  it twice; explicit menu selection matches shortcut behavior; `U` hides/shows subtitles; external
+  subtitle loads, appears in the track list and can be selected/cycled; invalid files or missing
+  cues produce clear non-fatal OSD feedback; codepage/font rendering is observed and any fallback
+  issue recorded (non-Linux subtitle font probing remains platform-limited).
+- **Evidence/notes capture:** media stream summary (e.g. `ffprobe`/mpv track list), screenshots of
+  track menus/OSD and rendered subtitles, observed audio language, external subtitle path/encoding,
+  and logs around track/encoding errors.
+
+### 5. Settings persistence across restart
+
+- [ ] **Status: UNVERIFIED on Windows 10/11 device.**
+- **Prerequisites:** writable `%APPDATA%\lumina-player\` (or explicit `LUMINA_CONFIG_DIR` /
+  `LUMINA_DATA_DIR`), clean/backed-up `config.toml` and `library.db`; know the exact config file path
+  from the app/logs before editing.
+- **Steps:** launch the app and record current window size, theme/locale, volume/speed and an
+  existing setting; press `Ctrl+,` to open `Settings` (title `Settings`, subtitle `Preferences are
+  saved to config.toml`, tabs Playback/Video/Audio/Subtitles/Network/Appearance/Shortcuts/Stats,
+  footer `Reset Defaults`/`Cancel`/`Save & Apply`); change several observable values across tabs
+  (for example Playback volume/speed/repeat, Subtitles auto-load/font size/style, Appearance
+  theme/language/accent, Shortcuts keybinding, Network quality), then click `Cancel` and confirm no
+  change was applied/persisted; reopen, make changes including an invalid/duplicate shortcut and
+  click `Save & Apply` to confirm validation blocks saving with OSD and stays on the Shortcuts tab;
+  fix it and save, confirm live application (theme/locale/keymap/volume/speed/subtitles) and inspect
+  `config.toml`; resize the window to a non-fullscreen size; quit with `Ctrl+Q` (or close/tray exit);
+  relaunch the same artifact and verify all persisted settings and window size; (optional) test a
+  malformed config file is not overwritten on load and a clean config is recreated on save.
+- **Expected result:** unsaved modal drafts are not applied on Cancel; `Save & Apply` validates the
+  full config first and either persists it to `%APPDATA%\lumina-player\config.toml` and applies
+  live settings (including locale/theme/keymap and playback commands) or shows `Failed to save
+  settings: ...` without closing; `config.toml` contains the changed fields and valid values;
+  `Ctrl+Q` shuts down cleanly, saves window size when not fullscreen, persists config/queue/position,
+  and exits without leftover processes; restart restores the settings and clamped window size
+  (720–3840 × 440–2160) and restores the saved queue without auto-playing. Note whether a corrupt
+  config loads defaults without overwriting the existing file.
+- **Evidence/notes capture:** before/after `config.toml` snippets (redact secrets such as
+  OpenSubtitles keys, proxy credentials and custom headers), Settings screenshots, window bounds
+  before/after restart, exit/relaunch timestamps, `library.db` presence and logs for save failures.
+
+### 6. Fullscreen
+
+- [ ] **Status: UNVERIFIED on Windows 10/11 device.**
+- **Prerequisites:** any local video/audio in a normal windowed size; note window bounds and
+  whether menus/sidebar/modal are open; test on the recorded display/DPI configuration.
+- **Steps:** open media in windowed mode; press `F`, double-click the video stage, and use the
+  title-bar/context-menu fullscreen entry; while fullscreen, move the mouse and let the HUD/title
+  bar auto-hide, then press `Esc`; repeat while a popup menu, sidebar, stats overlay or modal is
+  open to check `Esc` precedence; exit fullscreen and verify window bounds/decorations/resize handles
+  are restored; optionally toggle always-on-top (`T`) before/after fullscreen and check `Esc`/`Alt+Tab`
+  behavior; test multi-monitor/DPI scaling if available.
+- **Expected result:** `F` and title-bar/context-menu actions toggle fullscreen, and double-clicking
+  the stage toggles fullscreen without toggling playback; the window covers the current display with
+  no stale windowed resize handles; HUD/title-bar visibility/auto-hide behaves per appearance
+  settings; `Esc` closes an open context/open popup menu first, otherwise exits fullscreen (and then
+  remaining sidebar/modal/mini-player/stats state on subsequent presses); exiting restores the
+  previous windowed bounds/decorations; window size is not overwritten while fullscreen and the last
+  non-fullscreen size persists on shutdown; focus/DPI/alt-tab and media playback continue without
+  crash or stuck input capture.
+- **Evidence/notes capture:** window bounds before/fullscreen/after screenshots, monitor/DPI info,
+  observed `Esc` sequence, always-on-top OSD (`Always on top: on/off`), and any regression in the
+  existing always-on-top checklist item above.
+
+### 7. Playlist behavior
+
+- [ ] **Status: UNVERIFIED on Windows 10/11 device.**
+- **Prerequisites:** a folder with at least 3–4 media files; a clean or known `library.db`; sidecar
+  `.m3u` file for import/export testing; note current queue before launch.
+- **Steps:** launch and open the sidebar with `L` (tabs Playlist/Library/Favorites/Saved/History/
+  Transcript; default Playlist); open a folder or multiple files; click a row to play it and use
+  `N`/`P` for next/previous; cycle the repeat control and observe OSD/icon; sort with `A–Z`, `Z–A`,
+  `Duration`, `Reverse` and `Deduplicate`; reorder by dragging the grip handle and with the
+  up/down buttons; remove a row with the close button and clear the queue with `Clear`; try the
+  queue filter (and confirm reorder controls are disabled while filtered); save the queue as a
+  named playlist (`Save Playlist`), load it from the `Saved` tab, add/remove a track, rename/delete
+  it; import/export an `.m3u` via `Import M3U`/`Export M3U` (native dialogs); quit and relaunch
+  without specifying media to verify queue restore; repeat open with `--enqueue` to verify append.
+- **Expected result:** `L` toggles the sidebar and tab clicks switch content; the Playlist tab lists
+  items with index/title/duration and highlights the current item; clicking/next/previous changes
+  playback and highlight; repeat cycles `Off → Repeat All → Repeat One → Shuffle` with localized OSD
+  and persists the default mode; sort/reverse/deduplicate/reorder/remove update order, current-item
+  tracking and SQLite persistence immediately; `Clear` stops playback and resets to the empty-queue
+  state with the documented hint; filter narrows rows and disables drag reordering; save/load/
+  rename/delete persisted playlists and M3U import/export work with expected OSD success/failure
+  feedback; relaunch restores the saved queue/cursor without auto-playing and pressing play/space
+  continues from the saved cursor; `--enqueue` appends rather than replacing when a primary exists.
+- **Evidence/notes capture:** playlist screenshots before/after each operation, persisted queue/
+  playlist rows from `library.db` (or exported M3U contents), restart observations, OSD text and
+  exact M3U paths/encodings.
+
+### 8. Packaging smoke (portable zip, NSIS, MSI)
+
+- [ ] **Status: UNVERIFIED on Windows 10/11 device.** Hosted `windows-latest` build/packaging
+  verification passed on PR #78, but real-device extraction/execution, installer lifecycle and
+  resource/manifest rendering below remain unverified.
+- **Prerequisites:** unsigned workflow artifact `lumina-player-windows-x64-unsigned` or locally
+  built `dist/windows/` artifacts from [`packaging/windows/README.md`](../packaging/windows/README.md);
+  clean Windows 10/11 x64 VM/user profile; PowerShell; optional Windows SDK `mt.exe` for manifest
+  inspection; non-ASCII/space install path; recorded SHA-256 of all artifacts.
+- **Steps:** verify artifact filenames contain `unsigned` and `SHA256SUMS` matches `Get-FileHash
+  -Algorithm SHA256`; extract the portable zip to a clean folder (including a path with spaces/
+  non-ASCII) and confirm layout `Lumina Player/{lumina-player.exe,libmpv-2.dll,LICENSE,NOTICE}`;
+  run this section's local-file/URL/playback/settings/fullscreen/playlist flows from the portable
+  folder and confirm the release build opens without a console window and loads the adjacent
+  `libmpv-2.dll`; inspect executable icon/version properties and `mt.exe -inputresource:...;#1`
+  for exactly one GPUI manifest (expected `asInvoker`/supportedOS/PerMonitorV2/SegmentHeap/Common-
+  Controls v6, no duplicate manifest) and confirm Authenticode is absent/SmartScreen warning is
+  observed; install via NSIS and via the MSI on clean snapshots (per-user, no elevation), launch
+  from Start Menu, check ARP metadata/icon and install path under
+  `%LOCALAPPDATA%\Programs\Lumina Player`, exercise upgrade/reinstall and uninstall/repair,
+  and verify files, shortcuts, HKCU/ARP keys and processes are cleaned up; verify the existing
+  detailed resource/NSIS/MSI/optional-tool checklist items above with observed results.
+- **Expected result:** all artifacts are non-empty, clearly labeled unsigned, hash-verified, and
+  runnable from a clean machine without missing-DLL errors; portable zip layout matches exactly and
+  settings/database use the expected `%APPDATA%`/override paths with no writes beside the executable
+  unless documented; release exe is GUI-subsystem (no console) while debug builds keep console; one
+  GPUI manifest renders expected settings and icon/version metadata is visible; NSIS and MSI install
+  per-user without elevation, expose Start Menu/ARP entries, support the documented upgrade/repair/
+  uninstall flows and leave no leftovers or elevation prompts; unsigned expectations (SmartScreen/
+  Defender reputation) are recorded without treating them as signing approval; no GitHub Release,
+  store/MSIX or winget publication occurs.
+- **Evidence/notes capture:** artifact names + SHA-256, `SHA256SUMS` output, zip listing, `mt.exe`
+  resource dump, Explorer Properties screenshots, ARP/Start Menu screenshots, install/uninstall
+  paths and leftover checks, event/log excerpts, and optional `ffmpeg.exe`/`yt-dlp.exe` detection
+  results where tested.
+
 ## Shared-change requests (history and remaining follow-ups)
 
 Requests 1-5 were completed by merged Compass/Rudder PRs; no shared files are modified by this
@@ -524,8 +823,17 @@ docs PR.
 
 ### Remaining requests/follow-ups (not yet implemented)
 
-- **Windows device validation (Rudder/owner):** execute the unchecked Phase C checklist on real
-  Windows 10/11 hosts and record results in `docs/WINDOWS.md`; fix any defects found.
+- **Windows device validation (Rudder/owner):** execute the unchecked Phase C and Windows P1
+  manual verification checklists on real Windows 10/11 hosts and record results in
+  `docs/WINDOWS.md`; fix any defects found.
+- **Manifest settings follow-up (open item):** re-add the settings from the removed draft
+  `assets/windows/lumina-player.manifest` — `longPathAware`, UTF-8 `activeCodePage` and root
+  `assemblyIdentity` — through an upstream-compatible single-manifest mechanism (for example
+  customizing GPUI's manifest or another single-manifest approach). **Do not** re-embed an
+  `RT_MANIFEST` resource in `assets/windows/lumina-player.rc`: GPUI already supplies the one
+  application manifest, and a duplicate manifest resource causes `CVTRES` `CVT1100` / `LNK1123`
+  link failures. Until this follow-up lands, these settings remain absent and long-path/codepage/
+  assembly-identity behavior remains UNVERIFIED on Windows 10/11 devices.
 - **Signed/published Windows release:** `.github/workflows/release-windows.yml` now provides the
   unsigned `workflow_dispatch`/`v*` skeleton (pinned NSIS/WiX/libmpv provisioning, portable
   zip/NSIS/MSI builds and workflow-artifact upload only). Authenticode signing, timestamping,
@@ -549,13 +857,17 @@ docs PR.
 
 Phase A and Phase B are already complete (PR #25/#56/#60 compile-check wiring and PR #63
 `windows-test` job with passing PR checks). The next task is Phase C plus packaging validation:
-run the manual Windows 10/11 device checklist above for named-pipe forwarding/isolation/stability
-and every wired module (SMTC, tray/notifications, idle inhibit, power, always-on-top, watcher,
-path/URI and process-tree behavior), plus repeat `release-windows.yml`'s steps on a real
-Windows 10/11 device to validate runtime DLL loading, resource/manifest rendering, the unsigned
-portable zip smoke test, NSIS and MSI install/upgrade/uninstall behavior and optional-tool
-provisioning (the hosted `windows-latest` build/packaging job already ran green on PR #78); also
-exercise the `workflow_dispatch`/`v*` trigger paths (the temporary PR validation trigger has been
-removed). Record OS build/session/test commit and fix any defects found. After validation, request approval for Authenticode signing, GitHub Release
-publication, store/winget distribution and the remaining follow-ups (SMTC artwork, audio
-visualizer/locale/font handling and `renderer_windows.rs`).
+run the Windows P1 manual verification checklist above (open local file/URL, playback controls,
+audio/subtitle tracks, settings persistence across restart, fullscreen, playlist and packaging
+smoke) together with the detailed module checklist (named-pipe forwarding/isolation/stability,
+SMTC, tray/notifications, idle inhibit, power, always-on-top, watcher, path/URI and process-tree
+behavior), and repeat `release-windows.yml`'s steps on a real Windows 10/11 device to validate
+runtime DLL loading, resource/manifest rendering, the unsigned portable zip smoke test, NSIS and
+MSI install/upgrade/uninstall behavior and optional-tool provisioning (the hosted `windows-latest`
+build/packaging job already ran green on PR #78); also exercise the `workflow_dispatch`/`v*`
+trigger paths (the temporary PR validation trigger has been removed). Record OS build/session/test
+commit and fix any defects found. After validation, request approval for the manifest settings
+follow-up (`longPathAware`/UTF-8 `activeCodePage`/root `assemblyIdentity` via a single upstream-
+compatible manifest), Authenticode signing, GitHub Release publication, store/winget distribution
+and the remaining follow-ups (SMTC artwork, audio visualizer/locale/font handling and
+`renderer_windows.rs`).
