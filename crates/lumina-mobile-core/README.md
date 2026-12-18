@@ -46,6 +46,15 @@ Keel-owned mobile shared-core crate for **Lumina Player** (Item 100, W1 T1/T2).
   external `ffmpeg`/`yt-dlp` gating, Android `fontdb` font-directory fallback,
   exact Compass file list and acceptance matrix, Beacon docs updates and an
   explicit unverified-platform list.
+- `src/ui_capabilities.rs` — also includes additive P2 core-experience views
+  (`UiP2SubtitleCapabilities`, `UiP2PlatformCapabilities`, `UiP2Group`,
+  `UiP2CapabilityView`). Subtitle/audio-track helpers derive only from the
+  existing T2 `UiFeature` bits; the six platform-only P2 groups use
+  conservative default-off flags instead of fake playback-feature mappings.
+- `docs/mobile-p2-contract-note.md` — concise Chinese W3 P2 contract note
+  mapping the seven parity-matrix core-experience groups to shared helpers,
+  platform equivalents for Skiff/Sextant/Lantern, degradation rules and
+  unverified Linux-host assumptions.
 
 The only external dependency is `parking_lot = "0.12"` (matches the workspace
 pin) for `FrameExchange`. There are no GPUI, libmpv, `lumina-core` or serde
