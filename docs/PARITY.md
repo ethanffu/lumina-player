@@ -72,8 +72,9 @@ baseline, packaging skeleton).
 
 HarmonyOS phone/tablet code on `main` is the API 18 skeleton: `ohos/**` ArkTS shell plus
 `crates/lumina-backend-ohos` and `crates/lumina-ohos-bridge` (`napi-ohos`). `ohos.yml` compiles
-those three crates for `aarch64-unknown-linux-ohos`; the unsigned HAP build is documented and
-local-only, not built in CI, and device/NAPI/AVPlayer behavior is unverified. `ohos/` and
+those three crates for `aarch64-unknown-linux-ohos` and builds an unsigned ArkTS/HAP (`ohpm
+install --all` + `hvigorw assembleHap`, verifying the packaged bridge `.so` and module resources);
+signing, artifact upload and device/NAPI/AVPlayer runtime behavior remain unverified. `ohos/` and
 `lumina-backend-ohos` do not support network playback, track/subtitle selection, AVSession,
 library UI or background playback. Android/iOS/HarmonyOS PC have no platform directories or
 workspace crates on the baseline commit; `crates/lumina-mobile-core` and
@@ -90,8 +91,9 @@ workspace crates on the baseline commit; `crates/lumina-mobile-core` and
 
 Notes: Linux CI builds and attaches unsigned `.deb`/`.rpm`/`.AppImage` artifacts in
 `release-linux.yml`. Windows/macOS have compile checks (macOS also headless tests) and unsigned
-packaging skeletons, but no CI artifact build. OHOS has the unsigned HAP shell documented in
-`ohos/README.md`, but HAP packaging is not in CI. `crates/lumina-mobile-core` is not merged yet.
+packaging skeletons, but no CI artifact build. OHOS builds an unsigned HAP in CI in `ohos.yml`
+(no signing or artifact upload) from the shell documented in `ohos/README.md`; on-device behavior
+remains unverified. `crates/lumina-mobile-core` is not merged yet.
 Windows `windows-test` runs `lumina-platform` tests only, and macOS CI runs `lumina-platform` and
 `lumina-backend-mpv` tests; shared `lumina-core`/`lumina-ui` tests run on Linux CI.
 
@@ -173,9 +175,10 @@ and attaching them to tagged GitHub releases, plus `docs/TESTING.md`/`docs/PACKA
 has portable/NSIS scripts and resource assets but no release workflow or CI artifact build.
 macOS has `build-app.sh`/`build-dmg.sh`, `Info.plist`, entitlements, cask template and draft
 `sign-and-notarize.sh`; nothing is signed/notarized/published, and no release workflow or secrets
-are on `main`. OHOS has the documented unsigned HAP build in `ohos/README.md` but no HAP CI job,
-no signing/store path and no `docs/OHOS.md` yet. Mobile release workflows, signing and store
-distribution require later owner approval (Phase 1 mobile CI is compile-only when added).
+are on `main`. OHOS builds an unsigned HAP in CI in `ohos.yml` (no artifact upload/signing), with
+the local build still documented in `ohos/README.md`; there is no signing/store path and no
+`docs/OHOS.md` yet. Mobile release workflows, signing and store distribution require later owner
+approval (Phase 1 mobile CI is compile-only when added).
 
 ## Mobile exemptions (owner-approved 2026-12-18)
 

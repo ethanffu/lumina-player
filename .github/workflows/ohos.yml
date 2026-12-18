@@ -102,3 +102,125 @@ jobs:
           for crate in $CRATES; do
             cargo check --locked --target aarch64-unknown-linux-ohos -p "$crate"
           done
+
+  ohos-hap:
+    name: OHOS ArkTS/HAP unsigned build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          targets: aarch64-unknown-linux-ohos
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Install JRE 21 and unzip
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends openjdk-21-jre-headless unzip
+
+      - name: Cache HarmonyOS Command Line Tools
+        id: clt-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/ohos-clt
+          key: ohos-clt-${{ env.CLT_VERSION }}-${{ env.CLT_SHA256 }}-${{ runner.os }}
+
+      - name: Download and extract HarmonyOS Command Line Tools
+        if: steps.clt-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/ohos-clt.zip"
+          curl -fL --retry 3 --retry-delay 5 -o "$archive" "$CLT_URL"
+          echo "${CLT_SHA256}  ${archive}" | sha256sum -c -
+          rm -rf "$HOME/ohos-clt"
+          mkdir -p "$HOME/ohos-clt"
+          unzip -q "$archive" -d "$HOME/ohos-clt"
+          rm -f "$archive"
+
+      - name: Configure OHOS toolchain environment
+        run: |
+          set -euo pipefail
+          CLT="$HOME/ohos-clt/command-line-tools"
+          if [ ! -d "$CLT" ]; then
+            echo "::error::HarmonyOS Command Line Tools not found at $CLT"
+            exit 1
+          fi
+          DEVECO_SDK_HOME="$CLT/sdk"
+          OHOS_NDK_HOME="$CLT/sdk/default/openharmony"
+          OHOS_SDK_NATIVE="$OHOS_NDK_HOME/native"
+          OHOS_BASE_SDK_HOME="$CLT/sdk"
+          JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
+          PATH="$CLT/bin:$CLT/tool/node/bin:$OHOS_SDK_NATIVE/build-tools/cmake/bin:$OHOS_SDK_NATIVE/llvm/bin:$OHOS_NDK_HOME/toolchains:$JAVA_HOME/bin:$PATH"
+          {
+            echo "CLT=$CLT"
+            echo "DEVECO_SDK_HOME=$DEVECO_SDK_HOME"
+            echo "OHOS_NDK_HOME=$OHOS_NDK_HOME"
+            echo "OHOS_SDK_NATIVE=$OHOS_SDK_NATIVE"
+            echo "OHOS_BASE_SDK_HOME=$OHOS_BASE_SDK_HOME"
+            echo "JAVA_HOME=$JAVA_HOME"
+            echo "PATH=$PATH"
+            echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_LINKER=$OHOS_SDK_NATIVE/llvm/bin/aarch64-unknown-linux-ohos-clang"
+            echo "CC_aarch64_unknown_linux_ohos=clang"
+            echo "CXX_aarch64_unknown_linux_ohos=clang++"
+            echo "AR_aarch64_unknown_linux_ohos=llvm-ar"
+            echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_AR=llvm-ar"
+            echo "RANLIB_aarch64_unknown_linux_ohos=llvm-ranlib"
+            echo "CMAKE_GENERATOR=Ninja"
+            echo "LD_LIBRARY_PATH=$OHOS_SDK_NATIVE/llvm/lib"
+          } >> "$GITHUB_ENV"
+
+      - name: Build lumina-ohos-bridge NAPI library
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          cargo build --locked -p lumina-ohos-bridge --target aarch64-unknown-linux-ohos --release
+          mkdir -p ohos/entry/libs/arm64-v8a
+          cp "target/aarch64-unknown-linux-ohos/release/liblumina_ohos_bridge.so" ohos/entry/libs/arm64-v8a/
+
+      - name: Install ohpm dependencies
+        timeout-minutes: 10
+        working-directory: ohos
+        run: |
+          set -euo pipefail
+          ohpm install --all
+
+      - name: Build unsigned HAP
+        timeout-minutes: 15
+        working-directory: ohos
+        run: |
+          set -euo pipefail
+          hvigorw assembleHap --mode module -p product=default -p buildMode=debug --no-daemon
+
+      - name: Verify unsigned HAP contents
+        timeout-minutes: 5
+        working-directory: ohos
+        run: |
+          set -euo pipefail
+          hap="entry/build/default/outputs/default/entry-default-unsigned.hap"
+          if [ ! -f "$hap" ]; then
+            echo "::error::Expected unsigned HAP not found at ohos/$hap"
+            exit 1
+          fi
+          unzip -l "$hap" > "$RUNNER_TEMP/ohos-hap-contents.txt"
+          cat "$RUNNER_TEMP/ohos-hap-contents.txt"
+          awk '{print $NF}' "$RUNNER_TEMP/ohos-hap-contents.txt" > "$RUNNER_TEMP/ohos-hap-entries.txt"
+          for entry in \
+            libs/arm64-v8a/liblumina_ohos_bridge.so \
+            module.json \
+            resources.index \
+            ets/modules.abc; do
+            if ! grep -Fxq "$entry" "$RUNNER_TEMP/ohos-hap-entries.txt"; then
+              echo "::error::Unsigned HAP is missing expected entry: $entry"
+              exit 1
+            fi
+          done
+          if ! grep -q '^resources/' "$RUNNER_TEMP/ohos-hap-entries.txt"; then
+            echo "::error::Unsigned HAP is missing resource entries under resources/"
+            exit 1
+          fi
+          echo "Verified unsigned HAP contents."

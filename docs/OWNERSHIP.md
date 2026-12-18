@@ -47,8 +47,11 @@ Beacon writes shared CI workflows and shared documentation.
   software-renderer tests for `lumina-platform` and `lumina-backend-mpv`, and `windows-test`
   running `lumina-platform` tests on `windows-latest`), `.github/workflows/ohos.yml` (unsigned
   Ubuntu 24.04 OHOS `aarch64-unknown-linux-ohos` cargo check over `lumina-core`,
-  `lumina-backend-ohos` and `lumina-ohos-bridge` with an extensible `CRATES` list, using cached
-  Huawei CLT 5.1.0.840; approved PR #31; HAP packaging deferred) and
+  `lumina-backend-ohos` and `lumina-ohos-bridge` with an extensible `CRATES` list, plus an
+  unsigned ArkTS/HAP build job that builds `lumina-ohos-bridge`, runs `ohpm install --all` and
+  `hvigorw assembleHap` in `ohos/` and verifies the packaged HAP and bridge `.so` via `unzip -l`,
+  using cached Huawei CLT 5.1.0.840; approved PR #31; no signing, secrets, artifact upload or
+  release) and
   `.github/workflows/quality.yml` (cargo-deny on pushes, PRs and a weekly schedule). The shared
   CI check workflows use read-only `contents: read` permissions, concurrency cancellation and no
   secrets/signing.
