@@ -2,152 +2,57 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | 日本語 | [Русский](README.ru.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Español](README.es.md) | [한국어](README.ko.md) | [Português (Brasil)](README.pt-BR.md)
 
-**Rust**、**GPUI 0.3**、**libmpv** で構築された、高速でネイティブなクロスプラットフォームメディアプレーヤーです。
-
 [![CI](https://github.com/ethanffu/lumina-player/actions/workflows/ci.yml/badge.svg)](https://github.com/ethanffu/lumina-player/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-Lumina Player は、ハードウェアデコード、モダンな IINA スタイルのインターフェース、MPRIS2 による
-デスクトップ統合、そして 4 種類すべての Linux パッケージ形式を備えた完全な Linux MVP
-（Wayland + X11）を提供します。同時に、そのアーキテクチャは当初から Windows、macOS、
-HarmonyOS NEXT を見据えて階層化されています。
+Lumina Player（`lumina-player`、アプリ ID `io.github.ethanffu.LuminaPlayer`）は、**Rust**、**GPUI 0.3**、
+**libmpv** で構築された高速でネイティブなクロスプラットフォームメディアプレーヤーです。
 
-- **アプリ名 / バイナリ**：`Lumina Player` / `lumina-player`
-- **アプリ ID**：`io.github.ethanffu.LuminaPlayer`
-- **ライセンス**：Apache-2.0（LGPL-2.1 の `libmpv.so.2` を動的リンクし、ライセンス遵守を確保）
+## プラットフォームの状況
 
-## 機能ハイライト
+- **Linux** — デスクトップ向けの完成ターゲット（MVP；Wayland + X11）：ハードウェアデコード、MPRIS2 デスクトップ統合、システムトレイ、通知、4 種類のパッケージ形式（[パッケージング](docs/PACKAGING.md)）。
+- **Windows** — 進行中：ワークスペースのコンパイルチェックは CI で実行済み。プラットフォームモジュールとブリッジ配線は進行中で、パッケージングと実機検証は未完了です（[docs/WINDOWS.md](docs/WINDOWS.md)）。
+- **macOS** — 進行中：ワークスペースのコンパイルチェックとソフトウェアレンダラーのヘッドレステストは CI で実行済み。プラットフォームモジュールとブリッジ配線は進行中で、実機検証、パッケージング、署名は計画段階です（[docs/MACOS.md](docs/MACOS.md)）。
+- **HarmonyOS NEXT** — 進行中：ArkUI Stage シェルと AVPlayer／ブリッジクレート、CI での OHOS コンパイルチェックを実施。HAP パッケージングは延期されています（[ohos/README.md](ohos/README.md)）。
 
-- **GPU ビデオパイプラインとハードウェアデコード**：ヘッドレス EGL + OpenGL FBO レンダリング、
-  非同期ダブルバッファ PBO リードバック、ソフトウェアフォールバック、および `auto-safe`、
-  VA-API、NVDEC、Vulkan Video、ソフトウェア専用モード間のリアルタイム切替。
-- **字幕の高度なツール**：外部字幕の自動検出、埋め込み字幕のテキスト抽出、CJK コードページ検出、
-  GPU ASS/SSA レンダリング、二重字幕、リアルタイムのスタイル調整と 1 文リピート、字幕テキスト検索、
-  オンライン字幕検索、エンコーディングの上書き、抽出キャッシュ保護付きの
-  `.srt`/`.vtt`/`.ass`/`.ssa` 遅延書き戻し、ローカル弾幕オーバーレイ。
-- **オーディオファン向けのオーディオエンジン**：ピッチを維持した速度変更、プリセット付きの
-  10 バンド ISO イコライザー、カスタム EQ プリセット、ReplayGain ラウドネス、ギャップレス再生、
-  クロスフェード、チャンネルミックス、ラウドネス正規化、出力デバイス切替、CUE シート再生、
-  同期 LRC 歌詞（ローカルおよびオンライン）、リアルタイムオーディオビジュアライザー。
-- **メディアライブラリとワークフロー**：SQLite ベースのライブラリ、フォルダ監視、ポスターグリッド、
-  タグ、視聴済み状態、お気に入り、グローバル検索、保存済みプレイリスト、履歴、再生位置の再開、
-  ブックマーク、再生プロファイル。
-- **再生とビデオ操作**：シークバーホバーサムネイル、チャプターと A-B リピート、スマートな
-  イントロ/アウトロスキップ、ビデオのトリミング/ズーム/パン/回転/反転、デインターレース、
-  HDR トーンマッピング、プリセット付き GLSL シェーダースタック、フレームステップ、
-  スクリーンショット、クリップ/GIF/WebP エクスポート、コンタクトシート。
-- **デスクトップ統合**：MPRIS2 コントロール、アイドル抑制、単一インスタンス IPC、xdg portal
-  ダイアログ、システムトレイ、デスクトップ通知、X11 の常に最前面、スリープタイマー、再生後の
-  アクション。
-- **モダンなインターフェース**：ダーク IINA スタイルの HUD、ミニプレーヤー、コマンドパレット、
-  設定パネル、English / 简体中文 ローカライズ、テーマ、アクセントカラー、
-  トラックパッド/マウスジェスチャー。
+## ハイライト
 
-完全な機能リファレンスは [docs/FEATURES.md](docs/FEATURES.md) を参照してください。
+- **ビデオと再生**：GPU EGL/OpenGL パイプラインとソフトウェアフォールバック、VA-API・NVDEC・Vulkan Video・ソフトウェアデコード間のライブ切替、シークバーホバー時のサムネイル、HDR トーンマッピング、GLSL シェーダー、コマ送り、スクリーンショット、クリップ／GIF／WebP 書き出し。
+- **字幕と学習ツール**：外部字幕の自動検出、埋め込み字幕の抽出、デュアル字幕、ライブスタイル調整、ディレイの書き戻し、検索可能なトランスクリプト、文単位リピート、オンライン字幕検索、ローカル弾幕。
+- **高音質オーディオ**：ピッチを保持した再生速度調整、10 バンド ISO イコライザー、ReplayGain／ラウドネス正規化、ギャップレス再生、クロスフェード、出力デバイス切替、CUE シート、同期 LRC 歌詞、ライブビジュアライザー。
+- **ライブラリとデスクトップ**：フォルダー監視、タグ、お気に入り、履歴、レジューム、ブックマーク、再生プロファイルを備えた SQLite ライブラリ。MPRIS2、トレイ、通知、単一インスタンス IPC、ミニプレーヤー、コマンドパレット、English／简体中文 UI。
+
+完全な機能一覧は [docs/FEATURES.md](docs/FEATURES.md)、ショートカットと CLI フラグは [docs/KEYBINDINGS.md](docs/KEYBINDINGS.md)、`config.toml` とデータディレクトリは [docs/CONFIGURATION.md](docs/CONFIGURATION.md) を参照してください。
+
+## ビルドと実行（Linux）
+
+Rust 1.95+（edition 2024）、`cargo`、および GPUI・libmpv・デスクトップ統合に必要な Linux システムライブラリが必要です（Arch／Debian／Fedora の完全なパッケージ一覧は [CONTRIBUTING.md](CONTRIBUTING.md#system-dependencies)）。
+
+```bash
+cargo build --release --locked
+./target/release/lumina-player [MEDIA...]   # または: cargo run --release --locked -- [MEDIA...]
+```
+
+CLI オプションは `lumina-player --help`、ソフトウェアレンダラーの強制は `LUMINA_RENDERER=sw` または `--software-render`、テスト実行は `cargo test --workspace --locked` を使用します。パッケージング、検証、プラットフォーム別の設定は [docs/PACKAGING.md](docs/PACKAGING.md)、[docs/TESTING.md](docs/TESTING.md) および各プラットフォームのドキュメントを参照してください。
 
 ## ドキュメント
 
 | ドキュメント | 内容 |
 | :--- | :--- |
-| [機能](docs/FEATURES.md) | 機能の詳細、オーディオエンジン、字幕学習ツール、プロファイル、ライブラリ監視 |
-| [キーバインドと CLI](docs/KEYBINDINGS.md) | 完全なキーバインド表、CLI リファレンス、環境変数 |
-| [設定](docs/CONFIGURATION.md) | `config.toml` の完全リファレンスとデータディレクトリ |
-| [アーキテクチャ](docs/ARCHITECTURE.md) | ワークスペース構成、レイヤー境界、ビデオパイプライン、Linux デスクトップ統合、ロードマップ |
-| [パッケージング](docs/PACKAGING.md) | 4 種類の Linux パッケージ形式、成果物検証、glibc/CI に関する注記、ライセンス遵守 |
-| [テスト](docs/TESTING.md) | 自動テストと Linux Wayland 手動検証チェックリスト |
+| [アーキテクチャ](docs/ARCHITECTURE.md) | ワークスペース構成、レイヤー境界、ビデオパイプライン、プラットフォーム契約、ロードマップ |
+| [機能](docs/FEATURES.md) | 完全な機能リファレンス、オーディオエンジン、字幕ツール、ライブラリ、設定 |
+| [設定](docs/CONFIGURATION.md) | `config.toml` リファレンスとデータディレクトリ |
+| [キーバインドと CLI](docs/KEYBINDINGS.md) | 全ショートカット、CLI オプション、環境変数 |
+| [テスト](docs/TESTING.md) | 自動テストと Linux Wayland の手動検証チェックリスト |
+| [オーナーシップ](docs/OWNERSHIP.md) | パス所有権とクロスプラットフォームインターフェース契約 |
+| [パッケージング](docs/PACKAGING.md) | Linux パッケージ形式、成果物検証、glibc／CI の注意点、ライセンス遵守 |
+| [Windows](docs/WINDOWS.md) · [macOS](docs/MACOS.md) · [HarmonyOS](ohos/README.md) | プラットフォームの状況、契約、計画 |
+| [コントリビュート](CONTRIBUTING.md) · [変更履歴](CHANGELOG.md) · [セキュリティ](SECURITY.md) | コントリビュート手順、リリース履歴、脆弱性報告 |
 
-## リポジトリ構成
+## コントリビュートとライセンス
 
-```text
-crates/
-├── lumina-core/          # 純粋な Rust コア：状態、プレイリスト、ストレージ、メタデータ、歌詞、設定、ライブラリ
-├── lumina-backend-mpv/   # libmpv エンジン、EGL/PBO レンダラー、ソフトウェアフォールバック、サムネイル
-├── lumina-platform/      # MPRIS2、アイドル抑制、IPC、portal ダイアログ、トレイ、ウォッチャー、EWMH
-├── lumina-ui/            # GPUI 0.3 + gpui-component のプレーヤービュー、HUD、モーダル、設定
-└── lumina-app/           # `lumina-player` バイナリ、CLI、パッケージングメタデータ
-assets/                   # SVG アイコン、.desktop エントリ、AppStream メタ情報
-packaging/                # Arch PKGBUILD、AppImage スクリプト、パッケージングオーケストレーター、Docker ヘルパー
-docs/                     # 機能、キーバインド、設定、アーキテクチャ、パッケージング、テストの詳細ドキュメント
-.github/workflows/        # CI 検証とクロスディストリビューションリリースマトリクス
-```
-
-レイヤー境界、ビデオ表示パイプライン、マルチプラットフォームのロードマップについては
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) を参照してください。
-
-## ビルドと実行（Linux）
-
-必要条件：Rust 1.95+（1.100 でテスト済み）、`cargo`、および以下のシステムライブラリ。
-
-システム要件（Arch パッケージ名）：`mpv`（`libmpv.so.2` 用）、`vulkan-icd-loader`、`wayland`、
-`libxcb`、`libxkbcommon`、`fontconfig`、`freetype2`、`expat`。ビルドツール：`rust`（1.95+、1.100 で
-テスト済み）、`cargo`、`pkg-config`/`clang`（GPUI の依存関係に応じて必要）。
-
-```bash
-cargo build --release
-./target/release/lumina-player [MEDIA...]       # または cargo run --release -- [MEDIA...]
-```
-
-Arch / Debian / Fedora での Linux 事前準備：
-
-```bash
-# Arch
-sudo pacman -S --needed mpv vulkan-icd-loader wayland libxcb libxkbcommon fontconfig freetype2 expat
-# Debian/Ubuntu 24.04+（ビルド；libmpv2 / libmpv.so.2 が必要）
-sudo apt-get install libmpv-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev \
-  libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xkb-dev \
-  libfontconfig1-dev libfreetype-dev libexpat1-dev libvulkan-dev libegl1-mesa-dev libgl1-mesa-dev
-# Fedora（ビルド）
-sudo dnf install mpv-devel wayland-devel libxkbcommon-devel libxkbcommon-x11-devel libxcb-devel \
-  fontconfig-devel freetype-devel expat-devel vulkan-loader-devel mesa-libEGL-devel mesa-libGL-devel
-```
-
-## クイック使い方
-
-```bash
-# ファイルまたはフォルダーを開く
-lumina-player ~/Videos/movie.mkv
-lumina-player --enqueue ~/Music/album/*.flac
-lumina-player --hwdec vaapi video.webm
-lumina-player --software-render video.mp4
-
-# ネットワークストリームを開く
-lumina-player "https://example.com/stream.m3u8"
-```
-
-主な操作：
-
-| キー | 操作 |
-| :--- | :--- |
-| `Space` | 再生 / 一時停止 |
-| `Left` / `Right` | 5 秒戻る / 5 秒進む |
-| `Up` / `Down` | 音量 +5% / -5% |
-| `F` | フルスクリーン切替 |
-| `V` / `Shift+V` | メイン字幕 / セカンダリ字幕の切替 |
-| `A` | 音声トラック切替 |
-| `L` | サイドバー切替 |
-| `Ctrl+O` / `Ctrl+U` | ファイルを開く / URL を開く |
-| `Ctrl+,` | 設定を開く |
-| `Ctrl+F` | グローバル検索 |
-| `Ctrl+M` | ミニプレーヤー切替 |
-| `Ctrl+I` | メディア情報インスペクター |
-| `Ctrl+Shift+P` | コマンドパレット |
-| `I` | 診断オーバーレイ |
-
-すべてのショートカット、CLI フラグ、カスタマイズオプションは
-[docs/KEYBINDINGS.md](docs/KEYBINDINGS.md) に記載されています。
-
-```bash
-# フォーマット、Lint、テスト
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace --locked
-```
-
-## コントリビュート
-
-コントリビュート、バグ報告、機能リクエストを歓迎します。参加する前に
+コントリビュート、バグ報告、機能要望を歓迎します。参加する前に
 [CONTRIBUTING.md](CONTRIBUTING.md) と [SECURITY.md](SECURITY.md) をお読みください。
 
-## ライセンス
-
-Apache License 2.0 — [LICENSE](LICENSE) および [NOTICE](NOTICE) を参照してください。
+Apache License 2.0 — [LICENSE](LICENSE) と [NOTICE](NOTICE) を参照してください。Lumina Player は
+LGPL-2.1-or-later の `libmpv.so.2` を動的にリンクします。詳細は[ライセンス遵守](docs/PACKAGING.md#license-compliance)を参照してください。
