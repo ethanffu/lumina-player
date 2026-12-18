@@ -230,8 +230,9 @@ pub fn parse_m3u(content: &str, base_dir: Option<&Path>) -> Vec<PlaylistItem> {
     items
 }
 
-// Local copies of the platform file-URI decoding helpers: lumina-platform
-// already depends on lumina-core, so the core crate cannot call into it.
+// Shared file-URI helpers. `lumina-platform` depends on `lumina-core` and
+// reuses these parsers so CLI/IPC and M3U imports cannot drift apart.
+
 fn hex_value(byte: u8) -> Option<u8> {
     match byte {
         b'0'..=b'9' => Some(byte - b'0'),
@@ -261,7 +262,12 @@ fn percent_decode_bytes(input: &str) -> Vec<u8> {
     decoded
 }
 
-fn percent_decode_path(input: &str) -> std::ffi::OsString {
+/// Decode percent-encoded bytes from a `file://` URI into an `OsString`.
+///
+/// Unix preserves arbitrary non-UTF-8 bytes. Windows decodes UTF-8 (lossily
+/// replacing invalid sequences) and normalizes drive-letter/UNC paths to
+/// backslash separators.
+pub fn percent_decode_path(input: &str) -> std::ffi::OsString {
     let bytes = percent_decode_bytes(input);
     #[cfg(unix)]
     {
@@ -270,33 +276,82 @@ fn percent_decode_path(input: &str) -> std::ffi::OsString {
     }
     #[cfg(not(unix))]
     {
-        String::from_utf8_lossy(&bytes).into_owned().into()
+        let decoded = String::from_utf8_lossy(&bytes).into_owned();
+        #[cfg(windows)]
+        let decoded = normalize_windows_local_path(&decoded);
+        decoded.into()
     }
 }
 
-fn local_file_uri_path(rest: &str) -> Option<&str> {
-    if rest.starts_with('/') {
-        return Some(rest);
+/// True when `text` starts with a Windows drive-letter prefix such as `C:`.
+///
+/// This is a pure string check so platform-independent tests can exercise the
+/// Windows drive/URI rules on any host.
+pub fn has_windows_drive_prefix(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+/// Normalize a decoded local Windows path to backslash separators when it is a
+/// drive-letter path (`C:/...`) or a UNC path (`//server/share/...`).
+pub fn normalize_windows_local_path(path: &str) -> String {
+    if has_windows_drive_prefix(path) || path.starts_with("//") || path.starts_with("\\\\") {
+        path.replace('/', "\\")
+    } else {
+        path.to_string()
     }
-    let host_prefix = b"localhost";
-    if rest.len() >= host_prefix.len()
-        && rest.as_bytes()[..host_prefix.len()].eq_ignore_ascii_case(host_prefix)
+}
+
+/// Resolve the path component of a `file://` URI for the requested platform
+/// semantics, rejecting remote hosts.
+///
+/// `rest` is the substring after `file://`. Both `file:///...` and
+/// `file://localhost/...` map to local paths. With `windows_semantics = true`
+/// a leading `/` immediately before a drive-letter prefix is stripped, so
+/// `file:///C:/...` and `file://localhost/C:/...` resolve to `C:/...`; on Unix
+/// the leading slash is preserved. Remote hosts such as `file://host/path`
+/// are rejected (`None`). A Windows UNC URI in the canonical local form
+/// `file:////server/share/...` has `rest = "//server/share/..."` and is
+/// accepted as a local path.
+pub fn local_file_uri_path_for(rest: &str, windows_semantics: bool) -> Option<&str> {
+    let path = if rest.starts_with('/') {
+        Some(rest)
+    } else {
+        let host_prefix = b"localhost";
+        if rest.len() >= host_prefix.len()
+            && rest.as_bytes()[..host_prefix.len()].eq_ignore_ascii_case(host_prefix)
+        {
+            let after_host = &rest[host_prefix.len()..];
+            if after_host.is_empty() {
+                Some("/")
+            } else if after_host.starts_with('/') {
+                Some(after_host)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    }?;
+    if windows_semantics
+        && let Some(stripped) = path.strip_prefix('/')
+        && has_windows_drive_prefix(stripped)
     {
-        let after_host = &rest[host_prefix.len()..];
-        if after_host.is_empty() {
-            return Some("/");
-        }
-        if after_host.starts_with('/') {
-            return Some(after_host);
-        }
+        return Some(stripped);
     }
-    None
+    Some(path)
+}
+
+/// Resolve the path component of a `file://` URI using the current platform's
+/// drive-letter semantics.
+pub fn local_file_uri_path(rest: &str) -> Option<&str> {
+    local_file_uri_path_for(rest, cfg!(windows))
 }
 
 /// True when `raw` begins with a valid RFC 3986 scheme followed by `://`.
 /// Paths such as `/tmp/a://b.mp3` do not start with an ASCII alpha scheme and
 /// therefore remain local paths instead of being mistaken for URIs.
-pub(crate) fn has_uri_scheme(raw: &str) -> bool {
+pub fn has_uri_scheme(raw: &str) -> bool {
     let Some((scheme, _)) = raw.split_once("://") else {
         return false;
     };
@@ -308,7 +363,8 @@ pub(crate) fn has_uri_scheme(raw: &str) -> bool {
         && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
 }
 
-fn strip_file_scheme(raw: &str) -> Option<&str> {
+/// Strip a case-insensitive `file://` prefix, returning the remainder.
+pub fn strip_file_scheme(raw: &str) -> Option<&str> {
     let prefix = b"file://";
     if raw.len() >= prefix.len() && raw.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix) {
         Some(&raw[prefix.len()..])
@@ -329,19 +385,63 @@ pub(crate) fn absolute_path(path: &Path) -> PathBuf {
     })
 }
 
-pub(crate) fn encode_file_uri(path: &Path) -> String {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    let mut uri = String::from("file://");
-    for &byte in path.as_os_str().as_encoded_bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/') {
+const URI_HEX: &[u8; 16] = b"0123456789ABCDEF";
+
+fn push_percent_encoded(uri: &mut String, bytes: &[u8], preserve_drive_colon: bool) {
+    let has_drive_prefix = preserve_drive_colon && has_windows_drive_prefix_bytes(bytes);
+    for (index, &byte) in bytes.iter().enumerate() {
+        let keep = byte.is_ascii_alphanumeric()
+            || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/')
+            || (has_drive_prefix && index == 1 && byte == b':');
+        if keep {
             uri.push(byte as char);
         } else {
             uri.push('%');
-            uri.push(HEX[(byte >> 4) as usize] as char);
-            uri.push(HEX[(byte & 0x0f) as usize] as char);
+            uri.push(URI_HEX[(byte >> 4) as usize] as char);
+            uri.push(URI_HEX[(byte & 0x0f) as usize] as char);
         }
     }
+}
+
+fn has_windows_drive_prefix_bytes(bytes: &[u8]) -> bool {
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+/// Encode a Windows local path as a `file://` URI.
+///
+/// Drive-letter paths become `file:///C:/...` with the drive colon preserved
+/// and backslash separators rewritten to `/`. UNC paths use the canonical
+/// local form `file:////server/share/...` (which `local_file_uri_path`
+/// accepts because remote authority hosts are rejected). Non-ASCII and
+/// reserved bytes are percent-encoded from UTF-8 bytes.
+pub fn encode_windows_file_uri(path: &str) -> String {
+    let forward = path.replace('\\', "/");
+    if forward.starts_with("//") {
+        let mut uri = String::from("file://");
+        push_percent_encoded(&mut uri, forward.as_bytes(), false);
+        return uri;
+    }
+    let trimmed = forward.trim_start_matches('/');
+    let mut uri = String::from("file:///");
+    push_percent_encoded(
+        &mut uri,
+        trimmed.as_bytes(),
+        has_windows_drive_prefix_bytes(trimmed.as_bytes()),
+    );
     uri
+}
+
+pub(crate) fn encode_file_uri(path: &Path) -> String {
+    #[cfg(windows)]
+    {
+        encode_windows_file_uri(&path.as_os_str().to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        let mut uri = String::from("file://");
+        push_percent_encoded(&mut uri, path.as_os_str().as_encoded_bytes(), false);
+        uri
+    }
 }
 
 fn format_local_path(path: &Path) -> String {
@@ -1243,6 +1343,72 @@ mod tests {
         assert!(is_playlist_path(Path::new("stream.m3u8")));
         assert!(!is_playlist_path(Path::new("movie.mp4")));
         assert_eq!(PLAYLIST_EXTENSIONS, &["m3u", "m3u8"]);
+    }
+
+    #[test]
+    fn windows_uri_helpers_handle_drive_unc_and_percent_encoding() {
+        assert!(has_windows_drive_prefix(r"C:\Users\me"));
+        assert!(has_windows_drive_prefix("c:/Users/me"));
+        assert!(!has_windows_drive_prefix("/C:/Users/me"));
+        assert!(!has_windows_drive_prefix("\\\\server\\share"));
+
+        assert_eq!(
+            encode_windows_file_uri(r"C:\Users\me\clip 1.mp4"),
+            "file:///C:/Users/me/clip%201.mp4"
+        );
+        assert_eq!(
+            encode_windows_file_uri("C:/Users/me/电影 1.mp4"),
+            "file:///C:/Users/me/%E7%94%B5%E5%BD%B1%201.mp4"
+        );
+        assert_eq!(
+            encode_windows_file_uri(r"\\server\share\clip 1.mp4"),
+            "file:////server/share/clip%201.mp4"
+        );
+
+        assert_eq!(
+            local_file_uri_path_for("/C:/Users/me/My%20Movie.mp4", true),
+            Some("C:/Users/me/My%20Movie.mp4")
+        );
+        assert_eq!(
+            local_file_uri_path_for("/C:/Users/me/My%20Movie.mp4", false),
+            Some("/C:/Users/me/My%20Movie.mp4")
+        );
+        assert_eq!(
+            local_file_uri_path_for("localhost/C:/Users/me/a.mp4", true),
+            Some("C:/Users/me/a.mp4")
+        );
+        assert_eq!(
+            local_file_uri_path_for("localhost/tmp/a.mp4", true),
+            Some("/tmp/a.mp4")
+        );
+        assert_eq!(
+            local_file_uri_path_for("//server/share/a.mp4", true),
+            Some("//server/share/a.mp4")
+        );
+        assert_eq!(local_file_uri_path_for("remotehost/C:/a.mp4", true), None);
+        assert_eq!(
+            local_file_uri_path_for("localhost.example/a.mp4", true),
+            None
+        );
+
+        assert_eq!(
+            normalize_windows_local_path("C:/Users/me/My Movie.mp4"),
+            r"C:\Users\me\My Movie.mp4"
+        );
+        assert_eq!(
+            normalize_windows_local_path("//server/share/a.mp4"),
+            r"\\server\share\a.mp4"
+        );
+        assert_eq!(normalize_windows_local_path("/tmp/a.mp4"), "/tmp/a.mp4");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn encode_file_uri_emits_windows_drive_uri() {
+        assert_eq!(
+            encode_file_uri(Path::new(r"C:\Users\me\clip 1.mp4")),
+            "file:///C:/Users/me/clip%201.mp4"
+        );
     }
 
     #[test]
