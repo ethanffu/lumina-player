@@ -101,17 +101,19 @@ Apply instructions in descending order of priority.
 - Monitor builds, tests, and background jobs to completion and verify final results.
 - Never suppress errors, weaken validation, or bypass checks or hooks (such as `--no-verify`) merely to make a change pass.
 - Required CI gates on `main` span `.github/workflows/ci.yml` (format, Clippy,
-  desktop-entry/AppStream validation, release version parity and workspace tests),
+  desktop-entry/AppStream validation, release version parity, workspace tests and `android-check`
+  host format/check/Clippy/tests for `lumina-backend-android` and `lumina-android-bridge`),
   `.github/workflows/cross-platform.yml` (Windows and macOS workspace compile checks; macOS
   headless tests are still landing via open PRs) and `.github/workflows/ohos.yml` (OHOS compile
   check and unsigned ArkTS/HAP build). Shared quality gates (cargo-deny/audit, action SHA
   pinning, Dependabot, MSRV) are
   being added by separate PRs; treat them as required where applicable as they land on `main`.
-- **Planned** Phase 1 mobile CI (**not yet present** on `main`): compile-only `android-check`
-  and `ios-simulator` jobs, Beacon-owned once added, with no release, signing or artifact upload
-  in Phase 1. `.github/workflows/release-android.yml` and
-  `.github/workflows/release-ios.yml` stay with Skiff and Sextant respectively and require later
-  approval.
+- Phase 1 mobile CI: `android-check` is present in `.github/workflows/ci.yml` (host
+  format/check/Clippy/tests for `lumina-backend-android` and `lumina-android-bridge`; no release,
+  signing or artifact upload), while `ios-simulator` is still planned and Beacon-owned once added.
+  The Gradle/Compose Android app build (`android/**`) is not in CI and remains UNVERIFIED.
+  `.github/workflows/release-android.yml` and `.github/workflows/release-ios.yml` stay with Skiff
+  and Sextant respectively and require later approval.
 - The PR owner watches all required checks for each PR; failing or missing required checks block
   merge. Run the documented checks locally before pushing, and always report skipped or
   unavailable platform checks (for example Windows, macOS, Android, iOS or HarmonyOS on a Linux
