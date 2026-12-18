@@ -30,6 +30,8 @@ pub mod mpris;
 pub mod niri;
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 pub mod window;
+#[cfg(target_os = "windows")]
+pub mod windows;
 
 /// Shared always-on-top facade used by the UI.
 ///
