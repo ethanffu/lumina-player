@@ -3695,6 +3695,7 @@ dependencies = [
  "libmpv2",
  "libmpv2-sys",
  "lumina-core",
+ "lumina-mobile-core",
  "parking_lot",
  "tempfile",
  "tracing",
@@ -3736,6 +3737,13 @@ dependencies = [
  "tracing",
  "ureq",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "lumina-mobile-core"
+version = "0.1.0"
+dependencies = [
+ "parking_lot",
 ]
 
 [[package]]

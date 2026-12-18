@@ -20,59 +20,16 @@ use libmpv2::{Mpv, MpvInitializer};
 use libmpv2_sys as sys;
 use lumina_core::detect_ffmpeg_binary;
 
+pub use lumina_mobile_core::media::probe::{
+    VideoProbeMetadata, VideoProbeRequest, VideoProbeResult,
+};
+
 /// Maximum time allowed for a single ffmpeg or libmpv metadata probe.
 const VIDEO_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 /// Polling interval while waiting for a probe subprocess/event.
 const VIDEO_PROBE_POLL_INTERVAL: Duration = Duration::from_millis(10);
 /// Maximum stderr bytes captured from `ffmpeg -i`.
 const FFMPEG_STDERR_LIMIT: usize = 256 * 1024;
-
-/// Subset of video stream metadata recovered by the background prober.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct VideoProbeMetadata {
-    pub duration_secs: Option<f64>,
-    pub video_width: Option<u32>,
-    pub video_height: Option<u32>,
-}
-
-impl VideoProbeMetadata {
-    pub fn is_empty(&self) -> bool {
-        self.duration_secs.is_none() && self.video_width.is_none() && self.video_height.is_none()
-    }
-}
-
-/// A single library video queued for background probing.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VideoProbeRequest {
-    pub uri: String,
-    pub path: PathBuf,
-}
-
-/// Outcome delivered back to the UI for one [`VideoProbeRequest`].
-#[derive(Debug, Clone, PartialEq)]
-pub struct VideoProbeResult {
-    pub uri: String,
-    pub metadata: Option<VideoProbeMetadata>,
-    pub error: Option<String>,
-}
-
-impl VideoProbeResult {
-    fn success(uri: impl Into<String>, metadata: VideoProbeMetadata) -> Self {
-        Self {
-            uri: uri.into(),
-            metadata: Some(metadata),
-            error: None,
-        }
-    }
-
-    fn failure(uri: impl Into<String>, error: impl Into<String>) -> Self {
-        Self {
-            uri: uri.into(),
-            metadata: None,
-            error: Some(error.into()),
-        }
-    }
-}
 
 /// Background probe thread with a request queue, result channel and
 /// idempotent cooperative cancellation. Dropping it shuts the worker down.
