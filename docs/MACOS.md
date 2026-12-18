@@ -1,7 +1,8 @@
 # macOS platform plan
 
-Status: current macOS status/verification refresh (2026-12-18, `main` `16b31c2`;
-verify with `git fetch origin && git log --oneline -1 origin/main` in case
+Status: current macOS status/verification refresh (2026-12-18, `main`
+`287dd03`; packaging/release skeleton refreshed in Item 104 on the same date.
+Verify with `git fetch origin && git log --oneline -1 origin/main` in case
 `main` has advanced since this refresh).
 
 The macOS platform foundation is merged on `main`:
@@ -48,10 +49,20 @@ Related paths:
   hook.
 - `packaging/macos/Info.plist` — bundle metadata template.
 - `packaging/macos/entitlements.plist` — hardened-runtime entitlements template.
-- `packaging/macos/build-app.sh` — unsigned `.app` layout assembler (Linux-runnable).
-- `packaging/macos/build-dmg.sh` — macOS `hdiutil` DMG draft.
-- `packaging/macos/sign-and-notarize.sh` — Developer ID signing/notarization draft.
-- `packaging/macos/homebrew/lumina-player.rb.template` — Homebrew cask draft.
+- `packaging/macos/build-app.sh` — unsigned `.app` layout assembler + plist
+  renderer (Linux-runnable; optional macOS `--arch` `lipo` check).
+- `packaging/macos/build-dmg.sh` — macOS `hdiutil` UDZO DMG script (unsigned;
+  UNVERIFIED).
+- `packaging/macos/sign-and-notarize.sh` — owner-only Developer ID
+  signing/notarization draft (not called by the workflow).
+- `packaging/macos/render-homebrew-cask.sh` — manual owner cask renderer from a
+  version and DMG SHA-256 (no network/tap push/secrets).
+- `packaging/macos/validate-static.sh` — Linux/macOS static validation used by
+  the unsigned workflow.
+- `packaging/macos/homebrew/lumina-player.rb.template` — Homebrew cask template
+  (not published).
+- `.github/workflows/release-macos.yml` — manually dispatched unsigned packaging
+  workflow skeleton (SHA-pinned actions; no secrets/signing/release publication).
 - `packaging/macos/README.md` — packaging layout, usage and validation notes.
 - `assets/macos/README.md` — icon and menu bar asset requirements.
 - `docs/OWNERSHIP.md` — Tiller-owned macOS paths and Compass-owned shared paths.
@@ -175,10 +186,21 @@ Related paths:
   runtime behavior. (The earlier `e9a98bd` macOS run failed one headless SW
   test, `software_rotation_applies_after_crop_in_source_coordinates`; watch
   for flakiness in the new macOS headless suite.)
-- **Packaging files** (`packaging/macos/**`, `assets/macos/**`) remain the
-  Tiller-owned draft skeleton from PR #17. They add no release workflow or
-  signing secrets; `build-app.sh --frameworks-dir` still only copies top-level
-  dylibs unchanged and does not rewrite install names/rpaths or sign.
+- **Packaging files and unsigned release skeleton** (`packaging/macos/**`,
+  `assets/macos/**`, `.github/workflows/release-macos.yml`) are Tiller-owned.
+  The Item 104 refresh adds `validate-static.sh`, `render-homebrew-cask.sh`,
+  `build-app.sh --arch` (macOS `lipo` architecture check) and `plutil -lint` on
+  the rendered plist, aligns stale placeholder wording, and adds the manually
+  dispatched (`workflow_dispatch`) unsigned `.github/workflows/release-macos.yml`
+  skeleton with SHA-pinned actions. The workflow validates packaging metadata,
+  builds an unsigned `.app` + DMG (linking Homebrew `mpv` on the runner) and
+  uploads `lumina-player-macos-unsigned` artifacts; it has no
+  signing/notarization steps, secrets, tag trigger, GitHub Release creation or
+  cask/tap publication (deferred stages are commented). The workflow has not
+  been dispatched yet, so macOS runner packaging/DMG execution remains
+  UNVERIFIED. `build-app.sh --frameworks-dir` still only copies top-level
+  dylibs unchanged and does not rewrite install names/rpaths or sign; no signing
+  secrets are present.
 
 ## Platform integration plan
 
@@ -448,9 +470,11 @@ Lumina Player.app/
 
 The script requires `--bin`/`LUMINA_BIN` (or finds a default target output),
 uses `python3` + `plistlib` to substitute tokens and validate the rendered
-plist, refuses placeholder leftovers, and never signs or notarizes. It is
-Linux-runnable so bundle assembly can be checked in CI; it warns on non-Darwin
-that macOS validation/launch was not performed.
+plist, refuses placeholder leftovers, optionally checks binary architectures
+with `lipo` on macOS (`--arch arm64|x86_64|universal`), runs `plutil -lint` when
+available, and never signs or notarizes. It is Linux-runnable so bundle assembly
+can be checked in CI; it warns on non-Darwin that macOS validation/launch was
+not performed.
 
 ### `Info.plist` template and placeholders
 
@@ -472,9 +496,13 @@ Key decisions in the template:
 - Minimum OS `13.0` is the owner-approved default. Verify it against
   GPUI/Metal and the libmpv/FFmpeg deployment targets on CI/real hardware and
   raise to `14.0` only if required; changing it is a one-line token/argument
-  change. (`packaging/macos/Info.plist` and `packaging/macos/README.md` still
-  carry "placeholder" wording in their comments and should be aligned in the
-  next packaging pass.)
+  change. The stale "placeholder" wording in `Info.plist` and the packaging
+  README has been aligned with the approved default; verifying the deployment
+  target against GPUI/libmpv still awaits a real Mac. Bundle identifier
+  `io.github.ethanffu.LuminaPlayer` matches the current README/Linux app id;
+  `docs/OWNERSHIP.md` records the lowercase root decision
+  `io.github.ethanffu.luminaplayer`, so identifier harmonization remains an
+  owner/Helm question because shared docs/Linux assets would also change.
 - `CFBundleDocumentTypes` declares separate Video, Audio, Playlist and
   Subtitle groups with `CFBundleTypeRole = Viewer` and
   `LSHandlerRank = Alternate` (the player should not forcibly steal the
@@ -502,7 +530,9 @@ Key decisions in the template:
   with `lipo` (or an equivalent approved toolchain), place the universal binary
   at `Contents/MacOS/lumina-player`, and make any bundled libmpv/FFmpeg dylibs
   match both architectures. Neither arm64-only nor universal has been built or
-  verified on a Mac yet.
+  verified on a Mac yet; the unsigned workflow prints `lipo -archs` for the built
+  binary and `build-app.sh --arch` can enforce `arm64`/`x86_64`/`universal` on
+  macOS, but the skeleton does not assume a universal build (arm64-first pilot).
 
 ### Bundling libmpv and rpath
 
@@ -527,18 +557,58 @@ Key decisions in the template:
 ### DMG and Homebrew cask
 
 - `packaging/macos/build-dmg.sh` stages `Lumina Player.app` plus an
-  `/Applications` symlink and calls `hdiutil create -format UDZO`; it errors
-  clearly on non-Darwin, supports `--help`, and does not sign or notarize.
-  Custom volume icon/background layout is deferred.
+  `/Applications` symlink, calls `hdiutil create -format UDZO` and verifies the
+  image with `hdiutil verify`; it errors clearly on non-Darwin, supports
+  `--help`, and does not sign or notarize. DMG creation/mount remains
+  **UNVERIFIED** until run on macOS. Custom volume icon/background layout is
+  deferred.
 - `packaging/macos/homebrew/lumina-player.rb.template` is a cask draft with
   `@@VERSION@@`, `@@DMG_URL@@` and `@@SHA256@@` placeholders, `desc`,
   `homepage`, `app "Lumina Player.app"` and a `zap` stanza. **Owner-approved
   sequencing:** publish a Homebrew cask/tap only after the first
   signed-and-notarized DMG exists. Publishing still requires the owner to
-  choose/create a tap or tap repository and approve a release workflow; no
-  tap, release secrets or workflow are on `main`. Cask path entries in `zap`
+  choose/create a tap or tap repository and approve publication; no tap,
+  release secrets or tap-push workflow are on `main`. Cask path entries in `zap`
   should be checked against the actual `directories` crate paths on macOS and
   adjusted when verified.
+- **Manual cask preparation (owner step):** after a signed-and-notarized DMG
+  exists, render the cask locally with
+  `packaging/macos/render-homebrew-cask.sh --version <version> --dmg <dmg>` (or
+  `--sha256 <hex>`; optional `--url`/`--out`, stdout by default). The script
+  performs no network access, signing, upload, tap creation or tap push, rejects
+  leftover `@@` tokens and validates Ruby syntax with `ruby -c` when Ruby is
+  available. Rendered output is not committed or published by this script.
+
+### Unsigned release workflow skeleton (`release-macos.yml`)
+
+- `.github/workflows/release-macos.yml` is a Tiller-owned, manually dispatched
+  (`workflow_dispatch`) unsigned packaging skeleton. The tag trigger is
+  commented/deferred; the workflow creates no GitHub Release, pushes no tag and
+  uses no secrets, signing or notarization steps. Actions are SHA-pinned
+  consistent with the other repo workflows and permissions are `contents: read`.
+- Steps: checkout; `packaging/macos/validate-static.sh`; Anchor-owned
+  `.github/scripts/check-release-versions.sh`; stable Rust toolchain +
+  `Swatinem/rust-cache`; Homebrew `mpv`/`ffmpeg` (dev/CI-only dependency);
+  `cargo build --release --locked -p lumina-app`; `build-app.sh --min-macos
+  13.0` (with `plutil -lint` and `lipo -archs` checks); `build-dmg.sh`; `ditto`
+  zip of `Lumina Player.app`; `SHA256SUMS`; upload artifact
+  `lumina-player-macos-unsigned` containing
+  `Lumina_Player-<version>.dmg`, `Lumina_Player-<version>.app.zip` and
+  `SHA256SUMS` (retention 14 days).
+- Usage: once owner/Helm approval exists, run the workflow manually from GitHub
+  Actions ("Release macOS package (unsigned skeleton)" -> Run workflow) on the
+  desired branch and download the unsigned artifact; no release publication
+  occurs. Do not distribute unsigned artifacts as official releases.
+- Verification split: the workflow file is structurally valid (YAML parse,
+  action full-SHA regex, no secrets expressions, local referenced paths resolve)
+  and its scripts are checked locally on Linux. The workflow has not been
+  dispatched on a macOS runner in this environment, so its macOS runner steps
+  (linking against Homebrew `mpv`, `hdiutil` DMG creation, artifact contents) are
+  **UNVERIFIED** until a manual dispatch runs. Deferred and intentionally absent:
+  Developer ID signing/notarization (owner-held credentials;
+  `sign-and-notarize.sh` not invoked), pinned libmpv/codec dylib bundling with
+  rpath rewrite and LGPL/GPL notices, GitHub Release creation/tag trigger, and
+  Homebrew cask/tap publication.
 
 ### Helper binaries (`ffmpeg`, `yt-dlp`) and PATH
 
@@ -569,8 +639,11 @@ values, and requires macOS; it has **not** been executed or verified here.
 
 **Owner-approved custody:** the owner holds the Developer ID certificate and
 the notarytool keychain profile; the first release is produced manually on a
-Mac. A CI release workflow (`release-macos.yml`) requires separate owner
-approval and no release workflow or CI secrets are added on `main`.
+Mac. The unsigned `.github/workflows/release-macos.yml` skeleton is
+`workflow_dispatch`-only and contains no signing/notarization steps or
+credentials. Enabling signing/notarization in CI, tag triggers and GitHub
+Release publication require separate owner/Helm approval; no CI secrets or
+signing credentials are configured.
 
 Real signing requires Helm/owner approval, a Developer ID Application
 certificate in the signing machine's keychain, and notarization credentials
@@ -611,21 +684,22 @@ spctl --assess --type execute -v "$APP"
   revisit only if App Store distribution is ever considered.
 - Gatekeeper acceptance of a notarized DMG/app (including first-launch
   quarantine via a downloaded DMG) must be verified by the owner on a real
-  Mac; it is unverified. No release workflow or CI secrets are on `main`.
+  Mac; it is unverified. The unsigned release workflow skeleton contains no
+  signing, notarization, release publication or CI secrets.
 
 ## Ownership boundaries
 
 | Area | Owner | Notes |
 | :--- | :--- | :--- |
-| `docs/MACOS.md`, `packaging/macos/**`, `assets/macos/**` | Tiller | Packaging/assets skeleton merged in PR #17; this refresh is docs-only and edits only `docs/MACOS.md`. |
+| `docs/MACOS.md`, `packaging/macos/**`, `assets/macos/**` | Tiller | Packaging/assets skeleton merged in PR #17; Item 104 refreshed `packaging/macos/**` and `docs/MACOS.md` and added the unsigned `release-macos.yml` skeleton. |
 | `crates/lumina-platform/src/macos/**` | Tiller | Pure decision modules merged in PR #20; native adapters merged in PR #27. Self-contained; Compass wires `mod`/cfg arms in `src/lib.rs`. |
 | `crates/lumina-platform/src/lib.rs`, `Cargo.toml`, shared `ipc.rs`/`power.rs`/`dialog.rs` | Compass | macOS target dependencies merged PR #23; PlatformBridge macOS fields/start/update/shutdown and always-on-top dispatch merged PR #30. Remaining power/native/helper wiring via requests. |
 | `crates/lumina-backend-mpv/Cargo.toml`, `src/lib.rs`, `src/engine/**`, `src/frame.rs` | Compass | SW baseline active on macOS and `platform_hwdec_capabilities()` static reporting on main. Future `renderer_macos.rs` cfg arm/deps (not yet added) and libmpv build/link strategy remain; `src/renderer_macos.rs` (future) is Tiller-owned. |
 | `crates/lumina-app/src/main.rs`, `Cargo.toml` | Compass | macOS startup `mod macos`/`macos::install` wiring merged PR #30; `crates/lumina-app/src/macos.rs` (GPUI open/reopen hook) is Tiller-owned and merged PR #27. Menu bar/power/notification startup wiring still future. |
 | `crates/lumina-core/**` (`HwDecMode::VideoToolbox`, capability query, helper-binary lookup, path/URI fixes) | Compass | `VideoToolbox`, `HwDecCapabilities::hwdec_capabilities()`, PATH-independent helper lookup merged PR #23; UI/controller/config/snapshot capability filtering merged PR #46. Further shared changes requested via Helm. |
 | `crates/lumina-ui/**` | Compass | Shared UI; hwdec capability filtering merged PR #46; macOS-specific UX requests go through Helm/Compass. |
-| `.github/workflows/**`, `.github/scripts/**` | Compass / Anchor / Helm | Cross-platform workflow on main via PR #14 (`47a03aa`); macOS job extended with Homebrew mpv/ffmpeg + headless SW tests via PR #32 (`6b12114`). A future `release-macos.yml` needs review/approval; no signing secrets or triggers are on main. |
-| Certificates, notarization credentials, CI permission/secret changes, new dependencies, Homebrew tap creation, release publication | Helm / owner | Explicit approval gate; signing custody and first manual release are owner-approved decisions, but no secrets/workflow/tap are created yet. |
+| `.github/workflows/**`, `.github/scripts/**` | Compass / Anchor / Helm | Shared `ci.yml`/`cross-platform.yml`/`ohos.yml`/quality workflows remain Beacon/Compass/Anchor-owned: cross-platform workflow on main via PR #14 (`47a03aa`), macOS job extended via PR #32 (`6b12114`). Tiller-owned `.github/workflows/release-macos.yml` unsigned skeleton added in Item 104 (`workflow_dispatch` only, SHA-pinned actions, no secrets/signing/release publication); shared CI wiring still needs Helm review. |
+| Certificates, notarization credentials, CI permission/secret changes, new dependencies, Homebrew tap creation, release publication | Helm / owner | Explicit approval gate; signing custody and first manual release are owner-approved decisions, no secrets/tap/release publication are created yet, and only the unsigned workflow skeleton exists. |
 
 ### Shared change status
 
@@ -643,11 +717,13 @@ Remaining shared change requests (for Helm/Compass):
    target dependencies only if a macOS GPU renderer (for example the deferred
    CGL headless FBO + double-buffered PBO prototype) is approved and
    implemented; SW baseline needs neither.
-2. Approve any future extension of the cross-platform macOS job (for example
-   `lumina-app` tests or `build-app.sh`/`build-dmg.sh` smoke runs) and a
-   future `release-macos.yml` only after owner credentials, bundled dependency
-   policy and Homebrew tap decisions are settled. Keep the current CI job
-   green first.
+2. Keep the current cross-platform macOS CI job green; any future extension of
+   it (for example `lumina-app` tests or packaging smoke runs inside
+   `cross-platform.yml`) still requires Helm/Compass approval. The unsigned
+   `release-macos.yml` skeleton exists but has not been dispatched; enabling
+   tag triggers, signing/notarization, GitHub Release publication and cask/tap
+   publication require owner/Helm approval after credentials, bundled dependency
+   policy and Homebrew tap decisions are settled.
 3. Supporting shared wiring/deps for remaining UX: menu bar `NSStatusItem`
    needs only already-declared `objc2-app-kit` features plus Tiller/app
    startup wiring; notifications (`objc2-user-notifications`) remain deferred;
@@ -663,8 +739,8 @@ current status is:
 
 | Level | Scope | How | Current status |
 | :--- | :--- | :--- | :--- |
-| (a) Linux static/parse checks | Plists/entitlements XML round-trip via python3/plistlib with key/type assertions; `bash -n` (and `shellcheck` if available) on scripts; `build-app.sh` assembly with a dummy executable into a temp output dir; token/substitution checks; pure-Rust macOS decision-module unit tests (`cargo test -p lumina-platform --locked`) via `#[cfg(any(target_os = "macos", test))]` | Local commands documented in `packaging/macos/README.md`; pure module tests run on Linux/Windows | **Verified on Linux** for the packaging skeleton and pure macOS modules (see PR #17/#20/#23 validation evidence); Ruby is absent so cask syntax is unverified; shellcheck availability noted in PR #17 |
-| (b) GitHub macOS CI compile/unit/headless-SW | `cargo check/test` on macOS runner, including headless software-renderer playback tests for `lumina-platform` and `lumina-backend-mpv`; no packaging/bundle smoke or `lumina-app` tests yet | `.github/workflows/cross-platform.yml` macOS job on `macos-15` (PR #14, extended by PR #32 `6b12114`): `cargo check --workspace --all-targets --locked`; Homebrew `mpv`/`ffmpeg`; `LUMINA_RENDERER=sw` + `LIBRARY_PATH`/`DYLD_FALLBACK_LIBRARY_PATH=$HOMEBREW_PREFIX/lib` running `cargo test -p lumina-platform --locked` and `cargo test -p lumina-backend-mpv --locked` | **Verified on macOS CI**: latest `main` run at `16b31c2` passed the workspace compile check and the headless SW test step. `lumina-app` tests, `build-app.sh`/`build-dmg.sh` smoke on macOS, and GPU/Metal/VideoToolbox hardware behavior remain unverified on CI (`build-dmg.sh`/`sign-and-notarize.sh` were only syntax/help/refusal-checked on Linux). The earlier `e9a98bd` run failed one headless rotation test; watch for flakiness. |
+| (a) Linux static/parse checks | `packaging/macos/validate-static.sh`: `bash -n` on scripts; plists parsed via `python3`/`plistlib` with key/type assertions (and `plutil -lint` on macOS); document-type extensions checked against `crates/lumina-core/src/playlist.rs`; cask template render/SHA checks; `release-macos.yml` action full-SHA/no-secrets/reference checks and YAML parse when PyYAML available; `build-app.sh` dummy assembly with rendered Info.plist assertions; pure-Rust macOS decision-module unit tests (`cargo test -p lumina-platform --locked`) via `#[cfg(any(target_os = "macos", test))]` | `packaging/macos/validate-static.sh` (documented in `packaging/macos/README.md`); release workflow also calls it; pure module tests run on Linux/Windows | **Verified on Linux** for the packaging skeleton, unsigned workflow static checks (Item 104) and pure macOS modules (see PR #17/#20/#23 validation evidence); Ruby is absent locally so rendered cask Ruby syntax is unverified; `shellcheck`/`plutil`/`lipo`/`hdiutil` are unavailable on Linux |
+| (b) GitHub macOS CI compile/unit/headless-SW | `cargo check/test` on macOS runner, including headless software-renderer playback tests for `lumina-platform` and `lumina-backend-mpv`; `.github/workflows/release-macos.yml` is a manual `workflow_dispatch` unsigned packaging skeleton (not yet dispatched); no `lumina-app` tests or shared-workflow packaging smoke | `.github/workflows/cross-platform.yml` macOS job on `macos-15` (PR #14, extended by PR #32 `6b12114`): `cargo check --workspace --all-targets --locked`; Homebrew `mpv`/`ffmpeg`; `LUMINA_RENDERER=sw` + `LIBRARY_PATH`/`DYLD_FALLBACK_LIBRARY_PATH=$HOMEBREW_PREFIX/lib` running `cargo test -p lumina-platform --locked` and `cargo test -p lumina-backend-mpv --locked`. `.github/workflows/release-macos.yml` (Item 104) statically validates packaging metadata then builds/uploads unsigned `.app` zip + DMG artifacts on `macos-15`; no secrets/signing/release publication | **Verified on macOS CI** (recorded at `main` `16b31c2`): the workspace compile check and headless SW test step passed; re-check the current head run. `lumina-app` tests, `build-app.sh`/`build-dmg.sh` smoke on macOS and GPU/Metal/VideoToolbox hardware behavior remain unverified on CI (`build-dmg.sh`/`sign-and-notarize.sh` were only syntax/help/refusal-checked on Linux). The unsigned `release-macos.yml` skeleton has not been dispatched on a macOS runner, so its packaging/DMG/artifact steps are unverified. The earlier `e9a98bd` run failed one headless rotation test; watch for flakiness. |
 | (c) Owner manual checklist on real Mac | GUI launch, SW rendering, menu bar Show/Hide/play/next/prev/quit (planned), Now Playing and media keys, idle inhibition, always-on-top, Apple Event file open/single instance/LaunchServices, CLI IPC forwarding, notifications decision, power actions, VideoToolbox decode, deferred CGL/PBO or zero-copy GPU rendering, and Gatekeeper launch of the notarized DMG | Owner hardware checklist (see [macOS verification checklist](#macos-verification-checklist) below) | **Unverified/deferred**: owner has no Mac hardware and signing credentials are held by the owner; all runtime checks await a Mac |
 
 Explicitly unverified items: interactive macOS GUI/GPUI window creation and
@@ -869,8 +945,8 @@ CI, but every interactive/hardware macOS runtime result below remains pending.
    no-op).
 7. **Homebrew cask/tap ownership:** tap repository name/ownership (for example
    `ethanffu/tap`) and who updates casks on release; publishing waits until
-   after the first signed-and-notarized DMG, and a release workflow needs
-   separate owner approval.
+   after the first signed-and-notarized DMG, and cask/tap publication (including
+   any workflow automation) needs separate owner approval.
 8. **Release libmpv pin:** which exact pinned libmpv build and non-system
    codec dylib set to redistribute in `Contents/Frameworks` (and how to handle
    LGPL/GPL notices/source information) still needs selection/verification.
@@ -878,6 +954,11 @@ CI, but every interactive/hardware macOS runtime result below remains pending.
    (regular app for the pilot, accessory later only with owner UX approval) and
    native suspend/lock-screen API choices (`IOPMSleepSystem` vs alternative;
    `SACLockScreenImmediate` vs alternative) after real-Mac investigation.
+10. **Bundle identifier harmonization:** `docs/OWNERSHIP.md` records the owner
+    root decision `io.github.ethanffu.luminaplayer` for desktop packaging
+    conventions, while current README/Linux assets/macOS `Info.plist`/cask use
+    `io.github.ethanffu.LuminaPlayer`. Confirm whether to keep the mixed-case id
+    for macOS/Linux or migrate shared docs/assets (Helm/Compass-owned) too.
 
 ## Proposed next slices
 
@@ -906,17 +987,19 @@ CI, but every interactive/hardware macOS runtime result below remains pending.
   readback only when a Mac is available and the owner approves moving beyond
   the deferred state; keep true zero-copy, 4K60, HDR/10-bit and GPUI forks out
   of v1; no `renderer_macos.rs` exists yet.
-- **P3 — bundle, sign and release:** packaging skeleton exists; owner-approved
-  defaults are min macOS `13.0`, arm64-first, pinned libmpv + non-system codec
-  dylibs in `Contents/Frameworks` with rpath/install-name rewrite, signing and
-  LGPL/GPL notices, Homebrew `mpv` for dev/CI only, no bundled helpers yet,
-  owner-held Developer ID/notarytool custody, first release manual on Mac, and
-  cask/tap only after the first signed-notarized DMG. Remaining: pin the libmpv
+- **P3 — bundle, sign and release:** packaging skeleton and unsigned
+  `release-macos.yml` skeleton (Item 104) exist; owner-approved defaults are
+  min macOS `13.0`, arm64-first, pinned libmpv + non-system codec dylibs in
+  `Contents/Frameworks` with rpath/install-name rewrite, signing and LGPL/GPL
+  notices, Homebrew `mpv` for dev/CI only, no bundled helpers yet, owner-held
+  Developer ID/notarytool custody, first release manual on Mac, and cask/tap
+  only after the first signed-notarized DMG. Remaining: dispatch the unsigned
+  workflow on a macOS runner to verify app/DMG artifact steps; pin the libmpv
   build/version, implement macOS-only rpath/install-name packaging and icon
-  generation, verify `build-app.sh`/`build-dmg.sh` on macOS, owner provisions
+  generation, verify `build-app.sh`/`build-dmg.sh` on macOS; owner provisions
   credentials and runs `sign-and-notarize.sh` against Apple/Gatekeeper on a
-  clean Mac, then separately approve any `release-macos.yml` and cask/tap
-  publication.
+  clean Mac; then separately approve signing/notarization workflow stages,
+  tag/release publication and cask/tap publication.
 - **P4 — UX polish and verification:** menu bar template icons/activation
   policy, file association and LaunchServices polish, Now Playing artwork/
   media-key polish, notification and power-action UX, macOS-specific window
@@ -952,7 +1035,12 @@ CI, but every interactive/hardware macOS runtime result below remains pending.
   open/reopen hooks.
 - `.github/workflows/cross-platform.yml` — Windows compile check, macOS
   compile + headless SW tests, Windows platform tests.
+- `.github/workflows/release-macos.yml` — manually dispatched unsigned macOS
+  packaging skeleton (SHA-pinned actions; no secrets/signing/release publication).
 - `docs/ARCHITECTURE.md`, `docs/OWNERSHIP.md`, `docs/TESTING.md`,
   `docs/PACKAGING.md`.
 - `packaging/macos/README.md`, `packaging/macos/Info.plist`,
-  `packaging/macos/entitlements.plist`, `assets/macos/README.md`.
+  `packaging/macos/entitlements.plist`, `packaging/macos/render-homebrew-cask.sh`,
+  `packaging/macos/validate-static.sh`,
+  `packaging/macos/homebrew/lumina-player.rb.template`,
+  `assets/macos/README.md`.
