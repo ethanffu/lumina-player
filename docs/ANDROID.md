@@ -1,8 +1,10 @@
 # Android platform (`docs/ANDROID.md`)
 
-Status: **P1 basic playback loop implemented on branch; host Rust checks and the
-T4 bridge/backend alignment are locally verified, while Gradle/Kotlin/Media3
-compilation and on-device behavior remain UNVERIFIED until CI/device runs.**
+Status: **P1 basic playback loop implemented on branch; host Rust checks, the
+T4 bridge/backend alignment and the Gradle/Kotlin/Compose/Media3 build
+(`gradle test lint assembleDebug`) are verified (CI `android-build` green on
+PR #102), while Android device/JNI-on-device/Media3/SAF/MediaSession runtime
+behavior remains UNVERIFIED.**
 This document covers the Android phone/tablet platform owned by Skiff (Android
 platform lead), based on `main` at `3d3694f46e6fc70584e19257d378c27a007119bc`
 (which includes Beacon's `android-check` + `android-build` CI jobs from PR #93,
@@ -14,7 +16,7 @@ The implementation stays inside `android/**`, `crates/lumina-backend-android/**`
 
 | Path | Contents | Status |
 | :--- | :--- | :--- |
-| `android/` | Kotlin + Jetpack Compose player shell (`MainActivity`, `LuminaApp`, Compose `PlayerScreen`, `PlayerViewModel`, `PlayerPreferences`), Media3/ExoPlayer host (`player/Media3Host.kt`), basic `playback/LuminaMediaSessionService.kt`, JNI `LuminaBridge`/`BridgeManager`/`BridgeCodec`, SAF multi-document picker, URL dialog, transport/volume/speed/track/queue controls, fullscreen + orientation handling, resource strings, plain-JVM JUnit tests under `src/test/` | **Locally UNVERIFIED** (no JDK/Gradle/SDK on authoring host); CI `android-build` runs `gradle test lint assembleDebug` |
+| `android/` | Kotlin + Jetpack Compose player shell (`MainActivity`, `LuminaApp`, Compose `PlayerScreen`, `PlayerViewModel`, `PlayerPreferences`), Media3/ExoPlayer host (`player/Media3Host.kt`), basic `playback/LuminaMediaSessionService.kt`, JNI `LuminaBridge`/`BridgeManager`/`BridgeCodec`, SAF multi-document picker, URL dialog, transport/volume/speed/track/queue controls, fullscreen + orientation handling, resource strings, plain-JVM JUnit tests under `src/test/` | **CI-verified compile/tests/lint/assembleDebug** via `android-build` (debug/release unit tests + lint + unsigned debug APK); device/JNI runtime **UNVERIFIED** |
 | `crates/lumina-backend-android/` | Pure-Rust Media3/ExoPlayer contract backend implementing `lumina_core::PlaybackBackend`: narrow shared `PlaybackCapabilities` override, local `ExoPlayerCapabilities` JSON, wire DTOs + P1 ops (`set_audio_track`, `set_subtitle_track`), command mapping/degraded policy, load/stop generation sequencing, bridge projections + T4 capability metadata, host tests | **Verified on Linux host** via `cargo test -p lumina-backend-android --locked` |
 | `crates/lumina-android-bridge/` | `cdylib` JSON-over-JNI bridge exposing the controller + backend to Kotlin `LuminaBridge`; singleton `Mutex<Option<State>>`, `catch_unwind` on every FFI entry, `AppPaths`/`init_app_paths` injection, `MobileError` code mapping, additive shared capability JSON responses, closed-shutdown lifecycle | **Host `cargo check`/Clippy verified**; Android target/JNI-on-device runtime **UNVERIFIED** |
 | `packaging/android/` | `build.sh` (cargo-ndk + Gradle wrapper/system-`gradle` fallback, 16KB linker flag) and packaging/signing/Play/F-Droid/16KB notes | Script syntax/help/error paths verified; actual build **UNVERIFIED** |
@@ -407,9 +409,12 @@ read-only with no signing/secrets/artifact upload:
   `gradle/actions/setup-gradle`, working-directory `android`): runs
   `gradle test lint assembleDebug --no-daemon --stacktrace`. It performs Gradle
   dependency resolution, Kotlin/Compose compilation, resource/manifest
-  processing, JVM unit tests, Android lint and unsigned debug APK assembly; it
-  does **not** run a device/emulator, NDK/cargo-ndk, JNI packaging, signing or
-  release artifact upload.
+  processing, debug + release JVM unit tests, Android lint and unsigned debug
+  APK assembly; it does **not** run a device/emulator, NDK/cargo-ndk, JNI
+  packaging, signing or release artifact upload. This job passed on PR #102
+  (`BUILD SUCCESSFUL`, 74 tasks) after a first attempt hit a transient Maven
+  Central HTTP 429 during dependency download; the successful rerun verified the
+  Android build compile/lint/unit tests/assembleDebug path.
 
 Local/CI-equivalent commands:
 
@@ -540,6 +545,20 @@ and Helm's W2 scope addition:
 
 ## 10. Verified vs UNVERIFIED checklist
 
+### Verified on CI (PR #102, run 50290265358; base `3d3694f` + branch changes)
+
+- [x] **Gradle configuration and dependency resolution** (AGP 8.10.1, Kotlin
+      2.1.21, Compose BOM 2025.05.00, Media3 1.6.1, AndroidX, Coroutines 1.10.2
+      and test-only `org.json:json` 20240303) resolved on `ubuntu-24.04` with
+      JDK 17, Android SDK platform 35/build-tools 35.0.0 and Gradle 8.13.
+- [x] **Kotlin/Compose compilation, Android resources/manifest processing, JVM
+      unit tests (debug + release), Android lint and unsigned debug APK
+      assembly** — CI `android-build` job 155120678715 passed
+      `gradle test lint assembleDebug --no-daemon --stacktrace`
+      (`BUILD SUCCESSFUL`; 74 actionable tasks). The first attempt failed only
+      on a transient Maven Central HTTP 429; the rerun succeeded without code
+      changes.
+
 ### Verified locally (Linux host, base `3d3694f` + branch changes)
 
 - [x] **Path boundaries:** task changes are confined to `android/**`,
@@ -567,15 +586,9 @@ and Helm's W2 scope addition:
 
 ### UNVERIFIED (no local toolchain or device; first verified by CI/device)
 
-- [ ] **Gradle configuration and dependency resolution** (AGP 8.10.1, Kotlin
-      2.1.21, Compose BOM 2025.05.00, Media3 1.6.1, AndroidX/Coroutines/org.json
-      versions); no JDK/Gradle/SDK exists on the authoring host. CI
-      `android-build` (`gradle test lint assembleDebug --no-daemon --stacktrace`)
-      is the first real compile/resolution validation.
-- [ ] **Kotlin compilation, Compose compiler plugin, Android resource
-      processing/AAPT, manifest merge, lint, JVM unit tests and debug APK
-      assembly** (`:app:testDebugUnitTest`, `:app:lintDebug`,
-      `:app:assembleDebug`); only static/API review was possible locally.
+- [ ] **Gradle release bundle / signing configuration** (`:app:bundleRelease`
+      was only class-compiled as part of the test/lint graph, not packaged or
+      signed); no release config, keystore or release workflow exists.
 - [ ] **Wrapper bootstrap / wrapper JAR**; CI and `packaging/android/build.sh`
       use system Gradle 8.13 without requiring the JAR. `gradlew`/`gradlew.bat`
       were syntax/error-path reviewed only.

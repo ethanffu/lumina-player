@@ -1,10 +1,12 @@
 # Lumina Player — Android app (`android/`)
 
-Status: **P1 basic playback loop implemented; Kotlin/Compose/Gradle build is
-UNVERIFIED locally** (the authoring host had no JDK/Gradle/Android SDK/NDK).
-Host Rust checks for the two Android crates and the shared T4 bridge alignment
-are locally verified; the repository CI `android-build` job is the first real
-Gradle compile/lint/test/APK validation. Device/JNI-on-device/SAF/MediaSession
+Status: **P1 basic playback loop implemented; host Rust checks, the shared T4
+bridge alignment and the Gradle/Kotlin/Compose/Media3 build are verified.**
+Local authoring had no JDK/Gradle/Android SDK/NDK, but the repository CI
+`android-check` job passed and `android-build` passed
+`gradle test lint assembleDebug --no-daemon --stacktrace` on PR #102
+(debug + release JVM unit tests, lint, unsigned debug APK assembly) after one
+transient Maven Central 429 rerun. Device/JNI-on-device/SAF/MediaSession
 runtime behavior remains **UNVERIFIED**. See [`docs/ANDROID.md`](../docs/ANDROID.md)
 for the full contract, verification checklist and pending shared-layer steps.
 
@@ -74,15 +76,15 @@ for the full contract, verification checklist and pending shared-layer steps.
 
 | Item | Value | Status |
 | :--- | :--- | :--- |
-| JDK | 17 (`sourceCompatibility`/`targetCompatibility`, `jvmToolchain(17)`) | CI `setup-java` Temurin 17; locally UNVERIFIED |
-| Gradle | 8.13 (wrapper properties + distribution SHA-256 pinned; wrapper JAR not committed) | CI uses Gradle 8.13 setup action; locally UNVERIFIED |
-| Android Gradle Plugin | 8.10.1 | UNVERIFIED locally (CI `android-build` validates) |
-| Kotlin + Compose compiler plugin | 2.1.21 | UNVERIFIED locally |
-| Compose BOM | 2025.05.00 | UNVERIFIED locally |
-| Media3 | 1.6.1 (`media3-exoplayer`, `media3-ui`, `media3-session`) | APIs reviewed against 1.6.1 sources; compile UNVERIFIED locally |
-| AndroidX | `core-ktx` 1.16.0, `activity-compose` 1.10.1, `lifecycle-runtime-ktx` 2.9.0, `lifecycle-viewmodel-compose` 2.9.0 | UNVERIFIED locally |
-| Coroutines | `kotlinx-coroutines-android` 1.10.2 | UNVERIFIED locally |
-| Tests | JUnit 4.13.2, `org.json:json` 20240303 (test-only) | UNVERIFIED locally |
+| JDK | 17 (`sourceCompatibility`/`targetCompatibility`, `jvmToolchain(17)`) | CI `setup-java` Temurin 17; CI-verified build |
+| Gradle | 8.13 (wrapper properties + distribution SHA-256 pinned; wrapper JAR not committed) | CI uses Gradle 8.13 setup action; CI-verified build with plain `gradle` |
+| Android Gradle Plugin | 8.10.1 | CI-verified build (`android-build`) |
+| Kotlin + Compose compiler plugin | 2.1.21 | CI-verified build (`android-build`) |
+| Compose BOM | 2025.05.00 | CI-verified build (`android-build`) |
+| Media3 | 1.6.1 (`media3-exoplayer`, `media3-ui`, `media3-session`) | APIs reviewed against 1.6.1 sources; compile CI-verified (`android-build`) |
+| AndroidX | `core-ktx` 1.16.0, `activity-compose` 1.10.1, `lifecycle-runtime-ktx` 2.9.0, `lifecycle-viewmodel-compose` 2.9.0 | CI-verified build (`android-build`) |
+| Coroutines | `kotlinx-coroutines-android` 1.10.2 | CI-verified build (`android-build`) |
+| Tests | JUnit 4.13.2, `org.json:json` 20240303 (test-only) | CI-verified: debug + release unit tests pass (`android-build`) |
 | `compileSdk` / `targetSdk` | 35 / 35 | per task requirement |
 | `minSdk` | 26 | per task requirement |
 | NDK | r27c (`27.2.12479018`) or r28 via `cargo-ndk` (not required by Gradle) | cross-build UNVERIFIED |
@@ -153,7 +155,10 @@ CI `.github/workflows/ci.yml` now has:
   platform 35/build-tools 35.0.0 and Gradle 8.13:
   `gradle test lint assembleDebug --no-daemon --stacktrace` (unsigned debug APK
   only, no NDK/cargo-ndk, no emulator/device, no signing/secrets, no artifact
-  upload).
+  upload). **Passed on PR #102** (`BUILD SUCCESSFUL`, 74 tasks) after a first
+  attempt hit a transient Maven Central HTTP 429 and passed on rerun; this
+  verifies dependency resolution, Kotlin/Compose compile, debug + release unit
+  tests, Android lint and debug APK assembly.
 
 Local equivalents:
 
@@ -247,10 +252,9 @@ message prefixes; see `docs/ANDROID.md` and
 
 ## Explicitly unverified / limitations
 
-- No local Gradle/Kotlin/Android resource validation or APK assembly was run
-  on the authoring host (no JDK/SDK/Gradle locally); CI `android-build` must
-  confirm dependency resolution, Kotlin/Compose compile, unit tests, lint and
-  debug APK assembly.
+- Local authoring host had no JDK/Gradle/Android SDK, so the Gradle build is
+  verified through CI `android-build` rather than locally; release AAB
+  packaging/signing (`:app:bundleRelease`) is not covered by CI.
 - No Android Rust target, `cargo-ndk` cross-build, `jni 0.21.1` Android link,
   `.so` packaging or on-device JNI loading/calling has been verified;
   `android-build` does not run `cargo-ndk`.

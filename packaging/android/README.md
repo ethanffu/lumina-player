@@ -3,9 +3,9 @@
 Status: **P1 playback shell build wrapper; policy details UNVERIFIED.** No
 keystore, signing secret, Play Console account, upload key, release workflow or
 signed artifact is included in this repository. CI `android-check` verifies the
-Android Rust crates on the host and `android-build` runs
-`gradle test lint assembleDebug` (unsigned debug evidence only); device/JNI/
-Media3/SAF/MediaSession runtime remains unverified. See
+Android Rust crates on the host and `android-build` passed
+`gradle test lint assembleDebug` on PR #102 (unsigned debug evidence only);
+device/JNI/Media3/SAF/MediaSession runtime remains unverified. See
 [`docs/ANDROID.md`](../../docs/ANDROID.md) for architecture, toolchain and the
 full pending-approval list.
 
