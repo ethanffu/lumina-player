@@ -359,3 +359,83 @@ fn p1_playback_inhibit_and_fullscreen_style_lifecycle() {
     assert_eq!(always_on_top_logic::map_window_pos_result(true, 5), Ok(()));
     assert!(always_on_top_logic::map_window_pos_result(false, 1400).is_err());
 }
+
+#[test]
+fn p2_mini_fullscreen_topmost_and_inhibit_transitions() {
+    use always_on_top_logic as aot;
+
+    // Realistic extended style bits: WS_EX_ACCEPTFILES | WS_EX_APPWINDOW |
+    // WS_EX_LAYERED.
+    let base = 0x0000_0010u32 | 0x0004_0000u32 | 0x0008_0000u32;
+
+    // Entering Mini Player with mini_player_always_on_top pins the window and
+    // exit restores the pre-mini non-topmost state; other bits survive.
+    let mini_pinned = aot::compute_ex_style(base, true);
+    assert!(aot::is_topmost(mini_pinned));
+    assert_eq!(mini_pinned & !aot::WS_EX_TOPMOST, base);
+    let restored = aot::compute_ex_style(mini_pinned, false);
+    assert_eq!(restored, base);
+    assert!(!aot::is_topmost(restored));
+
+    // User pin toggles before/after fullscreen only flip WS_EX_TOPMOST.
+    let fullscreen_pinned = aot::compute_ex_style(restored, true);
+    assert_eq!(fullscreen_pinned, base | aot::WS_EX_TOPMOST);
+    assert_eq!(aot::compute_ex_style(fullscreen_pinned, false), base);
+    let already_topmost = base | aot::WS_EX_TOPMOST;
+    let unpinned = aot::compute_ex_style(already_topmost, false);
+    assert_eq!(unpinned, base);
+    assert_eq!(aot::compute_ex_style(unpinned, true), already_topmost);
+
+    // Invalid HWND and Win32 style/z-order failures return clean errors so
+    // callers can keep the logical always-on-top state unchanged.
+    assert!(aot::validate_hwnd(0).is_err());
+    assert!(aot::check_style_call("set always on top", 0, 1400).is_err());
+    assert!(aot::map_window_pos_result(false, 1400).is_err());
+    assert!(aot::map_window_pos_result(false, 0).is_err());
+    assert_eq!(aot::map_window_pos_result(true, 0), Ok(()));
+
+    // Idle inhibition follows playing-with-media only: play -> pause -> resume
+    // -> stop releases on every non-playing transition; shutdown is terminal.
+    let mut inhibit = InhibitState::new();
+    let calls = vec![
+        (inhibit.set_active(true), inhibit.flags()),
+        (inhibit.set_active(true), inhibit.flags()),
+        (inhibit.set_active(false), inhibit.flags()),
+        (inhibit.set_active(true), inhibit.flags()),
+        (inhibit.set_active(false), inhibit.flags()),
+        (inhibit.set_active(true), inhibit.flags()),
+        (inhibit.shutdown(), inhibit.flags()),
+    ];
+    assert_eq!(
+        calls,
+        vec![
+            (
+                InhibitAction::SetFlags(inhibit_logic::ACTIVE_FLAGS),
+                inhibit_logic::ACTIVE_FLAGS
+            ),
+            (InhibitAction::None, inhibit_logic::ACTIVE_FLAGS),
+            (
+                InhibitAction::SetFlags(inhibit_logic::RELEASED_FLAGS),
+                inhibit_logic::RELEASED_FLAGS
+            ),
+            (
+                InhibitAction::SetFlags(inhibit_logic::ACTIVE_FLAGS),
+                inhibit_logic::ACTIVE_FLAGS
+            ),
+            (
+                InhibitAction::SetFlags(inhibit_logic::RELEASED_FLAGS),
+                inhibit_logic::RELEASED_FLAGS
+            ),
+            (
+                InhibitAction::SetFlags(inhibit_logic::ACTIVE_FLAGS),
+                inhibit_logic::ACTIVE_FLAGS
+            ),
+            (
+                InhibitAction::SetFlags(inhibit_logic::RELEASED_FLAGS),
+                inhibit_logic::RELEASED_FLAGS
+            ),
+        ]
+    );
+    assert_eq!(inhibit.set_active(true), InhibitAction::None);
+    assert_eq!(inhibit.flags(), inhibit_logic::RELEASED_FLAGS);
+}

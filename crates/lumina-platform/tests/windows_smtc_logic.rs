@@ -565,3 +565,140 @@ fn p1_smtc_command_map_covers_all_controls_and_metadata_sanitization() {
     );
     assert_eq!(SmtcState::default().timeline(), SmtcTimeline::default());
 }
+
+#[test]
+fn p2_now_playing_session_metadata_timeline_and_rate_transitions() {
+    use smtc_logic::{SmtcPlaybackStatus, SmtcState, SmtcTimeline};
+
+    let idle = SmtcState::default().normalized();
+    assert_eq!(idle.title, smtc_logic::DEFAULT_TITLE);
+    assert_eq!(idle.playback_status, SmtcPlaybackStatus::Stopped);
+    assert_eq!(idle.timeline(), SmtcTimeline::default());
+
+    // Loading/idle states collapse to Stopped with a sanitized fallback title
+    // and unknown duration.
+    let loading = SmtcState {
+        title: "  ".into(),
+        duration_secs: f64::NAN,
+        ..SmtcState::default()
+    }
+    .normalized();
+    assert_eq!(loading.title, smtc_logic::DEFAULT_TITLE);
+    assert_eq!(loading.playback_status, SmtcPlaybackStatus::Stopped);
+    assert_eq!(loading.duration_secs, 0.0);
+
+    let track1 = SmtcState {
+        title: " 电影 主题曲 ".into(),
+        artist: Some("作曲家\n".into()),
+        album: Some(" 原声带 ".into()),
+        playback_status: SmtcPlaybackStatus::Playing,
+        position_secs: 0.0,
+        duration_secs: 180.0,
+        rate: 1.0,
+    }
+    .normalized();
+    assert_eq!(track1.title, "电影 主题曲");
+    assert_eq!(track1.artist.as_deref(), Some("作曲家"));
+    assert_eq!(track1.album.as_deref(), Some("原声带"));
+    assert!(!idle.same_significant(&track1));
+    assert!(!loading.same_significant(&track1));
+    assert!(!idle.same_metadata(&track1));
+    assert!(!idle.same_timeline(&track1));
+
+    // Sub-second progress is skipped; a seek beyond the refresh threshold
+    // refreshes only the timeline, and pausing changes only playback status.
+    let mut progressed = track1.clone();
+    progressed.position_secs = 0.9;
+    assert!(track1.same_timeline(&progressed));
+    assert!(track1.same_significant(&progressed));
+
+    let mut seeked = track1.clone();
+    seeked.position_secs = 95.25;
+    assert!(!track1.same_timeline(&seeked));
+    assert!(track1.same_metadata(&seeked));
+    assert_eq!(seeked.timeline().position_ticks, 952_500_000);
+    assert_eq!(seeked.timeline().max_seek_ticks, 1_800_000_000);
+
+    let mut paused = seeked.clone();
+    paused.playback_status = SmtcPlaybackStatus::Paused;
+    assert!(!seeked.same_significant(&paused));
+    assert!(seeked.same_timeline(&paused));
+    assert!(seeked.same_metadata(&paused));
+
+    // Rate changes (including clamping) are significant only for rate.
+    let mut fast = paused.clone();
+    fast.rate = 1.25;
+    assert!(!paused.same_significant(&fast));
+    assert!(paused.same_metadata(&fast));
+    assert!(paused.same_timeline(&fast));
+
+    let mut resumed = fast.clone();
+    resumed.playback_status = SmtcPlaybackStatus::Playing;
+    resumed.rate = 4.0;
+    assert!(!fast.same_significant(&resumed));
+    assert_eq!(resumed.normalized().rate, 4.0);
+    assert_eq!(
+        SmtcState {
+            rate: 10.0,
+            ..resumed.clone()
+        }
+        .normalized()
+        .rate,
+        4.0
+    );
+    assert_eq!(
+        SmtcState {
+            rate: 0.0,
+            ..resumed.clone()
+        }
+        .normalized()
+        .rate,
+        1.0
+    );
+
+    // Switching tracks updates metadata and timeline together.
+    let mut next = resumed.clone();
+    next.title = "下一首".into();
+    next.artist = Some("新歌手".into());
+    next.album = None;
+    next.position_secs = 0.0;
+    next.duration_secs = 240.0;
+    next.rate = 1.0;
+    assert!(!resumed.same_metadata(&next));
+    assert!(!resumed.same_timeline(&next));
+    assert!(!resumed.same_significant(&next));
+
+    // Live streams have unknown duration: timeline/all seek ticks stay zero,
+    // position resets to zero, but metadata/status updates still apply.
+    let stream = SmtcState {
+        title: "Live Stream".into(),
+        artist: None,
+        album: None,
+        playback_status: SmtcPlaybackStatus::Playing,
+        position_secs: 999.0,
+        duration_secs: 0.0,
+        rate: 1.0,
+    }
+    .normalized();
+    assert_eq!(stream.position_secs, 0.0);
+    assert_eq!(stream.timeline(), SmtcTimeline::default());
+    assert!(!next.same_significant(&stream));
+
+    let mut stopped = stream.clone();
+    stopped.playback_status = SmtcPlaybackStatus::Stopped;
+    assert!(stream.same_metadata(&stopped));
+    assert!(stream.same_timeline(&stopped));
+    assert!(!stream.same_significant(&stopped));
+
+    // A final stop on an empty state normalizes to the idle baseline.
+    let end = SmtcState {
+        playback_status: SmtcPlaybackStatus::Stopped,
+        position_secs: 0.0,
+        duration_secs: 0.0,
+        rate: 1.0,
+        ..SmtcState::default()
+    }
+    .normalized();
+    assert_eq!(end, idle);
+    assert!(idle.same_significant(&end));
+}

@@ -1,8 +1,8 @@
 # Windows platform
 
 Status: **Phase 4 Windows pilot — platform modules merged and wired into the app; unsigned
-Windows packaging/release skeleton merged in PR #78; Windows P1 manual verification checklist
-added; Windows runtime/device validation pending (2026-12-18, main `4143662`).** Since the
+Windows packaging/release skeleton merged in PR #78; Windows P1 and P2 manual verification
+checklists added; Windows runtime/device validation pending (2026-12-18, main `61864be`).** Since the
 foundation landed, `main` has merged the cross-platform compile checks (PR #14), the
 packaging/assets foundation (PR #16), Windows resource embedding, file-URI normalization and Job
 Object process-tree termination (PR #22), the W3 named-pipe IPC transport (PR #24), its crate
@@ -22,10 +22,13 @@ and `v*` tag pushes; it uploads unsigned workflow artifacts only and does not cr
 GitHub Release. Signing, certificate/store publishing and winget are deferred; SMTC artwork
 (`Storage_Streams`) and re-adding the draft manifest's `longPathAware`/UTF-8
 `activeCodePage`/root `assemblyIdentity` settings via a single upstream-compatible manifest remain
-deferred/open items. This P1-acceptance PR updates `docs/WINDOWS.md` (P1 manual verification
-checklist and manifest open item) and adds Windows-owned pure-logic acceptance tests under
-`crates/lumina-platform/tests/windows_*.rs`; it does not change production code, packaging
-assets, workflows or shared crates.
+deferred/open items. The P1-acceptance PR updated `docs/WINDOWS.md` (P1 manual verification
+checklist and manifest open item) and added Windows-owned pure-logic acceptance tests under
+`crates/lumina-platform/tests/windows_*.rs`. This P2-acceptance PR extends `docs/WINDOWS.md`
+with the Windows P2 manual verification checklist/status, the CI-vs-device split, known P2
+limitations and exact shared-layer requests, and adds Windows-owned P2 pure-logic acceptance
+tests under `crates/lumina-platform/tests/windows_*.rs`; it does not change production code,
+packaging assets, workflows or shared crates.
 
 ## Merged work map
 
@@ -457,6 +460,24 @@ this docs PR edits only that file.
   `windows_watcher_logic.rs`; no production code, shared crates, root manifests/lockfile,
   `assets/windows/**`, `packaging/windows/**` or workflow files changed; `git diff --check` clean;
   relative links in this file resolve; workflow YAML unchanged (re-parsed for validation).
+- [x] Windows P2 acceptance pure-logic tests (this PR) added to the Linux-runnable Windows test
+  suites: `windows_named_pipe_ipc.rs` (playlist/subtitle/UNC/URL forwarding order, enqueue vs
+  Play Now wire semantics, clean UI-shutdown rejection and malformed-request handling),
+  `windows_watcher_logic.rs` (mixed nested/UNC/non-ASCII library scan batch debounce and root
+  removal/rescan refresh), `windows_tray_notify_logic.rs` (localized tray labels/fallbacks,
+  localized tooltip/balloon metadata, menu-only icon transitions and UTF-16 truncation without
+  splitting surrogate pairs), `windows_smtc_logic.rs` (full idle/load/play/seek/pause/rate/next/
+  stream/stop Now Playing session transitions, metadata/timeline/rate significance and sanitization)
+  and `windows_power_inhibit_logic.rs` (Mini/fullscreen/topmost ex-style preservation and
+  play/pause/resume/stop/shutdown inhibition call sequence). These run on Linux and in the hosted
+  Windows `Windows platform tests` job; they do not execute Win32/GPUI/COM UI or device runtime
+  behavior.
+- [x] W3 P2-acceptance repo-scope checks (this PR): `git diff --name-only origin/main...HEAD`
+  shows only `docs/WINDOWS.md` and `crates/lumina-platform/tests/windows_named_pipe_ipc.rs`,
+  `windows_power_inhibit_logic.rs`, `windows_smtc_logic.rs`, `windows_tray_notify_logic.rs`,
+  `windows_watcher_logic.rs`; no production code, shared crates, root manifests/lockfile,
+  `assets/windows/**`, `packaging/windows/**` or workflow files changed; `git diff --check` clean;
+  relative links in this file resolve; workflow YAML unchanged (re-parsed for validation).
 
 ### Windows runner/device-only (hosted-runner build/packaging ran on PR #78; device/runtime NOT yet run — treat as UNVERIFIED)
 
@@ -808,10 +829,500 @@ a person executes it on a real Windows 10/11 x64 host/device and records the evi
   paths and leftover checks, event/log excerpts, and optional `ffmpeg.exe`/`yt-dlp.exe` detection
   results where tested.
 
+## Windows P2 manual verification checklist
+
+Status: **UNVERIFIED on Windows 10/11 devices.** This checklist covers the P2 core-experience
+areas for the merged Windows pilot at test commit `61864be`: subtitles, media library,
+history/playlists, theme/i18n, tray/Mini Player and SMTC media session. It extends — and does not
+duplicate — the build/link/resource, named-pipe, module-wiring, packaging and Windows P1
+checklists above. Basic track switching/playlist mechanics are already covered by P1 sections 4
+and 7; the P2 sections below cross-reference those and add the P2-specific flows, styling,
+persistence and platform integration. Every device item below must stay unchecked until a person
+executes it on a real Windows 10/11 x64 host/device and records the evidence.
+
+### What CI already covers vs what needs a real Windows host/device
+
+- **Verified in hosted CI / Linux checks (not device UI validation):** workspace format, Clippy
+  and tests (`Format, lint and test`); `Windows compile check` (`cargo check --workspace
+  --all-targets --locked` on `windows-latest`); `Windows platform tests` (`cargo test -p
+  lumina-platform --tests --locked` on `windows-latest`, covering the Windows-only named-pipe
+  integration suite and all Linux-runnable pure-logic suites, including the P2 acceptance logic
+  tests added in this PR for playlist/subtitle IPC forwarding, watcher batch/root refresh,
+  localized tray/tooltip/balloon state, SMTC Now Playing session transitions and
+  Mini/fullscreen/topmost/inhibit transitions); and the hosted `windows-latest` release-windows
+  packaging job on PR #78. Shared Linux workspace tests also cover P2 logic read-only in
+  `lumina-core` (config, playlist/M3U, storage/history, smart playlists, subtitle parsing/
+  search), `lumina-ui` (theme palette, typed i18n catalog, settings draft save/cancel and
+  validation, close-to-tray policy, Mini Player click/fullscreen plans, open-path routing for
+  subtitles/playlists, transcript cache) and `lumina-platform` (source/URI helpers, Linux
+  platform tests). Linux checks do not execute Win32/GPUI UI code, libmpv rendering, WinRT/COM
+  SMTC calls, Explorer shell integration or Windows native dialogs.
+- **Requires a real Windows 10/11 x64 host/device (all items below UNVERIFIED):** native `rfd`
+  dialogs; GPUI windowing/theme/fullscreen/DPI/window-size persistence; libmpv playback through
+  the software renderer + `hwdec=auto-safe`; subtitle discovery/rendering/fonts/codepage/dual
+  subtitles/transcript extraction/online search and delay write-back; library folder picker,
+  recursive scan, Grid/List rendering and live watcher refresh; SQLite history/saved/smart
+  playlists, M3U import/export and queue restore via `%APPDATA%`; localized UI strings, tray
+  labels/tooltips, balloon notifications and native dialog labels; system tray icon/menu/actions,
+  close-to-tray minimize/restore and Explorer shell interactions; Mini Player window sizing,
+  always-on-top, fullscreen restore and audio/video cards; SMTC Now Playing/lock-screen metadata,
+  timeline, playback rate, hardware media keys and clean COM shutdown. Record the Windows build
+  (`winver`/`systeminfo`), session type (local console or RDP), x64 host, test commit SHA,
+  artifact SHA-256, exact steps and observed result for every run.
+- **Known P2 limitations and deferred items (record honestly, not as regressions):**
+  - **SMTC artwork (`Storage_Streams`) is deferred.** Now Playing shows sanitized metadata and a
+    timeline only; no artwork/thumbnail or app media id is pushed, and the display updater media
+    type is `Music` for both audio and video. The shared `PlatformBridge::update` Windows arm
+    currently discards `art_url` (request below). Verify missing artwork as the expected deferred
+    behavior.
+  - **"Follow System" language uses POSIX environment variables only.**
+    `Language::resolve_locale` checks `LC_ALL`, `LC_MESSAGES` and `LANG`; standard Windows
+    PowerShell/Explorer launches normally do not set these, so `Follow System` is expected to
+    resolve to English even on a Chinese-locale Windows unless those variables are set. Explicit
+    `English` and `简体中文` choices work and persist; the Windows system-locale probe is a
+    shared-layer request below.
+  - **Subtitle font detection/fallback is platform-limited.** On non-Linux targets
+    `detect_subtitle_font` returns the configured preferred font unchanged (no `fc-match`/
+    `fc-list` equivalent on Windows); CJK/missing-font fallback and libmpv/harfbuzz font matching
+    must be observed on the device and recorded.
+  - **Tray icon uses the Win32 default application icon.** `tray.rs` loads `IDI_APPLICATION`
+    (not the embedded Lumina `.ico`); confirm the icon appears in the notification area and
+    record any branding issue. Shell-restart recovery re-adds the icon on the next tray state
+    update (`NIM_MODIFY` failure fallback to `NIM_ADD`), not via a registered
+    `TaskbarCreated` message; test with a track/tooltip change after restarting Explorer.
+  - **Close-to-tray minimizes via GPUI on Windows.** `hide_to_tray` sets the hidden flag and
+    calls `window.minimize_window()` (the Linux/Niri park path does not apply); `show_from_tray`
+    calls `activate_window()` and focuses the window. Confirm restore/focus and whether the
+    taskbar entry remains; if restore fails or a true hidden window is required, report it and
+    use the shared-layer request below.
+  - **Mini Player always-on-top uses `WS_EX_TOPMOST`.** Entering Mini automatically pins when
+    `mini_player_always_on_top` is true (default) and exit restores the pre-Mini pin state;
+    pin toggles made while inside Mini are discarded on exit by design. Verify the OSD and
+    actual z-order against another window.
+  - **GPUI-supplied manifest settings remain open.** `longPathAware`, UTF-8 `activeCodePage` and
+    root `assemblyIdentity` from the removed draft manifest are not embedded unless GPUI's
+    manifest is customized upstream (see the open item above). Long paths (>260 characters),
+    UTF-8 active-code-page assumptions and assembly identity remain UNVERIFIED on Windows
+    10/11 devices. Release workflow gates, unsigned-only artifacts and signing/store/winget
+    deferrals above remain unchanged.
+  - **Numeric locale, audio visualizer and rfd dialogs remain as documented in the P1/module
+    checklists.** `configure_numeric_locale()` is a non-Unix no-op; the audio visualizer feed is
+    inactive on Windows; native dialog behavior is device-only.
+
+### Shared P2 prerequisites
+
+In addition to the shared prerequisites in the P1 checklist (recorded Windows build/session,
+artifact or source build traceable to the commit SHA, backed-up `%APPDATA%\lumina-player\config.toml`
+/`library.db` or `LUMINA_CONFIG_DIR`/`LUMINA_DATA_DIR` overrides, `RUST_LOG=info`
+logs, screenshots/short recording and pass criteria), prepare:
+
+- **Subtitle fixtures:** a local video with at least two embedded subtitle tracks (text and, if
+  available, one styled ASS) plus at least two audio tracks; sidecar `.srt`, `.vtt` and `.ass`
+  files beside a media file (including one with non-ASCII/CJK text); a legacy-codepage subtitle
+  file (for example GB18030 or Shift-JIS) and a non-UTF-8 file to exercise encoding selection;
+  optionally `ffmpeg.exe` on `PATH` or `[export] ffmpeg_path` for embedded transcript extraction
+  and an OpenSubtitles API key (redact from evidence) with network access for online search. See
+  [`packaging/windows/external-tools.md`](../packaging/windows/external-tools.md).
+- **Library fixtures:** folders with videos and audio (mixed containers, nested subfolders,
+  spaces/non-ASCII names, a hidden `.hidden`/`.git` file or folder, unsupported `.txt` files,
+  audio with artist/album tags and embedded cover art); optional UNC/network folder and a
+  long-path fixture; a clean or backed-up `library.db`.
+- **History/playlist fixtures:** 4+ media files, at least 3 previously played items with distinct
+  progress/play counts, a hand-written `.m3u`/`.m3u8` (including relative paths and a URL),
+  saved queue names (including an existing name to test overwrite confirmation) and a sidecar
+  copy of any expected data.
+- **Theme/i18n and tray/Mini prerequisites:** English and `简体中文` available in Settings →
+  Appearance; ability to switch/capture OS light/dark appearance; interactive Explorer desktop
+  session with a notification area; at least one other window to check always-on-top; a local
+  video (for aspect-ratio Mini size) and a local audio track (for the audio Mini card); native
+  `rfd` dialogs working in the recorded session.
+- **SMTC prerequisites:** Windows 10/11 interactive desktop with the system media overlay/Now
+  Playing (Windows 11 Quick Settings media controls; Windows 10 volume/Now Playing and lock
+  screen), hardware media keys or the on-screen media keys, and another app/window to confirm
+  focus/background behavior while minimized to tray or hidden. Record the exact Windows build
+  because the media overlay/lock-screen UI differs between Windows 10 and Windows 11.
+
+### 1. Subtitles (discovery, styling, dual subtitles, transcript, encoding, delay write-back, online search)
+
+- [ ] **Status: UNVERIFIED on Windows 10/11 device.**
+- **Prerequisites:** subtitle fixtures above; run P1 section 4 first for basic primary/secondary
+  track cycling and menu semantics, then continue here. For embedded transcript extraction,
+  confirm `ffmpeg.exe` availability (and test both present and absent if feasible). For online
+  search, have a redacted OpenSubtitles API key and record proxy/firewall/network state.
+- **Steps:**
+  1. With Settings → Subtitles → `Auto-load sibling subtitles` enabled (default), open `clip.mkv`
+     with a sibling `clip.srt`/`clip.zh.srt` in the same folder; open the HUD/context Subtitles
+     menu and confirm the sidecar track appears in the Primary list and renders. Disable
+     auto-load, Save & Apply, reopen the media and confirm the sibling is no longer auto-loaded.
+  2. In Settings → Subtitles adjust and Save & Apply: subtitle font, primary/secondary font
+     sizes, all codepage choices (`Auto`, `UTF-8`, `GB18030`, `Big5`, `Shift-JIS`, `EUC-KR`,
+     `Windows-1252`), text color swatches, outline size, outline color, background box opacity,
+     subtitle scale, vertical position, bold, `Override ASS styles`, preferred subtitle language
+     list, and independent secondary subtitle color/position/scale/bold. Reopen Subtitles menu
+     and verify the live values and rendered subtitles match; check
+     `%APPDATA%\lumina-player\config.toml` `[subtitles]` persisted the values after restart.
+  3. In the Subtitles menu verify `Hide/Show Subtitles` (`U`), `Previous Subtitle Cue`/
+     `Next Subtitle Cue` (`Ctrl+Left`/`Ctrl+Right`), primary and secondary lists exclude the
+     active opposite-role track, delay `−`/`+` (`Z`/`X` with the configured step), scale `−`/`+`
+     (`Shift+F`/`Shift+G`, Reset), position `↑`/`↓` (Reset), and menu selection matches shortcuts.
+     Select primary and secondary tracks of different languages and confirm bilingual rendering;
+     selecting the same track in both roles clears the duplicate rather than rendering twice.
+  4. Use `Load External Subtitle…` to attach a UTF-8 `.srt`, then repeat with `.ass`/`.vtt` and
+     a legacy-codepage `.srt`; switch `Subtitle Encoding` in the menu/Settings → Subtitles and
+     verify the file reloads with correct glyphs and the Transcript tab reparses. Try a missing
+     or unreadable subtitle path and confirm clear non-fatal OSD feedback without stopping
+     playback. Drag-and-drop media plus a sidecar subtitle together onto the window and confirm
+     the subtitle attaches to the opened media; dropping a subtitle alone without media shows
+     the `Open a media file before loading subtitles` OSD.
+  5. With a writable external `.srt`/`.vtt`/`.ass` selected and a non-zero delay, use Subtitles
+     menu → `Write Delay to Subtitle File ({delay})`; verify the file's cue timestamps shift
+     atomically, the file reloads, delay resets to `0.0`, and localized OSD feedback appears.
+     Confirm an embedded/extracted-cache track is refused for write-back, a zero-cue or
+     read-only/unsupported file fails non-fatally, and the original file is not corrupted.
+  6. Open the Transcript sidebar tab (`Subtitles` menu → `Subtitle Transcript` or `L` sidebar
+     tab); with an external subtitle selected verify search, click-to-seek, per-line `Copy line`,
+     `Copy all` (including a multi-line cue and an empty query), and `Alt+R` sentence repeat with
+     delay applied once. Switch to a secondary-only/disabled selection and confirm the transcript
+     clears. Select a local embedded text subtitle track and, with `ffmpeg` present, run
+     `Extract embedded transcript`; verify loading/ready/failed/retry states, stale extraction
+     discarded after switching tracks/media, and a bitmap/unsupported track shows the unsupported
+     message. With `ffmpeg` absent, verify the localized missing-ffmpeg message and hint.
+  7. Open Subtitles menu → `Online Subtitle Search…`: without an API key verify the localized
+     no-key message; with a redacted key search by movie hash/filename, edit query/language and
+     confirm stale results are discarded, download a result and verify it is saved to the video
+     folder (or data `subtitles` directory) and loaded immediately; simulate a failed download/
+     search and confirm non-fatal feedback. Do not include the API key in evidence.
+- **Expected result:** sibling autoload follows the setting; every subtitle style option applies
+  live after Save & Apply and persists in `config.toml`; primary/secondary selection, visibility,
+  cue navigation, delay, scale and position update rendering with localized OSD and no duplicate
+  rendering; external files load with correct glyphs under matching encoding and invalid/legacy
+  paths fail cleanly; delay write-back updates only the selected writable external file with
+  expected OSD and cache refusal; Transcript follows the actually selected external/embedded
+  track, filters/seeks/copies/repeats correctly and handles extraction/ffmpeg states; online
+  search/download validates/blocks overlapping requests and reports errors non-fatally. Record
+  any CJK font fallback/tofu issue separately from app defects (font probing is platform-limited
+  on Windows).
+- **Evidence/notes capture:** `ffprobe`/mpv track list, subtitles/menu/Settings/Transcript
+  screenshots, rendered subtitles and bilingual layout, redacted `config.toml` `[subtitles]`
+  diff, subtitle file timestamp/encoding before and after write-back, OSD text, logs around
+  track/encoding/font/ffmpeg/network errors and exact fixture codepages.
+
+### 2. Media library (folders, scan, Grid/List, groups/tags, watcher refresh, persistence)
+
+- [ ] **Status: UNVERIFIED on Windows 10/11 device.**
+- **Prerequisites:** library fixtures above; `library_auto_watch` enabled (default) in Settings →
+  Playback; native `rfd` folder picker available; record whether `%APPDATA%` or
+  `LUMINA_CONFIG_DIR`/`LUMINA_DATA_DIR` is used; `library.db` backed up.
+- **Steps:**
+  1. Launch with an empty/known library, press `L` and click the `Library` tab; verify the empty
+     state (`No library folders`/hint). Click `Add Folder`, choose the fixture folder in the
+     native dialog; verify the localized `Added folder, scanning…` OSD, `Scanning…` button label,
+     folder chip with name/item count, and `Library scan finished: N items` OSD. Confirm recursive
+     discovery including nested subfolders, video/audio typing, hidden files/directories and
+     unsupported `.txt` files skipped, and max-depth/error behavior reported non-fatally.
+  2. Exercise controls: folder chip remove (`×`) removes items/count; `Rescan` refreshes counts;
+     `All`/`Video`/`Audio` kind filters; library search; `Name`/`Recent`/`Duration` sort pills
+     (click active Name/Duration to toggle ascending/descending); matched-count badge; `Load
+     more` when the library exceeds the page limit (optional >500-item fixture). Play/Enqueue/
+     Favorite row actions work and update playback/queue/favorite state; favorite heart/tags/
+     watched state render on rows with `+N` tag overflow.
+  3. Switch `List`/`Grid` view; verify Grid renders 2-column virtualized cards with async disk
+     cached thumbnails, progress bars, watched checkmarks and quick tag popover, and that
+     scrolling/filtering drops stale thumbnails without crashes or GPU image leaks. Exercise the
+     `All`/`Unwatched`/`Watched` pills and tag filter chips; switch grouping `Items`/`Artists`/
+     `Albums` (Grid forces Items/List as applicable), expand groups, confirm localized `Unknown
+     Artist`/`Unknown Album` buckets and group `Play All`/`Enqueue All`. Open an audio row's Edit
+     Tags modal, change title/artist/album/year/track/cover art, save and confirm the row/audio
+     view refreshes and persists after restart.
+  4. Live watcher: with Settings → Playback → `Library auto watch` enabled and a folder watched,
+     while the app is idle copy a new media file into a watched folder, create and then rename/
+     remove a subfolder, and touch a hidden/non-media file. Verify after the ~1.5 s debounce the
+     affected folder roots rescan automatically once (new media appears, removed/renamed items
+     update, hidden/non-media changes do not trigger), and that rescan requests arriving during
+     an active scan are queued and run afterwards. Then disable `Library auto watch` in Settings →
+     Playback, repeat file changes and confirm no automatic rescan; re-enable it and confirm
+     watcher folders are re-registered.
+  5. Add a second overlapping/nested folder (and a UNC path if available); verify membership/
+     counts on scan/removal and watcher rescans; remove a folder and verify its items drop without
+     affecting another root. Try a non-ASCII/space folder path and note any long-path (>260
+     characters) behavior separately as the manifest limitation above.
+  6. Restart the app and confirm folders, indexed items, favorites, watched state, tags and
+     edited metadata persist in `library.db`; confirm the Library tab reloads and watcher
+     re-registers. Malformed/unreadable scan input should report an OSD error without corrupting
+     existing rows.
+- **Expected result:** Add Folder scans recursively with progress/final OSD and correct counts;
+  filters/search/sort/paging return expected allowlisted results and counts; List/Grid/groups/tags
+  render and update cleanly with async thumbnails and no stale result leakage; Play/Enqueue/
+  Favorite/Edit Tags update UI, SQLite and restart persistence; live watcher emits debounced
+  per-root rescans only for visible media/structural changes, queues scans during active scans,
+  honors `library_auto_watch`, and handles nested/UNC/non-ASCII roots; removing a folder removes
+  its items without disturbing other roots; errors are localized and non-fatal. Note background
+  video metadata probing may depend on optional `ffmpeg.exe`/fallback libmpv probe; record skips.
+- **Evidence/notes capture:** Library List/Grid/group/tag/Edit Tags screenshots, folder chips and
+  counts, `library.db` inspection/queries (redact paths if needed), watcher timestamps/log lines,
+  OSD text, `config.toml` `library_auto_watch`, scan durations and any skipped probes/errors.
+
+### 3. History, saved/smart playlists, favorites, M3U and queue restore
+
+- [ ] **Status: UNVERIFIED on Windows 10/11 device.**
+- **Prerequisites:** history/playlist fixtures above; run P1 section 7 for basic queue/repeat/
+  sort/drag behavior first; native `.m3u` import/export dialogs working; `library.db` backed up;
+  note saved queue/cursor state before restart.
+- **Steps:**
+  1. Build history by playing several items and seek to distinct positions; open `L` → `History`;
+     verify rows show title, progress bar/percent, position/duration, play count and delete button;
+     filter live by title/URI (`Recent items`/filtered counts, no-match state); click a row to open/
+     resume, delete one row, and use `Clear` to empty history. Verify history/resume persists across
+     restart and the Welcome `Continue Watching` shelf shows resumable cards after restart. Confirm
+     resume ignores the first 5 s/last 10 s per shared behavior.
+  2. In `Saved`, exercise `New Playlist`, `Save Queue` (from Saved or Playlist tab), duplicate
+     name handling (explicit overwrite confirmation for Save Queue; cancel leaves existing
+     playlist; duplicate create reports duplicate), rename, delete, expand a playlist, add the
+     current item (`+`), play a track, remove an item, and verify duplicate/empty names are
+     rejected with localized feedback.
+  3. Exercise `Smart Playlists`: built-ins `Recently Added`, `Most Played`, `Unwatched Videos` and
+     `In Progress` expand/collapse with item counts and `Play All`/`Enqueue`; create a custom smart
+     playlist (`New Smart Playlist`) using name, media kind, search, tags/all-or-any, excluded
+     tags, folder scope any/all (including a deleted-folder hint), watched/resume filters, min
+     play count, min/max duration validation, added-within days, sort and limit `1..=500`; preview
+     matching items, save; verify duplicate-name/validation errors, edit, duplicate (unique
+     localized copy name), delete, empty-rule Play All/Enqueue OSD, and persistence across restart.
+  4. M3U: use playlist `Import M3U` with a relative-path `.m3u`/`.m3u8` and URL entries, and
+     `Export M3U` to a native save dialog; verify localized titles/filters, `#EXTM3U`/`#EXTINF`
+     output, Windows drive/UNC `file://` handling, successful import/export OSD, invalid/unreadable
+     file errors, and round-trip re-import. Test drag-and-drop of a `.m3u`/`.m3u8` onto the window
+     (with and without media) and confirm replace vs enqueue semantics and OSD counts.
+  5. Favorites/global search: toggle favorite with `H`, title bar, audio view, audio Mini Player and
+     context menu and confirm sync across views/library rows; use `Favorites` tab search, `Play
+     All`, Play/Enqueue/Unfavorite and restart persistence. Open Global Search (`Ctrl+F`), verify
+     merged categories (queue/library/favorites/history/saved playlists), category chips, live
+     filtering and `Up`/`Down`/`Enter`/`Shift+Enter`/`Esc` navigation (Enter plays, Shift+Enter
+     enqueues, Esc closes without changing playback).
+  6. Single-instance/restore: with a primary instance running, launch a second invocation with a
+     media path, a subtitle path, a `.m3u` playlist and `--enqueue`; verify forwarding preserves
+     order, `Play Now` replaces vs `Enqueue` appends, subtitles attach appropriately, the playlist
+     imports as enqueued after explicit play/enqueue rules, and a hidden primary restores/raises.
+     Quit and relaunch with no media; confirm saved queue/cursor restores without auto-playing and
+     `Space` continues from the saved cursor; repeat with a second `--enqueue` launch and confirm
+     history/queue persistence. Confirm startup/quit leaves no stuck child processes or lock.
+- **Expected result:** History accurately reflects plays/progress and search/delete/clear/restart;
+  Saved/Smart playlists validate and persist names/rules/items/duplicates and empty states with
+  localized OSD; M3U import/export round-trips Windows local/UNC/URL entries with error handling;
+  Favorites and Global Search stay synchronized across views and keyboard navigation; named-pipe
+  forwarding and CLI enqueue preserve order and playlist/subtitle routing; restart restores queue/
+  cursor/history without autoplay. Layout/truncation and native dialog labels are localized.
+- **Evidence/notes capture:** History/Saved/Smart/editor/Favorites/Global Search screenshots, OSD
+  text, exported `.m3u` contents and imported paths/encodings, optional `library.db` query outputs
+  (queue/history/playlist rows), restart timestamps and before/after queue cursor, second-instance
+  command lines and forwarded order, `config.toml`/data directory paths and logs.
+
+### 4. Theme and i18n (appearance settings, language switching, text rendering)
+
+- [ ] **Status: UNVERIFIED on Windows 10/11 device.**
+- **Prerequisites:** clean/backed-up `config.toml`; English and `简体中文`; ability to change OS
+  light/dark mode; active Explorer tray for localized tray labels/balloons; at least one CJK
+  string/page for text rendering; record DPI/display scaling.
+- **Steps:**
+  1. Open Settings (`Ctrl+,`) → `Appearance`; inspect Language (`Follow System`/`English`/
+     `简体中文`), Theme Mode (`System`/`Dark`/`Light`), six Accent swatches (`Sky`/`Violet`/
+     `Emerald`/`Amber`/`Rose`/`Coral`), HUD Opacity (`60%`/`75%`/`85%`/`95%`), HUD Auto-hide
+     (`1.5s`/`2.5s`/`4.0s`/`6.0s`), `Mini Player Always-on-Top`, `Close to system tray` and
+     `Desktop notifications`. Note initial resolved locale/theme. With no `LC_ALL`/`LC_MESSAGES`/
+     `LANG` set, confirm `Follow System` behavior (expected English per known limitation); then set
+     `LC_ALL=zh_CN.UTF-8` (or equivalent) in the launching terminal and restart to confirm the
+     current POSIX-style resolution chooses `简体中文`; record the limitation clearly.
+  2. Click `简体中文` and `English` chips: confirm the Settings modal and placeholders preview the
+     selected language immediately; click `Cancel`/`Esc` and confirm the UI reverts to the saved
+     locale and no config change is written. Set `简体中文`, choose Dark, an accent, opacity,
+     auto-hide and close-to-tray/desktop-notifications toggles, click `Save & Apply`; confirm live
+     application and that title bar, welcome shelf, HUD/menus, context menu, all six sidebar tabs,
+     every modal, OSD, shortcut tooltips, native dialog titles/filters, tray labels/tooltip,
+     balloon fallback and settings validation messages use the chosen locale. Verify `config.toml`
+     `[appearance]` (`language`, `theme_mode`, `accent_color`, `hud_opacity`,
+     `hud_auto_hide_secs`, `mini_player_always_on_top`, `close_to_tray`) and top-level
+     `desktop_notifications` persist; restart and confirm restoration. Also test `Reset Defaults`
+     then `Cancel` (draft reset only, saved config/locale unchanged).
+  3. Theme modes: choose Dark then Light with each accent swatch; verify panels, sidebar, modals,
+     menus, OSD, audio view and Mini Player update accent/opacity/contrast without clipped or
+     unreadable text. Set System and toggle Windows light/dark appearance while the app is running;
+     confirm GPUI theme sync updates, and confirm restart restores the saved mode. Verify HUD
+     opacity presets visibly change HUD/menu/modal/OSD surfaces; HUD auto-hide presets change how
+     long the title bar/HUD stay visible after pointer inactivity.
+  4. Text rendering: in both locales render CJK, Latin, punctuation, long titles and long menu/
+     settings labels; check for missing glyphs/tofu, clipping/overflow, truncated tray tooltip/
+     balloon title/body (Win32 limits with valid UTF-16), and correct localized track/chapter/
+     subtitle labels. Verify native Open File/Open Folder/Open URL/Load External Subtitle/Import-
+     Export M3U dialogs show localized title/filter/confirm/cancel labels. Switch language and
+     confirm tray menu/tooltip and a track-change balloon (enable `Desktop notifications` and
+     change track) use the new locale; confirm notification has expected truncation and no
+     artwork path (`Storage_Streams` aside, balloons intentionally omit artwork).
+- **Expected result:** language preview is discarded on Cancel and applied/persisted on Save &
+  Apply with immediate localized UI and `config.toml` persistence; `Follow System` documents its
+  POSIX-env limitation honestly while explicit English/`简体中文` works; theme System/Dark/Light,
+  accents, opacity and auto-hide apply live and persist; CJK/Unicode text renders without clipping/
+  invalid truncation; native dialogs, tray labels/tooltips and balloon fallbacks are localized;
+  restart restores appearance/locale, and no hardcoded English remains in the audited P2 flows.
+  Record any font-fallback or `Language::System` mismatch as a shared-layer request/known
+  limitation rather than ignoring it.
+- **Evidence/notes capture:** screenshots of both locales in Settings/title bar/HUD/sidebar/modal/
+  tray/notification/dialogs, Light/Dark/System and accent comparisons, before/after redacted
+  `config.toml` `[appearance]`/`desktop_notifications`, restart observations, DPI scale and logs.
+
+### 5. Tray and Mini Player (tray actions, close-to-tray, Mini sizing/behavior, always-on-top/fullscreen)
+
+- [ ] **Status: UNVERIFIED on Windows 10/11 device.**
+- **Prerequisites:** interactive Explorer/Notification Area; `close_to_tray` initially false and
+  `mini_player_always_on_top` true (default); local video (known aspect ratio) and local audio
+  track; a second top-level window to confirm always-on-top; optionally ability to restart
+  `explorer.exe` to test shell recovery; P1 section 6 for base fullscreen checks.
+- **Steps:**
+  1. Launch the app and inspect the notification area: confirm the tray icon appears (currently
+     `IDI_APPLICATION` default icon), hover tooltip shows `title\nartist · album` for a playing
+     track or the localized `Lumina Player`/fallback text, and right-click menu shows localized
+     dynamic `Show`/`Hide`, `Play`/`Pause`, `Next`, `Previous`, `Quit`. Click menu `Play`/`Pause`,
+     `Next`, `Previous` and confirm playback/queue changes and dynamic label updates; left-click
+     (`WM_LBUTTONUP`) toggles Show/Hide; `Quit` exits cleanly, removes the tray icon and leaves no
+     lingering process/icon. Confirm menu-only label/visibility changes do not cause unnecessary
+     shell icon churn.
+  2. Enable Settings → Appearance → `Close to system tray` and Save & Apply; close the window via
+     title-bar `×`/`Alt+F4` and confirm the window hides/minimizes to tray (current GPUI Windows
+     preserve flag via `window.minimize_window`), playback continues, tray still responds, and
+     tray `Show`/left-click restores, activates and focuses the window. Verify taskbar/Alt-Tab
+     behavior and record whether a taskbar button remains. Disable close-to-tray and close again:
+     app exits cleanly. With Explorer stopped/unavailable (or tray not added), confirm the app
+     degrades gracefully without panic/hang and close exits (tray inactive). Restart Explorer while
+     the app is running, then trigger a track/tooltip change and confirm the icon recovers via
+     `NIM_ADD` fallback; note if no state update occurs so recovery is not observed.
+  3. Enter Mini Player from a playing video using `Ctrl+M`, title-bar button or stage context menu;
+     verify localized `Mini Player` OSD, exit from fullscreen if fullscreen, sidebar/menus/modals/
+     stats hidden, window resized to 420px wide with aspect-derived height clamped `180–320px`,
+     and auto-topmost when `mini_player_always_on_top` is on. Confirm the auto-hiding top strip
+     (drag region, pin, expand, close) and compact bottom transport/seek bar; hover to reveal,
+     drag to move, pin toggles `Always on top: on/off` and actual z-order above the other window,
+     `×` follows close-to-tray policy. Exit via expand, `Ctrl+M`, `Esc` (layering after fullscreen/
+     modal) or double-click stage; verify `Exited Mini Player` OSD and restore of previous window
+     size, sidebar visibility and pre-Mini pin state (pin changes inside Mini discarded by design).
+  4. In video Mini: single-click stage toggles play/pause after the double-click delay; double-click
+     exits to full player without a spurious pause; previous/play/next buttons work; click/drag the
+     seek bar seeks track-relative with clamped bounds; scroll wheel behavior remains consistent
+     with the main HUD if exercised; video keeps rendering without crashes.
+  5. Audio/idle Mini: open a local audio track (or idle) and toggle `Ctrl+M`; verify 400×124 card
+     shows artwork/disc placeholder, title/artist, favorite toggle, transport, seek bar and drag/
+     pin/expand/close; single-click audio stage is ignored, double-click returns to full player;
+     favorite toggle syncs back to main UI/library; close button respects close-to-tray.
+  6. Window/fullscreen/topmost cross-check: normal window minimum size 320×120; restored normal
+     bounds clamp to 720–3840 × 440–2160; `F`/double-click fullscreen and `Esc` precedence behave as
+     P1 section 6; toggle `T`/pin before and after fullscreen and confirm `WS_EX_TOPMOST` changes
+     only the topmost bit and OSD reports on/off; entering Mini from fullscreen exits fullscreen;
+     exiting Mini restores non-fullscreen bounds; quit (including while in Mini) persists the last
+     pre-Mini/non-fullscreen normal size, not the Mini size; restart opens at the persisted normal
+     size. Confirm notification/tray tooltip behavior remains correct while in Mini.
+- **Expected result:** tray icon/menu/actions/tooltip/dynamic labels and quit cleanup match state
+  and locale; close-to-tray only minimizes when a tray is active and restores/focuses cleanly;
+  Explorer-restart recovery works on the next update and degrades safely otherwise; Mini enters/
+  exits with expected OSD, dimensions, hidden chrome, hover strip, video/audio interactions,
+  always-on-top and restore semantics; fullscreen/topmost/min-size/persistence behavior matches
+  P1 and Mini rules with no crash, stuck input capture, orphaned process or icon. Record tray
+  icon branding/default-icon, minimize-vs-hide and shell-restart observations honestly.
+- **Evidence/notes capture:** tray icon/menu/tooltip/balloon screenshots, OSD text, window bounds/
+  screenshots in normal/Mini/fullscreen/always-on-top states, audio/video Mini screenshots,
+  before/after `config.toml` (`close_to_tray`, `mini_player_always_on_top`, window size), Explorer
+  restart notes, taskbar/Alt-Tab observations and logs.
+
+### 6. SMTC media session (Now Playing metadata/timeline/rate, controls/media keys, lifecycle)
+
+- [ ] **Status: UNVERIFIED on Windows 10/11 device.**
+- **Prerequisites:** recorded Windows 10/11 build; local audio with title/artist/album tags and
+  cover art, local video with metadata, and a metadata-less/stream fixture; Windows 11 Quick
+  Settings media overlay and/or Windows 10 Now Playing/volume/lock screen available; hardware
+  media keys or on-screen media keys; another media app available to compare session selection;
+  debug logs available (`RUST_LOG=info` or `lumina_platform=debug`).
+- **Steps:**
+  1. Launch, open the tagged audio track and press Play; open the Windows media overlay/lock
+     screen and locate the Lumina Player session. Confirm title/artist/album match the active
+     track (sanitized non-ASCII/control characters preserved/trimmed), playback status shows
+     playing/paused/stopped as appropriate, and the timeline shows start 0/current position/
+     duration with seek limits matching duration. Seek in the app, pause, resume, change speed
+     (`]`/`[` within `0.25–4.0x`), play the next/previous track and stop; verify the overlay
+     updates each change (status, metadata, timeline/rate) without stale fields. Confirm
+     sub-second progress drift does not trigger redundant updates/errors in debug logs.
+  2. Test controls from the overlay and hardware media keys: Play, Pause, Play/Pause toggle,
+     Stop, Next, Previous. Confirm each maps to the app action, the overlay/tray/title bar stay in
+     sync, and unsupported buttons (fast-forward/rewind/record/channel/unknown) are ignored without
+     crash or stuck state. Rapidly press play/pause/next/previous and seek during rapid input;
+     confirm no hang, COM error flood or missed cleanup.
+  3. Metadata edge cases: switch to video with metadata and confirm overlay title/artist/album
+     (media type is reported as Music for both audio and video); test a file with missing
+     title/artist/album and confirm title fallback `Lumina Player` and cleared optional fields;
+     test a live/unknown-duration stream and confirm all-zero timeline/seek limits with position
+     reset to zero while metadata/status still update; test a metadata-less local file and stale
+     tag clearing on track switch/stop. Confirm control chars/whitespace/non-ASCII/emoji are
+     sanitized as documented. Verify cover art/thumbnail is absent (known deferred
+     `Storage_Streams` limitation) and note any missing art as expected.
+  4. Lifecycle/background: pause and stop notifications; close the app while playing and confirm
+     the media session clears metadata/disables controls and exits without COM/STA hang or
+     orphaned process; restart and confirm SMTC attaches on the first window and works again.
+     Minimize/close-to-tray (P2 section 5) or fullscreen/Mini and verify media keys/overlay still
+     control the session where Windows exposes it; lock the screen and verify the session/lock-
+     screen controls if available. If SMTC activation fails (for example restricted Windows
+     session/service context), confirm the app continues playback and logs a classified non-fatal
+     `SMTC ... failed` debug message; record exact error text. Confirm theme/language changes and
+     tray/balloon notifications do not break the media session.
+- **Expected result:** SMTC session appears in Windows Now Playing/media overlay/lock screen and
+  updates metadata, playback status, timeline and playback rate significantly on play/pause/
+  seek/track/rate/stop; overlay/hardware controls map to Play/Pause/Stop/Next/Previous and
+  unsupported buttons are ignored; sanitization/fallback/unknown-duration behavior is correct;
+  artwork is honestly absent (deferred), shutdown clears/disables controls and releases COM
+  cleanly; failures are non-fatal and classified. No crash, hang, stale metadata, duplicate
+  session or orphaned process.
+- **Evidence/notes capture:** Windows build/session, screenshots or short recordings of the
+  media overlay/lock screen for audio/video/stream states, exact fixture metadata, key/button
+  action log, observed latency/stale-field notes, debug log lines for SMTC updates/failures and
+  shutdown, plus explicit note that artwork via `Storage_Streams` remains deferred/unverified.
+
+### P2 shared-layer requests and remaining non-local test gaps (not edited by this PR)
+
+These shared-layer changes/tests are outside Windows-owned paths; request them through Helm →
+Compass (no shared files are modified by this PR):
+
+- **Windows system locale detection for `Language::System` (`crates/lumina-core/src/config.rs`):**
+  `Language::resolve_locale` currently resolves `System` only from `LC_ALL`/`LC_MESSAGES`/`LANG`.
+  Add a `#[cfg(windows)]` probe of the Windows user UI language (for example
+  `GetUserDefaultUILanguage`/`GetUserDefaultLocaleName` via `windows-sys`
+  `Win32_Globalization`) mapping `zh*` to `Language::ZhCn` and other locales to `En`, while keeping
+  explicit/env overrides testable; add pure unit tests. Until then, P2 theme/i18n device checks
+  must record that `Follow System` likely resolves to English on standard Windows launches.
+- **SMTC artwork `Storage_Streams` wiring (`crates/lumina-platform/src/lib.rs` shared Windows arm +
+  Windows-owned `smtc.rs`/`smtc_logic.rs`):** `PlatformBridge::update` currently discards
+  `art_url` in the Windows arm (`let _ = (playlist, art_url);`). Request forwarding a local
+  artwork path/URL from shared `PlatformBridge::update` into the SMTC state/service (or a helper
+  new field on `SmtcState`/`SmtcService::update`), then implement `Storage_Streams` random-access
+  thumbnail setting in Windows-owned `smtc.rs` with pure logic tests. Artwork remains deferred
+  until that shared contract change lands.
+- **Windows subtitle font fallback (`lumina-backend-mpv` shared backend):** `detect_subtitle_font`
+  returns the trimmed preferred font unchanged on non-Linux targets. Request Windows font
+  enumeration/fallback (DirectWrite/GDI or a portable font database) for missing/CJK preferred
+  fonts, plus tests where possible; device P2 Subtitle styling checks should record observed
+  fallback/tofu until then.
+- **Windows tray hide/restore semantics (`crates/lumina-ui/src/player/actions.rs` shared UI):**
+  `hide_to_tray` uses `window.minimize_window()` and `show_from_tray` calls
+  `activate_window()`/`focus()`. If P2 section 5 shows on Windows that a minimized window is not
+  restored/raised from the tray (or that a true hidden window is required), request explicit
+  Windows hide/restore support in shared UI/GPUI wiring plus regression tests; the existing
+  close-to-tray policy logic is already covered by shared UI tests.
+- **P2 flows that remain device-only without a shared change:** libmpv subtitle rendering/font/
+  codepage/embedded-transcript extraction and online search; native `rfd` dialogs and library
+  scan/watcher filesystem/Grid thumbnail rendering; GPUI theme/DPI/light-dark sync and full
+  localized UI rendering; Win32 Explorer tray/menu/balloon/close-to-tray/minimize behavior; Mini
+  Player GPUI window resize/always-on-top/fullscreen restore; SMTC COM/WinRT activation, media
+  overlay/lock screen/hardware keys and clean COM shutdown. The Windows pure-logic tests added in
+  this PR cover only the std-only state/mapping/formatting/debounce layers; no shared test files
+  are modified.
+
 ## Shared-change requests (history and remaining follow-ups)
 
 Requests 1-5 were completed by merged Compass/Rudder PRs; no shared files are modified by this
-docs PR.
+P2 acceptance docs/tests PR. The P2 shared-layer requests above remain open follow-ups.
 
 | # | Request | Status |
 | :--- | :--- | :--- |
@@ -823,9 +1334,14 @@ docs PR.
 
 ### Remaining requests/follow-ups (not yet implemented)
 
-- **Windows device validation (Rudder/owner):** execute the unchecked Phase C and Windows P1
-  manual verification checklists on real Windows 10/11 hosts and record results in
+- **Windows device validation (Rudder/owner):** execute the unchecked Phase C, Windows P1 and
+  Windows P2 manual verification checklists on real Windows 10/11 hosts and record results in
   `docs/WINDOWS.md`; fix any defects found.
+- **Windows P2 shared-layer requests (Helm → Compass):** Windows `Language::System` locale
+  detection in `lumina-core`, forwarding `art_url` from shared `PlatformBridge::update` for SMTC
+  `Storage_Streams`, Windows subtitle-font fallback in `lumina-backend-mpv`, and any explicit
+  Windows tray hide/restore support confirmed needed by P2 section 5. See the P2 section's
+  "P2 shared-layer requests and remaining non-local test gaps" list for exact scope.
 - **Manifest settings follow-up (open item):** re-add the settings from the removed draft
   `assets/windows/lumina-player.manifest` — `longPathAware`, UTF-8 `activeCodePage` and root
   `assemblyIdentity` — through an upstream-compatible single-manifest mechanism (for example
@@ -846,10 +1362,12 @@ docs PR.
   integration remain unvalidated; NSIS + portable zip remain the primary pilot formats (rationale
   in [`packaging/windows/README.md`](../packaging/windows/README.md)).
 - **SMTC artwork:** deferred (`Storage_Streams` not implemented); Now Playing shows metadata and
-  timeline only.
+  timeline only. Requires the shared `PlatformBridge::update` artwork-forwarding request plus
+  Windows-owned `smtc.rs` work described in the P2 shared-layer requests above.
 - **Shared-layer additions for Windows:** planned `renderer_windows.rs` WGL/ANGLE wiring and
   `D3d11va` capability; Windows audio-analysis/visualizer branch (currently Unix FIFO-only);
-  C numeric locale handling (`configure_numeric_locale` no-op on non-Unix); subtitle font
+  C numeric locale handling (`configure_numeric_locale` no-op on non-Unix); Windows system-locale
+  detection for `Language::System` (currently POSIX env vars only); subtitle font
   detection/fallback (`detect_subtitle_font` returns the preferred font on non-Linux); optional
   Windows version-parity extension in `.github/scripts/check-release-versions.sh`.
 
@@ -859,9 +1377,11 @@ Phase A and Phase B are already complete (PR #25/#56/#60 compile-check wiring an
 `windows-test` job with passing PR checks). The next task is Phase C plus packaging validation:
 run the Windows P1 manual verification checklist above (open local file/URL, playback controls,
 audio/subtitle tracks, settings persistence across restart, fullscreen, playlist and packaging
-smoke) together with the detailed module checklist (named-pipe forwarding/isolation/stability,
-SMTC, tray/notifications, idle inhibit, power, always-on-top, watcher, path/URI and process-tree
-behavior), and repeat `release-windows.yml`'s steps on a real Windows 10/11 device to validate
+smoke) and the Windows P2 manual verification checklist above (subtitles, library,
+history/playlists, theme/i18n, tray/Mini Player, SMTC media session) together with the detailed
+module checklist (named-pipe forwarding/isolation/stability, SMTC, tray/notifications, idle
+inhibit, power, always-on-top, watcher, path/URI and process-tree behavior), and repeat
+`release-windows.yml`'s steps on a real Windows 10/11 device to validate
 runtime DLL loading, resource/manifest rendering, the unsigned portable zip smoke test, NSIS and
 MSI install/upgrade/uninstall behavior and optional-tool provisioning (the hosted `windows-latest`
 build/packaging job already ran green on PR #78); also exercise the `workflow_dispatch`/`v*`
