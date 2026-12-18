@@ -31,6 +31,11 @@ impl PlaybackBackend for MockBackend {
     fn shutdown(&self) {
         self.shutdown.store(true, Ordering::SeqCst);
     }
+
+    fn hwdec_capabilities(&self) -> HwDecCapabilities {
+        // Unspecified capabilities keep legacy tests able to select every mode.
+        HwDecCapabilities::default()
+    }
 }
 
 struct Harness {
@@ -976,6 +981,122 @@ fn seek_and_resize_and_hwdec_commands() {
     assert_eq!(h.controller.snapshot().hwdec_current, "vaapi");
     assert_eq!(h.controller.snapshot().hwdec_badge(), "VA-API");
     assert_eq!(h.controller.snapshot().stats.dropped_frames, 2);
+}
+
+#[test]
+fn backend_hwdec_capabilities_filter_menu_and_normalize_unsupported_config() {
+    use crate::profiles::{PlaybackProfile, ProfileConditions, ProfileOverrides};
+
+    struct MacBackend {
+        commands: crossbeam_channel::Sender<PlaybackCommand>,
+        events: Receiver<PlaybackEvent>,
+    }
+
+    impl PlaybackBackend for MacBackend {
+        fn send_command(&self, cmd: PlaybackCommand) -> Result<(), CoreError> {
+            self.commands
+                .send(cmd)
+                .map_err(|err| CoreError::Backend(err.to_string()))
+        }
+
+        fn subscribe_events(&self) -> Receiver<PlaybackEvent> {
+            self.events.clone()
+        }
+
+        fn shutdown(&self) {}
+
+        fn hwdec_capabilities(&self) -> HwDecCapabilities {
+            HwDecCapabilities {
+                modes: vec![HwDecMode::AutoSafe, HwDecMode::VideoToolbox, HwDecMode::Off],
+            }
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("config.toml");
+    let mut config = config();
+    config.hwdec = HwDecMode::VaApi;
+    config.profiles.push(PlaybackProfile::new(
+        "Nvidia",
+        ProfileConditions::default(),
+        ProfileOverrides {
+            hwdec: Some(HwDecMode::NvDec),
+            ..ProfileOverrides::default()
+        },
+    ));
+    let (cmd_tx, commands) = crossbeam_channel::unbounded();
+    let (_event_tx, events) = crossbeam_channel::unbounded();
+    let backend = Arc::new(MacBackend {
+        commands: cmd_tx,
+        events,
+    });
+    let mut controller =
+        PlaybackController::new(backend, LibraryDb::open_in_memory().unwrap(), config)
+            .with_config_path(config_path.clone());
+
+    assert_eq!(
+        controller.snapshot().available_hwdec_modes(),
+        vec![HwDecMode::AutoSafe, HwDecMode::VideoToolbox, HwDecMode::Off]
+    );
+    assert_eq!(
+        controller.hwdec_capabilities().modes,
+        vec![HwDecMode::AutoSafe, HwDecMode::VideoToolbox, HwDecMode::Off]
+    );
+    assert_eq!(controller.config().hwdec, HwDecMode::AutoSafe);
+    assert_eq!(
+        controller.config().profiles[0].overrides.hwdec,
+        Some(HwDecMode::AutoSafe)
+    );
+    assert_eq!(controller.snapshot().hwdec_requested, HwDecMode::AutoSafe);
+
+    // Direct selection of an unsupported mode clamps before reaching backend.
+    let events = controller.set_hwdec(HwDecMode::VaApi);
+    assert_eq!(
+        commands.try_recv().unwrap(),
+        PlaybackCommand::SetHwDecMode(HwDecMode::AutoSafe)
+    );
+    assert_eq!(controller.snapshot().hwdec_requested, HwDecMode::AutoSafe);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        ControllerEvent::Osd(OsdMessage::HardwareDecoding(HwDecMode::AutoSafe))
+    )));
+
+    controller.set_hwdec(HwDecMode::VideoToolbox);
+    assert_eq!(
+        commands.try_recv().unwrap(),
+        PlaybackCommand::SetHwDecMode(HwDecMode::VideoToolbox)
+    );
+    assert_eq!(
+        controller.snapshot().hwdec_requested,
+        HwDecMode::VideoToolbox
+    );
+
+    let mut next = controller.config().clone();
+    next.hwdec = HwDecMode::Vulkan;
+    next.profiles[0].overrides.hwdec = Some(HwDecMode::NvDec);
+    controller.update_config(next).unwrap();
+    assert_eq!(
+        commands.try_recv().unwrap(),
+        PlaybackCommand::SetHwDecMode(HwDecMode::AutoSafe)
+    );
+    assert_eq!(controller.config().hwdec, HwDecMode::AutoSafe);
+    assert_eq!(
+        controller.config().profiles[0].overrides.hwdec,
+        Some(HwDecMode::AutoSafe)
+    );
+    assert_eq!(controller.snapshot().hwdec_requested, HwDecMode::AutoSafe);
+    let persisted = Config::load_from(&config_path).unwrap();
+    assert_eq!(persisted.hwdec, HwDecMode::AutoSafe);
+    assert_eq!(
+        persisted.profiles[0].overrides.hwdec,
+        Some(HwDecMode::AutoSafe)
+    );
+
+    // Snapshots without capabilities keep the legacy full mode list.
+    assert_eq!(
+        PlayerSnapshot::default().available_hwdec_modes(),
+        HwDecMode::ALL.to_vec()
+    );
 }
 
 #[test]

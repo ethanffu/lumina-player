@@ -6,10 +6,10 @@ use crossbeam_channel::Receiver;
 
 use crate::backend::{
     AspectRatio, AudioChannelMix, AudioEqPreset, AudioEqualizer, AudioNormalization, CoreError,
-    CustomEqPreset, DeinterlaceMode, EofReason, GaplessAudioMode, HwDecMode, MediaSource,
-    MediaStats, PlaybackBackend, PlaybackCommand, PlaybackEvent, PlaybackStatus, ReplayGainMode,
-    ScreenshotMode, ToneMappingMode, TrackInfo, TrackLabel, TrackType, VideoAdjustments,
-    VideoRotation, VideoTransform, clamp_audio_delay, clamp_crossfade_secs,
+    CustomEqPreset, DeinterlaceMode, EofReason, GaplessAudioMode, HwDecCapabilities, HwDecMode,
+    MediaSource, MediaStats, PlaybackBackend, PlaybackCommand, PlaybackEvent, PlaybackStatus,
+    ReplayGainMode, ScreenshotMode, ToneMappingMode, TrackInfo, TrackLabel, TrackType,
+    VideoAdjustments, VideoRotation, VideoTransform, clamp_audio_delay, clamp_crossfade_secs,
     clamp_replaygain_preamp_db, clamp_speed, clamp_video_adjustment, clamp_video_pan,
     clamp_video_zoom, clamp_volume, format_duration,
 };
@@ -87,6 +87,7 @@ pub struct PlaybackController {
     db: LibraryDb,
     config: Config,
     config_path: Option<PathBuf>,
+    hwdec_capabilities: HwDecCapabilities,
     state: PlayerState,
     pending_track_restore: Option<ResumeEntry>,
     pending_audio_languages: Option<String>,
@@ -202,14 +203,22 @@ fn first_track_for_languages(tracks: &[TrackInfo], preferred_languages: &str) ->
 }
 
 impl PlaybackController {
-    pub fn new(backend: Arc<dyn PlaybackBackend>, db: LibraryDb, config: Config) -> Self {
-        let state = PlayerState::new(&config);
+    pub fn new(backend: Arc<dyn PlaybackBackend>, db: LibraryDb, mut config: Config) -> Self {
+        let hwdec_capabilities = backend.hwdec_capabilities();
+        // Unsupported persisted hwdec selections (base config or a profile
+        // override) normalize to AutoSafe for this backend so UI, effective
+        // state and subsequent saves all agree.
+        config.normalize_hwdec_for_capabilities(&hwdec_capabilities);
+        let mut state = PlayerState::new(&config);
+        state.snapshot.hwdec_capabilities = hwdec_capabilities.clone();
+        state.snapshot.hwdec_requested = hwdec_capabilities.resolve(state.snapshot.hwdec_requested);
         let backend_sequences_events = backend.sequences_events();
         Self {
             backend,
             db,
             config,
             config_path: None,
+            hwdec_capabilities,
             state,
             pending_track_restore: None,
             pending_audio_languages: None,
@@ -254,6 +263,10 @@ impl PlaybackController {
 
     pub fn config(&self) -> &Config {
         &self.config
+    }
+
+    pub fn hwdec_capabilities(&self) -> &HwDecCapabilities {
+        &self.hwdec_capabilities
     }
 
     pub fn db(&self) -> &LibraryDb {
@@ -3357,6 +3370,7 @@ impl PlaybackController {
     }
 
     pub fn set_hwdec(&mut self, mode: HwDecMode) -> Vec<ControllerEvent> {
+        let mode = self.hwdec_capabilities.resolve(mode);
         let _ = self.send_command(PlaybackCommand::SetHwDecMode(mode));
         self.state.snapshot.hwdec_requested = mode;
         if self.profile_is_active() {
@@ -3381,6 +3395,7 @@ impl PlaybackController {
     /// settings panel.
     pub fn update_config(&mut self, mut next: Config) -> Result<Vec<ControllerEvent>, CoreError> {
         next.validate();
+        next.normalize_hwdec_for_capabilities(&self.hwdec_capabilities);
         if let Some(path) = &self.config_path {
             next.save_to(path)?;
         }
@@ -5312,46 +5327,46 @@ impl PlaybackController {
 
     fn build_profile_effective_config(&self, overrides: Option<&ProfileOverrides>) -> Config {
         let mut effective = self.config.clone();
-        let Some(overrides) = overrides else {
-            return effective;
-        };
-        if let Some(mode) = overrides.hwdec {
-            effective.hwdec = mode;
+        if let Some(overrides) = overrides {
+            if let Some(mode) = overrides.hwdec {
+                effective.hwdec = mode;
+            }
+            if let Some(mode) = overrides.deinterlace {
+                effective.video.deinterlace = mode;
+            }
+            if let Some(mode) = overrides.tone_mapping {
+                effective.video.tone_mapping = mode;
+            }
+            if let Some(enabled) = overrides.deband {
+                effective.video.deband = enabled;
+            }
+            if let Some(enabled) = overrides.interpolation {
+                effective.video.interpolation = enabled;
+            }
+            if let Some(shaders) = &overrides.shaders {
+                effective.video.active_shaders = shaders.clone();
+                effective.video.validate();
+            }
+            if let Some(mode) = overrides.audio_normalization {
+                effective.audio.normalization = mode;
+            }
+            if let Some(speed) = overrides.speed {
+                effective.speed = clamp_speed(speed);
+            }
+            if let Some(mode) = overrides.chapter_skip_mode {
+                effective.chapter_skip.mode = mode;
+            }
+            if let Some(scale) = overrides.subtitle_scale {
+                effective.subtitles.scale = scale.clamp(0.5, 2.5);
+            }
+            if let Some(audio) = &overrides.preferred_audio_langs {
+                effective.audio.preferred_languages = normalize_language_codes(audio);
+            }
+            if let Some(subtitle) = &overrides.preferred_subtitle_langs {
+                effective.subtitles.preferred_languages = normalize_language_codes(subtitle);
+            }
         }
-        if let Some(mode) = overrides.deinterlace {
-            effective.video.deinterlace = mode;
-        }
-        if let Some(mode) = overrides.tone_mapping {
-            effective.video.tone_mapping = mode;
-        }
-        if let Some(enabled) = overrides.deband {
-            effective.video.deband = enabled;
-        }
-        if let Some(enabled) = overrides.interpolation {
-            effective.video.interpolation = enabled;
-        }
-        if let Some(shaders) = &overrides.shaders {
-            effective.video.active_shaders = shaders.clone();
-            effective.video.validate();
-        }
-        if let Some(mode) = overrides.audio_normalization {
-            effective.audio.normalization = mode;
-        }
-        if let Some(speed) = overrides.speed {
-            effective.speed = clamp_speed(speed);
-        }
-        if let Some(mode) = overrides.chapter_skip_mode {
-            effective.chapter_skip.mode = mode;
-        }
-        if let Some(scale) = overrides.subtitle_scale {
-            effective.subtitles.scale = scale.clamp(0.5, 2.5);
-        }
-        if let Some(audio) = &overrides.preferred_audio_langs {
-            effective.audio.preferred_languages = normalize_language_codes(audio);
-        }
-        if let Some(subtitle) = &overrides.preferred_subtitle_langs {
-            effective.subtitles.preferred_languages = normalize_language_codes(subtitle);
-        }
+        effective.hwdec = self.hwdec_capabilities.resolve(effective.hwdec);
         effective
     }
 

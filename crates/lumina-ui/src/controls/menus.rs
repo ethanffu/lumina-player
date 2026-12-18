@@ -79,6 +79,11 @@ fn menu_row(
         .into_any_element()
 }
 
+/// Hardware decode modes offered by the HwDec menu in canonical order.
+fn hwdec_menu_modes(snapshot: &PlayerSnapshot) -> Vec<HwDecMode> {
+    snapshot.available_hwdec_modes()
+}
+
 fn small_pill(id: impl Into<gpui::ElementId>, label: &'static str) -> gpui::Stateful<Div> {
     div()
         .id(id)
@@ -2552,8 +2557,9 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
         }
         MenuKind::HwDec => {
             rows.push(menu_header(i18n::translate(locale, Key::HardwareDecoding)));
-            for (index, mode) in HwDecMode::ALL.into_iter().enumerate() {
-                let selected = snapshot.hwdec_requested == mode;
+            let effective_mode = snapshot.effective_hwdec_mode();
+            for (index, mode) in hwdec_menu_modes(&snapshot).into_iter().enumerate() {
+                let selected = effective_mode == mode;
                 let label = match mode {
                     HwDecMode::AutoSafe => i18n::translate(locale, Key::AutoSafe),
                     HwDecMode::VaApi => i18n::translate(locale, Key::VaApi),
@@ -2818,6 +2824,25 @@ mod tests {
             i18n::translate(crate::i18n::Locale::ZhCn, DANMAKU_MENU_HEADER),
             "弹幕"
         );
+    }
+
+    #[test]
+    fn hwdec_menu_filters_by_capabilities_and_checks_effective_mode() {
+        let macos = PlayerSnapshot {
+            hwdec_requested: HwDecMode::VaApi,
+            hwdec_capabilities: lumina_core::HwDecCapabilities {
+                modes: vec![HwDecMode::Off, HwDecMode::VideoToolbox, HwDecMode::AutoSafe],
+            },
+            ..PlayerSnapshot::default()
+        };
+        assert_eq!(
+            hwdec_menu_modes(&macos),
+            vec![HwDecMode::AutoSafe, HwDecMode::VideoToolbox, HwDecMode::Off]
+        );
+        assert_eq!(macos.effective_hwdec_mode(), HwDecMode::AutoSafe);
+
+        let legacy = PlayerSnapshot::default();
+        assert_eq!(hwdec_menu_modes(&legacy), HwDecMode::ALL.to_vec());
     }
 
     #[test]

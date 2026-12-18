@@ -426,6 +426,22 @@ fn hwdec_label(locale: Locale, mode: HwDecMode) -> &'static str {
     }
 }
 
+/// Profile hwdec choices: inherit plus only modes supported by the active backend.
+fn profile_hwdec_choices(
+    capabilities: &HwDecCapabilities,
+    locale: Locale,
+) -> Vec<(Option<HwDecMode>, &'static str)> {
+    let inherit = i18n::translate(locale, Key::ProfileInherit);
+    std::iter::once((None, inherit))
+        .chain(
+            capabilities
+                .effective_modes()
+                .into_iter()
+                .map(|mode| (Some(mode), hwdec_label(locale, mode))),
+        )
+        .collect()
+}
+
 fn override_option_row<T>(
     id: &'static str,
     label: String,
@@ -545,6 +561,7 @@ pub(crate) fn render_profile_editor_panel(
     editor: &ProfileEditorDraft,
     locale: Locale,
     palette: UiPalette,
+    hwdec_capabilities: &HwDecCapabilities,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
     let kind_choices = [
@@ -602,13 +619,7 @@ pub(crate) fn render_profile_editor_panel(
     };
 
     let inherit = i18n::translate(locale, Key::ProfileInherit);
-    let hwdec_choices = std::iter::once((None, inherit))
-        .chain(
-            HwDecMode::ALL
-                .into_iter()
-                .map(|mode| (Some(mode), hwdec_label(locale, mode))),
-        )
-        .collect::<Vec<_>>();
+    let hwdec_choices = profile_hwdec_choices(hwdec_capabilities, locale);
     let deinterlace_choices = std::iter::once((None, inherit))
         .chain(
             DeinterlaceMode::ALL
@@ -1011,12 +1022,16 @@ impl PlayerView {
         cx: &mut Context<Self>,
     ) {
         let locale = self.locale;
+        let hwdec_capabilities = self.controller.snapshot().hwdec_capabilities.clone();
         let Some(Modal::Settings(settings)) = self.modal.as_mut() else {
             return;
         };
-        let draft = ProfileDraft::from_profile(
+        let mut draft = ProfileDraft::from_profile(
             editing_index.and_then(|index| settings.profiles.get(index)),
         );
+        if let Some(mode) = draft.overrides.hwdec {
+            draft.overrides.hwdec = Some(hwdec_capabilities.resolve(mode));
+        }
         let name_placeholder = i18n::translate(locale, Key::SaveProfilePlaceholder).to_string();
         let path_placeholder =
             i18n::translate(locale, Key::ProfilePathPatternsPlaceholder).to_string();
@@ -1320,6 +1335,32 @@ mod tests {
         ProfileMatchContext, ProfileOverrides, SkipChapterMode, ToneMappingMode,
         best_matching_profile_index,
     };
+
+    #[test]
+    fn profile_hwdec_choices_filter_by_capabilities_and_fallback_to_all() {
+        let macos = lumina_core::HwDecCapabilities {
+            modes: vec![HwDecMode::AutoSafe, HwDecMode::VideoToolbox, HwDecMode::Off],
+        };
+        let choices = profile_hwdec_choices(&macos, Locale::En);
+        assert_eq!(
+            choices.iter().map(|(mode, _)| *mode).collect::<Vec<_>>(),
+            vec![
+                None,
+                Some(HwDecMode::AutoSafe),
+                Some(HwDecMode::VideoToolbox),
+                Some(HwDecMode::Off)
+            ]
+        );
+
+        let legacy = profile_hwdec_choices(&lumina_core::HwDecCapabilities::default(), Locale::En);
+        assert_eq!(legacy.len(), HwDecMode::ALL.len() + 1);
+        assert_eq!(legacy[0].0, None);
+        assert!(
+            HwDecMode::ALL
+                .iter()
+                .all(|mode| { legacy.iter().any(|(choice, _)| *choice == Some(*mode)) })
+        );
+    }
 
     #[test]
     fn path_patterns_split_trim_and_dedupe_case_insensitively() {
