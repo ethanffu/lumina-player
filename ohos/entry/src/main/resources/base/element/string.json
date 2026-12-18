@@ -1,0 +1,172 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "Lumina Player HarmonyOS entry module"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Lumina Player HarmonyOS Stage shell"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Lumina Player"
+    },
+    {
+      "name": "heading",
+      "value": "Lumina Player - HarmonyOS shell"
+    },
+    {
+      "name": "label_title",
+      "value": "Title"
+    },
+    {
+      "name": "label_status",
+      "value": "Status"
+    },
+    {
+      "name": "label_position",
+      "value": "Position"
+    },
+    {
+      "name": "label_volume",
+      "value": "Volume"
+    },
+    {
+      "name": "label_speed",
+      "value": "Speed"
+    },
+    {
+      "name": "label_playlist",
+      "value": "Playlist"
+    },
+    {
+      "name": "label_message",
+      "value": "Message"
+    },
+    {
+      "name": "btn_open",
+      "value": "Open"
+    },
+    {
+      "name": "btn_play",
+      "value": "Play"
+    },
+    {
+      "name": "btn_pause",
+      "value": "Pause"
+    },
+    {
+      "name": "btn_stop",
+      "value": "Stop"
+    },
+    {
+      "name": "btn_seek_back",
+      "value": "Seek -10s"
+    },
+    {
+      "name": "btn_seek_forward",
+      "value": "Seek +10s"
+    },
+    {
+      "name": "btn_volume_down",
+      "value": "Volume -"
+    },
+    {
+      "name": "btn_volume_up",
+      "value": "Volume +"
+    },
+    {
+      "name": "btn_mute",
+      "value": "Mute"
+    },
+    {
+      "name": "btn_speed",
+      "value": "Speed"
+    },
+    {
+      "name": "status_idle",
+      "value": "Idle"
+    },
+    {
+      "name": "status_loading",
+      "value": "Loading"
+    },
+    {
+      "name": "status_playing",
+      "value": "Playing"
+    },
+    {
+      "name": "status_paused",
+      "value": "Paused"
+    },
+    {
+      "name": "status_stopped",
+      "value": "Stopped"
+    },
+    {
+      "name": "no_media",
+      "value": "No media"
+    },
+    {
+      "name": "buffering",
+      "value": "Buffering"
+    },
+    {
+      "name": "empty_playlist",
+      "value": "0 items"
+    },
+    {
+      "name": "label_item",
+      "value": "item"
+    },
+    {
+      "name": "label_items",
+      "value": "items"
+    },
+    {
+      "name": "muted_suffix",
+      "value": " (muted)"
+    },
+    {
+      "name": "msg_no_file_selected",
+      "value": "No file selected"
+    },
+    {
+      "name": "msg_bridge_unavailable",
+      "value": "Bridge unavailable"
+    },
+    {
+      "name": "msg_import_failed",
+      "value": "Failed to copy selected file into the app sandbox"
+    },
+    {
+      "name": "msg_imported",
+      "value": "Imported file into app sandbox"
+    },
+    {
+      "name": "msg_action_failed",
+      "value": "Action failed"
+    },
+    {
+      "name": "msg_snapshot_failed",
+      "value": "Snapshot failed"
+    },
+    {
+      "name": "msg_poll_failed",
+      "value": "Event poll failed"
+    },
+    {
+      "name": "msg_sleep_quit",
+      "value": "Sleep timer: quit"
+    },
+    {
+      "name": "msg_sleep_suspend",
+      "value": "Sleep timer: suspend"
+    },
+    {
+      "name": "msg_sleep_lock",
+      "value": "Sleep timer: lock"
+    }
+  ]
+}
