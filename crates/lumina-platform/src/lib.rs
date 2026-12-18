@@ -8,7 +8,8 @@
 //! * Single-instance Unix socket IPC (`ipc`)
 //! * xdg-desktop-portal file dialogs (`dialog`)
 //!
-//! Windows (SMTC + `SetThreadExecutionState` + named pipe IPC) and macOS
+//! Windows (SMTC + `SetThreadExecutionState` + named pipe IPC, tray,
+//! notifications, library watching, power actions and always-on-top) and macOS
 //! (`MPNowPlayingInfoCenter` + `IOPMAssertion` + NSDistributedNotification)
 //! implement the same [`PlatformBridge`] surface behind `#[cfg(target_os = ...)]`
 //! without touching `lumina-core`, `lumina-backend-mpv` or `lumina-ui`.
@@ -38,9 +39,9 @@ pub mod windows;
 /// Shared always-on-top facade used by the UI.
 ///
 /// Linux desktop delegates to the EWMH/X11 implementation in [`window`];
-/// Wayland windows are reported as compositor-managed. Other targets compile
-/// with an [`AlwaysOnTopOutcome::Unsupported`] stub until their platform
-/// integration modules are wired in.
+/// Wayland windows are reported as compositor-managed. Windows and macOS use
+/// their native window handles; remaining targets compile with an
+/// [`AlwaysOnTopOutcome::Unsupported`] stub.
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 pub use window::{AlwaysOnTopOutcome, set_always_on_top};
 
@@ -61,10 +62,40 @@ pub enum AlwaysOnTopOutcome {
 /// Targets without a native implementation report [`AlwaysOnTopOutcome::Unsupported`].
 #[cfg(all(
     not(all(target_os = "linux", not(target_env = "ohos"))),
-    not(target_os = "macos")
+    not(target_os = "macos"),
+    not(target_os = "windows")
 ))]
 pub fn set_always_on_top<W>(_window: &W, _enabled: bool) -> AlwaysOnTopOutcome {
     AlwaysOnTopOutcome::Unsupported("always-on-top is not supported on this platform".to_string())
+}
+
+/// Request always-on-top (`enabled = true`) or normal stacking for `window`.
+///
+/// Windows toggles `WS_EX_TOPMOST` through the native adapter using the
+/// window's raw `HWND`.
+#[cfg(target_os = "windows")]
+pub fn set_always_on_top<
+    W: raw_window_handle::HasWindowHandle + raw_window_handle::HasDisplayHandle,
+>(
+    window: &W,
+    enabled: bool,
+) -> AlwaysOnTopOutcome {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let handle = match window.window_handle() {
+        Ok(handle) => handle,
+        Err(err) => {
+            return AlwaysOnTopOutcome::Unsupported(format!("window handle unavailable: {err}"));
+        }
+    };
+    match handle.as_raw() {
+        RawWindowHandle::Win32(handle) => {
+            windows::always_on_top::set_always_on_top_hwnd(handle.hwnd.get(), enabled)
+        }
+        other => AlwaysOnTopOutcome::Unsupported(format!(
+            "always-on-top is not supported on this windowing system ({other:?})"
+        )),
+    }
 }
 
 /// Request always-on-top (`enabled = true`) or normal stacking for `window`.
@@ -305,6 +336,20 @@ pub struct PlatformBridge {
     last_tray: Option<tray::TrayState>,
     #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     notifier: Option<notify_desktop::DesktopNotifier>,
+    #[cfg(target_os = "windows")]
+    inhibitor: Option<windows::inhibit::Inhibitor>,
+    #[cfg(target_os = "windows")]
+    inhibit_active: bool,
+    #[cfg(target_os = "windows")]
+    library_watcher: Option<windows::watcher::LibraryWatcher>,
+    #[cfg(target_os = "windows")]
+    tray: Option<windows::tray::TrayService>,
+    #[cfg(target_os = "windows")]
+    last_tray: Option<windows::tray::TrayState>,
+    #[cfg(target_os = "windows")]
+    notifier: Option<windows::notify::DesktopNotifier>,
+    #[cfg(target_os = "windows")]
+    smtc: Option<windows::smtc::SmtcService>,
     #[cfg(target_os = "macos")]
     macos_native: macos::now_playing_native::NowPlayingBridge,
     #[cfg(target_os = "macos")]
@@ -368,9 +413,28 @@ impl PlatformBridge {
                 macos_epoch: Instant::now(),
             }
         }
+        #[cfg(target_os = "windows")]
+        {
+            let inhibitor = Some(windows::inhibit::Inhibitor::start());
+            let library_watcher = Some(windows::watcher::LibraryWatcher::start(sender.clone()));
+            let tray = Some(windows::tray::TrayService::start(sender.clone()));
+            let notifier = Some(windows::notify::DesktopNotifier::start());
+            Self {
+                commands,
+                sender,
+                inhibitor,
+                inhibit_active: false,
+                library_watcher,
+                tray,
+                last_tray: None,
+                notifier,
+                smtc: None,
+            }
+        }
         #[cfg(all(
             not(all(target_os = "linux", not(target_env = "ohos"))),
-            not(target_os = "macos")
+            not(target_os = "macos"),
+            not(target_os = "windows")
         ))]
         {
             Self { commands, sender }
@@ -386,6 +450,40 @@ impl PlatformBridge {
     /// commands such as [`PlatformCommand::OpenPaths`] into the UI loop.
     pub fn sender(&self) -> Sender<PlatformCommand> {
         self.sender.clone()
+    }
+
+    /// Attach the window-backed SMTC session once the UI window exists.
+    ///
+    /// Windows creates the session on the first call; subsequent calls are
+    /// no-ops. Must be called on the UI thread so COM/WinRT calls share the
+    /// same apartment as [`Self::update`] and [`Self::shutdown`].
+    #[cfg(target_os = "windows")]
+    pub fn attach_window<W: raw_window_handle::HasWindowHandle>(&mut self, window: &W) {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+        if self.smtc.is_some() {
+            return;
+        }
+        let hwnd = match window.window_handle() {
+            Ok(handle) => match handle.as_raw() {
+                RawWindowHandle::Win32(handle) => handle.hwnd.get(),
+                other => {
+                    tracing::debug!(
+                        handle = ?other,
+                        "SMTC requires a Win32 window handle"
+                    );
+                    return;
+                }
+            },
+            Err(err) => {
+                tracing::debug!(%err, "SMTC window handle unavailable");
+                return;
+            }
+        };
+        match windows::smtc::SmtcService::start(hwnd, self.sender.clone()) {
+            Ok(service) => self.smtc = Some(service),
+            Err(err) => tracing::debug!(%err, "SMTC service unavailable"),
+        }
     }
 
     /// Push the current playback snapshot to OS integrations.
@@ -492,9 +590,52 @@ impl PlatformBridge {
             );
             self.macos_idle.apply(idle_input);
         }
+        #[cfg(target_os = "windows")]
+        {
+            let should_inhibit = snapshot.status == lumina_core::PlaybackStatus::Playing
+                && snapshot.source.is_some();
+            if should_inhibit != self.inhibit_active {
+                self.inhibit_active = should_inhibit;
+                if let Some(inhibitor) = &self.inhibitor {
+                    inhibitor.set_active(should_inhibit);
+                }
+            }
+
+            let _ = (playlist, art_url);
+            if let Some(tray_service) = &self.tray {
+                let next_tray = windows::tray::TrayState::from_shared(
+                    tray.window_visible,
+                    snapshot.status == lumina_core::PlaybackStatus::Playing,
+                    &snapshot.title,
+                    artist,
+                    album,
+                    tray.labels,
+                );
+                if self.last_tray.as_ref() != Some(&next_tray) {
+                    tray_service.update(next_tray.clone());
+                    self.last_tray = Some(next_tray);
+                }
+            }
+
+            if let Some(smtc) = &self.smtc {
+                let metadata = snapshot.metadata.as_ref();
+                let artist = metadata.and_then(|meta| meta.artist.as_deref()).or(artist);
+                let album = metadata.and_then(|meta| meta.album.as_deref()).or(album);
+                smtc.update(&windows::smtc::SmtcState {
+                    title: snapshot.title.clone(),
+                    artist: artist.map(str::to_string),
+                    album: album.map(str::to_string),
+                    playback_status: windows::smtc::SmtcPlaybackStatus::from(snapshot.status),
+                    position_secs: snapshot.display_position(),
+                    duration_secs: snapshot.display_duration(),
+                    rate: snapshot.speed,
+                });
+            }
+        }
         #[cfg(all(
             not(all(target_os = "linux", not(target_env = "ohos"))),
-            not(target_os = "macos")
+            not(target_os = "macos"),
+            not(target_os = "windows")
         ))]
         {
             let _ = (snapshot, playlist, artist, album, art_url, tray);
@@ -508,7 +649,14 @@ impl PlatformBridge {
         if let Some(watcher) = &self.library_watcher {
             watcher.set_folders(folders);
         }
-        #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
+        #[cfg(target_os = "windows")]
+        if let Some(watcher) = &self.library_watcher {
+            watcher.set_folders(folders);
+        }
+        #[cfg(all(
+            not(all(target_os = "linux", not(target_env = "ohos"))),
+            not(target_os = "windows")
+        ))]
         let _ = folders;
     }
 
@@ -539,7 +687,26 @@ impl PlatformBridge {
                 art_path.as_deref(),
             ));
         }
-        #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
+        #[cfg(target_os = "windows")]
+        if let Some(notifier) = &self.notifier {
+            let art_path = art_url
+                .map(source_from_arg)
+                .and_then(|source| match source {
+                    MediaSource::LocalPath(path) => Some(path.to_string_lossy().into_owned()),
+                    _ => None,
+                });
+            notifier.notify(windows::notify::format_track_notification_with_fallback(
+                title,
+                artist,
+                album,
+                now_playing_fallback,
+                art_path.as_deref(),
+            ));
+        }
+        #[cfg(all(
+            not(all(target_os = "linux", not(target_env = "ohos"))),
+            not(target_os = "windows")
+        ))]
         let _ = (title, artist, album, now_playing_fallback, art_url);
     }
 
@@ -553,7 +720,16 @@ impl PlatformBridge {
                 .as_ref()
                 .is_some_and(tray::TrayService::is_watcher_active)
         }
-        #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
+        #[cfg(target_os = "windows")]
+        {
+            self.tray
+                .as_ref()
+                .is_some_and(windows::tray::TrayService::is_watcher_active)
+        }
+        #[cfg(all(
+            not(all(target_os = "linux", not(target_env = "ohos"))),
+            not(target_os = "windows")
+        ))]
         {
             false
         }
@@ -570,6 +746,25 @@ impl PlatformBridge {
                 mpris.shutdown();
             }
             // --- Library Watch, Grid, Gestures & Tray ---
+            if let Some(watcher) = &mut self.library_watcher {
+                watcher.shutdown();
+            }
+            if let Some(tray) = &mut self.tray {
+                tray.shutdown();
+            }
+            if let Some(notifier) = &mut self.notifier {
+                notifier.shutdown();
+            }
+            self.inhibit_active = false;
+        }
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(mut smtc) = self.smtc.take() {
+                smtc.shutdown();
+            }
+            if let Some(inhibitor) = &mut self.inhibitor {
+                inhibitor.shutdown();
+            }
             if let Some(watcher) = &mut self.library_watcher {
                 watcher.shutdown();
             }

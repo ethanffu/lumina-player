@@ -27,7 +27,7 @@ HAP packaging is deferred.
 release artifacts when triggered by a `v*` tag or manual dispatch.
 Planned/in-progress quality gates (owner-approved C3, added by separate PRs): action SHA pinning,
 Dependabot configuration, cargo-deny audit (`deny.toml`; advisories/bans/sources) and an MSRV
-(Rust 1.95) job.
+(`msrv` job on Rust 1.100 in `.github/workflows/ci.yml`).
 
 - `lumina-core`: unit tests covering state machine, auto-advance, resume boundaries, storage
   upserts, queue persistence, schema migrations from v1 through v12, watch-time
