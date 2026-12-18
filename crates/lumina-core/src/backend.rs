@@ -295,6 +295,48 @@ pub struct HwDecCapabilities {
     pub modes: Vec<HwDecMode>,
 }
 
+impl HwDecCapabilities {
+    /// True when a backend did not report runtime capabilities.
+    pub fn is_empty(&self) -> bool {
+        self.modes.is_empty()
+    }
+
+    /// True when `mode` is supported. Empty capabilities are treated as
+    /// unspecified and allow every mode for backward compatibility.
+    pub fn supports(&self, mode: HwDecMode) -> bool {
+        self.modes.is_empty() || self.modes.contains(&mode)
+    }
+
+    /// Supported modes in canonical [`HwDecMode::ALL`] menu order.
+    /// Empty capabilities fall back to all modes.
+    pub fn effective_modes(&self) -> Vec<HwDecMode> {
+        if self.modes.is_empty() {
+            return HwDecMode::ALL.to_vec();
+        }
+        HwDecMode::ALL
+            .into_iter()
+            .filter(|mode| self.modes.contains(mode))
+            .collect()
+    }
+
+    /// Resolve a requested mode to one this backend supports.
+    ///
+    /// Unsupported modes map to [`HwDecMode::AutoSafe`] when available, or
+    /// otherwise to the first supported mode in canonical menu order. Empty
+    /// capabilities leave the requested mode unchanged.
+    pub fn resolve(&self, requested: HwDecMode) -> HwDecMode {
+        if self.supports(requested) {
+            return requested;
+        }
+        let available = self.effective_modes();
+        if available.contains(&HwDecMode::AutoSafe) {
+            HwDecMode::AutoSafe
+        } else {
+            available.first().copied().unwrap_or(requested)
+        }
+    }
+}
+
 impl Serialize for HwDecMode {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -1759,6 +1801,41 @@ mod tests {
             vec![HwDecMode::AutoSafe, HwDecMode::Off]
         );
         assert_eq!(HwDecCapabilities::default().modes, Vec::<HwDecMode>::new());
+    }
+
+    #[test]
+    fn hwdec_capabilities_filter_order_and_resolve_unsupported_modes() {
+        let macos = HwDecCapabilities {
+            modes: vec![HwDecMode::Off, HwDecMode::VideoToolbox, HwDecMode::AutoSafe],
+        };
+        // Menu order follows HwDecMode::ALL, not backend report order.
+        assert_eq!(
+            macos.effective_modes(),
+            vec![HwDecMode::AutoSafe, HwDecMode::VideoToolbox, HwDecMode::Off]
+        );
+        assert!(macos.supports(HwDecMode::VideoToolbox));
+        assert!(!macos.supports(HwDecMode::VaApi));
+        assert_eq!(macos.resolve(HwDecMode::VaApi), HwDecMode::AutoSafe);
+        assert_eq!(macos.resolve(HwDecMode::NvDec), HwDecMode::AutoSafe);
+        assert_eq!(macos.resolve(HwDecMode::Vulkan), HwDecMode::AutoSafe);
+        assert_eq!(macos.resolve(HwDecMode::Off), HwDecMode::Off);
+
+        let empty = HwDecCapabilities::default();
+        assert!(empty.is_empty());
+        assert_eq!(empty.effective_modes(), HwDecMode::ALL.to_vec());
+        assert_eq!(empty.resolve(HwDecMode::NvDec), HwDecMode::NvDec);
+
+        let without_auto_safe = HwDecCapabilities {
+            modes: vec![HwDecMode::Off, HwDecMode::VideoToolbox],
+        };
+        assert_eq!(
+            without_auto_safe.effective_modes(),
+            vec![HwDecMode::VideoToolbox, HwDecMode::Off]
+        );
+        assert_eq!(
+            without_auto_safe.resolve(HwDecMode::VaApi),
+            HwDecMode::VideoToolbox
+        );
     }
 
     #[test]

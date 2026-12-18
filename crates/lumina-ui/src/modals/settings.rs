@@ -20,6 +20,7 @@ pub(crate) fn render_settings(
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
     let locale = view.locale;
+    let hwdec_capabilities = view.controller.snapshot().hwdec_capabilities.clone();
     let palette = palette(cx, &view.controller.config().appearance);
     let tabs = SETTINGS_TABS
         .into_iter()
@@ -57,8 +58,10 @@ pub(crate) fn render_settings(
         .collect::<Vec<_>>();
 
     let tab_content = match modal.tab {
-        SettingsTab::Playback => render_playback_tab(modal, locale, palette, cx),
-        SettingsTab::Video => render_video_tab(modal, locale, palette, cx),
+        SettingsTab::Playback => {
+            render_playback_tab(modal, locale, palette, &hwdec_capabilities, cx)
+        }
+        SettingsTab::Video => render_video_tab(modal, locale, palette, &hwdec_capabilities, cx),
         SettingsTab::Audio => render_audio_tab(view, modal, locale, palette, cx),
         SettingsTab::Subtitles => render_subtitles_tab(modal, locale, palette, cx),
         SettingsTab::Network => render_network_tab(modal, locale, palette, cx),
@@ -568,12 +571,17 @@ impl PlayerView {
 
     pub(crate) fn reset_settings_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let defaults = Config::default();
+        let default_hwdec = self
+            .controller
+            .snapshot()
+            .hwdec_capabilities
+            .resolve(defaults.hwdec);
         let locale = self.locale;
         self.settings_eq_draft = None;
         let Some(Modal::Settings(settings)) = self.modal.as_mut() else {
             return;
         };
-        settings.hwdec = defaults.hwdec;
+        settings.hwdec = default_hwdec;
         settings.deinterlace = defaults.video.deinterlace;
         settings.tone_mapping = defaults.video.tone_mapping;
         settings.deband = defaults.video.deband;

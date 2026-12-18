@@ -1,7 +1,8 @@
 use crate::backend::{
     AudioChannelMix, AudioDeviceInfo, AudioEqualizer, AudioNormalization, ChapterInfo,
-    DeinterlaceMode, GaplessAudioMode, HwDecMode, MediaMetadata, MediaSource, MediaStats,
-    PlaybackStatus, ReplayGainMode, ToneMappingMode, TrackInfo, VideoAdjustments, VideoTransform,
+    DeinterlaceMode, GaplessAudioMode, HwDecCapabilities, HwDecMode, MediaMetadata, MediaSource,
+    MediaStats, PlaybackStatus, ReplayGainMode, ToneMappingMode, TrackInfo, VideoAdjustments,
+    VideoTransform,
 };
 use crate::chapters::ActiveSkipPrompt;
 use crate::library::MediaKind;
@@ -169,6 +170,9 @@ pub struct PlayerSnapshot {
     /// Hardware decode mode actually in use, as reported by the backend
     /// (`vaapi`, `nvdec`, `vulkan`, `no`, `auto-safe`, ...).
     pub hwdec_current: String,
+    /// Runtime hardware-decoding capabilities reported by the current backend.
+    /// Default (empty) means unspecified, where UIs fall back to all modes.
+    pub hwdec_capabilities: HwDecCapabilities,
     pub stats: MediaStats,
     pub repeat_mode: RepeatMode,
     pub has_video: bool,
@@ -244,6 +248,7 @@ impl Default for PlayerSnapshot {
             sleep_timer: SleepTimerSnapshot::default(),
             hwdec_requested: HwDecMode::AutoSafe,
             hwdec_current: String::new(),
+            hwdec_capabilities: HwDecCapabilities::default(),
             stats: MediaStats::default(),
             repeat_mode: RepeatMode::Off,
             has_video: false,
@@ -357,11 +362,22 @@ impl PlayerSnapshot {
             .rposition(|chapter| chapter.start_secs <= self.position + 1e-3)
     }
 
+    /// Hardware decode modes offered by the active backend in menu order.
+    /// Falls back to all modes when capabilities were not reported.
+    pub fn available_hwdec_modes(&self) -> Vec<HwDecMode> {
+        self.hwdec_capabilities.effective_modes()
+    }
+
+    /// Effective requested mode, clamped to the active backend capabilities.
+    pub fn effective_hwdec_mode(&self) -> HwDecMode {
+        self.hwdec_capabilities.resolve(self.hwdec_requested)
+    }
+
     /// Compact hardware badge text for the title bar (`VA-API`, `NVDEC`, `SW`, ...).
     pub fn hwdec_badge(&self) -> String {
         let current = self.hwdec_current.to_ascii_lowercase();
         if current.is_empty() {
-            return self.hwdec_requested.badge_label().to_string();
+            return self.effective_hwdec_mode().badge_label().to_string();
         }
         if current.contains("vaapi") {
             "VA-API".to_string()

@@ -7,6 +7,7 @@ pub(crate) fn render_playback_tab(
     settings: &SettingsModal,
     locale: Locale,
     palette: UiPalette,
+    hwdec_capabilities: &HwDecCapabilities,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
     let repeat_modes = RepeatMode::ALL
@@ -211,7 +212,7 @@ pub(crate) fn render_playback_tab(
     let profile_editor_panel = settings
         .profile_editor
         .as_ref()
-        .map(|editor| render_profile_editor_panel(editor, locale, palette, cx));
+        .map(|editor| render_profile_editor_panel(editor, locale, palette, hwdec_capabilities, cx));
     let new_profile_button = (!editing_profile).then(|| {
         modal_button(
             "settings-profile-new",
