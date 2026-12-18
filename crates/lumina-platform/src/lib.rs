@@ -348,6 +348,8 @@ pub struct PlatformBridge {
     last_tray: Option<windows::tray::TrayState>,
     #[cfg(target_os = "windows")]
     notifier: Option<windows::notify::DesktopNotifier>,
+    #[cfg(target_os = "windows")]
+    smtc: Option<windows::smtc::SmtcService>,
     #[cfg(target_os = "macos")]
     macos_native: macos::now_playing_native::NowPlayingBridge,
     #[cfg(target_os = "macos")]
@@ -426,6 +428,7 @@ impl PlatformBridge {
                 tray,
                 last_tray: None,
                 notifier,
+                smtc: None,
             }
         }
         #[cfg(all(
@@ -447,6 +450,40 @@ impl PlatformBridge {
     /// commands such as [`PlatformCommand::OpenPaths`] into the UI loop.
     pub fn sender(&self) -> Sender<PlatformCommand> {
         self.sender.clone()
+    }
+
+    /// Attach the window-backed SMTC session once the UI window exists.
+    ///
+    /// Windows creates the session on the first call; subsequent calls are
+    /// no-ops. Must be called on the UI thread so COM/WinRT calls share the
+    /// same apartment as [`Self::update`] and [`Self::shutdown`].
+    #[cfg(target_os = "windows")]
+    pub fn attach_window<W: raw_window_handle::HasWindowHandle>(&mut self, window: &W) {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+        if self.smtc.is_some() {
+            return;
+        }
+        let hwnd = match window.window_handle() {
+            Ok(handle) => match handle.as_raw() {
+                RawWindowHandle::Win32(handle) => handle.hwnd.get(),
+                other => {
+                    tracing::debug!(
+                        handle = ?other,
+                        "SMTC requires a Win32 window handle"
+                    );
+                    return;
+                }
+            },
+            Err(err) => {
+                tracing::debug!(%err, "SMTC window handle unavailable");
+                return;
+            }
+        };
+        match windows::smtc::SmtcService::start(hwnd, self.sender.clone()) {
+            Ok(service) => self.smtc = Some(service),
+            Err(err) => tracing::debug!(%err, "SMTC service unavailable"),
+        }
     }
 
     /// Push the current playback snapshot to OS integrations.
@@ -579,6 +616,21 @@ impl PlatformBridge {
                     self.last_tray = Some(next_tray);
                 }
             }
+
+            if let Some(smtc) = &self.smtc {
+                let metadata = snapshot.metadata.as_ref();
+                let artist = metadata.and_then(|meta| meta.artist.as_deref()).or(artist);
+                let album = metadata.and_then(|meta| meta.album.as_deref()).or(album);
+                smtc.update(&windows::smtc::SmtcState {
+                    title: snapshot.title.clone(),
+                    artist: artist.map(str::to_string),
+                    album: album.map(str::to_string),
+                    playback_status: windows::smtc::SmtcPlaybackStatus::from(snapshot.status),
+                    position_secs: snapshot.display_position(),
+                    duration_secs: snapshot.display_duration(),
+                    rate: snapshot.speed,
+                });
+            }
         }
         #[cfg(all(
             not(all(target_os = "linux", not(target_env = "ohos"))),
@@ -707,6 +759,9 @@ impl PlatformBridge {
         }
         #[cfg(target_os = "windows")]
         {
+            if let Some(mut smtc) = self.smtc.take() {
+                smtc.shutdown();
+            }
             if let Some(inhibitor) = &mut self.inhibitor {
                 inhibitor.shutdown();
             }

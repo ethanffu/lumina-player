@@ -319,7 +319,8 @@ fn run(mut cli: Cli) -> Result<()> {
 
     // Desktop integrations: MPRIS2 + idle inhibition; the IPC listener above
     // already feeds this shared command channel.
-    let platform = PlatformBridge::start_with_channel(platform_sender, platform_commands);
+    #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
+    let mut platform = PlatformBridge::start_with_channel(platform_sender, platform_commands);
 
     let app = application().with_assets(gpui_kit_assets::AllAssets);
     #[cfg(target_os = "macos")]
@@ -345,6 +346,8 @@ fn run(mut cli: Cli) -> Result<()> {
             ..Default::default()
         };
         let open_task = cx.open_window(options, move |window, cx| {
+            #[cfg(target_os = "windows")]
+            platform.attach_window(&*window);
             let view = cx.new(|cx| {
                 PlayerView::new(window, cx, controller, frames, event_rx, Some(platform))
             });
