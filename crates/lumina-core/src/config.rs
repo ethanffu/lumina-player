@@ -1902,6 +1902,30 @@ mod tests {
     }
 
     #[test]
+    fn videotoolbox_hwdec_config_round_trips() {
+        for raw in [
+            "videotoolbox",
+            "videotoolbox-copy",
+            "vt",
+            "vtb",
+            "h264_videotoolbox",
+        ] {
+            let config = Config::from_toml_str(&format!("hwdec = \"{raw}\"")).unwrap();
+            assert_eq!(config.hwdec, HwDecMode::VideoToolbox, "{raw}");
+        }
+        let config = Config {
+            hwdec: HwDecMode::VideoToolbox,
+            ..Config::default()
+        };
+        let serialized = config.to_toml_string().unwrap();
+        assert!(serialized.contains("hwdec = \"videotoolbox\""));
+        assert_eq!(
+            Config::from_toml_str(&serialized).unwrap().hwdec,
+            HwDecMode::VideoToolbox
+        );
+    }
+
+    #[test]
     fn invalid_toml_is_reported() {
         let err = Config::from_toml_str("hwdec = [").unwrap_err();
         assert!(matches!(err, CoreError::Config(_)));

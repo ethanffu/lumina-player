@@ -165,6 +165,19 @@ fn renderer_kind_labels() {
 }
 
 #[test]
+fn hwdec_capabilities_report_target_modes() {
+    let capabilities = platform_hwdec_capabilities();
+    assert_eq!(capabilities.modes.first(), Some(&HwDecMode::AutoSafe));
+    assert_eq!(capabilities.modes.last(), Some(&HwDecMode::Off));
+    #[cfg(target_os = "macos")]
+    assert!(capabilities.modes.contains(&HwDecMode::VideoToolbox));
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+    for mode in [HwDecMode::VaApi, HwDecMode::NvDec, HwDecMode::Vulkan] {
+        assert!(capabilities.modes.contains(&mode));
+    }
+}
+
+#[test]
 fn audio_eq_filter_builds_labeled_lavfi_only_when_active() {
     let mut eq = AudioEqualizer {
         enabled: false,

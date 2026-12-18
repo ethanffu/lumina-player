@@ -6,6 +6,7 @@ fn hwdec_label(locale: Locale, mode: HwDecMode) -> &'static str {
         HwDecMode::VaApi => i18n::translate(locale, Key::VaApi),
         HwDecMode::NvDec => i18n::translate(locale, Key::NvDec),
         HwDecMode::Vulkan => i18n::translate(locale, Key::VulkanVideo),
+        HwDecMode::VideoToolbox => i18n::translate(locale, Key::VideoToolbox),
         HwDecMode::Off => i18n::translate(locale, Key::Software),
     }
 }

@@ -69,6 +69,15 @@ gl = "0.14"
 libloading = "0.8"
 libc = "0.2"
 
+# macOS Objective-C framework bindings (target-gated in lumina-platform)
+objc2 = "0.6.5"
+objc2-foundation = "0.3.2"
+objc2-app-kit = "0.3.2"
+objc2-media-player = "0.3.2"
+objc2-io-kit = "0.3.2"
+objc2-core-foundation = "0.3.2"
+block2 = "0.6.2"
+
 # Dev
 tempfile = "3"
 

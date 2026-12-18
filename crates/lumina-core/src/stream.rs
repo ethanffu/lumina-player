@@ -2,7 +2,6 @@
 //! HTTP header/option formatting and playlist resolution.
 
 use std::collections::BTreeMap;
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,8 +13,9 @@ use crate::backend::{CoreError, MediaSource};
 use crate::config::NetworkConfig;
 use crate::playlist::{PlaylistItem, title_from_source};
 use crate::process::{
-    PIPE_DRAIN_TIMEOUT, PIPE_KILLED_DRAIN_TIMEOUT, STDERR_CAPTURE_LIMIT, isolate_process_group,
-    kill_process_tree, spawn_bounded_reader,
+    PIPE_DRAIN_TIMEOUT, PIPE_KILLED_DRAIN_TIMEOUT, STDERR_CAPTURE_LIMIT, find_configured_binary,
+    find_first_binary_in_search_paths, isolate_process_group, kill_process_tree,
+    platform_helper_dirs, spawn_bounded_reader,
 };
 
 /// Maximum stdout bytes buffered from yt-dlp JSON output.
@@ -67,57 +67,25 @@ impl StreamQuality {
     }
 }
 
-fn find_ytdl_in_path(name: &OsStr) -> Option<PathBuf> {
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        let candidate = dir.join(name);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        #[cfg(windows)]
-        {
-            let mut exe = candidate.clone().into_os_string();
-            exe.push(".exe");
-            let exe = PathBuf::from(exe);
-            if exe.is_file() {
-                return Some(exe);
-            }
-        }
-    }
-    None
-}
-
 /// Locate the yt-dlp binary: explicit configured path first, then `yt-dlp`
-/// and `youtube-dl` on `PATH`. Mirrors `export::detect_ffmpeg_binary`:
-/// a non-empty configured path that does not exist returns `None` instead of
-/// silently falling back to a system binary.
+/// and `youtube-dl` in the platform helper directories (including the macOS
+/// `.app` `Contents/Helpers`, Homebrew and system bin directories) and `PATH`.
+/// Mirrors `export::detect_ffmpeg_binary`: a non-empty configured path that
+/// does not exist returns `None` instead of silently falling back to a system
+/// binary.
 pub fn detect_ytdl_binary(configured: Option<&Path>) -> Option<PathBuf> {
+    let extra_dirs = platform_helper_dirs();
+    let path_var = std::env::var_os("PATH");
+    let windows = cfg!(windows);
     if let Some(path) = configured.filter(|path| !path.as_os_str().is_empty()) {
-        if path.is_file() {
-            return Some(path.to_path_buf());
-        }
-        #[cfg(windows)]
-        {
-            if path.extension().is_none() {
-                let mut exe = path.as_os_str().to_os_string();
-                exe.push(".exe");
-                let exe = PathBuf::from(exe);
-                if exe.is_file() {
-                    return Some(exe);
-                }
-            }
-        }
-        if path.components().count() == 1 {
-            return find_ytdl_in_path(path.as_os_str());
-        }
-        return None;
+        return find_configured_binary(path, &extra_dirs, path_var.as_deref(), windows, true);
     }
-    for name in ["yt-dlp", "youtube-dl"] {
-        if let Some(found) = find_ytdl_in_path(OsStr::new(name)) {
-            return Some(found);
-        }
-    }
-    None
+    find_first_binary_in_search_paths(
+        &["yt-dlp", "youtube-dl"],
+        &extra_dirs,
+        path_var.as_deref(),
+        windows,
+    )
 }
 
 fn valid_network_option_value(value: &str) -> bool {
