@@ -242,7 +242,7 @@ jobs:
         run: |
           pacman -Syu --noconfirm --needed \
             git rustup mpv wayland libxcb libxkbcommon fontconfig \
-            freetype2 expat vulkan-icd-loader clang pkgconf patchelf curl
+            freetype2 expat vulkan-icd-loader clang pkgconf patchelf curl ffmpeg
 
       - name: Install Rust toolchain (>= 1.95)
         run: |
