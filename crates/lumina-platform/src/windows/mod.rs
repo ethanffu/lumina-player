@@ -7,3 +7,7 @@
 
 pub mod ipc;
 pub mod ipc_logic;
+pub mod notify;
+pub mod notify_logic;
+pub mod tray;
+pub mod tray_logic;
