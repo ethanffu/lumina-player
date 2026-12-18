@@ -11,8 +11,8 @@
       -o "dist\windows\Lumina_Player-0.1.0-win64-unsigned.msi"
 
   The staged payload directory is produced by `stage-windows-portable.sh`.
-  Keep AppVersion in sync with Cargo.toml and the .rc/.manifest resources;
-  `check-version-parity.sh` verifies those resources.
+  Keep AppVersion in sync with Cargo.toml and the .rc resource;
+  `check-version-parity.sh` verifies those values.
 -->
 <?ifndef AppVersion?>
 <?define AppVersion = "0.1.0"?>

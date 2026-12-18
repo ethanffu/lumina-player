@@ -3,7 +3,6 @@
 # workspace version:
 #   - Cargo.toml ([workspace.package].version, MAJOR.MINOR.PATCH)
 #   - assets/windows/lumina-player.rc (FILEVERSION/PRODUCTVERSION and strings)
-#   - assets/windows/lumina-player.manifest (assemblyIdentity version)
 # and, for tag builds, that GITHUB_REF_NAME (with optional leading "v") matches.
 #
 # This is a Windows-packaging-local check; the shared repository version
@@ -22,8 +21,8 @@ usage() {
     cat <<'EOF'
 Usage: check-version-parity.sh [--root DIR] [--tag TAG] [--print-version]
 
-Verify Cargo.toml, assets/windows/lumina-player.rc and
-assets/windows/lumina-player.manifest agree on the Windows package version.
+Verify Cargo.toml and assets/windows/lumina-player.rc agree on the Windows
+package version.
 Windows packaging requires a three-part MAJOR.MINOR.PATCH Cargo version.
 When --tag is supplied (or GITHUB_REF_TYPE=tag in CI), also verify the tag
 (with optional leading "v") matches that version.
@@ -74,7 +73,6 @@ fi
 
 CARGO_TOML="$ROOT/Cargo.toml"
 RC_FILE="$ROOT/assets/windows/lumina-player.rc"
-MANIFEST_FILE="$ROOT/assets/windows/lumina-player.manifest"
 
 if [[ ! -f "$CARGO_TOML" ]]; then
     echo "error: required file not found: $CARGO_TOML" >&2
@@ -107,22 +105,18 @@ if [[ "$PRINT_VERSION" -eq 1 ]]; then
     exit 0
 fi
 
-for file in "$RC_FILE" "$MANIFEST_FILE"; do
-    if [[ ! -f "$file" ]]; then
-        echo "error: required file not found: $file" >&2
-        exit 1
-    fi
-done
+if [[ ! -f "$RC_FILE" ]]; then
+    echo "error: required file not found: $RC_FILE" >&2
+    exit 1
+fi
 
 expected_fileversion="$(printf '%s' "$cargo_version" | tr '.' ',')"
 expected_fileversion="${expected_fileversion},0"
-expected_quadversion="${cargo_version}.0"
 
 rc_fileversion="$(sed -n 's/^FILEVERSION[[:space:]]\{1,\}\([0-9,]*\).*/\1/p' "$RC_FILE" | head -n1)"
 rc_productversion="$(sed -n 's/^PRODUCTVERSION[[:space:]]\{1,\}\([0-9,]*\).*/\1/p' "$RC_FILE" | head -n1)"
 rc_fileversion_str="$(sed -n 's/.*VALUE "FileVersion", "\([^"]*\)".*/\1/p' "$RC_FILE" | head -n1)"
 rc_productversion_str="$(sed -n 's/.*VALUE "ProductVersion", "\([^"]*\)".*/\1/p' "$RC_FILE" | head -n1)"
-manifest_version="$(sed -n '/<assemblyIdentity/,/>/p' "$MANIFEST_FILE" | sed -n 's/.*version="\([^"]*\)".*/\1/p' | head -n1)"
 
 status=0
 
@@ -143,7 +137,6 @@ check_value "lumina-player.rc FILEVERSION" "$rc_fileversion" "$expected_filevers
 check_value "lumina-player.rc PRODUCTVERSION" "$rc_productversion" "$expected_fileversion"
 check_value "lumina-player.rc FileVersion" "$rc_fileversion_str" "$cargo_version"
 check_value "lumina-player.rc ProductVersion" "$rc_productversion_str" "$cargo_version"
-check_value "lumina-player.manifest version" "$manifest_version" "$expected_quadversion"
 
 if [[ "$CHECK_TAG" -eq 1 ]]; then
     if [[ -z "$TAG" ]]; then
@@ -163,7 +156,7 @@ if [[ "$status" -ne 0 ]]; then
 fi
 
 if [[ "$CHECK_TAG" -eq 1 ]]; then
-    echo "Windows version parity OK: Cargo.toml=$cargo_version rc=$rc_fileversion manifest=$manifest_version tag=$TAG"
+    echo "Windows version parity OK: Cargo.toml=$cargo_version rc=$rc_fileversion tag=$TAG"
 else
-    echo "Windows version parity OK: Cargo.toml=$cargo_version rc=$rc_fileversion manifest=$manifest_version"
+    echo "Windows version parity OK: Cargo.toml=$cargo_version rc=$rc_fileversion"
 fi

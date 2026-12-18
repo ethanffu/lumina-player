@@ -56,10 +56,13 @@ jobs:
           bash -n packaging/windows/check-version-parity.sh
           bash -n assets/windows/generate-icon.sh
           test -s assets/windows/lumina-player.ico
+          if grep -Eiq '^[[:space:]]*[0-9]+[[:space:]]+(24|RT_MANIFEST)[[:space:]]' assets/windows/lumina-player.rc; then
+            echo 'error: lumina-player.rc must not embed an RT_MANIFEST resource (GPUI embeds the single application manifest; a duplicate causes CVTRES CVT1100)' >&2
+            exit 1
+          fi
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
           for path in [
-              "assets/windows/lumina-player.manifest",
               "packaging/windows/lumina-player.wxs",
           ]:
               ET.parse(path)

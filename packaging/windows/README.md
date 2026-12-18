@@ -16,15 +16,17 @@ state, ownership boundaries, verification checklist and shared-change requests.
 | `lumina-player.nsi` | NSIS 3 per-user installer script (HKCU `%LOCALAPPDATA%\Programs\Lumina Player`, Start Menu shortcuts, Add/Remove Programs entry, uninstaller). Outputs `dist/windows/Lumina_Player-<version>-win64-unsigned-setup.exe`. Unsigned. |
 | `lumina-player.wxs` | WiX v4/v5 per-user MSI source (`Scope="perUser"`, same staged payload, Start Menu shortcuts, ARP metadata, major upgrade). Build via `build-msi.sh`. Unsigned. |
 | `build-msi.sh` | Builds the unsigned MSI with the WiX CLI (`wix build`) into `dist/windows/Lumina_Player-<version>-win64-unsigned.msi`. Requires the staged payload, icon and WiX v5 (`dotnet tool install --global wix --version 5.0.2`). |
-| `check-version-parity.sh` | Verifies the Cargo workspace version matches `assets/windows/lumina-player.rc`, `assets/windows/lumina-player.manifest` and an optional tag (`--print-version` prints the parsed version). |
+| `check-version-parity.sh` | Verifies the Cargo workspace version matches `assets/windows/lumina-player.rc` and an optional tag (`--print-version` prints the parsed version). |
 | `provision-libmpv.ps1` | Release-workflow/local helper that downloads the pinned shinchiro libmpv dev archive, verifies its SHA-256, extracts `libmpv-2.dll` and generates the MSVC `mpv.lib` import library from DLL exports with `dumpbin`/`lib`. Not run on Linux. |
 | `libmpv-provisioning.md` | Build-time import library and runtime `libmpv-2.dll` provisioning options (shinchiro/mpv-dev vs MSYS2) with placeholder commands and the pinned archive used by the workflow. |
 | `external-tools.md` | Optional ffmpeg / yt-dlp provisioning and current app detection behavior. |
 
-Windows resources (manifest, `.rc`, generated `.ico`) live in
+Windows resources (`.rc`, generated `.ico`) live in
 [`assets/windows/`](../../assets/windows/README.md). `assets/windows/lumina-player.ico` is used by
-both `lumina-player.nsi` and `build-msi.sh`; the `.rc` is compiled by
-`crates/lumina-app/build.rs`.
+both `lumina-player.nsi` and `build-msi.sh`; the `.rc` (icon + `VERSIONINFO` only) is compiled by
+`crates/lumina-app/build.rs`. GPUI's default `windows-manifest` feature embeds the single
+application manifest; `lumina-player.rc` must not embed an `RT_MANIFEST` resource or linking fails
+with duplicate `MANIFEST` resource `CVT1100`/`LNK1123`.
 
 ## Formats: portable zip, NSIS installer and WiX MSI
 
@@ -50,15 +52,20 @@ component GUIDs.
 
 ## Trigger gates, artifacts and release workflow
 
-`.github/workflows/release-windows.yml` runs only on:
+`.github/workflows/release-windows.yml` release trigger gates are:
 
 - `workflow_dispatch` (manual), or
 - push of a version tag matching `v*`.
 
-It runs a Ubuntu preflight job (repository version parity via
+For PR #78 validation this PR temporarily adds a `pull_request` trigger so `preflight` and the
+`windows` packaging job run on the PR; remove that temporary trigger before final review/merge so
+the workflow returns to `workflow_dispatch`/`v*` tags only.
+
+It runs an Ubuntu preflight job (repository version parity via
 `.github/scripts/check-release-versions.sh`, Windows resource parity via
-`packaging/windows/check-version-parity.sh`, shell/XML/icon sanity checks), then builds on
-`windows-latest`:
+`packaging/windows/check-version-parity.sh`, shell/XML/icon sanity checks, and a guard rejecting
+any `RT_MANIFEST` resource in `assets/windows/lumina-player.rc` since GPUI supplies the single
+application manifest), then builds on `windows-latest`:
 
 - installs pinned NSIS 3.13 (SourceForge zip + SHA-256) and WiX CLI 5.0.2 (`dotnet tool`, pinned
   version);
@@ -140,10 +147,11 @@ bash packaging/windows/build-msi.sh
   CLI (`wix`) for the MSI. Neither tool is installed by repository scripts; the release workflow
   downloads pinned NSIS and installs pinned WiX.
 - Windows resource embedding (`assets/windows/lumina-player.rc`) is wired in
-  `crates/lumina-app/build.rs` (PR #22); rendered resources/version metadata still need Windows
-  validation.
+  `crates/lumina-app/build.rs` (PR #22); the resource script carries icon/`VERSIONINFO` only while
+  GPUI supplies the single application manifest. Rendered resources/version metadata and manifest
+  behavior still need Windows validation.
 - Windows packaging versions must be three-part `MAJOR.MINOR.PATCH`; `check-version-parity.sh`
-  enforces Cargo/`.rc`/manifest/tag parity, and the NSIS/MSI version derives from the same value.
+  enforces Cargo/`.rc`/tag parity, and the NSIS/MSI version derives from the same value.
 
 ## Explicitly not included in this skeleton
 
