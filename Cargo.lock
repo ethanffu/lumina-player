@@ -3579,6 +3579,7 @@ dependencies = [
  "anyhow",
  "clap",
  "crossbeam-channel",
+ "embed-resource",
  "gpui",
  "gpui-component",
  "gpui-kit-assets",
