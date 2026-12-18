@@ -1,7 +1,8 @@
 # Windows platform
 
-Status: **Phase 4 Windows pilot — platform modules merged and wired into the app; Windows
-runtime/device validation pending (2026-12-18, main `16b31c2`).** Since the foundation landed,
+Status: **Phase 4 Windows pilot — platform modules merged and wired into the app; unsigned
+Windows packaging/release skeleton added; Windows runtime/device validation pending (2026-12-18,
+main `16b31c2`).** Since the foundation landed,
 `main` has merged the cross-platform compile checks (PR #14), the packaging/assets foundation
 (PR #16), Windows resource embedding, file-URI normalization and Job Object process-tree
 termination (PR #22), the W3 named-pipe IPC transport (PR #24), its crate wiring and Windows
@@ -12,10 +13,15 @@ watcher (PR #35), tray and balloon notifications (PR #40), Windows target depend
 
 Automated verification covers compilation on a hosted Windows runner, the Linux pure-logic test
 suites, and the hosted Windows integration tests. **All Windows runtime/device behavior, libmpv
-build/link, resource rendering, packaging/NSIS installation and release/signing steps remain
-UNVERIFIED on a real Windows 10/11 device.** There is no Windows release workflow, signing or
-artifact publishing; MSI is deferred; SMTC artwork (`Storage_Streams`) is deferred. This PR
-changes only `docs/WINDOWS.md`.
+build/link, resource rendering, packaging/NSIS/MSI installation, the release-workflow build job
+and release/signing steps remain UNVERIFIED on a real Windows 10/11 device.** The Windows
+release workflow (`.github/workflows/release-windows.yml`) is an unsigned skeleton gated to
+`workflow_dispatch` and `v*` tag pushes; it uploads unsigned workflow artifacts only and does not
+create or update a GitHub Release. Signing, certificate/store publishing and winget are deferred;
+SMTC artwork (`Storage_Streams`) is deferred. This PR changes `docs/WINDOWS.md`,
+`packaging/windows/**`, `assets/windows/**` (including removing the duplicate manifest resource
+from `lumina-player.rc` and the unused draft `lumina-player.manifest`) and adds
+`.github/workflows/release-windows.yml`.
 
 ## Merged work map
 
@@ -52,10 +58,15 @@ changes only `docs/WINDOWS.md`.
   sources) on PRs (PR #37, advisories resolved in PR #55); `CI` (`Format, lint and test`) runs
   fmt, clippy, desktop metadata checks, version parity and workspace tests on Ubuntu. Neither
   gate compiles or links Windows-only native code.
-- **Packaging/assets:** `assets/windows/**` (manifest, `.rc`, `.ico`, icon generator) and
+- **Packaging/assets:** `assets/windows/**` (`.rc`, `.ico`, icon generator) and
   `packaging/windows/**` (portable stage script, NSIS template, provisioning docs) are merged
-  from PR #16. Resource embedding is wired in `crates/lumina-app/build.rs` (PR #22), but its
-  compilation through `rc.exe`/`llvm-rc` and rendered output remain **UNVERIFIED on Windows**.
+  from PR #16. The unsigned release skeleton extends them with the NSIS script, WiX v4/v5 MSI
+  source + `build-msi.sh`, `check-version-parity.sh` and `provision-libmpv.ps1`, and adds
+  `.github/workflows/release-windows.yml`. Resource embedding is wired in
+  `crates/lumina-app/build.rs` (PR #22); on the hosted `windows-latest` runner in PR #78 the
+  resource script compiled and linked without the duplicate manifest error, but rendered
+  resource/manifest inspection and installer/portable/zip/MSI behavior on a real Windows 10/11
+  device remain **UNVERIFIED on Windows**.
 - **Dependencies:** `Cargo.lock` resolves the Windows GPUI/windowing dependencies plus:
   - `lumina-platform`: target dependencies `notify`, `raw-window-handle`, `windows-sys 0.61.2`
     (`Win32_Foundation`, `Win32_Graphics_Gdi`, `Win32_Security`,
@@ -75,10 +86,24 @@ changes only `docs/WINDOWS.md`.
   provisioned import library (`mpv.lib` / `libmpv.dll.a`) and a runtime `libmpv-2.dll` next to
   the executable (see
   [`packaging/windows/libmpv-provisioning.md`](../packaging/windows/libmpv-provisioning.md)).
-  No CI job builds/links a release executable with libmpv yet.
-- **Release pipeline:** no Windows release workflow, installer automation, signing, version
-  parity for Windows assets or winget manifest exists. Adding one requires separate Helm/owner
-  approval.
+  The release workflow provisions the pinned shinchiro dev archive via
+  `packaging/windows/provision-libmpv.ps1`, which extracts `libmpv-2.dll` and generates the MSVC
+  `mpv.lib` from DLL exports with `dumpbin`/`lib`; the compile/test CI jobs still do not link a
+  release executable with libmpv. PR #78 ran the release workflow on the hosted `windows-latest`
+  runner, where `provision-libmpv.ps1` generated `mpv.lib` and the release executable linked
+  successfully against it; `dumpbin` inspection and DLL loading/runtime behavior on a real
+  Windows 10/11 device remain **UNVERIFIED**.
+- **Release pipeline:** the unsigned skeleton in `.github/workflows/release-windows.yml` exists
+  with preflight version checks, pinned NSIS 3.13/WiX CLI 5.0.2/libmpv archive inputs, portable
+  zip + NSIS + MSI builds and artifact upload. Its release trigger gates are `workflow_dispatch`
+  or `v*` tag pushes (dispatch/tag-only in the final workflow); it uses read-only permissions,
+  creates/updates no GitHub Release and uses no secrets or signing, and no signing/winget/store
+  manifest exists. `packaging/windows/check-version-parity.sh` checks Cargo/`.rc`/tag parity (the
+  shared `.github/scripts/check-release-versions.sh` is unchanged). PR #78 validation temporarily
+  enabled a `pull_request` trigger (removed before merge); at validation commit `52fbf24` it ran
+  the `preflight` and `windows` jobs green on hosted `windows-latest`: provisioning, release
+  build/link, portable zip, NSIS and MSI builds, artifact checks and upload passed. Real Windows
+  10/11 device runtime/install behavior remains **UNVERIFIED**.
 
 ### Platform and application code (wired on `main`)
 
@@ -102,8 +127,15 @@ changes only `docs/WINDOWS.md`.
   builds are GUI subsystem while debug builds keep the console; inside the `open_window` closure
   it calls `platform.attach_window(&*window)` so SMTC attaches to the live Win32 window.
 - **Resource embedding:** `crates/lumina-app/build.rs` compiles
-  `assets/windows/lumina-player.rc` via the Windows-only `embed-resource` build dependency,
-  with `.manifest`, `.ico` and `VERSIONINFO` referenced from `assets/windows/`.
+  `assets/windows/lumina-player.rc` via the Windows-only `embed-resource` build dependency; the
+  `.rc` contains only the `.ico` and `VERSIONINFO` resources. GPUI's default `windows-manifest`
+  feature embeds the single application manifest (`gpui/resources/windows/gpui.rc`); Lumina's
+  `.rc` must not embed a second `RT_MANIFEST` resource (duplicate `MANIFEST` resource causes
+  `CVTRES` `CVT1100` / `LNK1123` at link time). The unused draft
+  `assets/windows/lumina-player.manifest` was removed; the active manifest is GPUI's (`asInvoker`,
+  Windows 10 `supportedOS`, PerMonitorV2, `SegmentHeap`, Common-Controls v6), so the earlier draft's
+  `longPathAware`/UTF-8 `activeCodePage`/root `assemblyIdentity` settings are not embedded unless
+  GPUI's manifest is customized upstream.
 - **Shared Windows fixes merged in PR #22:** `lumina-core/src/playlist.rs` encodes drive paths
   as `file:///C:/...` and UNC paths as `file:////server/share/...`, decodes
   `file:///C:/...`, `file://localhost/C:/...`, UNC/verbatim forms and normalizes separators;
@@ -154,6 +186,122 @@ compiled on Linux via `#[path]` in integration tests (and recompiled/run on Wind
   device item below unchecked until a person records the result with Windows build, session type
   and test commit.
 
+## Release and distribution (unsigned Windows skeleton)
+
+Status: **unsigned skeleton / UNVERIFIED on Windows.** Nothing here is signed, published to a
+GitHub Release, winget or the Microsoft Store, or validated on a Windows 10/11 device. Signing,
+certificates, secrets, store/MSIX publishing, winget manifests and auto-update remain deferred;
+no pipeline step references any certificate, secret or signing key.
+
+### Workflow and trigger gates
+
+`.github/workflows/release-windows.yml` is the Rudder-owned Windows release workflow. Its release
+trigger gates are:
+
+- `workflow_dispatch` (manual), or
+- a `v*` version tag push (the tag must match `Cargo.toml` / Windows resources).
+
+PR #78 validation temporarily enabled a `pull_request` trigger to run `preflight` and the
+`windows` packaging job on the PR; that temporary trigger was removed before merge, so the final
+workflow is gated to `workflow_dispatch`/`v*` tags only. The validation run at commit `52fbf24`
+(run 50276759213) recorded `Preflight checks` and `Windows x64 (unsigned zip + NSIS + MSI)` green.
+
+It has top-level `permissions: contents: read`, pinned action commit SHAs with version comments,
+and two jobs:
+
+1. **`preflight`** (`ubuntu-24.04`): runs `.github/scripts/check-release-versions.sh` (repository
+   parity including optional tag check) and `packaging/windows/check-version-parity.sh` (Cargo
+   version vs `assets/windows/lumina-player.rc` / tag), checks shell syntax for the Windows
+   packaging scripts, checks that `assets/windows/lumina-player.rc` embeds no `RT_MANIFEST`
+   resource (GPUI supplies the single application manifest), parses `lumina-player.wxs` as XML,
+   and checks the `.ico` exists.
+2. **`windows`** (`windows-latest`, needs preflight): installs pinned NSIS 3.13 from the
+   SourceForge zip (SHA-256 `ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8`) and
+   WiX CLI 5.0.2 via `dotnet tool install`; runs `provision-libmpv.ps1` to download the pinned
+   shinchiro dev archive
+   (`mpv-dev-x86_64-20261210-git-afd386480c.7z`, SHA-256
+   `9f7cb0c52e4e1297aa5ab2e33fe59273b81646a8d93b9361042d8d4c875d3af5`), verifies the hash,
+   extracts `libmpv-2.dll` and generates MSVC `mpv.lib`; builds
+   `cargo build --release --locked -p lumina-app --bin lumina-player` with
+   `RUSTFLAGS=-L native=<mpv>/lib`; stages the portable zip; builds the NSIS installer and WiX
+   MSI; verifies artifact presence, zip folder contents, PE `MZ` magic for the executable/DLL/
+   installer and OLE compound-document magic for the MSI; writes `SHA256SUMS`; and uploads the
+   unsigned artifacts as the workflow artifact `lumina-player-windows-x64-unsigned` (14-day
+   retention).
+
+The workflow does **not** create or modify a GitHub Release and does not upload to winget or a
+store. (The Linux release workflow keeps its existing tag-triggered GitHub Release publication
+behavior for Linux packages.)
+
+### Artifacts and unsigned labeling
+
+Artifacts are written under `dist/windows/` with `unsigned` in every filename and in the Windows
+wizard/branding text:
+
+| Artifact | Format / producer |
+| :--- | :--- |
+| `Lumina_Player-<version>-win64-unsigned-portable.zip` | Portable zip staged by `packaging/windows/stage-windows-portable.sh` (`Lumina Player/{lumina-player.exe,libmpv-2.dll,LICENSE,NOTICE}`). |
+| `Lumina_Player-<version>-win64-unsigned-setup.exe` | NSIS 3 per-user installer (`packaging/windows/lumina-player.nsi`). |
+| `Lumina_Player-<version>-win64-unsigned.msi` | WiX v5 per-user MSI (`packaging/windows/lumina-player.wxs` via `packaging/windows/build-msi.sh`). |
+| `SHA256SUMS` | SHA-256 checksums for the three artifacts above. |
+
+All three formats use the same staged payload directory so they cannot drift apart. The workflow
+artifact name also ends in `-unsigned`. These files are unsigned: Windows SmartScreen/Defender
+reputation warnings are expected; no Authenticode signature, timestamp or certificate is
+included.
+
+### Triggering the workflow
+
+After the workflow is on the default branch, trigger it manually or by version tag:
+
+```bash
+gh workflow run release-windows.yml --ref main
+# or, where a version tag push is intentionally authorized:
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+A tag run verifies the tag against the workspace version and Windows resource versions. Both
+triggers upload only unsigned workflow artifacts (no GitHub Release publication).
+
+### Manual/offline build
+
+See [`packaging/windows/README.md`](../packaging/windows/README.md) for the manual Windows build
+steps (`provision-libmpv.ps1`, `stage-windows-portable.sh`, `makensis`, `build-msi.sh`),
+prerequisites and overrides. `packaging/windows/libmpv-provisioning.md` documents the pinned
+archive and alternative provisioning. No Windows binaries or libmpv/ffmpeg/yt-dlp runtime files
+are committed to the repository; ffmpeg and yt-dlp remain optional user-provisioned tools
+(see [`packaging/windows/external-tools.md`](../packaging/windows/external-tools.md)).
+
+### Verified vs UNVERIFIED for this skeleton
+
+- **Verified on Linux (static/host checks):** shell syntax (`bash -n`) for
+  `packaging/windows/{stage-windows-portable.sh,build-msi.sh,check-version-parity.sh}` and
+  `assets/windows/generate-icon.sh`; Python YAML parsing of `release-windows.yml`; XML
+  well-formedness of `packaging/windows/lumina-player.wxs`; `packaging/windows/check-version-parity.sh`
+  (Cargo/`.rc`/tag parity); `git diff
+  --check`; synthetic-PE smoke run of the portable stage script into a temporary directory;
+  inspection of the pinned shinchiro archive layout and SHA-256 on Linux; `cargo fmt --all --
+  --check` (no Rust changes).
+- **Verified in hosted CI on PR #78:** required repository checks (`Format, lint and test`,
+  `MSRV check (Rust 1.100)`, `Windows compile check`, `Windows platform tests`,
+  `macOS compile check`, `OHOS compile check`, `cargo-deny`). During PR #78 validation, a
+  temporary `pull_request` trigger (removed before merge) ran `Release Windows packages` green on
+  validation commit `52fbf24` (`Preflight checks` and `Windows x64 (unsigned zip + NSIS + MSI)` on
+  `windows-latest`): the
+  pinned libmpv archive was provisioned and `mpv.lib` generated, the release executable built and
+  linked (including the duplicate `RT_MANIFEST`/`CVT1100` fix), the portable zip staged, NSIS
+  3.13 and WiX CLI 5.0.2 MSI built, artifact layout/magic/`SHA256SUMS` checks passed, and the
+  unsigned workflow artifact uploaded.
+- **UNVERIFIED on a Windows 10/11 device/runtime:** the `release-windows.yml` hosted-runner
+  packaging job passed, but real-device behavior remains unverified: actual runtime/UI/playback
+  behavior, `dumpbin` inspection and DLL loading of the provisioned `libmpv-2.dll`, resource/
+  manifest rendering (`mt.exe`, Explorer properties, PerMonitorV2/DPI), portable zip smoke test,
+  NSIS install/upgrade/uninstall/Start Menu/ARP behavior, MSI install/repair/upgrade/uninstall
+  and per-user ARP behavior, `workflow_dispatch`/`v*` trigger paths, libmpv/ffmpeg/yt-dlp
+  provisioning on a real host, code signing/Authenticode/timestamping/SmartScreen reputation,
+  Microsoft Store/MSIX packaging/publishing and winget, and any actual GitHub Release asset
+  publication. The detailed unchecked device checklist remains below.
+
 ## Planned architecture (remaining Phase 4 Windows work)
 
 - **UI:** reuse `lumina-ui` on GPUI's Windows backend (present).
@@ -168,19 +316,21 @@ compiled on Linux via `#[path]` in integration tests (and recompiled/run on Wind
   `PlatformError`. Remaining gaps are runtime validation, SMTC artwork (`Storage_Streams`), and
   optional Windows-native audio-analysis/font/locale work.
 - **App wiring:** `lumina-app` attaches SMTC to the window, embeds Windows resources and uses
-  the GUI subsystem for release builds (PR #22, #60). Version parity between workspace version
-  and the values in `assets/windows/lumina-player.rc` / `lumina-player.manifest` is still manual
-  (currently `0.1.0` / `0.1.0.0`).
-- **Packaging:** pilot = portable zip + per-user NSIS installer (unsigned draft); MSI (WiX) is
-  deferred until enterprise/winget needs require it. A Windows release workflow, signing,
-  artifact verification and version-parity script extension require separate Helm/owner
-  approval.
+  the GUI subsystem for release builds (PR #22, #60). `packaging/windows/check-version-parity.sh`
+  now checks the workspace version against `assets/windows/lumina-player.rc` and the optional tag
+  in the Windows release workflow; the value remains manual to update (currently `0.1.0`) until
+  version bumps update it automatically.
+- **Packaging:** pilot = portable zip + per-user NSIS installer + per-user WiX MSI (unsigned
+  skeleton) sharing one staged payload. `.github/workflows/release-windows.yml` builds and
+  uploads unsigned workflow artifacts on `workflow_dispatch`/`v*` tags only; signing,
+  GitHub Release attachment, store/winget publishing, Windows device validation and any
+  shared `.github/scripts/check-release-versions.sh` extension remain separate follow-ups.
 
 ## Ownership boundaries
 
 | Owner | Windows-relevant paths |
 | :--- | :--- |
-| **Rudder** (Windows lead) | Modules under `crates/lumina-platform/src/windows/**`, planned `crates/lumina-backend-mpv/src/renderer_windows.rs`, `crates/lumina-app/src/windows.rs` / `src/platform/windows/**`; `assets/windows/**`, `packaging/windows/**`, `docs/WINDOWS.md`, future `.github/workflows/release-windows.yml` (not present). |
+| **Rudder** (Windows lead) | Modules under `crates/lumina-platform/src/windows/**`, planned `crates/lumina-backend-mpv/src/renderer_windows.rs`, `crates/lumina-app/src/windows.rs` / `src/platform/windows/**`; `assets/windows/**`, `packaging/windows/**`, `docs/WINDOWS.md`, `.github/workflows/release-windows.yml` (unsigned skeleton). |
 | **Compass** (shared foundation/quality) | `crates/lumina-core/**`, `crates/lumina-ui/**`, shared `crates/lumina-platform/{Cargo.toml,src/lib.rs,src/dialog.rs,src/power.rs,src/ipc.rs}`, shared `crates/lumina-backend-mpv` files, `crates/lumina-app/{build.rs,Cargo.toml,src/main.rs}`, root `Cargo.toml`/`Cargo.lock`, `.github/workflows/*`, shared docs, `assets/icons/**`. Platform bots request changes via Helm; Compass writes them. |
 | **Anchor** | Linux modules and `packaging/**` Linux content, `.github/workflows/release-linux.yml`, `.github/scripts/check-release-versions.sh` (cross-platform parity additions via Helm). |
 | **Tiller / Lantern** | macOS (`packaging/macos`, `assets/macos`, `docs/MACOS.md`) and HarmonyOS paths; Windows work does not touch them. |
@@ -199,9 +349,11 @@ this docs PR edits only that file.
   [`packaging/windows/libmpv-provisioning.md`](../packaging/windows/libmpv-provisioning.md).
 - Resource compiler (`rc.exe` from the Windows SDK or LLVM `llvm-rc`) for the wired
   `embed-resource` build step (`assets/windows/lumina-player.rc`).
-- Optional packaging tools used only on a Windows runner/device: NSIS 3.x (`makensis`),
-  `zip` + Bash (Git Bash) for the portable stage script. These are not installed by repository
-  scripts.
+- Optional packaging tools used only on a Windows runner/device: NSIS 3.x (`makensis`), WiX v5
+  CLI (`wix`, e.g. `dotnet tool install --global wix --version 5.0.2`), `zip` or 7-Zip + Bash
+  (Git Bash) for the portable stage script, and 7-Zip + Visual Studio C++ build tools
+  (`vswhere`/`dumpbin`/`lib`) for `provision-libmpv.ps1`. These are not installed by repository
+  scripts; the release workflow downloads pinned NSIS and installs pinned WiX/libmpv inputs.
 - Windows target dependencies are already declared in Cargo manifests/lockfile (PR #22, #25,
   #41, #56); no new dependency is requested here.
 
@@ -223,9 +375,9 @@ this docs PR edits only that file.
 
 ## Verification checklist
 
-> This is a docs-only PR and does not re-run Rust, packaging or Windows tests. Checked items
-> below were verified on Linux/hosted runners for the merged PRs listed above; Windows
-> runner/device items remain unchecked and **UNVERIFIED**.
+> This checklist records previous merged work plus this packaging/release-skeleton PR. Checked
+> items below were verified on Linux/hosted runners as noted; Windows runner/device items remain
+> unchecked and **UNVERIFIED**.
 
 ### Linux-verifiable and hosted CI (verified for merged work)
 
@@ -253,36 +405,68 @@ this docs PR edits only that file.
   clients/timeouts, protocol edge cases, shutdown and same-user default pipe behavior on a
   hosted runner; it is not multi-user/device validation.
 - [x] Draft packaging/assets checks (PR #16): shell syntax for `stage-windows-portable.sh` and
-  `generate-icon.sh`, `xmllint` manifest well-formedness, icon container/frame checks and
-  synthetic-PE smoke stage test (no downloads/signing).
+  `generate-icon.sh`, XML well-formedness of the WiX manifest/source, icon container/frame checks
+  and synthetic-PE smoke stage test (no downloads/signing).
+- [x] Unsigned packaging/release-skeleton Linux checks (this PR): `bash -n` for
+  `stage-windows-portable.sh`, `build-msi.sh`, `check-version-parity.sh` and `generate-icon.sh`;
+  YAML parse of `.github/workflows/release-windows.yml`; XML parse of `lumina-player.wxs`;
+  `packaging/windows/check-version-parity.sh` (Cargo/`.rc`/tag); preflight guard rejecting any
+  `RT_MANIFEST` resource in `lumina-player.rc` (duplicate manifest regression);
+  synthetic-PE smoke stage test of the portable zip (temporary dir, no downloads/signing) and
+  ZIP structure/PE checks; pinned shinchiro archive SHA-256/layout inspection and NSIS zip
+  SHA-256 verification on Linux. During PR #78 validation the release workflow ran green on
+  hosted `windows-latest` via a temporary `pull_request` trigger (removed before merge) at
+  validation commit `52fbf24`; real Windows 10/11 device/runtime behavior remains UNVERIFIED.
 - [x] Repository gates: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --
   -D warnings`, workspace tests on Linux (`Format, lint and test`) and `cargo-deny` (advisories,
   bans, sources) on PRs.
-- [x] Docs-only PR checks: `git diff --name-only origin/main...HEAD` shows only
-  `docs/WINDOWS.md`; `git diff --check` clean; relative links in this file resolve.
+- [x] Repo-scope checks for this PR: `git diff --name-only origin/main...HEAD` shows only
+  `packaging/windows/**`, `assets/windows/**` (including the duplicate-manifest fix in
+  `lumina-player.rc` and deletion of the draft `lumina-player.manifest`),
+  `.github/workflows/release-windows.yml` and `docs/WINDOWS.md`; `git diff --check` clean;
+  relative links in this file resolve; no Rust files or root manifests/lockfile changed.
 
-### Windows runner/device-only (NOT yet run — treat as UNVERIFIED)
+### Windows runner/device-only (hosted-runner build/packaging ran on PR #78; device/runtime NOT yet run — treat as UNVERIFIED)
 
 #### Build, link and resources
 
 - [ ] `cargo build --release --locked -p lumina-app --bin lumina-player` on Windows with a
       provisioned libmpv import library; `dumpbin /dependents` / `llvm-objdump -p` shows the
       expected `libmpv-2.dll` import and the DLL search path finds it next to the executable.
-      (CI `cargo check`/`cargo test` jobs do not link libmpv.)
+      (The hosted `windows-latest` `release-windows.yml` job built and linked the release
+      executable with the provisioned `mpv.lib` on PR #78; `dumpbin` inspection, DLL loading and
+      real Windows 10/11 device behavior remain UNVERIFIED.)
+- [x] `release-windows.yml` on a hosted `windows-latest` runner (PR #78 validation used a
+      temporary `pull_request` trigger, removed before merge; validation commit `52fbf24`):
+      NSIS/WiX/libmpv provisioning, release build,
+      portable zip/NSIS/MSI builds, artifact magic/layout checks, `SHA256SUMS` and artifact
+      upload all passed. The `workflow_dispatch`/`v*` tag trigger paths and real Windows 10/11
+      device runtime/install behavior remain UNVERIFIED.
 - [ ] Resource compilation via `build.rs`/`embed-resource` (`rc.exe` or `llvm-rc`): embedded
-      icon/version/manifest present (`mt.exe -inputresource:lumina-player.exe;#1`, Explorer
-      Properties/Resource Hacker). Verify PerMonitorV2/DPI, `longPathAware`, UTF-8
-      `activeCodePage`, `supportedOS` and `asInvoker`; confirm release double-click shows no
-      console window while debug builds keep the console and CLI diagnostics.
+      icon/version present and exactly one GPUI application manifest (`mt.exe
+      -inputresource:lumina-player.exe;#1`, Explorer Properties/Resource Hacker). Verify
+      PerMonitorV2/DPI, `supportedOS` and `asInvoker` from the GPUI manifest; confirm the
+      executable links without a duplicate `MANIFEST` resource (`CVT1100`/`LNK1123`). Note that the
+      removed draft manifest's `longPathAware`, UTF-8 `activeCodePage` and root `assemblyIdentity`
+      are not embedded unless GPUI's manifest is customized upstream. Confirm release double-click
+      shows no console window while debug builds keep the console and CLI diagnostics.
 - [ ] Clean-VM portable zip smoke test (`stage-windows-portable.sh`): staged
       `Lumina Player/{lumina-player.exe,libmpv-2.dll,LICENSE,NOTICE}` and zip layout; window
       opens, local media plays via the software renderer with `hwdec=auto-safe`, config/db
       actions work, no missing-DLL dialog; paths with spaces/non-ASCII, long paths and
       drive-letter/UNC/verbatim arguments behave.
-- [ ] NSIS installer (`makensis`, unsigned draft): per-user install without elevation, Start Menu
-      shortcuts/icon, Add/Remove Programs metadata/DisplayIcon, uninstall removes files,
-      shortcuts and HKCU keys; install/upgrade/uninstall in non-ASCII/space paths leaves no
-      elevation prompt, leftover processes or files. (MSI remains deferred.)
+- [ ] NSIS installer (`makensis`, unsigned skeleton): per-user install without elevation, Start
+      Menu shortcuts/icon, Add/Remove Programs metadata/DisplayIcon/Comments, uninstall removes
+      files, shortcuts and HKCU keys; install/upgrade/uninstall in non-ASCII/space paths leaves no
+      elevation prompt, leftover processes or files.
+- [ ] MSI installer (WiX v5, unsigned skeleton): per-user install without elevation under
+      `%LOCALAPPDATA%\Programs\Lumina Player`, Start Menu shortcuts/icon, Add/Remove Programs
+      metadata/icon, major-upgrade behavior, repair/uninstall removes files, shortcuts and HKCU
+      keys; non-ASCII/space install paths; confirm MSI does not require elevation or leave
+      leftover processes/files.
+- [ ] Unsigned distribution metadata: artifact filenames/branding identify builds as unsigned;
+      no Authenticode signature is present; SmartScreen behavior is observed; no GitHub Release,
+      Microsoft Store/MSIX or winget publication is implemented or verified.
 - [ ] Optional tools: `ffmpeg.exe`/`yt-dlp.exe` detection and `[export] ffmpeg_path` /
       `[network] ytdl_path` overrides; clip export/GIF/WebP, contact sheet, embedded subtitle
       extraction, probe fast path, `libx264`/`libass` checks; yt-dlp resolution or explicit
@@ -333,7 +517,7 @@ docs PR.
 | # | Request | Status |
 | :--- | :--- | :--- |
 | 1 | Cross-platform compile-check jobs in `.github/workflows/cross-platform.yml` | **Merged (PR #14).** `Windows compile check` and `macOS compile check` pass `cargo check --workspace --all-targets --locked`. Follow-up `windows-test` job merged in PR #63; `cargo-deny` quality gate merged in PR #37 (advisories fixed in PR #55). |
-| 2 | Embed Windows resources and use the GUI subsystem (`crates/lumina-app/build.rs`, `Cargo.toml`, `main.rs`) | **Merged (PR #22).** `embed-resource` builds the `.rc`/manifest/icon and release builds use `windows_subsystem = "windows"`. Resource rendering/version metadata remain unverified on Windows; `.rc`/manifest version parity (`0.1.0` / `0.1.0.0`) is manual and could be added to `.github/scripts/check-release-versions.sh` via Helm if desired. |
+| 2 | Embed Windows resources and use the GUI subsystem (`crates/lumina-app/build.rs`, `Cargo.toml`, `main.rs`) | **Merged (PR #22).** `embed-resource` builds the `.rc`/icon and release builds use `windows_subsystem = "windows"`; GPUI's default `windows-manifest` feature supplies the single application manifest. PR #78 removed the duplicate `RT_MANIFEST` resource from `lumina-player.rc` (which caused `CVTRES` `CVT1100`/`LNK1123`) and the unused draft `lumina-player.manifest`. Resource rendering/version metadata remain unverified on Windows; `.rc` version parity (`0.1.0`) remains manual to bump but is now checked by `packaging/windows/check-version-parity.sh` in the Windows workflow; adding it to `.github/scripts/check-release-versions.sh` remains optional via Helm. |
 | 3 | Fix Windows path/URI normalization (`lumina-core/src/playlist.rs`, `lumina-platform/src/lib.rs`) | **Merged (PR #22).** Drive-letter/UNC `file://` encoding/decoding, case-insensitive scheme and separator normalization, with pure tests. Runtime behavior on a device still to be validated. |
 | 4 | Windows process-tree isolation/termination (`lumina-core/src/process.rs`) | **Merged (PR #22).** Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` + `TerminateJobObject`) plus ToolHelp descendant discovery and direct `TerminateProcess` fallback; `windows-sys` target dependency added. Runtime cleanup on Windows still to be validated; spawn-time Job assignment remains a possible future contract change. |
 | 5 | Wire W3 named-pipe IPC and Windows target dependencies/modules | **Merged (PR #25 IPC wiring/re-export, PR #41 `windows` crate for SMTC, PR #56 expanded `windows-sys` features, PR #60 `PlatformBridge`/`main.rs` wiring for watcher, power, inhibit, always-on-top, tray, notifications and SMTC attach).** Phase A/B are done; Phase C device validation is pending. |
@@ -342,13 +526,17 @@ docs PR.
 
 - **Windows device validation (Rudder/owner):** execute the unchecked Phase C checklist on real
   Windows 10/11 hosts and record results in `docs/WINDOWS.md`; fix any defects found.
-- **Windows release workflow, signing and artifact verification:** new
-  `.github/workflows/release-windows.yml` with pinned libmpv import-library provisioning, build,
-  zip/NSIS packaging and signing/upload — requires separate Helm/owner approval; no downloads,
-  secrets, signing or release triggers are added here.
-- **MSI (WiX) installer:** deferred; revisit only if enterprise/group-policy or winget MSI needs
-  arise. NSIS + portable zip remain the pilot formats (rationale in
-  [`packaging/windows/README.md`](../packaging/windows/README.md)).
+- **Signed/published Windows release:** `.github/workflows/release-windows.yml` now provides the
+  unsigned `workflow_dispatch`/`v*` skeleton (pinned NSIS/WiX/libmpv provisioning, portable
+  zip/NSIS/MSI builds and workflow-artifact upload only). Authenticode signing, timestamping,
+  certificate/secret wiring, GitHub Release asset publication, auto-update and winget/Store
+  publishing remain deferred and require separate Helm/owner approval; the hosted `windows-latest`
+  workflow build/packaging job passed on PR #78, while real Windows 10/11 device validation and
+  the `workflow_dispatch`/`v*` trigger paths remain to be recorded.
+- **MSI (WiX) installer:** unsigned WiX v5 per-user MSI source and `build-msi.sh` are added as a
+  skeleton sharing the staged payload. Install/repair/upgrade/uninstall and enterprise/winget
+  integration remain unvalidated; NSIS + portable zip remain the primary pilot formats (rationale
+  in [`packaging/windows/README.md`](../packaging/windows/README.md)).
 - **SMTC artwork:** deferred (`Storage_Streams` not implemented); Now Playing shows metadata and
   timeline only.
 - **Shared-layer additions for Windows:** planned `renderer_windows.rs` WGL/ANGLE wiring and
@@ -360,11 +548,14 @@ docs PR.
 ## Proposed next Windows task
 
 Phase A and Phase B are already complete (PR #25/#56/#60 compile-check wiring and PR #63
-`windows-test` job with passing PR checks). The next task is Phase C: run the manual Windows
-10/11 device checklist above for named-pipe forwarding/isolation/stability and every wired
-module (SMTC, tray/notifications, idle inhibit, power, always-on-top, watcher, path/URI and
-process-tree behavior), plus libmpv build/link, resource embedding, portable zip/NSIS and
-optional-tool verification, recording OS build/session/test commit and fixing any defects
-found. After device validation, request approval for the Windows release workflow/signing with
-pinned libmpv provisioning and the remaining follow-ups (version parity check, SMTC artwork,
-audio visualizer/locale/font handling and `renderer_windows.rs`).
+`windows-test` job with passing PR checks). The next task is Phase C plus packaging validation:
+run the manual Windows 10/11 device checklist above for named-pipe forwarding/isolation/stability
+and every wired module (SMTC, tray/notifications, idle inhibit, power, always-on-top, watcher,
+path/URI and process-tree behavior), plus repeat `release-windows.yml`'s steps on a real
+Windows 10/11 device to validate runtime DLL loading, resource/manifest rendering, the unsigned
+portable zip smoke test, NSIS and MSI install/upgrade/uninstall behavior and optional-tool
+provisioning (the hosted `windows-latest` build/packaging job already ran green on PR #78); also
+exercise the `workflow_dispatch`/`v*` trigger paths (the temporary PR validation trigger has been
+removed). Record OS build/session/test commit and fix any defects found. After validation, request approval for Authenticode signing, GitHub Release
+publication, store/winget distribution and the remaining follow-ups (SMTC artwork, audio
+visualizer/locale/font handling and `renderer_windows.rs`).
