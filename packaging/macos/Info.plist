@@ -27,7 +27,7 @@
     <key>CFBundleIconFile</key>
     <string>LuminaPlayer</string>
     <key>CFBundleIdentifier</key>
-    <string>io.github.ethanffu.LuminaPlayer</string>
+    <string>io.github.ethanffu.luminaplayer</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>

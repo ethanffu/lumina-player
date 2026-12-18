@@ -256,7 +256,7 @@ leftover = sorted(set(re.findall(r"@@[A-Z0-9_]+@@", serialized)))
 if leftover:
     raise SystemExit(f"error: unsubstituted Info.plist tokens: {', '.join(leftover)}")
 
-expected_identifier = "io.github.ethanffu.LuminaPlayer"
+expected_identifier = "io.github.ethanffu.luminaplayer"
 if info.get("CFBundleIdentifier") != expected_identifier:
     raise SystemExit(
         f"error: unexpected CFBundleIdentifier {info.get('CFBundleIdentifier')!r}; "
