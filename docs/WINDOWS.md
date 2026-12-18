@@ -7,16 +7,16 @@ packaging/assets foundation (`docs/WINDOWS.md`, `assets/windows/**`, `packaging/
 PR #22 added the shared Windows fixes, and PR #24 merged the W3 transport under
 `crates/lumina-platform/src/windows/**` and
 `crates/lumina-platform/tests/windows_named_pipe_ipc.rs`.
-The wiring request below (Compass Item 52 part-d, branch `ethanffu/item52-win-ipc-wiring`) is not
-merged yet, so the existing `Windows compile check` still passes without compiling W3. Rollout is
-staged: **Phase A** (post-wiring Windows compile check) happens when that wiring PR merges;
-**Phase B** (automated `windows-test` job running
+The wiring PR below (Compass Item 52 part-d, branch `ethanffu/item52-win-ipc-wiring`, PR #25) is
+not merged yet, so the existing `Windows compile check` still passes without compiling W3. Rollout
+is staged: **Phase A** (post-wiring Windows compile check) happens when that wiring PR merges;
+**Phase B** (automated `windows-test` job in `.github/workflows/cross-platform.yml` running
 `cargo test -p lumina-platform --tests --locked` plus
-`crates/lumina-platform/tests/windows_named_pipe_ipc_win.rs`) is proposed and pending owner
-approval; **Phase C** (manual Windows 10/11 device checklist below) remains **UNVERIFIED** until a
-human runs it. This PR changes only `docs/WINDOWS.md`. Nothing here downloads binaries, signs
-artifacts, uses secrets, or adds a release trigger. Windows compilation and runtime of W3 remain
-**UNVERIFIED on a Windows runner/device**.
+`crates/lumina-platform/tests/windows_named_pipe_ipc_win.rs`) is **approved** and will be added by
+Compass once PR #25 and the test file are merged; **Phase C** (manual Windows 10/11 device checklist
+below) remains **UNVERIFIED** until a human runs it. This PR changes only `docs/WINDOWS.md`. Nothing
+here downloads binaries, signs artifacts, uses secrets, or adds a release trigger. Windows
+compilation and runtime of W3 remain **UNVERIFIED on a Windows runner/device**.
 
 ## Current Windows state (verified from the Linux checkout)
 
@@ -410,7 +410,7 @@ Requested via Helm from Compass unless noted; no shared files are modified in th
 
 - **Status:** W3 module code is merged on `main` (PR #24) under
   `crates/lumina-platform/src/windows/**`; shared files were untouched by that PR. Compass's Item 52
-  part-d wiring PR (`ethanffu/item52-win-ipc-wiring`, open, not merged at this branch's base
+  part-d wiring PR #25 (`ethanffu/item52-win-ipc-wiring`, open, not merged at this branch's base
   `be31bc6`) applies the following minimal wiring so the module is compiled and `lumina-app` uses it
   instead of the no-transport stub. Phase A (post-wiring Windows compile check) starts when it
   merges.
@@ -469,20 +469,22 @@ Requested via Helm from Compass unless noted; no shared files are modified in th
 
 ### Phase A — post-wiring Windows compile check
 
-- [ ] When Compass's Item 52 part-d wiring PR (`ethanffu/item52-win-ipc-wiring`) merges, the
+- [ ] When Compass's Item 52 part-d wiring PR #25 (`ethanffu/item52-win-ipc-wiring`) merges, the
   existing `Windows compile check` job (`cargo check --workspace --all-targets --locked` on
   `windows-latest`) compiles the active W3 module instead of the stub. Confirm the job actually
   typechecks `crates/lumina-platform/src/windows/**` and record the result. **UNVERIFIED**: wiring
-  PR is open and not merged at base `be31bc6`.
+  PR #25 is open and not merged at base `be31bc6`.
 
-### Phase B — automated Windows test job (proposed, pending owner approval)
+### Phase B — automated Windows test job (approved; to be added by Compass)
 
-- [ ] Proposed `windows-test` job (Helm/Compass-owned workflow change, not added by this docs PR):
-  runs `cargo test -p lumina-platform --tests --locked` on a Windows runner and includes
+- [ ] Approved `windows-test` job (Helm/Compass-owned change to
+  `.github/workflows/cross-platform.yml`, not added by this docs PR; Compass adds it once wiring PR
+  #25 and `crates/lumina-platform/tests/windows_named_pipe_ipc_win.rs` are merged): runs
+  `cargo test -p lumina-platform --tests --locked` on a Windows runner and includes
   `crates/lumina-platform/tests/windows_named_pipe_ipc_win.rs` (Windows-only integration tests for
   bind/forward, `--enqueue`, launch-flag rejection, `LUMINA_NO_IPC`, concurrent clients/timeouts,
-  per-user naming/DACL, busy/stale pipe classification and shutdown cleanup). Status: **proposed,
-  pending owner approval**. The Linux-runnable pure-logic suite
+  per-user naming/DACL, busy/stale pipe classification and shutdown cleanup). Status: **approved
+  by the owner; job not added yet**. The Linux-runnable pure-logic suite
   `crates/lumina-platform/tests/windows_named_pipe_ipc.rs` remains separate and already runs on
   Linux.
 
@@ -581,9 +583,10 @@ Build `lumina-player.exe` with `libmpv-2.dll` provisioned and use isolated temp 
 
 ## Proposed next Windows task
 
-After Compass merges wiring request 5 (Item 52 part-d), run Phase A (confirm the Windows compile
-check typechecks the active W3 module) and seek owner approval for Phase B (the `windows-test`
-automated job). Phase C (the manual Windows 10/11 device checklist above) then validates DACL and
+After Compass merges wiring request 5 (Item 52 part-d, PR #25), run Phase A (confirm the Windows
+compile check typechecks the active W3 module) and add the approved Phase B `windows-test`
+automated job once PR #25 and `crates/lumina-platform/tests/windows_named_pipe_ipc_win.rs` are
+merged. Phase C (the manual Windows 10/11 device checklist above) then validates DACL and
 multi-session isolation, real end-to-end app forwarding, environment interactions and long-running
 stability, followed by wiring the remaining `lumina-platform` Windows modules (SMTC/media keys,
 tray/notifications, idle inhibit, power, always-on-top, watcher) behind the same `pub mod windows;`
