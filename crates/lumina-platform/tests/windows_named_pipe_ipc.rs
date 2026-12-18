@@ -453,3 +453,65 @@ fn p1_pipe_resolution_precedence_boundaries_and_validation() {
         assert!(ipc_logic::validate_pipe_path(bad).is_err(), "pipe {bad:?}");
     }
 }
+
+#[test]
+fn p2_playlist_subtitle_and_enqueue_forwarding_preserve_order_and_mode() {
+    // P2 forwarding carries media, sidecar subtitles, M3U playlists, UNC and
+    // URL entries over one JSON line without reordering or dropping any path.
+    let paths = [
+        r"C:\Media\视频\Episode 01.mkv",
+        r"C:\Media\视频\Episode 01.ass",
+        r"C:\Media\视频\Series.m3u8",
+        r"\\nas\share\Music\Album\01.flac",
+        "https://example.com/live/index.m3u8",
+    ];
+    let request = request_with_paths(&paths, true);
+    let line = ipc_logic::encode_request_line(&request).unwrap();
+    assert_eq!(line.iter().filter(|byte| **byte == b'\n').count(), 1);
+
+    let called = std::cell::Cell::new(false);
+    let reply = ipc_logic::process_request_bytes::<IpcRequest, _>(&line, |decoded| {
+        called.set(true);
+        assert!(!decoded.has_launch_flags());
+        assert!(decoded.enqueue);
+        assert_eq!(
+            decoded.paths,
+            paths
+                .iter()
+                .map(|path| (*path).to_string())
+                .collect::<Vec<_>>()
+        );
+        Ok(())
+    });
+    assert!(called.get());
+    assert_eq!(reply, b"OK\n");
+
+    // Play Now keeps the same order with enqueue=false.
+    let play_now = request_with_paths(&paths[..3], false);
+    let line = ipc_logic::encode_request_line(&play_now).unwrap();
+    let reply = ipc_logic::process_request_bytes::<IpcRequest, _>(&line, |decoded| {
+        assert!(!decoded.enqueue);
+        assert_eq!(decoded.paths.len(), 3);
+        assert_eq!(decoded.paths[1], r"C:\Media\视频\Episode 01.ass");
+        assert_eq!(decoded.paths[2], r"C:\Media\视频\Series.m3u8");
+        Ok(())
+    });
+    assert_eq!(reply, b"OK\n");
+
+    // A primary whose UI loop is shutting down rejects cleanly, and malformed
+    // requests never reach the handler.
+    let rejected = ipc_logic::process_request_bytes::<IpcRequest, _>(&line, |_| {
+        Err("Lumina Player UI is shutting down".into())
+    });
+    assert_eq!(rejected, b"ERR Lumina Player UI is shutting down\n");
+
+    let handled_invalid = std::cell::Cell::new(false);
+    let invalid = ipc_logic::process_request_line::<IpcRequest, _>("[]", |_| {
+        handled_invalid.set(true);
+        Ok(())
+    });
+    assert!(!handled_invalid.get());
+    let invalid = String::from_utf8(invalid).unwrap();
+    assert!(invalid.starts_with("ERR invalid request: "), "{invalid:?}");
+    assert!(invalid.ends_with('\n'));
+}

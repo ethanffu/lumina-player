@@ -446,3 +446,135 @@ fn p1_tooltips_and_notifications_handle_localized_and_long_track_metadata() {
         "AB"
     );
 }
+
+#[test]
+fn p2_localized_tray_state_track_changes_and_balloon_limits() {
+    use tray_logic::{TrayAction, TrayIconOperation, TrayLabels, TrayState, decide_icon_operation};
+
+    let en = TrayLabels::default();
+    let zh = TrayLabels {
+        show: "显示".into(),
+        hide: "隐藏".into(),
+        play: "播放".into(),
+        pause: "暂停".into(),
+        next: "下一首".into(),
+        previous: "上一首".into(),
+        quit: "退出".into(),
+        tooltip_title: "流明播放器".into(),
+        tooltip_description: "媒体播放器".into(),
+    };
+
+    // Switching locale updates dynamic menu labels and the fallback tooltip;
+    // the shell icon still needs a MODIFY only because the tooltip changed.
+    let (title, description) = tray_logic::tooltip_fields("", None, None, &en);
+    let en_state = TrayState {
+        visible: true,
+        playing: false,
+        tooltip_title: title,
+        tooltip_description: description,
+        labels: en.clone(),
+    };
+    let (zh_title, zh_description) = tray_logic::tooltip_fields("", None, None, &zh);
+    let zh_state = TrayState {
+        visible: true,
+        playing: false,
+        tooltip_title: zh_title,
+        tooltip_description: zh_description,
+        labels: zh.clone(),
+    };
+    assert_eq!(en_state.action_label(TrayAction::ShowHide), "Hide");
+    assert_eq!(en_state.action_label(TrayAction::PlayPause), "Play");
+    assert_eq!(zh_state.action_label(TrayAction::ShowHide), "隐藏");
+    assert_eq!(zh_state.action_label(TrayAction::PlayPause), "播放");
+    assert_eq!(
+        decide_icon_operation(Some(&en_state), Some(&zh_state)),
+        TrayIconOperation::Modify
+    );
+
+    // Track metadata updates the tooltip and notification while menu-only
+    // hide/show and playback label changes keep the icon untouched.
+    let (song_title, song_description) =
+        tray_logic::tooltip_fields(" 夜曲 ", Some("歌手"), Some("专辑"), &zh);
+    let playing = TrayState {
+        visible: true,
+        playing: true,
+        tooltip_title: song_title,
+        tooltip_description: song_description,
+        labels: zh.clone(),
+    };
+    assert_eq!(playing.action_label(TrayAction::ShowHide), "隐藏");
+    assert_eq!(playing.action_label(TrayAction::PlayPause), "暂停");
+    assert_eq!(
+        decide_icon_operation(Some(&zh_state), Some(&playing)),
+        TrayIconOperation::Modify
+    );
+    let mut hidden = playing.clone();
+    hidden.visible = false;
+    hidden.playing = false;
+    assert_eq!(
+        decide_icon_operation(Some(&playing), Some(&hidden)),
+        TrayIconOperation::None
+    );
+    assert_eq!(hidden.action_label(TrayAction::ShowHide), "显示");
+    assert_eq!(hidden.action_label(TrayAction::PlayPause), "播放");
+
+    // Clearing playback returns to localized fallback tooltip text.
+    let (clear_title, clear_description) = tray_logic::tooltip_fields("  ", None, None, &zh);
+    let cleared = TrayState {
+        visible: false,
+        playing: false,
+        tooltip_title: clear_title,
+        tooltip_description: clear_description,
+        labels: zh.clone(),
+    };
+    assert_eq!(
+        decide_icon_operation(Some(&hidden), Some(&cleared)),
+        TrayIconOperation::Modify
+    );
+
+    // Long mixed CJK/emoji metadata is truncated to the Win32 tooltip and
+    // balloon buffers without splitting a UTF-16 surrogate pair.
+    let long_title = format!("{}😀{}", "A".repeat(62), "B".repeat(40));
+    let long_artist = "艺术家".repeat(80);
+    let long_album = "专辑".repeat(80);
+    let (long_title, long_description) =
+        tray_logic::tooltip_fields(&long_title, Some(&long_artist), Some(&long_album), &zh);
+    let long_state = TrayState {
+        visible: true,
+        playing: true,
+        tooltip_title: long_title,
+        tooltip_description: long_description,
+        labels: zh,
+    };
+    let tooltip = tray_logic::tooltip_wide(&long_state);
+    assert_eq!(tooltip.len(), tray_logic::TOOLTIP_BUFFER_LEN);
+    assert_eq!(*tooltip.last().unwrap(), 0);
+    let tooltip_text = String::from_utf16(&tooltip[..tooltip.len() - 1])
+        .expect("tooltip truncation must keep valid UTF-16");
+    assert!(tooltip_text.starts_with("AAAA"), "{tooltip_text:?}");
+
+    let payload = notify_logic::format_track_notification_with_fallback(
+        &format!("{}😀{}", "A".repeat(62), "B".repeat(40)),
+        Some(&long_artist),
+        Some(&long_album),
+        "正在播放",
+        Some(r"C:\Music\cover.jpg"),
+    );
+    let title_wide = notify_logic::balloon_title_wide(&payload);
+    let body_wide = notify_logic::balloon_body_wide(&payload);
+    // 62 ASCII code units + the 2-unit surrogate pair exceed the 63-unit title
+    // limit, so truncation stops before the emoji.
+    assert_eq!(title_wide.len(), 63);
+    assert_eq!(*title_wide.last().unwrap(), 0);
+    let title_text = String::from_utf16(&title_wide[..title_wide.len() - 1])
+        .expect("balloon title truncation must keep valid UTF-16");
+    assert_eq!(title_text, "A".repeat(62));
+    assert_eq!(body_wide.len(), notify_logic::BALLOON_BODY_BUFFER_LEN);
+    assert_eq!(*body_wide.last().unwrap(), 0);
+    let body_text = String::from_utf16(&body_wide[..body_wide.len() - 1])
+        .expect("balloon body truncation must keep valid UTF-16");
+    assert!(body_text.starts_with("艺术家"));
+    assert_eq!(payload.image_path.as_deref(), Some(r"C:\Music\cover.jpg"));
+    const { assert!(!notify_logic::ARTWORK_PATH_SUPPORTED) };
+    assert!(!body_text.contains("cover.jpg"));
+}

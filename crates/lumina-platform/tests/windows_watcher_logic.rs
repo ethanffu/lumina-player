@@ -552,3 +552,142 @@ fn p1_windows_path_normalization_is_separator_and_case_insensitive() {
         Path::new(r"C:\Media")
     ));
 }
+
+#[test]
+fn p2_library_scan_and_watch_events_refresh_roots_once_per_quiet_window() {
+    let now = Instant::now();
+    let local = p(r"C:\Users\me\媒体库");
+    let nested = p(r"C:\Users\me\媒体库\Movies");
+    let unc = p(r"\\NAS\Media\Music");
+    let roots = vec![local.clone(), nested.clone(), unc.clone()];
+    let directories: BTreeSet<PathBuf> = [p(r"C:\Users\me\媒体库\Movies\New Season")]
+        .into_iter()
+        .collect();
+
+    // A media write in a nested non-ASCII folder maps to both local roots; a
+    // new directory event uses the directory fallback; a UNC write maps to the
+    // UNC root. Access, hidden and non-media changes are ignored.
+    let mut debounce = Debounce::new(Duration::from_millis(1500));
+    record_event_changes(
+        WatchEventKind::CLOSE_WRITE,
+        &[p(r"c:\users\me\媒体库\movies\Holiday\New Clip.MP4")],
+        &roots,
+        &mut debounce,
+        now,
+        lumina_core::is_media_path,
+        |_| false,
+    );
+    record_event_changes(
+        WatchEventKind::DIR_OR_MEDIA,
+        &[p(r"C:\Users\me\媒体库\Movies\New Season")],
+        &roots,
+        &mut debounce,
+        now + Duration::from_millis(200),
+        lumina_core::is_media_path,
+        |path| directories.contains(path),
+    );
+    record_event_changes(
+        WatchEventKind::CLOSE_WRITE,
+        &[p(r"\\nas\media\music\Album\Track.FLAC")],
+        &roots,
+        &mut debounce,
+        now + Duration::from_millis(400),
+        lumina_core::is_media_path,
+        |_| false,
+    );
+    record_event_changes(
+        WatchEventKind::ACCESS,
+        &[p(r"C:\Users\me\媒体库\Movies\Holiday\New Clip.MP4")],
+        &roots,
+        &mut debounce,
+        now + Duration::from_millis(500),
+        lumina_core::is_media_path,
+        |_| false,
+    );
+    record_event_changes(
+        WatchEventKind::CLOSE_WRITE,
+        &[
+            p(r"C:\Users\me\媒体库\notes.txt"),
+            p(r"C:\Users\me\媒体库\.hidden\song.mp3"),
+        ],
+        &roots,
+        &mut debounce,
+        now + Duration::from_millis(600),
+        lumina_core::is_media_path,
+        |_| false,
+    );
+
+    // Local roots were last touched at +200ms and UNC at +400ms; each root is
+    // emitted exactly once after its own quiet window expires.
+    assert!(
+        debounce
+            .take_due(now + Duration::from_millis(1699))
+            .is_empty()
+    );
+    let local_due = debounce.take_due(now + Duration::from_millis(1700));
+    assert_eq!(local_due.len(), 2);
+    assert_eq!(
+        local_due.into_iter().collect::<BTreeSet<_>>(),
+        [local.clone(), nested.clone()]
+            .into_iter()
+            .collect::<BTreeSet<_>>()
+    );
+    assert_eq!(
+        debounce.take_due(now + Duration::from_millis(1900)),
+        vec![unc.clone()]
+    );
+    assert!(debounce.is_empty());
+
+    // Removing or renaming the watched root folder itself still schedules a
+    // rescan so the UI can drop stale library entries.
+    let mut debounce = Debounce::new(Duration::from_millis(1500));
+    record_event_changes(
+        WatchEventKind::STRUCTURAL,
+        std::slice::from_ref(&local),
+        &roots,
+        &mut debounce,
+        now,
+        lumina_core::is_media_path,
+        |_| true,
+    );
+    assert_eq!(
+        debounce.take_due(now + Duration::from_millis(1500)),
+        vec![local.clone()]
+    );
+
+    // A rescan event before the quiet window resets every root and they emit
+    // once together at the new deadline.
+    let mut debounce = Debounce::new(Duration::from_millis(1500));
+    record_event_changes(
+        WatchEventKind::STRUCTURAL,
+        &[p(r"C:\Users\me\媒体库\Movies\Old Folder")],
+        &roots,
+        &mut debounce,
+        now,
+        lumina_core::is_media_path,
+        |_| false,
+    );
+    record_event_changes(
+        WatchEventKind::RESCAN,
+        &[],
+        &roots,
+        &mut debounce,
+        now + Duration::from_millis(300),
+        lumina_core::is_media_path,
+        |_| false,
+    );
+    assert!(
+        debounce
+            .take_due(now + Duration::from_millis(1500))
+            .is_empty()
+    );
+    let all_due = debounce.take_due(now + Duration::from_millis(1800));
+    assert_eq!(all_due.len(), 3);
+    // `PathBuf` ordering differs between Windows (component/prefix-aware)
+    // and Unix (byte-wise), so compare the emitted roots as a set while still
+    // asserting each root is emitted exactly once.
+    assert_eq!(
+        all_due.into_iter().collect::<BTreeSet<_>>(),
+        [local, nested, unc].into_iter().collect::<BTreeSet<_>>()
+    );
+}
