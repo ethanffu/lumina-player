@@ -1,0 +1,1151 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use crossbeam_channel::{Receiver, TryRecvError};
+use lumina_backend_ohos::{
+    AvPlayerBackend, AvPlayerEvent, AvPlayerEventKind, AvPlayerOpKind, AvPlayerState, CommandKind,
+    OHOS_API_VERSION, SpeedRange, ViewportSize,
+};
+use lumina_core::backend::{MAX_SPEED, MIN_SPEED};
+use lumina_core::{
+    AudioChannelMix, AudioEqualizer, AudioNormalization, Config, ControllerEvent, CoreError,
+    DeinterlaceMode, EofReason, GaplessAudioMode, HwDecMode, LibraryDb, MediaSource, NetworkConfig,
+    PlaybackBackend, PlaybackCommand, PlaybackController, PlaybackEvent, PlaybackStatus,
+    ReplayGainMode, ScreenshotMode, SubtitleConfig, ToneMappingMode, TrackInfo, TrackType,
+    VideoAdjustments, VideoCropMode, VideoTransform,
+};
+
+fn uri_source(name: &str) -> MediaSource {
+    MediaSource::Uri(format!("file:///sandbox/{name}"))
+}
+
+fn prepared_event(generation: u64, duration_secs: f64) -> AvPlayerEvent {
+    AvPlayerEvent::new(
+        generation,
+        None,
+        AvPlayerEventKind::Prepared {
+            duration_secs,
+            width: Some(1280),
+            height: Some(720),
+            has_video: true,
+            has_audio: true,
+            title: None,
+        },
+    )
+}
+
+fn host_event(generation: u64, kind: AvPlayerEventKind) -> AvPlayerEvent {
+    AvPlayerEvent::new(generation, None, kind)
+}
+
+fn controller(backend: &Arc<AvPlayerBackend>) -> PlaybackController {
+    let backend_trait: Arc<dyn PlaybackBackend> = backend.clone();
+    PlaybackController::new(
+        backend_trait,
+        LibraryDb::open_in_memory().unwrap(),
+        Config::default(),
+    )
+}
+
+fn drain(rx: &Receiver<PlaybackEvent>) -> Vec<PlaybackEvent> {
+    rx.try_iter().collect()
+}
+
+#[test]
+fn load_and_stop_emit_markers_before_ops_with_incrementing_generations() {
+    let backend = AvPlayerBackend::new();
+    let rx = backend.subscribe_events();
+    let source = uri_source("movie.mp4");
+
+    backend
+        .send_command(PlaybackCommand::Load {
+            source: source.clone(),
+            start_position_secs: Some(4.5),
+        })
+        .unwrap();
+    assert_eq!(
+        drain(&rx),
+        vec![PlaybackEvent::LoadStarted {
+            source: source.clone()
+        }]
+    );
+    let ops = backend.drain_ops();
+    assert_eq!(ops.len(), 1);
+    assert_eq!(ops[0].seq, 1);
+    assert_eq!(ops[0].generation, 1);
+    match &ops[0].op {
+        AvPlayerOpKind::Load {
+            source: op_source,
+            start_position_secs,
+        } => {
+            assert_eq!(op_source, &source);
+            assert_eq!(*start_position_secs, Some(4.5));
+        }
+        other => panic!("expected load op, got {other:?}"),
+    }
+    assert!(backend.next_op().is_none());
+
+    backend.send_command(PlaybackCommand::Stop).unwrap();
+    assert_eq!(drain(&rx), vec![PlaybackEvent::StopApplied]);
+    let ops = backend.drain_ops();
+    assert_eq!(ops.len(), 1);
+    assert_eq!(ops[0].seq, 2);
+    assert_eq!(ops[0].generation, 2);
+    assert!(matches!(ops[0].op, AvPlayerOpKind::Stop));
+
+    backend
+        .send_command(PlaybackCommand::Load {
+            source: uri_source("next.mp4"),
+            start_position_secs: None,
+        })
+        .unwrap();
+    let markers = drain(&rx);
+    assert!(matches!(
+        markers.as_slice(),
+        [PlaybackEvent::LoadStarted { .. }]
+    ));
+    let ops = backend.drain_ops();
+    assert_eq!(ops.len(), 1);
+    assert_eq!(ops[0].seq, 3);
+    assert_eq!(ops[0].generation, 3);
+}
+
+#[test]
+fn load_resets_per_generation_event_translation_state() {
+    let backend = AvPlayerBackend::new();
+    backend
+        .send_command(PlaybackCommand::Load {
+            source: uri_source("first.mp4"),
+            start_position_secs: None,
+        })
+        .unwrap();
+    backend.drain_ops();
+    let prepared = backend.handle_host_event(prepared_event(1, 30.0));
+    assert!(matches!(
+        prepared.as_slice(),
+        [PlaybackEvent::MediaLoaded(_)]
+    ));
+    // Once loaded, a late AVPlayer "prepared" state must not override state.
+    assert!(
+        backend
+            .handle_host_event(host_event(
+                1,
+                AvPlayerEventKind::State {
+                    state: AvPlayerState::Prepared
+                }
+            ))
+            .is_empty()
+    );
+
+    backend
+        .send_command(PlaybackCommand::Load {
+            source: uri_source("second.mp4"),
+            start_position_secs: None,
+        })
+        .unwrap();
+    backend.drain_ops();
+    // New generation starts unloaded again.
+    assert_eq!(
+        backend.handle_host_event(host_event(
+            2,
+            AvPlayerEventKind::State {
+                state: AvPlayerState::Prepared
+            }
+        )),
+        vec![PlaybackEvent::StateChanged(PlaybackStatus::Loading)]
+    );
+    // Old generation events are stale.
+    assert!(
+        backend
+            .handle_host_event(host_event(
+                1,
+                AvPlayerEventKind::State {
+                    state: AvPlayerState::Playing
+                }
+            ))
+            .is_empty()
+    );
+}
+
+#[test]
+fn stale_generation_events_are_dropped_without_mutation() {
+    let backend = AvPlayerBackend::new();
+    // No load yet: generation 0 events are ignored.
+    assert!(
+        backend
+            .handle_host_event(prepared_event(0, 10.0))
+            .is_empty()
+    );
+
+    let source = uri_source("a.mp4");
+    backend
+        .send_command(PlaybackCommand::Load {
+            source: source.clone(),
+            start_position_secs: None,
+        })
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::Load {
+            source: uri_source("b.mp4"),
+            start_position_secs: None,
+        })
+        .unwrap();
+    backend.drain_ops();
+
+    assert!(
+        backend
+            .handle_host_event(prepared_event(1, 10.0))
+            .is_empty()
+    );
+    assert!(
+        backend
+            .handle_host_event(host_event(
+                1,
+                AvPlayerEventKind::State {
+                    state: AvPlayerState::Playing
+                }
+            ))
+            .is_empty()
+    );
+    assert!(
+        backend
+            .handle_host_event(host_event(
+                1,
+                AvPlayerEventKind::Error {
+                    message: "stale".to_string(),
+                    code: None,
+                }
+            ))
+            .is_empty()
+    );
+
+    let current = backend.handle_host_event(prepared_event(2, 20.0));
+    assert!(matches!(
+        current.as_slice(),
+        [PlaybackEvent::MediaLoaded(_)]
+    ));
+
+    backend.send_command(PlaybackCommand::Stop).unwrap();
+    backend.drain_ops();
+    assert!(
+        backend
+            .handle_host_event(prepared_event(2, 20.0))
+            .is_empty()
+    );
+    assert!(
+        backend
+            .handle_host_event(prepared_event(3, 20.0))
+            .is_empty()
+    );
+}
+
+#[test]
+fn media_loaded_translation_uses_title_and_pending_start_seek() {
+    let backend = AvPlayerBackend::new();
+    let source = uri_source("My Movie.mkv");
+    backend
+        .send_command(PlaybackCommand::Load {
+            source: source.clone(),
+            start_position_secs: Some(12.5),
+        })
+        .unwrap();
+    backend.drain_ops();
+
+    let events = backend.handle_host_event(AvPlayerEvent::new(
+        1,
+        None,
+        AvPlayerEventKind::Prepared {
+            duration_secs: 95.0,
+            width: Some(1920),
+            height: Some(1080),
+            has_video: true,
+            has_audio: true,
+            title: None,
+        },
+    ));
+    assert_eq!(
+        events,
+        vec![PlaybackEvent::MediaLoaded(lumina_core::MediaMetadata {
+            title: "My Movie.mkv".to_string(),
+            artist: None,
+            album: None,
+            duration_secs: 95.0,
+            has_video: true,
+            has_audio: true,
+            width: Some(1920),
+            height: Some(1080),
+            video_codec: None,
+            audio_codec: None,
+        })]
+    );
+    let ops = backend.drain_ops();
+    assert_eq!(ops.len(), 1);
+    assert_eq!(ops[0].seq, 2);
+    assert_eq!(ops[0].generation, 1);
+    assert_eq!(
+        ops[0].op,
+        AvPlayerOpKind::Seek {
+            position_secs: 12.5
+        }
+    );
+    // Pending start seek is only applied once.
+    let _ = backend.handle_host_event(prepared_event(1, 95.0));
+    assert!(backend.drain_ops().is_empty());
+
+    // Explicit title wins; non-finite duration is sanitized; start seek is
+    // clamped to the prepared duration.
+    let backend = AvPlayerBackend::new();
+    backend
+        .send_command(PlaybackCommand::Load {
+            source: uri_source("clip.mp4"),
+            start_position_secs: Some(200.0),
+        })
+        .unwrap();
+    backend.drain_ops();
+    let events = backend.handle_host_event(AvPlayerEvent::new(
+        1,
+        Some(9),
+        AvPlayerEventKind::Prepared {
+            duration_secs: f64::NAN,
+            width: None,
+            height: None,
+            has_video: false,
+            has_audio: true,
+            title: Some("Custom Title".to_string()),
+        },
+    ));
+    match events.as_slice() {
+        [PlaybackEvent::MediaLoaded(meta)] => {
+            assert_eq!(meta.title, "Custom Title");
+            assert_eq!(meta.duration_secs, 0.0);
+            assert_eq!(meta.width, None);
+            assert_eq!(meta.height, None);
+            assert!(meta.duration_secs.is_finite());
+        }
+        other => panic!("unexpected events: {other:?}"),
+    }
+    let ops = backend.drain_ops();
+    assert_eq!(
+        ops[0].op,
+        AvPlayerOpKind::Seek {
+            position_secs: 200.0
+        }
+    );
+}
+
+#[test]
+fn controller_pending_marker_orders_load_started_before_media_loaded() {
+    let backend = Arc::new(AvPlayerBackend::new());
+    let mut controller = controller(&backend);
+    let rx = backend.subscribe_events();
+    let source = uri_source("clip.mp4");
+    let _ = controller.open_source(source);
+    assert_eq!(controller.snapshot().status, PlaybackStatus::Loading);
+    let ops = backend.drain_ops();
+    let load_op = ops
+        .iter()
+        .find(|op| matches!(op.op, AvPlayerOpKind::Load { .. }))
+        .expect("load op");
+    let generation = load_op.generation;
+
+    // Host prepared arrives before the controller consumed LoadStarted: the
+    // pending marker discards it so MediaLoaded cannot precede LoadStarted.
+    let translated = backend.handle_host_event(prepared_event(generation, 90.0));
+    assert!(matches!(
+        translated.as_slice(),
+        [PlaybackEvent::MediaLoaded(_)]
+    ));
+    for event in &translated {
+        assert!(controller.handle_backend_event(event.clone()).is_empty());
+    }
+    assert_eq!(controller.snapshot().status, PlaybackStatus::Loading);
+
+    let markers = drain(&rx);
+    assert!(matches!(
+        markers.as_slice(),
+        [PlaybackEvent::LoadStarted { .. }]
+    ));
+    for marker in markers {
+        assert!(controller.handle_backend_event(marker).is_empty());
+    }
+
+    let events = backend.handle_host_event(prepared_event(generation, 90.0));
+    let mut controller_events = Vec::new();
+    for event in events {
+        controller_events.extend(controller.handle_backend_event(event));
+    }
+    assert_eq!(controller.snapshot().status, PlaybackStatus::Playing);
+    assert_eq!(controller.snapshot().title, "clip.mp4");
+    assert_eq!(controller.snapshot().duration, 90.0);
+    assert!(controller.snapshot().metadata.is_some());
+    assert!(
+        controller_events
+            .iter()
+            .any(|event| matches!(event, ControllerEvent::StateChanged))
+    );
+
+    let _ = controller.stop();
+    let stop_markers = drain(&rx);
+    assert_eq!(stop_markers, vec![PlaybackEvent::StopApplied]);
+    for marker in stop_markers {
+        let _ = controller.handle_backend_event(marker);
+    }
+    assert_eq!(controller.snapshot().status, PlaybackStatus::Stopped);
+    let stop_op = backend.drain_ops().pop().expect("stop op");
+    assert!(matches!(stop_op.op, AvPlayerOpKind::Stop));
+    assert!(stop_op.generation > generation);
+}
+
+#[test]
+fn host_position_buffering_eof_error_warning_and_tracks_mapping() {
+    let backend = AvPlayerBackend::new();
+    backend
+        .send_command(PlaybackCommand::Load {
+            source: uri_source("clip.mp4"),
+            start_position_secs: None,
+        })
+        .unwrap();
+    backend.drain_ops();
+
+    assert_eq!(
+        backend.handle_host_event(host_event(
+            1,
+            AvPlayerEventKind::State {
+                state: AvPlayerState::Initialized
+            }
+        )),
+        vec![PlaybackEvent::StateChanged(PlaybackStatus::Loading)]
+    );
+    assert_eq!(
+        backend.handle_host_event(host_event(
+            1,
+            AvPlayerEventKind::State {
+                state: AvPlayerState::Playing
+            }
+        )),
+        vec![PlaybackEvent::StateChanged(PlaybackStatus::Playing)]
+    );
+    assert_eq!(
+        backend.handle_host_event(host_event(
+            1,
+            AvPlayerEventKind::State {
+                state: AvPlayerState::Paused
+            }
+        )),
+        vec![PlaybackEvent::StateChanged(PlaybackStatus::Paused)]
+    );
+    assert_eq!(
+        backend.handle_host_event(host_event(
+            1,
+            AvPlayerEventKind::State {
+                state: AvPlayerState::Stopped
+            }
+        )),
+        vec![PlaybackEvent::StateChanged(PlaybackStatus::Stopped)]
+    );
+    assert_eq!(
+        backend.handle_host_event(host_event(
+            1,
+            AvPlayerEventKind::State {
+                state: AvPlayerState::Idle
+            }
+        )),
+        vec![PlaybackEvent::StateChanged(PlaybackStatus::Idle)]
+    );
+
+    let prepared = backend.handle_host_event(prepared_event(1, 100.0));
+    assert!(matches!(
+        prepared.as_slice(),
+        [PlaybackEvent::MediaLoaded(_)]
+    ));
+    assert!(
+        backend
+            .handle_host_event(host_event(
+                1,
+                AvPlayerEventKind::State {
+                    state: AvPlayerState::Prepared
+                }
+            ))
+            .is_empty()
+    );
+
+    assert_eq!(
+        backend.handle_host_event(host_event(
+            1,
+            AvPlayerEventKind::Position {
+                position_secs: -4.0,
+                duration_secs: 100.0,
+            }
+        )),
+        vec![PlaybackEvent::PositionChanged {
+            position: 0.0,
+            duration: 100.0,
+        }]
+    );
+    assert_eq!(
+        backend.handle_host_event(host_event(
+            1,
+            AvPlayerEventKind::Position {
+                position_secs: 12.0,
+                duration_secs: 0.0,
+            }
+        )),
+        vec![PlaybackEvent::PositionChanged {
+            position: 12.0,
+            duration: 100.0,
+        }]
+    );
+    assert_eq!(
+        backend.handle_host_event(host_event(
+            1,
+            AvPlayerEventKind::Position {
+                position_secs: f64::NAN,
+                duration_secs: f64::INFINITY,
+            }
+        )),
+        vec![PlaybackEvent::PositionChanged {
+            position: 0.0,
+            duration: 100.0,
+        }]
+    );
+    assert_eq!(
+        backend.handle_host_event(host_event(
+            1,
+            AvPlayerEventKind::Buffering {
+                buffering: true,
+                percent: Some(42),
+            }
+        )),
+        vec![PlaybackEvent::BufferingChanged {
+            buffering: true,
+            percent: Some(42),
+        }]
+    );
+    assert_eq!(
+        backend.handle_host_event(host_event(
+            1,
+            AvPlayerEventKind::Buffering {
+                buffering: false,
+                percent: None,
+            }
+        )),
+        vec![PlaybackEvent::BufferingChanged {
+            buffering: false,
+            percent: None,
+        }]
+    );
+    assert_eq!(
+        backend.handle_host_event(host_event(
+            1,
+            AvPlayerEventKind::Warning {
+                message: "slow network".to_string(),
+            }
+        )),
+        vec![PlaybackEvent::Warning("ohos: slow network".to_string())]
+    );
+    assert_eq!(
+        backend.handle_host_event(host_event(
+            1,
+            AvPlayerEventKind::Warning {
+                message: "ohos: already prefixed".to_string(),
+            }
+        )),
+        vec![PlaybackEvent::Warning("ohos: already prefixed".to_string())]
+    );
+    let audio_tracks = vec![TrackInfo {
+        id: 1,
+        track_type: TrackType::Audio,
+        title: Some("Japanese".to_string()),
+        lang: Some("jpn".to_string()),
+        codec: Some("aac".to_string()),
+        selected: true,
+        external: false,
+        external_filename: None,
+        default: true,
+    }];
+    let subtitle_tracks = vec![TrackInfo {
+        id: 2,
+        track_type: TrackType::Subtitle,
+        title: Some("English".to_string()),
+        lang: Some("eng".to_string()),
+        codec: Some("subrip".to_string()),
+        selected: true,
+        external: false,
+        external_filename: None,
+        default: false,
+    }];
+    assert_eq!(
+        backend.handle_host_event(host_event(
+            1,
+            AvPlayerEventKind::Tracks {
+                audio: audio_tracks.clone(),
+                subtitle: subtitle_tracks.clone(),
+            }
+        )),
+        vec![PlaybackEvent::TracksUpdated {
+            audio: audio_tracks,
+            subtitle: subtitle_tracks,
+        }]
+    );
+
+    assert_eq!(
+        backend.handle_host_event(host_event(1, AvPlayerEventKind::Completed)),
+        vec![PlaybackEvent::EndOfFile {
+            reason: EofReason::Eof,
+        }]
+    );
+    // After EOF, AVPlayer state callbacks must not override core state.
+    assert!(
+        backend
+            .handle_host_event(host_event(
+                1,
+                AvPlayerEventKind::State {
+                    state: AvPlayerState::Playing
+                }
+            ))
+            .is_empty()
+    );
+    assert!(
+        backend
+            .handle_host_event(host_event(
+                1,
+                AvPlayerEventKind::State {
+                    state: AvPlayerState::Stopped
+                }
+            ))
+            .is_empty()
+    );
+
+    backend
+        .send_command(PlaybackCommand::Load {
+            source: uri_source("broken.mp4"),
+            start_position_secs: None,
+        })
+        .unwrap();
+    backend.drain_ops();
+    assert_eq!(
+        backend.handle_host_event(host_event(
+            2,
+            AvPlayerEventKind::Error {
+                message: "decode failed".to_string(),
+                code: Some("5400102".to_string()),
+            }
+        )),
+        vec![
+            PlaybackEvent::Error("ohos: decode failed".to_string()),
+            PlaybackEvent::StateChanged(PlaybackStatus::Stopped),
+        ]
+    );
+    assert_eq!(
+        backend.handle_host_event(host_event(
+            2,
+            AvPlayerEventKind::Error {
+                message: "ohos: already".to_string(),
+                code: None,
+            }
+        )),
+        vec![
+            PlaybackEvent::Error("ohos: already".to_string()),
+            PlaybackEvent::StateChanged(PlaybackStatus::Stopped),
+        ]
+    );
+}
+
+#[test]
+fn command_translation_volume_speed_mute_and_toggle_clamping() {
+    let backend = AvPlayerBackend::new();
+    let rx = backend.subscribe_events();
+    let source = uri_source("clip.mp4");
+    backend
+        .send_command(PlaybackCommand::Load {
+            source,
+            start_position_secs: None,
+        })
+        .unwrap();
+    backend.drain_ops();
+    let _ = drain(&rx);
+
+    backend.send_command(PlaybackCommand::Play).unwrap();
+    backend.send_command(PlaybackCommand::Pause).unwrap();
+    // Pause tracked -> TogglePause emits play, then pause.
+    backend.send_command(PlaybackCommand::TogglePause).unwrap();
+    backend.send_command(PlaybackCommand::TogglePause).unwrap();
+    backend
+        .send_command(PlaybackCommand::SetMute(true))
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::SetSpeed(99.0))
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::SetSpeed(0.01))
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::SetVolume(150.0))
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::SetVolume(130.0))
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::SetVolume(-20.0))
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::SetVolume(f64::NAN))
+        .unwrap();
+
+    let ops = backend.drain_ops();
+    let kinds: Vec<_> = ops.iter().map(|op| op.op.clone()).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            AvPlayerOpKind::Play,
+            AvPlayerOpKind::Pause,
+            AvPlayerOpKind::Play,
+            AvPlayerOpKind::Pause,
+            AvPlayerOpKind::SetMute { muted: true },
+            AvPlayerOpKind::SetSpeed { speed: MAX_SPEED },
+            AvPlayerOpKind::SetSpeed { speed: MIN_SPEED },
+            AvPlayerOpKind::SetVolume {
+                volume_percent: 100.0
+            },
+            AvPlayerOpKind::SetVolume {
+                volume_percent: 100.0
+            },
+            AvPlayerOpKind::SetVolume {
+                volume_percent: 0.0
+            },
+            AvPlayerOpKind::SetVolume {
+                volume_percent: 100.0
+            },
+        ]
+    );
+    assert!(ops.iter().all(|op| op.generation == 1));
+    let seqs: Vec<u64> = ops.iter().map(|op| op.seq).collect();
+    assert_eq!(seqs, (2..=12).collect::<Vec<u64>>());
+
+    let warnings: Vec<_> = drain(&rx)
+        .into_iter()
+        .map(|event| match event {
+            PlaybackEvent::Warning(message) => message,
+            other => panic!("unexpected event {other:?}"),
+        })
+        .collect();
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].starts_with("ohos: "));
+    assert!(warnings[0].contains("100%"));
+}
+
+#[test]
+fn seek_and_relative_seek_are_clamped_and_viewport_is_snapshot_only() {
+    let backend = AvPlayerBackend::new();
+    backend
+        .send_command(PlaybackCommand::Load {
+            source: uri_source("clip.mp4"),
+            start_position_secs: None,
+        })
+        .unwrap();
+    backend.drain_ops();
+    let _ = backend.handle_host_event(prepared_event(1, 100.0));
+    assert!(backend.drain_ops().is_empty());
+
+    let _ = backend.handle_host_event(host_event(
+        1,
+        AvPlayerEventKind::Position {
+            position_secs: 40.0,
+            duration_secs: 100.0,
+        },
+    ));
+    backend
+        .send_command(PlaybackCommand::SeekAbsolute(250.0))
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::SeekAbsolute(-3.0))
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::SeekRelative(-10.0))
+        .unwrap();
+    let _ = backend.handle_host_event(host_event(
+        1,
+        AvPlayerEventKind::Position {
+            position_secs: 40.0,
+            duration_secs: 100.0,
+        },
+    ));
+    backend
+        .send_command(PlaybackCommand::SeekRelative(90.0))
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::SeekRelative(-120.0))
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::SeekRelative(f64::NAN))
+        .unwrap();
+    let ops = backend.drain_ops();
+    let positions: Vec<f64> = ops
+        .iter()
+        .map(|op| match op.op {
+            AvPlayerOpKind::Seek { position_secs } => position_secs,
+            ref other => panic!("expected seek, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(positions, vec![100.0, 0.0, 0.0, 100.0, 0.0, 0.0]);
+    assert!(ops.iter().all(|op| op.generation == 1));
+
+    assert_eq!(backend.viewport(), ViewportSize::default());
+    backend
+        .send_command(PlaybackCommand::ResizeViewport {
+            width: 1920,
+            height: 1080,
+        })
+        .unwrap();
+    assert_eq!(
+        backend.viewport(),
+        ViewportSize {
+            width: 1920,
+            height: 1080
+        }
+    );
+    assert_eq!(backend.viewport_size(), (1920, 1080));
+    assert!(backend.drain_ops().is_empty());
+}
+
+#[test]
+fn degraded_commands_warn_once_per_kind_and_keep_core_consistent() {
+    let backend = AvPlayerBackend::new();
+    let rx = backend.subscribe_events();
+    let degraded = vec![
+        PlaybackCommand::SetSecondarySubtitleTrack(Some(2)),
+        PlaybackCommand::AddExternalSubtitle(PathBuf::from("/sandbox/sub.srt")),
+        PlaybackCommand::SetSubtitleDelay(0.5),
+        PlaybackCommand::UpdateSubtitleStyle(SubtitleConfig::default()),
+        PlaybackCommand::SetSubtitleVisibility(false),
+        PlaybackCommand::SeekSubtitle(1),
+        PlaybackCommand::SetSubtitleCodepage("utf-8".to_string()),
+        PlaybackCommand::SetAudioDelay(0.2),
+        PlaybackCommand::SetAudioEqualizer(AudioEqualizer::default()),
+        PlaybackCommand::SetAudioDevice("default".to_string()),
+        PlaybackCommand::RefreshAudioDevices,
+        PlaybackCommand::SetAudioNormalization(AudioNormalization::Off),
+        PlaybackCommand::SetReplayGain {
+            mode: ReplayGainMode::Track,
+            preamp_db: 0.0,
+        },
+        PlaybackCommand::SetGaplessAudio(GaplessAudioMode::Weak),
+        PlaybackCommand::SetAudioChannelMix(AudioChannelMix::Auto),
+        PlaybackCommand::SetCrossfadeGain(0.5),
+        PlaybackCommand::SetVisualizerEnabled(true),
+        PlaybackCommand::UpdateNetworkConfig(NetworkConfig::default()),
+        PlaybackCommand::SetDeband(true),
+        PlaybackCommand::SetInterpolation(true),
+        PlaybackCommand::SetGlslShaders(vec![PathBuf::from("/sandbox/x.glsl")]),
+        PlaybackCommand::FrameStepForward,
+        PlaybackCommand::FrameStepBackward,
+        PlaybackCommand::SetVideoTransform(VideoTransform::default()),
+        PlaybackCommand::SetVideoAdjustments(VideoAdjustments::default()),
+        PlaybackCommand::SetDeinterlace(DeinterlaceMode::Off),
+        PlaybackCommand::SetToneMapping(ToneMappingMode::Auto),
+        PlaybackCommand::SetVideoCrop(VideoCropMode::Off),
+        PlaybackCommand::SetPreferredLanguages {
+            audio: "jpn".to_string(),
+            subtitle: "eng".to_string(),
+        },
+        PlaybackCommand::SetAbLoop {
+            a: Some(1.0),
+            b: Some(2.0),
+        },
+    ];
+    let expected = degraded.len();
+    for command in degraded {
+        assert!(backend.send_command(command).is_ok());
+    }
+    let warnings = drain(&rx);
+    assert_eq!(warnings.len(), expected);
+    for event in warnings {
+        match event {
+            PlaybackEvent::Warning(message) => {
+                assert!(message.starts_with("ohos: "), "message: {message}");
+                assert!(message.contains("not supported on OHOS AVPlayer"));
+            }
+            other => panic!("expected warning, got {other:?}"),
+        }
+    }
+    assert!(backend.drain_ops().is_empty());
+
+    // Repeating degraded kinds does not spam additional warnings.
+    backend
+        .send_command(PlaybackCommand::SetSubtitleDelay(0.1))
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::SetDeband(false))
+        .unwrap();
+    assert!(drain(&rx).is_empty());
+
+    // SetHwDecMode: AutoSafe is accepted silently; other modes warn once.
+    backend
+        .send_command(PlaybackCommand::SetHwDecMode(HwDecMode::AutoSafe))
+        .unwrap();
+    assert!(drain(&rx).is_empty());
+    backend
+        .send_command(PlaybackCommand::SetHwDecMode(HwDecMode::VaApi))
+        .unwrap();
+    let warnings = drain(&rx);
+    assert_eq!(warnings.len(), 1);
+    match &warnings[0] {
+        PlaybackEvent::Warning(message) => {
+            assert!(message.starts_with("ohos: "));
+            assert!(message.contains("vaapi"));
+        }
+        other => panic!("expected warning, got {other:?}"),
+    }
+    backend
+        .send_command(PlaybackCommand::SetHwDecMode(HwDecMode::NvDec))
+        .unwrap();
+    assert!(drain(&rx).is_empty());
+
+    // Screenshot requests report failure to the UI without Err.
+    let path = PathBuf::from("/sandbox/shot.png");
+    assert!(
+        backend
+            .send_command(PlaybackCommand::TakeScreenshot {
+                path: path.clone(),
+                mode: ScreenshotMode::Video,
+            })
+            .is_ok()
+    );
+    assert_eq!(
+        drain(&rx),
+        vec![PlaybackEvent::ScreenshotFailed(
+            "ohos: not supported on HarmonyOS AVPlayer yet".to_string()
+        )]
+    );
+    assert!(
+        backend
+            .send_command(PlaybackCommand::TakeScreenshot {
+                path,
+                mode: ScreenshotMode::Subtitles,
+            })
+            .is_ok()
+    );
+    assert_eq!(drain(&rx).len(), 1);
+    assert!(backend.drain_ops().is_empty());
+}
+
+#[test]
+fn hard_unavailable_transport_and_input_commands_return_err() {
+    let backend = AvPlayerBackend::new();
+    let rx = backend.subscribe_events();
+    let cases = vec![
+        (
+            PlaybackCommand::SetAudioTrack(Some(1)),
+            "audio track selection",
+        ),
+        (
+            PlaybackCommand::SetSubtitleTrack(None),
+            "subtitle track selection",
+        ),
+        (PlaybackCommand::SeekChapter(0), "chapter seek"),
+    ];
+    for (command, needle) in cases {
+        match backend.send_command(command) {
+            Err(CoreError::Backend(message)) => {
+                assert!(message.starts_with("ohos: "), "message: {message}");
+                assert!(
+                    message.contains("unsupported on OHOS AVPlayer"),
+                    "message: {message}"
+                );
+                assert!(message.contains(needle), "message: {message}");
+            }
+            other => panic!("expected backend error, got {other:?}"),
+        }
+    }
+    assert!(backend.drain_ops().is_empty());
+    assert!(drain(&rx).is_empty());
+}
+
+#[test]
+fn capability_flags_and_hwdec_modes_match_skeleton_contract() {
+    let caps = AvPlayerBackend::capabilities();
+    assert_eq!(caps.api_version, OHOS_API_VERSION);
+    assert_eq!(caps.api_version, 18);
+    assert_eq!(
+        caps.supported_commands,
+        vec![
+            CommandKind::Load,
+            CommandKind::Play,
+            CommandKind::Pause,
+            CommandKind::TogglePause,
+            CommandKind::Stop,
+            CommandKind::SeekAbsolute,
+            CommandKind::SeekRelative,
+            CommandKind::SetVolume,
+            CommandKind::SetMute,
+            CommandKind::SetSpeed,
+            CommandKind::ResizeViewport,
+        ]
+    );
+    assert_eq!(caps.hwdec_modes, vec!["auto-safe", "off"]);
+    assert_eq!(
+        caps.speed_range,
+        SpeedRange {
+            min: MIN_SPEED,
+            max: MAX_SPEED
+        }
+    );
+    assert_eq!(caps.volume_max_percent, 100);
+    assert!(!caps.supports_network);
+    assert!(caps.supports_fd);
+    assert!(caps.supports_surface);
+    assert!(!caps.supports_track_select);
+    assert!(!caps.supports_external_subtitle);
+    assert!(!caps.supports_screenshot);
+    assert!(!caps.supports_ab_loop);
+
+    let backend = AvPlayerBackend::new();
+    assert!(backend.sequences_events());
+    assert_eq!(
+        backend.hwdec_capabilities().modes,
+        vec![HwDecMode::AutoSafe, HwDecMode::Off]
+    );
+    assert_eq!(AvPlayerBackend::default().current_generation(), 0);
+}
+
+#[test]
+fn shutdown_queues_release_closes_event_stream_and_is_idempotent() {
+    let backend = AvPlayerBackend::new();
+    let rx = backend.subscribe_events();
+    backend
+        .send_command(PlaybackCommand::Load {
+            source: uri_source("clip.mp4"),
+            start_position_secs: None,
+        })
+        .unwrap();
+    let _ = drain(&rx);
+    let _ = backend.drain_ops();
+    let generation_before = backend.current_generation();
+
+    backend.shutdown();
+    let ops = backend.drain_ops();
+    assert_eq!(ops.len(), 1);
+    assert!(matches!(ops[0].op, AvPlayerOpKind::Release));
+    assert!(ops[0].generation > generation_before);
+    assert!(matches!(rx.try_recv(), Err(TryRecvError::Disconnected)));
+    assert!(drain(&rx).is_empty());
+
+    match backend.send_command(PlaybackCommand::Play) {
+        Err(CoreError::Backend(message)) => {
+            assert!(message.starts_with("ohos: "));
+            assert!(message.contains("shut down"));
+        }
+        other => panic!("expected backend error, got {other:?}"),
+    }
+    assert!(
+        backend
+            .handle_host_event(prepared_event(1, 10.0))
+            .is_empty()
+    );
+
+    backend.shutdown();
+    assert!(backend.drain_ops().is_empty());
+}
+
+#[test]
+fn command_result_ok_and_error_policy() {
+    let backend = AvPlayerBackend::new();
+    backend
+        .send_command(PlaybackCommand::Load {
+            source: uri_source("clip.mp4"),
+            start_position_secs: None,
+        })
+        .unwrap();
+    let load_op = backend.next_op().unwrap();
+    assert!(matches!(load_op.op, AvPlayerOpKind::Load { .. }));
+
+    // Failed load is fatal -> Error, prefixed.
+    assert_eq!(
+        backend.handle_host_event(AvPlayerEvent::new(
+            1,
+            Some(load_op.seq),
+            AvPlayerEventKind::CommandResult {
+                ok: false,
+                error: Some("fdSrc rejected".to_string()),
+            }
+        )),
+        vec![PlaybackEvent::Error("ohos: fdSrc rejected".to_string())]
+    );
+
+    // Failed non-load op degrades to a Warning.
+    backend
+        .send_command(PlaybackCommand::SetSpeed(1.5))
+        .unwrap();
+    let speed_op = backend.next_op().unwrap();
+    assert_eq!(
+        backend.handle_host_event(AvPlayerEvent::new(
+            1,
+            Some(speed_op.seq),
+            AvPlayerEventKind::CommandResult {
+                ok: false,
+                error: Some("speed unsupported".to_string()),
+            }
+        )),
+        vec![PlaybackEvent::Warning(
+            "ohos: speed unsupported".to_string()
+        )]
+    );
+
+    // Successful command result clears the op silently.
+    backend.send_command(PlaybackCommand::Play).unwrap();
+    let play_op = backend.next_op().unwrap();
+    assert!(
+        backend
+            .handle_host_event(AvPlayerEvent::new(
+                1,
+                Some(play_op.seq),
+                AvPlayerEventKind::CommandResult {
+                    ok: true,
+                    error: None,
+                }
+            ))
+            .is_empty()
+    );
+}
+
+#[test]
+fn no_is_panics_on_non_finite_or_extreme_command_values() {
+    let backend = AvPlayerBackend::new();
+    for command in [
+        PlaybackCommand::SeekAbsolute(f64::NAN),
+        PlaybackCommand::SeekAbsolute(f64::INFINITY),
+        PlaybackCommand::SeekRelative(f64::NEG_INFINITY),
+        PlaybackCommand::SetVolume(f64::NAN),
+        PlaybackCommand::SetSpeed(f64::NAN),
+        PlaybackCommand::SetSpeed(f64::INFINITY),
+        PlaybackCommand::Load {
+            source: MediaSource::FileDescriptor {
+                fd: 12,
+                display_name: "clip.mp4".to_string(),
+            },
+            start_position_secs: Some(f64::NAN),
+        },
+    ] {
+        assert!(backend.send_command(command).is_ok());
+    }
+    let ops = backend.drain_ops();
+    assert!(!ops.is_empty());
+    for op in ops {
+        match op.op {
+            AvPlayerOpKind::Seek { position_secs } => assert!(position_secs.is_finite()),
+            AvPlayerOpKind::SetVolume { volume_percent } => {
+                assert!(volume_percent.is_finite())
+            }
+            AvPlayerOpKind::SetSpeed { speed } => assert!(speed.is_finite()),
+            AvPlayerOpKind::Load {
+                start_position_secs: Some(start),
+                ..
+            } => assert!(start.is_finite()),
+            AvPlayerOpKind::Load {
+                start_position_secs: None,
+                ..
+            } => {}
+            _ => {}
+        }
+    }
+}
