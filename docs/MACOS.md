@@ -514,26 +514,41 @@ Finder-launched app.
 
 Owner box-ticking list for level (c) above and the P4 manual sign-off. **All
 items below are unverified on Linux** and require owner Mac hardware (plus
-owner signing credentials where noted):
+owner signing credentials where noted).
 
-- **[Item 60]** depends on Compass's macOS dispatch wiring (native adapters into
-  `PlatformBridge`/`lumina-app` startup); do not tick until that PR lands.
-- **[Item 61]** depends on Compass's UI capability filtering and the agreed
-  fallback for unsupported persisted `hwdec` modes.
+> **Current verification limitation:** the owner has no Mac available right
+> now. macOS runtime/GPU/media-key/Apple Events/signing/Gatekeeper verification
+> and throwaway Mac prototypes are deferred until a Mac is available; CI can
+> verify compile + headless SW tests only (the headless SW test job is pending
+> Item 71 fixes / PR #32 green), and CI does not validate
+> GPU/Metal/VideoToolbox hardware behavior.
+>
+> **M2 decision:** keep SW + VideoToolbox-copy as the shipping macOS baseline.
+> CGL headless OpenGL FBO + double-buffered PBO readback is the next candidate
+> macOS GPU renderer but is deferred pending a real-Mac prototype; true
+> zero-copy (libmpv `CVPixelBuffer` → `gpui::surface`) is deferred. No GPUI
+> patch for v1; SDR BGRA8 first; 4K60 and HDR/10-bit and GPUI forks are out of
+> v1 scope pending a later owner decision; CPU PBO readback is acceptable for
+> the first macOS GPU renderer.
+
+- **Item 60** (Compass macOS dispatch wiring, PR #30) is **merged on `main`**;
+  runtime checks below still await a Mac.
+- **Item 61** (Compass UI capability filtering and the agreed fallback for
+  unsupported persisted `hwdec` modes) remains **pending** (not on `main`).
 - **Planned / deferred** marks work with no implementation on `main` yet;
   verify it only once the implementation lands.
 
 `HwDecMode::VideoToolbox` (`videotoolbox-copy` in libmpv) and the static
-`PlaybackBackend::hwdec_capabilities()` query are on `main`; Item 60/Item 61
-wiring and every macOS runtime result below remain pending.
+`PlaybackBackend::hwdec_capabilities()` query are on `main`; Item 61 wiring
+and every macOS runtime result below remain pending.
 
 ### M1 — hardware decode and renderer runtime (owner Mac; UNVERIFIED on Linux)
 
-- [ ] **[Item 60]** After Compass Item 60 dispatch wiring lands, build and
-  launch the macOS app; confirm the renderer baseline remains Software (`SW`)
-  with correct video frames/playback under both `LUMINA_RENDERER=sw` and the
-  default launch (no env override). Record the renderer shown in Media Info and
-  the `I` diagnostics overlay.
+- [ ] Build and launch the macOS app with Item 60 dispatch wiring on `main`;
+  confirm the renderer baseline remains Software (`SW`) with correct video
+  frames/playback under both `LUMINA_RENDERER=sw` and the default launch (no
+  env override). Record the renderer shown in Media Info and the `I`
+  diagnostics overlay.
 - [ ] Verify libmpv `hwdec-current` is reported in the UI Media Info dialog
   (`Ctrl+I`) and that the title-bar badge reflects the actual decode state, not
   only the requested mode.
