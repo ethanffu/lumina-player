@@ -9,6 +9,28 @@ the detailed desktop feature reference, and each platform document owns its own 
 details (planned `docs/ANDROID.md`, `docs/IOS.md` and `docs/OHOS.md`; existing `docs/WINDOWS.md`,
 `docs/MACOS.md`, `docs/TESTING.md` and `ohos/README.md`).
 
+## Parity baseline: Linux MVP feature completeness
+
+Owner clarification (Item 105): the parity baseline, and the Linux reference column in every
+tier, is the current **Linux MVP feature completeness**. Every Linux feature must be
+matched by an equivalent implementation on every platform; equivalent UX and platform
+integration are acceptable, not necessarily identical code. Linux remains the reference feature
+set and behavior baseline, and the seven platform columns all target that same baseline.
+
+The rollout waves W1–W4 progressively bring every platform to this Linux baseline: P0
+foundations → P1 basic playback → P2 core experience → P3 advanced features → P4 release
+maturity. Lower current statuses are progress gaps to close, not different target scopes.
+
+Only the **owner-approved mobile exemption list** in "Mobile exemptions" below — GLSL shader
+stack / mpv-only filters, yt-dlp stream resolution, ffmpeg CLI-dependent export/contact
+sheets/subtitle burn-in/embedded transcript extraction, plus the documented rules for
+desktop-only integrations mapping to platform equivalents and sandbox directory injection — is
+exempted. Each exemption must degrade gracefully through capability negotiation
+(disable/hide/explain, never crash or silently fail). Everything else, including all non-exempt
+P3 features, must be implemented to match the Linux baseline on every platform. Capability
+negotiation exists for staged rollout and platform differences, not as a permanent excuse to
+omit non-exempt features. Statuses stay conservative.
+
 ## Platforms and ownership
 
 The matrix has seven columns, stated explicitly:
@@ -38,8 +60,9 @@ them are Keel-owned; shared CI/quality gates/shared docs are Beacon-owned. See
   history/playlists, themes/locale, background audio/mini player, media session/system integration
   (MPRIS/SMTC/Now Playing/AVSession).
 - **P3 Feature parity**: advanced subtitle tools, audio engine (EQ/crossfade/gapless/ReplayGain),
-  shaders/HDR/tone mapping, crop/rotate/deinterlace, thumbnails, danmaku, export, profiles. Mobile
-  may mark unsupported via capability flags with documented carve-outs.
+  shaders/HDR/tone mapping, crop/rotate/deinterlace, thumbnails, danmaku, export, profiles. Only
+  items in the owner-approved mobile exemption list may be marked unsupported via capability
+  flags; every other P3 feature must match the Linux baseline on every platform.
 - **P4 Release maturity**: packaging/signing/store workflows, docs, verification checklists.
 
 ## Rollout waves
@@ -48,8 +71,9 @@ them are Keel-owned; shared CI/quality gates/shared docs are Beacon-owned. See
 - **W1**: P0 compile foundations and desktop P4 skeletons (plus the shared capability model).
 - **W2**: P1 basic playback closed loop on every platform.
 - **W3**: P2 core experience on every platform.
-- **W4**: P3 advanced features and P4 release maturity. Mobile work is capability-gated and mobile
-  store distribution is owner-gated.
+- **W4**: P3 advanced features and P4 release maturity. Waves W1–W4 progressively bring every
+  platform to the Linux baseline; mobile work is capability-gated only for staged rollout and the
+  owner-approved exemptions, and mobile store distribution is owner-gated.
 
 ## Status legend
 
@@ -59,7 +83,7 @@ them are Keel-owned; shared CI/quality gates/shared docs are Beacon-owned. See
 | **Partial** | Some work is merged, or the cell is only compile/CI-verified with missing platform pieces. |
 | **In progress** | W1 work is assigned and not merged. |
 | **Planned** | Not started. |
-| **Exempt** | Owner-approved mobile carve-out with graceful degradation through capability negotiation. |
+| **Exempt** | Owner-approved mobile exemption from the list below, with graceful degradation through capability negotiation. |
 | **Unverified** | Implemented via the shared or platform code on `main` and compiled/tested at CI level where available, but not validated on target device hardware. |
 
 Windows and macOS reuse shared `lumina-ui` and `lumina-backend-mpv`; their features compile in
@@ -148,26 +172,26 @@ Mobile exemptions).
 
 ### P3 — Feature parity
 
-| Feature group | Linux | Windows | macOS | Android (phone/tablet) | iOS/iPadOS | HarmonyOS phone/tablet | HarmonyOS PC (2-in-1) |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| Advanced subtitle tools | Done | Unverified | Unverified | Planned | Planned | Planned | Planned |
-| Audio engine (EQ/crossfade/gapless/ReplayGain/channel mix) | Done | Unverified | Unverified | Planned | Planned | Planned | Planned |
-| Video transforms / crop / rotate / deinterlace | Done | Unverified | Unverified | Planned | Planned | Planned | Planned |
-| HDR / tone mapping / color | Done | Unverified | Partial | Planned | Planned | Planned | Planned |
-| GLSL shaders / mpv-only filters | Done | Unverified | Unverified | Exempt | Exempt | Exempt | Exempt |
-| Seek thumbnails | Done | Unverified | Unverified | Planned | Planned | Planned | Planned |
-| Danmaku | Done | Unverified | Unverified | Planned | Planned | Planned | Planned |
-| yt-dlp stream resolution | Done | Unverified | Unverified | Exempt | Exempt | Exempt | Exempt |
-| ffmpeg export / contact sheets / subtitle burn-in / embedded transcript extraction | Done | Unverified | Unverified | Exempt | Exempt | Exempt | Exempt |
-| Playback profiles / smart chapter skip / bookmarks | Done | Unverified | Unverified | Planned | Planned | Planned | Planned |
-| Sleep timer / watch stats / continue watching | Done | Unverified | Unverified | Planned | Planned | Planned | Planned |
+| Feature group | Linux | Windows | macOS | Android (phone/tablet) | iOS/iPadOS | HarmonyOS phone/tablet | HarmonyOS PC (2-in-1) | Exemption reason |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| Advanced subtitle tools | Done | Unverified | Unverified | Planned | Planned | Planned | Planned | — |
+| Audio engine (EQ/crossfade/gapless/ReplayGain/channel mix) | Done | Unverified | Unverified | Planned | Planned | Planned | Planned | — |
+| Video transforms / crop / rotate / deinterlace | Done | Unverified | Unverified | Planned | Planned | Planned | Planned | — |
+| HDR / tone mapping / color | Done | Unverified | Partial | Planned | Planned | Planned | Planned | — |
+| GLSL shaders / mpv-only filters | Done | Unverified | Unverified | Exempt | Exempt | Exempt | Exempt | mpv/GLSL filter graph not available on mobile backends (owner-approved carve-out) |
+| Seek thumbnails | Done | Unverified | Unverified | Planned | Planned | Planned | Planned | — |
+| Danmaku | Done | Unverified | Unverified | Planned | Planned | Planned | Planned | — |
+| yt-dlp stream resolution | Done | Unverified | Unverified | Exempt | Exempt | Exempt | Exempt | external yt-dlp CLI unavailable in mobile sandbox; direct HTTP/HTTPS/HLS still required |
+| ffmpeg export / contact sheets / subtitle burn-in / embedded transcript extraction | Done | Unverified | Unverified | Exempt | Exempt | Exempt | Exempt | external ffmpeg CLI unavailable in mobile sandbox |
+| Playback profiles / smart chapter skip / bookmarks | Done | Unverified | Unverified | Planned | Planned | Planned | Planned | — |
+| Sleep timer / watch stats / continue watching | Done | Unverified | Unverified | Planned | Planned | Planned | Planned | — |
 
 Notes: macOS v1 video baseline is SDR BGRA8 with the shared software renderer plus
 VideoToolbox-copy; HDR/10-bit and the GPU renderer are deferred, so HDR/tone mapping/color is
 `Partial`. HarmonyOS `AvPlayerBackend` accepts unsupported cosmetic commands as degraded no-ops
 with one warning per command kind and returns errors for hard-unsupported track/chapter commands;
-non-exempt P3 mobile features are planned and capability-gated. Mobile carve-outs are listed
-below.
+non-exempt P3 mobile features are planned and capability-gated. The owner-approved mobile
+exemptions and their reasons are listed below.
 
 ### P4 — Release maturity
 
@@ -189,17 +213,23 @@ approval (Phase 1 mobile CI is compile-only when added).
 
 ## Mobile exemptions (owner-approved 2026-12-18)
 
-Mobile platforms must mark the following as unsupported through capability flags with graceful
-degradation instead of attempting desktop-only implementations:
+This is the **only owner-approved exemption list**; no exemptions may be added silently, and
+changing it requires owner approval. Mobile platforms must mark only the following as
+unsupported through capability flags with graceful degradation — disable or hide the affected
+control, or explain it through capability negotiation, and never crash or silently fail —
+instead of attempting desktop-only implementations:
 
 - **GLSL shader stack / mpv-only filters**: debanding, motion interpolation and libmpv filter
-  graphs (`@lumina_*` filters, shader stacks, mpv-only options).
-- **yt-dlp stream resolution**: playlist/stream resolution through yt-dlp. Direct
-  HTTP/HTTPS/HLS playback must still work without yt-dlp.
+  graphs (`@lumina_*` filters, shader stacks, mpv-only options). Reason: mpv/GLSL filter graph
+  not available on mobile backends (owner-approved carve-out).
+- **yt-dlp stream resolution**: playlist/stream resolution through yt-dlp. Reason: external
+  yt-dlp CLI unavailable in mobile sandbox; direct HTTP/HTTPS/HLS playback must still work
+  without yt-dlp.
 - **ffmpeg CLI-dependent features**: clip/GIF/WebP export, contact sheets, subtitle burn-in and
-  embedded transcript extraction.
+  embedded transcript extraction. Reason: external ffmpeg CLI unavailable in mobile sandbox.
 
-Additional rules:
+Additional rules (part of the approved exemption rules, not a license to add further
+exemptions):
 
 - Desktop-only integrations map to platform equivalents rather than literal parity: MPRIS, SMTC,
   tray/menu-bar, EWMH pin and Unix IPC map to AVSession, Now Playing/MediaSession/notification
@@ -209,8 +239,9 @@ Additional rules:
   core overrides; hosts supply sandbox paths).
 - Exemptions must disable or hide the affected control, or explain it through capability
   negotiation; they must never crash or silently fail. Mobile must still meet the P1/P2 core
-  experience.
-- Platform docs own per-platform verification details and any additional documented carve-outs.
+  experience and all non-exempt P3 features to the Linux baseline.
+- Platform docs own per-platform verification details; they cannot add exemptions beyond this
+  owner-approved list.
 
 ## Capability negotiation
 
