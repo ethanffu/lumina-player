@@ -27,11 +27,11 @@ Apply instructions in descending order of priority.
 - Report to Helm by Orca mail with: status, branches/worktrees, PR link, files touched, exact
   verification evidence, verified vs unverified (non-Linux platforms may only be CI/static
   verified), risks/open questions.
-- Worker capacity is one team-wide total active-worker cap derived from host theoretical capacity
-  (currently 7 slots on the i5-11400H host: 6 cores/12 threads, 15.6 GB RAM), with no per-bot cap.
-  Helm runs a 15-minute patrol, dynamically allocates worker slots by workload, and notifies each
-  bot of its allocation in the handoff. Stay within the current allocation, and ask Helm for more
-  slots when backlog grows.
+- Worker capacity is one team-wide total active-worker cap of 12 derived from host theoretical
+  capacity (i5-11400H: 6 cores/12 threads, 15.6 GB RAM; min(12 logical threads, floor(15.6 GB /
+  1 GB)) = 12), with no per-bot cap. Helm runs a 15-minute patrol, dynamically allocates worker
+  slots by workload, and notifies each bot of its allocation in the handoff. Stay within the
+  current allocation, and ask Helm for more slots when backlog grows.
 
 ## Project Context
 
