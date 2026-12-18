@@ -10,8 +10,9 @@
 //! [`IpcRequest`] to a handler (the app injects `PlatformCommand::OpenPaths`
 //! into the UI loop). Secondary invocations connect, forward their paths and
 //! exit immediately, so opening a video from a file manager reuses the
-//! existing window. Non-Unix targets compile with protocol types and
-//! no-integration stubs until their native transport is wired in.
+//! existing window. On Windows the transport is the named-pipe implementation
+//! in `crate::windows::ipc`, re-exported here; remaining non-Unix targets
+//! compile with protocol types and no-integration stubs.
 
 #[cfg(unix)]
 use std::ffi::OsString;
@@ -675,14 +676,14 @@ mod protocol_tests {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, target_os = "windows")))]
 mod stub {
     use super::{IpcError, IpcRequest};
 
     /// Primary-instance IPC listener.
     ///
-    /// Non-Unix targets have no transport yet; binding always fails so the
-    /// application continues without single-instance forwarding.
+    /// Non-Unix, non-Windows targets have no transport yet; binding always
+    /// fails so the application continues without single-instance forwarding.
     #[allow(dead_code)]
     pub struct IpcServer {
         _private: (),
@@ -720,8 +721,11 @@ mod stub {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, target_os = "windows")))]
 pub use stub::{IpcServer, is_running, send_request};
+
+#[cfg(target_os = "windows")]
+pub use crate::windows::ipc::{IpcServer, is_running, send_request};
 
 #[cfg(all(test, unix))]
 mod tests {
