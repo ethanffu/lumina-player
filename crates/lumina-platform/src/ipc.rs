@@ -1073,11 +1073,52 @@ mod tests {
 
         let mut stream = UnixStream::connect(&path).unwrap();
         let oversized = vec![b'a'; MAX_IPC_LINE_BYTES + 256];
-        stream.write_all(&oversized).unwrap();
+        // The server stops reading at the 64 KiB bound, writes its rejection,
+        // and closes while the client may still be writing the trailing bytes.
+        // On macOS the smaller socket buffer can surface that expected close
+        // before `write_all` finishes as EPIPE(32), ECONNRESET(54) or
+        // ENOTCONN(57) (BrokenPipe/ConnectionReset/NotConnected); a close can
+        // also surface as ConnectionAborted. Treat all of them as the expected
+        // early close, since which one wins the race is timing-dependent.
+        let closed_during_write = match stream.write_all(&oversized) {
+            Ok(()) => false,
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::BrokenPipe
+                        | io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::NotConnected
+                        | io::ErrorKind::ConnectionAborted
+                ) =>
+            {
+                true
+            }
+            Err(err) => panic!("unexpected write error: {err}"),
+        };
         let mut reply = String::new();
-        BufReader::new(stream).read_line(&mut reply).unwrap();
-        assert!(reply.starts_with("ERR "), "unexpected reply: {reply:?}");
-        assert!(reply.contains("too long"), "unexpected reply: {reply:?}");
+        let read_result = BufReader::new(stream).read_line(&mut reply);
+        match read_result {
+            Ok(_) => {
+                assert!(reply.starts_with("ERR "), "unexpected reply: {reply:?}");
+                assert!(reply.contains("too long"), "unexpected reply: {reply:?}");
+            }
+            // If the close has already raced the write, the client may also
+            // observe the connection reset/close instead of the queued reply.
+            Err(err)
+                if closed_during_write
+                    && matches!(
+                        err.kind(),
+                        io::ErrorKind::BrokenPipe
+                            | io::ErrorKind::ConnectionReset
+                            | io::ErrorKind::NotConnected
+                            | io::ErrorKind::ConnectionAborted
+                    ) =>
+            {
+                // The server closed before the reply could be read; the
+                // assertion below still verifies the handler was not invoked.
+            }
+            Err(err) => panic!("unexpected read error: {err}"),
+        }
         assert!(!called.load(Ordering::SeqCst));
     }
 
