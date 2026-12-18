@@ -7,3 +7,5 @@
 
 pub mod ipc;
 pub mod ipc_logic;
+pub mod watcher;
+pub mod watcher_logic;
