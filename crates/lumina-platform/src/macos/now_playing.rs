@@ -661,4 +661,79 @@ mod tests {
         );
         assert_eq!(position_secs_to_micros(1e20), Some(i64::MAX));
     }
+
+    #[test]
+    fn publisher_republishes_on_track_identity_change_with_identical_text() {
+        let mut publisher = NowPlayingPublisher::new();
+        let first = state(PlaybackState::Playing, 11, 0.0, 1.0);
+        assert_eq!(publisher.decide(&first, 0), NowPlayingAction::Publish);
+
+        // CUE tracks can share the same backing file and title, so identity is
+        // the only thing distinguishing them.
+        let mut next_cue_track = first.clone();
+        next_cue_track.track_id = 12;
+        assert_eq!(
+            publisher.decide(&next_cue_track, 100),
+            NowPlayingAction::Publish
+        );
+        assert_eq!(
+            publisher.published_state().map(|state| state.track_id),
+            Some(12)
+        );
+    }
+
+    #[test]
+    fn publisher_treats_large_paused_seek_as_jump_and_quiet_small_drift() {
+        let mut publisher = NowPlayingPublisher::new();
+        let paused = state(PlaybackState::Paused, 3, 10.0, 1.0);
+        assert_eq!(publisher.decide(&paused, 0), NowPlayingAction::Publish);
+
+        let mut small_drift = paused.clone();
+        small_drift.position_ms = 10_500;
+        assert_eq!(publisher.decide(&small_drift, 500), NowPlayingAction::None);
+
+        let mut large_seek = paused.clone();
+        large_seek.position_ms = 13_000;
+        assert_eq!(
+            publisher.decide(&large_seek, 600),
+            NowPlayingAction::Publish
+        );
+
+        let mut quiet_after_seek = large_seek.clone();
+        quiet_after_seek.position_ms = 13_500;
+        assert_eq!(
+            publisher.decide(&quiet_after_seek, 700),
+            NowPlayingAction::None
+        );
+    }
+
+    #[test]
+    fn playback_state_predicates_and_same_track_ignore_timing() {
+        for (state, is_playing, is_active, should_clear) in [
+            (PlaybackState::Idle, false, false, true),
+            (PlaybackState::Loading, false, false, false),
+            (PlaybackState::Playing, true, true, false),
+            (PlaybackState::Paused, false, true, false),
+            (PlaybackState::Stopped, false, false, true),
+        ] {
+            assert_eq!(state.is_playing(), is_playing);
+            assert_eq!(state.is_active(), is_active);
+            assert_eq!(state.should_clear(), should_clear);
+        }
+
+        let playing = state(PlaybackState::Playing, 4, 1.0, 1.0);
+        let mut moved = playing.clone();
+        moved.position_ms = 90_000;
+        moved.playback_rate = 2.0;
+        moved.state = PlaybackState::Paused;
+        assert!(playing.same_track(&moved));
+
+        let mut changed_duration = playing.clone();
+        changed_duration.duration_ms += 1;
+        assert!(!playing.same_track(&changed_duration));
+
+        let mut changed_album = playing.clone();
+        changed_album.album = Some("Other Album".into());
+        assert!(!playing.same_track(&changed_album));
+    }
 }

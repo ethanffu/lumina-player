@@ -1,16 +1,17 @@
 # macOS packaging skeleton
 
-Status: Item 116 macOS P1 acceptance and bundle-id refresh (2026-12-18, base
-`main` `4143662`; includes the Item 104 / PR #71 packaging and unsigned release
-skeleton). These files define the `.app` metadata/layout, DMG build, Homebrew
-cask preparation, static validation and the unsigned
-`.github/workflows/release-macos.yml` skeleton. Nothing here signs, notarizes,
-creates a GitHub Release, holds secrets, pushes a release tag or publishes a
-Homebrew cask/tap; those stages are owner-deferred. No real Mac is available, so
-macOS-only runtime behavior (launch, DMG mount, signing, notarization,
-Gatekeeper and the P1 manual acceptance runbook) remains **UNVERIFIED**. See
-[`docs/MACOS.md`](../../docs/MACOS.md) for the architecture, integration plan,
-verification levels, P1 acceptance matrix/runbook and approval gates.
+Status: Item 127 macOS P2 acceptance refresh (2026-12-18, base `main` `d7af6df`;
+retains the Item 116 P1 acceptance/bundle-id refresh and the Item 104 / PR #71
+packaging and unsigned release skeleton). These files define the `.app`
+metadata/layout, DMG build, Homebrew cask preparation, static validation and
+the unsigned `.github/workflows/release-macos.yml` skeleton. Nothing here
+signs, notarizes, creates a GitHub Release, holds secrets, pushes a release tag
+or publishes a Homebrew cask/tap; those stages are owner-deferred. No real Mac
+is available, so macOS-only runtime behavior (launch, DMG mount, signing,
+notarization, Gatekeeper and the P1/P2 manual acceptance runbooks) remains
+**UNVERIFIED**. See [`docs/MACOS.md`](../../docs/MACOS.md) for the architecture,
+integration plan, verification levels, P1/P2 acceptance matrices/runbooks and
+approval gates.
 
 ## Layout
 
@@ -195,7 +196,10 @@ unsigned workflow. It checks:
   id in `Info.plist`, the cask template and `build-app.sh`;
 - lowercase macOS bundle id recorded in `docs/MACOS.md` and this README, plus
   `docs/MACOS.md` P1 acceptance matrix/runbook markers for all `P1-1`..`P1-6`
-  rows/sections with `Expected result` and `Evidence` entries (Item 116);
+  rows/sections with `Expected result` and `Evidence` entries (Item 116) and
+  P2 acceptance matrix/runbook markers for all `P2-1`..`P2-6` rows/sections
+  with `Expected result`/`Evidence` entries and `UNVERIFIED` runtime wording
+  plus the P2 evidence log (Item 127);
 - `.github/workflows/release-macos.yml` existence, full-SHA action pins (regex),
   no `${{ secrets.* }}` expressions, local referenced paths exist and optional
   PyYAML parse when installed;
@@ -203,16 +207,20 @@ unsigned workflow. It checks:
   temp directory with layout + rendered `Info.plist` value assertions, and
   cleanup of temporary files.
 
-Local validation on Linux for this Item 116 refresh passed `validate-static.sh`
-(`bash -n`, Python plistlib assertions, lowercase bundle-id/cask/documentation
-and P1 acceptance-matrix consistency checks, workflow SHA-pin/secret/reference
-checks and YAML parse via PyYAML, dummy bundle assembly, cask rendering checks)
-and `git diff --check`. `plutil -lint`, `lipo`, `hdiutil`, `ditto`, `codesign`
+Local validation on Linux for this Item 127 refresh passed
+`packaging/macos/validate-static.sh` (`bash -n`, Python plistlib assertions,
+lowercase bundle-id/cask/documentation, P1/P2 acceptance-matrix consistency
+and P2 UNVERIFIED/evidence-log checks, workflow SHA-pin/secret/reference checks
+and YAML parse via PyYAML, dummy bundle assembly, cask rendering checks),
+`cargo fmt --all -- --check`, `cargo test -p lumina-platform --locked`
+(128 lib unit tests including the 44 pure macOS module tests, with 3 new Now
+Playing publisher edge-case tests; integration tests and doc-tests all
+passing) and `git diff --check`. `plutil -lint`, `lipo`, `hdiutil`, `ditto`, `codesign`
 and `ruby -c` are macOS/host-tool dependent: `plutil`/`lipo`/`hdiutil`/`ditto`
 paths run only on macOS (CI/real Mac), and Ruby is absent locally so rendered
 cask syntax is **unverified** here (will be checked on macOS runner if Ruby
-exists). The P1 runtime runbook in `docs/MACOS.md` is manual-only on real Mac
-hardware and remains **UNVERIFIED**.
+exists). The P1/P2 runtime runbooks in `docs/MACOS.md` are manual-only on real
+Mac hardware and remain **UNVERIFIED**.
 
 macOS-only and unverified: real bundle launch, `.icns` rendering, code signing,
 notarization, stapling, Gatekeeper, `hdiutil` DMG creation/mount, workflow
@@ -255,4 +263,5 @@ The following remain deferred and are not done in this skeleton:
   `directories` crate paths on macOS.
 
 See [`docs/MACOS.md`](../../docs/MACOS.md) for the full integration plan,
-ownership matrix, verification levels and proposed P0–P4 slices.
+ownership matrix, verification levels, P1/P2 acceptance matrices/runbooks and
+proposed P0–P4 slices.

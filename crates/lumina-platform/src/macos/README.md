@@ -195,7 +195,7 @@ rm -rf "$tmp_dir"
 ```
 
 On Linux the `#[cfg(target_os = "macos")]` native modules are skipped by this
-harness, so it exercises the 41 pure-module tests with no `objc2` deps.
+harness, so it exercises the 44 pure-module tests with no `objc2` deps.
 
 Formatting check:
 
@@ -670,7 +670,7 @@ Request extending the existing `macos` job on `macos-15` beyond
 
 Use `#[cfg(any(target_os = "macos", test))] pub mod macos;` in
 `crates/lumina-platform/src/lib.rs` so Linux `cargo test -p lumina-platform`
-executes all 41 inline pure-module tests while non-macOS non-test libraries omit
+executes all 44 inline pure-module tests while non-macOS non-test libraries omit
 the module. If Compass adds integration tests under
 `crates/lumina-platform/tests/macos_pure.rs`, use unconditional
 `pub mod macos;` (the pure modules are `std`-only and also compile on Windows
