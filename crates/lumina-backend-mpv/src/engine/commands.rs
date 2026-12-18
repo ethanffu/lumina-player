@@ -17,7 +17,7 @@ use super::filters::{
     interpolation_video_sync, take_screenshot,
 };
 use super::{
-    EngineState, EventHub, Renderer, RendererKind, detect_subtitle_font, set_buffering,
+    EngineState, EventHub, RenderHandle, RendererKind, detect_subtitle_font, set_buffering,
     sync_audio_analysis,
 };
 use crate::frame::FrameExchange;
@@ -80,7 +80,7 @@ pub(super) fn report_command_result(
 
 pub(super) fn handle_command(
     mpv: &Mpv,
-    renderer: &mut Renderer<'_>,
+    renderer: &RenderHandle,
     state: &mut EngineState,
     command: PlaybackCommand,
     event_hub: &EventHub<PlaybackEvent>,
@@ -99,6 +99,7 @@ pub(super) fn handle_command(
         } => {
             // Fence stale events and drop any stale rendered frame from the
             // previous file before starting the new load.
+            renderer.set_media_ready(false);
             renderer.discard_pending();
             frames.clear();
             state.awaiting_start_entry_id = None;
@@ -245,6 +246,7 @@ pub(super) fn handle_command(
         PlaybackCommand::Stop => {
             let was_loaded = state.media_loaded;
             report_command_result("stop", mpv.command("stop", &[]), event_hub);
+            renderer.set_media_ready(false);
             renderer.discard_pending();
             frames.clear();
             // --- Audio Visuals, Tags & Groups ---
@@ -618,9 +620,10 @@ pub(super) fn handle_command(
                 event_hub,
             );
             apply_flip_filters(mpv, transform, event_hub);
-            if state.media_loaded && state.has_video {
-                state.force_redraw = true;
-            }
+            // Do not force a synchronous redraw: filter/property changes make
+            // mpv issue a refresh seek and emit an update frame once the new
+            // video chain is ready. Rendering in between can present a blank
+            // frame while mpv is reconfiguring the VO.
         }
         PlaybackCommand::SetVideoAdjustments(adjustments) => {
             let adjustments = adjustments.clamped();
@@ -813,9 +816,8 @@ pub(super) fn handle_command(
                 // property applied after the vf chain.
                 apply_software_rotate_filter(mpv, state.video_transform.rotation, event_hub);
             }
-            if state.media_loaded && state.has_video {
-                state.force_redraw = true;
-            }
+            // Let mpv's refresh seek drive the next frame instead of forcing a
+            // redraw that could render a stale or blank frame mid-reconfigure.
         }
     }
 }

@@ -1,7 +1,12 @@
-//! Dedicated libmpv engine thread.
+//! Dedicated libmpv engine threads.
 //!
-//! Owns the `Mpv` instance, the renderer (headless EGL/OpenGL with PBO
-//! readback, or the software fallback) and all event/property plumbing. The
+//! The engine thread owns the `Mpv` instance and all command/event/property
+//! plumbing, while a separate render thread owns the renderer (headless
+//! EGL/OpenGL with PBO readback, or the software fallback). Keeping rendering
+//! off the thread that issues blocking libmpv commands and property queries is
+//! required by the libmpv render API: the VO waits on the render thread for
+//! each frame and only times out after 200 ms, so a pending frame must be
+//! rendered before a synchronous core API call can stall or drop it. The
 //! public [`MpvBackend`] handle only sends commands through a channel and
 //! receives [`PlaybackEvent`]s / frame notifications through broadcast hubs.
 
@@ -12,14 +17,14 @@ mod filters;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::CString;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, Sender, TryRecvError, bounded, unbounded};
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TryRecvError, bounded, unbounded};
 use libmpv2::{Format, Mpv, MpvInitializer};
 use libmpv2_sys as sys;
 use lumina_core::{
@@ -1090,13 +1095,112 @@ fn compute_engine_timeout(
     }
 }
 
+/// Events consumed by the dedicated render thread.
+///
+/// The render thread is the only thread that calls the libmpv render API, so
+/// video frames keep flowing even while the engine thread is blocked in a
+/// synchronous command or property query.
+enum RenderEvent {
+    Wake,
+    RequestRedraw,
+    Resize {
+        width: u32,
+        height: u32,
+        reply: Sender<Result<(), String>>,
+    },
+    DiscardPending {
+        reply: Sender<()>,
+    },
+    CaptureFrame {
+        reply: Sender<Result<(), String>>,
+    },
+    Shutdown,
+}
+
+/// Handle used by the engine thread to drive the renderer thread.
+pub(super) struct RenderHandle {
+    kind: RendererKind,
+    event_tx: Sender<RenderEvent>,
+    media_ready: Arc<AtomicBool>,
+    thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl RenderHandle {
+    fn kind(&self) -> RendererKind {
+        self.kind
+    }
+
+    fn set_media_ready(&self, ready: bool) {
+        if self.media_ready.swap(ready, Ordering::SeqCst) != ready {
+            let _ = self.event_tx.send(RenderEvent::Wake);
+        }
+    }
+
+    fn request_redraw(&self) {
+        let _ = self.event_tx.send(RenderEvent::RequestRedraw);
+    }
+
+    fn resize(&self, width: u32, height: u32) -> Result<(), String> {
+        let (reply, reply_rx) = bounded(1);
+        if self
+            .event_tx
+            .send(RenderEvent::Resize {
+                width,
+                height,
+                reply,
+            })
+            .is_err()
+        {
+            return Err("render thread is not running".to_string());
+        }
+        reply_rx
+            .recv()
+            .unwrap_or_else(|_| Err("render thread is not running".to_string()))
+    }
+
+    fn discard_pending(&self) {
+        let (reply, reply_rx) = bounded(1);
+        if self
+            .event_tx
+            .send(RenderEvent::DiscardPending { reply })
+            .is_ok()
+        {
+            let _ = reply_rx.recv();
+        }
+    }
+
+    fn capture_frame(&self) -> Result<(), String> {
+        let (reply, reply_rx) = bounded(1);
+        self.event_tx
+            .send(RenderEvent::CaptureFrame { reply })
+            .map_err(|_| "render thread is not running".to_string())?;
+        reply_rx
+            .recv()
+            .unwrap_or_else(|_| Err("render thread is not running".to_string()))
+    }
+
+    fn shutdown(&self) {
+        let Some(handle) = self.thread.lock().take() else {
+            return;
+        };
+        let _ = self.event_tx.send(RenderEvent::Shutdown);
+        let _ = handle.join();
+    }
+}
+
+impl Drop for RenderHandle {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
 fn make_render_notifier(
     update_flag: Arc<AtomicBool>,
-    wake_tx: Sender<()>,
+    event_tx: Sender<RenderEvent>,
 ) -> impl Fn() + Send + 'static {
     move || {
         update_flag.store(true, Ordering::SeqCst);
-        let _ = wake_tx.try_send(());
+        let _ = event_tx.send(RenderEvent::Wake);
     }
 }
 
@@ -1107,7 +1211,7 @@ fn create_renderer<'a>(
     mpv: &'a Mpv,
     config: &EngineConfig,
     update_flag: Arc<AtomicBool>,
-    wake_tx: Sender<()>,
+    wake_tx: Sender<RenderEvent>,
 ) -> Result<Renderer<'a>, String> {
     let (width, height) = config.initial_viewport;
     #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
@@ -1195,6 +1299,136 @@ impl Drop for MpvWakeupGuard {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn render_thread(
+    mpv: Arc<Mpv>,
+    config: EngineConfig,
+    frames: FrameExchange,
+    frame_hub: EventHub<u64>,
+    event_hub: EventHub<PlaybackEvent>,
+    update_flag: Arc<AtomicBool>,
+    event_tx: Sender<RenderEvent>,
+    event_rx: Receiver<RenderEvent>,
+    media_ready: Arc<AtomicBool>,
+    ready_tx: Sender<Result<RendererKind, String>>,
+) {
+    let mut renderer = match create_renderer(&mpv, &config, update_flag.clone(), event_tx) {
+        Ok(renderer) => renderer,
+        Err(message) => {
+            let _ = ready_tx.send(Err(message));
+            return;
+        }
+    };
+    let renderer_kind = renderer.kind();
+    if ready_tx.send(Ok(renderer_kind)).is_err() {
+        return;
+    }
+    drop(ready_tx);
+    let mut notify_frame = |generation: u64| {
+        tracing::debug!(generation, "frame published");
+        frame_hub.publish(&generation);
+    };
+    let mut queue: VecDeque<RenderEvent> = VecDeque::new();
+    let mut pending_since: Option<Instant> = None;
+    let mut pending_frame_update = false;
+    let mut force_redraw = false;
+
+    'render: loop {
+        while let Ok(event) = event_rx.try_recv() {
+            queue.push_back(event);
+        }
+        while let Some(event) = queue.pop_front() {
+            match event {
+                RenderEvent::Wake => {}
+                RenderEvent::RequestRedraw => {
+                    force_redraw = true;
+                }
+                RenderEvent::Resize {
+                    width,
+                    height,
+                    reply,
+                } => {
+                    let result = renderer.resize(width, height);
+                    if result.is_ok() {
+                        force_redraw = true;
+                    }
+                    let _ = reply.send(result);
+                }
+                RenderEvent::DiscardPending { reply } => {
+                    renderer.discard_pending();
+                    pending_frame_update = false;
+                    force_redraw = false;
+                    pending_since = None;
+                    let _ = reply.send(());
+                }
+                RenderEvent::CaptureFrame { reply } => {
+                    let mut ignore_notify = |_generation: u64| {};
+                    let result = renderer
+                        .render(&frames, &mut ignore_notify)
+                        .and_then(|_| renderer.flush_pending(&frames, &mut ignore_notify));
+                    let _ = reply.send(result);
+                }
+                RenderEvent::Shutdown => break 'render,
+            }
+        }
+
+        if update_flag.swap(false, Ordering::SeqCst) {
+            let update_flags = renderer.update();
+            tracing::debug!(update_flags, "renderer update flags");
+            if update_flags & u64::from(sys::mpv_render_update_flag_MPV_RENDER_UPDATE_FRAME) != 0 {
+                pending_frame_update = true;
+            }
+        }
+        if media_ready.load(Ordering::SeqCst) {
+            if pending_frame_update || force_redraw {
+                pending_frame_update = false;
+                tracing::debug!(force_redraw, "rendering frame");
+                force_redraw = false;
+                if let Err(err) = renderer.render(&frames, &mut notify_frame) {
+                    tracing::warn!(%err, "frame render failed");
+                    event_hub.publish(&PlaybackEvent::Warning(format!("render error: {err}")));
+                }
+                pending_since = if renderer.has_pending() {
+                    Some(Instant::now())
+                } else {
+                    None
+                };
+            }
+        } else {
+            pending_frame_update = false;
+            force_redraw = false;
+        }
+
+        if renderer.has_pending() {
+            let since = *pending_since.get_or_insert_with(Instant::now);
+            if since.elapsed() >= PBO_FLUSH_TIMEOUT {
+                pending_since = None;
+                if let Err(err) = renderer.flush_pending(&frames, &mut notify_frame) {
+                    tracing::warn!(%err, "PBO flush failed");
+                }
+            }
+        } else {
+            pending_since = None;
+        }
+
+        let timeout = compute_engine_timeout(
+            force_redraw,
+            &update_flag,
+            renderer.has_pending(),
+            pending_since,
+        );
+        if timeout.is_zero() {
+            continue;
+        }
+        match event_rx.recv_timeout(timeout) {
+            Ok(event) => queue.push_back(event),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break 'render,
+        }
+    }
+    tracing::debug!("render thread shutting down");
+}
+
 fn engine_thread(
     config: EngineConfig,
     command_rx: Receiver<EngineMessage>,
@@ -1225,7 +1459,7 @@ fn engine_thread(
         }
     };
 
-    // Wake the engine loop from both mpv events and render update callbacks.
+    // Wake the engine loop from mpv events.
     let (wake_tx, wake_rx) = bounded::<()>(1);
     {
         let wake_tx = wake_tx.clone();
@@ -1233,6 +1467,7 @@ fn engine_thread(
             let _ = wake_tx.try_send(());
         });
     }
+    let mpv = Arc::new(mpv);
     let wakeup_guard = MpvWakeupGuard {
         ctx: mpv.ctx.as_ptr(),
     };
@@ -1267,14 +1502,59 @@ fn engine_thread(
     }
 
     let update_flag = Arc::new(AtomicBool::new(false));
-    let mut renderer = match create_renderer(&mpv, &config, update_flag.clone(), wake_tx.clone()) {
-        Ok(renderer) => renderer,
-        Err(message) => {
-            let _ = ready_tx.send(Err(message));
+    let (render_tx, render_rx) = unbounded::<RenderEvent>();
+    let media_ready = Arc::new(AtomicBool::new(false));
+    let (render_ready_tx, render_ready_rx) = bounded::<Result<RendererKind, String>>(1);
+    let render_mpv = mpv.clone();
+    let render_config = config.clone();
+    let render_frames = frames.clone();
+    let render_frame_hub = frame_hub.clone();
+    let render_event_hub = event_hub.clone();
+    let render_update_flag = update_flag.clone();
+    let render_event_tx = render_tx.clone();
+    let render_media_ready = media_ready.clone();
+    let render_thread_handle = match thread::Builder::new()
+        .name("lumina-mpv-render".to_string())
+        .spawn(move || {
+            render_thread(
+                render_mpv,
+                render_config,
+                render_frames,
+                render_frame_hub,
+                render_event_hub,
+                render_update_flag,
+                render_event_tx,
+                render_rx,
+                render_media_ready,
+                render_ready_tx,
+            );
+        }) {
+        Ok(handle) => handle,
+        Err(err) => {
+            let _ = ready_tx.send(Err(format!("failed to spawn render thread: {err}")));
+            drop(wakeup_guard);
             return;
         }
     };
-    let renderer_kind = renderer.kind();
+    let renderer_kind = match render_ready_rx.recv() {
+        Ok(Ok(kind)) => kind,
+        Ok(Err(message)) => {
+            let _ = ready_tx.send(Err(message));
+            let _ = render_thread_handle.join();
+            return;
+        }
+        Err(_) => {
+            let _ = ready_tx.send(Err("render thread exited during startup".to_string()));
+            let _ = render_thread_handle.join();
+            return;
+        }
+    };
+    let renderer = RenderHandle {
+        kind: renderer_kind,
+        event_tx: render_tx,
+        media_ready,
+        thread: Mutex::new(Some(render_thread_handle)),
+    };
     tracing::info!(
         renderer = renderer_kind.label(),
         "libmpv engine started (mpv {})",
@@ -1283,7 +1563,7 @@ fn engine_thread(
     );
     if ready_tx.send(Ok(renderer_kind)).is_err() {
         // Caller disappeared during startup.
-        drop(renderer);
+        renderer.shutdown();
         return;
     }
     drop(ready_tx);
@@ -1313,19 +1593,6 @@ fn engine_thread(
     apply_glsl_shaders(&mpv, &initial_shaders, &event_hub);
     refresh_audio_devices(&mpv, &mut state, &event_hub, true);
 
-    let mut notify_frame = |generation: u64| {
-        tracing::debug!(generation, "frame published");
-        frame_hub.publish(&generation);
-    };
-
-    // When the currently in-flight PBO readback was issued. Flushed as soon as
-    // the grace period elapses, even if mpv wakeups keep arriving.
-    let mut pending_since: Option<Instant> = None;
-    // Set when `mpv_render_context_update()` reported that a new frame must be
-    // rendered; reset when no video file is loaded so stale requests from a
-    // previous file cannot publish a blank frame after a Load transition.
-    let mut pending_frame_update = false;
-
     'engine: loop {
         // Drain frame wake-up tokens at the start of the iteration (before
         // draining mpv events and swapping the update flag) so a render
@@ -1335,14 +1602,7 @@ fn engine_thread(
         loop {
             match command_rx.try_recv() {
                 Ok(EngineMessage::Command(command)) => {
-                    handle_command(
-                        &mpv,
-                        &mut renderer,
-                        &mut state,
-                        command,
-                        &event_hub,
-                        &frames,
-                    );
+                    handle_command(&mpv, &renderer, &mut state, command, &event_hub, &frames);
                 }
                 Ok(EngineMessage::Shutdown) | Err(TryRecvError::Disconnected) => break 'engine,
                 Err(TryRecvError::Empty) => break,
@@ -1370,55 +1630,19 @@ fn engine_thread(
                     &event_hub,
                 );
             }
-            state.force_redraw = true;
         }
 
-        // 3. Publish the in-flight PBO frame once its DMA grace period elapsed.
-        //    Checking here (and not only in the select timeout) guarantees
-        //    progress even when mpv wakeups arrive continuously.
-        if renderer.has_pending() {
-            let since = *pending_since.get_or_insert_with(Instant::now);
-            if since.elapsed() >= PBO_FLUSH_TIMEOUT {
-                pending_since = None;
-                if let Err(err) = renderer.flush_pending(&frames, &mut notify_frame) {
-                    tracing::warn!(%err, "PBO flush failed");
-                }
-            }
-        } else {
-            pending_since = None;
-        }
-
-        // 4. Render only when mpv reported a frame via
-        //    `mpv_render_context_update()` (or a command requested a redraw).
-        //    Update callbacks can also fire for configuration changes before
-        //    the first decoded frame exists; rendering then would publish a
-        //    blank frame. Nothing is uploaded or rendered while paused, idle,
-        //    or when the current media is audio-only (album-art view).
-        if update_flag.swap(false, Ordering::SeqCst) {
-            let update_flags = renderer.update();
-            tracing::debug!(update_flags, "renderer update flags");
-            if update_flags & u64::from(sys::mpv_render_update_flag_MPV_RENDER_UPDATE_FRAME) != 0 {
-                pending_frame_update = true;
-            }
-        }
-        if state.media_loaded && state.has_video && (pending_frame_update || state.force_redraw) {
-            pending_frame_update = false;
-            tracing::debug!(force_redraw = state.force_redraw, "rendering frame");
+        // 3. Synchronize render-thread gating and forward explicit redraw
+        //    requests. Frame updates from mpv are serviced directly by the
+        //    render thread so blocking libmpv calls here cannot stall a
+        //    pending frame past libmpv's VO timeout.
+        let video_ready = state.media_loaded && state.has_video;
+        renderer.set_media_ready(video_ready);
+        if video_ready && state.force_redraw {
             state.force_redraw = false;
-            if let Err(err) = renderer.render(&frames, &mut notify_frame) {
-                tracing::warn!(%err, "frame render failed");
-                event_hub.publish(&PlaybackEvent::Warning(format!("render error: {err}")));
-            }
-            pending_since = if renderer.has_pending() {
-                Some(Instant::now())
-            } else {
-                None
-            };
-        } else if !state.has_video || !state.media_loaded {
+            renderer.request_redraw();
+        } else if !video_ready {
             state.force_redraw = false;
-            // Drop frame requests that raced ahead of a load transition; mpv
-            // reports the new file's first decoded frame via a fresh update.
-            pending_frame_update = false;
         }
 
         // 5. Periodic diagnostics + track refresh.
@@ -1434,15 +1658,8 @@ fn engine_thread(
             }
         }
 
-        // 6. Sleep until an mpv event, frame update or command wakes us.
-        // A render callback that lands after the swap above keeps
-        // `update_flag` set and must not let the loop sleep.
-        let timeout = compute_engine_timeout(
-            state.force_redraw,
-            &update_flag,
-            renderer.has_pending(),
-            pending_since,
-        );
+        // 6. Sleep until an mpv event, command or periodic heartbeat wakes us.
+        let timeout = IDLE_HEARTBEAT;
         crossbeam_channel::select! {
             recv(command_rx) -> message => {
                 // Handle the received message directly: a `select!` arm that
@@ -1452,7 +1669,7 @@ fn engine_thread(
                     Ok(EngineMessage::Command(command)) => {
                         handle_command(
                             &mpv,
-                            &mut renderer,
+                            &renderer,
                             &mut state,
                             command,
                             &event_hub,
@@ -1467,9 +1684,10 @@ fn engine_thread(
     }
 
     tracing::info!("libmpv engine shutting down");
-    // Explicit teardown order: GL/mpv render context first, then unregister
-    // the wakeup callback, then destroy the mpv core.
+    // Explicit teardown order: GL/mpv render context (on the render thread)
+    // first, then unregister the wakeup callback, then destroy the mpv core.
     tracing::info!("teardown: dropping renderer");
+    renderer.shutdown();
     drop(renderer);
     drop(wakeup_guard);
     tracing::info!("teardown: renderer dropped; dropping mpv");
