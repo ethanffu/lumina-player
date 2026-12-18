@@ -1,10 +1,13 @@
-# macOS pure-Rust platform modules (P0/P1)
+# macOS platform modules (pure decision layer + native adapters)
 
 This directory contains the self-contained, pure-Rust decision/mapping layer for
-macOS platform integration. It uses only `std` (no `crate::` imports, no
-Objective-C/AppKit/IOKit/MediaPlayer FFI) so it compiles and is unit-tested on
-Linux before Compass wires native adapters and target dependencies into
-`lumina-platform`.
+macOS platform integration, plus the macOS-only native adapters that implement
+the Objective-C/AppKit/IOKit/MediaPlayer calls on top of it. The four pure
+modules use only `std` (no `crate::` imports, no Objective-C/AppKit/IOKit/
+MediaPlayer FFI) so they compile and are unit-tested on Linux. The `*_native`
+modules and their `#[cfg(target_os = "macos")]` declarations in `mod.rs` keep
+Linux/test builds free of `objc2*` dependencies; native code is compiled when
+Compass wires the target-gated macOS dependencies into `lumina-platform`.
 
 ## Module API overview
 
@@ -14,6 +17,135 @@ Linux before Compass wires native adapters and target dependencies into
 | `idle_inhibit.rs` | Idempotent `IOPMAssertion` lifecycle state machine with failure/retry handling | `IdleInhibitInput`, `IdleInhibitorState::decide` -> `IdleInhibitAction`, `on_acquire_result`, `retry`, `shutdown`, `status` |
 | `always_on_top.rs` | Idempotent `NSWindow.level` decision and shared-outcome equivalent | `WindowLevel`, `WindowAvailability`, `AlwaysOnTopState::request` -> `AlwaysOnTopDecision { action, outcome }`, `mark_apply_failed`, `window_replaced` |
 | `open_file.rs` | Ordered/deduplicated open-input normalization (paths + safe local `file://` URLs), primary/secondary routing, launch-flag rejection | `normalize_open_inputs`, `normalize_open_input`, `LaunchFlags::rejection_reason`, `route_open_inputs` -> `OpenRouteOutcome` / `OpenIntent` |
+
+| `now_playing_native.rs` (macOS only) | MediaPlayer.framework publish/clear + remote-command registration | `NowPlayingBridge`, `RemoteCommandRegistration`, `build_now_playing_info`, `publish_now_playing`, `clear_now_playing`, `artwork_from_path`, `artwork_path_for_url` |
+| `idle_inhibit_native.rs` (macOS only) | IOKit `IOPMAssertion` acquire/release around `IdleInhibitorState` | `IdleInhibitAdapter::{new, apply, retry, shutdown, status, is_active, is_failed, is_shut_down, assertion_id}`, `input_for_snapshot` |
+| `always_on_top_native.rs` (macOS only) | `NSWindow.level` apply around `AlwaysOnTopState` | `set_always_on_top`, `window_replaced`, `current_level` |
+| `../../lumina-app/src/macos.rs` (macOS only) | macOS open-URL/reopen startup hook using GPUI's `on_open_urls`/`on_reopen` | `macos::install(&gpui::Application, Sender<PlatformCommand>)`, `macos::handle_open_inputs` |
+
+## Native adapter API (macOS-only, implemented in this directory)
+
+All types below are in the `lumina_platform::macos::*_native` modules and are
+compiled only with `#[cfg(target_os = "macos")]`; the pure modules stay
+unconditional.
+
+### `now_playing_native.rs`
+
+```rust
+pub fn build_now_playing_info(
+    state: &NowPlayingState,
+    artwork: Option<&MPMediaItemArtwork>,
+) -> Retained<NSDictionary<NSString, AnyObject>>;
+pub fn publish_now_playing(state: &NowPlayingState, artwork: Option<&MPMediaItemArtwork>);
+pub fn clear_now_playing();
+pub fn artwork_from_path(path: &Path) -> Option<Retained<MPMediaItemArtwork>>;
+pub fn artwork_path_for_url(art_url: Option<&str>) -> Option<PathBuf>;
+
+pub struct RemoteCommandRegistration;
+impl RemoteCommandRegistration {
+    pub fn register(sender: Sender<PlatformCommand>) -> Self;
+    pub fn set_track_id(&self, track_id: Option<u64>);
+    pub fn unregister(&mut self);
+}
+impl Drop for RemoteCommandRegistration { /* unregister */ }
+
+pub struct NowPlayingBridge;
+impl NowPlayingBridge {
+    pub fn start(sender: Sender<PlatformCommand>) -> Self;
+    pub fn update(
+        &mut self,
+        state: &NowPlayingState,
+        artwork_path: Option<&Path>,
+        now_ms: u64,
+    ) -> NowPlayingAction;
+    pub fn set_track_id(&self, track_id: Option<u64>);
+    pub fn clear(&mut self);
+    pub fn shutdown(&mut self);
+}
+impl Drop for NowPlayingBridge { /* shutdown */ }
+```
+
+- `NowPlayingBridge::start` registers `play`, `pause`, `togglePlayPause`,
+  `nextTrack`, `previousTrack`, `changePlaybackPosition`, `skipForward` and
+  `skipBackward` on `MPRemoteCommandCenter.sharedCommandCenter()` with `RcBlock`
+  handlers; skip commands advertise preferred intervals `[10.0, 30.0]` seconds
+  and send negative offsets for backward. `changePlaybackPosition` reads the
+  shared latest track id (`Arc<Mutex<Option<u64>>>`) and maps through
+  `map_remote_command`, so it emits `SetPositionForTrackMicros` when an id is
+  known and legacy `SetPositionMicros` otherwise. Every handler sends the
+  mapped `PlatformCommand` through the caller-supplied
+  `crossbeam_channel::Sender<PlatformCommand>` and returns
+  `Success`/`CommandFailed` to MediaPlayer.
+- `update` sets the shared track id (`None` for stopped/idle), calls the pure
+  `NowPlayingPublisher::decide`, then on `Publish` reloads/caches local artwork
+  (best-effort; regular files <= 32 MiB, failures log warnings and publish
+  metadata without artwork) and writes title/artist/album/duration/elapsed/rate/
+  artwork plus `MPNowPlayingPlaybackState` to `MPNowPlayingInfoCenter.default()`.
+  On `Clear` or stopped/idle state it sets `nowPlayingInfo` to `None` and
+  playback state to `Stopped`.
+- Main-thread expectations: construction, `update`, `clear` and `shutdown` are
+  expected on the main thread (UI pump/`PlatformBridge::shutdown`/`Drop`);
+  handler blocks only lock the track-id slot and send on the thread-safe
+  channel. `shutdown`/`Drop` remove all command targets.
+
+### `idle_inhibit_native.rs`
+
+```rust
+pub const ASSERTION_TYPE_NO_DISPLAY_SLEEP: &str = "PreventUserIdleDisplaySleep";
+pub const ASSERTION_REASON: &str = "Lumina Player is playing media";
+
+pub fn input_for_snapshot(
+    status: PlaybackStatus,
+    source_loaded: bool,
+    feature_enabled: bool,
+) -> IdleInhibitInput;
+
+pub struct IdleInhibitAdapter;
+impl IdleInhibitAdapter {
+    pub const fn new() -> Self;
+    pub fn apply(&mut self, input: IdleInhibitInput) -> IdleInhibitAction;
+    pub fn retry(&mut self);
+    pub fn shutdown(&mut self);
+    pub const fn status(&self) -> IdleInhibitStatus;
+    pub const fn is_active(&self) -> bool;
+    pub const fn is_failed(&self) -> bool;
+    pub const fn is_shut_down(&self) -> bool;
+    pub const fn assertion_id(&self) -> Option<IOPMAssertionID>;
+}
+```
+
+- `apply` runs `IdleInhibitorState::decide`; on `Acquire` it calls
+  `IOPMAssertionCreateWithName` (`kIOPMAssertionLevelOn`, reason `CFString`) and
+  reports success/failure with `on_acquire_result`, storing the assertion id
+  only on success. On `Release`, `shutdown` and `Drop` it calls
+  `IOPMAssertionRelease` for any stored id and clears it. Failures are logged
+  and never abort playback. `objc2-io-kit` 0.3.2 does not export the
+  `kIOPMAssertionType*` CFString constants, so the adapter uses the documented
+  `PreventUserIdleDisplaySleep` literal (modern replacement for deprecated
+  `NoDisplaySleep`). `input_for_snapshot` maps `Playing + loaded source` ->
+  `PlayingMediaLoaded`, `Paused` -> `Paused`, other states -> `StoppedOrIdle`,
+  and `feature_enabled == false` -> `FeatureDisabled`.
+
+### `always_on_top_native.rs`
+
+```rust
+pub fn set_always_on_top<W: HasWindowHandle + HasDisplayHandle>(
+    window: &W,
+    enabled: bool,
+) -> crate::AlwaysOnTopOutcome;
+pub fn window_replaced();
+pub fn current_level() -> Option<WindowLevel>;
+```
+
+- Locks the module-level `Mutex<AlwaysOnTopState>`, rejects non-main-thread calls
+  with `Unsupported`, extracts `NSView` from `RawWindowHandle::AppKit` and its
+  `window()` (`NSWindow`), then calls the pure `request`. `SetLevel(Floating)`
+  applies `NSFloatingWindowLevel`; `SetLevel(Normal)` applies
+  `NSNormalWindowLevel`. If the read-back level differs,
+  `AlwaysOnTopState::mark_apply_failed` is called before returning
+  `Unsupported`. Missing handles/windows/non-AppKit handles return
+  `Unsupported(reason)`; `WaylandCompositorManaged` is never produced. Call
+  `window_replaced()` when GPUI recreates the `NSWindow`.
 
 ### Adapter contracts (summary)
 
@@ -62,123 +194,192 @@ rustc --edition 2021 --test "$tmp_dir/macos_platform_harness.rs" \
 rm -rf "$tmp_dir"
 ```
 
+On Linux the `#[cfg(target_os = "macos")]` native modules are skipped by this
+harness, so it exercises the 41 pure-module tests with no `objc2` deps.
+
 Formatting check:
 
 ```bash
-rustfmt --edition 2021 --check \
+rustfmt --edition 2024 --check \
   crates/lumina-platform/src/macos/mod.rs \
   crates/lumina-platform/src/macos/now_playing.rs \
   crates/lumina-platform/src/macos/idle_inhibit.rs \
   crates/lumina-platform/src/macos/always_on_top.rs \
-  crates/lumina-platform/src/macos/open_file.rs
+  crates/lumina-platform/src/macos/open_file.rs \
+  crates/lumina-platform/src/macos/now_playing_native.rs \
+  crates/lumina-platform/src/macos/idle_inhibit_native.rs \
+  crates/lumina-platform/src/macos/always_on_top_native.rs \
+  crates/lumina-app/src/macos.rs
 ```
 
 ## Requested Compass wiring and dependency list
 
 Everything below is a **request** to Compass (shared paths are Compass-owned);
-nothing outside `crates/lumina-platform/src/macos/**` is changed by this task.
-New dependencies are marked **requested, not added**.
+this task only adds `crates/lumina-platform/src/macos/**` and the new
+`crates/lumina-app/src/macos.rs`. New dependencies are marked **requested, not
+added**.
 
-### 1. `crates/lumina-platform/src/lib.rs` changes
+### 1. `crates/lumina-platform/src/lib.rs` changes (Compass-owned)
 
 - **Module declaration / test gating**: add
   ```rust
   #[cfg(any(target_os = "macos", test))]
   pub mod macos;
   ```
-  This lets Linux `cargo test -p lumina-platform` (and `cargo check
-  --workspace --all-targets` test targets) compile and run the inline pure
-  module tests while keeping the module absent from non-macOS non-test
-  libraries. If integration tests under `crates/lumina-platform/tests/` should
-  import the pure API, use unconditional `pub mod macos;` instead (do not gate
-  with `#[cfg(target_os = "macos")]` alone, which would skip Linux unit tests).
-  Keep native adapter submodules gated with `#[cfg(target_os = "macos")]` inside
-  `macos/mod.rs` once they are added.
-- **Time import**: widen
-  `use std::time::{Duration, Instant};` to
-  `#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), target_os = "macos"))]`
-  for the macOS now-playing monotonic clock/idle-inhibit wiring.
-- **`PlatformBridge` fields**: add macOS-gated fields alongside the Linux ones,
-  for example:
+  `macos/mod.rs` already gates the `*_native` submodules with
+  `#[cfg(target_os = "macos")]`, so Linux `cargo test -p lumina-platform` and
+  Windows test targets compile only the pure modules with zero `objc2*`
+  dependencies, while macOS libraries compile both. If integration tests under
+  `crates/lumina-platform/tests/` should import the pure API on Linux, use
+  unconditional `pub mod macos;` instead; never gate the module with
+  `#[cfg(target_os = "macos")]` alone.
+- **Time and status imports**: widen
+  `#[cfg(all(target_os = "linux", not(target_env = "ohos")))] use std::time::{Duration, Instant};`
+  and the `PlaybackStatus` import to
+  `#[cfg(any(all(target_os = "linux", not(target_env = "ohos")), target_os = "macos"))]`.
+- **`PlatformBridge` fields**: add macOS-gated fields alongside the Linux ones:
   ```rust
   #[cfg(target_os = "macos")]
-  macos_now_playing: Option<macos::now_playing::NowPlayingPublisher>,
+  macos_native: macos::now_playing_native::NowPlayingBridge,
   #[cfg(target_os = "macos")]
-  macos_now_playing_epoch: Instant,
+  macos_idle: macos::idle_inhibit_native::IdleInhibitAdapter,
   #[cfg(target_os = "macos")]
-  macos_idle_inhibitor: Option<macos::idle_inhibit::IdleInhibitorState>,
-  #[cfg(target_os = "macos")]
-  macos_idle_assertion_id: Option<u32>, // IOPMAssertionID, adapter-owned
-  #[cfg(target_os = "macos")]
-  macos_native: Option<MacPlatformAdapter>, // adapter-owned MPRemoteCommandCenter targets/status item state
+  macos_epoch: Instant,
   ```
-  Keep the Linux-gated fields unchanged and add the equivalent adapter-owned
-  native handles (`MPRemoteCommandCenter` target tokens, `NSStatusItem`, latest
-  track id shared with remote-seek handlers, etc.) once the native adapter
-  module lands. `AlwaysOnTopState` can live in a module-level
-  `Mutex<AlwaysOnTopState>` used by the free `set_always_on_top` function.
-- **`PlatformBridge::start_with_channel`**: add a dedicated
-  `#[cfg(target_os = "macos")]` initialization arm (and narrow the current
-  non-Linux fallback to exclude macOS):
-  - construct `NowPlayingPublisher::new()`, `IdleInhibitorState::new()`,
-    `Instant::now()` epoch, and native adapter state;
-  - register `MPRemoteCommandCenter` handlers (play, pause, toggle, next,
-    previous, changePlaybackPosition, skipForward/skipBackward) using
-    `map_remote_command` and an `Arc<Mutex<Option<u64>>>` (or equivalent) holding
-    the latest `snapshot_track_identity` for track-scoped position commands,
-    sending the mapped `PlatformCommand` through `sender.clone()`;
-  - keep the Windows/other-target fallback `Self { commands, sender }` with
-    `#[cfg(all(not(all(target_os = "linux", not(target_env = "ohos"))), not(target_os = "macos")))]`.
-- **`PlatformBridge::update`**: add a `#[cfg(target_os = "macos")]` arm (and
-  narrow the fallback `let _ = (...)` cfg the same way):
-  - map `PlaybackStatus` to `macos::now_playing::PlaybackState`; build
-    `NowPlayingState::normalized` with `track_id = snapshot_track_identity(snapshot)`,
-    title, artist/album fallbacks (snapshot metadata then the `artist`/`album`
-    arguments), `display_duration()`, `display_position()`, `snapshot.speed`;
-    compute monotonic `now_ms` from the bridge epoch; call `publisher.decide`;
-    on `Publish` push metadata/duration/elapsed/rate to
-    `MPNowPlayingInfoCenter.default().nowPlayingInfo` and on `Clear` clear it
-    (set `nowPlayingInfo` to `None`/stopped state); keep the latest track id in
-    the shared remote-command state even when `decide` returns `None`;
-  - map the snapshot to `IdleInhibitInput` (`Playing` + `source.is_some()` ->
-    `PlayingMediaLoaded`; `Paused` -> `Paused`; other states ->
-    `StoppedOrIdle`; feature disabled -> `FeatureDisabled`), call
-    `IdleInhibitorState::decide`, perform `IOPMAssertionCreateWithName` on
-    `Acquire` and call `on_acquire_result(success)`, store/clear the
-    `IOPMAssertionID`, and call `IOPMAssertionRelease` on `Release`.
-- **`PlatformBridge::shutdown`**: add a `#[cfg(target_os = "macos")]` arm that
-  calls `IdleInhibitorState::shutdown`, releases the stored `IOPMAssertionID`
-  if present, clears now-playing state, and releases native adapter handles
-  (remote-command target tokens/status item). The existing `Drop` impl calls
-  `shutdown`, so cleanup is covered there too.
-- **`PlatformError`**: no new variant is strictly required by these pure
-  modules; existing `PlatformError::Other(String)` is sufficient. Optionally add
-  `#[cfg(target_os = "macos")] #[error("macOS platform error: {0}")] MacOs(String)`
-  if Compass wants distinct IOKit/AppKit error reporting.
+  `NowPlayingBridge` owns the pure `NowPlayingPublisher`, the shared latest
+  track-id slot, artwork cache and `RemoteCommandRegistration`;
+  `IdleInhibitAdapter` owns the pure `IdleInhibitorState` and live
+  `IOPMAssertionID`. Always-on-top state is the module-level
+  `Mutex<AlwaysOnTopState>` inside `always_on_top_native`. Keep Linux fields
+  unchanged.
+- **`PlatformBridge::start_with_channel`**: add this macOS arm and narrow the
+  non-Linux fallback to exclude macOS:
+  ```rust
+  #[cfg(target_os = "macos")]
+  {
+      let macos_native = macos::now_playing_native::NowPlayingBridge::start(sender.clone());
+      let macos_idle = macos::idle_inhibit_native::IdleInhibitAdapter::new();
+      Self {
+          commands,
+          sender,
+          macos_native,
+          macos_idle,
+          macos_epoch: Instant::now(),
+      }
+  }
+  #[cfg(all(
+      not(all(target_os = "linux", not(target_env = "ohos"))),
+      not(target_os = "macos")
+  ))]
+  {
+      Self { commands, sender }
+  }
+  ```
+  `NowPlayingBridge::start` registers all eight `MPRemoteCommandCenter`
+  handlers with `RcBlock`s and sends mapped commands through `sender.clone()`.
+  Construction is expected on the main thread.
+- **`PlatformBridge::update`**: add this macOS arm and narrow the fallback
+  `let _ = (...)` cfg the same way:
+  ```rust
+  #[cfg(target_os = "macos")]
+  {
+      use crate::macos::now_playing::NowPlayingState;
+      use crate::macos::now_playing::PlaybackState;
+      let _ = (playlist, tray);
+      let playback_state = match snapshot.status {
+          PlaybackStatus::Playing => PlaybackState::Playing,
+          PlaybackStatus::Paused => PlaybackState::Paused,
+          PlaybackStatus::Loading => PlaybackState::Loading,
+          PlaybackStatus::Stopped => PlaybackState::Stopped,
+          PlaybackStatus::Idle => PlaybackState::Idle,
+      };
+      let metadata = snapshot.metadata.as_ref();
+      let state = NowPlayingState::normalized(
+          playback_state,
+          snapshot_track_identity(snapshot),
+          &snapshot.title,
+          metadata.and_then(|meta| meta.artist.as_deref()).or(artist),
+          metadata.and_then(|meta| meta.album.as_deref()).or(album),
+          snapshot.display_duration(),
+          snapshot.display_position(),
+          snapshot.speed,
+      );
+      let now_ms = self
+          .macos_epoch
+          .elapsed()
+          .as_millis()
+          .min(u128::from(u64::MAX)) as u64;
+      let artwork_path = macos::now_playing_native::artwork_path_for_url(art_url);
+      self.macos_native.update(&state, artwork_path.as_deref(), now_ms);
+      let idle_input = macos::idle_inhibit_native::input_for_snapshot(
+          snapshot.status,
+          snapshot.source.is_some(),
+          true,
+      );
+      self.macos_idle.apply(idle_input);
+  }
+  #[cfg(all(
+      not(all(target_os = "linux", not(target_env = "ohos"))),
+      not(target_os = "macos")
+  ))]
+  {
+      let _ = (snapshot, playlist, artist, album, art_url, tray);
+  }
+  ```
+  `NowPlayingState::normalized` + `NowPlayingBridge::update` drive the pure
+  `NowPlayingPublisher::decide`, update the shared track id even on `None`,
+  publish/clear `MPNowPlayingInfoCenter` and cache local artwork;
+  `input_for_snapshot` + `IdleInhibitAdapter::apply` drive the pure
+  `IdleInhibitorState` and IOKit assertion lifecycle. No feature-disable config
+  exists today, so `feature_enabled` is `true`; wire a config gate there later
+  if one is added.
+- **`PlatformBridge::shutdown`**: add this macOS arm (the existing `Drop`
+  calls `shutdown`, and both adapters are idempotent on repeated shutdown):
+  ```rust
+  #[cfg(target_os = "macos")]
+  {
+      self.macos_native.shutdown();
+      self.macos_idle.shutdown();
+  }
+  ```
+  `NowPlayingBridge::shutdown` clears now playing and unregisters all remote
+  command targets; `IdleInhibitAdapter::shutdown` makes the pure state terminal
+  and releases the stored `IOPMAssertionID`.
+- **`PlatformError`**: no new variant is required; existing
+  `PlatformError::Other(String)` is sufficient. Optionally add
+  `#[cfg(target_os = "macos")] #[error("macOS platform error: {0}")] MacOs(String)`.
 - **Always-on-top dispatch and exports**:
-  - keep the shared `AlwaysOnTopOutcome` enum definition unchanged (macOS still
-    compiles the `WaylandCompositorManaged` variant used by the UI's exhaustive
-    match);
+  - keep the shared `AlwaysOnTopOutcome` enum definition unchanged (the UI
+    still matches `WaylandCompositorManaged` exhaustively);
   - narrow the non-Linux `set_always_on_top` stub cfg to
     `#[cfg(all(not(all(target_os = "linux", not(target_env = "ohos"))), not(target_os = "macos")))]`;
-  - add a `#[cfg(target_os = "macos")]` `set_always_on_top` arm (Compass writes
-    the dispatch; native body can live in Tiller-owned
-    `crates/lumina-platform/src/macos/always_on_top_native.rs`) that extracts
-    `RawWindowHandle::AppKit`/`NSWindow`, locks the `AlwaysOnTopState`, calls
-    `request`, applies `NSWindow::setLevel` (`NSFloatingWindowLevel`/
-    `NSNormalWindowLevel`), converts local `AlwaysOnTopOutcome` to shared
-    `AlwaysOnTopOutcome` (`Applied(bool)`/`Unsupported(String)`), and returns
-    the shared enum. This needs `raw-window-handle.workspace = true` under the
-    macOS target dependency table (already a workspace dependency, not a new
-    crate);
+  - add the macOS wrapper:
+    ```rust
+    #[cfg(target_os = "macos")]
+    pub fn set_always_on_top<
+        W: raw_window_handle::HasWindowHandle + raw_window_handle::HasDisplayHandle,
+    >(
+        window: &W,
+        enabled: bool,
+    ) -> AlwaysOnTopOutcome {
+        macos::always_on_top_native::set_always_on_top(window, enabled)
+    }
+    ```
+    `always_on_top_native` already extracts `RawWindowHandle::AppKit` ->
+    `NSView::window()` -> `NSWindow`, runs the pure `AlwaysOnTopState::request`,
+    applies `NSFloatingWindowLevel`/`NSNormalWindowLevel`, calls
+    `mark_apply_failed` on read-back mismatch, and returns shared
+    `AlwaysOnTopOutcome::{Applied, Unsupported}` (never
+    `WaylandCompositorManaged`);
   - leave the existing Linux `pub use window::{AlwaysOnTopOutcome,
     set_always_on_top};` unchanged; pure helper types stay under
-    `lumina_platform::macos::*` (no conflicting crate-root re-export of the
-    local `AlwaysOnTopOutcome`). If desired, non-conflicting helper types
-    (`WindowLevel`, `WindowAvailability`, `AlwaysOnTopState`) may be re-exported
-    from the crate root or left module-qualified.
+    `lumina_platform::macos::*` with no conflicting crate-root re-export.
 
 ### 2. Exact target-gated dependency list for macOS (**requested, not added**)
+
+Item 55's requested crate versions are correct and sufficient as a starting
+point, but the native adapters require the following extra features beyond
+that list. No additional crates are needed beyond Item 55's list.
 
 Add to root `Cargo.toml` `[workspace.dependencies]` (versions match the
 currently resolved objc2 ecosystem in `Cargo.lock` where already present;
@@ -194,7 +395,9 @@ objc2-core-foundation = "0.3.2"
 block2 = "0.6.2"
 ```
 
-Add to `crates/lumina-platform/Cargo.toml`:
+Add to `crates/lumina-platform/Cargo.toml` (the macOS-only feature additions
+are marked; the minimal feature set below was validated against
+`objc2-* 0.3.2` with `default-features = false` and also works with defaults):
 
 ```toml
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -202,14 +405,16 @@ raw-window-handle.workspace = true
 objc2.workspace = true
 block2.workspace = true
 objc2-foundation = { workspace = true, features = [
-    "NSAppleEventDescriptor",
+    "NSAppleEventDescriptor", # optional for future AppleEventManager work
     "NSAppleEventManager",
     "NSArray",
     "NSBundle",
     "NSData",
     "NSDictionary",
+    "NSObject",  # NEW: NSMutableDictionary::insert/setObject:forKey:
     "NSString",
     "NSURL",
+    "NSValue",   # NEW: exports NSNumber (0.3.2 has no NSNumber feature)
 ] }
 objc2-app-kit = { workspace = true, features = [
     "NSApplication",
@@ -217,9 +422,12 @@ objc2-app-kit = { workspace = true, features = [
     "NSImage",
     "NSMenu",
     "NSMenuItem",
+    "NSResponder", # NEW: NSWindow/NSView structs + NSApplicationDelegate open methods
+    "NSRunningApplication", # only if Compass calls setActivationPolicy itself; GPUI already sets Regular
     "NSStatusBar",
     "NSStatusBarButton",
     "NSStatusItem",
+    "NSView",      # NEW: NSView::window() from RawWindowHandle::AppKit
     "NSWindow",
 ] }
 objc2-media-player = { workspace = true, features = [
@@ -228,21 +436,41 @@ objc2-media-player = { workspace = true, features = [
     "MPRemoteCommandCenter",
     "MPRemoteCommandEvent",
     "MPRemoteControlTypes",
+    "MPMediaItem",            # NEW: MPMediaItemProperty* keys + MPMediaItemArtwork
+    "block2",                  # NEW: addTargetWithHandler + artwork request block
+    "objc2-app-kit",           # NEW: NSImage for artwork
+    "objc2-core-foundation",   # NEW: CGSize for artwork
 ] }
 objc2-io-kit = { workspace = true, features = ["pwr_mgt"] }
 objc2-core-foundation = { workspace = true, features = [
     "CFDictionary",
     "CFNumber",
     "CFString",
+    "CFCGTypes", # NEW: CGSize for MPMediaItemArtwork bounds
 ] }
 ```
 
-Notes: `block2` is required for `RcBlock` remote-command handlers;
-`objc2-io-kit` `pwr_mgt` supplies the IOPMAssertion symbols; `raw-window-handle`
-already has `AppKitWindowHandle` on 0.6 without a feature flag. If artwork
-decoding needs `NSImage`/`NSData` on the main thread, the features above cover
-it; add `objc2-user-notifications` later only if notifications are approved
-(currently deferred per `docs/MACOS.md` on the macOS P3 branch).
+Notes:
+- `objc2-media-player`'s `addTargetWithHandler:` method and
+  `MPMediaItemArtwork::initWithBoundsSize:requestHandler:` are `cfg`-gated on
+  the crate's `block2`, `MPRemoteCommandEvent`, `MPMediaItem`, `objc2-app-kit`
+  and `objc2-core-foundation` features; if Item 55 leaves default features on
+  these are already enabled transitively, but list them explicitly so a later
+  `default-features = false` does not break the build.
+- `objc2-app-kit`'s `NSWindow` and `NSView` structs and
+  `NSApplicationDelegate`'s `application:openURLs:` / `openFiles:` /
+  `applicationShouldHandleReopen:hasVisibleWindows:` methods are gated on the
+  `NSResponder` feature; add `NSView` for the window extraction.
+- `objc2-io-kit` `pwr_mgt` supplies `IOPMAssertionCreateWithName` /
+  `IOPMAssertionRelease` / `IOPMAssertionID` / `kIOReturnSuccess`, but 0.3.2
+  does not export the `kIOPMAssertionType*` `CFString` constants; the adapter
+  uses the documented `"PreventUserIdleDisplaySleep"` literal.
+- `raw-window-handle` 0.6 provides `AppKitWindowHandle` without a feature flag.
+- `objc2-user-notifications` remains deferred until notifications are approved.
+- `crates/lumina-app/Cargo.toml` needs **no new dependencies** for
+  `src/macos.rs`: it uses already-present `gpui`, `lumina-platform`,
+  `crossbeam-channel` and `tracing` (GPUI's public `on_open_urls`/`on_reopen`
+  hooks back the Apple Event handling).
 
 ### 3. `lumina-backend-mpv` `renderer_macos` cfg arm and libmpv link plan
 
@@ -333,34 +561,75 @@ it; add `objc2-user-notifications` later only if notifications are approved
   Windows `.exe` handling unchanged. Add pure helper tests with injected
   candidate directories rather than relying on host `/opt/homebrew`.
 
-### 5. `lumina-app/src/main.rs` macOS startup hook (Compass-owned)
+### 5. `crates/lumina-app/src/main.rs` macOS startup hook (Compass-owned)
 
-- Add a Tiller-owned future macOS module declaration (`mod macos;` at
-  `crates/lumina-app/src/macos.rs` or `src/platform/macos/**` by agreement) and
-  call its startup hook from `run()` on the main thread, before/around
-  `gpui_platform::application().run(...)`:
-  - install the `NSApplication` delegate (`define_class!` via `objc2` with
-    `application:openFiles:`, `application:openURLs:` and
-    `applicationShouldHandleReopen:hasVisibleWindows:`) or register
-    `NSAppleEventManager` handlers for `kAEOpenDocuments`/`kAEGetURL`;
-  - for each open event, extract path strings (`NSURL::path` or
-    `absoluteString`), route through
-    `open_file::route_open_inputs(InvocationRole::Primary, raw, false,
-    &LaunchFlags::none())`, and send `PlatformCommand::OpenPaths { paths,
-    enqueue: false }` followed by `PlatformCommand::Raise` through the existing
-    unbounded `platform_sender` channel (create channel/bridge before app launch
-    so early events are buffered; unbounded channel already preserves them);
-  - `applicationShouldHandleReopen` should send `Raise` (matching existing UI
-    behavior; revisit `ToggleWindow` only with owner UX approval); keep the
-    regular activation policy and `cx.activate(true)` behavior unless changed
-    by owner;
-  - keep the existing CLI single-instance Unix-socket IPC path on macOS
-    (`ipc.rs` is `cfg(unix)` and already compiles on macOS); do **not** forward
-    `--hwdec`/`--software-render` to an existing instance — preserve the
-    current rejection in `main.rs` and/or use `open_file::route_open_inputs`
-    + `LaunchFlags` for parity; keep `LUMINA_NO_IPC` behavior unchanged;
-  - ensure delegate chaining/coordination with GPUI's existing `NSApplication`
-    delegate setup is verified on a Mac.
+`crates/lumina-app/src/macos.rs` is implemented in this task. Its API is:
+
+```rust
+pub fn install(app: &gpui::Application, sender: Sender<PlatformCommand>);
+pub fn handle_open_inputs(
+    sender: &Sender<PlatformCommand>,
+    raw_inputs: &[String],
+) -> OpenRouteOutcome;
+```
+
+Wire it with these exact changes in `crates/lumina-app/src/main.rs` (no other
+main.rs changes; CLI IPC/launch-flag rejection and `LUMINA_NO_IPC` stay as-is):
+
+```rust
+// Near the other module declarations:
+#[cfg(target_os = "macos")]
+mod macos;
+
+// In run(), right after the unbounded platform channel is created:
+let (platform_sender, platform_commands) = crossbeam_channel::unbounded::<PlatformCommand>();
+#[cfg(target_os = "macos")]
+let macos_platform_sender = platform_sender.clone();
+
+// ... existing IPC setup, build_controller, apply_cli_media ...
+let platform = PlatformBridge::start_with_channel(platform_sender, platform_commands);
+
+let app = application().with_assets(gpui_kit_assets::AllAssets);
+#[cfg(target_os = "macos")]
+macos::install(&app, macos_platform_sender);
+app.run(move |cx| {
+    // existing closure unchanged (gpui_component::init, keymap::register,
+    // open_window, cx.activate(true), ...)
+});
+```
+
+- Why GPUI hooks instead of a custom `NSApplicationDelegate`: GPUI 0.3.0's
+  `gpui_platform_macos` registers its own `GPUIApplicationDelegate` in
+  `Platform::run` (replacing any delegate set earlier) and already implements
+  `application:openURLs:` and
+  `applicationShouldHandleReopen:hasVisibleWindows:`; it exposes
+  `Application::on_open_urls(Vec<String>)` and `Application::on_reopen(...)`
+  for these. `lumina-app/src/macos.rs::install` registers those hooks on the
+  main thread before `run`, so they survive GPUI's delegate setup. Finder file
+  opens arrive via `application:openURLs:` (AppKit does not call legacy
+  `application:openFiles:` when the URL method is implemented); GPUI passes
+  `NSURL.absoluteString` values (`file:///...` percent-encoded or remote URIs),
+  which `open_file::route_open_inputs` already normalizes/decodes safely.
+- `install` routes every `on_open_urls` batch through
+  `open_file::route_open_inputs(InvocationRole::Primary, raw, false,
+  &LaunchFlags::none())`, sends `PlatformCommand::OpenPaths { paths, enqueue:
+  false }` followed by `PlatformCommand::Raise` on the existing unbounded
+  channel (created before app launch, so early Finder launch events buffer
+  until the UI consumes them), and routes `on_reopen` through the same helper
+  with an empty input list -> `PlatformCommand::Raise`. GPUI invokes
+  `on_reopen` only when no visible windows exist; with visible windows macOS
+  itself activates the app. Revisit `ToggleWindow` only with owner UX approval.
+- Activation policy: GPUI applies `NSApplicationActivationPolicyRegular` for
+  windowed apps in `applicationDidFinishLaunching:`; `macos.rs` does not change
+  the policy and leaves `cx.activate(true)` in `main.rs` unchanged.
+- Launch flags: `macos.rs` never forwards `--hwdec` or `--software-render`
+  (it passes `LaunchFlags::none()`); the existing Unix-socket IPC path in
+  `main.rs` (`ipc.rs` is `cfg(unix)` and compiles on macOS) keeps its current
+  launch-flag rejection and `LUMINA_NO_IPC` behavior unchanged.
+- `cargo test -p lumina-app --locked` on macOS runs the `macos.rs` tests
+  (open URLs route to `OpenPaths` then `Raise`; empty/reopen routes to `Raise`
+  only). On non-macOS `#[cfg(target_os = "macos")] mod macos;` excludes the
+  file, so Linux/Windows builds need no `objc2`/extra app dependencies.
 
 ### 6. `.github/workflows/cross-platform.yml` macOS job extension (Helm/Compass)
 
@@ -393,10 +662,13 @@ Request extending the existing `macos` job on `macos-15` beyond
 
 Use `#[cfg(any(target_os = "macos", test))] pub mod macos;` in
 `crates/lumina-platform/src/lib.rs` so Linux `cargo test -p lumina-platform`
-executes all inline pure-module tests while non-macOS non-test libraries omit
+executes all 41 inline pure-module tests while non-macOS non-test libraries omit
 the module. If Compass adds integration tests under
 `crates/lumina-platform/tests/macos_pure.rs`, use unconditional
 `pub mod macos;` (the pure modules are `std`-only and also compile on Windows
 test targets). Keep native adapter modules inside `macos/mod.rs` gated with
 `#[cfg(target_os = "macos")]`; no platform cfg is needed inside the four pure
-modules. No test-only dependencies are needed.
+modules. Native adapter unit tests (remote-command intent mapping, snapshot ->
+idle-input mapping, AppKit level mapping) and the `lumina-app/src/macos.rs`
+channel-routing tests are macOS-only. No test-only dependencies are needed; the
+macOS-only `objc2`/`block2`/`raw-window-handle` deps are already target-gated.
