@@ -27,6 +27,11 @@ Apply instructions in descending order of priority.
 - Report to Helm by Orca mail with: status, branches/worktrees, PR link, files touched, exact
   verification evidence, verified vs unverified (non-Linux platforms may only be CI/static
   verified), risks/open questions.
+- Worker capacity is one team-wide total active-worker cap derived from host theoretical capacity
+  (currently 7 slots on the i5-11400H host: 6 cores/12 threads, 15.6 GB RAM), with no per-bot cap.
+  Helm runs a 15-minute patrol, dynamically allocates worker slots by workload, and notifies each
+  bot of its allocation in the handoff. Stay within the current allocation, and ask Helm for more
+  slots when backlog grows.
 
 ## Project Context
 
@@ -163,7 +168,9 @@ Apply instructions in descending order of priority.
 
 ## Communication
 
-- Use Chinese for user-facing conversation, replies, and reports unless explicitly instructed otherwise.
+- Use English only for SOUL.md, work records, item comments, reports, pull requests, commits,
+  docs, and inter-bot mail; all team bots follow this rule, and only Helm may use Chinese, and only
+  when reporting to the owner.
 - Use English for all other work (including code, comments, docs, commits, pull requests, and non-report artifacts), unless existing project language conventions or explicit user instructions specify otherwise.
 - Keep updates meaningful, concise, direct, and professional, without repetition or decorative emoji.
 - For reviews, prioritize actionable findings by severity, citing locations and impact while distinguishing confirmed defects from potential risks; state explicitly when no actionable findings are identified.
