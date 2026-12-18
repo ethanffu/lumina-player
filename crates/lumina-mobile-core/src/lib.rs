@@ -15,6 +15,11 @@
 //! * [`session`] — a std-only session lifecycle skeleton with explicit
 //!   initialization, idempotent shutdown, poison-lock recovery and host-event
 //!   validation.
+//! * [`ui_capabilities`] — a pure-data UI-facing capability snapshot and
+//!   command-normalization helper mirroring the 39 `BackendFeature`
+//!   identifiers and all 46 `PlaybackCommand` capability mappings from
+//!   `lumina-core`, with safe bound clamping and forward-compatible parsing
+//!   of unknown future feature strings.
 //!
 //! The crate intentionally has no dependency on `lumina-core`, `serde`, GPUI,
 //! libmpv or desktop system libraries. Its only external dependency is
@@ -25,6 +30,12 @@
 pub mod host;
 pub mod media;
 pub mod session;
+pub mod ui_capabilities;
 
 pub use host::{FIRST_SEQUENCE, HostBridge, HostEvent, HostEventStatus, HostOp, MobileError};
 pub use session::{HostSession, SessionPhase};
+pub use ui_capabilities::{
+    DEFAULT_SPEED, DEFAULT_VOLUME, MAX_SPEED, MAX_VOLUME, MIN_SPEED, MIN_VOLUME,
+    UiCapabilitySnapshot, UiCommand, UiCommandName, UiCommandRejection, UiCommandResolution,
+    UiFeature, UiHwDecMode, UiNormalizedCommand, UiSourceKind,
+};
