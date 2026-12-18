@@ -1,0 +1,100 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  UNVERIFIED ON WINDOWS (unsigned MSI skeleton).
+
+  WiX v4/v5 source for the Lumina Player Windows x64 per-user MSI.
+  Build from the repository root with run-from-root or build-msi.sh:
+    wix build packaging/windows/lumina-player.wxs -arch x64 ^
+      -d AppVersion=0.1.0 ^
+      -d StageDir="dist\windows\stage\Lumina Player" ^
+      -d IconPath="assets\windows\lumina-player.ico" ^
+      -o "dist\windows\Lumina_Player-0.1.0-win64-unsigned.msi"
+
+  The staged payload directory is produced by `stage-windows-portable.sh`.
+  Keep AppVersion in sync with Cargo.toml and the .rc resource;
+  `check-version-parity.sh` verifies those values.
+-->
+<?ifndef AppVersion?>
+<?define AppVersion = "0.1.0"?>
+<?endif?>
+<?ifndef StageDir?>
+<?define StageDir = "dist\windows\stage\Lumina Player"?>
+<?endif?>
+<?ifndef IconPath?>
+<?define IconPath = "assets\windows\lumina-player.ico"?>
+<?endif?>
+
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Lumina Player"
+           Manufacturer="Lumina Player Contributors"
+           Version="$(var.AppVersion)"
+           Language="1033"
+           UpgradeCode="b3e1f6d4-8f2a-4a67-9c5e-2d7a0b9c4f11"
+           Compressed="yes"
+           Scope="perUser">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Lumina Player is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <!-- Add/Remove Programs metadata (unsigned). -->
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/ethanffu/lumina-player" />
+    <Property Id="ARPPRODUCTICON" Value="LuminaPlayerIcon" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="ARPNOREPAIR" Value="1" />
+
+    <Feature Id="MainFeature" Title="Lumina Player" Level="1">
+      <ComponentRef Id="AppExecutable" />
+      <ComponentRef Id="MpvRuntime" />
+      <ComponentRef Id="LicenseFile" />
+      <ComponentRef Id="NoticeFile" />
+      <ComponentRef Id="StartMenuShortcuts" />
+    </Feature>
+  </Package>
+
+  <Fragment>
+    <Icon Id="LuminaPlayerIcon" SourceFile="$(var.IconPath)" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="Lumina Player" />
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="Lumina Player" />
+    </StandardDirectory>
+  </Fragment>
+
+  <Fragment>
+    <Component Id="AppExecutable" Directory="INSTALLFOLDER" Guid="c6f1c9a2-4d3e-4b8a-9f70-1e2a3b4c5d61">
+      <File Id="LuminaPlayerExe" Source="$(var.StageDir)\lumina-player.exe" KeyPath="yes" />
+    </Component>
+
+    <Component Id="MpvRuntime" Directory="INSTALLFOLDER" Guid="d7a2b0c3-5e4f-4c9b-8a61-2f3b4c5d6e72">
+      <File Id="LibmpvDll" Source="$(var.StageDir)\libmpv-2.dll" KeyPath="yes" />
+    </Component>
+
+    <Component Id="LicenseFile" Directory="INSTALLFOLDER" Guid="e8b3c1d4-6f50-4d0c-9b72-3a4c5d6e7f83">
+      <File Id="LicenseTxt" Name="LICENSE" Source="$(var.StageDir)\LICENSE" KeyPath="yes" />
+    </Component>
+
+    <Component Id="NoticeFile" Directory="INSTALLFOLDER" Guid="f9c4d2e5-7a61-4e1d-8c83-4b5d6e7f8a94">
+      <File Id="NoticeTxt" Name="NOTICE" Source="$(var.StageDir)\NOTICE" KeyPath="yes" />
+    </Component>
+
+    <Component Id="StartMenuShortcuts" Directory="ApplicationProgramsFolder" Guid="0ad5e3f6-8b72-4f2e-9d94-5c6e7f8a9ba5">
+      <Shortcut Id="AppShortcut"
+                Name="Lumina Player"
+                Description="Lumina Player"
+                Target="[#LuminaPlayerExe]"
+                WorkingDirectory="INSTALLFOLDER"
+                Icon="LuminaPlayerIcon" />
+      <Shortcut Id="UninstallShortcut"
+                Name="Uninstall Lumina Player"
+                Description="Uninstall Lumina Player"
+                Target="[SystemFolder]msiexec.exe"
+                Arguments="/x [ProductCode]" />
+      <RemoveFolder Id="CleanupStartMenuFolder" Directory="ApplicationProgramsFolder" On="uninstall" />
+      <RegistryValue Root="HKCU" Key="Software\LuminaPlayer" Name="InstallDir" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+    </Component>
+  </Fragment>
+</Wix>

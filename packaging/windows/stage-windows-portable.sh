@@ -19,9 +19,10 @@
 #
 # Outputs:
 #   $DIST_DIR/stage/Lumina Player/{lumina-player.exe,libmpv-2.dll,LICENSE,NOTICE}
-#   $DIST_DIR/Lumina_Player-<version>-win64-portable.zip
+#   $DIST_DIR/Lumina_Player-<version>-win64-unsigned-portable.zip
 #
-# Requirements: bash, zip, plus the already-provisioned inputs above.
+# Requirements: bash and zip (or the 7-Zip CLI as a fallback), plus the
+# already-provisioned inputs above.
 
 set -euo pipefail
 
@@ -29,7 +30,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
-    sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'
     exit 0
 fi
 if [ "$#" -ne 0 ]; then
@@ -48,8 +49,18 @@ if [ -z "$MPV_DLL" ]; then
     exit 1
 fi
 
-if ! command -v zip >/dev/null 2>&1; then
-    echo "error: missing required tool: zip" >&2
+ZIP_TOOL=""
+if command -v zip >/dev/null 2>&1; then
+    ZIP_TOOL="zip"
+elif command -v 7z >/dev/null 2>&1; then
+    ZIP_TOOL="7z"
+elif command -v 7za >/dev/null 2>&1; then
+    ZIP_TOOL="7za"
+elif [ -x "/c/Program Files/7-Zip/7z.exe" ]; then
+    ZIP_TOOL="/c/Program Files/7-Zip/7z.exe"
+fi
+if [ -z "$ZIP_TOOL" ]; then
+    echo "error: missing required tool: zip (or 7z/7za fallback)" >&2
     exit 1
 fi
 
@@ -114,7 +125,7 @@ fi
 
 STAGE_PARENT="$DIST_DIR/stage"
 STAGE_DIR="$STAGE_PARENT/Lumina Player"
-ZIP_NAME="Lumina_Player-${VERSION}-win64-portable.zip"
+ZIP_NAME="Lumina_Player-${VERSION}-win64-unsigned-portable.zip"
 ZIP_PATH="$DIST_DIR/$ZIP_NAME"
 
 rm -rf "$STAGE_DIR"
@@ -128,7 +139,11 @@ cp "$NOTICE" "$STAGE_DIR/NOTICE"
 rm -f "$ZIP_PATH"
 (
     cd "$STAGE_PARENT"
-    zip -qr -X "$ZIP_PATH" "Lumina Player"
+    if [ "$ZIP_TOOL" = "zip" ]; then
+        zip -qr -X "$ZIP_PATH" "Lumina Player"
+    else
+        "$ZIP_TOOL" a -tzip -bd -y "$ZIP_PATH" "Lumina Player" >/dev/null
+    fi
 )
 
 echo "staged $STAGE_DIR"

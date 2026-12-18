@@ -1,8 +1,10 @@
 # libmpv provisioning for Windows (draft notes)
 
-Status: **DRAFT / UNVERIFIED ON WINDOWS.** These are manual provisioning notes and placeholder
-commands; no script in this repository downloads or installs libmpv, and no binaries are committed.
-Run and verify every step on a Windows runner/device before relying on it.
+Status: **UNVERIFIED ON WINDOWS.** These are provisioning notes plus the pinned inputs used by
+`.github/workflows/release-windows.yml`; no binaries are committed and no provisioning script
+installs tools. The archive layout and SHA-256 were inspected on Linux, but generating `mpv.lib`,
+linking and running the executable remain unverified on Windows until run on a Windows
+runner/device.
 
 ## What the build and runtime actually need
 
@@ -32,40 +34,54 @@ Rationale: prebuilt Windows DLLs are generally self-contained (no MinGW/MSYS2 ru
 audit for a portable zip), so packaging is simpler. The trade-off is that the archive must be
 manually pinned and hash-verified.
 
-1. Manually choose and download a **pinned** x86_64 dev archive from the upstream
-   `shinchiro/mpv-winbuild-cmake` release assets (an `mpv-dev-x86_64-<DATE>-git-<REV>.7z`-style
-   archive; verify the exact asset name and contents for the release you pick). Record the URL and
-   SHA-256 in release notes / an approved future release workflow. Do not download it in this PR.
-2. Verify the archive hash manually before extracting, for example:
+### Pinned archive and provisioning helper
+
+The release workflow (and `provision-libmpv.ps1`) pins:
+
+- Archive: `mpv-dev-x86_64-20261210-git-afd386480c.7z` from
+  `https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261210/`
+- SHA-256: `9f7cb0c52e4e1297aa5ab2e33fe59273b81646a8d93b9361042d8d4c875d3af5`
+- Contents (verified on Linux): `include/mpv/{client,render,render_gl,stream_cb}.h`,
+  `libmpv.dll.a` and `libmpv-2.dll`; there is no prebuilt MSVC `mpv.lib`.
+
+On Windows, run the helper (requires PowerShell, 7-Zip and Visual Studio C++ build tools for
+`vswhere`/`dumpbin`/`lib`):
+
+```powershell
+pwsh packaging/windows/provision-libmpv.ps1 -Destination "$env:RUNNER_TEMP\mpv"
+$env:RUSTFLAGS = "-L native=$env:RUNNER_TEMP\mpv\lib"
+cargo build --release --locked -p lumina-app --bin lumina-player
+```
+
+The helper verifies the archive SHA-256, extracts `libmpv-2.dll` to the destination, parses
+`dumpbin /EXPORTS libmpv-2.dll` into a `.def` file and runs `lib /def:... /machine:x64 /out:mpv.lib`
+to produce the `mpv.lib` import library expected by the MSVC target. **This import-library
+generation is UNVERIFIED on Windows** until the workflow/local run succeeds on a Windows host.
+
+### Manual steps (if not using the helper)
+
+1. Download and verify the pinned archive hash before extracting, for example:
    ```powershell
-   Get-FileHash .\mpv-dev-x86_64-<RELEASE>.7z -Algorithm SHA256
+   Get-FileHash .\mpv-dev-x86_64-20261210-git-afd386480c.7z -Algorithm SHA256
    ```
-3. Extract it to an out-of-tree directory such as `C:\deps\mpv-<RELEASE>` using 7-Zip or an archive
+2. Extract it to an out-of-tree directory such as `C:\deps\mpv-<RELEASE>` using 7-Zip or an archive
    tool you already have. Confirm the extracted layout on Windows:
    ```powershell
    Get-ChildItem -Recurse C:\deps\mpv-<RELEASE> | Select-Object FullName
    ```
-   Expect the runtime DLL (`libmpv-2.dll`), headers under `include/mpv/`, and either a MSVC import
-   library or a `.def`/MinGW import library. **Exact file names/locations must be confirmed from
-   the extracted archive on Windows; they vary between packaging revisions.**
-4. Prepare the import library expected by the Rust target:
-   - **MSVC:** copy an existing `mpv.lib` into `C:\deps\mpv-<RELEASE>\lib\`, or generate it from
-     the archive's module definition file (`libmpv.def` / `mpv.def`) with a Visual Studio developer
-     prompt:
+   The pinned archive is expected to contain `libmpv-2.dll`, headers under `include/mpv/`, and
+   `libmpv.dll.a` (MinGW import library), but no MSVC `mpv.lib`.
+3. Prepare the import library expected by the Rust target:
+   - **MSVC:** generate `mpv.lib` from the DLL exports with a Visual Studio developer prompt:
      ```bat
-     lib /def:mpv.def /machine:x64 /out:mpv.lib
+     dumpbin /exports libmpv-2.dll > exports.txt
+     rem create libmpv.def with "LIBRARY libmpv-2.dll" and "EXPORTS" plus each export name
+     lib /def:libmpv.def /machine:x64 /out:mpv.lib
      ```
-     If the archive has no `.def` file, inspect the archive / upstream docs for the import library
-     or generate a `.def` from `dumpbin /exports libmpv-2.dll` (manual step; verify the generated
-     import library on Windows).
-   - **GNU:** use the archive's MinGW import library, or place/rename it as
-     `C:\deps\mpv-<RELEASE>\lib\libmpv.dll.a`. If only a `.def` is provided, generate it in an MSYS2
-     MINGW64 shell:
-     ```bash
-     x86_64-w64-mingw32-dlltool -k -d mpv.def -l libmpv.dll.a
-     ```
-   (Names in these commands are placeholders to confirm against the extracted archive.)
-5. Build and stage:
+     (The helper automates this; verify the generated import library on Windows.)
+   - **GNU:** use the archive's MinGW import library (`libmpv.dll.a`), or place/rename it as
+     `C:\deps\mpv-<RELEASE>\lib\libmpv.dll.a`.
+4. Build and stage:
    ```powershell
    $env:RUSTFLAGS = "-L native=C:/deps/mpv/<RELEASE>/lib"
    cargo build --release --locked -p lumina-app --bin lumina-player

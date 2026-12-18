@@ -1,0 +1,267 @@
+name: Release Windows packages
+
+# Unsigned Windows x64 pilot packaging skeleton.
+#
+# Trigger gates: manual workflow_dispatch or a version tag push only. The
+# workflow checks version parity, builds the release executable against a
+# pinned libmpv archive, stages the portable zip, builds the NSIS installer
+# and the WiX MSI, verifies artifact layout/magic, computes SHA256SUMS and
+# uploads the artifacts as GitHub Actions artifacts. It does not create or
+# update a GitHub Release, does not sign, does not use secrets and does not
+# publish to winget or the Microsoft Store. All Windows runtime/installer
+# behavior remains UNVERIFIED on a Windows device (see docs/WINDOWS.md).
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  NSIS_VERSION: "3.13"
+  NSIS_URL: "https://downloads.sourceforge.net/project/nsis/NSIS%203/3.13/nsis-3.13.zip"
+  NSIS_SHA256: "ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8"
+  WIX_VERSION: "5.0.2"
+
+jobs:
+  preflight:
+    name: Preflight checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check repository version parity
+        env:
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+        run: ./.github/scripts/check-release-versions.sh
+
+      - name: Check Windows version and resource parity
+        env:
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+        run: ./packaging/windows/check-version-parity.sh
+
+      - name: Validate packaging scripts and XML
+        run: |
+          set -euo pipefail
+          bash -n packaging/windows/stage-windows-portable.sh
+          bash -n packaging/windows/build-msi.sh
+          bash -n packaging/windows/check-version-parity.sh
+          bash -n assets/windows/generate-icon.sh
+          test -s assets/windows/lumina-player.ico
+          if grep -Eiq '^[[:space:]]*[0-9]+[[:space:]]+(24|RT_MANIFEST)[[:space:]]' assets/windows/lumina-player.rc; then
+            echo 'error: lumina-player.rc must not embed an RT_MANIFEST resource (GPUI embeds the single application manifest; a duplicate causes CVTRES CVT1100)' >&2
+            exit 1
+          fi
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          for path in [
+              "packaging/windows/lumina-player.wxs",
+          ]:
+              ET.parse(path)
+              print(f"XML OK: {path}")
+          PY
+
+  windows:
+    name: Windows x64 (unsigned zip + NSIS + MSI)
+    needs: preflight
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = Join-Path $env:RUNNER_TEMP "nsis-$env:NSIS_VERSION.zip"
+          & curl.exe -fL --retry 3 --retry-delay 2 -o $archive $env:NSIS_URL
+          if ($LASTEXITCODE -ne 0) {
+            throw "NSIS download failed with exit code $LASTEXITCODE"
+          }
+          $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          $expected = $env:NSIS_SHA256.ToLowerInvariant()
+          if ($actual -ne $expected) {
+            throw "NSIS archive SHA256 mismatch: expected $expected, got $actual"
+          }
+          $dest = Join-Path $env:RUNNER_TEMP "nsis-$env:NSIS_VERSION"
+          if (Test-Path -LiteralPath $dest) {
+            Remove-Item -LiteralPath $dest -Recurse -Force
+          }
+          Expand-Archive -Path $archive -DestinationPath $dest -Force
+          $nsisRoot = Join-Path $dest "nsis-$env:NSIS_VERSION"
+          $makensis = Join-Path $nsisRoot 'makensis.exe'
+          if (-not (Test-Path -LiteralPath $makensis)) {
+            throw "makensis.exe not found at $makensis"
+          }
+          & $makensis /VERSION
+          if ($LASTEXITCODE -ne 0) {
+            throw "makensis /VERSION failed with exit code $LASTEXITCODE"
+          }
+          $nsisRoot | Out-File -FilePath $env:GITHUB_PATH -Encoding ascii -Append
+
+      - name: Install WiX CLI
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $toolDir = Join-Path $env:RUNNER_TEMP 'wix-tool'
+          if (Test-Path -LiteralPath $toolDir) {
+            Remove-Item -LiteralPath $toolDir -Recurse -Force
+          }
+          New-Item -ItemType Directory -Path $toolDir -Force | Out-Null
+          dotnet tool install --tool-path $toolDir wix --version $env:WIX_VERSION
+          if ($LASTEXITCODE -ne 0) {
+            throw "dotnet tool install wix failed with exit code $LASTEXITCODE"
+          }
+          $wix = Join-Path $toolDir 'wix.exe'
+          if (-not (Test-Path -LiteralPath $wix)) {
+            throw "wix.exe not found at $wix"
+          }
+          & $wix --version
+          if ($LASTEXITCODE -ne 0) {
+            throw "wix --version failed with exit code $LASTEXITCODE"
+          }
+          $toolDir | Out-File -FilePath $env:GITHUB_PATH -Encoding ascii -Append
+
+      - name: Provision libmpv runtime and MSVC import library
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & "$PWD\packaging\windows\provision-libmpv.ps1" -Destination (Join-Path $env:RUNNER_TEMP 'mpv')
+          $runtimeDll = Join-Path $env:RUNNER_TEMP 'mpv\libmpv-2.dll'
+          if (-not (Test-Path -LiteralPath $runtimeDll)) {
+            throw "libmpv runtime not found after provisioning: $runtimeDll"
+          }
+          $runtimeDllForward = $runtimeDll.Replace('\', '/')
+          "LUMINA_MPV_DLL=$runtimeDllForward" | Out-File -FilePath $env:GITHUB_ENV -Encoding ascii -Append
+
+      - name: Resolve package version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cargo = Get-Content -Raw -LiteralPath (Join-Path $PWD 'Cargo.toml')
+          $match = [regex]::Match($cargo, '(?ms)^\[workspace\.package\]\r?\n(?:(?!^\[).)*?^version\s*=\s*"([^"]+)"')
+          if (-not $match.Success) {
+            throw 'could not parse [workspace.package].version from Cargo.toml'
+          }
+          $version = $match.Groups[1].Value
+          if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') {
+            throw "Windows packaging requires a MAJOR.MINOR.PATCH version, got: $version"
+          }
+          "LUMINA_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding ascii -Append
+          Write-Host "Windows package version: $version"
+
+      - name: Build release binary
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $mpvLibDir = (Join-Path $env:RUNNER_TEMP 'mpv\lib').Replace('\', '/')
+          if (-not (Test-Path -LiteralPath (Join-Path $mpvLibDir 'mpv.lib'))) {
+            throw "mpv.lib not found at $mpvLibDir"
+          }
+          $env:RUSTFLAGS = "-L native=$mpvLibDir"
+          cargo build --release --locked -p lumina-app --bin lumina-player
+          if ($LASTEXITCODE -ne 0) {
+            throw "cargo build failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Stage portable payload and zip
+        shell: bash
+        run: bash packaging/windows/stage-windows-portable.sh
+
+      - name: Build NSIS installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = $env:LUMINA_VERSION
+          if (-not $version) { throw 'LUMINA_VERSION is not set' }
+          $outFile = Join-Path $PWD "dist\windows\Lumina_Player-$version-win64-unsigned-setup.exe"
+          $stageDir = Join-Path $PWD "dist\windows\stage\Lumina Player"
+          & makensis "/DAPP_VERSION=$version" "/DSTAGE_DIR=$stageDir" "/DOUT_FILE=$outFile" "packaging\windows\lumina-player.nsi"
+          if ($LASTEXITCODE -ne 0) {
+            throw "makensis failed with exit code $LASTEXITCODE"
+          }
+          if (-not (Test-Path -LiteralPath $outFile)) {
+            throw "NSIS installer not produced: $outFile"
+          }
+
+      - name: Build WiX MSI
+        shell: bash
+        run: bash packaging/windows/build-msi.sh
+
+      - name: Verify unsigned artifacts and write SHA256SUMS
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = $env:LUMINA_VERSION
+          if (-not $version) { throw 'LUMINA_VERSION is not set' }
+          $dist = Join-Path $PWD 'dist\windows'
+          $zip = Join-Path $dist "Lumina_Player-$version-win64-unsigned-portable.zip"
+          $setup = Join-Path $dist "Lumina_Player-$version-win64-unsigned-setup.exe"
+          $msi = Join-Path $dist "Lumina_Player-$version-win64-unsigned.msi"
+          foreach ($artifact in @($zip, $setup, $msi)) {
+            if (-not (Test-Path -LiteralPath $artifact)) {
+              throw "missing artifact: $artifact"
+            }
+            if ((Get-Item -LiteralPath $artifact).Length -le 0) {
+              throw "empty artifact: $artifact"
+            }
+          }
+
+          $extract = Join-Path $env:RUNNER_TEMP 'portable-verify'
+          if (Test-Path -LiteralPath $extract) {
+            Remove-Item -LiteralPath $extract -Recurse -Force
+          }
+          Expand-Archive -Path $zip -DestinationPath $extract -Force
+          foreach ($name in @('lumina-player.exe', 'libmpv-2.dll', 'LICENSE', 'NOTICE')) {
+            $path = Join-Path $extract "Lumina Player\$name"
+            if (-not (Test-Path -LiteralPath $path)) {
+              throw "portable zip missing Lumina Player/$name"
+            }
+          }
+          foreach ($pePath in @(
+              (Join-Path $extract 'Lumina Player\lumina-player.exe'),
+              (Join-Path $extract 'Lumina Player\libmpv-2.dll'),
+              $setup)) {
+            $magic = ([System.IO.File]::ReadAllBytes($pePath))[0..1]
+            if ($magic[0] -ne 0x4D -or $magic[1] -ne 0x5A) {
+              throw "not an MZ/PE file: $pePath"
+            }
+          }
+          $msiMagic = ([System.IO.File]::ReadAllBytes($msi))[0..3]
+          if ($msiMagic[0] -ne 0xD0 -or $msiMagic[1] -ne 0xCF -or $msiMagic[2] -ne 0x11 -or $msiMagic[3] -ne 0xE0) {
+            throw "MSI is not an OLE compound document: $msi"
+          }
+
+          $sums = @($zip, $setup, $msi) | ForEach-Object {
+            $hash = (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $(Split-Path -Leaf $_)"
+          }
+          $sumsPath = Join-Path $dist 'SHA256SUMS'
+          $sums | Out-File -FilePath $sumsPath -Encoding ascii
+          Get-Content -LiteralPath $sumsPath
+
+      - name: Upload unsigned Windows artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lumina-player-windows-x64-unsigned
+          path: |
+            dist/windows/Lumina_Player-*-win64-unsigned-portable.zip
+            dist/windows/Lumina_Player-*-win64-unsigned-setup.exe
+            dist/windows/Lumina_Player-*-win64-unsigned.msi
+            dist/windows/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14

@@ -5,6 +5,8 @@
 //! headless container) rendering degrades to the legacy ASCII 5x7 bitmap font.
 
 use std::collections::{HashMap, HashSet};
+#[cfg(any(target_os = "android", test))]
+use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use fontdb::{Database, FaceInfo, Family, ID, Query, Style, Weight};
@@ -58,10 +60,50 @@ struct FontSet {
     primary_index: Option<usize>,
 }
 
+/// Android has no `fontdb` system-font scanner branch; load the ROM font
+/// directories explicitly. Non-Android targets keep `load_system_fonts()`.
+fn load_platform_fonts(db: &mut Database) {
+    #[cfg(target_os = "android")]
+    {
+        let dirs: Vec<&Path> = ANDROID_FONT_DIRS.iter().map(Path::new).collect();
+        if load_fonts_from_dirs(db, &dirs) == 0 {
+            // Future fontdb versions or custom ROM layouts may expose fonts
+            // through a system scanner; keep it as a last resort.
+            db.load_system_fonts();
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        db.load_system_fonts();
+    }
+}
+
+#[cfg(any(target_os = "android", test))]
+const ANDROID_FONT_DIRS: &[&str] = &[
+    "/system/fonts",
+    "/product/fonts",
+    "/apex/com.android.runtime/fonts",
+];
+
+/// Load every existing font directory in order, returning the number of
+/// directories scanned. Kept separate from `cfg(target_os = "android")` so
+/// host tests can exercise directory filtering/degradation without Android.
+#[cfg(any(target_os = "android", test))]
+fn load_fonts_from_dirs(db: &mut Database, dirs: &[&Path]) -> usize {
+    let mut scanned = 0;
+    for dir in dirs {
+        if dir.is_dir() {
+            db.load_fonts_dir(dir);
+            scanned += 1;
+        }
+    }
+    scanned
+}
+
 impl FontSet {
     fn system() -> Self {
         let mut db = Database::new();
-        db.load_system_fonts();
+        load_platform_fonts(&mut db);
         Self::from_database(db)
     }
 
@@ -534,6 +576,41 @@ mod tests {
         let mut expected = canvas(180, 32);
         draw_bitmap_text(&mut expected, 4, 4, "????", 2, Rgba([245, 247, 252, 255]));
         assert_eq!(rendered.as_raw(), expected.as_raw());
+    }
+
+    #[test]
+    fn font_dir_loader_skips_missing_dirs_and_degrades_to_bitmap() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing-fonts");
+        let mut empty_db = Database::new();
+        let scanned = load_fonts_from_dirs(&mut empty_db, &[missing.as_path()]);
+        assert_eq!(scanned, 0);
+
+        let mut db = Database::new();
+        let scanned = load_fonts_from_dirs(&mut db, &[dir.path()]);
+        assert_eq!(scanned, 1);
+        let mut font_set = FontSet::from_database(db);
+        assert!(font_set.primary_index().is_none());
+
+        let mut rendered = canvas(120, 24);
+        draw_text_with_font_set(
+            &mut rendered,
+            2,
+            2,
+            "中文AB",
+            1,
+            Rgba([245, 247, 252, 255]),
+            &mut font_set,
+        );
+        let mut expected = canvas(120, 24);
+        draw_bitmap_text(&mut expected, 2, 2, "??AB", 1, Rgba([245, 247, 252, 255]));
+        assert_eq!(rendered.as_raw(), expected.as_raw());
+    }
+
+    #[test]
+    fn android_font_dir_list_prefers_system_fonts() {
+        assert_eq!(ANDROID_FONT_DIRS.first().copied(), Some("/system/fonts"));
+        assert!(ANDROID_FONT_DIRS.contains(&"/product/fonts"));
     }
 
     #[test]

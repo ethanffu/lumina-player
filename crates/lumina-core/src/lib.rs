@@ -24,6 +24,7 @@ pub mod library;
 pub mod lyrics;
 pub mod lyrics_online;
 pub mod metadata;
+pub mod platform_capabilities;
 pub mod playlist;
 mod process;
 // --- Profiles & Workflow ---
@@ -61,14 +62,16 @@ pub use chapters::{
     DEFAULT_OUTRO_PATTERNS, SkipChapterMode, classify_chapter,
 };
 pub use config::{
-    AccentColor, AdvancedConfig, AppThemeMode, AppearanceConfig, AudioConfig, BLOCKED_MPV_OPTIONS,
-    Config, ExportConfig, InputConfig, Language, NetworkConfig, ScreenshotConfig, ShaderPreset,
-    SubtitleConfig, VideoConfig, artwork_cache_dir, bg_opacity_to_mpv_color, cache_audio_artwork,
-    config_file_path, data_dir, default_export_dir, default_screenshot_dir, discover_shader_files,
-    export_dir, extracted_subtitle_cache_dir, format_extra_mpv_options, is_blocked_mpv_option,
+    AccentColor, AdvancedConfig, AppPaths, AppThemeMode, AppearanceConfig, AudioConfig,
+    BLOCKED_MPV_OPTIONS, Config, ExportConfig, InputConfig, Language, NetworkConfig,
+    ScreenshotConfig, ShaderPreset, SubtitleConfig, VideoConfig, app_paths, artwork_cache_dir,
+    bg_opacity_to_mpv_color, cache_audio_artwork, cache_dir, config_file_path, data_dir,
+    default_export_dir, default_screenshot_dir, discover_shader_files, export_dir,
+    extracted_subtitle_cache_dir, format_extra_mpv_options, init_app_paths, is_blocked_mpv_option,
     is_shader_path, next_screenshot_path, normalize_hex_color, normalize_language_codes,
     parse_extra_mpv_options, sanitize_extra_mpv_options, sanitize_screenshot_title, screenshot_dir,
-    screenshot_file_path, screenshot_timestamp, shaders_dir, thumb_cache_dir,
+    screenshot_file_path, screenshot_timestamp, shaders_dir, temp_dir, thumb_cache_dir,
+    try_cache_dir, try_config_dir, try_data_dir,
 };
 pub use cue::{
     CueSheet, CueTrack, cue_sheet_to_playlist_items, cue_sheet_total_duration,
@@ -116,6 +119,10 @@ pub use lyrics_online::{
 pub use metadata::{
     AudioArtwork, AudioMetadata, AudioTagEdit, extract_artwork, extract_audio_metadata,
     write_audio_metadata,
+};
+pub use platform_capabilities::{
+    PlatformCapabilities, default_external_tools_enabled, init_platform_capabilities,
+    platform_capabilities,
 };
 pub use playlist::{
     AUDIO_EXTENSIONS, MEDIA_EXTENSIONS, PLAYLIST_EXTENSIONS, Playlist, PlaylistItem, QueueSortBy,

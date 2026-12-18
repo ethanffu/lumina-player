@@ -1,7 +1,13 @@
 // DRAFT / UNVERIFIED ON WINDOWS (not compiled by a Windows resource compiler yet).
 //
-// Windows resource script for lumina-player.exe: application icon, embedded
-// application manifest and VERSIONINFO metadata.
+// Windows resource script for lumina-player.exe: application icon and
+// VERSIONINFO metadata only.
+//
+// Do NOT add an RT_MANIFEST (type 24) resource here. GPUI's default
+// `windows-manifest` feature embeds exactly one application manifest resource
+// (type 24, ID 1, language 0x0409) from `gpui/resources/windows/gpui.rc`.
+// Embedding a second manifest resource fails at link time with CVTRES CVT1100
+// ("duplicate resource type:MANIFEST name:1 language:0x0409") and LNK1123.
 //
 // Resource paths below are relative to `crates/lumina-app`, the working
 // directory of the requested cargo build script (see docs/WINDOWS.md).
@@ -12,13 +18,10 @@
 //
 // Resource IDs used:
 //   1 ICON          -> IDI_ICON1 (first icon group/application icon)
-//   1 RT_MANIFEST   -> CREATEPROCESS_MANIFEST_RESOURCE_ID (type 24 = RT_MANIFEST)
 // Keep FILEVERSION / PRODUCTVERSION and the "FileVersion" / "ProductVersion"
 // strings in sync with the Cargo workspace version when it changes.
 
 1 ICON "../../assets/windows/lumina-player.ico"
-
-1 24 "../../assets/windows/lumina-player.manifest"
 
 1 VERSIONINFO
 FILEVERSION 0,1,0,0

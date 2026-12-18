@@ -33,10 +33,10 @@ behaviors below.
   clip-export path (the H.264 fixture/export tests likewise need `libx264`), and FFmpeg builds used
   for subtitle burn-in need `libass` support. If a build lacks these, prefer an explicit path to a
   full build.
-- **Packaging policy for this draft:** not bundled in the portable zip or NSIS installer. If a
-  future approved release bundles ffmpeg, pin the exact build/hash, include its license notices,
-  and add an app-relative lookup via a Compass-owned core change before promising a bundled
-  experience.
+- **Packaging policy for this draft:** not bundled in the portable zip, NSIS installer or WiX
+  MSI. If a future approved release bundles ffmpeg, pin the exact build/hash, include its license
+  notices, and add an app-relative lookup via a Compass-owned core change before promising a
+  bundled experience.
 
 ## yt-dlp
 
