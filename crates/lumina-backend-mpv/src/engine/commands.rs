@@ -27,14 +27,17 @@ pub(super) fn source_to_mpv_path(source: &MediaSource) -> Result<String, String>
         MediaSource::LocalPath(path) => Ok(crate::local_path_mpv_url(path)),
         MediaSource::Uri(uri) => Ok(uri.clone()),
         MediaSource::FileDescriptor { fd, .. } => {
-            let proc_path = format!("/proc/self/fd/{fd}");
-            if cfg!(target_os = "linux") && Path::new(&proc_path).exists() {
-                Ok(proc_path)
-            } else {
-                Err(format!(
-                    "file descriptor {fd} playback is only supported on Linux"
-                ))
+            // HarmonyOS NEXT reports `target_os = "linux"` but its HAP sandbox
+            // does not expose `/proc/self/fd`; only Linux desktop supports it.
+            if cfg!(all(target_os = "linux", not(target_env = "ohos"))) {
+                let proc_path = format!("/proc/self/fd/{fd}");
+                if Path::new(&proc_path).exists() {
+                    return Ok(proc_path);
+                }
             }
+            Err(format!(
+                "file descriptor {fd} playback is only supported on Linux desktop"
+            ))
         }
     }
 }
