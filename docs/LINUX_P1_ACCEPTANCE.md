@@ -2,7 +2,9 @@
 
 Status: Anchor Linux P1 acceptance map and manual checklist (Item 114). This document maps the
 Linux basic-playback P1 loop to automated tests and lists the desktop-only checks that still
-require a real Linux session with an audio output device and compositor. It is Linux-owned; the
+require a real Linux session with an audio output device and compositor. Automated verification
+was run in this headless environment; manual desktop verification was NOT executed here and
+remains unverified until run in a Wayland/X11 session with audio output. It is Linux-owned; the
 shared-testing summary in `docs/TESTING.md` remains Beacon-owned.
 
 P1 loop items:
@@ -16,14 +18,14 @@ P1 loop items:
 
 ## Verification status on Linux
 
-| P1 item | Automated verification | Manual verification | Notes |
+| P1 item | Automated verification (this headless environment) | Manual desktop verification | Notes |
 | :--- | :--- | :--- | :--- |
-| 1. Open file and URL | Yes | Yes | Local path, encoded `file://` URI, CLI forwarding and a real local HTTP URL are automated. Native file dialogs, external network streams/HLS and yt-dlp playlists are manual. |
-| 2. Play / pause / seek / volume / speed | Yes | Yes | Backend headless tests cover play/pause quiescence, absolute/chapter seeks, volume/mute and speed. Audible output, HUD sliders and real volume/speed perception are manual. |
-| 3. Audio and subtitle track selection | Yes | Yes | Headless multi-track MKV test verifies two audio/two subtitle tracks, selected-track state and live cue text changes after switching. Audible track switching, dual subtitles and the track menus are manual. |
-| 4. Settings persistence | Yes | Yes | New Linux XDG acceptance test round-trips `config.toml` (0600) and reopens `library.db` queue/history, including saved track choices. Settings UI controls and appearance/theme updates are manual. |
-| 5. Fullscreen | Partial | Yes | UI helper tests cover double-click/escape/fullscreen ordering and window-size persistence is automated; actual compositor fullscreen across Wayland/X11 is only manual and remains unverified by tests. |
-| 6. Basic playlist | Yes | Yes | Core queue tests plus a new headless real-file queue test verify load, EOF auto-advance, previous navigation and restart persistence. Playlist UI drag/reorder, repeat/shuffle controls and M3U dialogs are manual. |
+| 1. Open file and URL | Yes | NOT executed in this headless environment (unverified; checklist below requires Wayland/X11 + audio output) | Local path, encoded `file://` URI, CLI forwarding and a real local HTTP URL are automated. Native file dialogs, external network streams/HLS and yt-dlp playlists are manual checklist items. |
+| 2. Play / pause / seek / volume / speed | Yes | NOT executed in this headless environment (unverified; checklist below requires Wayland/X11 + audio output) | Backend headless tests cover play/pause quiescence, absolute/chapter seeks, volume/mute and speed. Audible output, HUD sliders and real volume/speed perception are manual checklist items. |
+| 3. Audio and subtitle track selection | Yes | NOT executed in this headless environment (unverified; checklist below requires Wayland/X11 + audio output) | Headless multi-track MKV test verifies two audio/two subtitle tracks, selected-track state and live cue text changes after switching. Audible track switching, dual subtitles and the track menus are manual checklist items. |
+| 4. Settings persistence | Yes | NOT executed in this headless environment (unverified; checklist below requires Wayland/X11 + audio output) | New Linux XDG acceptance test round-trips `config.toml` (0600) and reopens `library.db` queue/history, including saved track choices. Settings UI controls and appearance/theme updates are manual checklist items. |
+| 5. Fullscreen | Partial | NOT executed in this headless environment (unverified; checklist below requires Wayland/X11 + audio output) | UI helper tests cover double-click/escape/fullscreen ordering and window-size persistence is automated; actual compositor fullscreen across Wayland/X11 is a manual checklist item and remains unverified by tests. |
+| 6. Basic playlist | Yes | NOT executed in this headless environment (unverified; checklist below requires Wayland/X11 + audio output) | Core queue tests plus a new headless real-file queue test verify load, EOF auto-advance, previous navigation and restart persistence. Playlist UI drag/reorder, repeat/shuffle controls and M3U dialogs are manual checklist items. |
 
 ### Automated tests and what they assert
 
