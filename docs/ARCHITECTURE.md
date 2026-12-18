@@ -20,8 +20,8 @@ lumina-player/
 │   └── lumina-app/           # `lumina-player` binary, CLI, packaging metadata
 ├── assets/                   # Shared icons (icons/) and Linux desktop entry + AppStream (linux/)
 ├── packaging/                # Arch PKGBUILD, AppImage script, packaging orchestrator, Docker
-├── docs/                     # Architecture, ownership, configuration, features, keybindings, packaging, testing
-├── .github/workflows/        # ci.yml, cross-platform.yml, ohos.yml and release-linux.yml workflows
+├── docs/                     # Architecture, ownership, parity, configuration, features, keybindings, packaging, testing
+├── .github/workflows/        # ci.yml, cross-platform.yml, ohos.yml, quality.yml and release-linux.yml workflows
 └── Cargo.toml                # Workspace, pinned dependencies, release LTO/strip profile
 ```
 
@@ -32,9 +32,10 @@ GPUI desktop shell (lumina-ui)  ──►  lumina-core (PlaybackBackend trait, s
         │                                   ▲
         └── lumina-app / lumina-platform    │
                                              │
-lumina-backend-mpv (libmpv) ────────────────┘          Future HarmonyOS NEXT:
-                                                       ArkUI + AVPlayer bridged through
-                                                       ohos-rs (NAPI) to the same lumina-core
+lumina-backend-mpv (libmpv) ────────────────┘          HarmonyOS NEXT (skeleton on main,
+                                                       device-unverified): ArkUI + AVPlayer
+                                                       bridged through napi-ohos (NAPI) to
+                                                       the same lumina-core
 ```
 
 `lumina-core` has **zero dependencies** on GPUI, libmpv, D-Bus, X11 or Wayland. Media inputs are
@@ -51,11 +52,15 @@ recorded in [`docs/OWNERSHIP.md`](OWNERSHIP.md) (owner-approved 2026-12-17). In 
   directly by `lumina-ui`. Extracting them into `lumina-core` or a shared contract crate (or
   bridging them) is a planned Compass-owned contract-extraction step so non-mpv backends such as
   HarmonyOS `AVPlayer` can implement `PlaybackBackend`; they have not been moved yet.
-- **Path/URI normalization**: `lumina-core` is the single source of truth for `file://` encoding/
-  decoding (drive letters, UNC, verbatim prefixes). Normalizing Windows file URIs
-  (`encode_file_uri` currently emits `file://C:%5C...` rather than `file:///C:/...`, and
-  `lumina-platform::source_from_arg` only accepts local paths starting with `/`) is planned
-  Compass-owned core work with Rudder-provided Windows tests.
+- **Path/URI normalization**: `lumina-core` (`playlist.rs`) is the single source of truth for
+  local `file://` encoding/decoding, and `lumina-platform::source_from_arg` shares those helpers.
+  Windows drive paths are encoded as valid `file:///C:/...` URIs, `file://localhost/...` URIs
+  decode locally, and UNC URIs use the canonical `file:////server/share/...` form that decodes to
+  `\\server\share\...` under Windows semantics. Coverage includes the
+  `encode_file_uri_emits_windows_drive_uri` and
+  `source_from_arg_normalizes_windows_drive_and_unc_paths` Windows tests plus the
+  host-independent `local_file_uri_path_for`/`windows_uri_helpers_handle_drive_unc_and_percent_encoding`
+  assertions; Windows runtime device behavior remains unverified beyond these tests.
 - **Phase 4 renderer/hwdec baseline**: Windows and macOS start on the shared software renderer
   with `hwdec=auto-safe`; EGL remains gated to Linux desktop. `HwDecMode::VideoToolbox`
   (`hwdec=videotoolbox-copy`) and the `PlaybackBackend::hwdec_capabilities` query are now part of
@@ -203,7 +208,7 @@ recorded in [`docs/OWNERSHIP.md`](OWNERSHIP.md) (owner-approved 2026-12-17). In 
 | **HarmonyOS NEXT** | native **ArkUI (ArkTS)** shell | system `AVPlayer` (or FFmpeg NDK) implementing `PlaybackBackend` | native `XComponent` surface zero-copy | `@ohos.multimedia.avsession` | `.hap` / `.app` (DevEco) |
 
 `lumina-core` is already free of desktop-only dependencies and exposes its DTO/state API through
-`ohos-rs` (NAPI) to ArkTS for `aarch64-unknown-linux-ohos`. Because that target reports
+`napi-ohos` (NAPI) to ArkTS for `aarch64-unknown-linux-ohos`. Because that target reports
 `target_os = "linux"` with `target_env = "ohos"`, shared Linux desktop code and target deps must
 gate on `not(target_env = "ohos")` (or OHOS must be excluded from desktop workspace builds);
 Compass's merged C4-0 gating applies that predicate across the shared crates. See
