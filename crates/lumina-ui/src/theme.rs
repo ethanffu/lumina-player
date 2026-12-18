@@ -74,12 +74,13 @@ pub fn palette_for(accent_color: AccentColor, hud_opacity: f32) -> UiPalette {
     }
 }
 
-/// Palette for the current application context. Reads `cx.theme()` so panel
-/// lightness tracks the active light/dark theme mode.
-pub fn palette(cx: &Context<PlayerView>, appearance: &AppearanceConfig) -> UiPalette {
-    let mut colors = palette_for(appearance.accent_color, appearance.hud_opacity);
-    let dark = cx.theme().mode.is_dark();
-    let opacity = clamp_opacity(appearance.hud_opacity);
+/// Pure palette computation for a specific light/dark mode. Mirrors the
+/// values [`palette`] resolves from the active GPUI theme so shared token
+/// exports and mobile shells can reference light/dark surfaces without a
+/// window context.
+pub fn palette_for_mode(accent_color: AccentColor, dark: bool, hud_opacity: f32) -> UiPalette {
+    let mut colors = palette_for(accent_color, hud_opacity);
+    let opacity = clamp_opacity(hud_opacity);
     colors.surface_hover = surface_hover_for_mode(dark);
     if dark {
         colors.hud_panel_bg = hsla(0.65, 0.16, 0.08, opacity);
@@ -93,6 +94,16 @@ pub fn palette(cx: &Context<PlayerView>, appearance: &AppearanceConfig) -> UiPal
         colors.stats_bg = hsla(0.65, 0.18, 0.09, opacity);
     }
     colors
+}
+
+/// Palette for the current application context. Reads `cx.theme()` so panel
+/// lightness tracks the active light/dark theme mode.
+pub fn palette(cx: &Context<PlayerView>, appearance: &AppearanceConfig) -> UiPalette {
+    palette_for_mode(
+        appearance.accent_color,
+        cx.theme().mode.is_dark(),
+        appearance.hud_opacity,
+    )
 }
 
 /// Apply the configured theme mode to GPUI components.

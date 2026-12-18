@@ -48,16 +48,87 @@ impl From<Language> for Locale {
     }
 }
 
+/// Stable category metadata for machine-readable i18n catalog exports.
+///
+/// Existing desktop keys are [`Common`](KeyCategory::Common); additive
+/// mobile-parity keys are grouped into [`P2`](KeyCategory::P2),
+/// [`P3`](KeyCategory::P3) and owner-approved mobile
+/// [`Exemption`](KeyCategory::Exemption) explanations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeyCategory {
+    Common,
+    P2,
+    P3,
+    Exemption,
+}
+
+impl KeyCategory {
+    pub const ALL: [KeyCategory; 4] = [
+        KeyCategory::Common,
+        KeyCategory::P2,
+        KeyCategory::P3,
+        KeyCategory::Exemption,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Common => "common",
+            Self::P2 => "p2",
+            Self::P3 => "p3",
+            Self::Exemption => "exemption",
+        }
+    }
+}
+
+/// Machine-readable i18n catalog schema identifier and location.
+///
+/// The checked-in export lives at `crates/lumina-ui/assets/i18n_catalog.tsv`
+/// and is included as [`I18N_CATALOG_ASSET`]. It is tab-separated with
+/// columns `id`, `category`, `en`, `zh_cn`; comment lines start with `#`.
+/// `id` is the stable [`Key::stable_id`] (the Rust variant name), and
+/// `category` is [`KeyCategory::as_str`]. Existing desktop keys use category
+/// `common`; additive mobile-parity keys use `p2`, `p3` or `exemption`.
+/// Tabs, newlines and backslashes in copy are escaped as `\t`, `\n` and `\\`.
+/// The catalog is kept in sync with [`Key::ALL`] and [`translate`] by tests in
+/// this module.
+pub const I18N_CATALOG_SCHEMA: &str = "lumina-ui.i18n-catalog.v1";
+pub const I18N_CATALOG_ASSET: &str = include_str!("../assets/i18n_catalog.tsv");
+
 macro_rules! catalog {
-    ($($variant:ident => $en:expr, $zh:expr;)+) => {
+    (
+        $($variant:ident => $en:expr, $zh:expr;)*
+        $(@$category:ident $parity_variant:ident => $parity_en:expr, $parity_zh:expr;)*
+    ) => {
         /// Every user-visible UI string key.
+        ///
+        /// Stable identifiers are the variant names ([`Key::stable_id`]);
+        /// parity categories are exposed by [`Key::category`]. The
+        /// machine-readable export schema and format are documented on
+        /// [`I18N_CATALOG_ASSET`].
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum Key {
-            $($variant),+
+            $($variant,)+
+            $($parity_variant,)+
         }
 
         impl Key {
-            pub const ALL: &'static [Key] = &[$(Key::$variant),+];
+            pub const ALL: &'static [Key] = &[$(Key::$variant,)+ $(Key::$parity_variant,)+];
+
+            /// Stable identifier used by the machine-readable catalog export.
+            pub const fn stable_id(self) -> &'static str {
+                match self {
+                    $(Key::$variant => stringify!($variant),)+
+                    $(Key::$parity_variant => stringify!($parity_variant),)+
+                }
+            }
+
+            /// Parity catalog category for this key.
+            pub const fn category(self) -> KeyCategory {
+                match self {
+                    $(Key::$variant => KeyCategory::Common,)+
+                    $(Key::$parity_variant => KeyCategory::$category,)+
+                }
+            }
         }
 
         /// Translate `key` for `locale`. Exhaustive matching guarantees both
@@ -65,6 +136,7 @@ macro_rules! catalog {
         pub fn translate(locale: Locale, key: Key) -> &'static str {
             match (locale, key) {
                 $( (Locale::En, Key::$variant) => $en, (Locale::ZhCn, Key::$variant) => $zh, )+
+                $( (Locale::En, Key::$parity_variant) => $parity_en, (Locale::ZhCn, Key::$parity_variant) => $parity_zh, )+
             }
         }
     };
@@ -1347,6 +1419,95 @@ catalog! {
     SaveEqPresetNameLabel => "Preset name", "预设名称";
     SaveEqPresetPlaceholder => "My EQ preset", "我的均衡器预设";
     SaveEqPresetNameEmpty => "Preset name cannot be empty", "预设名称不能为空";
+
+    // --- Mobile parity P2: core experience ---
+    @P2 P2SubtitleDiscovery => "Subtitle discovery", "字幕发现";
+    @P2 P2SubtitleDiscoveryHint => "Find sidecar and online subtitles for the current media", "为当前媒体查找同目录及在线字幕";
+    @P2 P2SubtitleStyling => "Subtitle appearance", "字幕外观";
+    @P2 P2SubtitleStylingHint => "Adjust font, size, outline and background", "调整字体、字号、描边和背景";
+    @P2 P2SubtitlesNotFound => "No subtitles found for this media", "未找到此媒体的字幕";
+    @P2 P2LibraryScan => "Library scan", "媒体库扫描";
+    @P2 P2LibraryScanHint => "Scan library folders for local media", "扫描媒体库文件夹中的本地媒体";
+    @P2 P2LibraryViewMode => "View mode", "视图模式";
+    @P2 P2ResumePrompt => "Resume from {0}?", "从 {0} 继续播放？";
+    @P2 P2ResumeAction => "Resume", "继续播放";
+    @P2 P2StartOver => "Start Over", "从头播放";
+    @P2 P2ClearHistory => "Clear History", "清除历史";
+    @P2 P2ClearHistoryConfirm => "Clear all playback history?", "确定清除所有播放历史？";
+    @P2 P2RemoveFromHistory => "Remove from History", "从历史中移除";
+    @P2 P2SearchPlaylistsPlaceholder => "Search playlists…", "搜索播放列表…";
+    @P2 P2ThemeLocale => "Theme & Locale", "主题与语言";
+    @P2 P2ThemeLocaleHint => "Choose light, dark or system appearance and the display language", "选择浅色、深色或跟随系统外观以及显示语言";
+    @P2 P2LanguageHint => "Choose the app display language", "选择应用显示语言";
+    @P2 P2ThemeHint => "Choose light, dark or follow the system theme", "选择浅色、深色或跟随系统主题";
+    @P2 P2BackgroundAudio => "Background Audio", "后台音频";
+    @P2 P2BackgroundAudioHint => "Keep playing audio while the app is in the background", "应用在后台时继续播放音频";
+    @P2 P2PictureInPicture => "Picture-in-Picture", "画中画";
+    @P2 P2MiniPlayerHint => "Show playback controls in a compact window", "在紧凑窗口中显示播放控制";
+    @P2 P2MediaSession => "Media Session", "媒体会话";
+    @P2 P2MediaSessionHint => "Show playback controls in system notifications and on the lock screen", "在系统通知和锁屏中显示播放控制";
+    @P2 P2SystemIntegration => "System Integration", "系统集成";
+    @P2 P2SystemIntegrationHint => "Integrate playback with system media controls and notifications", "将播放与系统媒体控制和通知集成";
+    @P2 P2KeyboardShortcuts => "Keyboard Shortcuts", "键盘快捷键";
+    @P2 P2RemoteShortcuts => "Remote Control Shortcuts", "遥控器快捷键";
+    @P2 P2MediaKeyShortcuts => "Media Key Shortcuts", "媒体键快捷键";
+    @P2 P2ShortcutsHint => "Configure shortcuts available on this device", "配置此设备上可用的快捷键";
+
+    // --- Mobile parity P3: advanced feature parity ---
+    @P3 P3SubtitleTools => "Advanced Subtitle Tools", "高级字幕工具";
+    @P3 P3SubtitleSync => "Subtitle Sync", "字幕同步";
+    @P3 P3SubtitleSyncHint => "Adjust subtitle timing to match audio and video", "调整字幕时间以匹配音视频";
+    @P3 P3SubtitleDownloadHint => "Search and download subtitles in your preferred languages", "搜索并下载首选语言的字幕";
+    @P3 P3SubtitleCodepageHint => "Choose the text encoding for external subtitles", "选择外部字幕的文本编码";
+    @P3 P3SubtitleStyleHint => "Customize primary and secondary subtitle styles", "自定义主字幕和次字幕样式";
+    @P3 P3AudioEngine => "Audio Engine", "音频引擎";
+    @P3 P3AudioEngineHint => "Equalizer, crossfade, gapless playback, ReplayGain and channel mix", "均衡器、淡入淡出、无缝播放、ReplayGain 与声道混合";
+    @P3 P3EqualizerBands => "Equalizer bands", "均衡器频段";
+    @P3 P3CrossfadeDuration => "Crossfade duration", "淡入淡出时长";
+    @P3 P3ReplayGainHint => "Normalize track and album loudness with ReplayGain metadata", "使用 ReplayGain 元数据统一单曲和专辑响度";
+    @P3 P3GaplessHint => "Play consecutive tracks without gaps", "不间断地播放连续曲目";
+    @P3 P3VideoTransforms => "Video Transforms", "视频变换";
+    @P3 P3Crop => "Crop", "裁切";
+    @P3 P3RotateHint => "Rotate the video in 90-degree steps", "以 90 度为步进旋转视频";
+    @P3 P3DeinterlaceHint => "Remove interlacing artifacts from interlaced video", "去除隔行视频中的交错伪影";
+    @P3 P3AspectRatioHint => "Choose how the video fits the screen", "选择视频在屏幕上的适应方式";
+    @P3 P3HdrColor => "HDR & Color", "HDR 与色彩";
+    @P3 P3ToneMappingHint => "Map HDR brightness to your display", "将 HDR 亮度映射到屏幕";
+    @P3 P3ColorAdjustments => "Color Adjustments", "色彩调整";
+    @P3 P3SeekThumbnails => "Seek Thumbnails", "进度条缩略图";
+    @P3 P3SeekThumbnailsHint => "Show preview frames while scrubbing", "拖动进度条时显示预览帧";
+    @P3 P3DanmakuSettings => "Danmaku Settings", "弹幕设置";
+    @P3 P3DanmakuHint => "Overlay scrolling viewer comments on video", "在视频上叠加滚动弹幕";
+    @P3 P3ProfilesHint => "Match playback settings to media automatically", "根据媒体自动匹配播放设置";
+    @P3 P3ChapterSkipHint => "Automatically skip intros and outros based on chapter titles", "根据章节标题自动跳过片头和片尾";
+    @P3 P3BookmarksHint => "Save and jump to timestamps or media segments", "保存并跳转到时间点或媒体片段";
+    @P3 P3WatchStats => "Watch Stats", "观看统计";
+    @P3 P3WatchStatsHint => "Track watch time and play counts", "记录观看时长和播放次数";
+    @P3 P3ContinueWatchingHint => "Resume media you have not finished", "继续播放尚未看完的媒体";
+    @P3 P3SleepTimerHint => "Pause or stop playback after a set time", "在设定时间后暂停或停止播放";
+
+    // --- Mobile parity exemptions: graceful unavailable explanations ---
+    @Exemption ExemptActionUnavailable => "Unavailable on this platform", "此平台不可用";
+    @Exemption ExemptExplanation => "{0} is not available on this platform.", "{0} 在此平台上不可用。";
+    @Exemption ExemptExplanationHint => "This feature requires desktop-only tooling and is disabled on this platform; other playback features still work.", "此功能需要桌面专用工具，在此平台上已禁用；其他播放功能仍可正常使用。";
+    @Exemption ExemptDisabledNote => "Disabled on this platform to avoid unsupported behavior.", "此功能在此平台上已禁用，以避免出现不受支持的行为。";
+    @Exemption ExemptShadersTitle => "GLSL Shaders & mpv Filters", "GLSL 着色器与 mpv 滤镜";
+    @Exemption ExemptShadersUnavailable => "GLSL shaders and mpv-only filters are not available on this platform", "此平台不提供 GLSL 着色器和 mpv 专用滤镜";
+    @Exemption ExemptShadersHint => "Debanding, motion interpolation and custom mpv filter graphs require the desktop mpv renderer and are unavailable on mobile platforms.", "去色带、运动插值和自定义 mpv 滤镜图需要桌面 mpv 渲染器，在移动平台上不可用。";
+    @Exemption ExemptDebandUnavailable => "Debanding is unavailable on this platform", "此平台无法使用去色带";
+    @Exemption ExemptInterpolationUnavailable => "Motion interpolation is unavailable on this platform", "此平台无法使用运动插值";
+    @Exemption ExemptMpvFiltersUnavailable => "mpv-only filters are unavailable on this platform", "此平台无法使用 mpv 专用滤镜";
+    @Exemption ExemptYtdlpTitle => "yt-dlp Stream Resolution", "yt-dlp 流解析";
+    @Exemption ExemptYtdlpUnavailable => "yt-dlp stream resolution is unavailable on this platform", "此平台无法使用 yt-dlp 解析流";
+    @Exemption ExemptYtdlpHint => "Direct HTTP, HTTPS and HLS links still play; open the media URL directly.", "直接 HTTP、HTTPS 和 HLS 链接仍可播放；请直接打开媒体链接。";
+    @Exemption ExemptOpenDirectUrl => "Open Direct URL", "打开直接链接";
+    @Exemption ExemptFfmpegTitle => "ffmpeg Export & Extraction", "ffmpeg 导出与提取";
+    @Exemption ExemptFfmpegUnavailable => "Clip export, contact sheets, subtitle burn-in and embedded transcript extraction are unavailable on this platform", "此平台无法使用片段导出、缩略图拼板、字幕烧录和内嵌字幕文本提取";
+    @Exemption ExemptFfmpegHint => "These tools rely on the external ffmpeg CLI, which is unavailable in the mobile sandbox.", "这些工具依赖外部 ffmpeg 命令行工具，在移动沙箱中不可用。";
+    @Exemption ExemptClipExportUnavailable => "Clip and GIF export are unavailable on this platform", "此平台无法使用片段和 GIF 导出";
+    @Exemption ExemptContactSheetUnavailable => "Contact sheet generation is unavailable on this platform", "此平台无法生成缩略图拼板";
+    @Exemption ExemptSubtitleBurnInUnavailable => "Subtitle burn-in is unavailable on this platform", "此平台无法烧录字幕";
+    @Exemption ExemptTranscriptExtractionUnavailable => "Embedded transcript extraction is unavailable on this platform", "此平台无法提取内嵌字幕文本";
 }
 
 /// Convenience alias for [`translate`].
@@ -3150,6 +3311,263 @@ mod tests {
         assert_eq!(
             profile_name_label(Locale::ZhCn, "Custom Profile"),
             "Custom Profile"
+        );
+    }
+
+    fn escape_catalog_field(value: &str) -> String {
+        let mut out = String::with_capacity(value.len());
+        for ch in value.chars() {
+            match ch {
+                '\\' => out.push_str("\\\\"),
+                '\t' => out.push_str("\\t"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                other => out.push(other),
+            }
+        }
+        out
+    }
+
+    fn unescape_catalog_field(value: &str) -> String {
+        let mut out = String::with_capacity(value.len());
+        let mut chars = value.chars();
+        while let Some(ch) = chars.next() {
+            if ch != '\\' {
+                out.push(ch);
+                continue;
+            }
+            match chars.next().expect("dangling escape in catalog") {
+                '\\' => out.push('\\'),
+                't' => out.push('\t'),
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                other => panic!("unknown catalog escape: \\{other}"),
+            }
+        }
+        out
+    }
+
+    fn catalog_tsv() -> String {
+        let mut out = String::new();
+        out.push_str(&format!("# schema: {I18N_CATALOG_SCHEMA}\n"));
+        out.push_str(
+            "# format: tab-separated columns: id, category, en, zh_cn (comment lines start with #)\n",
+        );
+        out.push_str(
+            "# id is the stable Key variant name; category is common, p2, p3 or exemption.\n",
+        );
+        out.push_str("# escaping: backslash escapes \\\\, \\t, \\n and \\r in copy fields.\n");
+        for key in Key::ALL {
+            out.push_str(&format!(
+                "{}\t{}\t{}\t{}\n",
+                key.stable_id(),
+                key.category().as_str(),
+                escape_catalog_field(translate(Locale::En, *key)),
+                escape_catalog_field(translate(Locale::ZhCn, *key)),
+            ));
+        }
+        out
+    }
+
+    #[test]
+    fn exported_i18n_catalog_matches_rust_catalog_in_both_directions() {
+        use std::collections::HashSet;
+
+        let mut seen = HashSet::new();
+        let mut rows = 0usize;
+        for line in I18N_CATALOG_ASSET.lines() {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let columns: Vec<&str> = line.split('\t').collect();
+            assert_eq!(columns.len(), 4, "unexpected catalog row: {line}");
+            let id = columns[0];
+            assert!(!id.is_empty(), "empty catalog identifier");
+            assert!(
+                seen.insert(id.to_string()),
+                "duplicate catalog identifier {id}"
+            );
+            let key = Key::ALL
+                .iter()
+                .copied()
+                .find(|key| key.stable_id() == id)
+                .unwrap_or_else(|| panic!("exported key {id} is missing from Key::ALL"));
+            assert_eq!(columns[1], key.category().as_str(), "{id} category");
+            assert_eq!(
+                unescape_catalog_field(columns[2]),
+                translate(Locale::En, key),
+                "{id} English copy"
+            );
+            assert_eq!(
+                unescape_catalog_field(columns[3]),
+                translate(Locale::ZhCn, key),
+                "{id} Chinese copy"
+            );
+            rows += 1;
+        }
+        assert_eq!(rows, Key::ALL.len(), "catalog row count");
+        for key in Key::ALL {
+            assert!(
+                seen.contains(key.stable_id()),
+                "Key::ALL identifier {} is missing from the exported catalog",
+                key.stable_id()
+            );
+        }
+        assert_eq!(I18N_CATALOG_ASSET, catalog_tsv());
+    }
+
+    #[test]
+    #[ignore = "regenerates crates/lumina-ui/assets/i18n_catalog.tsv"]
+    fn regenerate_i18n_catalog_asset() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/i18n_catalog.tsv");
+        std::fs::write(path, catalog_tsv()).expect("write i18n catalog asset");
+    }
+
+    #[test]
+    fn parity_categories_cover_expected_p2_p3_and_exemption_areas() {
+        let by_category = |category: KeyCategory| -> Vec<Key> {
+            Key::ALL
+                .iter()
+                .copied()
+                .filter(|key| key.category() == category)
+                .collect()
+        };
+        let p2 = by_category(KeyCategory::P2);
+        let p3 = by_category(KeyCategory::P3);
+        let exemptions = by_category(KeyCategory::Exemption);
+        assert!(!p2.is_empty(), "P2 category should not be empty");
+        assert!(!p3.is_empty(), "P3 category should not be empty");
+        assert!(
+            !exemptions.is_empty(),
+            "exemption category should not be empty"
+        );
+        assert!(!by_category(KeyCategory::Common).is_empty());
+
+        for category in [KeyCategory::P2, KeyCategory::P3, KeyCategory::Exemption] {
+            for key in by_category(category) {
+                let en = translate(Locale::En, key);
+                let zh = translate(Locale::ZhCn, key);
+                assert!(!en.trim().is_empty(), "{key:?} English is empty");
+                assert!(!zh.trim().is_empty(), "{key:?} Chinese is empty");
+                assert_ne!(en, zh, "{key:?} should be localized");
+            }
+        }
+
+        let expected_p2 = [
+            "P2SubtitleDiscovery",
+            "P2SubtitleStyling",
+            "P2LibraryScan",
+            "P2LibraryViewMode",
+            "P2ResumePrompt",
+            "P2ClearHistory",
+            "P2SearchPlaylistsPlaceholder",
+            "P2ThemeLocale",
+            "P2BackgroundAudio",
+            "P2PictureInPicture",
+            "P2MediaSession",
+            "P2SystemIntegration",
+            "P2KeyboardShortcuts",
+            "P2RemoteShortcuts",
+        ];
+        let expected_p3 = [
+            "P3SubtitleTools",
+            "P3SubtitleSync",
+            "P3SubtitleDownloadHint",
+            "P3SubtitleCodepageHint",
+            "P3SubtitleStyleHint",
+            "P3AudioEngine",
+            "P3EqualizerBands",
+            "P3CrossfadeDuration",
+            "P3ReplayGainHint",
+            "P3GaplessHint",
+            "P3VideoTransforms",
+            "P3Crop",
+            "P3RotateHint",
+            "P3DeinterlaceHint",
+            "P3AspectRatioHint",
+            "P3HdrColor",
+            "P3ToneMappingHint",
+            "P3ColorAdjustments",
+            "P3SeekThumbnails",
+            "P3DanmakuSettings",
+            "P3ProfilesHint",
+            "P3ChapterSkipHint",
+            "P3BookmarksHint",
+            "P3SleepTimerHint",
+            "P3WatchStatsHint",
+            "P3ContinueWatchingHint",
+        ];
+        let expected_exemptions = [
+            "ExemptActionUnavailable",
+            "ExemptExplanation",
+            "ExemptExplanationHint",
+            "ExemptShadersUnavailable",
+            "ExemptShadersHint",
+            "ExemptDebandUnavailable",
+            "ExemptInterpolationUnavailable",
+            "ExemptMpvFiltersUnavailable",
+            "ExemptYtdlpUnavailable",
+            "ExemptYtdlpHint",
+            "ExemptFfmpegUnavailable",
+            "ExemptFfmpegHint",
+            "ExemptClipExportUnavailable",
+            "ExemptContactSheetUnavailable",
+            "ExemptSubtitleBurnInUnavailable",
+            "ExemptTranscriptExtractionUnavailable",
+        ];
+        for id in expected_p2 {
+            let key = Key::ALL
+                .iter()
+                .copied()
+                .find(|key| key.stable_id() == id)
+                .unwrap_or_else(|| panic!("missing P2 key {id}"));
+            assert_eq!(key.category(), KeyCategory::P2, "{id} category");
+        }
+        for id in expected_p3 {
+            let key = Key::ALL
+                .iter()
+                .copied()
+                .find(|key| key.stable_id() == id)
+                .unwrap_or_else(|| panic!("missing P3 key {id}"));
+            assert_eq!(key.category(), KeyCategory::P3, "{id} category");
+        }
+        for id in expected_exemptions {
+            let key = Key::ALL
+                .iter()
+                .copied()
+                .find(|key| key.stable_id() == id)
+                .unwrap_or_else(|| panic!("missing exemption key {id}"));
+            assert_eq!(key.category(), KeyCategory::Exemption, "{id} category");
+        }
+
+        for key in [
+            Key::ExemptShadersUnavailable,
+            Key::ExemptYtdlpUnavailable,
+            Key::ExemptFfmpegUnavailable,
+            Key::ExemptClipExportUnavailable,
+            Key::ExemptContactSheetUnavailable,
+            Key::ExemptSubtitleBurnInUnavailable,
+            Key::ExemptTranscriptExtractionUnavailable,
+        ] {
+            let en = translate(Locale::En, key);
+            assert!(
+                en.contains("unavailable") || en.contains("not available"),
+                "{key:?} should explain unavailability: {en}"
+            );
+        }
+    }
+
+    #[test]
+    fn existing_desktop_key_translations_are_untouched() {
+        assert_eq!(Key::AppName.category(), KeyCategory::Common);
+        assert_eq!(translate(Locale::En, Key::AppName), "Lumina Player");
+        assert_eq!(translate(Locale::En, Key::SettingsTitle), "Settings");
+        assert_eq!(translate(Locale::ZhCn, Key::SettingsTitle), "设置");
+        assert_eq!(translate(Locale::En, Key::PlaybackSpeed), "Playback Speed");
+        assert_eq!(translate(Locale::ZhCn, Key::PlaybackSpeed), "播放速度");
+        assert_eq!(
+            translate(Locale::En, Key::CapabilityExternalFfmpegUnavailable),
+            "External ffmpeg is unavailable on this platform"
         );
     }
 }
