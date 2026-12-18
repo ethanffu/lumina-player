@@ -7,3 +7,5 @@
 
 pub mod ipc;
 pub mod ipc_logic;
+pub mod smtc;
+pub mod smtc_logic;
