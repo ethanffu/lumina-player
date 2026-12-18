@@ -3,7 +3,9 @@
 Status: owner-approved Phase 3 ownership matrix and interface rulings (2026-12-17, Item 46);
 updated 2026-12-18 to reflect merged Phase 4 compile gates, cross-platform CI, macOS wiring and
 OHOS gating on main `cdd62c3` or later (PRs #10–#14, #28, #30), and Beacon's ownership of shared
-CI workflows, quality gates and shared documentation.
+CI workflows, quality gates and shared documentation; updated 2026-12-18 for the owner-approved
+route A mobile expansion (Item 93, Item 95 handoff), adding Android, iOS/iPadOS, mobile
+shared-core and multi-form HarmonyOS ownership and the planned Phase 1 mobile CI jobs.
 
 This document records who writes each path and the shared contracts that platform work must
 respect. Paths marked **planned** do not exist yet; they describe the agreed location for future
@@ -49,6 +51,11 @@ Beacon writes shared CI workflows and shared documentation.
 - Shared CI quality gates and configs (**in progress**, added by separate PRs): action SHA
   pinning, Dependabot configuration, cargo-deny (`deny.toml`) audit for advisories/bans/sources
   (no license checks), MSRV job (Rust 1.100) and runner cost/runtime hygiene.
+- **Planned** Phase 1 mobile CI (**not yet present** on `main`): compile-only `android-check`
+  and `ios-simulator` jobs, Beacon-owned once added. Phase 1 has no release, signing or artifact
+  upload. `.github/workflows/release-android.yml` stays with Skiff and
+  `.github/workflows/release-ios.yml` stays with Sextant; both are **planned** and require later
+  approval.
 - Shared docs: `README*.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `AGENTS.md`,
   `NOTICE`, `LICENSE`, `docs/ARCHITECTURE.md`, `docs/CONFIGURATION.md`, `docs/FEATURES.md`,
   `docs/KEYBINDINGS.md`, `docs/TESTING.md`, `.agents/skills/**`,
@@ -99,7 +106,39 @@ Beacon writes shared CI workflows and shared documentation.
   bundle/DMG/signing scripts, cask template), `.github/workflows/release-macos.yml`,
   `docs/MACOS.md`.
 
-### Lantern — HarmonyOS platform lead
+### Skiff — Android platform lead (phone/tablet)
+
+- New **planned** paths, marked planned until they exist on `main`: `android/**`,
+  `crates/lumina-backend-android/**`, `crates/lumina-android-bridge/**`,
+  `packaging/android/**`, `assets/android/**`, `docs/ANDROID.md`, and
+  `.github/workflows/release-android.yml` (stays Skiff-owned and requires later approval).
+
+### Sextant — iOS/iPadOS platform lead
+
+- iOS and iPadOS share one Swift/SwiftUI codebase; macOS stays Rust GPUI under Tiller with
+  Tiller's scope unchanged.
+- New **planned** paths, marked planned until they exist on `main`: `ios/**`,
+  `crates/lumina-backend-ios/**`, `crates/lumina-ios-bridge/**`, `packaging/ios/**`,
+  `assets/ios/**`, `docs/IOS.md`, and `.github/workflows/release-ios.yml` (stays Sextant-owned
+  and requires later approval).
+
+### Keel — mobile shared core lead
+
+- New **planned** mobile-only crates (for example `crates/lumina-mobile-core/**`) and the mobile
+  FFI contracts between the shared Rust core and the mobile shells (for example UniFFI/FFI
+  contract definitions inside Keel-owned crates); paths are marked planned until they exist on
+  `main`.
+- Root `Cargo.toml`/`Cargo.lock`, workspace membership, existing shared crates
+  (`crates/lumina-core/**`, `crates/lumina-ui/**`, `crates/lumina-platform/**`,
+  `crates/lumina-backend-mpv/**`, `crates/lumina-app/**`) and existing shared interface
+  contracts remain exclusively Compass-owned.
+- Keel proposals for shared crates, manifests or contracts go via Helm -> Compass; Keel never
+  edits shared crates or root manifests directly.
+
+### Lantern — HarmonyOS phone/tablet/PC platform lead
+
+- Scope covers HarmonyOS phone, tablet and PC form factors; the HarmonyOS ownership below
+  applies across all three forms.
 
 - New **planned** `ohos/**` Stage project (ArkTS/ArkUI, EntryAbility, resources, hvigor files,
   native glue).
@@ -111,15 +150,28 @@ Beacon writes shared CI workflows and shared documentation.
   is Beacon-owned.
 - OHOS-only ArkTS strings first; i18n reconciliation goes through Compass later.
 
+### Package/bundle identifier root
+
+- Owner decision 2026-12-18: `io.github.ethanffu.luminaplayer` is the root package/bundle
+  identifier for Android, iOS and desktop packaging conventions. Exact per-platform identifiers
+  follow each platform's documentation or decision.
+
 ### Gated shared paths — request via Helm, written by Compass or Beacon
 
 Platform bots never edit these directly:
 
-- Compass-written shared code and manifests: `crates/lumina-core/**`, `crates/lumina-ui/**`, root
-  `Cargo.toml`/`Cargo.lock`.
+- Compass-written shared code and manifests: existing shared crates
+  (`crates/lumina-core/**`, `crates/lumina-ui/**`, `crates/lumina-platform/**`,
+  `crates/lumina-backend-mpv/**`, `crates/lumina-app/**`), root `Cargo.toml`/`Cargo.lock`,
+  workspace membership and existing shared interface contracts. New mobile-only crates and
+  mobile FFI contracts inside Keel-owned crates are Keel-owned; Keel changes touching shared
+  crates, manifests or contracts go via Helm -> Compass.
 - Beacon-written shared CI and docs: `.github/workflows/ci.yml`, `.github/workflows/cross-platform.yml`,
-  `.github/workflows/ohos.yml`, shared CI quality gates/configs, and shared docs (including
-  `docs/OWNERSHIP.md`; list in the Beacon section above).
+  `.github/workflows/ohos.yml`, planned Phase 1 mobile compile-only jobs `android-check` and
+  `ios-simulator` once added, shared CI quality gates/configs, and shared docs (including
+  `docs/OWNERSHIP.md`; list in the Beacon section above). `.github/workflows/release-android.yml`
+  and `.github/workflows/release-ios.yml` stay with Skiff and Sextant respectively (planned,
+  requiring later approval).
 - `crates/lumina-platform/{Cargo.toml,src/lib.rs,src/dialog.rs,src/power.rs,src/ipc.rs}`.
 - `crates/lumina-backend-mpv/{Cargo.toml,src/lib.rs,src/engine/**,src/frame.rs,src/renderer_sw.rs,src/thumbnail.rs,src/video_probe.rs}`.
 - `crates/lumina-app/{Cargo.toml,src/main.rs}`.
@@ -134,8 +186,11 @@ Platform bots never edit these directly:
 - `PlatformBridge` (line 334) is a concrete façade, not a trait-object registry. Compass owns
   `src/lib.rs` and adds `cfg` arms/module declarations; Rudder and Tiller implement their own
   `src/windows/**` and `src/macos/**` modules behind it. Lantern uses a dedicated
-  `crates/lumina-platform-ohos/**` crate, not shared façade modules. Pure helpers should be
-  extracted for testability.
+  `crates/lumina-platform-ohos/**` crate, not shared façade modules. Skiff's planned
+  `crates/lumina-backend-android/**`/`crates/lumina-android-bridge/**`, Sextant's planned
+  `crates/lumina-backend-ios/**`/`crates/lumina-ios-bridge/**`, and Keel's planned mobile-only
+  crates and FFI contracts inside them remain separate from this shared Compass-owned façade.
+  Pure helpers should be extracted for testability.
 - `PlatformBridge::start()` / `start_with_channel(sender, commands)` build the shared
   `crossbeam_channel` command channel. `commands()` and `sender()` let the IPC listener inject
   `PlatformCommand` values; `update(...)` pushes playback state to OS integrations;
@@ -175,8 +230,8 @@ Platform bots never edit these directly:
 ### Playback protocol: `PlaybackBackend`, `PlaybackCommand`, `PlaybackEvent`
 
 - Source of truth: `crates/lumina-core/src/backend.rs`. DTOs are plain serde-serializable types
-  and must stay free of desktop dependencies so Windows/macOS and HarmonyOS builds can reuse the
-  controller and state machine.
+  and must stay free of desktop dependencies so Windows, macOS, Android, iOS and HarmonyOS
+  builds can reuse the controller and state machine.
 - `MediaSource` (line 83) is `LocalPath(PathBuf)`, `Uri(String)` or
   `FileDescriptor { fd, display_name }`. `storage_uri()` / `from_storage_uri()` define
   persisted identity; `file_uri()` uses the core file-URI encoder.
@@ -217,10 +272,13 @@ Platform bots never edit these directly:
     (line 79) for background ffmpeg/libmpv metadata probing.
 - `lumina-ui` imports these types directly today: `video_canvas.rs:21` and `:181`,
   `player/mod.rs:22`, `player/probe_queue.rs:12`, `library_grid.rs:30`.
-- Extraction plan (matrix ruling 8): a non-mpv backend such as HarmonyOS `AVPlayer` still needs
-  these frame/thumbnail/probe contracts. Moving them to `lumina-core` or a shared contract crate
-  (or bridging them) is **planned** Compass-owned contract-extraction work; Compass documents
-  the chosen boundaries before Lantern depends on them. They are not yet extracted.
+- Extraction plan (matrix ruling 8): a non-mpv backend such as HarmonyOS `AVPlayer` or the
+  planned Android/iOS backends still needs these frame/thumbnail/probe contracts. Moving them
+  to `lumina-core` or a shared contract crate (or bridging them) is **planned** Compass-owned
+  contract-extraction work; Compass documents the chosen boundaries before platform backends
+  depend on them. They are not yet extracted. Mobile FFI contract definitions may live inside
+  Keel-owned mobile-only crates, but changes to existing shared types and contracts remain
+  Compass-owned via Helm.
 - Known Windows file-URI gap: `crates/lumina-core/src/playlist.rs` `encode_file_uri` currently
   emits `file://C:%5C...` for `C:\...` instead of a valid `file:///C:/...`, and
   `local_file_uri_path` in `crates/lumina-platform/src/lib.rs:169` accepts only an optional

@@ -12,12 +12,16 @@ Apply instructions in descending order of priority.
 
 ## Team Bots workflow
 
-- Single intake: owner -> Helm -> owning bot. Compass owns shared crates, Anchor Linux, Rudder
-  Windows, Tiller macOS, Lantern HarmonyOS, and Beacon CI, quality gates and shared docs. Work
-  handed off by Helm carries the owner's authorization within the handoff scope.
+- Single intake: owner -> Helm -> owning bot. Compass owns shared crates and existing shared
+  interface contracts, Anchor Linux, Rudder Windows, Tiller macOS, Skiff Android, Sextant
+  iOS/iPadOS, Keel mobile shared core, Lantern HarmonyOS phone/tablet/PC, and Beacon CI, quality
+  gates and shared docs. Work handed off by Helm carries the owner's authorization within the
+  handoff scope.
 - Only edit paths you own per `docs/OWNERSHIP.md`; never edit shared crates, root
   manifests/`Cargo.lock`, other OS code, or another bot's paths. Shared-layer needs go to
-  Helm -> Compass; shared CI, quality gates, docs and `.agents/skills/**` go to Helm -> Beacon.
+  Helm -> Compass (including Keel's proposals for shared crates, manifests or contracts; Keel
+  owns new mobile-only crates and mobile FFI contracts inside them); shared CI, quality gates,
+  docs and `.agents/skills/**` go to Helm -> Beacon.
 - One task = one branch/worktree (`new-child`) = one PR; the PR owner (worker) watches
   checks/reviews, fixes failures, and reports to its bot/Helm. No direct commits to `main`.
 - Report to Helm by Orca mail with: status, branches/worktrees, PR link, files touched, exact
@@ -28,15 +32,22 @@ Apply instructions in descending order of priority.
 
 - Lumina Player is a native Rust media player with a GPUI interface and a libmpv playback backend.
 - Rust 1.100 or newer, edition 2024. The Cargo workspace has five desktop crates on `main` (not
-  all crates exist on every branch):
+  all crates exist on every branch; mobile crates/layouts not listed as existing are planned):
   - `crates/lumina-core` — pure-Rust core: state, storage, library, config, queue, study tools.
   - `crates/lumina-backend-mpv` — libmpv playback backend.
   - `crates/lumina-platform` — Linux/desktop integrations (Wayland/X11, MPRIS, notifications, etc.).
   - `crates/lumina-ui` — GPUI user interface.
   - `crates/lumina-app` — application binary and wiring.
-- Planned HarmonyOS layout per `docs/OWNERSHIP.md` (not yet on `main`):
-  `crates/lumina-backend-ohos`, `crates/lumina-ohos-bridge`, `crates/lumina-platform-ohos`, and
-  the `ohos/` Stage ArkTS/ArkUI shell.
+- Planned mobile layouts per `docs/OWNERSHIP.md` (Android, iOS/iPadOS and mobile shared-core
+  paths are not yet on `main`): Android `android/**`, `crates/lumina-backend-android/**`,
+  `crates/lumina-android-bridge/**`; iOS/iPadOS (one shared Swift/SwiftUI codebase) `ios/**`,
+  `crates/lumina-backend-ios/**`, `crates/lumina-ios-bridge/**`; Keel mobile-only crates and FFI
+  contracts inside them (for example `crates/lumina-mobile-core/**`); Lantern HarmonyOS
+  phone/tablet/PC `ohos/**`, `crates/lumina-backend-ohos/**`, `crates/lumina-ohos-bridge/**`
+  and planned `crates/lumina-platform-ohos/**`. macOS remains Rust GPUI under Tiller.
+- Package/bundle identifier root (owner decision 2026-12-18):
+  `io.github.ethanffu.luminaplayer` for Android, iOS and desktop packaging conventions; exact
+  per-platform identifiers follow each platform's doc/decision.
 - Documentation lives in `README.md` and `docs/` (`ARCHITECTURE.md`, `CONFIGURATION.md`,
   `FEATURES.md`, `KEYBINDINGS.md`, `PACKAGING.md`, `TESTING.md`). `CONTRIBUTING.md` covers setup
   and pull request expectations.
@@ -56,8 +67,8 @@ Apply instructions in descending order of priority.
   Update that document when architecture, interfaces or invariants change.
 - Keep pure-Rust logic in `lumina-core` where possible. `lumina-core` must stay free of GPUI,
   libmpv, D-Bus, X11, Wayland and other desktop-only dependencies so it remains portable to
-  Windows, macOS and HarmonyOS NEXT. Changes crossing crate boundaries must respect existing
-  module boundaries and interfaces.
+  Windows, macOS, Android, iOS and HarmonyOS NEXT. Changes crossing crate boundaries must
+  respect existing module boundaries and interfaces.
 
 ## Working Approach
 
@@ -95,10 +106,15 @@ Apply instructions in descending order of priority.
   headless tests are still landing via open PRs) and `.github/workflows/ohos.yml` (OHOS compile
   check). Shared quality gates (cargo-deny/audit, action SHA pinning, Dependabot, MSRV) are
   being added by separate PRs; treat them as required where applicable as they land on `main`.
+- **Planned** Phase 1 mobile CI (**not yet present** on `main`): compile-only `android-check`
+  and `ios-simulator` jobs, Beacon-owned once added, with no release, signing or artifact upload
+  in Phase 1. `.github/workflows/release-android.yml` and
+  `.github/workflows/release-ios.yml` stay with Skiff and Sextant respectively and require later
+  approval.
 - The PR owner watches all required checks for each PR; failing or missing required checks block
   merge. Run the documented checks locally before pushing, and always report skipped or
-  unavailable platform checks (for example Windows, macOS or HarmonyOS on a Linux host) as
-  unverified, not passing.
+  unavailable platform checks (for example Windows, macOS, Android, iOS or HarmonyOS on a Linux
+  host) as unverified, not passing.
 
 ## Safety and Authorization
 
