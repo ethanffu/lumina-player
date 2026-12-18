@@ -284,13 +284,16 @@ pub struct PlatformBridge {
     notifier: Option<notify_desktop::DesktopNotifier>,
     #[cfg(target_os = "macos")]
     #[allow(dead_code)]
-    macos_now_playing: macos::now_playing::NowPlayingPublisher,
+    macos_now_playing: Option<macos::now_playing::NowPlayingPublisher>,
     #[cfg(target_os = "macos")]
     #[allow(dead_code)]
     macos_now_playing_epoch: Instant,
     #[cfg(target_os = "macos")]
     #[allow(dead_code)]
-    macos_idle_inhibitor: macos::idle_inhibit::IdleInhibitorState,
+    macos_idle_inhibitor: Option<macos::idle_inhibit::IdleInhibitorState>,
+    #[cfg(target_os = "macos")]
+    #[allow(dead_code)]
+    macos_idle_assertion_id: Option<u32>,
 }
 
 impl PlatformBridge {
@@ -336,18 +339,23 @@ impl PlatformBridge {
                 notifier,
             }
         }
-        #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
+        #[cfg(target_os = "macos")]
         {
             Self {
                 commands,
                 sender,
-                #[cfg(target_os = "macos")]
-                macos_now_playing: macos::now_playing::NowPlayingPublisher::new(),
-                #[cfg(target_os = "macos")]
+                macos_now_playing: Some(macos::now_playing::NowPlayingPublisher::new()),
                 macos_now_playing_epoch: Instant::now(),
-                #[cfg(target_os = "macos")]
-                macos_idle_inhibitor: macos::idle_inhibit::IdleInhibitorState::new(),
+                macos_idle_inhibitor: Some(macos::idle_inhibit::IdleInhibitorState::new()),
+                macos_idle_assertion_id: None,
             }
+        }
+        #[cfg(all(
+            not(all(target_os = "linux", not(target_env = "ohos"))),
+            not(target_os = "macos")
+        ))]
+        {
+            Self { commands, sender }
         }
     }
 
