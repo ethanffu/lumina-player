@@ -21,11 +21,13 @@ pub mod bridge;
 pub use avplayer::{
     AVPLAYER_VOLUME_MAX_PERCENT, AvPlayerCapabilities, AvPlayerEvent, AvPlayerEventKind,
     AvPlayerOp, AvPlayerOpKind, AvPlayerState, CommandKind, OHOS_API_VERSION, SpeedRange,
-    ViewportSize,
+    UiCapabilityProjection, ViewportSize, source_requires_network, url_requires_network,
+    validate_media_source, validate_uri_source, validate_url,
 };
 pub use backend::AvPlayerBackend;
 pub use bridge::{
-    BridgeAction, BridgeEvent, BridgeEventsResponse, BridgePlaylist, BridgePlaylistItem,
-    BridgeSnapshot, MAX_VIEWPORT_DIMENSION, execute_action, parse_av_player_event,
-    parse_bridge_action,
+    BridgeAction, BridgeCapabilitiesResponse, BridgeCapabilityMetadata, BridgeEvent,
+    BridgeEventsResponse, BridgePlaylist, BridgePlaylistItem, BridgeSnapshot,
+    MAX_VIEWPORT_DIMENSION, execute_action, execute_action_with_backend, parse_av_player_event,
+    parse_bridge_action, validate_bridge_action,
 };

@@ -23,6 +23,10 @@
     {
       "name": "warning_text",
       "value": "#B45309"
+    },
+    {
+      "name": "card_background",
+      "value": "#FFFFFF"
     }
   ]
 }

@@ -167,6 +167,206 @@
     {
       "name": "msg_sleep_lock",
       "value": "定时停止：锁屏"
+    },
+    {
+      "name": "reason_internet",
+      "value": "用于网络 URL 播放"
+    },
+    {
+      "name": "label_url",
+      "value": "媒体 URL"
+    },
+    {
+      "name": "url_placeholder",
+      "value": "http(s):// 或 file:// URL"
+    },
+    {
+      "name": "btn_open_url",
+      "value": "打开 URL"
+    },
+    {
+      "name": "btn_enqueue_url",
+      "value": "添加 URL"
+    },
+    {
+      "name": "btn_add_local",
+      "value": "添加到队列"
+    },
+    {
+      "name": "btn_toggle_play",
+      "value": "播放/暂停"
+    },
+    {
+      "name": "btn_prev",
+      "value": "上一项"
+    },
+    {
+      "name": "btn_next",
+      "value": "下一项"
+    },
+    {
+      "name": "btn_clear_queue",
+      "value": "清空队列"
+    },
+    {
+      "name": "btn_repeat",
+      "value": "循环模式"
+    },
+    {
+      "name": "btn_audio_track",
+      "value": "音轨"
+    },
+    {
+      "name": "btn_subtitle_track",
+      "value": "字幕轨"
+    },
+    {
+      "name": "btn_fullscreen",
+      "value": "全屏"
+    },
+    {
+      "name": "btn_exit_fullscreen",
+      "value": "退出全屏"
+    },
+    {
+      "name": "btn_rotate",
+      "value": "旋转"
+    },
+    {
+      "name": "btn_play_item",
+      "value": "播放"
+    },
+    {
+      "name": "btn_remove_item",
+      "value": "移除"
+    },
+    {
+      "name": "label_queue",
+      "value": "队列"
+    },
+    {
+      "name": "label_tracks",
+      "value": "轨道"
+    },
+    {
+      "name": "label_audio",
+      "value": "音频"
+    },
+    {
+      "name": "label_subtitle",
+      "value": "字幕"
+    },
+    {
+      "name": "label_repeat",
+      "value": "循环"
+    },
+    {
+      "name": "label_orientation",
+      "value": "方向"
+    },
+    {
+      "name": "now_playing_badge",
+      "value": "正在播放"
+    },
+    {
+      "name": "track_default",
+      "value": "默认"
+    },
+    {
+      "name": "track_off",
+      "value": "关闭"
+    },
+    {
+      "name": "track_unsupported",
+      "value": "不支持"
+    },
+    {
+      "name": "track_fallback",
+      "value": "轨道"
+    },
+    {
+      "name": "track_missing",
+      "value": "无轨道"
+    },
+    {
+      "name": "msg_url_empty",
+      "value": "请输入媒体 URL"
+    },
+    {
+      "name": "msg_url_invalid",
+      "value": "媒体 URL 无效"
+    },
+    {
+      "name": "msg_url_unsupported_scheme",
+      "value": "仅支持 file://、http:// 和 https:// URL"
+    },
+    {
+      "name": "msg_url_network_disabled",
+      "value": "网络播放不可用（INTERNET 权限或能力已禁用）"
+    },
+    {
+      "name": "msg_network_notice",
+      "value": "当前无法使用网络 URL 播放"
+    },
+    {
+      "name": "msg_tracks_unsupported",
+      "value": "此后端不支持音频/字幕轨道选择"
+    },
+    {
+      "name": "msg_no_tracks",
+      "value": "没有可选择的轨道"
+    },
+    {
+      "name": "msg_window_unavailable",
+      "value": "窗口不可用"
+    },
+    {
+      "name": "msg_fullscreen_on",
+      "value": "已进入全屏"
+    },
+    {
+      "name": "msg_fullscreen_off",
+      "value": "已退出全屏"
+    },
+    {
+      "name": "msg_window_failed",
+      "value": "窗口操作失败"
+    },
+    {
+      "name": "msg_orientation_failed",
+      "value": "方向切换失败"
+    },
+    {
+      "name": "msg_restore_failed",
+      "value": "恢复已保存设置失败"
+    },
+    {
+      "name": "repeat_off",
+      "value": "关闭"
+    },
+    {
+      "name": "repeat_one",
+      "value": "单曲循环"
+    },
+    {
+      "name": "repeat_all",
+      "value": "列表循环"
+    },
+    {
+      "name": "repeat_shuffle",
+      "value": "随机播放"
+    },
+    {
+      "name": "orientation_auto",
+      "value": "自动"
+    },
+    {
+      "name": "orientation_landscape",
+      "value": "横屏"
+    },
+    {
+      "name": "orientation_portrait",
+      "value": "竖屏"
     }
   ]
 }

@@ -3,14 +3,20 @@ import { common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { fileIo, fileUri, picker } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { window } from '@kit.ArkUI';
 import bridge from 'liblumina_ohos_bridge.so';
 import { AvPlayerHost } from '../avplayer/AvPlayerHost';
+import {
+  PlayerSettingsData,
+  PlayerSettingsStore
+} from '../common/PlayerSettings';
 
 const DOMAIN: number = 0x0000;
 const TAG: string = 'LuminaOhos';
 const WIDE_LAYOUT_MIN_WIDTH_VP: number = 720;
 const GRID_COLUMNS: number = 12;
 const VIDEO_ASPECT_RATIO: number = 16 / 9;
+const SUPPORTED_SPEEDS: number[] = [0.5, 1.0, 1.25, 1.5, 2.0];
 
 interface BridgeFileDescriptor {
   fd: number;
@@ -26,6 +32,9 @@ interface BridgeMediaSource {
 interface BridgeAction {
   action: string;
   source?: BridgeMediaSource;
+  sources?: BridgeMediaSource[];
+  url?: string;
+  enqueue?: boolean;
   seconds?: number;
   delta_secs?: number;
   volume?: number;
@@ -33,6 +42,10 @@ interface BridgeAction {
   speed?: number;
   width?: number;
   height?: number;
+  index?: number;
+  mode?: string;
+  track_id?: number | null;
+  surface_id?: string | null;
 }
 
 interface BridgeEventPayload {
@@ -45,6 +58,17 @@ interface BridgeEventsEnvelope {
   events?: BridgeEventPayload[];
 }
 
+interface BridgeTrack {
+  id: number;
+  track_type?: string;
+  title?: string | null;
+  lang?: string | null;
+  codec?: string | null;
+  selected?: boolean;
+  external?: boolean;
+  default?: boolean;
+}
+
 interface SnapshotViewport {
   width: number;
   height: number;
@@ -53,7 +77,7 @@ interface SnapshotViewport {
 interface SnapshotPlaylistItem {
   title: string;
   source: BridgeMediaSource;
-  duration: number;
+  duration: number | null;
 }
 
 interface SnapshotPlaylist {
@@ -73,18 +97,53 @@ interface BridgeSnapshot {
   speed?: number;
   buffering?: boolean;
   buffering_percent?: number | null;
-  audio_tracks?: Object[];
-  subtitle_tracks?: Object[];
+  audio_tracks?: BridgeTrack[];
+  subtitle_tracks?: BridgeTrack[];
   active_audio_track?: number | null;
   active_subtitle_track?: number | null;
+  subtitle_visible?: boolean;
   chapters?: Object[];
   current_chapter?: number | null;
+  hwdec_requested?: string;
+  hwdec_in_use?: string | null;
   viewport?: SnapshotViewport;
   playlist?: SnapshotPlaylist;
+  last_error?: string | null;
+  surface_id?: string | null;
+  surface_bound?: boolean;
+}
+
+interface BridgeCapabilities {
+  api_version?: number;
+  supported_commands?: string[];
+  hwdec_modes?: string[];
+  volume_max_percent?: number;
+  supports_network?: boolean;
+  supports_fd?: boolean;
+  supports_surface?: boolean;
+  supports_track_select?: boolean;
+  supports_external_subtitle?: boolean;
+  supports_screenshot?: boolean;
+  supports_ab_loop?: boolean;
+}
+
+interface UiPlaylistItem {
+  key: string;
+  index: number;
+  title: string;
+  detail: string;
+  isCurrent: boolean;
+}
+
+interface UriValidationResult {
+  ok: boolean;
+  errorKey: string;
 }
 
 class LuminaSurfaceController extends XComponentController {
   private host: AvPlayerHost;
+  onSurfaceBound: ((surfaceId: string) => void) | undefined = undefined;
+  onSurfaceCleared: ((surfaceId: string) => void) | undefined = undefined;
 
   constructor(host: AvPlayerHost) {
     super();
@@ -93,14 +152,24 @@ class LuminaSurfaceController extends XComponentController {
 
   onSurfaceCreated(surfaceId: string): void {
     this.host.setSurface(surfaceId);
+    if (this.onSurfaceBound !== undefined) {
+      this.onSurfaceBound(surfaceId);
+    }
   }
 
   onSurfaceChanged(surfaceId: string, rect: SurfaceRect): void {
+    void rect;
     this.host.setSurface(surfaceId);
+    if (this.onSurfaceBound !== undefined) {
+      this.onSurfaceBound(surfaceId);
+    }
   }
 
   onSurfaceDestroyed(surfaceId: string): void {
     this.host.clearSurface(surfaceId);
+    if (this.onSurfaceCleared !== undefined) {
+      this.onSurfaceCleared(surfaceId);
+    }
   }
 }
 
@@ -108,18 +177,25 @@ class LuminaSurfaceController extends XComponentController {
 @Component
 struct Index {
   private host: AvPlayerHost = new AvPlayerHost();
+  private settingsStore: PlayerSettingsStore = new PlayerSettingsStore();
   private surfaceController: LuminaSurfaceController = new LuminaSurfaceController(this.host);
   private eventTimer: number = -1;
   private snapshotTimer: number = -1;
   private active: boolean = false;
   private lastViewportWidth: number = 0;
   private lastViewportHeight: number = 0;
+  private lastReportedSurfaceId: string = '';
+  private orientationStep: number = 0;
 
   @State isWideLayout: boolean = false;
   @State status: string = 'idle';
   @State statusLabel: string = 'Idle';
   @State title: string = 'No media';
   @State positionText: string = '00:00 / 00:00';
+  @State positionSecs: number = 0;
+  @State durationSecs: number = 0;
+  @State seekValue: number = 0;
+  @State isSeeking: boolean = false;
   @State volume: number = 100;
   @State volumeText: string = '100%';
   @State muted: boolean = false;
@@ -128,15 +204,43 @@ struct Index {
   @State buffering: boolean = false;
   @State bufferingText: string = '';
   @State playlistText: string = '0 items';
+  @State playlistItems: UiPlaylistItem[] = [];
+  @State repeatMode: string = 'off';
+  @State repeatText: string = 'Off';
   @State message: string = '';
   @State bridgeInfo: string = '';
+  @State urlInput: string = '';
+  @State networkSupported: boolean = false;
+  @State trackSelectSupported: boolean = false;
+  @State capabilitiesLoaded: boolean = false;
+  @State networkNoticeText: string = '';
+  @State trackNoticeText: string = '';
+  @State audioTrackText: string = 'Default';
+  @State subtitleTrackText: string = 'Off';
+  @State audioTrackCount: number = 0;
+  @State subtitleTrackCount: number = 0;
+  @State isFullscreen: boolean = false;
+  @State orientationLabel: string = 'Auto';
 
   aboutToAppear(): void {
     this.active = true;
     this.title = this.getString($r('app.string.no_media'), 'No media');
     this.statusLabel = this.statusText('idle');
+    this.repeatText = this.repeatTextFor('off');
+    this.orientationLabel = this.getString($r('app.string.orientation_auto'), 'Auto');
+    this.audioTrackText = this.getString($r('app.string.track_default'), 'Default');
+    this.subtitleTrackText = this.getString($r('app.string.track_off'), 'Off');
+    this.surfaceController.onSurfaceBound = (surfaceId: string): void => {
+      this.handleSurfaceBound(surfaceId);
+    };
+    this.surfaceController.onSurfaceCleared = (surfaceId: string): void => {
+      this.handleSurfaceCleared(surfaceId);
+    };
     this.refreshBridgeInfo();
+    this.loadCapabilities();
     this.host.start();
+    this.restoreSettings();
+    this.dispatchQuiet({ action: 'restore_saved_queue' });
     this.eventTimer = setInterval(() => {
       this.pollBridgeEvents();
     }, 100);
@@ -148,6 +252,7 @@ struct Index {
 
   aboutToDisappear(): void {
     this.active = false;
+    this.saveSettings();
     if (this.eventTimer !== -1) {
       clearInterval(this.eventTimer);
       this.eventTimer = -1;
@@ -268,6 +373,23 @@ struct Index {
     return status;
   }
 
+  private repeatTextFor(mode: string): string {
+    if (mode === 'repeat_one') {
+      return this.getString($r('app.string.repeat_one'), 'Repeat one');
+    }
+    if (mode === 'repeat_all') {
+      return this.getString($r('app.string.repeat_all'), 'Repeat all');
+    }
+    if (mode === 'shuffle') {
+      return this.getString($r('app.string.repeat_shuffle'), 'Shuffle');
+    }
+    return this.getString($r('app.string.repeat_off'), 'Off');
+  }
+
+  private isValidRepeatMode(mode: string): boolean {
+    return mode === 'off' || mode === 'repeat_one' || mode === 'repeat_all' || mode === 'shuffle';
+  }
+
   private formatTime(seconds: number): string {
     let total: number = 0;
     if (Number.isFinite(seconds) && seconds > 0) {
@@ -300,17 +422,89 @@ struct Index {
       } else {
         this.bridgeInfo = version;
       }
-      try {
-        const caps: string = bridge.capabilities();
-        hilog.info(DOMAIN, TAG, 'capabilities: %{public}s', caps);
-      } catch (err) {
-        const e = err as BusinessError;
-        hilog.warn(DOMAIN, TAG, 'capabilities failed: %{public}s', e.message);
-      }
     } catch (err) {
       const e = err as BusinessError;
       this.bridgeInfo = this.getString($r('app.string.msg_bridge_unavailable'), 'Bridge unavailable') + ': ' + this.errorMessage(e);
       hilog.error(DOMAIN, TAG, 'bridgeVersion failed: %{public}s', e.message);
+    }
+  }
+
+  private loadCapabilities(): void {
+    try {
+      const raw: string = bridge.capabilities();
+      const caps = JSON.parse(raw) as BridgeCapabilities;
+      this.networkSupported = caps.supports_network === true;
+      this.trackSelectSupported = caps.supports_track_select === true;
+      this.capabilitiesLoaded = true;
+      if (!this.networkSupported) {
+        this.networkNoticeText = this.getString($r('app.string.msg_network_notice'), 'Network URL playback is currently unavailable');
+      } else {
+        this.networkNoticeText = '';
+      }
+      if (!this.trackSelectSupported) {
+        this.trackNoticeText = this.getString($r('app.string.msg_tracks_unsupported'), 'Audio/subtitle track selection is not supported by this backend');
+      }
+      hilog.info(DOMAIN, TAG, 'capabilities: %{public}s', raw);
+    } catch (err) {
+      const e = err as BusinessError;
+      this.capabilitiesLoaded = false;
+      this.networkSupported = false;
+      this.trackSelectSupported = false;
+      this.networkNoticeText = this.getString($r('app.string.msg_network_notice'), 'Network URL playback is currently unavailable');
+      this.trackNoticeText = this.getString($r('app.string.msg_tracks_unsupported'), 'Audio/subtitle track selection is not supported by this backend');
+      hilog.warn(DOMAIN, TAG, 'capabilities failed: %{public}s', e.message);
+    }
+  }
+
+  private restoreSettings(): void {
+    try {
+      const context = this.getAbilityContext();
+      if (context === undefined) {
+        return;
+      }
+      const saved = this.settingsStore.load(context);
+      this.urlInput = saved.lastUrl;
+      let volume: number = saved.volume;
+      if (!Number.isFinite(volume)) {
+        volume = 100;
+      }
+      volume = Math.min(100, Math.max(0, volume));
+      let speed: number = saved.speed;
+      if (!Number.isFinite(speed) || speed <= 0) {
+        speed = 1.0;
+      }
+      this.dispatchQuiet({ action: 'set_volume', volume: volume });
+      this.dispatchQuiet({ action: 'set_muted', muted: saved.muted === true });
+      this.dispatchQuiet({ action: 'set_speed', speed: speed });
+      if (this.isValidRepeatMode(saved.repeat)) {
+        this.dispatchQuiet({ action: 'set_repeat_mode', mode: saved.repeat });
+      }
+    } catch (err) {
+      const e = err as BusinessError;
+      hilog.warn(DOMAIN, TAG, 'restoreSettings failed: %{public}s', e.message);
+      this.setMessage(this.getString($r('app.string.msg_restore_failed'), 'Failed to restore saved settings'), false);
+    }
+  }
+
+  private dispatchAction(action: BridgeAction): void {
+    try {
+      const raw: string = bridge.dispatch(JSON.stringify(action));
+      this.handleEventsEnvelope(raw);
+      this.host.pumpNow();
+      this.refreshSnapshot();
+    } catch (err) {
+      const e = err as BusinessError;
+      this.setMessage(this.getString($r('app.string.msg_action_failed'), 'Action failed') + ' (' + action.action + '): ' + this.errorMessage(e), true);
+    }
+  }
+
+  private dispatchQuiet(action: BridgeAction): void {
+    try {
+      bridge.dispatch(JSON.stringify(action));
+      this.host.pumpNow();
+    } catch (err) {
+      const e = err as BusinessError;
+      hilog.warn(DOMAIN, TAG, 'quiet action %{public}s failed: %{public}s', action.action, e.message);
     }
   }
 
@@ -375,6 +569,36 @@ struct Index {
     }
   }
 
+  private trackLabel(track: BridgeTrack): string {
+    const parts: string[] = [];
+    if (track.title !== undefined && track.title !== null && track.title.length > 0) {
+      parts.push(track.title);
+    }
+    if (track.lang !== undefined && track.lang !== null && track.lang.length > 0) {
+      parts.push(track.lang);
+    }
+    if (track.codec !== undefined && track.codec !== null && track.codec.length > 0) {
+      parts.push(track.codec);
+    }
+    if (parts.length === 0) {
+      const fallback: string = this.getString($r('app.string.track_fallback'), 'Track') + ' #' + track.id.toString();
+      return fallback;
+    }
+    return parts.join(' · ');
+  }
+
+  private findTrackLabel(tracks: BridgeTrack[], id: number | null | undefined, fallbackKey: Resource, fallback: string): string {
+    if (id === undefined || id === null) {
+      return this.getString(fallbackKey, fallback);
+    }
+    for (let i = 0; i < tracks.length; i++) {
+      if (tracks[i].id === id) {
+        return this.trackLabel(tracks[i]);
+      }
+    }
+    return this.getString($r('app.string.track_fallback'), 'Track') + ' #' + id.toString();
+  }
+
   private refreshSnapshot(): void {
     if (!this.active) {
       return;
@@ -392,9 +616,20 @@ struct Index {
       const title: string = snap.title !== undefined ? snap.title : '';
       this.title = title.length > 0 ? title : this.getString($r('app.string.no_media'), 'No media');
 
-      const position: number = snap.position !== undefined ? snap.position : 0;
-      const duration: number = snap.duration !== undefined ? snap.duration : 0;
+      let position: number = snap.position !== undefined ? snap.position : 0;
+      let duration: number = snap.duration !== undefined ? snap.duration : 0;
+      if (!Number.isFinite(position) || position < 0) {
+        position = 0;
+      }
+      if (!Number.isFinite(duration) || duration < 0) {
+        duration = 0;
+      }
+      this.positionSecs = position;
+      this.durationSecs = duration;
       this.positionText = this.formatTime(position) + ' / ' + this.formatTime(duration);
+      if (!this.isSeeking) {
+        this.seekValue = Math.min(position, duration > 0 ? duration : position);
+      }
 
       let volume: number = snap.volume !== undefined ? snap.volume : 100;
       if (!Number.isFinite(volume)) {
@@ -402,7 +637,10 @@ struct Index {
       }
       this.volume = volume;
       this.muted = snap.muted === true;
-      const speed: number = snap.speed !== undefined ? snap.speed : 1.0;
+      let speed: number = snap.speed !== undefined ? snap.speed : 1.0;
+      if (!Number.isFinite(speed) || speed <= 0) {
+        speed = 1.0;
+      }
       this.speed = speed;
       this.speedText = speed.toString() + 'x';
       let volText: string = Math.round(volume).toString() + '%';
@@ -423,6 +661,25 @@ struct Index {
         this.bufferingText = '';
       }
 
+      const audioTracks: BridgeTrack[] = snap.audio_tracks !== undefined && snap.audio_tracks !== null ? snap.audio_tracks : [];
+      const subtitleTracks: BridgeTrack[] = snap.subtitle_tracks !== undefined && snap.subtitle_tracks !== null ? snap.subtitle_tracks : [];
+      this.audioTrackCount = audioTracks.length;
+      this.subtitleTrackCount = subtitleTracks.length;
+      const activeAudio = snap.active_audio_track !== undefined ? snap.active_audio_track : null;
+      const activeSubtitle = snap.active_subtitle_track !== undefined ? snap.active_subtitle_track : null;
+      if (this.trackSelectSupported) {
+        this.audioTrackText = this.findTrackLabel(audioTracks, activeAudio, $r('app.string.track_default'), 'Default');
+        this.subtitleTrackText = this.findTrackLabel(subtitleTracks, activeSubtitle, $r('app.string.track_off'), 'Off');
+        if (audioTracks.length === 0 && subtitleTracks.length === 0) {
+          this.trackNoticeText = this.getString($r('app.string.msg_no_tracks'), 'No selectable tracks are available');
+        } else {
+          this.trackNoticeText = '';
+        }
+      } else {
+        this.audioTrackText = this.getString($r('app.string.track_unsupported'), 'Unsupported');
+        this.subtitleTrackText = this.getString($r('app.string.track_unsupported'), 'Unsupported');
+      }
+
       const playlist = snap.playlist;
       if (playlist !== undefined && playlist !== null && playlist.items !== undefined) {
         const count: number = playlist.items.length;
@@ -431,8 +688,37 @@ struct Index {
           itemWord = this.getString($r('app.string.label_item'), 'item');
         }
         this.playlistText = count.toString() + ' ' + itemWord;
+        const cursor = playlist.cursor;
+        const nextItems: UiPlaylistItem[] = [];
+        for (let i = 0; i < playlist.items.length; i++) {
+          const item = playlist.items[i];
+          const itemTitle: string = item.title !== undefined && item.title.length > 0 ? item.title : this.getString($r('app.string.no_media'), 'No media');
+          let detail: string = '';
+          if (item.duration !== undefined && item.duration !== null && Number.isFinite(item.duration) && item.duration > 0) {
+            detail = this.formatTime(item.duration);
+          }
+          const isCurrent: boolean = cursor !== undefined && cursor !== null && cursor === i;
+          const key: string = i.toString() + '|' + itemTitle + '|' + (isCurrent ? '1' : '0');
+          nextItems.push({
+            key: key,
+            index: i,
+            title: itemTitle,
+            detail: detail,
+            isCurrent: isCurrent
+          });
+        }
+        this.playlistItems = nextItems;
+        const repeat: string = playlist.repeat !== undefined && this.isValidRepeatMode(playlist.repeat) ? playlist.repeat : 'off';
+        this.repeatMode = repeat;
+        this.repeatText = this.repeatTextFor(repeat);
       } else {
+        this.playlistItems = [];
         this.playlistText = this.getString($r('app.string.empty_playlist'), '0 items');
+      }
+
+      const lastError = snap.last_error;
+      if (lastError !== undefined && lastError !== null && lastError.length > 0 && this.message.length === 0) {
+        this.message = lastError;
       }
     } catch (err) {
       const e = err as BusinessError;
@@ -440,15 +726,20 @@ struct Index {
     }
   }
 
-  private dispatchAction(action: BridgeAction): void {
+  private saveSettings(): void {
     try {
-      const raw: string = bridge.dispatch(JSON.stringify(action));
-      this.handleEventsEnvelope(raw);
-      this.host.pumpNow();
-      this.refreshSnapshot();
+      const context = this.getAbilityContext();
+      const data: PlayerSettingsData = {
+        volume: this.volume,
+        muted: this.muted,
+        speed: this.speed,
+        repeat: this.repeatMode,
+        lastUrl: this.urlInput
+      };
+      this.settingsStore.save(context, data);
     } catch (err) {
       const e = err as BusinessError;
-      this.setMessage(this.getString($r('app.string.msg_action_failed'), 'Action failed') + ' (' + action.action + '): ' + this.errorMessage(e), true);
+      hilog.warn(DOMAIN, TAG, 'saveSettings failed: %{public}s', e.message);
     }
   }
 
@@ -464,6 +755,10 @@ struct Index {
     this.dispatchAction(this.actionName('pause'));
   }
 
+  private handleTogglePlay(): void {
+    this.dispatchAction(this.actionName('toggle_pause'));
+  }
+
   private handleStop(): void {
     this.dispatchAction(this.actionName('stop'));
   }
@@ -471,6 +766,20 @@ struct Index {
   private handleSeek(deltaSecs: number): void {
     const action: BridgeAction = { action: 'seek_relative', delta_secs: deltaSecs };
     this.dispatchAction(action);
+  }
+
+  private handleSeekBarChange(value: number, mode: SliderChangeMode): void {
+    if (!Number.isFinite(value) || value < 0) {
+      return;
+    }
+    this.seekValue = value;
+    if (mode === SliderChangeMode.Begin) {
+      this.isSeeking = true;
+    } else if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+      this.isSeeking = false;
+      const action: BridgeAction = { action: 'seek_absolute', seconds: value };
+      this.dispatchAction(action);
+    }
   }
 
   private handleVolumeStep(deltaPercent: number): void {
@@ -483,31 +792,158 @@ struct Index {
     }
     const action: BridgeAction = { action: 'set_volume', volume: next };
     this.dispatchAction(action);
+    this.saveSettings();
   }
 
   private handleMute(): void {
     const action: BridgeAction = { action: 'set_muted', muted: !this.muted };
     this.dispatchAction(action);
+    this.saveSettings();
   }
 
   private handleSpeedCycle(): void {
-    let next: number = 1.0;
-    if (Math.abs(this.speed - 1.0) < 0.01) {
-      next = 1.25;
-    } else if (Math.abs(this.speed - 1.25) < 0.01) {
-      next = 1.5;
-    } else {
+    let next: number = SUPPORTED_SPEEDS[0];
+    let found: boolean = false;
+    for (let i = 0; i < SUPPORTED_SPEEDS.length; i++) {
+      if (!found && Math.abs(this.speed - SUPPORTED_SPEEDS[i]) < 0.01) {
+        next = SUPPORTED_SPEEDS[(i + 1) % SUPPORTED_SPEEDS.length];
+        found = true;
+      }
+    }
+    if (!found) {
       next = 1.0;
     }
     const action: BridgeAction = { action: 'set_speed', speed: next };
     this.dispatchAction(action);
+    this.saveSettings();
+  }
+
+  private handleRepeatCycle(): void {
+    this.dispatchAction(this.actionName('cycle_repeat_mode'));
+    this.saveSettings();
+  }
+
+  private handlePreviousTrack(): void {
+    this.dispatchAction(this.actionName('previous_track'));
+  }
+
+  private handleNextTrack(): void {
+    this.dispatchAction(this.actionName('next_track'));
+  }
+
+  private handleClearPlaylist(): void {
+    this.dispatchAction(this.actionName('clear_playlist'));
+  }
+
+  private handlePlayIndex(index: number): void {
+    const action: BridgeAction = { action: 'play_index', index: index };
+    this.dispatchAction(action);
+  }
+
+  private handleRemovePlaylistItem(index: number): void {
+    const action: BridgeAction = { action: 'remove_playlist_item', index: index };
+    this.dispatchAction(action);
+  }
+
+  private handleAudioTrackCycle(): void {
+    if (!this.trackSelectSupported) {
+      this.setMessage(this.getString($r('app.string.msg_tracks_unsupported'), 'Audio/subtitle track selection is not supported by this backend'), true);
+      return;
+    }
+    if (this.audioTrackCount === 0) {
+      this.setMessage(this.getString($r('app.string.msg_no_tracks'), 'No selectable tracks are available'), false);
+      return;
+    }
+    this.dispatchAction(this.actionName('cycle_audio_track'));
+  }
+
+  private handleSubtitleTrackCycle(): void {
+    if (!this.trackSelectSupported) {
+      this.setMessage(this.getString($r('app.string.msg_tracks_unsupported'), 'Audio/subtitle track selection is not supported by this backend'), true);
+      return;
+    }
+    if (this.subtitleTrackCount === 0) {
+      this.setMessage(this.getString($r('app.string.msg_no_tracks'), 'No selectable tracks are available'), false);
+      return;
+    }
+    this.dispatchAction(this.actionName('cycle_subtitle_track'));
+  }
+
+  private handleSurfaceBound(surfaceId: string): void {
+    if (surfaceId.length === 0) {
+      return;
+    }
+    this.host.setSurface(surfaceId);
+    if (this.lastReportedSurfaceId === surfaceId) {
+      return;
+    }
+    this.lastReportedSurfaceId = surfaceId;
+    this.dispatchQuiet({ action: 'set_surface', surface_id: surfaceId });
+    hilog.info(DOMAIN, TAG, 'surface bound and reported: %{public}s', surfaceId);
+  }
+
+  private handleSurfaceCleared(surfaceId: string): void {
+    this.host.clearSurface(surfaceId);
+    if (this.lastReportedSurfaceId === surfaceId) {
+      this.lastReportedSurfaceId = '';
+      this.dispatchQuiet({ action: 'set_surface', surface_id: null });
+    }
+  }
+
+  private validateUrlInput(raw: string): UriValidationResult {
+    const trimmed: string = raw.trim();
+    if (trimmed.length === 0) {
+      return { ok: false, errorKey: 'empty' };
+    }
+    if (trimmed.indexOf(' ') >= 0 || trimmed.indexOf('\t') >= 0 || trimmed.indexOf('\n') >= 0) {
+      return { ok: false, errorKey: 'invalid' };
+    }
+    const schemeIndex: number = trimmed.indexOf('://');
+    if (schemeIndex <= 0 || schemeIndex + 3 >= trimmed.length) {
+      return { ok: false, errorKey: 'invalid' };
+    }
+    const scheme: string = trimmed.substring(0, schemeIndex).toLowerCase();
+    if (scheme === 'file') {
+      return { ok: true, errorKey: '' };
+    }
+    if (scheme === 'http' || scheme === 'https') {
+      if (!this.networkSupported) {
+        return { ok: false, errorKey: 'network_disabled' };
+      }
+      return { ok: true, errorKey: '' };
+    }
+    return { ok: false, errorKey: 'unsupported_scheme' };
+  }
+
+  private handleOpenUrl(enqueue: boolean): void {
+    const validation = this.validateUrlInput(this.urlInput);
+    if (!validation.ok) {
+      let message: string = this.getString($r('app.string.msg_url_invalid'), 'Invalid media URL');
+      if (validation.errorKey === 'empty') {
+        message = this.getString($r('app.string.msg_url_empty'), 'Enter a media URL');
+      } else if (validation.errorKey === 'network_disabled') {
+        message = this.getString($r('app.string.msg_url_network_disabled'), 'Network playback is unavailable (INTERNET permission or capability is disabled)');
+      } else if (validation.errorKey === 'unsupported_scheme') {
+        message = this.getString($r('app.string.msg_url_unsupported_scheme'), 'Only file://, http:// and https:// URLs are supported');
+      }
+      this.setMessage(message, true);
+      return;
+    }
+    const url: string = this.urlInput.trim();
+    const action: BridgeAction = { action: 'open_url', url: url, enqueue: enqueue };
+    this.dispatchAction(action);
+    this.saveSettings();
   }
 
   private handleOpen(): void {
-    this.pickAndImportMedia();
+    this.pickAndImportMedia(false);
   }
 
-  private async pickAndImportMedia(): Promise<void> {
+  private handleAddLocal(): void {
+    this.pickAndImportMedia(true);
+  }
+
+  private async pickAndImportMedia(enqueue: boolean): Promise<void> {
     try {
       const context = this.getAbilityContext();
       if (context === undefined) {
@@ -548,8 +984,16 @@ struct Index {
       }
       const imported: string = this.getString($r('app.string.msg_imported'), 'Imported file into app sandbox');
       this.setMessage(imported + ': ' + destPath, false);
-      const action: BridgeAction = { action: 'open_source', source: { local_path: destPath } };
-      this.dispatchAction(action);
+      if (enqueue) {
+        const action: BridgeAction = {
+          action: 'enqueue_sources',
+          sources: [{ local_path: destPath }]
+        };
+        this.dispatchAction(action);
+      } else {
+        const action: BridgeAction = { action: 'open_source', source: { local_path: destPath } };
+        this.dispatchAction(action);
+      }
     } catch (err) {
       const e = err as BusinessError;
       const prefix: string = this.getString($r('app.string.msg_import_failed'), 'Failed to copy selected file into the app sandbox');
@@ -591,6 +1035,57 @@ struct Index {
     return sanitized;
   }
 
+  private async toggleFullscreen(): Promise<void> {
+    const context = this.getAbilityContext();
+    if (context === undefined) {
+      this.setMessage(this.getString($r('app.string.msg_window_unavailable'), 'Window is unavailable'), true);
+      return;
+    }
+    try {
+      const win = await window.getLastWindow(context);
+      const next: boolean = !this.isFullscreen;
+      await win.setWindowLayoutFullScreen(next);
+      const bars: Array<'status' | 'navigation'> = next ? [] : ['status', 'navigation'];
+      await win.setWindowSystemBarEnable(bars);
+      this.isFullscreen = next;
+      if (next) {
+        this.setMessage(this.getString($r('app.string.msg_fullscreen_on'), 'Fullscreen enabled'), false);
+      } else {
+        this.setMessage(this.getString($r('app.string.msg_fullscreen_off'), 'Fullscreen disabled'), false);
+      }
+    } catch (err) {
+      const e = err as BusinessError;
+      this.setMessage(this.getString($r('app.string.msg_window_failed'), 'Window operation failed') + ': ' + this.errorMessage(e), true);
+    }
+  }
+
+  private async cycleOrientation(): Promise<void> {
+    const context = this.getAbilityContext();
+    if (context === undefined) {
+      this.setMessage(this.getString($r('app.string.msg_window_unavailable'), 'Window is unavailable'), true);
+      return;
+    }
+    try {
+      const win = await window.getLastWindow(context);
+      this.orientationStep = (this.orientationStep + 1) % 3;
+      let orientation: window.Orientation = window.Orientation.AUTO_ROTATION;
+      if (this.orientationStep === 1) {
+        orientation = window.Orientation.LANDSCAPE;
+        this.orientationLabel = this.getString($r('app.string.orientation_landscape'), 'Landscape');
+      } else if (this.orientationStep === 2) {
+        orientation = window.Orientation.PORTRAIT;
+        this.orientationLabel = this.getString($r('app.string.orientation_portrait'), 'Portrait');
+      } else {
+        orientation = window.Orientation.AUTO_ROTATION;
+        this.orientationLabel = this.getString($r('app.string.orientation_auto'), 'Auto');
+      }
+      await win.setPreferredOrientation(orientation);
+    } catch (err) {
+      const e = err as BusinessError;
+      this.setMessage(this.getString($r('app.string.msg_orientation_failed'), 'Orientation change failed') + ': ' + this.errorMessage(e), true);
+    }
+  }
+
   @Builder
   primaryPane() {
     Column({ space: 8 }) {
@@ -612,9 +1107,271 @@ struct Index {
         .onLoad(() => {
           const surfaceId: string = this.surfaceController.getXComponentSurfaceId();
           if (surfaceId.length > 0) {
-            this.host.setSurface(surfaceId);
+            this.handleSurfaceBound(surfaceId);
           }
         })
+
+      Row({ space: 8 }) {
+        if (this.isFullscreen) {
+          Button($r('app.string.btn_exit_fullscreen')).fontSize(14).layoutWeight(1).onClick(() => {
+            this.toggleFullscreen();
+          })
+        } else {
+          Button($r('app.string.btn_fullscreen')).fontSize(14).layoutWeight(1).onClick(() => {
+            this.toggleFullscreen();
+          })
+        }
+        Button($r('app.string.btn_rotate')).fontSize(14).layoutWeight(1).onClick(() => {
+          this.cycleOrientation();
+        })
+      }.width('100%')
+
+      Row({ space: 8 }) {
+        Text($r('app.string.label_orientation'))
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.primary_text'))
+        Text(this.orientationLabel)
+          .fontSize(13)
+          .fontColor($r('app.color.primary_text'))
+      }.width('100%')
+    }
+    .width('100%')
+  }
+
+  @Builder
+  transportSection() {
+    Column({ space: 8 }) {
+      Row({ space: 8 }) {
+        Button($r('app.string.btn_open')).fontSize(14).layoutWeight(1).onClick(() => {
+          this.handleOpen();
+        })
+        Button($r('app.string.btn_add_local')).fontSize(14).layoutWeight(1).onClick(() => {
+          this.handleAddLocal();
+        })
+      }.width('100%')
+
+      Row({ space: 8 }) {
+        Button($r('app.string.btn_play')).fontSize(14).layoutWeight(1).onClick(() => {
+          this.handlePlay();
+        })
+        Button($r('app.string.btn_pause')).fontSize(14).layoutWeight(1).onClick(() => {
+          this.handlePause();
+        })
+        Button($r('app.string.btn_toggle_play')).fontSize(14).layoutWeight(1).onClick(() => {
+          this.handleTogglePlay();
+        })
+        Button($r('app.string.btn_stop')).fontSize(14).layoutWeight(1).onClick(() => {
+          this.handleStop();
+        })
+      }.width('100%')
+
+      Row({ space: 8 }) {
+        Button($r('app.string.btn_seek_back')).fontSize(14).layoutWeight(1).onClick(() => {
+          this.handleSeek(-10);
+        })
+        Button($r('app.string.btn_seek_forward')).fontSize(14).layoutWeight(1).onClick(() => {
+          this.handleSeek(10);
+        })
+      }.width('100%')
+
+      Row({ space: 8 }) {
+        Button($r('app.string.btn_volume_down')).fontSize(14).layoutWeight(1).onClick(() => {
+          this.handleVolumeStep(-10);
+        })
+        Button($r('app.string.btn_volume_up')).fontSize(14).layoutWeight(1).onClick(() => {
+          this.handleVolumeStep(10);
+        })
+        Button($r('app.string.btn_mute')).fontSize(14).layoutWeight(1).onClick(() => {
+          this.handleMute();
+        })
+        Button($r('app.string.btn_speed')).fontSize(14).layoutWeight(1).onClick(() => {
+          this.handleSpeedCycle();
+        })
+      }.width('100%')
+    }
+    .width('100%')
+  }
+
+  @Builder
+  urlSection() {
+    Column({ space: 6 }) {
+      Row({ space: 8 }) {
+        Text($r('app.string.label_url'))
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.primary_text'))
+        Text($r('app.string.url_placeholder'))
+          .fontSize(12)
+          .fontColor($r('app.color.secondary_text'))
+          .maxLines(1)
+          .layoutWeight(1)
+      }.width('100%')
+
+      TextInput({
+        placeholder: this.getString($r('app.string.url_placeholder'), 'http(s):// or file:// URL'),
+        text: this.urlInput
+      })
+        .fontSize(14)
+        .fontColor($r('app.color.primary_text'))
+        .backgroundColor($r('app.color.card_background'))
+        .onChange((value: string) => {
+          this.urlInput = value;
+        })
+        .width('100%')
+
+      Row({ space: 8 }) {
+        Button($r('app.string.btn_open_url')).fontSize(14).layoutWeight(1).onClick(() => {
+          this.handleOpenUrl(false);
+        })
+        Button($r('app.string.btn_enqueue_url')).fontSize(14).layoutWeight(1).onClick(() => {
+          this.handleOpenUrl(true);
+        })
+      }.width('100%')
+
+      if (this.networkNoticeText.length > 0) {
+        Text(this.networkNoticeText)
+          .fontSize(13)
+          .fontColor($r('app.color.warning_text'))
+          .maxLines(2)
+          .width('100%')
+      }
+    }
+    .width('100%')
+  }
+
+  @Builder
+  trackSection() {
+    Column({ space: 6 }) {
+      Row({ space: 8 }) {
+        Button($r('app.string.btn_audio_track'))
+          .fontSize(14)
+          .layoutWeight(1)
+          .enabled(this.trackSelectSupported && this.audioTrackCount > 0)
+          .onClick(() => {
+            this.handleAudioTrackCycle();
+          })
+        Button($r('app.string.btn_subtitle_track'))
+          .fontSize(14)
+          .layoutWeight(1)
+          .enabled(this.trackSelectSupported && this.subtitleTrackCount > 0)
+          .onClick(() => {
+            this.handleSubtitleTrackCycle();
+          })
+      }.width('100%')
+
+      Row({ space: 8 }) {
+        Text($r('app.string.label_audio'))
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.primary_text'))
+        Text(this.audioTrackText)
+          .fontSize(13)
+          .fontColor($r('app.color.primary_text'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+      }.width('100%')
+
+      Row({ space: 8 }) {
+        Text($r('app.string.label_subtitle'))
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.primary_text'))
+        Text(this.subtitleTrackText)
+          .fontSize(13)
+          .fontColor($r('app.color.primary_text'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+      }.width('100%')
+
+      if (this.trackNoticeText.length > 0) {
+        Text(this.trackNoticeText)
+          .fontSize(13)
+          .fontColor($r('app.color.warning_text'))
+          .maxLines(2)
+          .width('100%')
+      }
+    }
+    .width('100%')
+  }
+
+  @Builder
+  playlistSection() {
+    Column({ space: 6 }) {
+      Row({ space: 8 }) {
+        Text($r('app.string.label_queue'))
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.primary_text'))
+        Text(this.playlistText)
+          .fontSize(14)
+          .fontColor($r('app.color.primary_text'))
+          .layoutWeight(1)
+        Text(this.getString($r('app.string.label_repeat'), 'Repeat') + ': ' + this.repeatText)
+          .fontSize(13)
+          .fontColor($r('app.color.secondary_text'))
+          .maxLines(1)
+      }.width('100%')
+
+      Row({ space: 8 }) {
+        Button($r('app.string.btn_prev')).fontSize(14).layoutWeight(1).onClick(() => {
+          this.handlePreviousTrack();
+        })
+        Button($r('app.string.btn_next')).fontSize(14).layoutWeight(1).onClick(() => {
+          this.handleNextTrack();
+        })
+        Button($r('app.string.btn_repeat')).fontSize(14).layoutWeight(1).onClick(() => {
+          this.handleRepeatCycle();
+        })
+        Button($r('app.string.btn_clear_queue')).fontSize(14).layoutWeight(1).onClick(() => {
+          this.handleClearPlaylist();
+        })
+      }.width('100%')
+
+      if (this.playlistItems.length === 0) {
+        Text($r('app.string.empty_playlist'))
+          .fontSize(13)
+          .fontColor($r('app.color.secondary_text'))
+          .width('100%')
+      } else {
+        Column({ space: 4 }) {
+          ForEach(this.playlistItems, (item: UiPlaylistItem) => {
+            Row({ space: 6 }) {
+              Column({ space: 2 }) {
+                Text(item.title)
+                  .fontSize(13)
+                  .fontColor($r('app.color.primary_text'))
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .width('100%')
+                if (item.detail.length > 0 || item.isCurrent) {
+                  Text((item.isCurrent ? this.getString($r('app.string.now_playing_badge'), 'Now playing') + ' ' : '') + item.detail)
+                    .fontSize(11)
+                    .fontColor($r('app.color.secondary_text'))
+                    .maxLines(1)
+                    .width('100%')
+                }
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+
+              Button($r('app.string.btn_play_item')).fontSize(12).onClick(() => {
+                this.handlePlayIndex(item.index);
+              })
+              Button($r('app.string.btn_remove_item')).fontSize(12).onClick(() => {
+                this.handleRemovePlaylistItem(item.index);
+              })
+            }
+            .width('100%')
+            .padding(6)
+            .backgroundColor($r('app.color.card_background'))
+            .borderRadius(6)
+          }, (item: UiPlaylistItem) => item.key)
+        }
+        .width('100%')
+      }
     }
     .width('100%')
   }
@@ -658,7 +1415,20 @@ struct Index {
         Text(this.positionText)
           .fontSize(14)
           .fontColor($r('app.color.primary_text'))
+          .layoutWeight(1)
       }.width('100%')
+
+      Slider({
+        value: this.seekValue,
+        min: 0,
+        max: this.durationSecs > 0 ? this.durationSecs : 1,
+        step: 1
+      })
+        .width('100%')
+        .enabled(this.durationSecs > 0)
+        .onChange((value: number, mode: SliderChangeMode) => {
+          this.handleSeekBarChange(value, mode);
+        })
 
       Row({ space: 12 }) {
         Row({ space: 4 }) {
@@ -679,55 +1449,12 @@ struct Index {
             .fontSize(14)
             .fontColor($r('app.color.primary_text'))
         }
-        Row({ space: 4 }) {
-          Text($r('app.string.label_playlist'))
-            .fontSize(14)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.primary_text'))
-          Text(this.playlistText)
-            .fontSize(14)
-            .fontColor($r('app.color.primary_text'))
-        }
       }.width('100%')
 
-      Row({ space: 8 }) {
-        Button($r('app.string.btn_open')).fontSize(14).layoutWeight(1).onClick(() => {
-          this.handleOpen();
-        })
-        Button($r('app.string.btn_play')).fontSize(14).layoutWeight(1).onClick(() => {
-          this.handlePlay();
-        })
-        Button($r('app.string.btn_pause')).fontSize(14).layoutWeight(1).onClick(() => {
-          this.handlePause();
-        })
-        Button($r('app.string.btn_stop')).fontSize(14).layoutWeight(1).onClick(() => {
-          this.handleStop();
-        })
-      }.width('100%')
-
-      Row({ space: 8 }) {
-        Button($r('app.string.btn_seek_back')).fontSize(14).layoutWeight(1).onClick(() => {
-          this.handleSeek(-10);
-        })
-        Button($r('app.string.btn_seek_forward')).fontSize(14).layoutWeight(1).onClick(() => {
-          this.handleSeek(10);
-        })
-        Button($r('app.string.btn_volume_down')).fontSize(14).layoutWeight(1).onClick(() => {
-          this.handleVolumeStep(-10);
-        })
-        Button($r('app.string.btn_volume_up')).fontSize(14).layoutWeight(1).onClick(() => {
-          this.handleVolumeStep(10);
-        })
-      }.width('100%')
-
-      Row({ space: 8 }) {
-        Button($r('app.string.btn_mute')).fontSize(14).layoutWeight(1).onClick(() => {
-          this.handleMute();
-        })
-        Button($r('app.string.btn_speed')).fontSize(14).layoutWeight(1).onClick(() => {
-          this.handleSpeedCycle();
-        })
-      }.width('100%')
+      this.transportSection()
+      this.urlSection()
+      this.trackSection()
+      this.playlistSection()
 
       Row({ space: 8 }) {
         Text($r('app.string.label_message'))
@@ -737,7 +1464,7 @@ struct Index {
         Text(this.message)
           .fontSize(13)
           .fontColor($r('app.color.primary_text'))
-          .maxLines(2)
+          .maxLines(3)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
       }.width('100%')

@@ -167,6 +167,206 @@
     {
       "name": "msg_sleep_lock",
       "value": "Sleep timer: lock"
+    },
+    {
+      "name": "reason_internet",
+      "value": "Used for network URL playback"
+    },
+    {
+      "name": "label_url",
+      "value": "Media URL"
+    },
+    {
+      "name": "url_placeholder",
+      "value": "http(s):// or file:// URL"
+    },
+    {
+      "name": "btn_open_url",
+      "value": "Open URL"
+    },
+    {
+      "name": "btn_enqueue_url",
+      "value": "Add URL"
+    },
+    {
+      "name": "btn_add_local",
+      "value": "Add to queue"
+    },
+    {
+      "name": "btn_toggle_play",
+      "value": "Play/Pause"
+    },
+    {
+      "name": "btn_prev",
+      "value": "Previous"
+    },
+    {
+      "name": "btn_next",
+      "value": "Next"
+    },
+    {
+      "name": "btn_clear_queue",
+      "value": "Clear queue"
+    },
+    {
+      "name": "btn_repeat",
+      "value": "Repeat"
+    },
+    {
+      "name": "btn_audio_track",
+      "value": "Audio track"
+    },
+    {
+      "name": "btn_subtitle_track",
+      "value": "Subtitle track"
+    },
+    {
+      "name": "btn_fullscreen",
+      "value": "Fullscreen"
+    },
+    {
+      "name": "btn_exit_fullscreen",
+      "value": "Exit fullscreen"
+    },
+    {
+      "name": "btn_rotate",
+      "value": "Rotate"
+    },
+    {
+      "name": "btn_play_item",
+      "value": "Play"
+    },
+    {
+      "name": "btn_remove_item",
+      "value": "Remove"
+    },
+    {
+      "name": "label_queue",
+      "value": "Queue"
+    },
+    {
+      "name": "label_tracks",
+      "value": "Tracks"
+    },
+    {
+      "name": "label_audio",
+      "value": "Audio"
+    },
+    {
+      "name": "label_subtitle",
+      "value": "Subtitle"
+    },
+    {
+      "name": "label_repeat",
+      "value": "Repeat"
+    },
+    {
+      "name": "label_orientation",
+      "value": "Orientation"
+    },
+    {
+      "name": "now_playing_badge",
+      "value": "Now playing"
+    },
+    {
+      "name": "track_default",
+      "value": "Default"
+    },
+    {
+      "name": "track_off",
+      "value": "Off"
+    },
+    {
+      "name": "track_unsupported",
+      "value": "Unsupported"
+    },
+    {
+      "name": "track_fallback",
+      "value": "Track"
+    },
+    {
+      "name": "track_missing",
+      "value": "No tracks"
+    },
+    {
+      "name": "msg_url_empty",
+      "value": "Enter a media URL"
+    },
+    {
+      "name": "msg_url_invalid",
+      "value": "Invalid media URL"
+    },
+    {
+      "name": "msg_url_unsupported_scheme",
+      "value": "Only file://, http:// and https:// URLs are supported"
+    },
+    {
+      "name": "msg_url_network_disabled",
+      "value": "Network playback is unavailable (INTERNET permission or capability is disabled)"
+    },
+    {
+      "name": "msg_network_notice",
+      "value": "Network URL playback is currently unavailable"
+    },
+    {
+      "name": "msg_tracks_unsupported",
+      "value": "Audio/subtitle track selection is not supported by this backend"
+    },
+    {
+      "name": "msg_no_tracks",
+      "value": "No selectable tracks are available"
+    },
+    {
+      "name": "msg_window_unavailable",
+      "value": "Window is unavailable"
+    },
+    {
+      "name": "msg_fullscreen_on",
+      "value": "Fullscreen enabled"
+    },
+    {
+      "name": "msg_fullscreen_off",
+      "value": "Fullscreen disabled"
+    },
+    {
+      "name": "msg_window_failed",
+      "value": "Window operation failed"
+    },
+    {
+      "name": "msg_orientation_failed",
+      "value": "Orientation change failed"
+    },
+    {
+      "name": "msg_restore_failed",
+      "value": "Failed to restore saved settings"
+    },
+    {
+      "name": "repeat_off",
+      "value": "Off"
+    },
+    {
+      "name": "repeat_one",
+      "value": "Repeat one"
+    },
+    {
+      "name": "repeat_all",
+      "value": "Repeat all"
+    },
+    {
+      "name": "repeat_shuffle",
+      "value": "Shuffle"
+    },
+    {
+      "name": "orientation_auto",
+      "value": "Auto"
+    },
+    {
+      "name": "orientation_landscape",
+      "value": "Landscape"
+    },
+    {
+      "name": "orientation_portrait",
+      "value": "Portrait"
     }
   ]
 }
