@@ -7,6 +7,7 @@
 
 pub mod always_on_top;
 pub mod always_on_top_logic;
+pub mod app_icon;
 pub mod inhibit;
 pub mod inhibit_logic;
 pub mod ipc;

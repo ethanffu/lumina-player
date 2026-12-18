@@ -691,3 +691,105 @@ fn p2_library_scan_and_watch_events_refresh_roots_once_per_quiet_window() {
         [local, nested, unc].into_iter().collect::<BTreeSet<_>>()
     );
 }
+
+#[test]
+fn p3_hidden_and_system_file_attributes_are_ignored() {
+    use watcher_logic::{
+        FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, WatchPathInfo,
+        is_hidden_or_system_attributes, path_triggers_watch_rescan_with_attributes,
+        record_event_changes_with_attributes,
+    };
+
+    assert_eq!(FILE_ATTRIBUTE_HIDDEN, 0x0000_0002);
+    assert_eq!(FILE_ATTRIBUTE_SYSTEM, 0x0000_0004);
+    assert!(is_hidden_or_system_attributes(FILE_ATTRIBUTE_HIDDEN));
+    assert!(is_hidden_or_system_attributes(FILE_ATTRIBUTE_SYSTEM));
+    assert!(is_hidden_or_system_attributes(
+        FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | 0x20
+    ));
+    assert!(!is_hidden_or_system_attributes(0));
+    assert!(!is_hidden_or_system_attributes(0x20)); // FILE_ATTRIBUTE_ARCHIVE
+
+    let root = Path::new(r"C:\Music");
+    let media = Path::new(r"C:\Music\hidden.mp4");
+    let folder = Path::new(r"C:\Music\System Volume Information");
+    assert!(path_triggers_watch_rescan_with_attributes(
+        WatchEventKind::CLOSE_WRITE,
+        media,
+        root,
+        0x20,
+        true,
+        false
+    ));
+    for attributes in [
+        FILE_ATTRIBUTE_HIDDEN,
+        FILE_ATTRIBUTE_SYSTEM,
+        FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM,
+    ] {
+        assert!(!path_triggers_watch_rescan_with_attributes(
+            WatchEventKind::CLOSE_WRITE,
+            media,
+            root,
+            attributes,
+            true,
+            false
+        ));
+        assert!(!path_triggers_watch_rescan_with_attributes(
+            WatchEventKind::STRUCTURAL,
+            folder,
+            root,
+            attributes,
+            false,
+            true
+        ));
+        assert!(!path_triggers_watch_rescan_with_attributes(
+            WatchEventKind::DIR_OR_MEDIA,
+            folder,
+            root,
+            attributes,
+            false,
+            true
+        ));
+    }
+    // Explicit rescan events still schedule every watched root.
+    assert!(path_triggers_watch_rescan_with_attributes(
+        WatchEventKind::RESCAN,
+        media,
+        root,
+        FILE_ATTRIBUTE_HIDDEN,
+        true,
+        false
+    ));
+
+    // The Windows watcher resolves attributes per (path, root); inject a
+    // deterministic resolver to prove hidden event paths are filtered while
+    // visible siblings still trigger both nested roots once.
+    let now = Instant::now();
+    let outer = p(r"C:\Media");
+    let nested = p(r"C:\Media\Movies");
+    let roots = vec![outer.clone(), nested.clone()];
+    let mut debounce = Debounce::new(Duration::from_millis(100));
+    record_event_changes_with_attributes(
+        WatchEventKind::CLOSE_WRITE,
+        &[
+            p(r"C:\Media\Movies\hidden.mp4"),
+            p(r"C:\Media\Movies\visible.mp4"),
+        ],
+        &roots,
+        &mut debounce,
+        now,
+        |path, _root| WatchPathInfo {
+            attributes: if path.ends_with("hidden.mp4") {
+                FILE_ATTRIBUTE_HIDDEN
+            } else {
+                0x20
+            },
+            is_media: lumina_core::is_media_path(path),
+            is_dir: false,
+        },
+    );
+    assert_eq!(
+        debounce.take_due(now + Duration::from_millis(100)),
+        vec![outer, nested]
+    );
+}

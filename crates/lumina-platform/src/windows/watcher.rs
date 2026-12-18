@@ -9,6 +9,7 @@
 //! [`super::watcher_logic`] and avoiding the Linux-only `parking_lot`
 //! dependency.
 
+use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::thread::{self, JoinHandle};
@@ -18,7 +19,10 @@ use crossbeam_channel::{Receiver, Sender, unbounded};
 use notify::event::{AccessKind, AccessMode, CreateKind, EventKind, Flag, ModifyKind, RemoveKind};
 use notify::{Config, Event, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
 
-use super::watcher_logic::{DEFAULT_DEBOUNCE, Debounce, WatchEventKind, record_event_changes};
+use super::watcher_logic::{
+    DEFAULT_DEBOUNCE, Debounce, WatchEventKind, WatchPathInfo, path_is_under_root,
+    record_event_changes_with_attributes,
+};
 use crate::PlatformCommand;
 
 enum WatchCommand {
@@ -75,6 +79,33 @@ impl Drop for LibraryWatcher {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+fn file_attributes(path: &Path) -> u32 {
+    std::fs::symlink_metadata(path)
+        .map(|metadata| metadata.file_attributes())
+        .unwrap_or(0)
+}
+
+/// Raw file attributes for `path` and its ancestors below `root`.
+///
+/// A hidden/system directory marks its descendants as hidden for library
+/// watching even though NTFS does not inherit the hidden bit onto child
+/// files. The watched root itself is excluded, matching the dot-name rule
+/// that allows root components containing dots.
+fn attributes_below_root(path: &Path, root: &Path) -> u32 {
+    let mut combined = 0u32;
+    for ancestor in path.ancestors() {
+        if !path_is_under_root(ancestor, root) {
+            break;
+        }
+        if path_is_under_root(root, ancestor) {
+            // `ancestor` is the watched root (or above it).
+            break;
+        }
+        combined |= file_attributes(ancestor);
+    }
+    combined
 }
 
 fn normalize_event_kind(event: &Event) -> WatchEventKind {
@@ -171,14 +202,17 @@ fn worker(
             Some(Outcome::Event(event)) => match event {
                 Ok(event) => {
                     let kind = normalize_event_kind(&event);
-                    record_event_changes(
+                    record_event_changes_with_attributes(
                         kind,
                         &event.paths,
                         &roots,
                         &mut debounce,
                         Instant::now(),
-                        lumina_core::is_media_path,
-                        |path: &Path| path.is_dir(),
+                        |path, root| WatchPathInfo {
+                            attributes: attributes_below_root(path, root),
+                            is_media: lumina_core::is_media_path(path),
+                            is_dir: path.is_dir(),
+                        },
                     );
                 }
                 Err(err) => tracing::debug!(%err, "library watch event error"),

@@ -14,19 +14,12 @@
 //! currently only a Linux/macOS target dependency of `lumina-platform`, so no
 //! generic `HasWindowHandle` wrapper is provided here.
 //!
-//! # Compass wiring request
+//! # Wiring status
 //!
-//! Adds `Win32_UI_WindowsAndMessaging` (`GetWindowLongPtrW`,
-//! `SetWindowLongPtrW`, `SetWindowPos`, `GWL_EXSTYLE`, `WS_EX_TOPMOST`,
-//! `HWND_TOPMOST`, `HWND_NOTOPMOST`, `SWP_*`) to the existing `windows-sys`
-//! target dependency. To wire the generic shared facade in
-//! `crates/lumina-platform/src/lib.rs`, also add
-//! `raw-window-handle.workspace = true` to
-//! `[target.'cfg(target_os = "windows")'.dependencies]` in
-//! `crates/lumina-platform/Cargo.toml`, narrow the non-Linux
-//! `set_always_on_top` stub cfg to also exclude `target_os = "windows"`, and
-//! add a Windows wrapper that extracts `RawWindowHandle::Win32(handle)` and
-//! calls `crate::windows::always_on_top::set_always_on_top_hwnd(handle.hwnd.get(), enabled)`.
+//! The shared `set_always_on_top` wrapper in `crates/lumina-platform/src/lib.rs`
+//! extracts `RawWindowHandle::Win32` and delegates here, and the shared
+//! `windows-sys` target dependency already includes
+//! `Win32_UI_WindowsAndMessaging` plus `raw-window-handle`.
 
 use windows_sys::Win32::Foundation::{GetLastError, HWND, SetLastError};
 use windows_sys::Win32::UI::WindowsAndMessaging::{

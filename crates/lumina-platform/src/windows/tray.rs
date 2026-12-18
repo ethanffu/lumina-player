@@ -14,8 +14,14 @@
 //!
 //! When the shell is unavailable (for example Explorer is not running),
 //! `Shell_NotifyIconW` failures are logged at debug level and the service
-//! degrades to a no-op without panicking. If the icon is later re-added after
-//! a shell restart, the next state update retries `NIM_ADD`.
+//! degrades to a no-op without panicking. The tray window registers the
+//! `TaskbarCreated` message broadcast by Explorer and re-adds the icon with
+//! the current state when the shell restarts; state updates also retry
+//! `NIM_ADD` when `NIM_MODIFY` fails.
+//!
+//! The icon is loaded by [`crate::windows::app_icon`] (embedded application
+//! icon resource, then `ExtractIconW` from the running executable, then the
+//! shared `IDI_APPLICATION` fallback).
 //!
 //! Pure formatting/mapping/state-diff logic lives in
 //! `crate::windows::tray_logic` and is tested on Linux.
@@ -40,14 +46,15 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CREATESTRUCTW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
     DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetCursorPos, GetMessageW, GetWindowLongPtrW,
-    HICON, HWND_MESSAGE, IDI_APPLICATION, LoadIconW, MF_STRING, MSG, PostMessageW, PostQuitMessage,
-    RegisterClassExW, SetForegroundWindow, SetWindowLongPtrW, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    HICON, HWND_MESSAGE, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
+    RegisterWindowMessageW, SetForegroundWindow, SetWindowLongPtrW, TPM_RETURNCMD, TPM_RIGHTBUTTON,
     TrackPopupMenuEx, TranslateMessage, UnregisterClassW, WM_CLOSE, WM_CONTEXTMENU, WM_CREATE,
     WM_DESTROY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW,
 };
 
 use crate::PlatformCommand;
 
+use crate::windows::app_icon;
 use crate::windows::tray_logic;
 pub use crate::windows::tray_logic::{
     MENU_ID_NEXT, MENU_ID_PLAY_PAUSE, MENU_ID_PREVIOUS, MENU_ID_QUIT, MENU_ID_SHOW_HIDE,
@@ -261,6 +268,7 @@ struct TrayWindowContext {
     state: TrayState,
     hwnd: HWND,
     hicon: HICON,
+    taskbar_created: u32,
     icon_added: bool,
     window_alive: bool,
 }
@@ -278,8 +286,15 @@ fn run_tray(
     ));
     // SAFETY: null module name requests the current executable's module.
     let module = unsafe { GetModuleHandleW(null()) };
-    // SAFETY: loads the shared system application icon.
-    let hicon = unsafe { LoadIconW(null_mut(), IDI_APPLICATION) };
+    let app_icon = app_icon::AppIcon::load();
+    let hicon = app_icon.handle();
+    tracing::debug!(source = ?app_icon.source(), "Windows tray icon loaded");
+    let taskbar_created_message = tray_logic::taskbar_created_message_wide();
+    // SAFETY: message name is NUL-terminated UTF-16 and lives for the call.
+    let taskbar_created = unsafe { RegisterWindowMessageW(taskbar_created_message.as_ptr()) };
+    if taskbar_created == 0 {
+        tracing::debug!("Windows tray: RegisterWindowMessageW(TaskbarCreated) failed");
+    }
 
     let window_class = WNDCLASSEXW {
         cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -315,11 +330,13 @@ fn run_tray(
         state: TrayState::default(),
         hwnd: null_mut(),
         hicon,
+        taskbar_created,
         icon_added: false,
         window_alive: false,
     };
     // SAFETY: `context` stays alive on this stack frame until after the
-    // window is destroyed and the message loop exits.
+    // window is destroyed and the message loop exits; `app_icon` outlives the
+    // window and its icon handle is used by `context.hicon`.
     let hwnd = unsafe {
         CreateWindowExW(
             0,
@@ -545,12 +562,24 @@ unsafe extern "system" fn tray_window_proc(
     // SAFETY: GWLP_USERDATA stores a pointer to the stack context in
     // `run_tray`, which outlives this window and its message loop.
     let context_ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut TrayWindowContext;
-    let context = if context_ptr.is_null() {
+    let mut context = if context_ptr.is_null() {
         None
     } else {
         // SAFETY: pointer is valid for the window's lifetime.
         Some(unsafe { &mut *context_ptr })
     };
+
+    if let Some(context) = context.as_deref_mut()
+        && tray_logic::is_taskbar_created_message(msg, context.taskbar_created)
+    {
+        // Explorer restarted and dropped every notification-area icon: re-add
+        // with the latest state, or the last applied state when no newer one
+        // is pending.
+        let state = take_pending(&context.pending).unwrap_or_else(|| context.state.clone());
+        context.icon_added = false;
+        apply_state(context, state);
+        return 0;
+    }
 
     match msg {
         WM_CREATE => {

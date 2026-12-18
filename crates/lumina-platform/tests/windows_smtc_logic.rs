@@ -8,7 +8,7 @@ use lumina_core::PlaybackStatus;
 
 // `smtc_logic.rs` refers to `crate::PlatformCommand`; in this integration test
 // crate the library enum is re-exported at the crate root to match.
-pub use lumina_platform::PlatformCommand;
+pub use lumina_platform::{LoopStatus, PlatformCommand};
 
 use smtc_logic::{
     SmtcButton, SmtcErrorKind, SmtcMetadata, SmtcPlaybackStatus, SmtcState, SmtcTimeline,
@@ -701,4 +701,73 @@ fn p2_now_playing_session_metadata_timeline_and_rate_transitions() {
     .normalized();
     assert_eq!(end, idle);
     assert!(idle.same_significant(&end));
+}
+
+#[test]
+fn p3_smtc_media_type_and_system_change_handlers_map_to_platform_commands() {
+    use smtc_logic::{
+        AUTO_REPEAT_MODE_LIST, AUTO_REPEAT_MODE_NONE, AUTO_REPEAT_MODE_TRACK,
+        command_for_auto_repeat_mode, command_for_position_ticks, command_for_rate_change,
+        command_for_shuffle_enabled, micros_from_ticks,
+    };
+
+    assert_eq!(
+        smtc_logic::SmtcMediaType::default(),
+        smtc_logic::SmtcMediaType::Music
+    );
+    assert_eq!(smtc_logic::SmtcMediaType::Music.as_label(), "music");
+    assert_eq!(smtc_logic::SmtcMediaType::Video.as_label(), "video");
+
+    // Requested SMTC positions are TimeSpan ticks (100 ns); shared seek
+    // commands are track-relative microseconds with negative values clamped.
+    assert_eq!(smtc_logic::TIMESPAN_TICKS_PER_SECOND, 10_000_000);
+    assert_eq!(micros_from_ticks(10_000_000), 1_000_000);
+    assert_eq!(micros_from_ticks(12_345_678), 1_234_567);
+    assert_eq!(micros_from_ticks(9), 0);
+    assert_eq!(micros_from_ticks(0), 0);
+    assert_eq!(micros_from_ticks(-100), 0);
+    assert_eq!(
+        command_for_position_ticks(12_500_000),
+        PlatformCommand::SetPositionMicros(1_250_000)
+    );
+    assert_eq!(
+        command_for_position_ticks(0),
+        PlatformCommand::SetPositionMicros(0)
+    );
+
+    // Requested playback rates reuse the shared sanitizer/clamp bounds.
+    assert_eq!(command_for_rate_change(1.5), PlatformCommand::SetRate(1.5));
+    assert_eq!(command_for_rate_change(0.1), PlatformCommand::SetRate(0.25));
+    assert_eq!(command_for_rate_change(99.0), PlatformCommand::SetRate(4.0));
+    assert_eq!(
+        command_for_rate_change(f64::NAN),
+        PlatformCommand::SetRate(1.0)
+    );
+
+    assert_eq!(
+        command_for_shuffle_enabled(true),
+        PlatformCommand::SetShuffle(true)
+    );
+    assert_eq!(
+        command_for_shuffle_enabled(false),
+        PlatformCommand::SetShuffle(false)
+    );
+
+    assert_eq!(AUTO_REPEAT_MODE_NONE, 0);
+    assert_eq!(AUTO_REPEAT_MODE_TRACK, 1);
+    assert_eq!(AUTO_REPEAT_MODE_LIST, 2);
+    assert_eq!(
+        command_for_auto_repeat_mode(AUTO_REPEAT_MODE_NONE),
+        Some(PlatformCommand::SetLoopStatus(LoopStatus::None))
+    );
+    assert_eq!(
+        command_for_auto_repeat_mode(AUTO_REPEAT_MODE_TRACK),
+        Some(PlatformCommand::SetLoopStatus(LoopStatus::Track))
+    );
+    assert_eq!(
+        command_for_auto_repeat_mode(AUTO_REPEAT_MODE_LIST),
+        Some(PlatformCommand::SetLoopStatus(LoopStatus::Playlist))
+    );
+    assert_eq!(command_for_auto_repeat_mode(3), None);
+    assert_eq!(command_for_auto_repeat_mode(-1), None);
 }

@@ -297,3 +297,33 @@ pub fn decide_icon_operation(
         }
     }
 }
+
+/// Resource id of the embedded application icon compiled from
+/// `assets/windows/lumina-player.rc` (`1 ICON`).
+pub const APP_ICON_RESOURCE_ID: u16 = 1;
+/// Window message name broadcast by Explorer when the taskbar is (re)created.
+pub const TASKBAR_CREATED_MESSAGE_NAME: &str = "TaskbarCreated";
+
+/// Encode [`TASKBAR_CREATED_MESSAGE_NAME`] as a NUL-terminated UTF-16 string
+/// for `RegisterWindowMessageW`.
+pub fn taskbar_created_message_wide() -> Vec<u16> {
+    TASKBAR_CREATED_MESSAGE_NAME
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
+/// True when `msg` equals the message id returned by `RegisterWindowMessageW`
+/// for `TaskbarCreated` (`registered` is zero when registration failed).
+pub fn is_taskbar_created_message(msg: u32, registered: u32) -> bool {
+    registered != 0 && msg == registered
+}
+
+/// Icon operation to run when Explorer broadcasts `TaskbarCreated`.
+///
+/// The shell drops notification-area icons when it restarts, so the tray icon
+/// is re-added with the current state even if an earlier `NIM_ADD` failed
+/// while the shell was unavailable.
+pub fn icon_operation_for_taskbar_created() -> TrayIconOperation {
+    TrayIconOperation::Add
+}

@@ -131,3 +131,16 @@ pub fn balloon_title_wide(notification: &TrackNotification) -> Vec<u16> {
 pub fn balloon_body_wide(notification: &TrackNotification) -> Vec<u16> {
     wide_truncated(&notification.body, BALLOON_BODY_MAX_UTF16_UNITS)
 }
+
+/// `WM_LBUTTONUP` delivered as the `lparam` of the notification callback
+/// message by legacy balloon notifications.
+pub const WM_LBUTTONUP_CALLBACK_LPARAM: u32 = 0x0202;
+/// `NIN_BALLOONUSERCLICK` (1029) delivered when the user clicks a balloon.
+pub const NIN_BALLOONUSERCLICK_CALLBACK_LPARAM: u32 = 1029;
+
+/// True when a notification icon callback `lparam` represents a user click on
+/// the balloon/notification (Vista+ `NIN_BALLOONUSERCLICK` or legacy
+/// `WM_LBUTTONUP`).
+pub fn is_balloon_click_lparam(lparam: u32) -> bool {
+    lparam == WM_LBUTTONUP_CALLBACK_LPARAM || lparam == NIN_BALLOONUSERCLICK_CALLBACK_LPARAM
+}

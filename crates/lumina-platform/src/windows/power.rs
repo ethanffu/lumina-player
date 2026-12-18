@@ -9,16 +9,12 @@
 //! an OSD message without panicking. Pure action/error mapping lives in
 //! [`crate::windows::power_logic`].
 //!
-//! # Compass wiring request
+//! # Wiring status
 //!
-//! Adds `Win32_System_Power` (`SetSuspendState`) and `Win32_System_Shutdown`
-//! (`LockWorkStation`) to the existing `windows-sys` target dependency. In
-//! `crates/lumina-platform/src/power.rs`, replace the Windows arms of
-//! `suspend`, `lock_screen`, `suspend_blocking` and `lock_screen_blocking`
-//! with delegation to `crate::windows::power` (for example
-//! `#[cfg(target_os = "windows")] pub async fn suspend() -> Result<(), PlatformError> { crate::windows::power::suspend().await }`),
-//! narrowing the existing `#[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]`
-//! stubs to also exclude `target_os = "windows"`.
+//! The shared `suspend`, `lock_screen`, `suspend_blocking` and
+//! `lock_screen_blocking` functions in `crates/lumina-platform/src/power.rs`
+//! delegate to this module on Windows, and the shared `windows-sys` target
+//! dependency includes `Win32_System_Power` and `Win32_System_Shutdown`.
 
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::System::Power::SetSuspendState;

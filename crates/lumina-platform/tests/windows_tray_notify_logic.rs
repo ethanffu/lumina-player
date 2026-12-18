@@ -578,3 +578,38 @@ fn p2_localized_tray_state_track_changes_and_balloon_limits() {
     const { assert!(!notify_logic::ARTWORK_PATH_SUPPORTED) };
     assert!(!body_text.contains("cover.jpg"));
 }
+
+#[test]
+fn p3_taskbar_created_registration_and_icon_resource_metadata() {
+    assert_eq!(tray_logic::APP_ICON_RESOURCE_ID, 1);
+    assert_eq!(tray_logic::TASKBAR_CREATED_MESSAGE_NAME, "TaskbarCreated");
+    let wide = tray_logic::taskbar_created_message_wide();
+    assert_eq!(wide.last(), Some(&0));
+    assert_eq!(
+        String::from_utf16(&wide[..wide.len() - 1]).expect("valid UTF-16 message name"),
+        "TaskbarCreated"
+    );
+    assert!(tray_logic::is_taskbar_created_message(0xC123, 0xC123));
+    assert!(!tray_logic::is_taskbar_created_message(0xC123, 0));
+    assert!(!tray_logic::is_taskbar_created_message(0xC124, 0xC123));
+    assert_eq!(
+        tray_logic::icon_operation_for_taskbar_created(),
+        tray_logic::TrayIconOperation::Add
+    );
+}
+
+#[test]
+fn p3_balloon_click_callback_mapping_raises_on_vista_and_legacy_clicks() {
+    assert_eq!(notify_logic::NIN_BALLOONUSERCLICK_CALLBACK_LPARAM, 1029);
+    assert_eq!(notify_logic::WM_LBUTTONUP_CALLBACK_LPARAM, 0x0202);
+    assert!(notify_logic::is_balloon_click_lparam(1029));
+    assert!(notify_logic::is_balloon_click_lparam(0x0202));
+    // Balloon show/hide/timeout events and unrelated mouse messages do not
+    // raise the window.
+    for other in [0, 1026, 1027, 1028, 0x0200, 0x0201, 0x0203, 0x0204] {
+        assert!(
+            !notify_logic::is_balloon_click_lparam(other),
+            "lparam {other:#x}"
+        );
+    }
+}
