@@ -1,9 +1,12 @@
 # Windows assets (draft)
 
-Status: **unverified on Windows** (Phase 4 Windows pilot resources). The `.rc` script is compiled
-by `crates/lumina-app/build.rs` through `embed-resource` (wired in PR #22), and the `.ico` is
-referenced by the NSIS and WiX packaging scripts; resource rendering, version metadata and icon
-appearance remain UNVERIFIED on a real Windows host. See [`docs/WINDOWS.md`](../../docs/WINDOWS.md).
+Status: **unverified on Windows device** (Phase 4 Windows pilot resources). The `.rc` script is
+compiled by `crates/lumina-app/build.rs` through `embed-resource` (wired in PR #22), and the
+`.ico` is referenced by the NSIS and WiX packaging scripts. The release build linked successfully
+with the embedded icon/`VERSIONINFO` and GPUI's single application manifest on the hosted
+`windows-latest` runner in PR #78; resource/manifest rendering, version metadata inspection and
+icon appearance remain UNVERIFIED on a real Windows host/device. See
+[`docs/WINDOWS.md`](../../docs/WINDOWS.md).
 
 ## Files
 

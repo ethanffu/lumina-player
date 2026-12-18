@@ -168,6 +168,10 @@ the documented invocation from the repository root works). `build-msi.sh` accept
 ## Verification
 
 Linux-verifiable and Windows-only checks are listed in [`docs/WINDOWS.md`](../../docs/WINDOWS.md).
-The packaging scripts, WiX source, NSIS script, release workflow build job and every Windows
-runner/device step in this directory remain **UNVERIFIED ON WINDOWS** until run and recorded on a
-Windows runner/device.
+The hosted `windows-latest` `release-windows.yml` build/packaging job ran green on PR #78
+(commit `62a3e89`) via the temporary `pull_request` validation trigger, including libmpv
+provisioning, release build/link, portable zip/NSIS/MSI builds, artifact checks and upload. Every
+real Windows 10/11 device/runtime step in this directory (installed app behavior, DLL loading,
+resource/manifest rendering, NSIS/MSI install/upgrade/uninstall, optional-tool provisioning and
+the `workflow_dispatch`/`v*` trigger paths) remains **UNVERIFIED ON WINDOWS** until run and
+recorded on a Windows 10/11 device.
