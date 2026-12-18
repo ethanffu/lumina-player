@@ -1,0 +1,8 @@
+{
+  "modelVersion": "5.1.0",
+  "name": "lumina-ohos",
+  "version": "0.1.0",
+  "description": "Lumina Player HarmonyOS Stage ArkTS shell",
+  "dependencies": {},
+  "devDependencies": {}
+}

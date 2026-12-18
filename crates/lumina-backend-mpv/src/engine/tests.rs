@@ -66,10 +66,23 @@ fn stats_use_track_size_until_both_display_dimensions_are_ready() {
 fn subtitle_font_detection_returns_installed_font() {
     let font = detect_subtitle_font("Noto Sans CJK SC");
     assert!(!font.is_empty());
-    // A bogus font must not be returned verbatim when fontconfig is present.
-    let fallback = detect_subtitle_font("Definitely Not A Real Font 12345");
-    assert!(!fallback.is_empty());
-    assert_ne!(fallback, "Definitely Not A Real Font 12345");
+    if cfg!(all(target_os = "linux", not(target_env = "ohos"))) {
+        // A bogus font must not be returned verbatim when fontconfig is present.
+        let fallback = detect_subtitle_font("Definitely Not A Real Font 12345");
+        assert!(!fallback.is_empty());
+        assert_ne!(fallback, "Definitely Not A Real Font 12345");
+    } else {
+        // Fontconfig probing is Linux-desktop only; other platforms pass the
+        // preferred family through to libmpv, trimmed.
+        assert_eq!(
+            detect_subtitle_font("  Definitely Not A Real Font 12345  "),
+            "Definitely Not A Real Font 12345"
+        );
+        assert_eq!(
+            detect_subtitle_font("  Noto Sans CJK SC  "),
+            "Noto Sans CJK SC"
+        );
+    }
 }
 
 #[test]
@@ -883,11 +896,21 @@ fn event_hub_retained_events_replay_to_late_subscribers() {
 fn subtitle_font_detection_result_is_cached() {
     let key = format!("Lumina Cached Font Test {}", std::process::id());
     let first = detect_subtitle_font(&key);
-    assert!(
-        subtitle_font_cache().lock().contains_key(&key),
-        "detect_subtitle_font should populate the cache"
-    );
+    if cfg!(all(target_os = "linux", not(target_env = "ohos"))) {
+        assert!(
+            subtitle_font_cache().lock().contains_key(&key),
+            "detect_subtitle_font should populate the cache"
+        );
+    } else {
+        // Only the Linux-desktop fontconfig path probes and caches results;
+        // other platforms return the trimmed preferred family directly.
+        assert_eq!(first, key.trim());
+        assert!(!subtitle_font_cache().lock().contains_key(&key));
+    }
     assert_eq!(detect_subtitle_font(&key), first);
+    // Remove this test's unique key so the global cache does not leak state
+    // into later tests in the same process.
+    subtitle_font_cache().lock().remove(&key);
 }
 
 #[test]

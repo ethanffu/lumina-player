@@ -15,8 +15,9 @@ use serde::{Deserialize, Serialize};
 use crate::backend::CoreError;
 use crate::backend::{
     AudioChannelMix, AudioNormalization, CustomEqPreset, DeinterlaceMode, GaplessAudioMode,
-    HwDecMode, MAX_SPEED, MAX_VOLUME, MIN_SPEED, MIN_VOLUME, ReplayGainMode, ScreenshotFormat,
-    ToneMappingMode, clamp_crossfade_secs, clamp_replaygain_preamp_db, clamp_speed, clamp_volume,
+    HwDecCapabilities, HwDecMode, MAX_SPEED, MAX_VOLUME, MIN_SPEED, MIN_VOLUME, ReplayGainMode,
+    ScreenshotFormat, ToneMappingMode, clamp_crossfade_secs, clamp_replaygain_preamp_db,
+    clamp_speed, clamp_volume,
 };
 use crate::chapters::ChapterSkipConfig;
 use crate::danmaku::DanmakuConfig;
@@ -1712,6 +1713,26 @@ impl Config {
         write_config_atomic(path.as_ref(), text.as_bytes())
     }
 
+    /// Normalize persisted hardware-decoding choices for backend capabilities.
+    ///
+    /// The base `hwdec` and every profile `hwdec` override are mapped through
+    /// [`HwDecCapabilities::resolve`]: unsupported modes clamp to `AutoSafe`
+    /// (or the first supported mode when `AutoSafe` is unavailable). Empty
+    /// capabilities are unspecified and leave the configuration unchanged, so
+    /// configs remain backward compatible on backends without a capability
+    /// probe.
+    pub fn normalize_hwdec_for_capabilities(&mut self, capabilities: &HwDecCapabilities) {
+        if capabilities.is_empty() {
+            return;
+        }
+        self.hwdec = capabilities.resolve(self.hwdec);
+        for profile in &mut self.profiles {
+            if let Some(mode) = profile.overrides.hwdec {
+                profile.overrides.hwdec = Some(capabilities.resolve(mode));
+            }
+        }
+    }
+
     /// Clamp all numeric fields into supported ranges.
     pub fn validate(&mut self) {
         self.volume = clamp_volume(self.volume);
@@ -1923,6 +1944,51 @@ mod tests {
             Config::from_toml_str(&serialized).unwrap().hwdec,
             HwDecMode::VideoToolbox
         );
+    }
+
+    #[test]
+    fn normalize_hwdec_for_capabilities_clamps_base_and_profiles() {
+        let macos = HwDecCapabilities {
+            modes: vec![HwDecMode::AutoSafe, HwDecMode::VideoToolbox, HwDecMode::Off],
+        };
+        let mut config = Config {
+            hwdec: HwDecMode::VaApi,
+            ..Config::default()
+        };
+        config.profiles.push(PlaybackProfile::new(
+            "Nvidia",
+            crate::profiles::ProfileConditions::default(),
+            crate::profiles::ProfileOverrides {
+                hwdec: Some(HwDecMode::NvDec),
+                ..crate::profiles::ProfileOverrides::default()
+            },
+        ));
+        config.profiles.push(PlaybackProfile::new(
+            "Apple",
+            crate::profiles::ProfileConditions::default(),
+            crate::profiles::ProfileOverrides {
+                hwdec: Some(HwDecMode::VideoToolbox),
+                ..crate::profiles::ProfileOverrides::default()
+            },
+        ));
+
+        config.normalize_hwdec_for_capabilities(&macos);
+        assert_eq!(config.hwdec, HwDecMode::AutoSafe);
+        assert_eq!(
+            config.profiles[0].overrides.hwdec,
+            Some(HwDecMode::AutoSafe)
+        );
+        assert_eq!(
+            config.profiles[1].overrides.hwdec,
+            Some(HwDecMode::VideoToolbox)
+        );
+
+        let mut unchanged = Config {
+            hwdec: HwDecMode::NvDec,
+            ..Config::default()
+        };
+        unchanged.normalize_hwdec_for_capabilities(&HwDecCapabilities::default());
+        assert_eq!(unchanged.hwdec, HwDecMode::NvDec);
     }
 
     #[test]
