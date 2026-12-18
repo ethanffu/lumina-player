@@ -10,15 +10,17 @@ rust-version.workspace = true
 
 [dependencies]
 lumina-core.workspace = true
-rfd.workspace = true
 tracing.workspace = true
 thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 crossbeam-channel.workspace = true
-notify.workspace = true
 
-[target.'cfg(unix)'.dependencies]
+# Native file dialogs are unavailable in the HarmonyOS NEXT HAP sandbox.
+[target.'cfg(not(target_env = "ohos"))'.dependencies]
+rfd.workspace = true
+
+[target.'cfg(all(unix, not(target_env = "ohos")))'.dependencies]
 libc.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
@@ -34,6 +36,7 @@ windows-sys = { version = "0.61.2", features = [
 
 [target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies]
 image.workspace = true
+notify.workspace = true
 tokio.workspace = true
 zbus.workspace = true
 mpris-server.workspace = true

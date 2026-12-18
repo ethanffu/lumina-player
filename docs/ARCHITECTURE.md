@@ -21,7 +21,7 @@ lumina-player/
 ├── assets/                   # Shared icons (icons/) and Linux desktop entry + AppStream (linux/)
 ├── packaging/                # Arch PKGBUILD, AppImage script, packaging orchestrator, Docker
 ├── docs/                     # Architecture, ownership, configuration, features, keybindings, packaging, testing
-├── .github/workflows/        # ci.yml, cross-platform.yml and release-linux.yml workflows
+├── .github/workflows/        # ci.yml, cross-platform.yml, ohos.yml and release-linux.yml workflows
 └── Cargo.toml                # Workspace, pinned dependencies, release LTO/strip profile
 ```
 

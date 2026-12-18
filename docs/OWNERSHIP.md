@@ -1,17 +1,19 @@
 # Ownership and cross-platform interface contracts
 
 Status: owner-approved Phase 3 ownership matrix and interface rulings (2026-12-17, Item 46);
-updated 2026-12-18 to reflect merged Phase 4 compile gates and cross-platform CI on main
-`47a03aa` (PRs #10–#14).
+updated 2026-12-18 to reflect merged Phase 4 compile gates, cross-platform CI, macOS wiring and
+OHOS gating on main `cdd62c3` or later (PRs #10–#14, #28, #30), and Beacon's ownership of shared
+CI workflows, quality gates and shared documentation.
 
 This document records who writes each path and the shared contracts that platform work must
 respect. Paths marked **planned** do not exist yet; they describe the agreed location for future
 platform modules or assets. Platform bots never edit gated shared paths directly: request the
-change via Helm and Compass writes it.
+change via Helm; Compass writes shared crates, manifests, interface code and contracts, and
+Beacon writes shared CI workflows and shared documentation.
 
 ## Directory-level ownership
 
-### Compass — shared foundation and quality (sole writer)
+### Compass — shared foundation (sole writer)
 
 - `crates/lumina-core/**` — all shared core, including `backend.rs` (`PlaybackBackend`,
   `HwDecMode` and future capability work), `playlist.rs`/`backend.rs` path and URI helpers,
@@ -30,17 +32,28 @@ change via Helm and Compass writes it.
 - `crates/lumina-app/Cargo.toml` — Compass owns, except Anchor's scoped packaging exception
   below.
 - Root `Cargo.toml`, `Cargo.lock`, `.cargo/**`.
-- Shared CI workflows `.github/workflows/ci.yml` (Linux format/lint/test job on ubuntu-24.04)
-  and `.github/workflows/cross-platform.yml` (`Cross-platform compile`: Windows `windows-latest`
-  and macOS `macos-15` arm64 `cargo check --workspace --all-targets --locked` jobs, read-only
-  permissions, concurrency cancellation, 30-minute timeouts, no secrets/signing); shared CI
-  matrix, quality gates and audits (Dependabot, cargo-audit/deny, action SHA pinning, MSRV job).
+- Shared interface contracts (source-level types and behavior documented below).
+- `assets/icons/**`.
+
+### Beacon — CI, quality gates and shared documentation (sole writer)
+
+- Shared CI workflows: `.github/workflows/ci.yml` (Ubuntu 24.04 format, lint and test job with
+  desktop-entry/AppStream validation and release version parity), `.github/workflows/cross-platform.yml`
+  (`Cross-platform compile`: current `main` runs Windows `windows-latest` and macOS `macos-15`
+  compile checks only; adding headless software-renderer tests for `lumina-platform` and
+  `lumina-backend-mpv` to the macOS job is approved and pending PR #32) and
+  `.github/workflows/ohos.yml` (unsigned Ubuntu 24.04 OHOS
+  `aarch64-unknown-linux-ohos` compile check for `lumina-core` using cached Huawei CLT
+  5.1.0.840, approved PR #31). Shared workflows use read-only `contents: read` permissions, concurrency
+  cancellation and no secrets/signing.
+- Shared CI quality gates and configs (**in progress**, added by separate PRs): action SHA
+  pinning, Dependabot configuration, cargo-deny (`deny.toml`) audit for advisories/bans/sources
+  (no license checks), MSRV job (Rust 1.95) and runner cost/runtime hygiene.
 - Shared docs: `README*.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `AGENTS.md`,
   `NOTICE`, `LICENSE`, `docs/ARCHITECTURE.md`, `docs/CONFIGURATION.md`, `docs/FEATURES.md`,
-  `docs/KEYBINDINGS.md`, `docs/TESTING.md`, `.github/ISSUE_TEMPLATE/**`,
-  `.github/PULL_REQUEST_TEMPLATE.md`.
+  `docs/KEYBINDINGS.md`, `docs/TESTING.md`, `.agents/skills/**`,
+  `.github/ISSUE_TEMPLATE/**`, `.github/PULL_REQUEST_TEMPLATE.md`.
 - Shared interface/ownership docs, including this `docs/OWNERSHIP.md`.
-- `assets/icons/**`.
 
 ### Anchor — Linux platform lead
 
@@ -51,14 +64,14 @@ change via Helm and Compass writes it.
 - Packaging: current Linux content under `packaging/**` (`arch/`, `appimage/`, `docker/`,
   `scripts/`); future `packaging/linux/**` (**planned**).
 - `.github/workflows/release-linux.yml`, `.github/scripts/check-release-versions.sh` (release
-  tooling owner; Compass reviews changes affecting `ci.yml`).
+  tooling owner; Beacon reviews changes affecting shared CI workflows).
 - `crates/lumina-app/debian/**`. Scoped exception: Anchor may edit only the
   `[package.metadata.deb]` and `[package.metadata.generate-rpm]` blocks in
   `crates/lumina-app/Cargo.toml` after Helm approval (never `[dependencies]` or version;
   Compass reviews).
 - `assets/linux/**`, `docs/PACKAGING.md` (Linux packaging doc; cross-platform packaging docs live
-  under `packaging/<os>/` or each platform's doc page; shared doc edits go through Compass).
-- Linux tests and docs additions; shared doc edits via Helm/Compass.
+  under `packaging/<os>/` or each platform's doc page; shared doc edits go through Beacon).
+- Linux tests and docs additions; shared doc edits via Helm/Beacon.
 
 ### Rudder — Windows platform lead
 
@@ -93,21 +106,25 @@ change via Helm and Compass writes it.
 - New **planned** `crates/lumina-ohos-bridge/**`, `crates/lumina-backend-ohos/**`,
   `crates/lumina-platform-ohos/**`. Workspace membership and root manifests are edited by Compass
   after Helm/owner approval.
-- New **planned** `packaging/ohos/**`, `assets/ohos/**`, future `.github/workflows/ohos.yml` or
-  `release-ohos.yml` (after approval), `docs/OHOS.md`.
+- New **planned** `packaging/ohos/**`, `assets/ohos/**`, future `.github/workflows/release-ohos.yml`
+  (after approval), `docs/OHOS.md`. The shared `.github/workflows/ohos.yml` compile-check workflow
+  is Beacon-owned.
 - OHOS-only ArkTS strings first; i18n reconciliation goes through Compass later.
 
-### Gated shared paths — request via Helm, written by Compass
+### Gated shared paths — request via Helm, written by Compass or Beacon
 
 Platform bots never edit these directly:
 
-- `crates/lumina-core/**`, `crates/lumina-ui/**`, root `Cargo.toml`/`Cargo.lock`, shared CI
-  workflows `.github/workflows/ci.yml` and `.github/workflows/cross-platform.yml`.
+- Compass-written shared code and manifests: `crates/lumina-core/**`, `crates/lumina-ui/**`, root
+  `Cargo.toml`/`Cargo.lock`.
+- Beacon-written shared CI and docs: `.github/workflows/ci.yml`, `.github/workflows/cross-platform.yml`,
+  `.github/workflows/ohos.yml`, shared CI quality gates/configs, and shared docs (including
+  `docs/OWNERSHIP.md`; list in the Beacon section above).
 - `crates/lumina-platform/{Cargo.toml,src/lib.rs,src/dialog.rs,src/power.rs,src/ipc.rs}`.
 - `crates/lumina-backend-mpv/{Cargo.toml,src/lib.rs,src/engine/**,src/frame.rs,src/renderer_sw.rs,src/thumbnail.rs,src/video_probe.rs}`.
 - `crates/lumina-app/{Cargo.toml,src/main.rs}`.
-- `assets/icons/**`, shared docs, `.github/scripts/check-release-versions.sh` (Anchor-owned;
-  cross-platform parity additions via Helm).
+- `assets/icons/**` (Compass-written). `.github/scripts/check-release-versions.sh` is Anchor-owned;
+  cross-platform parity additions via Helm.
 
 ## Interface contracts
 
