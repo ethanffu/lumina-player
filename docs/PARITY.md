@@ -1,6 +1,8 @@
 # Cross-platform parity matrix (v1)
 
-Status baseline: main `61864beb68f81a578fad9cfc1e182e5de67424bf` (2026-12-18).
+Status baseline for this W0 tracking update: main
+`e18258358ee7daeba3a63639dc74dafd9279f93f` (2026-12-18). Feature statuses are unchanged from
+the v1 baseline `61864beb68f81a578fad9cfc1e182e5de67424bf` and remain deliberately conservative.
 
 This is the v1 reference for platform feature parity. It records what is actually on `main` at
 the baseline commit, not planned intent. Statuses are deliberately conservative: CI compile or
@@ -54,6 +56,85 @@ Linux EGL/headless integration (`renderer_egl`, `analysis`, `headless_playback`)
 crates and FFI contracts inside them are Keel-owned; shared CI/quality gates/shared docs are
 Beacon-owned. See [`docs/OWNERSHIP.md`](OWNERSHIP.md).
 
+## Row-to-deliverable ownership mapping
+
+This mapping ties every parity row/feature group to its owning bot/lead and deliverable path or
+platform document, consistent with [`docs/OWNERSHIP.md`](OWNERSHIP.md). Linux remains the reference
+baseline; platform docs own per-platform verification details and cannot add exemptions beyond the
+owner-approved list in this document.
+
+### Lead and platform deliverable roots
+
+| Lead bot | Parity deliverable roots and docs |
+| :--- | :--- |
+| **Compass** | `crates/lumina-core/**`, `crates/lumina-platform/{Cargo.toml,src/lib.rs,src/dialog.rs,src/power.rs,src/ipc.rs}`, `crates/lumina-app/{Cargo.toml,src/main.rs}`, root `Cargo.toml`/`Cargo.lock`/`.cargo/**`, shared interface contracts, `assets/icons/**` |
+| **Prism** | `crates/lumina-ui/**` (GPUI interface, controls, modals, i18n, theme, capability-gating UI, keymap, mini player and overlays) |
+| **Chord** | `crates/lumina-backend-mpv/{Cargo.toml,src/lib.rs,src/frame.rs,src/engine/**,src/thumbnail.rs,src/video_probe.rs,src/renderer_sw.rs}` |
+| **Keel** | `crates/lumina-mobile-core/**` (platform-agnostic media contracts, host/session skeleton, `UiCapabilitySnapshot`; future mobile-only crates and FFI contracts inside Keel-owned crates) |
+| **Beacon** | `.github/workflows/{ci,cross-platform,ohos,quality}.yml`, shared quality/config gates, shared docs `docs/{ARCHITECTURE,CONFIGURATION,FEATURES,KEYBINDINGS,PARITY,TESTING,VERIFICATION}.md` and the other shared docs listed in `docs/OWNERSHIP.md` |
+| **Anchor (Linux)** | Linux modules in `crates/lumina-platform/src/{mpris,inhibit,niri,notify_desktop,tray,watcher,window}.rs` and tests; `crates/lumina-backend-mpv/{src/renderer_egl.rs,src/analysis.rs,tests/headless_playback.rs}`; `packaging/**` Linux content, `assets/linux/**`, `docs/PACKAGING.md`, `.github/workflows/release-linux.yml`, `.github/scripts/check-release-versions.sh`, `crates/lumina-app/debian/**`; Linux acceptance content in `docs/LINUX_P1_ACCEPTANCE.md`/`docs/LINUX_P2_ACCEPTANCE.md` |
+| **Rudder (Windows)** | `crates/lumina-platform/src/windows/**`, `crates/lumina-platform/tests/windows_*.rs`, `assets/windows/**`, `packaging/windows/**`, `.github/workflows/release-windows.yml`, `docs/WINDOWS.md`; `crates/lumina-backend-mpv/src/renderer_windows.rs` and `crates/lumina-app/src/windows.rs`/`src/platform/windows/**` are planned |
+| **Tiller (macOS)** | `crates/lumina-platform/src/macos/**`, `crates/lumina-app/src/macos.rs`, `assets/macos/**`, `packaging/macos/**`, `.github/workflows/release-macos.yml`, `docs/MACOS.md`; `crates/lumina-backend-mpv/src/renderer_macos.rs` and `crates/lumina-app/src/platform/macos/**` are planned |
+| **Skiff (Android)** | `android/**`, `crates/lumina-backend-android/**`, `crates/lumina-android-bridge/**`, `packaging/android/**`, `docs/ANDROID.md`; `assets/android/**` and `.github/workflows/release-android.yml` are planned |
+| **Sextant (iOS/iPadOS)** | `ios/**`, `crates/lumina-backend-ios/**`, `crates/lumina-ios-bridge/**`, `packaging/ios/**`, `docs/IOS.md`, gated draft `.github/workflows/release-ios.yml`; `assets/ios/**` is planned |
+| **Lantern (HarmonyOS phone/tablet/PC)** | `ohos/**`, `crates/lumina-backend-ohos/**`, `crates/lumina-ohos-bridge/**`, `ohos/README.md`; `crates/lumina-platform-ohos/**`, `packaging/ohos/**`, `assets/ohos/**`, `.github/workflows/release-ohos.yml` and `docs/OHOS.md` are planned |
+
+For the P2/P3 gap-row mobile cells below, the platform deliverable roots are Android `android/**`
+plus `crates/lumina-backend-android/**`/`crates/lumina-android-bridge/**` (`docs/ANDROID.md`),
+iOS/iPadOS `ios/**` plus `crates/lumina-backend-ios/**`/`crates/lumina-ios-bridge/**`
+(`docs/IOS.md`), and HarmonyOS phone/tablet/PC `ohos/**` plus
+`crates/lumina-backend-ohos/**`/`crates/lumina-ohos-bridge/**` (`ohos/README.md`; `docs/OHOS.md`
+planned). All mobile security/runtime/signing boundaries stay as stated in each platform doc.
+
+### P0, P1 and P4 row mapping
+
+| Parity row | Owning lead(s) | Deliverable paths / docs | Program wave |
+| :--- | :--- | :--- | :--- |
+| P0 Compile in CI / unsigned app artifact | Beacon (CI), Compass/Prism/Chord/Keel (shared crates), all platform leads | `.github/workflows/{ci,cross-platform,ohos}.yml`; `crates/**`; platform roots above; `docs/TESTING.md`, `docs/VERIFICATION.md` | Baseline; W-C P4 unsigned packaging checks; every wave keeps CI green |
+| P0 Shared core tests pass | Compass, Prism, Chord, Keel; Beacon CI | `crates/lumina-{core,ui,backend-mpv,mobile-core}/**` tests; `.github/workflows/ci.yml`; `docs/TESTING.md` | Baseline; W0 shared contracts; every wave adds tests |
+| P1 Local playback (picker/URI) | Compass (core contracts), Chord (mpv engine), Prism (UI), platform leads | `crates/lumina-core/src/{backend.rs,playlist.rs,state,storage.rs}`; `crates/lumina-backend-mpv/src/{lib.rs,engine/**}`; `crates/lumina-ui/src/{player,modals}/**`; platform roots and platform docs | P1 baseline (landed W2); no W-A/W-B reassignment in W0 |
+| P1 Network URL playback (direct HTTP/HTTPS/HLS) | Compass, Chord, Prism, platform leads | `crates/lumina-core/src/{config.rs,stream.rs,backend.rs}`; `crates/lumina-backend-mpv/src/engine/**`; `crates/lumina-ui/src/modals/**`; platform roots and platform docs | P1 baseline; Android Partial remains direct HTTP(S) only |
+| P1 Transport: play/pause/seek/volume/speed | Compass, Chord, Prism, platform leads | `crates/lumina-core/src/{state/**,backend.rs,config.rs}`; `crates/lumina-backend-mpv/src/engine/**`; `crates/lumina-ui/src/{controls,player}/**`; platform roots | P1 baseline |
+| P1 Audio/subtitle track switch | Compass, Chord, Prism, platform leads | `crates/lumina-core/src/{backend.rs,subtitles.rs}`; `crates/lumina-backend-mpv/src/engine/**`; `crates/lumina-ui/src/{player,controls}/**`; platform roots | P1 baseline |
+| P1 Settings persistence | Compass, Prism, platform leads | `crates/lumina-core/src/{config.rs,storage.rs}`; `crates/lumina-ui/src/modals/**`, `i18n.rs`; platform host paths inject sandbox config/data directories | P1 baseline |
+| P1 Basic playlist/queue | Compass, Prism, platform leads | `crates/lumina-core/src/{playlist.rs,storage.rs,state/**}`; `crates/lumina-ui/src/{sidebar.rs,player}/**`; platform roots | P1 baseline |
+| P1 Fullscreen / rotation / window | Prism, Compass (façade/app wiring), Anchor, Rudder, Tiller, Skiff, Sextant, Lantern | `crates/lumina-ui/src/{player,mini_player.rs,gestures.rs}`; `crates/lumina-platform/src/{lib.rs,ipc.rs}`; `crates/lumina-app/src/main.rs`; platform roots (including OHOS `2in1` adaptive shell) | P1 baseline; HarmonyOS PC `2in1` remains shared-shell only |
+| P4 Unsigned packaging / release pipeline | Anchor, Rudder, Tiller, Skiff, Sextant, Lantern; Beacon (shared CI/docs review) | Platform packaging/assets roots and release workflows above; `docs/PACKAGING.md`; `docs/TESTING.md`; no artifact upload/signing in shared PR CI | W-C P4 docs/unsigned packaging checks; mobile release workflows remain owner-gated |
+| P4 Signing / store distribution | Platform leads; owner-gated | `docs/MACOS.md`, `docs/WINDOWS.md`, `docs/ANDROID.md`, `docs/IOS.md`, `ohos/README.md`, planned `docs/OHOS.md`; no signing material on main | Owner-gated out of W-A/W-B/W-C scope |
+| P4 Verification checklist / platform docs | Beacon (shared register/docs), platform leads (platform docs), Anchor (Linux acceptance content) | `docs/{PARITY,TESTING,VERIFICATION}.md`; `docs/{WINDOWS,MACOS,ANDROID,IOS}.md`; `ohos/README.md`; `docs/LINUX_P1_ACCEPTANCE.md`/`docs/LINUX_P2_ACCEPTANCE.md` | W0 baseline; W-D register/PARITY updates after each merged wave; W-C desktop docs checks |
+
+### P2/P3 gap-row mapping to owner, deliverable and wave
+
+Mobile P2 gap rows are **W-A**; mobile P3 non-exempt gap rows and the exemption degrade audit
+are **W-B**; Windows/macOS desktop gap rows are **W-C** (including macOS menu bar/notifications/
+power and macOS HDR/10-bit/GPU renderer work, which is in scope this round). Current matrix
+statuses are unchanged by this mapping.
+
+| Gap row | Shared lead — deliverable | Mobile owners — deliverable (wave) | Desktop gap owners — deliverable (wave) |
+| :--- | :--- | :--- | :--- |
+| P2 Subtitle discovery + basic styling | Compass `crates/lumina-core/src/{subtitles.rs,subtitles/**,sub_search.rs}`; Prism `crates/lumina-ui/src/{player,modals/**,i18n.rs}`; Chord `crates/lumina-backend-mpv/src/engine/**` | Skiff Android roots (W-A); Sextant iOS roots (W-A); Lantern OHOS roots (W-A) | Rudder `crates/lumina-platform/src/windows/**`/`docs/WINDOWS.md` (W-C parity audit); Tiller `crates/lumina-platform/src/macos/**`/`crates/lumina-app/src/macos.rs`/`docs/MACOS.md` (W-C parity audit) |
+| P2 Media library (scan/grid/resume) | Compass `crates/lumina-core/src/{library.rs,storage.rs,config.rs}`; Prism `crates/lumina-ui/src/{library_grid.rs,library_groups.rs,sidebar.rs}`; Chord `crates/lumina-backend-mpv/src/{thumbnail.rs,video_probe.rs}`; Keel `crates/lumina-mobile-core/src/media/**` | Skiff Android roots (W-A); Sextant iOS roots (W-A); Lantern OHOS roots (W-A) | Rudder Windows roots (W-C audit); Tiller macOS roots (W-C audit) |
+| P2 History / playlists / favorites / search | Compass `crates/lumina-core/src/{storage.rs,playlist.rs,library.rs,config.rs}`; Prism `crates/lumina-ui/src/{sidebar.rs,library_grid.rs,modals/**}` | Skiff Android roots (W-A); Sextant iOS roots (W-A); Lantern OHOS roots (W-A) | Rudder Windows roots (W-C audit); Tiller macOS roots (W-C audit) |
+| P2 Themes / locale | Prism `crates/lumina-ui/src/{theme.rs,i18n.rs}`; Compass `crates/lumina-core/src/config.rs` | Skiff Android roots (W-A); Sextant iOS roots (W-A); Lantern OHOS roots (W-A) | Rudder Windows roots (W-C audit); Tiller macOS roots (W-C audit) |
+| P2 Background audio / mini player | Prism `crates/lumina-ui/src/{mini_player.rs,player/**}`; Chord `crates/lumina-backend-mpv/src/engine/**`; Keel `crates/lumina-mobile-core/src/{host.rs,session.rs,ui_capabilities.rs}` | Skiff Android roots (W-A); Sextant iOS roots (W-A); Lantern OHOS roots (W-A) | Rudder Windows roots (W-C audit); Tiller macOS roots (W-C audit) |
+| P2 System media session / integration | Compass `crates/lumina-platform/src/{lib.rs,ipc.rs}`/`crates/lumina-app/src/main.rs`; Anchor Linux MPRIS/tray/inhibit modules (reference); Prism `crates/lumina-ui/src/i18n.rs` | Skiff `android/**` Media3 `MediaSessionService` + Android roots (W-A); Sextant `ios/**` Now Playing/AVAudioSession + iOS roots (W-A); Lantern `ohos/**` AVSession + OHOS roots (W-A) | Rudder `crates/lumina-platform/src/windows/**` SMTC/tray/IPC (W-C audit); Tiller `crates/lumina-platform/src/macos/**` + `crates/lumina-app/src/macos.rs` menu bar/notifications/power/Now Playing (W-C) |
+| P2 Keyboard / pointer shortcuts | Prism `crates/lumina-ui/src/{keymap.rs,controls/**,modals/**}` | Skiff Android roots (W-A); Sextant iOS roots (W-A); Lantern OHOS roots (W-A) | Rudder Windows roots (W-C audit); Tiller macOS roots (W-C audit) |
+| P3 Advanced subtitle tools | Compass `crates/lumina-core/src/{subtitles.rs,subtitles/**,cue.rs,sub_search.rs}`; Prism `crates/lumina-ui/src/{player,modals,controls}/**`; Chord `crates/lumina-backend-mpv/src/engine/**` | Skiff Android roots (W-B); Sextant iOS roots (W-B); Lantern OHOS roots (W-B) | Rudder Windows roots (W-C P3 audit/closure); Tiller macOS roots (W-C P3 audit/closure) |
+| P3 Audio engine (EQ/crossfade/gapless/ReplayGain/channel mix) | Compass `crates/lumina-core/src/{config.rs,state/**}`; Chord `crates/lumina-backend-mpv/src/engine/**`; Prism `crates/lumina-ui/src/{audio_view.rs,modals/**}` | Skiff Android roots (W-B); Sextant iOS roots (W-B); Lantern OHOS roots (W-B) | Rudder Windows roots (W-C); Tiller macOS roots (W-C) |
+| P3 Video transforms / crop / rotate / deinterlace | Compass `crates/lumina-core/src/{config.rs,backend.rs}`; Chord `crates/lumina-backend-mpv/src/{renderer_sw.rs,engine/**}`; Prism `crates/lumina-ui/src/{video_canvas.rs,modals/**}` | Skiff Android roots (W-B); Sextant iOS roots (W-B); Lantern OHOS roots (W-B) | Rudder Windows roots (W-C); Tiller macOS roots (W-C) |
+| P3 HDR / tone mapping / color | Compass `crates/lumina-core/src/{config.rs,backend.rs}`; Chord `crates/lumina-backend-mpv/src/{renderer_sw.rs,engine/**}`; Prism `crates/lumina-ui/src/{osd.rs,modals/**}` | Skiff Android roots (W-B); Sextant iOS roots (W-B); Lantern OHOS roots (W-B) | Tiller + Chord/Compass via Helm: macOS HDR/10-bit and GPU renderer in scope (W-C), `crates/lumina-platform/src/macos/**`/`crates/lumina-app/src/macos.rs`/`docs/MACOS.md` + shared playback-engine work; Rudder Windows roots (W-C audit) |
+| P3 GLSL shaders / mpv-only filters (Exempt) | Compass `crates/lumina-core/src/{backend.rs,platform_capabilities.rs}`; Chord `crates/lumina-backend-mpv/src/engine/**` (mpv reference); Prism `crates/lumina-ui/src/{capabilities.rs,modals/**,i18n.rs}`; Keel `crates/lumina-mobile-core/src/ui_capabilities.rs` | Skiff Android roots (W-B exemption degrade audit); Sextant iOS roots (W-B exemption degrade audit); Lantern OHOS roots (W-B exemption degrade audit) | Rudder Windows roots (W-C audit); Tiller macOS roots (W-C audit); Linux reference via Anchor/Chord |
+| P3 Seek thumbnails | Keel `crates/lumina-mobile-core/src/media/thumbnail.rs`; Chord `crates/lumina-backend-mpv/src/{thumbnail.rs,engine/**}`; Prism `crates/lumina-ui/src/{controls,player,library_grid.rs}` | Skiff Android roots (W-B); Sextant iOS roots (W-B); Lantern OHOS roots (W-B) | Rudder Windows roots (W-C); Tiller macOS roots (W-C) |
+| P3 Danmaku | Compass `crates/lumina-core/src/danmaku.rs`; Prism `crates/lumina-ui/src/{danmaku_overlay.rs,modals/**}` | Skiff Android roots (W-B); Sextant iOS roots (W-B); Lantern OHOS roots (W-B) | Rudder Windows roots (W-C); Tiller macOS roots (W-C) |
+| P3 yt-dlp stream resolution (Exempt) | Compass `crates/lumina-core/src/{stream.rs,config.rs}`; Prism `crates/lumina-ui/src/{modals/**,i18n.rs}` capability gating | Skiff Android roots (W-B exemption degrade audit); Sextant iOS roots (W-B exemption degrade audit); Lantern OHOS roots (W-B exemption degrade audit) | Rudder Windows roots (W-C audit); Tiller macOS roots (W-C audit); Linux reference via Anchor/Compass |
+| P3 ffmpeg export / contact sheets / subtitle burn-in / embedded transcript extraction (Exempt) | Compass `crates/lumina-core/src/{export.rs,contact_sheet_text.rs,subtitles.rs,subtitles/**,process.rs}`; Chord `crates/lumina-backend-mpv/src/engine/**`; Prism `crates/lumina-ui/src/{modals/**,transcript_panel.rs,i18n.rs}` | Skiff Android roots (W-B exemption degrade audit); Sextant iOS roots (W-B exemption degrade audit); Lantern OHOS roots (W-B exemption degrade audit) | Rudder Windows roots (W-C audit); Tiller macOS roots (W-C audit); Linux reference via Anchor/Compass |
+| P3 Playback profiles / smart chapter skip / bookmarks | Compass `crates/lumina-core/src/{profiles.rs,chapters.rs,bookmark_export.rs,config.rs,storage.rs}`; Prism `crates/lumina-ui/src/{player,modals,controls}/**` | Skiff Android roots (W-B); Sextant iOS roots (W-B); Lantern OHOS roots (W-B) | Rudder Windows roots (W-C); Tiller macOS roots (W-C) |
+| P3 Sleep timer / watch stats / continue watching | Compass `crates/lumina-core/src/{state/**,storage.rs,config.rs}`; Prism `crates/lumina-ui/src/{stats_overlay.rs,player,modals}/**` | Skiff Android roots (W-B); Sextant iOS roots (W-B); Lantern OHOS roots (W-B) | Rudder Windows roots (W-C); Tiller macOS roots (W-C) |
+
+Signing/store distribution and release credentials remain owner-gated and are not part of W-A, W-B or
+W-C deliverables. The owner-approved mobile exemption list below is unchanged; W-B includes its
+degrade audit so exempt controls disable/hide/explain cleanly without crashing or silently failing.
+
 ## Tiers
 
 - **P0 Build & Launch**: every platform compiles in CI and builds an unsigned app artifact; shared
@@ -78,6 +159,35 @@ Beacon-owned. See [`docs/OWNERSHIP.md`](OWNERSHIP.md).
 - **W4**: P3 advanced features and P4 release maturity. Waves W1–W4 progressively bring every
   platform to the Linux baseline; mobile work is capability-gated only for staged rollout and the
   owner-approved exemptions, and mobile store distribution is owner-gated.
+
+## Parity program waves (W0, owner-approved)
+
+The owner-approved parity program (Helm item 9: four phases W0/W-A/W-B/W-C plus cross-cutting
+W-D/W-E follow-through) runs on the current `main` line and supersedes ad-hoc P2/P3 gap tracking. It is separate from the historical rollout waves W1–W4
+above, which remain the status vocabulary for landed work. The execution waves are:
+
+- **W0 — contracts and tracking first**: shared contracts, ownership and row-to-deliverable
+  mapping, verification register fields and CI test expectations (`docs/PARITY.md`,
+  `docs/TESTING.md`, `docs/VERIFICATION.md`, and shared contract PRs). W0 does not change feature
+  statuses.
+- **W-A — mobile P2 parity**: Android (Skiff), iOS/iPadOS (Sextant) and HarmonyOS phone/tablet/PC
+  (Lantern) close P2 core-experience gaps; shared contracts go through Compass/Prism/Chord/Keel
+  and shared CI/docs through Beacon.
+- **W-B — mobile P3 non-exempt parity**: mobile P3 features not on the owner-approved exemption
+  list below, plus the exemption degrade audit (capability negotiation disables/hides/explains
+  without crashing or silently failing).
+- **W-C — desktop gaps**: macOS menu bar/notifications/power actions (Tiller); macOS HDR/10-bit
+  and GPU renderer are in scope this round; Windows/macOS P3 code-level parity audit and gap
+  closure (Rudder/Tiller); P4 documentation and unsigned packaging checks (platform owners with
+  Beacon shared docs/CI). Signing and store distribution remain owner-gated and out of scope.
+- **W-D — verification register and PARITY updates**: Beacon updates `docs/VERIFICATION.md` and
+  `docs/PARITY.md` row statuses/evidence after each merged wave PR, with CI run + commit + date.
+- **W-E — bug discovery and fixes**: defects found during waves are fixed by the owning bot with
+  regression tests; Helm routes any needed status/evidence update back to Beacon (W-D).
+
+Program scope is all owner-approved parity work, including macOS HDR/10-bit/GPU renderer in W-C;
+only signing/store distribution and release credentials are owner-gated out of scope. Current
+matrix statuses stay honest and conservative until implementation and CI/device evidence exist.
 
 ## Status legend
 

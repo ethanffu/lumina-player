@@ -214,6 +214,56 @@ Dependabot configuration (`.github/dependabot.yml` for GitHub Actions and Cargo)
   worker stale-generation result drops, LRU eviction at capacity and thumbnail shutdown; library
   row tests cover resolution/tag-overflow badges and sort-pill duration toggling.
 
+### Parity program (W-A/W-B/W-C) host and CI test expectations
+
+This section defines the expected verification hooks for parity-program work (`docs/PARITY.md`):
+W-A mobile P2 parity, W-B mobile P3 non-exempt parity plus the exemption degrade audit, and W-C
+desktop gaps including macOS menu bar/notifications/power and in-scope macOS HDR/10-bit/GPU
+renderer work. New tests must run in the matching job below; device, simulator, emulator and
+real-GPU/media runtime stays **UNVERIFIED** unless actual device/manual evidence is recorded in
+`docs/VERIFICATION.md`. `docs/VERIFICATION.md` also defines the per-wave update cadence and the
+required evidence format (status, method, CI run + commit, date).
+
+#### Local vs CI expectations
+
+Run the documented local checks before pushing on a Linux host:
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --locked
+cargo build --release --locked
+```
+
+`cargo test --workspace --locked` covers host unit/contract tests for the shared crates and the
+workspace mobile crates (`lumina-mobile-core`, `lumina-backend-android`, `lumina-backend-ios`,
+`lumina-backend-ohos`; the cdylib bridges have `test = false` and get compile/Clippy coverage).
+Use targeted commands while developing, for example `cargo test -p lumina-core --locked`,
+`cargo test -p lumina-ui --locked`, `cargo test -p lumina-backend-mpv --locked`,
+`cargo test -p lumina-platform --locked`, `cargo test -p lumina-mobile-core --locked`,
+`cargo test -p lumina-backend-android --locked`, `cargo test -p lumina-backend-ios --locked` or
+`cargo test -p lumina-backend-ohos --locked`, then run the full workspace checks before pushing.
+Non-Linux platform tests (Windows, macOS, iOS simulator, Android Gradle, OHOS CLT/HAP) can only
+be CI-verified on this Linux host; report them as CI-only/unverified locally rather than passing.
+Headless `ffmpeg`/libmpv tests that skip when `ffmpeg` is unavailable must be reported as skipped.
+Editing `.github/workflows/*.yml` triggers the affected workflows; docs-only PRs (`**.md`/
+`docs/**`) still run the unfiltered required `Format, lint and test` check in `ci.yml`, while
+`cross-platform.yml`, `ohos.yml` and `quality.yml` skip via their `paths-ignore`.
+
+#### Expected coverage by target and CI job
+
+| Target / new test area | Local expectation | CI job(s) and workflow | Verified boundary / UNVERIFIED |
+| :--- | :--- | :--- | :--- |
+| Shared core/UI/engine contracts (Compass, Prism, Chord) | `cargo test -p lumina-core -p lumina-ui -p lumina-backend-mpv --locked`; full workspace checks | `Format, lint and test` and `MSRV check (Rust 1.100)` in `ci.yml` (`msrv` runs locked `cargo check --workspace --all-targets`) | Host unit/headless contract tests only; GPU/GUI/hardware behavior stays manual/**UNVERIFIED** |
+| Mobile shared core (Keel, `crates/lumina-mobile-core/**`) | `cargo test -p lumina-mobile-core --locked`; full workspace checks | `Format, lint and test` and `MSRV check (Rust 1.100)` in `ci.yml` | Host contract/state tests only; no device/runtime validation |
+| Android Rust backends/bridges (Skiff) | `cargo fmt --all -- --check`; `cargo check --locked --all-targets -p lumina-backend-android -p lumina-android-bridge`; targeted Clippy/tests | `Android crates check` (`android-check`) in `ci.yml` (Ubuntu host) | Host Linux checks/tests for `lumina-backend-android` and `lumina-android-bridge`; bridge is `test = false`, so compile/Clippy only; no Android target/NDK/`cargo-ndk` cross-build or JNI runtime |
+| Android P2/P3 Compose/Kotlin tests (Skiff) | `cd android && gradle test lint assembleDebug --no-daemon --stacktrace` with Temurin JDK 17, Android SDK 35/build-tools 35.0.0 and Gradle 8.13 | `Android Gradle build check` (`android-build`) in `ci.yml` (Ubuntu host) | Gradle debug + release JVM unit tests, lint and unsigned debug APK assembly. New P2/P3 tests must be JVM/Robolectric-level under `android/app/src/test/**` (current tests are plain JUnit4 + `org.json` with no Robolectric; adding Robolectric is Skiff-owned and still runs inside `gradle test`). No emulator/instrumented/device JNI/Media3/MediaSession runtime, signing or artifact upload: **UNVERIFIED** on device |
+| iOS/iPadOS Rust crates and Swift app (Sextant) | On macOS: `cargo fmt --all -- --check`, targeted Clippy/`cargo test -p lumina-backend-ios -p lumina-ios-bridge --locked`, then `xcodebuild -project ios/LuminaPlayer.xcodeproj -scheme LuminaPlayer -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build`; on this Linux host only the host Cargo steps run locally | `iOS simulator build check` (`ios-simulator`) in `cross-platform.yml` (macos-15) | Host Rust fmt/Clippy/tests for `lumina-backend-ios` and `lumina-ios-bridge` plus unsigned iOS Simulator compile/link (including Xcode pre-build Rust static-library step). CI does not execute Swift/XCTest (`ios/LuminaCoreKit/Tests/**`), launch the app, validate AVFoundation/track/full-screen/C-ABI runtime, device cross-compile/xcframework or signing: **UNVERIFIED** |
+| HarmonyOS Rust crates and ArkTS/HAP (Lantern) | On a host with the OHOS target/CLT: `cargo check --locked --target aarch64-unknown-linux-ohos -p <crate>` and `cargo test -p lumina-backend-ohos --locked`; on this Linux host without CLT only host Cargo tests run locally, OHOS target check/HAP build are CI-only | `OHOS compile check` and `OHOS ArkTS/HAP unsigned build` in `ohos.yml` (Ubuntu 24.04 with cached Huawei CLT 5.1.0.840); host crate tests also run in `Format, lint and test` in `ci.yml` | CI checks `aarch64-unknown-linux-ohos` for the `CRATES` list (`lumina-core lumina-backend-ohos lumina-ohos-bridge`), builds the NAPI `.so` and packages/verifies the unsigned debug HAP. New OHOS Rust tests belong in host crate tests; a new target crate must be added to `CRATES` via Beacon. No device install/launch, ArkTS/NAPI/AVPlayer/AVSession runtime, signing or upload: **UNVERIFIED** |
+| Linux desktop / shared desktop additions (Anchor, Compass, Prism, Chord) | Full documented checks on Ubuntu 24.04; targeted `cargo test -p lumina-platform -p lumina-backend-mpv --locked` etc. | `Format, lint and test`, `MSRV check (Rust 1.100)` in `ci.yml`; metadata steps desktop-entry/AppStream/version parity | Workspace tests plus Linux headless/acceptance tests (skip `ffmpeg`-less cases); interactive Wayland/X11 GUI, real GPU/hardware decode, dialogs, audio output and compositor checks stay manual **UNVERIFIED** |
+| macOS desktop additions (Tiller W-C) | On macOS with Homebrew `mpv`/`ffmpeg`: `LUMINA_RENDERER=sw cargo test -p lumina-platform --locked` and `LUMINA_RENDERER=sw cargo test -p lumina-backend-mpv --locked`; this Linux host cannot execute macOS tests locally | `macOS compile check` in `cross-platform.yml` (macos-15) | Workspace compile check, Homebrew `mpv`/`ffmpeg`, headless software-renderer `lumina-platform` and `lumina-backend-mpv` tests. New macOS tests must land in those crates or an approved CI job; GUI/GPU/Metal/VideoToolbox/HDR/menu-bar/notifications/power runtime is device-**UNVERIFIED** |
+| Windows desktop additions (Rudder W-C) | On Windows: `cargo check --workspace --all-targets --locked` and `cargo test -p lumina-platform --tests --locked`; this Linux host cannot execute Windows tests locally | `Windows compile check` and `Windows platform tests` (`windows-test`) in `cross-platform.yml` (windows-latest) | Workspace compile check plus `lumina-platform` test targets (Windows tests under `crates/lumina-platform/tests/windows_*.rs`). New Windows tests should be in those targets or an approved CI job; libmpv build/link, GUI, media-key and hardware runtime are device-**UNVERIFIED** |
+
 ### Manual verification checklist (Linux Wayland, e.g. niri/sway/GNOME)
 
 1. **Video & hardware decoding**: play a 1080p/4K H.264/HEVC file; the title bar badge shows
