@@ -39,9 +39,10 @@ Beacon writes shared CI workflows and shared documentation.
 
 - Shared CI workflows: `.github/workflows/ci.yml` (Ubuntu 24.04 format, lint and test job with
   desktop-entry/AppStream validation and release version parity), `.github/workflows/cross-platform.yml`
-  (`Cross-platform compile`: Windows `windows-latest` compile check and macOS `macos-15` compile
-  check plus headless software-renderer tests for `lumina-platform` and `lumina-backend-mpv`,
-  approved PR #32) and `.github/workflows/ohos.yml` (unsigned Ubuntu 24.04 OHOS
+  (`Cross-platform compile`: current `main` runs Windows `windows-latest` and macOS `macos-15`
+  compile checks only; adding headless software-renderer tests for `lumina-platform` and
+  `lumina-backend-mpv` to the macOS job is approved and pending PR #32) and
+  `.github/workflows/ohos.yml` (unsigned Ubuntu 24.04 OHOS
   `aarch64-unknown-linux-ohos` compile check for `lumina-core` using cached Huawei CLT
   5.1.0.840, approved PR #31). Shared workflows use read-only `contents: read` permissions, concurrency
   cancellation and no secrets/signing.
