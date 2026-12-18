@@ -1,20 +1,28 @@
 # Windows platform
 
-Status: **Phase 4 Windows pilot — foundation draft (2026-12-18, base main `3b7ce1d`).**
-Rudder-owned paths only. Everything added in this foundation change (`packaging/windows/**`,
-`assets/windows/**`, this document) is a draft: packaging, resource, icon and runtime steps are
-**UNVERIFIED on Windows**, and none of it is wired into Cargo or CI yet. Nothing here downloads
-binaries, signs artifacts, uses secrets, or adds a release trigger.
+Status: **Phase 4 Windows pilot — W3 named-pipe IPC draft (2026-12-18, branch
+`ethanffu/win-named-pipe-ipc`, base main `868bbf0`).** The foundation work is merged:
+PR #14 added the cross-platform compile checks on `main`, and PR #16 added the packaging/assets
+foundation (`docs/WINDOWS.md`, `assets/windows/**`, `packaging/windows/**`). The W3 transport
+adds only new Rudder-owned files under `crates/lumina-platform/src/windows/**` and
+`crates/lumina-platform/tests/windows_named_pipe_ipc.rs`. The existing `Windows compile check`
+currently passes without compiling W3 because the module is not yet declared; Windows compilation
+and runtime of W3 remain **UNVERIFIED on a Windows runner/device** until Compass applies the wiring
+request below (then that job compiles the module) and a Windows host exercises it. Nothing here
+downloads binaries, signs artifacts, uses secrets, or adds a release trigger.
 
 ## Current Windows state (verified from the Linux checkout)
 
 ### Build and CI
 
-- No Windows compile-check job is on `main` yet. Compass is adding cross-platform compile-check
-  jobs on a separate branch (`ethanffu/c2-ci-matrix` has a draft
-  `.github/workflows/cross-platform.yml` with `windows-latest` and `macos-15`
-  `cargo check --workspace --all-targets --locked`); Rudder does not edit workflows. Until that
-  lands and runs on this PR, Windows compilation is **UNVERIFIED**.
+- Cross-platform compile checks are on `main` (`.github/workflows/cross-platform.yml`, merged
+  in PR #14): the `Windows compile check` job runs
+  `cargo check --workspace --all-targets --locked` on `windows-latest` with read-only permissions
+  and a 30-minute timeout, alongside a `macOS compile check` on `macos-15`. It is a compile-only
+  gate (no libmpv link, no Windows runtime tests); Rudder does not edit workflows.
+- The packaging/resource/icon foundation from PR #16 is merged on `main` (`868bbf0`):
+  `assets/windows/**` and `packaging/windows/**` are present. Packaging and resource steps remain
+  **UNVERIFIED on Windows** until run on a Windows runner/device.
 - `Cargo.lock` already contains the Windows GPUI/windowing dependencies (`gpui_platform_windows`,
   `accesskit_windows`, `windows`, `windows-sys`, ...). On non-Linux targets `lumina-app` selects
   `gpui_platform` without Wayland/X11 features.
@@ -28,11 +36,62 @@ binaries, signs artifacts, uses secrets, or adds a release trigger.
 - No Windows release workflow, installer wiring, resource embedding, signing or winget manifest
   exists.
 
+### W3 Windows named-pipe IPC (new on this branch)
+
+- **Module layout (Rudder-owned):**
+  - `crates/lumina-platform/src/windows/mod.rs` — declares `pub mod ipc;` and
+    `pub mod ipc_logic;` (Compass adds `#[cfg(target_os = "windows")] pub mod windows;` to
+    `lib.rs`).
+  - `crates/lumina-platform/src/windows/ipc.rs` — `windows-sys` transport behind the shared
+    protocol: `IpcServer::{bind, bind_with_handler, bind_at, requests, pipe_name, shutdown}`,
+    `is_running`, `is_running_at`, `send_request`, `send_request_to`, `pipe_name`, and
+    `RequestHandler`.
+  - `crates/lumina-platform/src/windows/ipc_logic.rs` — pure, std/serde-only helpers for pipe
+    naming/validation, `LUMINA_NO_IPC` / `LUMINA_PIPE` parsing, JSON `OK`/`ERR` wire framing,
+    launch-flag rejection text, bounded line classification, reply parsing, and Win32
+    connect/probe/bind error classification.
+  - `crates/lumina-platform/tests/windows_named_pipe_ipc.rs` — Linux-runnable tests that include
+    `ipc_logic.rs` by `#[path]` and exercise it against the real shared
+    `lumina_platform::ipc::IpcRequest` type.
+- **Behavior:**
+  - Per-user pipe name derived from the current user SID (`\\.\pipe\lumina-player-<SID>`;
+    fallback `USERDOMAIN\USERNAME` encoding when the token lookup fails; deterministic FNV-1a
+    fallback only for over-length identities), so different users/sessions do not collide and no
+    filesystem/global lock file is needed. `LUMINA_PIPE` overrides the pipe path (bare name or
+    full `\\.\pipe\...`).
+  - Primary creates the first instance with `FILE_FLAG_FIRST_PIPE_INSTANCE` for atomic
+    single-instance election, applies an owner-only DACL (`D:P(A;;GA;;;<SID>)` via SDDL when the
+    SID is available), and serves clients with byte-mode overlapped I/O (1500 ms per-client
+    read/write timeout, 64 concurrent client cap, `FlushFileBuffers` before disconnect,
+    `PIPE_REJECT_REMOTE_CLIENTS`).
+  - Secondaries forward `IpcRequest` as one newline-terminated JSON line and parse `OK` /
+    `ERR <message>` exactly like the Unix transport (including error-reply newline sanitizing
+    and 64 KiB request-line bound). Connect failures map missing/broken pipes to
+    `IpcError::NotRunning`, transient `ERROR_PIPE_BUSY` to a bounded `WaitNamedPipeW` retry, and
+    other failures to `IpcError::Io`; `ERROR_ACCESS_DENIED` is not treated as `NotRunning`.
+  - Stale-pipe handling: Windows named pipes disappear when their last server handle closes
+    (no socket file to unlink); if first-instance creation races a disappearing pipe the bind
+    probes once and retries. A reachable, busy or protected existing pipe returns
+    `IpcError::AlreadyRunning` instead of starting a second primary.
+  - `LUMINA_NO_IPC` (non-empty and not `0`) disables the default `bind`, `bind_with_handler`,
+    `is_running` and `send_request` entry points (explicit `*_at` helpers bypass it for tests).
+  - Launch-only flags (`--hwdec`, `--software-render`) are rejected defensively by the
+    `bind_with_handler`/handler wrapper with the same message as `lumina-app`, reflected as
+    `ERR ...`; the queue-mode `bind`/`bind_at(..., None)` remains protocol-neutral like Unix.
+  - Shared `IpcError` variants (`Io`, `NotRunning`, `AlreadyRunning`, `Protocol`, `Rejected`,
+    `Spawn`) are preserved; `main.rs` can switch to the module by re-export alone.
+- **Requested `windows-sys` target dependency (Compass):** `version = "0.61.2"` (matching the
+  resolved version already in `Cargo.lock` and the open `item52` Windows branch) with features
+  `Win32_Foundation`, `Win32_Security`, `Win32_Security_Authorization`,
+  `Win32_Storage_FileSystem`, `Win32_System_IO`, `Win32_System_Pipes`, `Win32_System_Threading`.
+  No new dependency version is introduced; only the target dependency entry/lockfile package
+  dependency list changes (Helm approval for manifest/lockfile edit).
+
 ### Platform and application code
 
-- `lumina-platform` currently has **no** Windows modules. Linux desktop modules (`inhibit`,
-  `mpris`, `niri`, `window`, `notify_desktop`, `tray`, `watcher`) are gated to Linux desktop; other
-  targets compile fallback stubs:
+- `lumina-platform` has no Windows modules wired into the crate yet. Linux desktop modules
+  (`inhibit`, `mpris`, `niri`, `window`, `notify_desktop`, `tray`, `watcher`) are gated to Linux
+  desktop; other targets compile fallback stubs:
   - `PlatformBridge` starts with only the command channel (no SMTC/media keys, tray,
     notifications, idle inhibitor or library watcher).
   - `set_always_on_top` returns `AlwaysOnTopOutcome::Unsupported(...)`.
@@ -42,7 +101,9 @@ binaries, signs artifacts, uses secrets, or adds a release trigger.
 - `ipc.rs` keeps the shared `IpcRequest`/`IpcError` protocol on all targets, but the transport is
   `#[cfg(unix)]`. The `#[cfg(not(unix))]` stub has an `IpcServer` whose bind methods return
   `Unsupported` and `is_running() == false` / `send_request() == Err(NotRunning)`, so
-  `lumina-app` starts without single-instance forwarding. Windows named-pipe transport is planned.
+  `lumina-app` currently starts without single-instance forwarding. On this branch, W3 adds the
+  Windows named-pipe implementation under `crates/lumina-platform/src/windows/**`; it is not
+  active in the crate until Compass applies wiring request 5 below.
 - `lumina-backend-mpv` audio analysis (`analysis.rs`) is Unix FIFO-only; non-Unix targets compile
   a no-op `AnalysisControl` stub, so the audio visualizer feed is inactive on Windows.
 - `detect_subtitle_font` returns the preferred font name unchanged on non-Linux targets (no
@@ -119,8 +180,8 @@ binaries, signs artifacts, uses secrets, or adds a release trigger.
 | **Anchor** | Linux modules and `packaging/**` Linux content, `.github/workflows/release-linux.yml`, `.github/scripts/check-release-versions.sh` (cross-platform parity additions via Helm). |
 | **Tiller / Lantern** | macOS (`packaging/macos`, `assets/macos`, `docs/MACOS.md`) and HarmonyOS paths; Windows work does not touch them. |
 
-This foundation PR intentionally adds **only new files** in Rudder-owned paths. No existing
-shared file, Cargo manifest, workflow, or Linux packaging file is modified.
+The merged foundation (PR #16) and this W3 PR add **only new files** in Rudder-owned paths. No
+existing shared file, Cargo manifest, workflow, or Linux packaging file is modified.
 
 ## Build and runtime dependencies
 
@@ -134,7 +195,9 @@ shared file, Cargo manifest, workflow, or Linux packaging file is modified.
   resource build step (`embed-resource` locates one).
 - Optional packaging tools used only on the Windows runner: NSIS 3.x (`makensis`), `zip` + Bash
   (Git Bash) for the portable stage script. These are not installed by repository scripts.
-- No new Cargo dependencies are added by this PR.
+- No new Cargo dependencies are added directly by this PR; the `windows-sys = "0.61.2"` target
+  dependency required for W3 is requested from Compass in request 5 below (the version/checksum
+  is already in `Cargo.lock`).
 
 ### Runtime payload
 
@@ -165,14 +228,36 @@ shared file, Cargo manifest, workflow, or Linux packaging file is modified.
 - [x] Icon structure check with Python (`file`/`ffprobe` recognize 7-frame ICO; headers/entries
   point at valid DIB frames) and deterministic regeneration via `generate-icon.sh`.
 - [x] `cargo fmt --all -- --check` and `git diff --check` (no Rust/file-format drift).
-- [ ] Any Linux workspace check beyond fmt is unchanged by this docs/assets-only change; full
-  Linux Validation remains on CI/main.
+- **W3 named-pipe IPC (this PR):**
+  - [x] `cargo fmt --all -- --check` and `git diff --check`.
+  - [x] `cargo test -p lumina-platform --test windows_named_pipe_ipc` (10 pure-logic tests pass
+    on Linux: wire JSON/OK/ERR framing, launch-flag rejection, `LUMINA_NO_IPC`, SID/override pipe
+    naming, bounded line handling, connect/probe/bind error classification).
+  - [x] `cargo test -p lumina-platform --lib` (existing shared protocol tests still pass).
+  - [x] Offline Windows target typecheck of the W3 module plus a scratch crate mirroring the
+    requested Compass wiring/delegation against `windows-sys 0.61.2` with exactly the requested
+    features (`cargo check --target x86_64-pc-windows-msvc`, plus
+    `cargo clippy --target x86_64-pc-windows-msvc -- -D warnings`); this is a local typecheck
+    only, not a substitute for the Windows CI job/runtime.
+  - [ ] Windows named-pipe behavior (bind/forward, concurrency/cap, timeouts, DACL, stale/busy
+    pipes, shutdown) remains **UNVERIFIED** until Compass wiring lands and a Windows runner/device
+    exercises it.
+- [ ] Any Linux workspace check beyond fmt/tests is unchanged by this W3 addition (no shared
+  Rust/Cargo/CI edits); full Linux Validation remains on CI/main.
 
 ### Windows runner/device-only (NOT yet run — treat as UNVERIFIED)
 
-- [ ] Compass's Windows compile-check job (`cargo check --workspace --all-targets --locked` on
-  `windows-latest`) passes; if added to this PR, record the result. `cargo check` does not link, so
-  it does not prove libmpv import-library provisioning.
+- [ ] Compass's `Windows compile check` job (`cargo check --workspace --all-targets --locked` on
+  `windows-latest`, from merged `cross-platform.yml`) compiles the W3 module after wiring request 5
+  lands; record the post-wiring result on the W3 PR. (The job passed at PR #24 head `0bb74aa`
+  while the module was still unwired, so that pass did not typecheck W3.) `cargo check` does not
+  link, so it does not prove libmpv import-library provisioning.
+- [ ] Windows named-pipe IPC test run on a Windows host once wired: bind/forward/secondary
+  round trip (including `--enqueue`), handler `ERR` reflection, launch-flag rejection via
+  `bind_with_handler`, `LUMINA_NO_IPC` standalone behavior, concurrent clients/stalled-client
+  timeout/busy rejection, pipe DACL and per-user name isolation, second-instance
+  `AlreadyRunning`, stale/busy pipe connect classification, and shutdown cleanup. Add Rust
+  device tests under `crates/lumina-platform/tests/windows_*.rs` if the runner can run them.
 - [ ] `cargo build --release --locked -p lumina-app --bin lumina-player` on Windows with libmpv
   import library; `dumpbin /dependents` / `llvm-objdump -p` shows the expected
   `libmpv-2.dll` import; DLL search path finds it next to the exe.
@@ -192,24 +277,24 @@ shared file, Cargo manifest, workflow, or Linux packaging file is modified.
 - [ ] Optional tools: ffmpeg clip export/GIF/WebP, contact sheet, embedded subtitle extraction,
   probe fast path, `libx264`/`libass` checks; yt-dlp detection/badge + a small site resolution or
   explicit absence behavior; `[export] ffmpeg_path` and `[network] ytdl_path` overrides.
-- [ ] Windows-only follow-ups once implemented: named-pipe single-instance forwarding (including
-  `--enqueue` and launch-flag rejection), `libmpv` C-locale behavior, audio-visualizer behavior
-  (currently Unix FIFO-only stub), SMTC/media keys, tray, notifications, idle inhibit
-  (`SetThreadExecutionState`), power suspend/lock, always-on-top, file dialogs, path/URI fixes and
-  process-tree termination.
+- [ ] Windows-only follow-ups once implemented: named-pipe single-instance forwarding (W3 code
+  above, pending Compass wiring; verify including `--enqueue` and launch-flag rejection),
+  `libmpv` C-locale behavior, audio-visualizer behavior (currently Unix FIFO-only stub),
+  SMTC/media keys, tray, notifications, idle inhibit (`SetThreadExecutionState`), power
+  suspend/lock, always-on-top, file dialogs, path/URI fixes and process-tree termination.
 
 ## Exact shared-change requests
 
 Requested via Helm from Compass unless noted; no shared files are modified in this PR.
 
-### 1. Merge the Windows compile-check job (Compass; in progress)
+### 1. Windows compile-check job (Compass — merged, PR #14 on `main`)
 
-- **File:** `.github/workflows/cross-platform.yml` (Compass branch `ethanffu/c2-ci-matrix`, plus
-  the small `ci.yml` gate if needed).
-- **Why:** required validation signal for every Windows PR; run
-  `cargo check --workspace --all-targets --locked` on `windows-latest` and report its result on this
-  PR. No libmpv link is required for `cargo check`; a follow-up Windows build job that links libmpv
-  should wait for an approved pinned provision step.
+- **File:** `.github/workflows/cross-platform.yml`.
+- **Status:** merged; `Windows compile check` (`windows-latest`) and `macOS compile check`
+  (`macos-15`) both run `cargo check --workspace --all-targets --locked`. No action needed here;
+  W3 relies on this job once the wiring below lands. No libmpv link is required for `cargo check`;
+  a follow-up Windows build job that links libmpv should wait for an approved pinned provision
+  step.
 
 ### 2. Embed Windows resources and use the GUI subsystem (Compass; Helm approves new build-dependency)
 
@@ -263,6 +348,8 @@ Requested via Helm from Compass unless noted; no shared files are modified in th
 
 ### 3. Fix Windows path/URI normalization (Compass)
 
+- **Status:** Compass PR #22 (`ethanffu/item52-windows-shared`) is open but not merged at this
+  branch's base (`868bbf0`); W3 does not add tests that depend on those unmerged helpers.
 - **Files:** `crates/lumina-core/src/playlist.rs` (`encode_file_uri`, `local_file_uri_path`,
   `source_from_arg`/callers); `crates/lumina-platform/src/lib.rs` (`local_file_uri_path`,
   `source_from_arg`). Rudder will add Windows-focused tests under its owned
@@ -292,6 +379,8 @@ Requested via Helm from Compass unless noted; no shared files are modified in th
 
 ### 4. Windows process-tree isolation/termination (Compass; design after W4)
 
+- **Status:** covered by Compass PR #22 (`ethanffu/item52-windows-shared`, open, not merged at
+  this branch's base); no W3 tests depend on it.
 - **File:** `crates/lumina-core/src/process.rs`.
 - **Why:** `isolate_process_group` currently no-ops and `kill_process_tree` only calls
   `child.kill()` on Windows, so cancelled/timed-out ffmpeg exports, subtitle extraction and
@@ -305,38 +394,68 @@ Requested via Helm from Compass unless noted; no shared files are modified in th
   Windows tests in owned test files. Not blocking packaging; blocking reliable export cleanup on
   Windows devices.
 
-### 5. Named-pipe IPC and platform bridge wiring for the next Windows task (Compass; Helm approves target deps)
+### 5. Wire the W3 named-pipe IPC module (Compass; Helm approves target dependency)
 
-- **Files (future, not this PR):** `crates/lumina-platform/src/ipc.rs`,
-  `crates/lumina-platform/src/lib.rs`, `crates/lumina-platform/Cargo.toml`,
-  `crates/lumina-app/src/main.rs`.
-- **Why:** `main.rs` imports `lumina_platform::ipc::{self, IpcRequest, IpcServer}` unconditionally;
-  the non-Unix stub currently compiles but gives no single-instance forwarding. To let Rudder
-  implement Windows named-pipe IPC under `crates/lumina-platform/src/windows/**`, Compass needs to
-  declare the module and have the non-Unix stub delegate to it while preserving `IpcRequest` JSON
-  framing, `IpcError` variants, launch-flag rejection and `LUMINA_NO_IPC` behavior.
-- **Sketch:**
+- **Status:** W3 module code is in this PR under `crates/lumina-platform/src/windows/**`; shared
+  files are untouched. Compass must apply the following minimal wiring so the module is compiled
+  and `lumina-app` uses it instead of the no-transport stub.
+- **`crates/lumina-platform/Cargo.toml` (target dependency; `Cargo.lock` already resolves
+  `windows-sys 0.61.2`):**
+  ```toml
+  [target.'cfg(target_os = "windows")'.dependencies]
+  windows-sys = { version = "0.61.2", features = [
+      "Win32_Foundation",
+      "Win32_Security",
+      "Win32_Security_Authorization",
+      "Win32_Storage_FileSystem",
+      "Win32_System_IO",
+      "Win32_System_Pipes",
+      "Win32_System_Threading",
+  ] }
+  ```
+- **`crates/lumina-platform/src/lib.rs`:**
   ```rust
-  // crates/lumina-platform/src/lib.rs (Compass)
   #[cfg(target_os = "windows")]
   pub mod windows;
+  ```
+- **`crates/lumina-platform/src/ipc.rs` (replace the `#[cfg(not(unix))]` stub gates so Windows
+  uses the new module; keep the stub for any remaining non-Unix/non-Windows target):**
+  ```rust
+  #[cfg(not(any(unix, target_os = "windows")))]
+  mod stub {
+      // ... existing no-transport stub unchanged ...
+  }
 
-  // crates/lumina-platform/src/ipc.rs (Compass; replace/redirect non-unix stub)
+  #[cfg(not(any(unix, target_os = "windows")))]
+  pub use stub::{IpcServer, is_running, send_request};
+
   #[cfg(target_os = "windows")]
   pub use crate::windows::ipc::{IpcServer, is_running, send_request};
   ```
-  with target dependencies in `crates/lumina-platform/Cargo.toml` (proposed: `windows-sys` with
-  `Win32_Foundation`, `Win32_Storage_FileSystem`, `Win32_Security`, `Win32_System_Pipes`,
-  `Win32_System_IO`, `Win32_System_Threading` features; Helm approval + lockfile update). SMTC,
-  tray, notifications, idle-inhibit and power modules can use the same `#[cfg(target_os =
-  "windows")] pub mod windows;` declaration later; Rudder provides pure-logic helpers and
-  module code/tests in owned paths.
+  (`IpcError` and `IpcRequest` stay defined in `ipc.rs`; the Windows module imports them from
+  `crate::ipc`. `lumina-app/src/main.rs` needs no changes: it already calls
+  `IpcServer::bind_with_handler`, `ipc::is_running`, `ipc::send_request`, honors
+  `LUMINA_NO_IPC`, and rejects launch flags in its handler; the Windows module also enforces the
+  flag rejection defensively and mirrors the message.)
+- **Why:** `main.rs` imports `lumina_platform::ipc::{self, IpcRequest, IpcServer}` unconditionally;
+  without the re-export Windows still compiles the stub and silently loses single-instance
+  forwarding. SMTC, tray, notifications, idle-inhibit and power modules can reuse the same
+  `#[cfg(target_os = "windows")] pub mod windows;` declaration later; Rudder supplies pure-logic
+  helpers and module code/tests in owned paths. The `LUMINA_PIPE` override (`\\.\pipe\...`) is
+  available for isolated device testing/portable setups.
+- **Actual CI state at PR #24:** `Format, lint and test`, `Windows compile check` and
+  `macOS compile check` all passed at head `0bb74aa`, but `Windows compile check` did not compile
+  the W3 module because the module declaration/re-export/dependency wiring is not on the branch
+  yet; it will exercise the module only after the snippets above land. A local offline
+  Windows-target scratch typecheck of the W3 module plus this exact wiring against
+  `windows-sys 0.61.2` passed `cargo check` and `cargo clippy -- -D warnings`.
 
 ## Proposed next Windows task
 
-After Compass's Windows compile-check job and resource/subsystem request land, the natural next
-slice is **W3: Windows single-instance named-pipe transport + pure-logic tests** in
-`crates/lumina-platform/src/windows/**` (and `crates/lumina-platform/tests/windows_*.rs`) against
-the shared `IpcRequest` protocol, with the Compass wiring request above, followed by a Windows
-runner job that builds with a pinned libmpv provision and runs the portable zip/NSIS smoke
+After Compass applies wiring request 5 and the Windows compile check typechecks the active W3
+module, the next slice is a Windows runner/device validation pass for W3 (named-pipe
+single-instance smoke/regression tests, including concurrency, timeouts, launch-flag rejection and
+`LUMINA_NO_IPC`), followed by wiring the remaining `lumina-platform` Windows modules (SMTC/media keys, tray/notifications, idle
+inhibit, power, always-on-top, watcher) behind the same `pub mod windows;` declaration and a
+Windows runner job that builds with a pinned libmpv provision and runs the portable zip/NSIS smoke
 checklist.
