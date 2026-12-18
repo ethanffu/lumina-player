@@ -28,7 +28,7 @@ image.workspace = true
 same-file.workspace = true
 tempfile.workspace = true
 # --- Contact Sheet Unicode Text Rendering ---
-fontdb = "0.23"
+fontdb = "0.24"
 swash = "0.2"
 
 [target.'cfg(unix)'.dependencies]
