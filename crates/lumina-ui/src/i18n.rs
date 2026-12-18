@@ -1332,6 +1332,12 @@ catalog! {
     SettingsExportDirectory => "Export folder", "导出文件夹";
     SettingsFfmpegPath => "ffmpeg binary path", "ffmpeg 可执行文件路径";
     SettingsFfmpegPathPlaceholder => "Auto-detect (leave empty)", "自动检测（留空）";
+
+    // Capability gating
+    CapabilityBackendUnsupported => "Not supported by the current playback backend", "当前播放后端不支持此功能";
+    CapabilitySettingsUnavailableHint => "Some settings are unavailable with the current playback backend.", "部分设置在当前播放后端上不可用。";
+    CapabilityExternalFfmpegUnavailable => "External ffmpeg is unavailable on this platform", "此平台无法使用外部 ffmpeg";
+    CapabilityExternalYtdlpUnavailable => "External yt-dlp is unavailable on this platform", "此平台无法使用外部 yt-dlp";
     SettingsAudioOutputDeviceHint => "Choose a detected device or enter a custom libmpv audio device name; leave empty for the system default.", "选择检测到的设备或输入自定义 libmpv 音频设备名称；留空使用系统默认。";
     CodepageAuto => "Auto", "自动";
     AspectRatioAuto => "Auto", "自动";
@@ -3098,6 +3104,30 @@ mod tests {
         assert_eq!(
             format_osd(Locale::En, &OsdMessage::Custom("raw".into())),
             "raw"
+        );
+    }
+
+    #[test]
+    fn capability_gating_keys_have_english_and_chinese_copy() {
+        for key in [
+            Key::CapabilityBackendUnsupported,
+            Key::CapabilitySettingsUnavailableHint,
+            Key::CapabilityExternalFfmpegUnavailable,
+            Key::CapabilityExternalYtdlpUnavailable,
+        ] {
+            let en = translate(Locale::En, key);
+            let zh = translate(Locale::ZhCn, key);
+            assert!(!en.trim().is_empty(), "{key:?} English is empty");
+            assert!(!zh.trim().is_empty(), "{key:?} Chinese is empty");
+            assert_ne!(en, zh, "{key:?} should be localized");
+        }
+        assert_eq!(
+            translate(Locale::En, Key::CapabilityExternalFfmpegUnavailable),
+            "External ffmpeg is unavailable on this platform"
+        );
+        assert_eq!(
+            translate(Locale::ZhCn, Key::CapabilityExternalYtdlpUnavailable),
+            "此平台无法使用外部 yt-dlp"
         );
     }
 

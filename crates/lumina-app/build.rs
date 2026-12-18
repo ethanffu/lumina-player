@@ -8,9 +8,8 @@ fn main() {
         );
         let assets = manifest_dir.join("../../assets/windows");
         let rc_path = assets.join("lumina-player.rc");
-        let manifest_path = assets.join("lumina-player.manifest");
         let icon_path = assets.join("lumina-player.ico");
-        for path in [&rc_path, &manifest_path, &icon_path] {
+        for path in [&rc_path, &icon_path] {
             println!("cargo:rerun-if-changed={}", path.display());
         }
         embed_resource::compile(rc_path, embed_resource::NONE)

@@ -304,10 +304,18 @@ pub(crate) fn render_export_clip(
 ) -> AnyElement {
     let locale = view.locale;
     let palette = palette(cx, &view.controller.config().appearance);
-    let ffmpeg = modal.ffmpeg_binary.as_ref();
-    let detected_line = match ffmpeg {
-        Some(path) => locale.fmt(Key::ExportFfmpegDetected, &[&path.display().to_string()]),
-        None => i18n::translate(locale, Key::ExportFfmpegNotFound).to_string(),
+    let external_ffmpeg_available = capabilities::external_ffmpeg_available();
+    let ffmpeg = modal
+        .ffmpeg_binary
+        .as_ref()
+        .filter(|_| external_ffmpeg_available);
+    let detected_line = if !external_ffmpeg_available {
+        i18n::translate(locale, Key::CapabilityExternalFfmpegUnavailable).to_string()
+    } else {
+        match ffmpeg {
+            Some(path) => locale.fmt(Key::ExportFfmpegDetected, &[&path.display().to_string()]),
+            None => i18n::translate(locale, Key::ExportFfmpegNotFound).to_string(),
+        }
     };
 
     let format_buttons = ExportFormat::ALL
@@ -604,7 +612,7 @@ pub(crate) fn render_export_clip(
         i18n::translate(locale, Key::ExportButton)
     };
     let mut export_button = modal_button("export-clip-start", export_label, true, palette);
-    if modal.exporting || ffmpeg.is_none() {
+    if modal.exporting || ffmpeg.is_none() || !external_ffmpeg_available {
         export_button = export_button.opacity(0.5);
     } else {
         export_button = export_button.on_click(cx.listener(|this, _, window, cx| {
@@ -638,6 +646,14 @@ impl PlayerView {
     pub(crate) fn open_export_clip_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_menu = None;
         self.context_menu = None;
+        if !capabilities::external_ffmpeg_available() {
+            self.osd.show(
+                i18n::translate(self.locale, Key::CapabilityExternalFfmpegUnavailable),
+                Instant::now(),
+            );
+            self.controls_notify(cx);
+            return;
+        }
         let snapshot = self.controller.snapshot();
         let Some(source) = snapshot.source.as_ref() else {
             self.osd.show(
@@ -716,8 +732,9 @@ impl PlayerView {
         } else {
             snapshot.title.clone()
         };
-        let ffmpeg_binary =
-            detect_ffmpeg_binary(self.controller.config().export.ffmpeg_path.as_deref());
+        let ffmpeg_binary = capabilities::external_ffmpeg_available()
+            .then(|| detect_ffmpeg_binary(self.controller.config().export.ffmpeg_path.as_deref()))
+            .flatten();
         self.modal = Some(Modal::ExportClip(ExportClipModal {
             input_path: local_path,
             title,
@@ -744,6 +761,14 @@ impl PlayerView {
     }
 
     pub(crate) fn submit_export_clip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !capabilities::external_ffmpeg_available() {
+            self.osd.show(
+                i18n::translate(self.locale, Key::CapabilityExternalFfmpegUnavailable),
+                Instant::now(),
+            );
+            self.controls_notify(cx);
+            return;
+        }
         let (
             input_path,
             title,
@@ -1039,6 +1064,14 @@ impl PlayerView {
     pub(crate) fn generate_contact_sheet(&mut self, cx: &mut Context<Self>) {
         self.open_menu = None;
         self.context_menu = None;
+        if !capabilities::external_ffmpeg_available() {
+            self.osd.show(
+                i18n::translate(self.locale, Key::CapabilityExternalFfmpegUnavailable),
+                Instant::now(),
+            );
+            self.controls_notify(cx);
+            return;
+        }
         let snapshot = self.controller.snapshot().clone();
         let Some(source) = snapshot.source.as_ref() else {
             self.osd.show(

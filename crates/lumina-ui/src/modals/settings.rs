@@ -20,7 +20,14 @@ pub(crate) fn render_settings(
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
     let locale = view.locale;
-    let hwdec_capabilities = view.controller.snapshot().hwdec_capabilities.clone();
+    let snapshot = view.controller.snapshot();
+    let hwdec_capabilities = snapshot.hwdec_capabilities.clone();
+    let playback_capabilities = snapshot.capabilities.clone();
+    let supports_audio_devices =
+        capabilities::supports_feature(&playback_capabilities, BackendFeature::AudioDevices);
+    let some_capabilities_unavailable = BackendFeature::ALL
+        .iter()
+        .any(|feature| !playback_capabilities.supports(*feature));
     let palette = palette(cx, &view.controller.config().appearance);
     let tabs = SETTINGS_TABS
         .into_iter()
@@ -49,7 +56,7 @@ pub(crate) fn render_settings(
                 } else {
                     false
                 };
-                if refresh_audio {
+                if refresh_audio && supports_audio_devices {
                     let _ = this.controller.refresh_audio_devices();
                 }
                 cx.notify();
@@ -58,14 +65,34 @@ pub(crate) fn render_settings(
         .collect::<Vec<_>>();
 
     let tab_content = match modal.tab {
-        SettingsTab::Playback => {
-            render_playback_tab(modal, locale, palette, &hwdec_capabilities, cx)
+        SettingsTab::Playback => render_playback_tab(
+            modal,
+            locale,
+            palette,
+            &hwdec_capabilities,
+            &playback_capabilities,
+            cx,
+        ),
+        SettingsTab::Video => render_video_tab(
+            modal,
+            locale,
+            palette,
+            &hwdec_capabilities,
+            &playback_capabilities,
+            cx,
+        ),
+        SettingsTab::Audio => {
+            render_audio_tab(view, modal, locale, palette, &playback_capabilities, cx)
         }
-        SettingsTab::Video => render_video_tab(modal, locale, palette, &hwdec_capabilities, cx),
-        SettingsTab::Audio => render_audio_tab(view, modal, locale, palette, cx),
-        SettingsTab::Subtitles => render_subtitles_tab(modal, locale, palette, cx),
-        SettingsTab::Network => render_network_tab(modal, locale, palette, cx),
-        SettingsTab::Appearance => render_appearance_tab(modal, locale, palette, cx),
+        SettingsTab::Subtitles => {
+            render_subtitles_tab(modal, locale, palette, &playback_capabilities, cx)
+        }
+        SettingsTab::Network => {
+            render_network_tab(modal, locale, palette, &playback_capabilities, cx)
+        }
+        SettingsTab::Appearance => {
+            render_appearance_tab(modal, locale, palette, &playback_capabilities, cx)
+        }
         SettingsTab::Shortcuts => render_shortcuts_tab(modal, locale, palette, cx),
         SettingsTab::Stats => render_stats_tab(view, modal, locale, palette, cx),
     };
@@ -87,6 +114,12 @@ pub(crate) fn render_settings(
                 .pb(px(2.))
                 .children(tabs),
         )
+        .when(some_capabilities_unavailable, |el| {
+            el.child(div().px(px(18.)).child(capability_hint(
+                locale,
+                Key::CapabilitySettingsUnavailableHint,
+            )))
+        })
         .child(tab_content)
         .into_any_element();
 
@@ -159,13 +192,22 @@ impl PlayerView {
         self.open_menu = None;
         self.context_menu = None;
         self.settings_eq_draft = None;
-        if tab == SettingsTab::Audio {
+        let snapshot = self.controller.snapshot();
+        let playback_capabilities = snapshot.capabilities.clone();
+        if tab == SettingsTab::Audio
+            && capabilities::supports_feature(&playback_capabilities, BackendFeature::AudioDevices)
+        {
             let _ = self.controller.refresh_audio_devices();
         }
         let locale = self.locale;
         let config = self.controller.config().clone();
         let cached_stats = self.controller.playback_stats();
-        let ytdl_binary = detect_ytdl_binary(config.network.ytdl_path.as_deref());
+        let external_ytdlp_available = capabilities::external_ytdlp_available();
+        let ytdl_binary = if external_ytdlp_available {
+            detect_ytdl_binary(config.network.ytdl_path.as_deref())
+        } else {
+            None
+        };
         let subtitle_font = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(i18n::translate(
@@ -289,13 +331,17 @@ impl PlayerView {
         }
         subscriptions.push(cx.subscribe(
             &ytdl_path_input,
-            |this, input, event: &InputEvent, cx| {
+            move |this, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change)
                     && let Some(Modal::Settings(settings)) = &mut this.modal
                 {
                     let value = input.read(cx).value().trim().to_string();
                     let configured = (!value.is_empty()).then(|| PathBuf::from(value));
-                    settings.ytdl_binary = detect_ytdl_binary(configured.as_deref());
+                    settings.ytdl_binary = if external_ytdlp_available {
+                        detect_ytdl_binary(configured.as_deref())
+                    } else {
+                        None
+                    };
                 }
                 cx.notify();
             },
@@ -348,6 +394,14 @@ impl PlayerView {
         ));
 
         let resolved = config.resolved_keybindings();
+        let modal_volume =
+            capabilities::clamp_volume_for_capabilities(&playback_capabilities, config.volume);
+        let modal_speed =
+            capabilities::clamp_speed_for_capabilities(&playback_capabilities, config.speed);
+        let modal_hold_speed = capabilities::clamp_speed_for_capabilities(
+            &playback_capabilities,
+            lumina_core::clamp_hold_speed(config.hold_speed),
+        );
         let shortcut_inputs = ACTION_LABELS
             .iter()
             .map(|(action, label)| {
@@ -383,8 +437,8 @@ impl PlayerView {
             resume_playback: config.resume_playback,
             seek_thumbnails: config.seek_thumbnails,
             repeat_mode: config.default_repeat_mode,
-            volume: config.volume,
-            speed: config.speed,
+            volume: modal_volume,
+            speed: modal_speed,
             subtitle_auto_load: config.subtitles.auto_load,
             subtitle_font,
             subtitle_font_size: config.subtitles.font_size,
@@ -447,7 +501,7 @@ impl PlayerView {
             profiles: config.profiles.clone(),
             profile_editor: None,
             hold_space_2x: config.hold_space_2x,
-            hold_speed: config.hold_speed,
+            hold_speed: modal_hold_speed,
             // --- Library Watch, Grid, Gestures & Tray ---
             library_auto_watch: config.library_auto_watch,
             input_swipe_seek: config.input.swipe_seek,
@@ -571,11 +625,10 @@ impl PlayerView {
 
     pub(crate) fn reset_settings_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let defaults = Config::default();
-        let default_hwdec = self
-            .controller
-            .snapshot()
-            .hwdec_capabilities
-            .resolve(defaults.hwdec);
+        let snapshot = self.controller.snapshot();
+        let default_hwdec = snapshot.hwdec_capabilities.resolve(defaults.hwdec);
+        let playback_capabilities = snapshot.capabilities.clone();
+        let external_ytdlp_available = capabilities::external_ytdlp_available();
         let locale = self.locale;
         self.settings_eq_draft = None;
         let Some(Modal::Settings(settings)) = self.modal.as_mut() else {
@@ -600,8 +653,10 @@ impl PlayerView {
         settings.resume_playback = defaults.resume_playback;
         settings.seek_thumbnails = defaults.seek_thumbnails;
         settings.repeat_mode = defaults.default_repeat_mode;
-        settings.volume = defaults.volume;
-        settings.speed = defaults.speed;
+        settings.volume =
+            capabilities::clamp_volume_for_capabilities(&playback_capabilities, defaults.volume);
+        settings.speed =
+            capabilities::clamp_speed_for_capabilities(&playback_capabilities, defaults.speed);
         settings.subtitle_auto_load = defaults.subtitles.auto_load;
         settings.subtitle_font_size = defaults.subtitles.font_size;
         settings.subtitle_secondary_font_size = defaults.subtitles.secondary_font_size;
@@ -641,7 +696,11 @@ impl PlayerView {
         settings.profiles = defaults.profiles.clone();
         settings.profile_editor = None;
         settings.hold_space_2x = defaults.hold_space_2x;
-        settings.hold_speed = defaults.hold_speed;
+        settings.hold_speed =
+            lumina_core::clamp_hold_speed(capabilities::clamp_speed_for_capabilities(
+                &playback_capabilities,
+                lumina_core::clamp_hold_speed(defaults.hold_speed),
+            ));
         // --- Library Watch, Grid, Gestures & Tray ---
         settings.library_auto_watch = defaults.library_auto_watch;
         settings.input_swipe_seek = defaults.input.swipe_seek;
@@ -671,7 +730,11 @@ impl PlayerView {
                 cx,
             );
         });
-        settings.ytdl_binary = detect_ytdl_binary(defaults.network.ytdl_path.as_deref());
+        settings.ytdl_binary = if external_ytdlp_available {
+            detect_ytdl_binary(defaults.network.ytdl_path.as_deref())
+        } else {
+            None
+        };
         settings.proxy_input.update(cx, |state, cx| {
             state.set_value(
                 defaults.network.proxy.clone().unwrap_or_default(),
@@ -765,6 +828,7 @@ impl PlayerView {
 
     pub(crate) fn save_settings_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut next = self.controller.config().clone();
+        let playback_capabilities = self.controller.snapshot().capabilities.clone();
         let previous_ffmpeg_path = next.export.ffmpeg_path.clone();
         let entries = {
             let Some(Modal::Settings(settings)) = self.modal.as_ref() else {
@@ -847,8 +911,10 @@ impl PlayerView {
         next.resume_playback = settings.resume_playback;
         next.seek_thumbnails = settings.seek_thumbnails;
         next.default_repeat_mode = settings.repeat_mode;
-        next.volume = settings.volume;
-        next.speed = settings.speed;
+        next.volume =
+            capabilities::clamp_volume_for_capabilities(&playback_capabilities, settings.volume);
+        next.speed =
+            capabilities::clamp_speed_for_capabilities(&playback_capabilities, settings.speed);
         next.subtitles.auto_load = settings.subtitle_auto_load;
         next.subtitles.font = font;
         next.subtitles.font_size = settings.subtitle_font_size;
@@ -941,7 +1007,11 @@ impl PlayerView {
         next.auto_profiles_enabled = settings.auto_profiles_enabled;
         next.profiles = settings.profiles.clone();
         next.hold_space_2x = settings.hold_space_2x;
-        next.hold_speed = settings.hold_speed;
+        next.hold_speed =
+            lumina_core::clamp_hold_speed(capabilities::clamp_speed_for_capabilities(
+                &playback_capabilities,
+                lumina_core::clamp_hold_speed(settings.hold_speed),
+            ));
         // --- Library Watch, Grid, Gestures & Tray ---
         next.library_auto_watch = settings.library_auto_watch;
         next.input.swipe_seek = settings.input_swipe_seek;
@@ -955,13 +1025,21 @@ impl PlayerView {
         match self.controller.update_config(next) {
             Ok(mut events) => {
                 let config = self.controller.config().clone();
-                if video_probe_ffmpeg_path_changed(
-                    previous_ffmpeg_path.as_deref(),
-                    config.export.ffmpeg_path.as_deref(),
-                ) {
+                if capabilities::video_probe_available()
+                    && video_probe_ffmpeg_path_changed(
+                        previous_ffmpeg_path.as_deref(),
+                        config.export.ffmpeg_path.as_deref(),
+                    )
+                {
                     self.restart_video_probe_worker(config.export.ffmpeg_path.clone());
                 }
-                if let Some(eq) = self.settings_eq_draft.take() {
+                let apply_eq_draft = capabilities::supports_feature(
+                    &self.controller.snapshot().capabilities,
+                    BackendFeature::AudioEqualizer,
+                );
+                if let Some(eq) = self.settings_eq_draft.take()
+                    && apply_eq_draft
+                {
                     events.extend(self.controller.set_audio_equalizer(eq));
                 }
                 apply_theme_mode(config.appearance.theme_mode, window, cx);

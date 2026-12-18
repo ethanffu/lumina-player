@@ -17,20 +17,21 @@ use gpui::{
 use gpui_component::Sizable;
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::switch::Switch;
-use lumina_core::backend::SPEED_PRESETS;
 use lumina_core::config::{ScreenshotConfig, default_keybindings, screenshot_dir};
 // --- Profiles & Workflow ---
 use lumina_core::PlaybackProfile;
 use lumina_core::{
-    AccentColor, AppThemeMode, AudioChannelMix, AudioNormalization, ChapterSkipConfig, Config,
-    CustomEqPreset, DeinterlaceMode, GaplessAudioMode, GlobalSearchHit, GlobalSearchKind,
-    HwDecCapabilities, HwDecMode, Language, MediaKind, MediaSource, NetworkConfig,
-    PlaybackStatsSummary, RepeatMode, ReplayGainMode, ScreenshotFormat, ShaderPreset,
-    SkipChapterMode, StreamQuality, ToneMappingMode, detect_ytdl_binary, discover_shader_files,
-    format_duration, format_extra_mpv_options, format_speed, is_shader_path, parse_custom_headers,
-    parse_extra_mpv_options, resolve_ytdl_playlist, shaders_dir,
+    AccentColor, AppThemeMode, AudioChannelMix, AudioNormalization, BackendFeature,
+    ChapterSkipConfig, Config, CustomEqPreset, DeinterlaceMode, GaplessAudioMode, GlobalSearchHit,
+    GlobalSearchKind, HwDecCapabilities, HwDecMode, Language, MediaKind, MediaSource,
+    NetworkConfig, PlaybackCapabilities, PlaybackStatsSummary, RepeatMode, ReplayGainMode,
+    ScreenshotFormat, ShaderPreset, SkipChapterMode, StreamQuality, ToneMappingMode,
+    detect_ytdl_binary, discover_shader_files, format_duration, format_extra_mpv_options,
+    format_speed, is_shader_path, parse_custom_headers, parse_extra_mpv_options,
+    resolve_ytdl_playlist, shaders_dir,
 };
 
+use crate::capabilities;
 use crate::i18n::{self, Key, Locale, quality_label, shortcut_label};
 use crate::keymap;
 use crate::player::PlayerView;
@@ -530,6 +531,25 @@ fn choice_button(
         .cursor_pointer()
         .hover(|style| style.bg(hsla(0.0, 0.0, 1.0, 0.12)))
         .child(label.into())
+}
+
+/// Muted inline notice explaining why a control or section is omitted or disabled.
+pub(crate) fn capability_hint(locale: Locale, key: Key) -> AnyElement {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.))
+        .px(px(8.))
+        .py(px(4.))
+        .rounded_md()
+        .bg(hsla(0.0, 0.0, 1.0, 0.05))
+        .border_1()
+        .border_color(BORDER)
+        .text_size(px(10.5))
+        .text_color(TEXT_MUTED)
+        .child(i18n::translate(locale, key))
+        .into_any_element()
 }
 
 fn section_label(title: &str) -> AnyElement {

@@ -646,9 +646,15 @@ pub(crate) fn render_open_url(
 ) -> AnyElement {
     let locale = view.locale;
     let palette = palette(cx, &view.controller.config().appearance);
-    let detected = modal.ytdl_binary.as_ref();
-    let can_resolve =
-        detected.is_some() && !modal.resolving && !modal.input.read(cx).value().trim().is_empty();
+    let external_ytdlp_available = capabilities::external_ytdlp_available();
+    let detected = modal
+        .ytdl_binary
+        .as_ref()
+        .filter(|_| external_ytdlp_available);
+    let can_resolve = external_ytdlp_available
+        && detected.is_some()
+        && !modal.resolving
+        && !modal.input.read(cx).value().trim().is_empty();
 
     let quality_buttons = StreamQuality::ALL
         .into_iter()
@@ -671,9 +677,13 @@ pub(crate) fn render_open_url(
         })
         .collect::<Vec<_>>();
 
-    let detected_line = match detected {
-        Some(path) => locale.fmt(Key::SettingsYtdlDetected, &[&path.display().to_string()]),
-        None => i18n::translate(locale, Key::SettingsYtdlNotFound).to_string(),
+    let detected_line = if !external_ytdlp_available {
+        i18n::translate(locale, Key::CapabilityExternalYtdlpUnavailable).to_string()
+    } else {
+        match detected {
+            Some(path) => locale.fmt(Key::SettingsYtdlDetected, &[&path.display().to_string()]),
+            None => i18n::translate(locale, Key::SettingsYtdlNotFound).to_string(),
+        }
     };
 
     let resolving_label = if modal.resolving {
@@ -721,18 +731,20 @@ pub(crate) fn render_open_url(
                 .w_full()
                 .child(Input::new(&modal.input).w_full().cleanable(true)),
         )
-        .child(section_label(i18n::translate(
-            locale,
-            Key::StreamQualityLabel,
-        )))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .gap(px(6.))
-                .children(quality_buttons),
-        )
+        .when(external_ytdlp_available, |el| {
+            el.child(section_label(i18n::translate(
+                locale,
+                Key::StreamQualityLabel,
+            )))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .children(quality_buttons),
+            )
+        })
         .child(
             div()
                 .flex()
@@ -1754,7 +1766,11 @@ impl PlayerView {
             },
         );
         let quality = self.controller.config().network.ytdl_quality;
-        let ytdl_binary = detect_ytdl_binary(self.controller.config().network.ytdl_path.as_deref());
+        let ytdl_binary = if capabilities::external_ytdlp_available() {
+            detect_ytdl_binary(self.controller.config().network.ytdl_path.as_deref())
+        } else {
+            None
+        };
         self.open_url_modal_token = self.open_url_modal_token.wrapping_add(1);
         self.modal = Some(Modal::OpenUrl(OpenUrlModal {
             input: input.clone(),
@@ -2198,6 +2214,15 @@ impl PlayerView {
                 _ => return,
             };
         if url.is_empty() || already_resolving {
+            return;
+        }
+        if !capabilities::external_ytdlp_available() {
+            self.osd.show(
+                i18n::translate(self.locale, Key::CapabilityExternalYtdlpUnavailable),
+                Instant::now(),
+            );
+            self.controls_visible = true;
+            cx.notify();
             return;
         }
         let Some(binary) = ytdl_binary else {

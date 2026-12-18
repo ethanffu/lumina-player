@@ -132,11 +132,13 @@ impl PlayerView {
             return true;
         }
         // --- Audio Visuals, Tags & Groups ---
-        crate::visualizer_view::should_animate(
-            self.controller.config().appearance.visualizer_mode,
-            snapshot.status,
-            snapshot.has_video,
-        ) && self.audio_exchange.is_active()
+        capabilities::supports_feature(&snapshot.capabilities, BackendFeature::Visualizer)
+            && crate::visualizer_view::should_animate(
+                self.controller.config().appearance.visualizer_mode,
+                snapshot.status,
+                snapshot.has_video,
+            )
+            && self.audio_exchange.is_active()
     }
 
     /// Refresh every input placeholder after a language change.
@@ -454,11 +456,12 @@ impl PlayerView {
         if self.shut_down {
             return false;
         }
+        let Some(worker) = self.video_probe_worker.as_ref() else {
+            return false;
+        };
+        let results = worker.try_recv_batch(VIDEO_PROBE_APPLY_BATCH);
         let mut dirty = false;
-        for result in self
-            .video_probe_worker
-            .try_recv_batch(VIDEO_PROBE_APPLY_BATCH)
-        {
+        for result in results {
             let Some((expected_modified_at, stale)) =
                 self.video_probe_queue.take_in_flight_status(&result.uri)
             else {
@@ -538,7 +541,9 @@ impl PlayerView {
                 .video_probe_queue
                 .enqueue_page(&page, VIDEO_PROBE_SCAN_LIMIT)
             {
-                self.video_probe_worker.request(request);
+                if let Some(worker) = self.video_probe_worker.as_ref() {
+                    worker.request(request);
+                }
             }
         }
         dirty
@@ -815,20 +820,29 @@ impl PlayerView {
     }
 
     pub(super) fn on_volume_slider_event(&mut self, event: &SliderEvent, cx: &mut Context<Self>) {
+        let capabilities_snapshot = self.controller.snapshot().capabilities.clone();
         match event {
             SliderEvent::Change(value) => {
                 if let SliderValue::Single(value) = value {
                     self.volume_dragging = true;
                     self.controls_visible = true;
                     self.last_mouse_activity = Instant::now();
-                    let events = self.controller.set_volume(*value as f64);
+                    let target = crate::capabilities::clamp_volume_for_capabilities(
+                        &capabilities_snapshot,
+                        *value as f64,
+                    );
+                    let events = self.controller.set_volume(target);
                     self.apply_and_show(events, cx);
                 }
             }
             SliderEvent::Release(value) => {
                 if let SliderValue::Single(value) = value {
                     self.volume_dragging = false;
-                    let events = self.controller.set_volume(*value as f64);
+                    let target = crate::capabilities::clamp_volume_for_capabilities(
+                        &capabilities_snapshot,
+                        *value as f64,
+                    );
+                    let events = self.controller.set_volume(target);
                     self.apply_and_show(events, cx);
                 }
             }
@@ -1395,7 +1409,14 @@ impl PlayerView {
         //     item is actively playing with the visualizer enabled.
         {
             let snapshot = self.controller.snapshot();
-            let mode = self.controller.config().appearance.visualizer_mode;
+            let mode = if capabilities::supports_feature(
+                &snapshot.capabilities,
+                BackendFeature::Visualizer,
+            ) {
+                self.controller.config().appearance.visualizer_mode
+            } else {
+                lumina_core::VisualizerMode::Off
+            };
             let animate =
                 crate::visualizer_view::should_animate(mode, snapshot.status, snapshot.has_video);
             if animate {
@@ -1708,8 +1729,20 @@ impl PlayerView {
                 Some(seconds) => self.controller.seek_track_relative(seconds),
                 None => Vec::new(),
             },
-            PlatformCommand::SetVolumePercent(percent) => self.controller.set_volume(percent),
-            PlatformCommand::SetRate(rate) => self.controller.set_speed(rate),
+            PlatformCommand::SetVolumePercent(percent) => {
+                let target = capabilities::clamp_volume_for_capabilities(
+                    &self.controller.snapshot().capabilities,
+                    percent,
+                );
+                self.controller.set_volume(target)
+            }
+            PlatformCommand::SetRate(rate) => {
+                let target = capabilities::clamp_speed_for_capabilities(
+                    &self.controller.snapshot().capabilities,
+                    rate,
+                );
+                self.controller.set_speed(target)
+            }
             PlatformCommand::SetLoopStatus(status) => {
                 let mode = loop_status_repeat_target(repeat, status);
                 self.controller.set_repeat_mode(mode)
@@ -1723,13 +1756,25 @@ impl PlayerView {
                 self.controller.open_source(source)
             }
             PlatformCommand::OpenPaths { paths, enqueue } => {
-                let sources: Vec<MediaSource> =
-                    paths.iter().map(|raw| source_from_arg(raw)).collect();
-                if enqueue {
-                    self.controller.enqueue_sources(sources)
-                } else {
-                    self.controller.open_sources(sources)
+                let route = route_open_paths(&mut self.controller, &paths, enqueue);
+                self.apply_and_show(route.events, cx);
+                if let Some(path) = route.danmaku_paths.into_iter().next() {
+                    if self.controller.snapshot().source.is_some() {
+                        self.load_danmaku_from_path(path, cx);
+                    } else {
+                        self.osd.show(
+                            i18n::translate(self.locale, Key::OpenMediaBeforeDanmaku),
+                            Instant::now(),
+                        );
+                        self.controls_visible = true;
+                        self.last_mouse_activity = Instant::now();
+                        cx.notify();
+                    }
                 }
+                if let Some(path) = route.lyrics_paths.into_iter().next() {
+                    self.load_lyrics_from_path(path, cx);
+                }
+                return;
             }
             PlatformCommand::Raise => {
                 cx.activate(true);
@@ -1974,7 +2019,9 @@ impl PlayerView {
         for cancel in self.active_export_cancels.drain(..) {
             cancel.store(true, std::sync::atomic::Ordering::SeqCst);
         }
-        self.video_probe_worker.shutdown();
+        if let Some(worker) = self.video_probe_worker.as_ref() {
+            worker.shutdown();
+        }
         self.thumbnail_service.shutdown();
         self.controller.shutdown();
     }
@@ -1994,6 +2041,117 @@ struct DropLyricPair {
 
 /// Pair a manual LRC with a dropped media file only when the drop is an
 /// unambiguous single local audio file plus one lyric file.
+/// Local paths extracted from a platform/IPC `OpenPaths` batch.
+#[derive(Debug, Default, PartialEq)]
+struct OpenPathsBatch {
+    media_sources: Vec<MediaSource>,
+    playlists: Vec<PathBuf>,
+    subtitles: Vec<PathBuf>,
+    danmaku_paths: Vec<PathBuf>,
+    lyrics_paths: Vec<PathBuf>,
+}
+
+/// Result of routing one `OpenPaths` batch through the controller.
+#[derive(Debug, Default)]
+struct OpenPathsRoute {
+    events: Vec<ControllerEvent>,
+    danmaku_paths: Vec<PathBuf>,
+    lyrics_paths: Vec<PathBuf>,
+}
+
+fn classify_open_paths(paths: &[String]) -> OpenPathsBatch {
+    let mut batch = OpenPathsBatch::default();
+    for raw in paths {
+        match source_from_arg(raw) {
+            MediaSource::LocalPath(path) => {
+                if lumina_core::is_danmaku_path(&path) && path.is_file() {
+                    batch.danmaku_paths.push(path);
+                } else if is_playlist_path(&path) && path.is_file() {
+                    batch.playlists.push(path);
+                } else if is_subtitle_path(&path) {
+                    batch.subtitles.push(path);
+                } else if is_lyrics_path(&path) && path.is_file() {
+                    batch.lyrics_paths.push(path);
+                } else {
+                    batch.media_sources.push(MediaSource::LocalPath(path));
+                }
+            }
+            other => batch.media_sources.push(other),
+        }
+    }
+    batch
+}
+
+fn route_open_paths(
+    controller: &mut PlaybackController,
+    paths: &[String],
+    enqueue: bool,
+) -> OpenPathsRoute {
+    let batch = classify_open_paths(paths);
+    let had_source = controller.snapshot().source.is_some();
+    let mut events = Vec::new();
+    let OpenPathsBatch {
+        media_sources,
+        playlists,
+        subtitles,
+        danmaku_paths,
+        lyrics_paths,
+    } = batch;
+
+    if media_sources.is_empty() && !playlists.is_empty() {
+        for (index, playlist) in playlists.iter().enumerate() {
+            events.extend(controller.import_m3u_file(playlist, enqueue || index > 0));
+        }
+        return OpenPathsRoute {
+            events,
+            danmaku_paths: Vec::new(),
+            lyrics_paths: Vec::new(),
+        };
+    }
+
+    if media_sources.is_empty() {
+        if !subtitles.is_empty() {
+            if had_source {
+                for subtitle in subtitles {
+                    events.extend(controller.add_external_subtitle(subtitle));
+                }
+            } else {
+                events.push(ControllerEvent::Osd(OsdMessage::OpenMediaBeforeSubtitles));
+            }
+        }
+        return OpenPathsRoute {
+            events,
+            danmaku_paths,
+            lyrics_paths,
+        };
+    }
+
+    if subtitles.is_empty() {
+        events.extend(if enqueue {
+            controller.enqueue_sources(media_sources)
+        } else {
+            controller.open_sources(media_sources)
+        });
+    } else if enqueue {
+        events.extend(controller.enqueue_sources(media_sources));
+        for subtitle in subtitles {
+            if had_source || controller.snapshot().source.is_some() {
+                events.extend(controller.add_external_subtitle(subtitle));
+            }
+        }
+    } else {
+        events.extend(controller.open_sources_with_subtitles(media_sources, subtitles));
+    }
+    for playlist in playlists {
+        events.extend(controller.import_m3u_file(&playlist, true));
+    }
+    OpenPathsRoute {
+        events,
+        danmaku_paths,
+        lyrics_paths,
+    }
+}
+
 fn pair_drop_lyrics(
     media_files: &[PathBuf],
     directories: &[PathBuf],
@@ -2507,6 +2665,221 @@ mod tests {
             None
         );
         assert!(slot.is_none());
+    }
+
+    struct OpenPathsTestBackend {
+        commands: crossbeam_channel::Sender<lumina_core::PlaybackCommand>,
+        events: crossbeam_channel::Receiver<lumina_core::PlaybackEvent>,
+    }
+
+    impl lumina_core::PlaybackBackend for OpenPathsTestBackend {
+        fn send_command(
+            &self,
+            cmd: lumina_core::PlaybackCommand,
+        ) -> Result<(), lumina_core::CoreError> {
+            self.commands
+                .send(cmd)
+                .map_err(|err| lumina_core::CoreError::Backend(err.to_string()))
+        }
+
+        fn subscribe_events(&self) -> crossbeam_channel::Receiver<lumina_core::PlaybackEvent> {
+            self.events.clone()
+        }
+
+        fn shutdown(&self) {}
+    }
+
+    fn open_paths_test_controller() -> (
+        lumina_core::PlaybackController,
+        crossbeam_channel::Receiver<lumina_core::PlaybackCommand>,
+    ) {
+        let db = lumina_core::LibraryDb::open_in_memory().unwrap();
+        let (command_tx, commands) = crossbeam_channel::unbounded();
+        let (_event_tx, events) = crossbeam_channel::unbounded();
+        let backend = std::sync::Arc::new(OpenPathsTestBackend {
+            commands: command_tx,
+            events,
+        });
+        let controller =
+            lumina_core::PlaybackController::new(backend, db, lumina_core::Config::default());
+        (controller, commands)
+    }
+
+    fn open_paths_test_dir(label: &str) -> PathBuf {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "lumina-open-paths-{label}-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn drain_open_path_commands(
+        commands: &crossbeam_channel::Receiver<lumina_core::PlaybackCommand>,
+    ) -> Vec<lumina_core::PlaybackCommand> {
+        let mut out = Vec::new();
+        while let Ok(command) = commands.try_recv() {
+            out.push(command);
+        }
+        out
+    }
+
+    #[test]
+    fn open_paths_routes_m3u_playlists_and_respects_enqueue_semantics() {
+        let dir = open_paths_test_dir("m3u");
+        let media_a = dir.join("a.mp3");
+        let media_b = dir.join("b.mp3");
+        let media_c = dir.join("c.mp3");
+        let first = dir.join("first.m3u");
+        let second = dir.join("second.m3u");
+        std::fs::write(
+            &first,
+            format!(
+                "{}\n{}\n",
+                media_a.to_string_lossy(),
+                media_b.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        std::fs::write(&second, format!("{}\n", media_c.to_string_lossy())).unwrap();
+        let first_arg = first.to_string_lossy().into_owned();
+        let second_arg = second.to_string_lossy().into_owned();
+        let (mut controller, _commands) = open_paths_test_controller();
+
+        let route = route_open_paths(&mut controller, std::slice::from_ref(&first_arg), false);
+        assert!(!route.events.is_empty());
+        assert_eq!(controller.playlist().len(), 2);
+        assert_eq!(
+            controller.playlist().items()[0].source,
+            MediaSource::LocalPath(media_a.clone())
+        );
+        assert_eq!(
+            controller.playlist().items()[1].source,
+            MediaSource::LocalPath(media_b.clone())
+        );
+
+        // First non-enqueued playlist behaves like open; a second playlist in
+        // the same batch appends like drag-and-drop.
+        let route = route_open_paths(
+            &mut controller,
+            &[first_arg.clone(), second_arg.clone()],
+            false,
+        );
+        assert!(!route.events.is_empty());
+        assert_eq!(controller.playlist().len(), 3);
+        assert_eq!(
+            controller.playlist().items()[2].source,
+            MediaSource::LocalPath(media_c.clone())
+        );
+
+        // Explicit enqueue appends the playlist instead of replacing the queue.
+        let route = route_open_paths(&mut controller, &[second_arg], true);
+        assert!(!route.events.is_empty());
+        assert_eq!(controller.playlist().len(), 4);
+        assert_eq!(
+            controller.playlist().items()[3].source,
+            MediaSource::LocalPath(media_c.clone())
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_paths_attaches_standalone_subtitles_only_when_media_is_active() {
+        let dir = open_paths_test_dir("subtitle");
+        let media = dir.join("movie.mp4");
+        let subtitle = dir.join("track.srt");
+        std::fs::write(&media, b"").unwrap();
+        std::fs::write(&subtitle, "1\n00:00:00,000 --> 00:00:01,000\nHi\n").unwrap();
+        let media_arg = media.to_string_lossy().into_owned();
+        let subtitle_arg = subtitle.to_string_lossy().into_owned();
+        let canonical_subtitle = std::fs::canonicalize(&subtitle).unwrap();
+        let (mut controller, commands) = open_paths_test_controller();
+
+        // Standalone subtitle without any active media mirrors drag-and-drop.
+        let route = route_open_paths(&mut controller, std::slice::from_ref(&subtitle_arg), false);
+        assert!(
+            route
+                .events
+                .contains(&ControllerEvent::Osd(OsdMessage::OpenMediaBeforeSubtitles))
+        );
+        assert!(
+            !drain_open_path_commands(&commands)
+                .iter()
+                .any(|command| matches!(
+                    command,
+                    lumina_core::PlaybackCommand::AddExternalSubtitle(_)
+                ))
+        );
+
+        route_open_paths(&mut controller, std::slice::from_ref(&media_arg), false);
+        assert!(controller.snapshot().source.is_some());
+        let _ = drain_open_path_commands(&commands);
+
+        // With media active, a standalone subtitle path attaches as external subtitle.
+        let route = route_open_paths(&mut controller, std::slice::from_ref(&subtitle_arg), false);
+        assert!(route.events.iter().any(|event| matches!(
+            event,
+            ControllerEvent::Osd(OsdMessage::SubtitleLoaded(name)) if name == "track.srt"
+        )));
+        let commands = drain_open_path_commands(&commands);
+        assert!(commands.iter().any(|command| matches!(
+            command,
+            lumina_core::PlaybackCommand::AddExternalSubtitle(path) if path == &canonical_subtitle
+        )));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_paths_mixed_media_and_subtitle_defers_subtitle_until_media_load() {
+        let dir = open_paths_test_dir("mixed");
+        let media = dir.join("movie.mkv");
+        let subtitle = dir.join("track.srt");
+        std::fs::write(&media, b"").unwrap();
+        std::fs::write(&subtitle, "1\n00:00:00,000 --> 00:00:01,000\nHi\n").unwrap();
+        let media_arg = media.to_string_lossy().into_owned();
+        let subtitle_arg = subtitle.to_string_lossy().into_owned();
+        let canonical_subtitle = std::fs::canonicalize(&subtitle).unwrap();
+        let (mut controller, commands) = open_paths_test_controller();
+
+        let route = route_open_paths(&mut controller, &[media_arg, subtitle_arg], false);
+        assert!(controller.snapshot().source.is_some());
+        assert_eq!(controller.playlist().len(), 1);
+        assert!(
+            !route
+                .events
+                .contains(&ControllerEvent::Osd(OsdMessage::OpenMediaBeforeSubtitles))
+        );
+        assert!(
+            !drain_open_path_commands(&commands)
+                .iter()
+                .any(|command| matches!(
+                    command,
+                    lumina_core::PlaybackCommand::AddExternalSubtitle(_)
+                ))
+        );
+
+        controller.handle_backend_event(lumina_core::PlaybackEvent::MediaLoaded(
+            lumina_core::MediaMetadata {
+                title: "movie.mkv".into(),
+                duration_secs: 10.0,
+                has_video: true,
+                has_audio: true,
+                ..lumina_core::MediaMetadata::default()
+            },
+        ));
+        let commands = drain_open_path_commands(&commands);
+        assert!(commands.iter().any(|command| matches!(
+            command,
+            lumina_core::PlaybackCommand::AddExternalSubtitle(path) if path == &canonical_subtitle
+        )));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
