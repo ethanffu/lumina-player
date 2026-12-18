@@ -128,6 +128,17 @@ fn bridge_action_json_shapes_and_error_prefixes() {
         assert_eq!(parse_bridge_action(json).unwrap(), expected, "{json}");
     }
 
+    // Omitted optional track_id decodes as None (Swift omits nil via
+    // encodeIfPresent for set_subtitle_track / set_audio_track).
+    assert_eq!(
+        parse_bridge_action(r#"{"action":"set_subtitle_track"}"#).unwrap(),
+        BridgeAction::SetSubtitleTrack { track_id: None }
+    );
+    assert_eq!(
+        parse_bridge_action(r#"{"action":"set_audio_track"}"#).unwrap(),
+        BridgeAction::SetAudioTrack { track_id: None }
+    );
+
     let invalid_json = parse_bridge_action("{not json").unwrap_err();
     assert!(invalid_json.starts_with("invalid_json:"), "{invalid_json}");
     let invalid_action = parse_bridge_action(r#"{"action":"nope"}"#).unwrap_err();

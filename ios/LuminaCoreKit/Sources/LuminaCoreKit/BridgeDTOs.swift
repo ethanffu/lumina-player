@@ -55,6 +55,11 @@ public struct SpeedRange: Codable, Equatable, Sendable {
     public let min: Double
     public let max: Double
 
+    public init(min: Double, max: Double) {
+        self.min = min
+        self.max = max
+    }
+
     public func contains(_ speed: Double) -> Bool {
         speed.isFinite && speed >= min && speed <= max
     }

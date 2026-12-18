@@ -1,0 +1,6 @@
+#ifndef LUMINA_PLAYER_BRIDGING_HEADER_H
+#define LUMINA_PLAYER_BRIDGING_HEADER_H
+
+#import "lumina_ios_bridge.h"
+
+#endif /* LUMINA_PLAYER_BRIDGING_HEADER_H */
