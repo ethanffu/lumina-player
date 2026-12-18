@@ -76,9 +76,13 @@ those three crates for `aarch64-unknown-linux-ohos` and builds an unsigned ArkTS
 install --all` + `hvigorw assembleHap`, verifying the packaged bridge `.so` and module resources);
 signing, artifact upload and device/NAPI/AVPlayer runtime behavior remain unverified. `ohos/` and
 `lumina-backend-ohos` do not support network playback, track/subtitle selection, AVSession,
-library UI or background playback. Android/iOS/HarmonyOS PC have no platform directories or
-workspace crates on the baseline commit; `crates/lumina-mobile-core` and
-`crates/lumina-platform-ohos` are not present on `main`.
+library UI or background playback. Android has the P0 skeleton on `main`: the `android/**`
+Gradle/Compose Kotlin shell plus `crates/lumina-backend-android` and `crates/lumina-android-bridge`.
+`ci.yml`'s `android-check` job runs host format, locked check, Clippy and tests for the two Android
+Rust crates; the unsigned Gradle/Compose app artifact is not built in CI (wrapper JAR/SDK/NDK setup
+undecided) and Android device/JNI runtime behavior remains unverified. iOS and HarmonyOS PC have no
+platform directories or workspace crates on the baseline commit; `crates/lumina-platform-ohos` is
+not present on `main`.
 
 ## Feature matrix
 
@@ -86,14 +90,17 @@ workspace crates on the baseline commit; `crates/lumina-mobile-core` and
 
 | Feature group | Linux | Windows | macOS | Android (phone/tablet) | iOS/iPadOS | HarmonyOS phone/tablet | HarmonyOS PC (2-in-1) |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| Compile in CI / unsigned app artifact | Done | Partial | Partial | In progress | In progress | Partial | In progress |
-| Shared core tests pass | Done | Partial | Partial | Planned | Planned | Partial | Planned |
+| Compile in CI / unsigned app artifact | Done | Partial | Partial | Partial | In progress | Partial | In progress |
+| Shared core tests pass | Done | Partial | Partial | Partial | Planned | Partial | Planned |
 
 Notes: Linux CI builds and attaches unsigned `.deb`/`.rpm`/`.AppImage` artifacts in
 `release-linux.yml`. Windows/macOS have compile checks (macOS also headless tests) and unsigned
 packaging skeletons, but no CI artifact build. OHOS builds an unsigned HAP in CI in `ohos.yml`
 (no signing or artifact upload) from the shell documented in `ohos/README.md`; on-device behavior
-remains unverified. `crates/lumina-mobile-core` is not merged yet.
+remains unverified. Android's `Partial` P0 cells reflect host CI checks for the two Android Rust
+crates (`android-check` in `ci.yml`) while the unsigned Gradle/Compose app artifact is not built in
+CI and device runtime is unverified; `crates/lumina-mobile-core` is still not wired into the root
+workspace on this baseline.
 Windows `windows-test` runs `lumina-platform` tests only, and macOS CI runs `lumina-platform` and
 `lumina-backend-mpv` tests; shared `lumina-core`/`lumina-ui` tests run on Linux CI.
 

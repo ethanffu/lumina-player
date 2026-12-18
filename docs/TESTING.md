@@ -10,7 +10,18 @@ cargo build --release --locked
 `.github/workflows/ci.yml` installs `rustfmt` + `clippy` and runs formatting, Clippy,
 desktop-entry and AppStream validation, release-version parity and the workspace tests on Ubuntu
 24.04 for pushes to `main` and pull requests (45-minute job timeout, read-only `contents: read`
-permissions).
+permissions). It also has a separate `Android crates check` (`android-check`) job on Ubuntu 24.04
+(30-minute timeout, inherited read-only `contents: read` permissions and concurrency cancellation,
+no secrets/signing/artifact upload) that installs only `build-essential` and `pkg-config` and runs
+`cargo fmt --all -- --check`,
+`cargo check --locked --all-targets -p lumina-backend-android -p lumina-android-bridge`,
+targeted `cargo clippy -p lumina-backend-android -p lumina-android-bridge --all-targets --locked -- -D warnings`
+and `cargo test -p lumina-backend-android -p lumina-android-bridge --locked` (the bridge cdylib
+has `test = false`, so its compile/Clippy coverage comes from the check/Clippy steps). The existing
+`msrv` workspace check on Rust 1.100 also covers both Android crates because they are workspace
+members. The Gradle/Jetpack Compose Android app build (`android/**`) is not built in CI and remains
+**UNVERIFIED** (wrapper JAR absent; Android SDK/NDK setup undecided), and Android device/JNI
+runtime behavior is unverified.
 `.github/workflows/cross-platform.yml` runs `Cross-platform compile` with read-only permissions
 and concurrency cancellation. Current `main` has:
 

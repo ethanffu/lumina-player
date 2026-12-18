@@ -42,7 +42,9 @@ Beacon writes shared CI workflows and shared documentation.
 
 - Shared CI workflows: `.github/workflows/ci.yml` (Ubuntu 24.04 format, lint and test job with
   desktop-entry/AppStream validation and release version parity, plus the MSRV check job on
-  Rust 1.100), `.github/workflows/cross-platform.yml` (`Cross-platform compile`: Windows
+  Rust 1.100 and the `android-check` job running host format, locked `cargo check`, Clippy and
+  tests for `lumina-backend-android` and `lumina-android-bridge`; read-only, no secrets/signing or
+  artifact upload, and no Gradle/Compose Android app build), `.github/workflows/cross-platform.yml` (`Cross-platform compile`: Windows
   `windows-latest` compile check, macOS `macos-15` compile check plus headless
   software-renderer tests for `lumina-platform` and `lumina-backend-mpv`, and `windows-test`
   running `lumina-platform` tests on `windows-latest`), `.github/workflows/ohos.yml` (unsigned
@@ -59,9 +61,11 @@ Beacon writes shared CI workflows and shared documentation.
   are commit-pinned), `.github/dependabot.yml` for GitHub Actions and Cargo, cargo-deny
   (`quality.yml` / `deny.toml`; advisories/bans/sources, no license checks) and the MSRV job
   (Rust 1.100 in `ci.yml`).
-- **Planned** Phase 1 mobile CI (**not yet present** on `main`): compile-only `android-check`
-  and `ios-simulator` jobs, Beacon-owned once added. Phase 1 has no release, signing or artifact
-  upload. `.github/workflows/release-android.yml` stays with Skiff and
+- Phase 1 mobile CI: `android-check` is present in `.github/workflows/ci.yml` (host format,
+  locked check, Clippy and tests for the Android Rust crates; no release, signing or artifact
+  upload; the Gradle/Compose Android app build remains out of CI and **UNVERIFIED**). The
+  `ios-simulator` job is still **planned**, Beacon-owned once added, with no release, signing or
+  artifact upload. `.github/workflows/release-android.yml` stays with Skiff and
   `.github/workflows/release-ios.yml` stays with Sextant; both are **planned** and require later
   approval.
 - Shared docs: `README*.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `AGENTS.md`,
@@ -175,8 +179,8 @@ Platform bots never edit these directly:
   mobile FFI contracts inside Keel-owned crates are Keel-owned; Keel changes touching shared
   crates, manifests or contracts go via Helm -> Compass.
 - Beacon-written shared CI and docs: `.github/workflows/ci.yml`, `.github/workflows/cross-platform.yml`,
-  `.github/workflows/ohos.yml`, planned Phase 1 mobile compile-only jobs `android-check` and
-  `ios-simulator` once added, shared CI quality gates/configs, and shared docs (including
+  `.github/workflows/ohos.yml`, Phase 1 mobile CI (`android-check` present in `ci.yml`;
+  `ios-simulator` still planned), shared CI quality gates/configs, and shared docs (including
   `docs/OWNERSHIP.md`; list in the Beacon section above). `.github/workflows/release-android.yml`
   and `.github/workflows/release-ios.yml` stay with Skiff and Sextant respectively (planned,
   requiring later approval).
