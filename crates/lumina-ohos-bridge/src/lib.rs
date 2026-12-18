@@ -1,0 +1,351 @@
+//! # lumina-ohos-bridge
+//!
+//! Synchronous JSON-over-NAPI bridge between the HarmonyOS ArkTS shell and the
+//! pure-Rust `lumina-core` playback controller / `lumina-backend-ohos`
+//! AVPlayer adapter contract.
+//!
+//! The exported module functions are camelCase in ArkTS:
+//! `bridgeVersion`, `bridgeHealth`, `init`, `shutdown`, `capabilities`,
+//! `snapshot`, `dispatch`, `pollEvents`, `pollAvCommands`,
+//! `onAvPlayerEvent`.
+//!
+//! All calls share one process-wide singleton guarded by a `Mutex`; the v1
+//! ArkTS host calls them on the main thread and never panics across FFI.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use crossbeam_channel::Receiver;
+use lumina_backend_ohos::{
+    AvPlayerBackend, AvPlayerCapabilities, BridgeEvent, BridgeEventsResponse, BridgeSnapshot,
+    execute_action, parse_av_player_event, parse_bridge_action,
+};
+use lumina_core::config::{CONFIG_FILE_NAME, DATABASE_FILE_NAME, ENV_CONFIG_DIR, ENV_DATA_DIR};
+use lumina_core::{Config, LibraryDb, PlaybackBackend, PlaybackController, PlaybackEvent};
+use napi_derive_ohos::napi;
+use napi_ohos::Error;
+use serde::{Deserialize, Serialize};
+
+const BRIDGE_VERSION: &str = env!("CARGO_PKG_VERSION");
+// Both crates inherit the workspace package version, so the core version is
+// currently identical to the bridge crate version.
+const CORE_VERSION: &str = env!("CARGO_PKG_VERSION");
+const BRIDGE_API_VERSION: u32 = 1;
+const TARGET: &str = "ohos";
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InitOptions {
+    data_dir: String,
+    config_dir: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InitResponse {
+    ok: bool,
+    bridge_version: &'static str,
+    core_version: &'static str,
+    capabilities: AvPlayerCapabilities,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HealthResponse {
+    bridge_version: &'static str,
+    core_version: &'static str,
+    api_version: u32,
+    target: &'static str,
+    capabilities: AvPlayerCapabilities,
+}
+
+#[derive(Debug, Serialize)]
+struct OkResponse {
+    ok: bool,
+}
+
+struct BridgeState {
+    backend: Arc<AvPlayerBackend>,
+    controller: PlaybackController,
+    event_rx: Receiver<PlaybackEvent>,
+    data_dir: PathBuf,
+    config_dir: PathBuf,
+}
+
+impl BridgeState {
+    fn pump_backend_events(&mut self, events: &mut Vec<BridgeEvent>) {
+        while let Ok(event) = self.event_rx.try_recv() {
+            let controller_events = self.controller.handle_backend_event(event);
+            events.extend(controller_events.into_iter().map(BridgeEvent::from));
+        }
+    }
+}
+
+/// `PlaybackController` stores `Arc<dyn PlaybackBackend>`; the core trait only
+/// requires `Send` (not `Sync`), so the trait object wrapper is not `Send` even
+/// though the concrete `AvPlayerBackend` is `Send + Sync`. NAPI v1 calls run on
+/// the ArkTS main thread and this wrapper is only ever accessed through the
+/// process-wide mutex, which serializes all access.
+struct SendBridgeState(BridgeState);
+
+// SAFETY: see the comment above; ownership never escapes the mutex guard and
+// the concrete backend/controller state is only touched under that lock.
+unsafe impl Send for SendBridgeState {}
+
+static STATE: Mutex<Option<SendBridgeState>> = Mutex::new(None);
+
+fn lock_state() -> MutexGuard<'static, Option<SendBridgeState>> {
+    STATE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn not_initialized() -> Error {
+    Error::from_reason("not_initialized: bridge is not initialized; call init first")
+}
+
+fn serialize<T: Serialize>(value: &T) -> napi_ohos::Result<String> {
+    serde_json::to_string(value)
+        .map_err(|err| Error::from_reason(format!("host: failed to serialize response: {err}")))
+}
+
+fn init_response() -> InitResponse {
+    InitResponse {
+        ok: true,
+        bridge_version: BRIDGE_VERSION,
+        core_version: CORE_VERSION,
+        capabilities: AvPlayerBackend::capabilities(),
+    }
+}
+
+fn health_response() -> HealthResponse {
+    HealthResponse {
+        bridge_version: BRIDGE_VERSION,
+        core_version: CORE_VERSION,
+        api_version: BRIDGE_API_VERSION,
+        target: TARGET,
+        capabilities: AvPlayerBackend::capabilities(),
+    }
+}
+
+fn guard<F>(f: F) -> napi_ohos::Result<String>
+where
+    F: FnOnce() -> napi_ohos::Result<String>,
+{
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(result) => result,
+        Err(payload) => {
+            let detail = if let Some(text) = payload.downcast_ref::<&str>() {
+                (*text).to_string()
+            } else if let Some(text) = payload.downcast_ref::<String>() {
+                text.clone()
+            } else {
+                "unknown panic".to_string()
+            };
+            tracing::error!(%detail, "lumina-ohos-bridge panicked across FFI boundary");
+            Err(Error::from_reason(format!(
+                "host: internal bridge panic: {detail}"
+            )))
+        }
+    }
+}
+
+fn init_inner(options_json: &str) -> napi_ohos::Result<String> {
+    let options: InitOptions = serde_json::from_str(options_json).map_err(|err| {
+        Error::from_reason(format!(
+            "invalid_json: failed to parse init options JSON: {err}"
+        ))
+    })?;
+    if options.data_dir.trim().is_empty() || options.config_dir.trim().is_empty() {
+        return Err(Error::from_reason(
+            "invalid_json: init options dataDir and configDir must be non-empty strings",
+        ));
+    }
+    let data_dir = PathBuf::from(options.data_dir);
+    let config_dir = PathBuf::from(options.config_dir);
+    let mut guard = lock_state();
+    if let Some(existing) = guard.as_ref() {
+        if existing.0.data_dir == data_dir && existing.0.config_dir == config_dir {
+            return serialize(&init_response());
+        }
+        return Err(Error::from_reason(
+            "already_initialized: bridge is already initialized with different directories",
+        ));
+    }
+
+    std::fs::create_dir_all(&data_dir).map_err(|err| {
+        Error::from_reason(format!(
+            "core: failed to create data directory {}: {err}",
+            data_dir.display()
+        ))
+    })?;
+    std::fs::create_dir_all(&config_dir).map_err(|err| {
+        Error::from_reason(format!(
+            "core: failed to create config directory {}: {err}",
+            config_dir.display()
+        ))
+    })?;
+
+    // SAFETY: initialization runs once on the ArkTS main thread under the
+    // state mutex before any playback/NAPI worker uses the environment.
+    unsafe {
+        std::env::set_var(ENV_CONFIG_DIR, &config_dir);
+        std::env::set_var(ENV_DATA_DIR, &data_dir);
+    }
+
+    let config_path = config_dir.join(CONFIG_FILE_NAME);
+    let config = Config::load_from(&config_path)
+        .map_err(|err| Error::from_reason(format!("core: {err}")))?;
+
+    let db_path = data_dir.join(DATABASE_FILE_NAME);
+    let db = match LibraryDb::open(&db_path) {
+        Ok(db) => db,
+        Err(err) => {
+            tracing::warn!(
+                %err,
+                path = %db_path.display(),
+                "failed to open library database; falling back to in-memory storage"
+            );
+            LibraryDb::open_in_memory().map_err(|err| Error::from_reason(format!("core: {err}")))?
+        }
+    };
+
+    let backend = Arc::new(AvPlayerBackend::new());
+    let event_rx = backend.subscribe_events();
+    let backend_trait: Arc<dyn PlaybackBackend> = backend.clone();
+    let controller =
+        PlaybackController::new(backend_trait, db, config).with_config_path(config_path);
+    *guard = Some(SendBridgeState(BridgeState {
+        backend,
+        controller,
+        event_rx,
+        data_dir,
+        config_dir,
+    }));
+    serialize(&init_response())
+}
+
+/// Bridge crate version string (`"0.1.0"`).
+#[napi]
+pub fn bridge_version() -> napi_ohos::Result<String> {
+    guard(|| Ok(BRIDGE_VERSION.to_string()))
+}
+
+/// JSON health/version/capability summary for the ArkTS shell.
+#[napi]
+pub fn bridge_health() -> napi_ohos::Result<String> {
+    guard(|| serialize(&health_response()))
+}
+
+/// Static OHOS AVPlayer capability snapshot (JSON).
+#[napi]
+pub fn capabilities() -> napi_ohos::Result<String> {
+    guard(|| serialize(&AvPlayerBackend::capabilities()))
+}
+
+/// Initialize the process-wide bridge singleton with app sandbox directories.
+#[napi]
+pub fn init(options_json: String) -> napi_ohos::Result<String> {
+    guard(|| init_inner(&options_json))
+}
+
+/// Persist state and stop the backend; idempotent.
+#[napi]
+pub fn shutdown() -> napi_ohos::Result<String> {
+    guard(|| {
+        let mut guard = lock_state();
+        if let Some(send_state) = guard.as_mut() {
+            send_state.0.controller.shutdown();
+        }
+        serialize(&OkResponse { ok: true })
+    })
+}
+
+/// Current projected player/playlist snapshot (JSON).
+#[napi]
+pub fn snapshot() -> napi_ohos::Result<String> {
+    guard(|| {
+        let guard = lock_state();
+        let Some(send_state) = guard.as_ref() else {
+            return Err(not_initialized());
+        };
+        let state = &send_state.0;
+        let snapshot = BridgeSnapshot::project(
+            state.controller.snapshot(),
+            state.controller.playlist(),
+            state.backend.viewport(),
+        );
+        serialize(&snapshot)
+    })
+}
+
+/// Dispatch one high-level bridge action (JSON) and return resulting events.
+#[napi]
+pub fn dispatch(action_json: String) -> napi_ohos::Result<String> {
+    guard(|| {
+        let mut guard = lock_state();
+        let Some(send_state) = guard.as_mut() else {
+            return Err(not_initialized());
+        };
+        let action = parse_bridge_action(&action_json).map_err(Error::from_reason)?;
+        let state = &mut send_state.0;
+        let mut events: Vec<BridgeEvent> = execute_action(&mut state.controller, action)
+            .into_iter()
+            .map(BridgeEvent::from)
+            .collect();
+        state.pump_backend_events(&mut events);
+        serialize(&BridgeEventsResponse::new(events))
+    })
+}
+
+/// Drain backend events into the controller and return resulting events.
+#[napi]
+pub fn poll_events() -> napi_ohos::Result<String> {
+    guard(|| {
+        let mut guard = lock_state();
+        let Some(send_state) = guard.as_mut() else {
+            return Err(not_initialized());
+        };
+        let mut events = Vec::new();
+        send_state.0.pump_backend_events(&mut events);
+        serialize(&BridgeEventsResponse::new(events))
+    })
+}
+
+/// Drain queued AVPlayer ops for ArkTS as a JSON array.
+#[napi]
+pub fn poll_av_commands() -> napi_ohos::Result<String> {
+    guard(|| {
+        let guard = lock_state();
+        let Some(send_state) = guard.as_ref() else {
+            return Err(not_initialized());
+        };
+        let ops = send_state.0.backend.drain_ops();
+        serialize(&ops)
+    })
+}
+
+/// Translate one ArkTS AVPlayer event (JSON) and return resulting events.
+#[napi]
+pub fn on_av_player_event(event_json: String) -> napi_ohos::Result<String> {
+    guard(|| {
+        let mut guard = lock_state();
+        let Some(send_state) = guard.as_mut() else {
+            return Err(not_initialized());
+        };
+        let event = parse_av_player_event(&event_json).map_err(Error::from_reason)?;
+        let state = &mut send_state.0;
+        let mut events = Vec::new();
+        // Process marker/control events (LoadStarted, StopApplied, warnings)
+        // before translated host events so PlaybackController clears its
+        // pending backend marker before MediaLoaded arrives.
+        state.pump_backend_events(&mut events);
+        let translated = state.backend.handle_host_event(event);
+        for playback_event in translated {
+            for controller_event in state.controller.handle_backend_event(playback_event) {
+                events.push(BridgeEvent::from(controller_event));
+            }
+        }
+        serialize(&BridgeEventsResponse::new(events))
+    })
+}
