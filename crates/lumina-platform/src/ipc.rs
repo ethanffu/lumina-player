@@ -11,53 +11,56 @@
 //! into the UI loop). Secondary invocations connect, forward their paths and
 //! exit immediately, so opening a video from a file manager reuses the
 //! existing window. On Windows the transport is the named-pipe implementation
-//! in `crate::windows::ipc`, re-exported here; remaining non-Unix targets
-//! compile with protocol types and no-integration stubs.
+//! in `crate::windows::ipc`, re-exported here; Unix targets use the socket
+//! transport below. HarmonyOS NEXT deliberately uses the no-integration stub
+//! because Unix domain socket behavior in the HAP sandbox is unverified, and
+//! remaining non-Unix targets compile with protocol types and stubs until
+//! their native transport is wired in.
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 use std::ffi::OsString;
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 use std::fs::{File, OpenOptions};
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 use std::io::{self, BufRead, BufReader, Read, Write};
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 use std::os::unix::io::AsRawFd;
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 use std::os::unix::net::{UnixListener, UnixStream};
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 use std::path::{Path, PathBuf};
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 use std::sync::Arc;
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 use std::thread::{self, JoinHandle};
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 use std::time::Duration;
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 use crossbeam_channel::{Receiver, unbounded};
 use serde::{Deserialize, Serialize};
 
 /// Socket file name inside the runtime directory.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 pub const SOCKET_NAME: &str = "lumina-player.sock";
 /// Environment override for the socket path (tests, portable setups).
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 pub const ENV_SOCKET: &str = "LUMINA_SOCKET";
 /// Environment override for the runtime directory.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 const ENV_RUNTIME_DIR: &str = "XDG_RUNTIME_DIR";
 /// Maximum accepted request line size in bytes.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 const MAX_IPC_LINE_BYTES: usize = 64 * 1024;
 /// Upper bound on concurrently handled client connections.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 const MAX_CONCURRENT_CLIENTS: usize = 64;
 /// Per-client read/write timeout.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 const CLIENT_IO_TIMEOUT: Duration = Duration::from_millis(1500);
 
 fn is_false(value: &bool) -> bool {
@@ -124,7 +127,7 @@ pub enum IpcError {
 /// Default socket path: `$LUMINA_SOCKET` or `$XDG_RUNTIME_DIR/lumina-player.sock`.
 /// Without `XDG_RUNTIME_DIR`, an owner-only per-UID directory under the
 /// temporary directory is used.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 pub fn socket_path() -> PathBuf {
     socket_path_from_env(
         std::env::var_os(ENV_SOCKET),
@@ -133,13 +136,13 @@ pub fn socket_path() -> PathBuf {
     )
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 fn current_uid() -> u32 {
     // SAFETY: getuid has no preconditions and never fails.
     unsafe { libc::getuid() }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 fn socket_path_from_env(
     socket_override: Option<OsString>,
     runtime_dir: Option<OsString>,
@@ -154,12 +157,12 @@ fn socket_path_from_env(
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 fn fallback_runtime_dir(uid: u32) -> PathBuf {
     std::env::temp_dir().join(format!("lumina-player-{uid}"))
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 fn ensure_parent_dir(parent: &Path) -> io::Result<()> {
     let uid = current_uid();
     if parent == fallback_runtime_dir(uid) {
@@ -171,7 +174,7 @@ fn ensure_parent_dir(parent: &Path) -> io::Result<()> {
 /// Create (or verify) the fallback runtime directory with owner-only access.
 /// A symlink or a directory owned by another user is rejected instead of
 /// being followed or chmodded.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 fn ensure_private_runtime_dir(dir: &Path, uid: u32) -> io::Result<()> {
     if let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)?;
@@ -208,7 +211,7 @@ fn ensure_private_runtime_dir(dir: &Path, uid: u32) -> io::Result<()> {
 }
 
 /// Send a request to the primary instance at the default socket path.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 pub fn send_request(request: &IpcRequest) -> Result<(), IpcError> {
     send_request_to(&socket_path(), request)
 }
@@ -216,17 +219,17 @@ pub fn send_request(request: &IpcRequest) -> Result<(), IpcError> {
 /// Best-effort probe for a live primary instance at the default socket path.
 /// Used before forwarding startup-only CLI flags that an existing instance
 /// cannot apply.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 pub fn is_running() -> bool {
     is_running_at(&socket_path())
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 fn is_running_at(path: &Path) -> bool {
     UnixStream::connect(path).is_ok()
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 fn map_connect_error(err: io::Error) -> IpcError {
     if matches!(
         err.kind(),
@@ -239,7 +242,7 @@ fn map_connect_error(err: io::Error) -> IpcError {
 }
 
 /// Send a request to an explicit socket path, waiting for the acknowledgement.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 pub fn send_request_to(path: &Path, request: &IpcRequest) -> Result<(), IpcError> {
     let mut stream = match UnixStream::connect(path) {
         Ok(stream) => stream,
@@ -270,14 +273,14 @@ pub fn send_request_to(path: &Path, request: &IpcRequest) -> Result<(), IpcError
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 type RequestHandler = Box<dyn Fn(IpcRequest) -> Result<(), String> + Send + 'static>;
 
 /// Primary-instance socket listener.
 ///
 /// Requests can be consumed either through [`IpcServer::requests`] or through
 /// a handler closure passed to [`IpcServer::bind_with_handler`].
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 pub struct IpcServer {
     path: PathBuf,
     identity: SocketIdentity,
@@ -287,13 +290,13 @@ pub struct IpcServer {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 struct SocketIdentity {
     dev: u64,
     ino: u64,
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 impl SocketIdentity {
     fn from_path(path: &Path) -> Result<Self, IpcError> {
         let metadata = std::fs::symlink_metadata(path)?;
@@ -310,12 +313,12 @@ impl SocketIdentity {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 struct SocketLock {
     file: File,
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 impl SocketLock {
     fn acquire(socket_path: &Path) -> Result<Self, IpcError> {
         let lock_path = lock_path_for(socket_path);
@@ -354,7 +357,7 @@ impl SocketLock {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 impl Drop for SocketLock {
     fn drop(&mut self) {
         // SAFETY: flock only operates on the valid open file descriptor.
@@ -364,14 +367,14 @@ impl Drop for SocketLock {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 fn lock_path_for(socket_path: &Path) -> PathBuf {
     let mut lock_path = socket_path.as_os_str().to_os_string();
     lock_path.push(".lock");
     PathBuf::from(lock_path)
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 impl IpcServer {
     /// Bind the default socket; incoming requests are queued for
     /// [`IpcServer::requests`]. Removes a stale socket file if no process is
@@ -525,14 +528,14 @@ impl IpcServer {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 impl Drop for IpcServer {
     fn drop(&mut self) {
         self.shutdown();
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 fn reap_finished_workers(workers: &mut Vec<JoinHandle<()>>) {
     let mut index = 0;
     while index < workers.len() {
@@ -545,7 +548,7 @@ fn reap_finished_workers(workers: &mut Vec<JoinHandle<()>>) {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 fn finish_listener_start(
     result: io::Result<JoinHandle<()>>,
     path: &Path,
@@ -560,14 +563,14 @@ fn finish_listener_start(
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 fn cleanup_bound_socket(path: &Path, identity: SocketIdentity) {
     if identity.matches(path) {
         let _ = std::fs::remove_file(path);
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 fn reject_busy_client(stream: UnixStream) {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_write_timeout(Some(CLIENT_IO_TIMEOUT));
@@ -576,7 +579,7 @@ fn reject_busy_client(stream: UnixStream) {
     let _ = stream.flush();
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 fn error_reply(message: &str) -> String {
     let sanitized: String = message
         .chars()
@@ -588,10 +591,10 @@ fn error_reply(message: &str) -> String {
     format!("ERR {sanitized}\n")
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 type SharedHandler = Arc<std::sync::Mutex<Option<RequestHandler>>>;
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_env = "ohos")))]
 fn handle_client(
     stream: UnixStream,
     queue: &crossbeam_channel::Sender<IpcRequest>,
@@ -676,14 +679,14 @@ mod protocol_tests {
     }
 }
 
-#[cfg(not(any(unix, target_os = "windows")))]
+#[cfg(not(any(all(unix, not(target_env = "ohos")), target_os = "windows")))]
 mod stub {
     use super::{IpcError, IpcRequest};
 
     /// Primary-instance IPC listener.
     ///
-    /// Non-Unix, non-Windows targets have no transport yet; binding always
-    /// fails so the application continues without single-instance forwarding.
+    /// Targets without a transport (including HarmonyOS NEXT) fail binding so
+    /// the application continues without single-instance forwarding.
     #[allow(dead_code)]
     pub struct IpcServer {
         _private: (),
@@ -721,13 +724,13 @@ mod stub {
     }
 }
 
-#[cfg(not(any(unix, target_os = "windows")))]
+#[cfg(not(any(all(unix, not(target_env = "ohos")), target_os = "windows")))]
 pub use stub::{IpcServer, is_running, send_request};
 
 #[cfg(target_os = "windows")]
 pub use crate::windows::ipc::{IpcServer, is_running, send_request};
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, unix, not(target_env = "ohos")))]
 mod tests {
     use super::*;
     use std::os::unix::fs::FileTypeExt;

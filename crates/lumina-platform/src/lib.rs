@@ -58,10 +58,26 @@ pub enum AlwaysOnTopOutcome {
 
 /// Request always-on-top (`enabled = true`) or normal stacking for `window`.
 ///
-/// Non-Linux-desktop targets currently report [`AlwaysOnTopOutcome::Unsupported`].
-#[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
+/// Targets without a native implementation report [`AlwaysOnTopOutcome::Unsupported`].
+#[cfg(all(
+    not(all(target_os = "linux", not(target_env = "ohos"))),
+    not(target_os = "macos")
+))]
 pub fn set_always_on_top<W>(_window: &W, _enabled: bool) -> AlwaysOnTopOutcome {
     AlwaysOnTopOutcome::Unsupported("always-on-top is not supported on this platform".to_string())
+}
+
+/// Request always-on-top (`enabled = true`) or normal stacking for `window`.
+///
+/// macOS applies `NSWindow.level` through the native adapter.
+#[cfg(target_os = "macos")]
+pub fn set_always_on_top<
+    W: raw_window_handle::HasWindowHandle + raw_window_handle::HasDisplayHandle,
+>(
+    window: &W,
+    enabled: bool,
+) -> AlwaysOnTopOutcome {
+    macos::always_on_top_native::set_always_on_top(window, enabled)
 }
 
 // --- Library Watch, Grid, Gestures & Tray ---
@@ -74,14 +90,19 @@ pub mod watcher;
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+use std::time::Duration;
 #[cfg(any(
     all(target_os = "linux", not(target_env = "ohos")),
     target_os = "macos"
 ))]
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use crossbeam_channel::{Receiver, Sender};
-#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "macos"
+))]
 use lumina_core::PlaybackStatus;
 use lumina_core::{MediaSource, PlayerSnapshot, Playlist, RepeatMode};
 
@@ -285,17 +306,11 @@ pub struct PlatformBridge {
     #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     notifier: Option<notify_desktop::DesktopNotifier>,
     #[cfg(target_os = "macos")]
-    #[allow(dead_code)]
-    macos_now_playing: Option<macos::now_playing::NowPlayingPublisher>,
+    macos_native: macos::now_playing_native::NowPlayingBridge,
     #[cfg(target_os = "macos")]
-    #[allow(dead_code)]
-    macos_now_playing_epoch: Instant,
+    macos_idle: macos::idle_inhibit_native::IdleInhibitAdapter,
     #[cfg(target_os = "macos")]
-    #[allow(dead_code)]
-    macos_idle_inhibitor: Option<macos::idle_inhibit::IdleInhibitorState>,
-    #[cfg(target_os = "macos")]
-    #[allow(dead_code)]
-    macos_idle_assertion_id: Option<u32>,
+    macos_epoch: Instant,
 }
 
 impl PlatformBridge {
@@ -343,13 +358,14 @@ impl PlatformBridge {
         }
         #[cfg(target_os = "macos")]
         {
+            let macos_native = macos::now_playing_native::NowPlayingBridge::start(sender.clone());
+            let macos_idle = macos::idle_inhibit_native::IdleInhibitAdapter::new();
             Self {
                 commands,
                 sender,
-                macos_now_playing: Some(macos::now_playing::NowPlayingPublisher::new()),
-                macos_now_playing_epoch: Instant::now(),
-                macos_idle_inhibitor: Some(macos::idle_inhibit::IdleInhibitorState::new()),
-                macos_idle_assertion_id: None,
+                macos_native,
+                macos_idle,
+                macos_epoch: Instant::now(),
             }
         }
         #[cfg(all(
@@ -438,7 +454,48 @@ impl PlatformBridge {
                 }
             }
         }
-        #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
+        #[cfg(target_os = "macos")]
+        {
+            use crate::macos::now_playing::NowPlayingState;
+            use crate::macos::now_playing::PlaybackState;
+            let _ = (playlist, tray);
+            let playback_state = match snapshot.status {
+                PlaybackStatus::Playing => PlaybackState::Playing,
+                PlaybackStatus::Paused => PlaybackState::Paused,
+                PlaybackStatus::Loading => PlaybackState::Loading,
+                PlaybackStatus::Stopped => PlaybackState::Stopped,
+                PlaybackStatus::Idle => PlaybackState::Idle,
+            };
+            let metadata = snapshot.metadata.as_ref();
+            let state = NowPlayingState::normalized(
+                playback_state,
+                snapshot_track_identity(snapshot),
+                &snapshot.title,
+                metadata.and_then(|meta| meta.artist.as_deref()).or(artist),
+                metadata.and_then(|meta| meta.album.as_deref()).or(album),
+                snapshot.display_duration(),
+                snapshot.display_position(),
+                snapshot.speed,
+            );
+            let now_ms = self
+                .macos_epoch
+                .elapsed()
+                .as_millis()
+                .min(u128::from(u64::MAX)) as u64;
+            let artwork_path = macos::now_playing_native::artwork_path_for_url(art_url);
+            self.macos_native
+                .update(&state, artwork_path.as_deref(), now_ms);
+            let idle_input = macos::idle_inhibit_native::input_for_snapshot(
+                snapshot.status,
+                snapshot.source.is_some(),
+                true,
+            );
+            self.macos_idle.apply(idle_input);
+        }
+        #[cfg(all(
+            not(all(target_os = "linux", not(target_env = "ohos"))),
+            not(target_os = "macos")
+        ))]
         {
             let _ = (snapshot, playlist, artist, album, art_url, tray);
         }
@@ -523,6 +580,11 @@ impl PlatformBridge {
                 notifier.shutdown();
             }
             self.inhibit_active = false;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            self.macos_native.shutdown();
+            self.macos_idle.shutdown();
         }
     }
 }
