@@ -70,7 +70,7 @@ Toolchain used: Huawei Command Line Tools 5.1.0.840, SDK 5.1.0.125 (API 18), hvi
 5.18.5, ohpm 5.1.3, JRE 21 from the local HarmonyOS toolchain.
 
 ```bash
-source /home/ethan/toolchains/harmonyos/ohos-env.sh
+source ~/.local/opt/harmonyos/ohos-env.sh
 
 # Optional: copy the Rust bridge artifact if the bridge build has produced it
 mkdir -p ohos/entry/libs/arm64-v8a
