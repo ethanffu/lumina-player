@@ -48,7 +48,7 @@ Beacon writes shared CI workflows and shared documentation.
   cancellation and no secrets/signing.
 - Shared CI quality gates and configs (**in progress**, added by separate PRs): action SHA
   pinning, Dependabot configuration, cargo-deny (`deny.toml`) audit for advisories/bans/sources
-  (no license checks), MSRV job (Rust 1.95) and runner cost/runtime hygiene.
+  (no license checks), MSRV job (Rust 1.100) and runner cost/runtime hygiene.
 - Shared docs: `README*.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `AGENTS.md`,
   `NOTICE`, `LICENSE`, `docs/ARCHITECTURE.md`, `docs/CONFIGURATION.md`, `docs/FEATURES.md`,
   `docs/KEYBINDINGS.md`, `docs/TESTING.md`, `.agents/skills/**`,
