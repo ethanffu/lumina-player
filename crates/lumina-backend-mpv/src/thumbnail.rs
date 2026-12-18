@@ -15,75 +15,21 @@ use std::time::{Duration, Instant};
 use libmpv2::{Mpv, MpvInitializer};
 use libmpv2_sys as sys;
 use lumina_core::MediaSource;
+use lumina_mobile_core::media::frame::{FrameExchange, VideoFrame};
 use parking_lot::{Condvar, Mutex};
 
-use crate::frame::FrameExchange;
 use crate::renderer_sw::SwRenderer;
 
-/// Maximum thumbnail width in pixels.
-pub const THUMBNAIL_MAX_WIDTH: u32 = 200;
-/// Default height used for a 16:9 frame.
-pub const THUMBNAIL_DEFAULT_HEIGHT: u32 = 112;
-/// Minimum thumbnail height (ultra-wide sources are clamped).
-pub const THUMBNAIL_MIN_HEIGHT: u32 = 80;
-/// Maximum thumbnail height (portrait sources are clamped).
-pub const THUMBNAIL_MAX_HEIGHT: u32 = 150;
-/// Maximum number of cached thumbnail buckets per active URI.
-pub const THUMBNAIL_CACHE_CAPACITY: usize = 64;
+pub use lumina_mobile_core::media::thumbnail::{
+    THUMBNAIL_CACHE_CAPACITY, THUMBNAIL_DEFAULT_HEIGHT, THUMBNAIL_MAX_HEIGHT, THUMBNAIL_MAX_WIDTH,
+    THUMBNAIL_MIN_HEIGHT, ThumbnailFrame, thumbnail_bucket_secs, thumbnail_bucket_width,
+    thumbnail_dimensions,
+};
+
 /// How long the worker waits for a rendered frame after seeking.
 const RENDER_TIMEOUT: Duration = Duration::from_millis(400);
 /// How long the worker waits for a file to finish loading.
 const LOAD_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// A decoded preview thumbnail in BGRA8 (opaque alpha) byte order.
-#[derive(Debug, Clone)]
-pub struct ThumbnailFrame {
-    pub uri: String,
-    pub bucket_secs: u64,
-    pub timestamp_secs: f64,
-    pub width: u32,
-    pub height: u32,
-    /// Tightly packed top-down BGRA8 pixels (`width * height * 4` bytes).
-    pub pixels: Vec<u8>,
-}
-
-/// Width of a thumbnail time bucket for media of `duration_secs`.
-pub fn thumbnail_bucket_width(duration_secs: f64) -> u64 {
-    if duration_secs.is_finite() && duration_secs > 0.0 {
-        (duration_secs / 240.0).clamp(1.0, 5.0).round().max(1.0) as u64
-    } else {
-        1
-    }
-}
-
-/// Quantized bucket start time in seconds for `timestamp_secs`.
-pub fn thumbnail_bucket_secs(timestamp_secs: f64, duration_secs: f64) -> u64 {
-    let width = thumbnail_bucket_width(duration_secs) as f64;
-    let timestamp = if timestamp_secs.is_finite() {
-        timestamp_secs.max(0.0)
-    } else {
-        0.0
-    };
-    let timestamp = if duration_secs.is_finite() && duration_secs > 0.0 {
-        timestamp.min(duration_secs)
-    } else {
-        timestamp
-    };
-    let index = (timestamp / width).floor() as u64;
-    index.saturating_mul(width as u64)
-}
-
-/// Fit `source_width × source_height` into the thumbnail bounds.
-pub fn thumbnail_dimensions(source_width: u32, source_height: u32) -> (u32, u32) {
-    if source_width == 0 || source_height == 0 {
-        return (THUMBNAIL_MAX_WIDTH, THUMBNAIL_DEFAULT_HEIGHT);
-    }
-    let scaled = ((THUMBNAIL_MAX_WIDTH as u64 * source_height as u64) / source_width as u64) as u32;
-    (
-        THUMBNAIL_MAX_WIDTH,
-        scaled.clamp(THUMBNAIL_MIN_HEIGHT, THUMBNAIL_MAX_HEIGHT),
-    )
-}
 
 #[derive(Debug, Clone)]
 struct ThumbnailRequest {
@@ -655,7 +601,7 @@ fn render_at(
     update_flag: &AtomicBool,
     target_secs: f64,
     shutdown: &AtomicBool,
-) -> Result<crate::frame::VideoFrame, String> {
+) -> Result<VideoFrame, String> {
     if shutdown.load(Ordering::SeqCst) {
         return Err("thumbnail worker shutting down".to_string());
     }

@@ -10,6 +10,7 @@ members = [
     "crates/lumina-ohos-bridge",
     "crates/lumina-backend-android",
     "crates/lumina-android-bridge",
+    "crates/lumina-mobile-core",
 ]
 
 [workspace.package]
@@ -30,6 +31,7 @@ lumina-backend-ohos = { path = "crates/lumina-backend-ohos" }
 lumina-ohos-bridge = { path = "crates/lumina-ohos-bridge" }
 lumina-backend-android = { path = "crates/lumina-backend-android" }
 lumina-android-bridge = { path = "crates/lumina-android-bridge" }
+lumina-mobile-core = { path = "crates/lumina-mobile-core" }
 
 # Desktop UI stack (Apache-2.0)
 gpui = "0.3.0"
