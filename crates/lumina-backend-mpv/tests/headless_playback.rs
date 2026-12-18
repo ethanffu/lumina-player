@@ -3645,6 +3645,138 @@ fn egl_transitions_discard_stale_pending_frames() {
 }
 
 #[test]
+fn p2_external_subtitle_discovery_and_basic_styling_headless() {
+    init_tracing();
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg with libx264 is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("sidecar_video.mp4");
+    generate_test_video(&video);
+    let sidecar = dir.path().join("sidecar_video.en.srt");
+    std::fs::write(
+        &sidecar,
+        "1\n00:00:00,400 --> 00:00:02,400\nExternal sidecar cue\n",
+    )
+    .unwrap();
+    let sidecar_canon = std::fs::canonicalize(&sidecar).unwrap();
+
+    let mut config = Config::default();
+    config.subtitles.auto_load = true;
+    config.subtitles.scale = 1.2;
+    config.subtitles.pos = 88;
+    config.subtitles.color = "#FFE066".into();
+    config.subtitles.border_size = 1.9;
+    config.subtitles.bg_opacity = 0.35;
+    config.subtitles.bold = true;
+    config.subtitles.override_ass = true;
+
+    let mut engine_config = headless_engine_config(&config);
+    engine_config.initial_viewport = (160, 90);
+    engine_config.force_software_renderer = true;
+    let backend = MpvBackend::spawn(engine_config).expect("spawn mpv backend");
+    let events = backend.subscribe_events();
+    load(&backend, &video, None);
+
+    let tracks_event = wait_for_event(&events, Duration::from_secs(10), |event| {
+        matches!(
+            event,
+            PlaybackEvent::TracksUpdated { subtitle, .. }
+                if subtitle.iter().any(|track| {
+                    track.external
+                        && track
+                            .external_filename
+                            .as_ref()
+                            .and_then(|path| std::fs::canonicalize(path).ok())
+                            .is_some_and(|path| path == sidecar_canon)
+                })
+        )
+    })
+    .expect("TracksUpdated with discovered external sidecar subtitle");
+    let PlaybackEvent::TracksUpdated { subtitle, .. } = tracks_event else {
+        unreachable!()
+    };
+    let external = subtitle
+        .iter()
+        .find(|track| track.external)
+        .expect("external sidecar subtitle track");
+    assert_eq!(
+        external
+            .external_filename
+            .as_ref()
+            .and_then(|path| std::fs::canonicalize(path).ok()),
+        Some(sidecar_canon),
+        "discovered sidecar path should be reported by libmpv"
+    );
+    let external_id = external.id;
+    if !external.selected {
+        backend
+            .send_command(PlaybackCommand::SetSubtitleTrack(Some(external_id)))
+            .unwrap();
+        let _ = wait_for_event(&events, Duration::from_secs(5), |event| {
+            matches!(
+                event,
+                PlaybackEvent::TracksUpdated { subtitle, .. }
+                    if subtitle
+                        .iter()
+                        .find(|track| track.selected)
+                        .is_some_and(|track| track.id == external_id)
+            )
+        })
+        .expect("external sidecar subtitle selected");
+    }
+    wait_for_event(&events, Duration::from_secs(8), |event| {
+        matches!(
+            event,
+            PlaybackEvent::ActiveSubtitleCueChanged { text: Some(text), .. }
+                if text.contains("External sidecar cue")
+        )
+    })
+    .expect("live cue from discovered external sidecar subtitle");
+
+    // Basic styling updates apply live while an external cue is active.
+    backend
+        .send_command(PlaybackCommand::UpdateSubtitleStyle(SubtitleConfig {
+            scale: 1.5,
+            pos: 80,
+            color: "#7DD3FC".into(),
+            border_size: 3.0,
+            border_color: "#CC000000".into(),
+            bg_opacity: 0.5,
+            bold: true,
+            override_ass: true,
+            ..SubtitleConfig::default()
+        }))
+        .unwrap();
+    backend.send_command(PlaybackCommand::Pause).unwrap();
+    let _ = wait_for_event(&events, Duration::from_secs(5), |event| {
+        matches!(event, PlaybackEvent::StateChanged(PlaybackStatus::Paused))
+    })
+    .expect("paused state after live subtitle styling");
+
+    let deadline = Instant::now() + Duration::from_millis(300);
+    let mut failures = Vec::new();
+    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+        match events.recv_timeout(remaining) {
+            Ok(PlaybackEvent::Error(message)) => failures.push(format!("error: {message}")),
+            Ok(PlaybackEvent::Warning(message))
+                if message.starts_with("sub-") || message.starts_with("secondary-sub-scale") =>
+            {
+                failures.push(format!("warning: {message}"));
+            }
+            Ok(_) => {}
+            Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "unexpected subtitle discovery/styling failures: {failures:?}"
+    );
+    backend.shutdown();
+}
+
+#[test]
 fn p1_audio_and_subtitle_track_selection_headless() {
     init_tracing();
     if !ffmpeg_available() {

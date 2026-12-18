@@ -116,6 +116,13 @@ The automated Linux tests and the manual acceptance checklist for the basic play
 fullscreen and playlist) are documented in
 [LINUX_P1_ACCEPTANCE.md](LINUX_P1_ACCEPTANCE.md).
 
+### Linux P2 core-experience acceptance
+
+The automated Linux tests and the manual desktop checklist for subtitle discovery/styling,
+library scan/grid/resume, history/playlists, theme/i18n, Mini Player/background behavior and
+MPRIS media session are documented in
+[LINUX_P2_ACCEPTANCE.md](LINUX_P2_ACCEPTANCE.md).
+
 ### glibc compatibility & CI
 
 A binary built on Arch Linux's rolling glibc is intended for local verification and Arch-based
