@@ -1,0 +1,172 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "Lumina Player HarmonyOS 入口模块"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Lumina Player HarmonyOS Stage 外壳"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Lumina Player"
+    },
+    {
+      "name": "heading",
+      "value": "Lumina Player - HarmonyOS 外壳"
+    },
+    {
+      "name": "label_title",
+      "value": "标题"
+    },
+    {
+      "name": "label_status",
+      "value": "状态"
+    },
+    {
+      "name": "label_position",
+      "value": "位置"
+    },
+    {
+      "name": "label_volume",
+      "value": "音量"
+    },
+    {
+      "name": "label_speed",
+      "value": "速度"
+    },
+    {
+      "name": "label_playlist",
+      "value": "播放列表"
+    },
+    {
+      "name": "label_message",
+      "value": "消息"
+    },
+    {
+      "name": "btn_open",
+      "value": "打开"
+    },
+    {
+      "name": "btn_play",
+      "value": "播放"
+    },
+    {
+      "name": "btn_pause",
+      "value": "暂停"
+    },
+    {
+      "name": "btn_stop",
+      "value": "停止"
+    },
+    {
+      "name": "btn_seek_back",
+      "value": "快退 10 秒"
+    },
+    {
+      "name": "btn_seek_forward",
+      "value": "快进 10 秒"
+    },
+    {
+      "name": "btn_volume_down",
+      "value": "音量 -"
+    },
+    {
+      "name": "btn_volume_up",
+      "value": "音量 +"
+    },
+    {
+      "name": "btn_mute",
+      "value": "静音"
+    },
+    {
+      "name": "btn_speed",
+      "value": "速度"
+    },
+    {
+      "name": "status_idle",
+      "value": "空闲"
+    },
+    {
+      "name": "status_loading",
+      "value": "加载中"
+    },
+    {
+      "name": "status_playing",
+      "value": "播放中"
+    },
+    {
+      "name": "status_paused",
+      "value": "已暂停"
+    },
+    {
+      "name": "status_stopped",
+      "value": "已停止"
+    },
+    {
+      "name": "no_media",
+      "value": "无媒体"
+    },
+    {
+      "name": "buffering",
+      "value": "缓冲中"
+    },
+    {
+      "name": "empty_playlist",
+      "value": "0 项"
+    },
+    {
+      "name": "label_item",
+      "value": "项"
+    },
+    {
+      "name": "label_items",
+      "value": "项"
+    },
+    {
+      "name": "muted_suffix",
+      "value": "（已静音）"
+    },
+    {
+      "name": "msg_no_file_selected",
+      "value": "未选择文件"
+    },
+    {
+      "name": "msg_bridge_unavailable",
+      "value": "桥接不可用"
+    },
+    {
+      "name": "msg_import_failed",
+      "value": "复制所选文件到应用沙箱失败"
+    },
+    {
+      "name": "msg_imported",
+      "value": "已导入文件到应用沙箱"
+    },
+    {
+      "name": "msg_action_failed",
+      "value": "操作失败"
+    },
+    {
+      "name": "msg_snapshot_failed",
+      "value": "获取快照失败"
+    },
+    {
+      "name": "msg_poll_failed",
+      "value": "事件轮询失败"
+    },
+    {
+      "name": "msg_sleep_quit",
+      "value": "定时停止：退出"
+    },
+    {
+      "name": "msg_sleep_suspend",
+      "value": "定时停止：挂起"
+    },
+    {
+      "name": "msg_sleep_lock",
+      "value": "定时停止：锁屏"
+    }
+  ]
+}

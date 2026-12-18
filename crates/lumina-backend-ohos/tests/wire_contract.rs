@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use lumina_backend_ohos::{
     AvPlayerBackend, AvPlayerEvent, AvPlayerEventKind, AvPlayerOp, AvPlayerOpKind, AvPlayerState,
+    BridgeAction,
 };
 use lumina_core::{
     AudioDeviceInfo, ChapterInfo, EofReason, MediaMetadata, MediaSource, MediaStats,
@@ -544,6 +545,21 @@ fn av_player_event_json_shapes_and_round_trips() {
         let parsed: AvPlayerEvent = serde_json::from_value(value).unwrap();
         assert_eq!(parsed, event);
     }
+}
+
+#[test]
+fn resize_viewport_action_json_round_trip() {
+    let action = BridgeAction::ResizeViewport {
+        width: 800,
+        height: 1280,
+    };
+    let value = serde_json::to_value(&action).unwrap();
+    assert_eq!(
+        value,
+        json!({"action": "resize_viewport", "width": 800, "height": 1280})
+    );
+    let parsed: BridgeAction = serde_json::from_value(value).unwrap();
+    assert_eq!(parsed, action);
 }
 
 #[test]

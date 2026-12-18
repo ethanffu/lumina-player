@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use lumina_backend_ohos::{
     AvPlayerBackend, AvPlayerEvent, AvPlayerEventKind, AvPlayerOpKind, BridgeAction, BridgeEvent,
-    BridgeSnapshot, execute_action, parse_av_player_event, parse_bridge_action,
+    BridgeSnapshot, MAX_VIEWPORT_DIMENSION, ViewportSize, execute_action, parse_av_player_event,
+    parse_bridge_action,
 };
 use lumina_core::{
     Config, ControllerEvent, HwDecMode, LibraryDb, MediaSource, OsdMessage, PlaybackBackend,
@@ -89,6 +90,13 @@ fn bridge_action_json_shapes_and_error_prefixes() {
             BridgeAction::SetAbLoop {
                 a: Some(1.0),
                 b: None,
+            },
+        ),
+        (
+            r#"{"action":"resize_viewport","width":1280,"height":720}"#,
+            BridgeAction::ResizeViewport {
+                width: 1280,
+                height: 720,
             },
         ),
     ];
@@ -347,4 +355,90 @@ fn execute_action_and_snapshot_projection_cover_core_state() {
         },
     );
     assert!(!ab_events.is_empty());
+}
+
+#[test]
+fn resize_viewport_action_updates_snapshot_and_clamps_dimensions() {
+    let backend = Arc::new(AvPlayerBackend::new());
+    let mut controller = controller(&backend);
+
+    let action = BridgeAction::ResizeViewport {
+        width: 1024,
+        height: 768,
+    };
+    let encoded = serde_json::to_value(&action).unwrap();
+    assert_eq!(
+        encoded,
+        json!({"action": "resize_viewport", "width": 1024, "height": 768})
+    );
+    assert_eq!(
+        serde_json::from_value::<BridgeAction>(encoded).unwrap(),
+        action
+    );
+
+    let events = execute_action(&mut controller, action);
+    assert!(events.is_empty());
+    assert!(backend.drain_ops().is_empty());
+    assert_eq!(
+        backend.viewport(),
+        ViewportSize {
+            width: 1024,
+            height: 768
+        }
+    );
+    let snapshot = BridgeSnapshot::project(
+        controller.snapshot(),
+        controller.playlist(),
+        backend.viewport(),
+    );
+    assert_eq!(
+        snapshot.viewport,
+        ViewportSize {
+            width: 1024,
+            height: 768
+        }
+    );
+    assert_eq!(
+        serde_json::to_value(&snapshot).unwrap()["viewport"],
+        json!({"width": 1024, "height": 768})
+    );
+
+    // Zero dimensions are ignored by the controller and keep the last size.
+    for (width, height) in [(0, 600), (800, 0), (0, 0)] {
+        let action = parse_bridge_action(&format!(
+            r#"{{"action":"resize_viewport","width":{width},"height":{height}}}"#
+        ))
+        .unwrap();
+        assert!(execute_action(&mut controller, action).is_empty());
+        assert_eq!(
+            backend.viewport(),
+            ViewportSize {
+                width: 1024,
+                height: 768
+            }
+        );
+    }
+
+    // Oversized dimensions clamp to the bridge ceiling.
+    let action =
+        parse_bridge_action(r#"{"action":"resize_viewport","width":999999,"height":4294967295}"#)
+            .unwrap();
+    assert!(execute_action(&mut controller, action).is_empty());
+    assert_eq!(
+        backend.viewport(),
+        ViewportSize {
+            width: MAX_VIEWPORT_DIMENSION,
+            height: MAX_VIEWPORT_DIMENSION
+        }
+    );
+
+    // Negative, fractional and string values fail action parsing cleanly.
+    for invalid in [
+        r#"{"action":"resize_viewport","width":-1,"height":720}"#,
+        r#"{"action":"resize_viewport","width":1280.5,"height":720}"#,
+        r#"{"action":"resize_viewport","width":"1280","height":720}"#,
+    ] {
+        let err = parse_bridge_action(invalid).unwrap_err();
+        assert!(err.starts_with("invalid_action:"), "{invalid}: {err}");
+    }
 }

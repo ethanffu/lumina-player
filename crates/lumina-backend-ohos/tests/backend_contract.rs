@@ -1109,6 +1109,33 @@ fn command_result_ok_and_error_policy() {
 }
 
 #[test]
+fn controller_resize_viewport_updates_backend_and_ignores_zero() {
+    let backend = Arc::new(AvPlayerBackend::new());
+    let mut controller = controller(&backend);
+    assert_eq!(backend.viewport(), ViewportSize::default());
+
+    controller.resize_viewport(834, 1194);
+    assert_eq!(
+        backend.viewport(),
+        ViewportSize {
+            width: 834,
+            height: 1194
+        }
+    );
+    assert!(backend.drain_ops().is_empty());
+
+    controller.resize_viewport(0, 600);
+    controller.resize_viewport(600, 0);
+    assert_eq!(
+        backend.viewport(),
+        ViewportSize {
+            width: 834,
+            height: 1194
+        }
+    );
+}
+
+#[test]
 fn no_is_panics_on_non_finite_or_extreme_command_values() {
     let backend = AvPlayerBackend::new();
     for command in [

@@ -8,6 +8,9 @@ import { AvPlayerHost } from '../avplayer/AvPlayerHost';
 
 const DOMAIN: number = 0x0000;
 const TAG: string = 'LuminaOhos';
+const WIDE_LAYOUT_MIN_WIDTH_VP: number = 720;
+const GRID_COLUMNS: number = 12;
+const VIDEO_ASPECT_RATIO: number = 16 / 9;
 
 interface BridgeFileDescriptor {
   fd: number;
@@ -28,6 +31,8 @@ interface BridgeAction {
   volume?: number;
   muted?: boolean;
   speed?: number;
+  width?: number;
+  height?: number;
 }
 
 interface BridgeEventPayload {
@@ -107,7 +112,10 @@ struct Index {
   private eventTimer: number = -1;
   private snapshotTimer: number = -1;
   private active: boolean = false;
+  private lastViewportWidth: number = 0;
+  private lastViewportHeight: number = 0;
 
+  @State isWideLayout: boolean = false;
   @State status: string = 'idle';
   @State statusLabel: string = 'Idle';
   @State title: string = 'No media';
@@ -149,6 +157,57 @@ struct Index {
       this.snapshotTimer = -1;
     }
     this.host.dispose();
+  }
+
+  private areaLengthToVp(value: Length): number {
+    let numeric: number = 0;
+    if (typeof value === 'number') {
+      numeric = value;
+    } else {
+      numeric = parseFloat(value.toString());
+    }
+    if (!Number.isFinite(numeric) || numeric < 0) {
+      return 0;
+    }
+    return Math.round(numeric);
+  }
+
+  private handleRootAreaChange(oldArea: Area, newArea: Area): void {
+    void oldArea;
+    const width: number = this.areaLengthToVp(newArea.width);
+    const height: number = this.areaLengthToVp(newArea.height);
+    if (width <= 0 || height <= 0) {
+      return;
+    }
+    const nextWide: boolean = width >= WIDE_LAYOUT_MIN_WIDTH_VP;
+    if (nextWide !== this.isWideLayout) {
+      this.isWideLayout = nextWide;
+    }
+    this.reportViewport(width, height);
+  }
+
+  private reportViewport(width: number, height: number): void {
+    const roundedWidth: number = Math.round(width);
+    const roundedHeight: number = Math.round(height);
+    if (roundedWidth <= 0 || roundedHeight <= 0) {
+      return;
+    }
+    if (roundedWidth === this.lastViewportWidth && roundedHeight === this.lastViewportHeight) {
+      return;
+    }
+    try {
+      const action: BridgeAction = {
+        action: 'resize_viewport',
+        width: roundedWidth,
+        height: roundedHeight
+      };
+      bridge.dispatch(JSON.stringify(action));
+      this.lastViewportWidth = roundedWidth;
+      this.lastViewportHeight = roundedHeight;
+    } catch (err) {
+      const e = err as BusinessError;
+      hilog.warn(DOMAIN, TAG, 'resize_viewport dispatch failed: %{public}s', e.message);
+    }
   }
 
   private getString(res: Resource, fallback: string): string {
@@ -532,11 +591,15 @@ struct Index {
     return sanitized;
   }
 
-  build() {
+  @Builder
+  primaryPane() {
     Column({ space: 8 }) {
       Text($r('app.string.heading'))
         .fontSize(20)
         .fontWeight(FontWeight.Bold)
+        .fontColor($r('app.color.primary_text'))
+        .maxLines(2)
+        .width('100%')
 
       XComponent({
         id: 'luminaVideoSurface',
@@ -544,45 +607,86 @@ struct Index {
         controller: this.surfaceController
       })
         .width('100%')
-        .height('34%')
-        .backgroundColor('#000000')
+        .aspectRatio(VIDEO_ASPECT_RATIO)
+        .backgroundColor($r('app.color.video_background'))
         .onLoad(() => {
           const surfaceId: string = this.surfaceController.getXComponentSurfaceId();
           if (surfaceId.length > 0) {
             this.host.setSurface(surfaceId);
           }
         })
+    }
+    .width('100%')
+  }
 
+  @Builder
+  secondaryPane() {
+    Column({ space: 8 }) {
       Row({ space: 8 }) {
-        Text($r('app.string.label_title')).fontSize(14).fontWeight(FontWeight.Medium)
-        Text(this.title).fontSize(14).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+        Text($r('app.string.label_title'))
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.primary_text'))
+        Text(this.title)
+          .fontSize(14)
+          .fontColor($r('app.color.primary_text'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
       }.width('100%')
 
       Row({ space: 8 }) {
-        Text($r('app.string.label_status')).fontSize(14).fontWeight(FontWeight.Medium)
-        Text(this.statusLabel).fontSize(14)
+        Text($r('app.string.label_status'))
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.primary_text'))
+        Text(this.statusLabel)
+          .fontSize(14)
+          .fontColor($r('app.color.primary_text'))
         if (this.bufferingText.length > 0) {
-          Text(this.bufferingText).fontSize(14).fontColor('#B45309')
+          Text(this.bufferingText)
+            .fontSize(14)
+            .fontColor($r('app.color.warning_text'))
         }
       }.width('100%')
 
       Row({ space: 8 }) {
-        Text($r('app.string.label_position')).fontSize(14).fontWeight(FontWeight.Medium)
-        Text(this.positionText).fontSize(14)
+        Text($r('app.string.label_position'))
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.primary_text'))
+        Text(this.positionText)
+          .fontSize(14)
+          .fontColor($r('app.color.primary_text'))
       }.width('100%')
 
       Row({ space: 12 }) {
         Row({ space: 4 }) {
-          Text($r('app.string.label_volume')).fontSize(14).fontWeight(FontWeight.Medium)
-          Text(this.volumeText).fontSize(14)
+          Text($r('app.string.label_volume'))
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.primary_text'))
+          Text(this.volumeText)
+            .fontSize(14)
+            .fontColor($r('app.color.primary_text'))
         }
         Row({ space: 4 }) {
-          Text($r('app.string.label_speed')).fontSize(14).fontWeight(FontWeight.Medium)
-          Text(this.speedText).fontSize(14)
+          Text($r('app.string.label_speed'))
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.primary_text'))
+          Text(this.speedText)
+            .fontSize(14)
+            .fontColor($r('app.color.primary_text'))
         }
         Row({ space: 4 }) {
-          Text($r('app.string.label_playlist')).fontSize(14).fontWeight(FontWeight.Medium)
-          Text(this.playlistText).fontSize(14)
+          Text($r('app.string.label_playlist'))
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.primary_text'))
+          Text(this.playlistText)
+            .fontSize(14)
+            .fontColor($r('app.color.primary_text'))
         }
       }.width('100%')
 
@@ -626,19 +730,51 @@ struct Index {
       }.width('100%')
 
       Row({ space: 8 }) {
-        Text($r('app.string.label_message')).fontSize(13).fontWeight(FontWeight.Medium)
-        Text(this.message).fontSize(13).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+        Text($r('app.string.label_message'))
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.primary_text'))
+        Text(this.message)
+          .fontSize(13)
+          .fontColor($r('app.color.primary_text'))
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
       }.width('100%')
 
       Text(this.bridgeInfo)
         .fontSize(11)
-        .fontColor('#6B7280')
+        .fontColor($r('app.color.secondary_text'))
         .maxLines(2)
         .width('100%')
     }
     .width('100%')
+  }
+
+  build() {
+    Scroll() {
+      GridRow({
+        columns: GRID_COLUMNS,
+        gutter: 12
+      }) {
+        GridCol({ span: this.isWideLayout ? 7 : 12 }) {
+          this.primaryPane()
+        }
+
+        GridCol({ span: this.isWideLayout ? 5 : 12 }) {
+          this.secondaryPane()
+        }
+      }
+      .width('100%')
+    }
+    .width('100%')
     .height('100%')
     .padding(12)
-    .backgroundColor('#F8FAFC')
+    .scrollBar(BarState.Auto)
+    .backgroundColor($r('app.color.page_background'))
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+    .onAreaChange((oldValue: Area, newValue: Area) => {
+      this.handleRootAreaChange(oldValue, newValue);
+    })
   }
 }

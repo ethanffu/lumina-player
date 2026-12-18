@@ -13,26 +13,65 @@ use serde::{Deserialize, Serialize};
 
 use crate::avplayer::{AvPlayerEvent, ViewportSize};
 
+/// Upper bound applied to viewport dimensions accepted by the bridge action.
+///
+/// ArkTS reports logical window/surface sizes (in vp) via `resize_viewport`;
+/// dimensions above this bound are clamped so malformed or extreme values
+/// cannot overflow downstream UI/state calculations.
+pub const MAX_VIEWPORT_DIMENSION: u32 = 16_384;
+
+fn clamp_viewport_dimension(value: u32) -> u32 {
+    value.min(MAX_VIEWPORT_DIMENSION)
+}
+
 /// High-level action accepted by the bridge `dispatch` entry point.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum BridgeAction {
-    OpenSource { source: MediaSource },
-    OpenSources { sources: Vec<MediaSource> },
-    EnqueueSources { sources: Vec<MediaSource> },
+    OpenSource {
+        source: MediaSource,
+    },
+    OpenSources {
+        sources: Vec<MediaSource>,
+    },
+    EnqueueSources {
+        sources: Vec<MediaSource>,
+    },
     Play,
     Pause,
     TogglePause,
     Stop,
-    SeekAbsolute { seconds: f64 },
-    SeekRelative { delta_secs: f64 },
-    SetVolume { volume: f64 },
-    SetMuted { muted: bool },
-    SetSpeed { speed: f64 },
+    SeekAbsolute {
+        seconds: f64,
+    },
+    SeekRelative {
+        delta_secs: f64,
+    },
+    SetVolume {
+        volume: f64,
+    },
+    SetMuted {
+        muted: bool,
+    },
+    SetSpeed {
+        speed: f64,
+    },
     NextTrack,
     PreviousTrack,
-    SetHwdec { mode: HwDecMode },
-    SetAbLoop { a: Option<f64>, b: Option<f64> },
+    SetHwdec {
+        mode: HwDecMode,
+    },
+    SetAbLoop {
+        a: Option<f64>,
+        b: Option<f64>,
+    },
+    /// Report the logical window/surface size (vp) to the playback backend.
+    /// Zero dimensions are ignored by the controller; dimensions above
+    /// [`MAX_VIEWPORT_DIMENSION`] are clamped before dispatch.
+    ResizeViewport {
+        width: u32,
+        height: u32,
+    },
 }
 
 /// Parse a `dispatch` action JSON payload with stable NAPI error prefixes.
@@ -70,6 +109,13 @@ pub fn execute_action(
         BridgeAction::PreviousTrack => controller.previous_track(),
         BridgeAction::SetHwdec { mode } => controller.set_hwdec(mode),
         BridgeAction::SetAbLoop { a, b } => controller.set_ab_loop(a, b),
+        BridgeAction::ResizeViewport { width, height } => {
+            controller.resize_viewport(
+                clamp_viewport_dimension(width),
+                clamp_viewport_dimension(height),
+            );
+            Vec::new()
+        }
     }
 }
 

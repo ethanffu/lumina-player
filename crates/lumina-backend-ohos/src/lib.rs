@@ -26,5 +26,6 @@ pub use avplayer::{
 pub use backend::AvPlayerBackend;
 pub use bridge::{
     BridgeAction, BridgeEvent, BridgeEventsResponse, BridgePlaylist, BridgePlaylistItem,
-    BridgeSnapshot, execute_action, parse_av_player_event, parse_bridge_action,
+    BridgeSnapshot, MAX_VIEWPORT_DIMENSION, execute_action, parse_av_player_event,
+    parse_bridge_action,
 };
