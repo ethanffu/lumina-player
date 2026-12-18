@@ -55,6 +55,19 @@ fn headless_engine_config(config: &Config) -> EngineConfig {
     engine_config
 }
 
+fn ffmpeg_has_encoder(encoder: &str) -> bool {
+    ffmpeg_command()
+        .args(["-hide_banner", "-encoders"])
+        .output()
+        .map(|out| {
+            out.status.success()
+                && String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .any(|line| line.split_whitespace().nth(1) == Some(encoder))
+        })
+        .unwrap_or(false)
+}
+
 fn ffmpeg_available() -> bool {
     let version_ok = ffmpeg_command()
         .arg("-version")
@@ -66,16 +79,7 @@ fn ffmpeg_available() -> bool {
     }
     // The tests encode fixtures with libx264; distro builds such as Fedora's
     // ffmpeg-free omit it, so skip cleanly instead of failing fixture creation.
-    ffmpeg_command()
-        .args(["-hide_banner", "-encoders"])
-        .output()
-        .map(|out| {
-            out.status.success()
-                && String::from_utf8_lossy(&out.stdout)
-                    .lines()
-                    .any(|line| line.split_whitespace().nth(1) == Some("libx264"))
-        })
-        .unwrap_or(false)
+    ffmpeg_has_encoder("libx264")
 }
 
 fn generate_test_video(path: &Path) {
@@ -1709,7 +1713,9 @@ fn thumbnail_service_renders_caches_and_shuts_down() {
     assert!(service.request(&source, 0.0, 3.0).is_none());
 }
 
-#[cfg(unix)]
+// macOS ffmpeg rejects non-UTF-8 filenames with "Illegal byte sequence", and
+// Windows paths are UTF-16, so this test only applies to Linux desktop.
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 #[test]
 fn non_utf8_local_path_plays_and_renders_thumbnail() {
     use std::ffi::OsString;
@@ -2546,6 +2552,7 @@ fn clip_export_runs_on_generated_media_and_honors_cancellation() {
     let video = dir.path().join("export_source.mp4");
     generate_test_video(&video);
     let ffmpeg = detect_ffmpeg_binary(None).expect("ffmpeg binary");
+    let has_libwebp = ffmpeg_has_encoder("libwebp");
 
     for format in [
         ExportFormat::CopyVideo,
@@ -2554,6 +2561,10 @@ fn clip_export_runs_on_generated_media_and_honors_cancellation() {
         ExportFormat::Gif,
         ExportFormat::WebP,
     ] {
+        if format == ExportFormat::WebP && !has_libwebp {
+            eprintln!("skipping WebP export: ffmpeg lacks libwebp encoder");
+            continue;
+        }
         let output = dir.path().join(format!("clip.{}", format.extension()));
         let request = ExportRequest {
             input: video.clone(),

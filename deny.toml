@@ -1,0 +1,24 @@
+# cargo-deny configuration for Lumina Player.
+# Scope approved by the owner: advisories, bans, and sources only.
+# License checks are intentionally excluded for now.
+
+[advisories]
+version = 2
+# Warnings do not fail the gate; yanked crates are surfaced in logs only.
+yanked = "warn"
+# In cargo-deny 0.22 these are scope selectors, not severity levels:
+# only advisories affecting direct workspace dependencies fail the check.
+unmaintained = "workspace"
+unsound = "workspace"
+ignore = []
+
+[bans]
+multiple-versions = "warn"
+wildcards = "warn"
+highlight = "all"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

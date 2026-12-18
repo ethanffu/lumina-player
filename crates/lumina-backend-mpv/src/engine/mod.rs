@@ -844,7 +844,7 @@ fn subtitle_font_cache() -> &'static Mutex<HashMap<String, String>> {
 /// so subtitles render reliably. Results are cached per preferred font so
 /// live style updates do not fork fontconfig probes repeatedly.
 pub fn detect_subtitle_font(preferred: &str) -> String {
-    if !cfg!(target_os = "linux") {
+    if !cfg!(all(target_os = "linux", not(target_env = "ohos"))) {
         return preferred.trim().to_string();
     }
     let key = preferred.to_string();
