@@ -1,0 +1,27 @@
+# Gradle / Android build outputs
+.gradle/
+.kotlin/
+build/
+**/build/
+local.properties
+*.iml
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Generated Rust JNI libraries (built by cargo-ndk from lumina-android-bridge)
+app/src/main/jniLibs/
+**/jniLibs/*.so
+
+# Packaged artifacts
+*.apk
+*.aab
+
+# Signing material and secrets — never commit
+*.jks
+*.keystore
+keystore.properties
+signing.properties
+*.p12
+*.pfx

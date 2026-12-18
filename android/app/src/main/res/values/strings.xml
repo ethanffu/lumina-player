@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Lumina Player</string>
+    <string name="skeleton_placeholder">Android P0 skeleton: playback wiring is not implemented yet.</string>
+</resources>
