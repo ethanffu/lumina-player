@@ -10,6 +10,7 @@
 //! public [`MpvBackend`] handle only sends commands through a channel and
 //! receives [`PlaybackEvent`]s / frame notifications through broadcast hubs.
 
+pub mod capabilities;
 mod commands;
 mod events;
 mod filters;
@@ -43,6 +44,13 @@ use crate::frame::FrameExchange;
 use crate::renderer_egl::EglRenderer;
 use crate::renderer_sw::SwRenderer;
 
+pub use capabilities::{
+    CapabilityContractError, CapabilityDeclaration, CapabilityGroup, CapabilityReport,
+    CapabilityStatus, CommandDegrade, ContractFeature, DegradePolicy, EngineCapability,
+    FEATURE_CONTRACTS, FeatureContract, OwnerExemption, ParityTier, UnavailabilityReason,
+    command_warn_key, contract_entry, degrade_for_command, degrade_policy_for_feature,
+    exemption_for_feature,
+};
 use commands::handle_command;
 use events::{
     ParsedMetadata, drain_mpv_events, get_flag_property, publish_stats, refresh_audio_devices,
@@ -326,6 +334,17 @@ impl MpvBackend {
         self.renderer_kind
     }
 
+    /// Canonical P2/P3 capability report for the libmpv desktop reference.
+    ///
+    /// libmpv supports every feature in [`FEATURE_CONTRACTS`], including the
+    /// desktop implementations of features that are owner-approved mobile
+    /// exemptions. Other backends construct their own [`CapabilityReport`]
+    /// from their actual feature declarations instead of keying behavior on a
+    /// platform name.
+    pub fn contract_capability_report() -> CapabilityReport {
+        CapabilityReport::full_supported()
+    }
+
     /// Subscribe to [`PlaybackEvent`]s (same as the trait method).
     #[allow(clippy::should_implement_trait)]
     pub fn subscribe_events(&self) -> Receiver<PlaybackEvent> {
@@ -387,6 +406,10 @@ impl PlaybackBackend for MpvBackend {
 
     fn hwdec_capabilities(&self) -> HwDecCapabilities {
         platform_hwdec_capabilities()
+    }
+
+    fn capabilities(&self) -> lumina_core::PlaybackCapabilities {
+        lumina_core::PlaybackCapabilities::desktop_full(self.hwdec_capabilities())
     }
 }
 
