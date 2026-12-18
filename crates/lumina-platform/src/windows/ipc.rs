@@ -600,30 +600,32 @@ fn connect_client(pipe_name_wide: &[u16]) -> Result<OwnedHandle, IpcError> {
                     let ok = unsafe { WaitNamedPipeW(pipe_name_wide.as_ptr(), wait_ms) };
                     if ok == 0 {
                         let wait_err = last_os_error();
-                        return Err(match ipc_logic::classify_connect_error(
-                            wait_err.raw_os_error(),
-                        ) {
-                            ipc_logic::ConnectDisposition::NotRunning => IpcError::NotRunning,
-                            ipc_logic::ConnectDisposition::RetryBusy => IpcError::Io(io::Error::new(
-                                io::ErrorKind::TimedOut,
-                                "timed out waiting for the Lumina Player IPC pipe",
-                            )),
-                            ipc_logic::ConnectDisposition::Io => {
-                                if matches!(
-                                    wait_err.raw_os_error(),
-                                    Some(code)
-                                        if code == ERROR_SEM_TIMEOUT as i32
-                                            || code == ERROR_TIMEOUT as i32
-                                ) {
+                        return Err(
+                            match ipc_logic::classify_connect_error(wait_err.raw_os_error()) {
+                                ipc_logic::ConnectDisposition::NotRunning => IpcError::NotRunning,
+                                ipc_logic::ConnectDisposition::RetryBusy => {
                                     IpcError::Io(io::Error::new(
                                         io::ErrorKind::TimedOut,
                                         "timed out waiting for the Lumina Player IPC pipe",
                                     ))
-                                } else {
-                                    IpcError::Io(wait_err)
                                 }
-                            }
-                        });
+                                ipc_logic::ConnectDisposition::Io => {
+                                    if matches!(
+                                        wait_err.raw_os_error(),
+                                        Some(code)
+                                            if code == ERROR_SEM_TIMEOUT as i32
+                                                || code == ERROR_TIMEOUT as i32
+                                    ) {
+                                        IpcError::Io(io::Error::new(
+                                            io::ErrorKind::TimedOut,
+                                            "timed out waiting for the Lumina Player IPC pipe",
+                                        ))
+                                    } else {
+                                        IpcError::Io(wait_err)
+                                    }
+                                }
+                            },
+                        );
                     }
                 }
             },
@@ -860,12 +862,7 @@ fn try_admit_client(active: &AtomicUsize) -> bool {
         if count >= ipc_logic::MAX_CONCURRENT_CLIENTS {
             return false;
         }
-        match active.compare_exchange_weak(
-            count,
-            count + 1,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        ) {
+        match active.compare_exchange_weak(count, count + 1, Ordering::AcqRel, Ordering::Acquire) {
             Ok(_) => return true,
             Err(actual) => count = actual,
         }
@@ -992,8 +989,9 @@ impl IpcServer {
         handler: Option<RequestHandler>,
     ) -> Result<Self, IpcError> {
         let pipe_name = pipe_name.as_ref();
-        ipc_logic::validate_pipe_path(pipe_name)
-            .map_err(|message| IpcError::Io(io::Error::new(io::ErrorKind::InvalidInput, message)))?;
+        ipc_logic::validate_pipe_path(pipe_name).map_err(|message| {
+            IpcError::Io(io::Error::new(io::ErrorKind::InvalidInput, message))
+        })?;
         let sid = current_user_sid_string();
         let first = create_first_instance(pipe_name, sid.as_deref())?;
         let stop = StopEvent::new().map_err(IpcError::Io)?;
