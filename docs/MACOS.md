@@ -1,9 +1,11 @@
 # macOS platform plan
 
 Status: current macOS status/verification refresh (2026-12-18, `main`
-`4143662`; the PR #71 packaging/release skeleton is merged and Item 116 adds
+`d7af6df`; the PR #71 packaging/release skeleton is merged, Item 116 added
 the P1 acceptance matrix/manual runbook, the resolved lowercase macOS bundle
-identifier and local static/documentation consistency checks. Verify with
+identifier and local static/documentation consistency checks, and Item 127
+adds the P2 acceptance matrix/manual runbook, static P2 marker checks and
+pure Now Playing edge-case tests. Verify with
 `git fetch origin && git log --oneline -1 origin/main` in case `main` has
 advanced since this refresh).
 
@@ -31,26 +33,32 @@ The macOS platform foundation is merged on `main`:
 - PR #71 (`10bbbdb`) — macOS packaging and unsigned release skeleton
   (`packaging/macos/**`, `docs/MACOS.md`, `.github/workflows/release-macos.yml`
   from `3ee8474`).
-- Latest `main` head verified for this refresh: `4143662` (PR #88 merge); the
-  `Cross-platform compile` run for that push passed all jobs (Windows compile,
-  macOS compile check + headless SW tests, iOS simulator build, Windows platform
-  tests).
+- Latest `main` head verified for this refresh: `d7af6df` (PR #104 merge). At
+  refresh time `CI`, `Quality gates` and `OHOS compile` had passed for
+  `d7af6df`; its `Cross-platform compile` run was still in progress, while the
+  immediately preceding `61864be` (PR #103 merge) run passed all jobs (Windows
+  compile, macOS compile check + headless SW tests, iOS simulator build,
+  Windows platform tests).
 
 Implemented on `main` today: Now Playing and media keys, idle inhibition,
 always-on-top, Finder/GPUI open-URL/reopen routing, Unix socket IPC, the
 VideoToolbox hwdec contract and UI capability filtering, the macOS CI compile +
 headless SW test jobs, the unsigned packaging/DMG/cask skeleton and the P1
 acceptance matrix/manual runbook with bundle-id/documentation consistency
-checks. Still not implemented or deferred: menu bar `NSStatusItem`, macOS
-notifications, native suspend/lock-screen actions, a macOS GPU renderer (SW +
-VideoToolbox-copy is the shipping baseline), and any signed/notarized release
-artifact or release-enabled workflow (only the manually dispatched unsigned
-skeleton exists). Interactive macOS runtime behavior (GUI/GPU/Metal,
-VideoToolbox hardware decode, media keys, Apple Events/LaunchServices,
-playback/track/fullscreen/settings/playlist manual flows, signing/Gatekeeper)
-remains **unverified** because the owner has no Mac available; macOS CI
-verifies compilation and headless SW tests only and does not validate
-GUI/GPU/Metal/VideoToolbox hardware behavior.
+checks. The Item 127 P2 audit also records the implemented shared subtitle,
+library, history/playlist, theme/i18n and Mini Player flows plus the
+macOS-owned Now Playing/media-key session and static P2 markers (see the P2
+matrix/runbook below; runtime remains unverified). Still not implemented or
+deferred: menu bar `NSStatusItem`, macOS notifications, native suspend/lock-
+screen actions, a macOS GPU renderer (SW + VideoToolbox-copy is the shipping
+baseline), and any signed/notarized release artifact or release-enabled
+workflow (only the manually dispatched unsigned skeleton exists). Interactive
+macOS runtime behavior (GUI/GPU/Metal, VideoToolbox hardware decode, P1/P2
+manual flows including media keys, Apple Events/LaunchServices,
+playback/track/fullscreen/settings/playlist/subtitle/library/theme/i18n/Mini
+Player flows, signing/Gatekeeper) remains **unverified** because the owner has
+no Mac available; macOS CI verifies compilation and headless SW tests only and
+does not validate GUI/GPU/Metal/VideoToolbox hardware behavior.
 
 Related paths:
 
@@ -81,7 +89,20 @@ Related paths:
 - `docs/OWNERSHIP.md` — Tiller-owned macOS paths and Compass-owned shared paths.
 - `docs/ARCHITECTURE.md` — cross-platform roadmap and frame/ownership invariants.
 
-## Current state (2026-12-18, main 4143662; Item 116 P1 acceptance refresh)
+## Current state (2026-12-18, main d7af6df; Item 127 P2 acceptance refresh)
+
+- **P2 acceptance status (Item 127).** The six P2 areas audited against
+  `main` `d7af6df` are implemented primarily in shared cross-platform code
+  (`lumina-core`/`lumina-ui`/`lumina-backend-mpv`) plus the macOS-owned Now
+  Playing/media-key adapters in `crates/lumina-platform/src/macos/**` and the
+  macOS Mini Player always-on-top delegation. The P2 acceptance matrix and
+  manual runbook below list concrete code references, automated/static
+  coverage and known gaps for subtitles, library, history/playlists,
+  theme/i18n, Mini Player and Now Playing/media keys. All P2 runtime results
+  remain **UNVERIFIED** on real Mac hardware; notably `Language::System` only
+  reads POSIX locale env vars, `library_auto_watch` is a no-op on macOS, Mini
+  Player pin/fullscreen/restore behavior is unverified, and Control
+  Center/media-key behavior is unverified.
 
 - **macOS platform backend is wired.** `crates/lumina-platform/src/lib.rs`
   declares `#[cfg(any(target_os = "macos", test))] pub mod macos;` so the pure
@@ -192,9 +213,11 @@ Related paths:
     `cargo test -p lumina-platform --locked` and
     `cargo test -p lumina-backend-mpv --locked` (PR #32, merge `6b12114`);
   - `Windows platform tests` (`cargo test -p lumina-platform --tests --locked`).
-  At `4143662` the latest `main` `Cross-platform compile` run passed all jobs,
-  including the macOS compile check and headless SW test step (the earlier
-  `16b31c2` refresh also recorded a passing run). CI does **not** run
+  At `61864be` the preceding `main` `Cross-platform compile` run passed all jobs,
+  including the macOS compile check and `Cargo test headless (macOS)` step (the
+  earlier `16b31c2` refresh also recorded a passing run); at `d7af6df`
+  (PR #104) `CI`, `Quality gates` and `OHOS compile` passed and
+  `Cross-platform compile` was still in progress at refresh time. CI does **not** run
   `lumina-app` tests or packaging/DMG/bundle smoke on macOS, and it does not
   validate GPU/Metal/VideoToolbox hardware behavior, GUI or Apple Event
   runtime behavior. (The earlier `e9a98bd` macOS run failed one headless SW
@@ -359,13 +382,18 @@ below describe the merged implementation and the remaining planned pieces.
   the draft). LaunchServices routing of a second Finder/`open` launch to the
   existing instance and reopen/dock-click behavior remain unverified on real
   macOS.
-- P1-1 audit note (Item 116): because `PlatformCommand::OpenPaths` currently
-  always calls `Controller::open_sources`, Finder/CLI opens of `Info.plist`
-  Playlist/Subtitle document types are not dispatched to `import_m3u_file` or
-  `add_external_subtitle`; only the sidebar import/open dialogs and drag-drop
-  route those files. The acceptance runbook records the current behavior as a
-  known gap; wiring playlist/subtitle open routing would need a shared
-  `lumina-ui`/`lumina-app` change via Helm/Compass.
+- P1-1 audit note refreshed for current `main` (`d7af6df`; supersedes the Item
+  116 note): `crates/lumina-ui/src/player/pump.rs` now classifies
+  `PlatformCommand::OpenPaths` inputs in `route_open_paths` and routes
+  `.m3u`/`.m3u8` files to `import_m3u_file` (first playlist open behaves like
+  open, later/enqueued playlists append), standalone subtitles to
+  `add_external_subtitle` when media is active (otherwise the
+  open-media-before-subtitles OSD hint), and danmaku/lyrics to their loaders;
+  mixed media+subtitle opens defer subtitle attachment until the media loads.
+  Unit tests live in `pump.rs` (`open_paths_routes_m3u_playlists...`,
+  `open_paths_attaches_standalone_subtitles...`,
+  `open_paths_mixed_media_and_subtitle...`). LaunchServices/Finder runtime
+  behavior in a real app bundle still needs manual verification.
 
 ### Notifications — deferred
 
@@ -431,7 +459,7 @@ below describe the merged implementation and the remaining planned pieces.
   Homebrew `mpv` and `ffmpeg` are installed and `LIBRARY_PATH` /
   `DYLD_FALLBACK_LIBRARY_PATH` point at `$HOMEBREW_PREFIX/lib` for the
   headless SW tests; the compile check and that test step passed on `main` at
-  `4143662`. For development/CI, Homebrew mpv is the approved convenience
+  `61864be`. For development/CI, Homebrew mpv is the approved convenience
   path; for release, owner-approved distribution bundles a pinned libmpv plus
   non-system codec dylibs in `Contents/Frameworks` with install_name/rpath
   rewrite, signing and LGPL/GPL notices (see Packaging plan). Exact release
@@ -541,14 +569,14 @@ Key decisions in the template:
   system default handler from QuickTime/mpv). Extensions mirror
   `crates/lumina-core/src/playlist.rs` exactly; Video/Audio also declare
   `LSItemContentTypes` `public.movie`/`public.audio`. The subtitle group is
-  included because core discovers external subtitles, though its runtime
-  open-as-media behavior still needs testing; revisit roles/ranks after real
-  LaunchServices testing. Known P1-1 gap: `PlatformCommand::OpenPaths` currently
-  routes every open input through `Controller::open_sources`, so a Finder/CLI
-  open of an `.m3u`/`.m3u8` playlist or standalone subtitle file is not routed
-  to `import_m3u_file`/`add_external_subtitle`; those document types work only
-  through the sidebar import/open dialogs and drag-and-drop. See the P1
-  acceptance matrix/runbook for the manual check and follow-up request.
+  included because core discovers external subtitles. On current `main`
+  (`d7af6df`) `PlatformCommand::OpenPaths` is classified by `route_open_paths`
+  in `crates/lumina-ui/src/player/pump.rs`: `.m3u`/`.m3u8` opens go to
+  `import_m3u_file`, standalone subtitles attach via `add_external_subtitle`
+  when media is already active (otherwise the open-media-before-subtitles OSD
+  hint), and mixed media+subtitle opens defer attachment until the media
+  loads. Screen the actual Finder/LaunchServices behavior and roles/ranks on a
+  real Mac; see the P1/P2 acceptance matrices and runbooks.
 - `NSAppleEventsUsageDescription` is intentionally **omitted**: receiving open
   document Apple Events from Finder/LaunchServices does not require it; it is
   only needed if the app sends Apple Events to other applications. Add it
@@ -776,15 +804,19 @@ current status is:
 
 | Level | Scope | How | Current status |
 | :--- | :--- | :--- | :--- |
-| (a) Linux static/parse checks | `packaging/macos/validate-static.sh`: `bash -n` on scripts; plists parsed via `python3`/`plistlib` with key/type assertions (and `plutil -lint` on macOS); document-type extensions checked against `crates/lumina-core/src/playlist.rs`; lowercase macOS bundle id checked in `Info.plist`/cask zap paths/`build-app.sh` and recorded in `docs/MACOS.md`/`packaging/macos/README.md`; P1 acceptance matrix/runbook markers, all six `P1-1`..`P1-6` rows/sections with expected-result/evidence fields checked; cask template render/SHA checks; `release-macos.yml` action full-SHA/no-secrets/reference checks and YAML parse when PyYAML available; `build-app.sh` dummy assembly with rendered Info.plist assertions; pure-Rust macOS decision-module unit tests (`cargo test -p lumina-platform --locked`) via `#[cfg(any(target_os = "macos", test))]` | `packaging/macos/validate-static.sh` (documented in `packaging/macos/README.md`); release workflow also calls it; pure module tests run on Linux/Windows | **Verified on Linux** for the packaging skeleton, unsigned workflow static checks (Item 104/PR #71), bundle-id/P1 documentation checks (Item 116) and pure macOS modules (see PR #17/#20/#23 validation evidence); Ruby is absent locally so rendered cask Ruby syntax is unverified; `shellcheck`/`plutil`/`lipo`/`hdiutil` are unavailable on Linux |
-| (b) GitHub macOS CI compile/unit/headless-SW | `cargo check/test` on macOS runner, including headless software-renderer playback tests for `lumina-platform` and `lumina-backend-mpv`; `.github/workflows/release-macos.yml` is a manual `workflow_dispatch` unsigned packaging skeleton (not yet dispatched); no `lumina-app` tests or shared-workflow packaging smoke | `.github/workflows/cross-platform.yml` macOS job on `macos-15` (PR #14, extended by PR #32 `6b12114`): `cargo check --workspace --all-targets --locked`; Homebrew `mpv`/`ffmpeg`; `LUMINA_RENDERER=sw` + `LIBRARY_PATH`/`DYLD_FALLBACK_LIBRARY_PATH=$HOMEBREW_PREFIX/lib` running `cargo test -p lumina-platform --locked` and `cargo test -p lumina-backend-mpv --locked`. `.github/workflows/release-macos.yml` (Item 104/PR #71) statically validates packaging metadata then builds/uploads unsigned `.app` zip + DMG artifacts on `macos-15`; no secrets/signing/release publication | **Verified on macOS CI** (recorded at `main` `4143662`, `Cross-platform compile` run on 2026-12-18): the macOS compile check and headless SW test step passed; re-check the current head run. `lumina-app` tests, `build-app.sh`/`build-dmg.sh` smoke on macOS and GPU/Metal/VideoToolbox hardware behavior remain unverified on CI (`build-dmg.sh`/`sign-and-notarize.sh` were only syntax/help/refusal-checked on Linux). The unsigned `release-macos.yml` skeleton has not been dispatched on a macOS runner, so its packaging/DMG/artifact steps are unverified. The earlier `e9a98bd` run failed one headless rotation test; watch for flakiness. |
-| (c) Owner manual checklist on real Mac | P1-1..P1-6 acceptance runbook (open file/URL, playback controls, audio/subtitle track selection, settings persistence, fullscreen, playlist), GUI launch, SW rendering, menu bar Show/Hide/play/next/prev/quit (planned), Now Playing and media keys, idle inhibition, always-on-top, Apple Event file open/single instance/LaunchServices, CLI IPC forwarding, notifications decision, power actions, VideoToolbox decode, deferred CGL/PBO or zero-copy GPU rendering, and Gatekeeper launch of the notarized DMG | Owner hardware checklist and P1 acceptance runbook (see [P1 manual verification runbook](#p1-manual-verification-runbook-owner-mac-unverified) and [macOS verification checklist](#macos-verification-checklist) below) | **Unverified/deferred**: owner has no Mac hardware and signing credentials are held by the owner; all runtime checks await a Mac |
+| (a) Linux static/parse checks | `packaging/macos/validate-static.sh`: `bash -n` on scripts; plists parsed via `python3`/`plistlib` with key/type assertions (and `plutil -lint` on macOS); document-type extensions checked against `crates/lumina-core/src/playlist.rs`; lowercase macOS bundle id checked in `Info.plist`/cask zap paths/`build-app.sh` and recorded in `docs/MACOS.md`/`packaging/macos/README.md`; P1/P2 acceptance matrix/runbook markers, all six `P1-1`..`P1-6` and `P2-1`..`P2-6` rows/sections with expected-result/evidence fields and P2 UNVERIFIED markers checked; cask template render/SHA checks; `release-macos.yml` action full-SHA/no-secrets/reference checks and YAML parse when PyYAML available; `build-app.sh` dummy assembly with rendered Info.plist assertions; pure-Rust macOS decision-module unit tests (`cargo test -p lumina-platform --locked`) via `#[cfg(any(target_os = "macos", test))]`, including P2 Now Playing publisher edge cases | `packaging/macos/validate-static.sh` (documented in `packaging/macos/README.md`); release workflow also calls it; pure module tests run on Linux/Windows | **Verified on Linux** for the packaging skeleton, unsigned workflow static checks (Item 104/PR #71), bundle-id/P1/P2 documentation checks (Item 116/127) and pure macOS modules (see PR #17/#20/#23 validation evidence and Item 127 local results); Ruby is absent locally so rendered cask Ruby syntax is unverified; `shellcheck`/`plutil`/`lipo`/`hdiutil` are unavailable on Linux |
+| (b) GitHub macOS CI compile/unit/headless-SW | `cargo check/test` on macOS runner, including headless software-renderer playback tests for `lumina-platform` and `lumina-backend-mpv` plus macOS-target native adapter unit tests (`now_playing_native` dispatch/track-slot, idle/always-on-top); `.github/workflows/release-macos.yml` is a manual `workflow_dispatch` unsigned packaging skeleton (not yet dispatched); no `lumina-app` tests or shared-workflow packaging smoke | `.github/workflows/cross-platform.yml` macOS job on `macos-15` (PR #14, extended by PR #32 `6b12114`): `cargo check --workspace --all-targets --locked`; Homebrew `mpv`/`ffmpeg`; `LUMINA_RENDERER=sw` + `LIBRARY_PATH`/`DYLD_FALLBACK_LIBRARY_PATH=$HOMEBREW_PREFIX/lib` running `cargo test -p lumina-platform --locked` and `cargo test -p lumina-backend-mpv --locked`. `.github/workflows/release-macos.yml` (Item 104/PR #71) statically validates packaging metadata then builds/uploads unsigned `.app` zip + DMG artifacts on `macos-15`; no secrets/signing/release publication | **Verified on macOS CI** (recorded at `main` `61864be`, `Cross-platform compile` run 50293649574 on 2026-12-18): the macOS compile check job passed including `Cargo test headless (macOS)`; `CI`, `Quality gates` and `OHOS compile` also passed for that push. At `d7af6df` (PR #104) `CI`, `Quality gates` and `OHOS compile` passed; its `Cross-platform compile` run was still in progress at refresh time (re-check the current head run). `lumina-app` tests, `build-app.sh`/`build-dmg.sh` smoke on macOS and GPU/Metal/VideoToolbox hardware behavior remain unverified on CI (`build-dmg.sh`/`sign-and-notarize.sh` were only syntax/help/refusal-checked on Linux). The unsigned `release-macos.yml` skeleton has not been dispatched on a macOS runner, so its packaging/DMG/artifact steps are unverified. Watch the headless suite for historical rotation-test flakiness (`e9a98bd`). |
+| (c) Owner manual checklist on real Mac | P1-1..P1-6 and P2-1..P2-6 acceptance runbooks (open file/URL, playback controls, audio/subtitle track selection, settings persistence, fullscreen, playlist; subtitles, library, history/playlists, theme/i18n, Mini Player, Now Playing/media-key session), GUI launch, SW rendering, menu bar Show/Hide/play/next/prev/quit (planned), idle inhibition, always-on-top, Apple Event file open/single instance/LaunchServices, CLI IPC forwarding, notifications decision, power actions, VideoToolbox decode, deferred CGL/PBO or zero-copy GPU rendering, and Gatekeeper launch of the notarized DMG | Owner hardware checklist and P1/P2 acceptance runbooks (see [P1 manual verification runbook](#p1-manual-verification-runbook-owner-mac-unverified), [P2 manual verification runbook](#p2-manual-verification-runbook-owner-mac-unverified) and [macOS verification checklist](#macos-verification-checklist) below) | **Unverified/deferred**: owner has no Mac hardware and signing credentials are held by the owner; all runtime checks await a Mac |
 
 Explicitly unverified items: interactive macOS GUI/GPUI window creation and
 client titlebar behavior; all P1-1..P1-6 runtime acceptance flows (open
 file/URL via CLI/Finder/IPC, playback controls/media keys, audio/subtitle track
 selection, settings/window persistence, fullscreen, playlist UI/persistence);
-`rfd` dialogs on macOS; VideoToolbox hardware decode and `hwdec-current` values;
+all P2-1..P2-6 runtime acceptance flows (subtitle discovery/attach/delay/styling,
+library scanning/filtering/playback/persistence, history/playlists/M3U,
+theme/i18n switching and macOS system locale/appearance behavior, Mini Player
+controls/restore/fullscreen interaction, Control Center/Now Playing/media-key
+session updates and cleanup); `rfd` dialogs on macOS; VideoToolbox hardware decode and `hwdec-current` values;
 Metal/CGL/PBO GPU rendering (deferred) and GPU/color/HDR behavior; menu bar
 `NSStatusItem` (not implemented); `UNUserNotificationCenter` notifications
 (deferred no-op); native suspend and lock-screen actions (stubs); Apple
@@ -798,19 +830,20 @@ dylib rpath rewriting and linking.
 ## P1 acceptance matrix (Item 116)
 
 Scope: the six macOS P1 acceptance areas for the pilot. Behavior/code paths
-and automated checks below were audited against `main` `4143662` without a
-Mac; every runtime/GUI/hardware result stays **UNVERIFIED** until the owner
+and automated checks below were initially audited against `main` `4143662`
+and refreshed for the current `main` `d7af6df` without a Mac; every
+runtime/GUI/hardware result stays **UNVERIFIED** until the owner
 runs the [P1 manual verification runbook](#p1-manual-verification-runbook-owner-mac-unverified)
 on real Mac hardware. No row below claims runtime acceptance.
 
 | ID | Area | Actual behavior on `main` (code references) | Automated / static coverage | Runtime status and known gaps |
 | :--- | :--- | :--- | :--- | :--- |
-| P1-1 | Open file / open URL | CLI `lumina-player [MEDIA]...` opens paths/URLs (`crates/lumina-app/src/main.rs`); relative paths resolve against cwd before IPC; `--enqueue`, `--hwdec`, `--software-render`; single local file opens supported siblings, directory scans direct supported media, CUE expands, missing/unsupported paths show OSD; `file:///` + `file://localhost/` decode, other `scheme://` stays URI; Ctrl+U URL modal + optional yt-dlp playlist resolver (`crates/lumina-ui/src/modals/dialogs.rs`); GPUI `on_open_urls`/`on_reopen` -> `macos::open_file::route_open_inputs` -> `OpenPaths { enqueue: false }` + `Raise`; `Info.plist` declares Video/Audio/Playlist/Subtitle doc types mirroring `lumina-core/playlist.rs`; Unix-socket IPC single-instance forward + launch-flag rejection (`crates/lumina-platform/src/ipc.rs`, `crates/lumina-app/src/main.rs`); `LUMINA_NO_IPC=1` standalone | `packaging/macos/validate-static.sh` checks plist doc types vs core extension constants and lowercase bundle id/cask; `cargo test -p lumina-platform --locked` runs pure `macos::open_file` route/normalization tests and Unix-socket IPC tests (macOS CI/Linux); shared core open/M3U tests run in Linux CI workspace tests; no Finder/LaunchServices/GUI automation | **UNVERIFIED (manual P1-1)**. Known gaps: `PlatformCommand::OpenPaths` routes all inputs to `Controller::open_sources`, so Finder/CLI opens of `.m3u`/`.m3u8` playlists or standalone subtitles are not dispatched to `import_m3u_file`/`add_external_subtitle` (dialogs and drag-drop work); no `CFBundleURLTypes`/custom URL scheme; `LSMultipleInstancesProhibited` not set; stale-socket cleanup/reopen/LaunchServices behavior need a real bundle |
+| P1-1 | Open file / open URL | CLI `lumina-player [MEDIA]...` opens paths/URLs (`crates/lumina-app/src/main.rs`); relative paths resolve against cwd before IPC; `--enqueue`, `--hwdec`, `--software-render`; single local file opens supported siblings, directory scans direct supported media, CUE expands, missing/unsupported paths show OSD; `file:///` + `file://localhost/` decode, other `scheme://` stays URI; Ctrl+U URL modal + optional yt-dlp playlist resolver (`crates/lumina-ui/src/modals/dialogs.rs`); GPUI `on_open_urls`/`on_reopen` -> `macos::open_file::route_open_inputs` -> `OpenPaths { enqueue: false }` + `Raise`; `Info.plist` declares Video/Audio/Playlist/Subtitle doc types mirroring `lumina-core/playlist.rs`; Unix-socket IPC single-instance forward + launch-flag rejection (`crates/lumina-platform/src/ipc.rs`, `crates/lumina-app/src/main.rs`); `LUMINA_NO_IPC=1` standalone | `packaging/macos/validate-static.sh` checks plist doc types vs core extension constants and lowercase bundle id/cask; `cargo test -p lumina-platform --locked` runs pure `macos::open_file` route/normalization tests and Unix-socket IPC tests (macOS CI/Linux); shared core open/M3U tests run in Linux CI workspace tests; no Finder/LaunchServices/GUI automation | **UNVERIFIED (manual P1-1)**. Current `main` routes `PlatformCommand::OpenPaths` through `route_open_paths` (`crates/lumina-ui/src/player/pump.rs:2131-2195`), so Finder/CLI `.m3u`/`.m3u8` opens import and standalone subtitles attach once media is active (otherwise OSD hint), in addition to dialogs and drag-drop; runtime LaunchServices behavior remains unverified. Known gaps: no `CFBundleURLTypes`/custom URL scheme; `LSMultipleInstancesProhibited` not set; stale-socket cleanup/reopen/LaunchServices behavior need a real bundle |
 | P1-2 | Playback controls | Shared keymap (`crates/lumina-ui/src/keymap.rs`, `crates/lumina-core/src/config.rs`) defaults: Space play/pause, Left/Right seek +/-5s, Shift+Left/Right +/-30s, Up/Down volume +/-5% (0..150 clamp), M mute, N/P next/previous, Ctrl+Q quit; all rebindable via `[keybindings]`/Settings Shortcuts; stage single-click toggles playback (deferred so double-click only toggles fullscreen), titlebar/HUD/context-menu transport controls, seek bar click/drag; `PlatformCommand`/`MPRemoteCommandCenter` handlers map media-key play/pause/toggle/next/previous/seek/skip +/-10/30s (`crates/lumina-platform/src/macos/now_playing*.rs`) | Shared keymap/controller tests in Linux CI workspace tests; pure `macos::now_playing` mapping tests and idle tests run Linux/macOS CI; macOS CI compile + headless SW `lumina-platform`/`lumina-backend-mpv` tests; no GUI automation | **UNVERIFIED (manual P1-2)**. No native macOS menu bar/`NSStatusItem`; Control Center/media-key behavior unverified; mute is session-only, live speed adjustments are session-only unless saved via Settings, volume updates in-memory and is written on Settings save/clean shutdown |
-| P1-3 | Audio / subtitle track selection | HUD Audio menu (`crates/lumina-ui/src/controls/menus.rs`) lists Off + `snapshot.audio_tracks`; Subtitles menu has visibility, prev/next cue, primary/subtitle lists (Off + tracks), secondary bilingual list filtered against primary, delay/scale/position controls, Load external subtitle dialog; `A` cycles audio Off->tracks, `V` cycles primary subtitle, `Shift+V` cycles secondary skipping primary; choosing the same primary/secondary clears the other (`crates/lumina-core/src/state/controller.rs`); Ctrl+Shift+P command palette lists direct track choices; Ctrl+I Media Info lists tracks; sidecar external subtitles auto-discover via libmpv `sub-auto=fuzzy` when `[subtitles] auto_load` (default true); previous audio/subtitle/secondary selections saved in resume entry and restored after MediaLoaded | Shared controller/UI track-menu tests in Linux CI; pure `macos::now_playing` tests Linux/macOS CI; macOS CI compile + headless SW tests; no GUI/libmpv track automation | **UNVERIFIED (manual P1-3)**. Track lists depend on libmpv `TracksUpdated`; embedded multi-track/external sidecar/drag-drop attach behavior and audible switching need real playback; standalone Finder/CLI subtitle open is not wired (P1-1 gap) |
+| P1-3 | Audio / subtitle track selection | HUD Audio menu (`crates/lumina-ui/src/controls/menus.rs`) lists Off + `snapshot.audio_tracks`; Subtitles menu has visibility, prev/next cue, primary/subtitle lists (Off + tracks), secondary bilingual list filtered against primary, delay/scale/position controls, Load external subtitle dialog; `A` cycles audio Off->tracks, `V` cycles primary subtitle, `Shift+V` cycles secondary skipping primary; choosing the same primary/secondary clears the other (`crates/lumina-core/src/state/controller.rs`); Ctrl+Shift+P command palette lists direct track choices; Ctrl+I Media Info lists tracks; sidecar external subtitles auto-discover via libmpv `sub-auto=fuzzy` when `[subtitles] auto_load` (default true); previous audio/subtitle/secondary selections saved in resume entry and restored after MediaLoaded | Shared controller/UI track-menu tests in Linux CI; pure `macos::now_playing` tests Linux/macOS CI; macOS CI compile + headless SW tests; no GUI/libmpv track automation | **UNVERIFIED (manual P1-3)**. Track lists depend on libmpv `TracksUpdated`; embedded multi-track/external sidecar/drag-drop attach behavior and audible switching need real playback; standalone Finder/CLI subtitle opens route through `route_open_paths` and attach only when media is active (otherwise OSD hint), runtime unverified |
 | P1-4 | Settings persistence | `Config` (`crates/lumina-core/src/config.rs`) persisted as atomic-rename TOML `config.toml` (0600 on Unix) under `directories::BaseDirs` (macOS expected `~/Library/Application Support/lumina-player/config.toml`; `LUMINA_CONFIG_DIR`/`LUMINA_DATA_DIR` override); Settings modal validates/saves via `PlaybackController::update_config` and live-applies theme/language/accent/HUD/playback/video/audio/subtitle/network/shortcuts/profiles; quick appearance/stream-quality updates persist immediately; clean `shutdown` saves config; corrupt/invalid config falls back to defaults without overwriting the file and disables that session's persistence path; window width/height saved only on clean shutdown when not fullscreen and clamped on next launch (720..3840 x 440..2160, centered); SQLite `library.db` holds queue/history/saved playlists (fallback in-memory if open fails) | Shared config save/load/validate/window-size tests in Linux CI; `validate-static.sh` checks bundle id/cask/docs consistency; macOS CI compile only (does not run all workspace tests); no GUI persistence automation | **UNVERIFIED (manual P1-4)**. Not implemented: window x/y position, maximized/mini/fullscreen/NSWindow restoration, crash-safe live volume/speed unless saved; invalid config session does not persist changes; `desktop_notifications`, `library_auto_watch` and `close_to_tray` are saved but no-ops/unavailable on macOS today (notifications deferred, watcher/tray not wired, no status item); exact `directories` paths and cask zap paths need real-Mac confirmation |
 | P1-5 | Fullscreen | `F` toggles fullscreen, `Esc` exits via `action_exit` priority context menu -> open menu -> fullscreen -> modal -> mini player -> sidebar -> stats; titlebar fullscreen button, context menu checked item, HUD/context menu, double-click video stage/titlebar drag area and command palette all call `window.toggle_fullscreen()` (`crates/lumina-ui/src/player/actions.rs`); toggling fullscreen while in mini mode exits mini first; in fullscreen client resize handles are hidden, custom titlebar/HUD remain overlays when controls are visible; viewport resize is debounced to `PlaybackCommand::ResizeViewport` for the SW renderer; fullscreen state is not persisted (shutdown skips saving size while fullscreen) | Shared keymap/exit-priority/action tests in Linux CI; macOS CI compile + headless SW playback tests only; no macOS GUI/Space/fullscreen automation | **UNVERIFIED (manual P1-5)**. No native macOS menu bar/View menu (not implemented); native GPUI `window.toggle_fullscreen()` behavior, Spaces/fullscreen space, multi-display, titlebar/Dock/menu-bar visibility, SW frame resize/GPU path and restore-on-exit need a real Mac |
-| P1-6 | Playlist | Sidebar Playlist tab (`crates/lumina-ui/src/sidebar.rs`, toggled by `L`): Open File/Folder (direct supported media only, non-recursive), Open URL, Save queue as named playlist, Import M3U, Export M3U, repeat cycle, Clear, search filter, A-Z/sort/deduplicate; row click plays index, drag grip reorder when filter empty, up/down move, remove (advancing current or stopping), current highlight; drag-drop files/dirs/playlists/subtitles/lyrics/danmaku (`crates/lumina-ui/src/player/pump.rs`); single local open adds supported siblings, multi-path/open enqueue expands explicit sources; supported types from `lumina-core/playlist.rs` (Video+Audio+CUE, M3U/M3U8 import/export with `#EXTINF`/`#EXTVLCOPT` ranges/relative paths/network URIs, external subtitle sidecars); queue + cursor persisted to SQLite `library.db` on mutations and shutdown, restored at startup without autoplay with Welcome "Last session: <title> — press Space to continue"; named saved playlists/smart playlists persisted in DB | Shared core M3U/queue/saved-playlist tests in Linux CI; `validate-static.sh` doc-type extension match; macOS CI compile + `lumina-platform` tests; no GUI playlist automation | **UNVERIFIED (manual P1-6)**. Finder/CLI open of playlist files is not routed to M3U import (P1-1 gap); folder scan is non-recursive; drag reorder disabled while filter text is non-empty; queue/saved-playlist UI, DB persistence, reorder/remove during playback and M3U export/import need real-Mac run; `library.db` persistence is skipped if the DB cannot open (in-memory fallback) |
+| P1-6 | Playlist | Sidebar Playlist tab (`crates/lumina-ui/src/sidebar.rs`, toggled by `L`): Open File/Folder (direct supported media only, non-recursive), Open URL, Save queue as named playlist, Import M3U, Export M3U, repeat cycle, Clear, search filter, A-Z/sort/deduplicate; row click plays index, drag grip reorder when filter empty, up/down move, remove (advancing current or stopping), current highlight; drag-drop files/dirs/playlists/subtitles/lyrics/danmaku (`crates/lumina-ui/src/player/pump.rs`); single local open adds supported siblings, multi-path/open enqueue expands explicit sources; supported types from `lumina-core/playlist.rs` (Video+Audio+CUE, M3U/M3U8 import/export with `#EXTINF`/`#EXTVLCOPT` ranges/relative paths/network URIs, external subtitle sidecars); queue + cursor persisted to SQLite `library.db` on mutations and shutdown, restored at startup without autoplay with Welcome "Last session: <title> — press Space to continue"; named saved playlists/smart playlists persisted in DB | Shared core M3U/queue/saved-playlist tests in Linux CI; `validate-static.sh` doc-type extension match; macOS CI compile + `lumina-platform` tests; no GUI playlist automation | **UNVERIFIED (manual P1-6)**. Finder/CLI `OpenPaths` routes `.m3u`/`.m3u8` files to `import_m3u_file` via `route_open_paths` (`crates/lumina-ui/src/player/pump.rs:2131-2195`), runtime unverified; folder scan is non-recursive; drag reorder disabled while filter text is non-empty; queue/saved-playlist UI, DB persistence, reorder/remove during playback and M3U export/import need real-Mac run; `library.db` persistence is skipped if the DB cannot open (in-memory fallback) |
 
 ## P1 manual verification runbook (owner Mac; UNVERIFIED)
 
@@ -833,11 +866,11 @@ files, and an `.m3u` containing `#EXTINF` and relative paths.
 | 1 | From a terminal run `lumina-player "/path/Movie.mkv"` (and once with a relative path from another cwd). | App launches, plays the target, and a single local-file open includes supported media siblings from the same folder in the queue with the target selected. No crash; stdout/stderr logs renderer + `hwdec`. | App screenshot/queue list, launch command, stderr log excerpt, resolved path in playlist. |
 | 2 | With one instance running, run `lumina-player --enqueue "/path/a.mp4" "/path/b.flac"`; also test a direct `https://...` URL from CLI. | Secondary forwards over the Unix socket and exits 0; primary appends both items without starting a second backend; multi-path does not scan siblings; URL is passed to libmpv (or shows a clear network/backend error OSD). Record socket path used (`LUMINA_SOCKET`, `$XDG_RUNTIME_DIR`, or per-UID temp dir). | Terminal exit codes/output, queue screenshot, primary log lines, `ls -l` of socket path. |
 | 3 | Open a folder (`lumina-player /dir`), a nonexistent path, an unsupported extension, and a `.cue` file. | Folder adds direct supported media in sorted order; missing/unsupported produce the localized OSD message (FileNotFound / UnsupportedMediaFile / NoPlayableMedia) without crashing; CUE expands track ranges. | Screenshots of each OSD/queue and log lines. |
-| 4 | Use Finder Open With / `open -a "Lumina Player" "/path/Movie.mkv"`, then test a `.m3u` playlist and a standalone `.srt` the same way. | Media file opens in the existing app and raises/activates it; document-type lists match `Info.plist`. Current known gap: playlist/subtitle opens through `OpenPaths` are expected to report unsupported/no media (not import/attach); record the exact behavior and whether a second instance appears. | Console/stderr/log excerpt with normalized paths, screenshots, Activity Monitor single-process check. |
+| 4 | Use Finder Open With / `open -a "Lumina Player" "/path/Movie.mkv"`, then test a `.m3u` playlist and a standalone `.srt` the same way. | Media file opens in the existing app and raises/activates it; document-type lists match `Info.plist`; `.m3u` imports through `route_open_paths` and a standalone `.srt` attaches when media is active (with no active media it shows the open-media-before-subtitles hint). Record the exact behavior and whether a second instance appears. | Console/stderr/log excerpt with normalized paths, screenshots, Activity Monitor single-process check. |
 | 5 | Dock-click/minimize/reopen the running app; with a second Finder/open launch while the primary is running. | Dock click/reopen raises or activates per GPUI `on_reopen` (empty-open inputs route `Raise`); second launch routes to the single primary rather than creating a second engine/socket owner. | Screenshot/recording, process list, log lines for forwarded/reopen requests. |
 | 6 | IPC edge checks: with primary running launch a secondary with no paths and with `--hwdec videotoolbox` or `--software-render`; test `LUMINA_NO_IPC=1`; kill/exit primary and relaunch; inspect default vs `LUMINA_SOCKET` paths. | Secondary `--hwdec`/`--software-render` requests are rejected nonzero (even with no paths) rather than silently dropped; `LUMINA_NO_IPC=1` starts standalone; clean exit removes the socket; stale socket is cleaned only when no live listener; `--enqueue` preserved. | Terminal outputs/exit codes, socket `ls -l` before/after, logs. |
 | 7 | Press Ctrl+U and open a direct URL, then use Resolve Playlist with yt-dlp present and again with it unavailable; try opening a custom `lumina://` URL via `open`. | Direct URL submits to playback or shows OSD error; resolver produces playlist items with titles/durations or shows yt-dlp-not-found/resolve-failed OSD; no custom URL scheme is registered in `Info.plist` (custom URL is not routed to the app). | Screenshots/OSD, yt-dlp version, `plutil -p "Lumina Player.app/Contents/Info.plist"`, logs. |
-| 8 | Verify rendered document types from the built app bundle (`plutil -p ...Info.plist`) against the four extension groups and try one sample of each Video/Audio/Playlist/Subtitle via Finder. | Rendered Video/Audio/Playlist/Subtitle extensions and `Viewer`/`Alternate` roles match `Info.plist`; record per-type actual open behavior (including the known playlist/subtitle gap). | `plutil -p` output, per-type behavior notes/screenshots. |
+| 8 | Verify rendered document types from the built app bundle (`plutil -p ...Info.plist`) against the four extension groups and try one sample of each Video/Audio/Playlist/Subtitle via Finder. | Rendered Video/Audio/Playlist/Subtitle extensions and `Viewer`/`Alternate` roles match `Info.plist`; record per-type actual open behavior (M3U import and subtitle attach when media is active per `route_open_paths`). | `plutil -p` output, per-type behavior notes/screenshots. |
 
 ### P1-2 — Playback controls
 
@@ -891,11 +924,110 @@ files, and an `.m3u` containing `#EXTINF` and relative paths.
 | 4 | Create an `.m3u` with UTF-8 BOM, comments, `#EXTINF` title/duration, relative paths, a network URI, and `#EXTVLCOPT:start-time/stop-time`; import via sidebar Import M3U, export the current queue via Export M3U, inspect and re-import the export. | Import resolves relative paths against the playlist directory, preserves titles/durations/ranges/URIs, and reports imported count; export writes a valid M3U of the queue; re-import round-trips entries. | `.m3u` contents, queue screenshots, OSD counts. |
 | 5 | Build a 3-item queue, select item 2, quit cleanly; relaunch and press Space/click the Welcome "Last session" row; inspect `library.db` if needed. | Startup restores queue + cursor without autoplay, shows "Last session: <title> — press Space to continue", and Space/click starts the restored cursor item; queue mutations/shutdown persist to SQLite `library.db`; if DB open fails, log warns and in-memory fallback is used. | Welcome screenshot, queue list after restart, `sqlite3` query or log excerpt. |
 | 6 | Use Save queue as a named playlist in the Playlist tab, then in Saved tab load/rename/delete/reload it after restarting the app. | Named saved playlist and items persist in the library DB, reload/rename/delete work, loading selects/plays according to the saved entries, and state survives restart. | Saved-tab screenshots, DB/config notes, logs. |
-| 7 | Check the documented P1-1 gap: open an `.m3u` via Finder/CLI and a playlist reorder with a non-empty filter. | Current behavior is recorded accurately (OpenPaths does not route M3U import; filter disables drag reorder) and any unexpected difference is reported as a defect. | Exact steps/screenshots/logs. |
+| 7 | Open an `.m3u` via Finder/CLI and attempt a playlist reorder with a non-empty filter. | `route_open_paths` imports the `.m3u` through `import_m3u_file`; drag reorder is disabled while the filter is non-empty; record actual behavior and report any difference as a defect. | Exact steps/screenshots/logs. |
 
 ### P1 acceptance evidence log (fill on a real Mac)
 
 | Date | Build SHA | Mac model / macOS | Area (P1-1..P1-6) | Result (Pass / Fail / Blocked) | Evidence (screenshots, logs, config/DB excerpts) |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| _pending (UNVERIFIED)_ | | | | | |
+
+## P2 acceptance matrix (Item 127)
+
+Scope: the six macOS P2 product acceptance areas for the pilot (subtitles,
+library, history/playlists, theme/i18n, Mini Player, Now Playing/media-key
+session). Behavior/code paths and automated/static checks below were audited
+against `main` `d7af6df` without a Mac; every runtime/GUI/network/hardware
+result stays **UNVERIFIED** until the owner runs the
+[P2 manual verification runbook](#p2-manual-verification-runbook-owner-mac-unverified)
+on real Mac hardware. No row below claims runtime acceptance. (These Item 127
+P2 acceptance areas are distinct from the earlier P2 renderer/hardware-decode
+roadmap slice in [Proposed next slices](#proposed-next-slices).)
+
+| ID | Area | Actual behavior on `main` (code references) | Automated / static coverage | Runtime status and known gaps |
+| :--- | :--- | :--- | :--- | :--- |
+| P2-1 | Subtitles | `SubtitleConfig` defaults/validation (font, sizes, codepage, `auto_load`, `delay_step`, scale, position, colors, border, background, bold, ASS override, preferred languages, secondary style, OpenSubtitles key) at `crates/lumina-core/src/config.rs:461-622`; libmpv startup maps `sub-auto=fuzzy` (or `no`), `sub-codepage`, `sub-font*`, `sub-scale/pos/color/border-*`, `sub-back-color`, `sub-bold`, `sub-ass-override=force` (or `yes`), `secondary-sub-*` and `slang`/`alang` at `crates/lumina-backend-mpv/src/engine/mod.rs:965-1031`; live style updates via `PlaybackCommand::UpdateSubtitleStyle` (`engine/commands.rs:372-481`); external attach uses `sub-add <path> select` (`commands.rs:359-366`) from `add_external_subtitle` (`controller.rs:1418-1432`), Load External Subtitle dialog (`actions.rs:1958-1980`), drag-drop (`pump.rs:1950-2000`) and `route_open_paths` (`pump.rs:2131-2195`); HUD Subtitles menu visibility, cue seek, primary Off+tracks, secondary list excluding primary, delay +/- row, live scale/position rows, reset, encoding options, save-delay-to-file and OpenSubtitles search (`controls/menus.rs:810-1168`); track selection/mutual exclusion (`controller.rs:1343-1416`), delay clamp +/-60s (`controller.rs:1434-1452`), scale/position (`controller.rs:1454-1533`), atomic external `.srt/.vtt/.ass/.ssa` delay shift with extracted-cache refusal (`controller.rs:6171-6225`, `playlist.rs:SUBTITLE_EXTENSIONS`); Settings -> Subtitles exposes auto-load, font, preferred language, sizes, codepages, delay step, colors, border, bg opacity, scale/pos, bold, ASS override, secondary style and OpenSubtitles key (`modals/settings_subtitles.rs:20-690`); Z/X delay and Shift+G/F scale shortcuts (`keymap.rs:385-386,420-422`); online OpenSubtitles REST search/download (`core/sub_search.rs`, `modals/subtitle_search.rs:1-800`) | Shared config/subtitle/controller/UI tests in Linux CI workspace tests; pure `macos::now_playing` tests; macOS CI compile + headless SW `lumina-platform`/`lumina-backend-mpv`; `validate-static.sh` checks P2 matrix/runbook markers; no libmpv subtitle rendering, dialog, network or GUI automation | **UNVERIFIED (manual P2-1)**. Known gaps: all subtitle behavior is shared code with no macOS-specific provider; `detect_subtitle_font` returns the preferred family unchanged on non-Linux (`engine/mod.rs:851-862`), so default `Noto Sans CJK SC` relies on libmpv/macOS font fallback and the installed font set; sidecar discovery is libmpv `sub-auto=fuzzy` only (no app-side scanner); standalone subtitle attach requires media already loaded (otherwise OSD hint); embedded subtitle extraction/transcript and OpenSubtitles network/proxy behavior need real-Mac runs |
+| P2-2 | Library | Sidebar Library tab (`sidebar.rs:1872-2180`) with Add Folder native picker -> `add_library_folder_dialog` (`pump.rs:737-768`), Rescan (`pump.rs:770-830`), folder chips/remove, All/Video/Audio filter, Name/Recent/Duration sort, Items/Artists/Albums grouping (`library_groups.rs:24-520`), list/grid view (`library_grid.rs:54,1360`), search input, watched/tag filters, matched count and Load more pagination; scan uses shared `scan_library_folder` (recursive max depth 16, hidden skipped, symlink-cycle guarded, audio tags/CUE, video metadata probe worker) and `apply_library_scan` (`controller.rs:4015-4030`) syncing SQLite `library_folders`/`library_items`; playback Play/Enqueue from library rows (`sidebar.rs:1662-1850`), favorites and tag edit actions; DB opened from `database_file_path()` (`crates/lumina-app/src/main.rs:129-136`; `config.rs:187-190,249-251`) with in-memory fallback on open failure | Shared core library scan/storage/controller tests in Linux CI workspace tests; macOS CI compile + `lumina-platform` headless tests; `validate-static.sh` P2 markers; no macOS native dialog/scan/thumbnail GUI automation | **UNVERIFIED (manual P2-2)**. Known gaps: `library_auto_watch` and `watch_library_folders` are a no-op on macOS (`crates/lumina-platform/src/lib.rs:647-670`) and `tray_watcher_active` returns false, so only manual Add Folder/Rescan updates the library; background scan/video metadata probe/thumbnail cache and `rfd` folder picker need real-Mac runs; expected DB path `~/Library/Application Support/lumina-player/library.db` and fallback behavior need confirmation |
+| P2-3 | History / playlists | History tab (`sidebar.rs:1413-1605`) lists SQLite `playback_history` rows from `record_play` (`storage.rs:1249-1270`) with progress/play count/filter/remove/clear and row open-source resume via `resume_playback` (`controller.rs:571-650`); `delete_history`/`clear_history` (`controller.rs:4952-4970`); position/tracks/watched state persisted by `save_position*` (`storage.rs:1275-1360`); Playlist tab (`sidebar.rs:277-670`) Open File/Folder/URL, Save queue named, Import M3U, Export M3U, repeat cycle, Clear, search filter, A-Z/Z-A/duration/reverse/deduplicate, row click plays index, drag grip reorder only when filter empty (`can_reorder = query.is_empty()`), up/down move, remove; M3U parse/format in `playlist.rs` (`parse_m3u` line 156, `format_m3u` line 471; BOM/comments/`#EXTINF`/relative paths/network URIs/`#EXTVLCOPT` ranges), dialogs `actions.rs:1861-1895`, drag-drop/`route_open_paths` (`pump.rs:1950-2000,2131-2195`); Saved tab (`sidebar.rs:1108-1410`) named playlist create/save/overwrite/rename/delete/play/add-current/remove-item plus built-in/custom smart playlists and Favorites tab (`sidebar.rs:2284-2360`); queue+cursor saved on mutations/shutdown (`controller.rs:1024-1060`) and restored at startup without autoplay (`crates/lumina-app/src/main.rs:303`), Welcome shelf (`player/welcome_shelf.rs`) and Welcome last-session line (`player/mod.rs:1070-1120,1200-1220`) | Shared core M3U/queue/saved-playlist/history SQLite tests in Linux CI; UI `route_open_paths` tests (`pump.rs` open_paths tests) in Linux CI workspace tests; macOS CI compile + `lumina-platform` headless tests; `validate-static.sh` P2 markers; no GUI/file-dialog/drag automation | **UNVERIFIED (manual P2-3)**. Known gaps: drag reorder is disabled while the queue filter is non-empty; `library.db` persistence (history, queue, playlists) is skipped with in-memory fallback if DB open fails, so nothing persists for that session; `rfd` import/export dialogs and SQLite paths need real-Mac runs; current main routes Finder/CLI `.m3u`/`.srt` via `route_open_paths` (`pump.rs:2131-2195`, tests in `pump.rs`), superseding the earlier P1-1 OpenPaths gap, but LaunchServices runtime behavior is still unverified |
+| P2-4 | Theme / i18n | `AppearanceConfig` persists `language`, `theme_mode`, `accent_color`, HUD opacity/auto-hide, mini pin, visualizer, dynamic backdrop, close-to-tray and remaining-time (`crates/lumina-core/src/config.rs:859-935`); `AppThemeMode::{System,Dark,Light}` and `Language::{System,En,ZhCn}` (`config.rs:759-835`); `theme::apply_theme_mode` calls `Theme::sync_system_appearance` for System or `Theme::change(Dark/Light)` (`crates/lumina-ui/src/theme.rs:99-104`), palette adapts hover/surfaces to active dark/light (`theme.rs:49-95`); applied at view creation (`player/mod.rs:370-372`), on Settings save (`modals/settings.rs:707-710`), and the pump polls `window.appearance()` while in System mode to reapply on macOS appearance changes (`player/pump.rs:1369-1377`); Settings -> Appearance language/theme/accent/HUD controls (`settings_appearance.rs:6-280`), locale switch previews immediately in the modal and reverts/re-applies on close/save (`settings_appearance.rs:15-42`, `modals/mod.rs:795-803`, `settings.rs:626-710`), placeholders refreshed (`pump.rs:192-260`); `Key` catalog compile-time exhaustive for English and Simplified Chinese (`i18n.rs:15-67,1353-1660`) | Shared config/locale/i18n/theme tests in Linux CI workspace tests; pure macOS `now_playing` tests; macOS CI compile + headless SW tests; `validate-static.sh` P2 markers; no GUI appearance/locale automation | **UNVERIFIED (manual P2-4)**. Known gaps: `Language::System` resolves only `LC_ALL` > `LC_MESSAGES` > `LANG` (`config.rs:774-801`), so a Finder/LaunchServices-launched macOS app that does not inherit shell locale env falls back to English instead of reading macOS `AppleLanguages`/`AppleLocale` (needs shared `lumina-core` change via Helm/Compass); only English and Simplified Chinese locales exist; System theme following macOS dark/light and modal live language switching need real-Mac confirmation; no native macOS menu bar exists to localize and the shared runtime `app_id` literal remains mixed-case |
+| P2-5 | Mini Player | Toggled by keybinding `toggle_mini_player` default Ctrl+M (`keymap.rs:410-411`), title-bar/context-menu buttons (`controls/title_bar.rs:328-335`, `context_menu.rs:428-434`) and command palette; `mini_player.rs` computes 420px video size with aspect-derived height clamped 180..=320 or 400x124 audio/idle (`mini_player.rs:110-127`), renders video overlay or compact audio card with drag-region `start_window_move`, pin/expand/close header (`mini_player.rs:150-235`), prev/play-pause/next, mute/volume slider/favorite, track-relative seek bar, single-click video toggles playback and double-click returns to full player (`mini_player.rs:245-251,276-775`); `enter_mini_player` (`pump.rs:615-687`) exits fullscreen first (`mini_player_entry_exits_fullscreen`), saves pre-mini size/sidebar/pin, hides sidebar/menus, resizes window, applies `mini_player_always_on_top` via shared `set_always_on_top` (macOS NSWindow level adapter), focuses and shows Mini Player OSD; `exit_mini_player` (`pump.rs:689-735`) restores pre-mini size, sidebar, pin and reloads sidebar data; fullscreen toggle/exit plans exit mini first (`actions.rs:399-405,2001-2050`); shutdown persists pre-mini size instead of compact size (`pump.rs:44-58,2030-2045`); main window min size 320x120 allows compact dimensions (`main.rs:344-346`) | Shared UI mini/action/keymap tests in Linux CI workspace tests (including `mini_window_size`, stage clicks, fullscreen-toggle exit-mini plan, shutdown window-size); pure macOS `always_on_top` tests in Linux/CI; macOS CI compile + headless SW tests; `validate-static.sh` P2 markers; no GUI/window-manager automation | **UNVERIFIED (manual P2-5)**. Known gaps: `appearance.mini_player_always_on_top` is documented as X11-only in config (`config.rs:867-868`) but `enter_mini_player` calls the shared `set_always_on_top` on macOS too (NSWindow level via `always_on_top_native`), so pin/fullscreen/Spaces interaction needs real-Mac verification; Mini Player restores only size, not window position; mini mode/position are not persisted across restart; native window move/resize, client decorations, multi-display restore and OSD/focus behavior need a Mac run |
+| P2-6 | Now Playing / media-key session | Pure state/publisher `NowPlayingState::normalized`, `NowPlayingPublisher::decide` (track/metadata/state/rate/seek/periodic 1s/clear) and `map_remote_command` (`crates/lumina-platform/src/macos/now_playing.rs`); macOS-only `NowPlayingBridge`/`RemoteCommandRegistration`/`build_now_playing_info`/`publish_now_playing`/`clear_now_playing`/`artwork_from_path` (`now_playing_native.rs`) registers `MPRemoteCommandCenter` play, pause, togglePlayPause, nextTrack, previousTrack, changePlaybackPosition (event `positionTime`, track-scoped when track id known), skipForward/skipBackward (preferred intervals 10/30s, negative backward) with `setEnabled(true)` and RcBlock handlers sending `PlatformCommand` and returning `Success`/`CommandFailed`; publishes `MPNowPlayingInfoCenter` title/artist/album/duration/elapsed/playbackRate/artwork and sets `MPNowPlayingPlaybackState` (`Playing/Paused/Unknown/Stopped`), clears to `nowPlayingInfo=None` + `Stopped`; artwork local path regular file <=32 MiB decoded via `NSImage` best effort (`now_playing_native.rs:60-225,228-450,453-530`); `PlatformBridge` macOS fields/start/update/shutdown (`crates/lumina-platform/src/lib.rs:353-358,404-413,555-600,779-782`) feeds normalized state with `snapshot_track_identity`, metadata artist/album fallback, display duration/position, speed, monotonic `macos_epoch` and `artwork_path_for_url`, then applies idle input; UI pump calls `platform.update` each tick (`pump.rs:1610-1675`) and handles mapped `PlatformCommand`s including `track_position_relative_secs` track scoping (`pump.rs:1757-1780`); `shutdown` calls `platform.shutdown()` (`pump.rs:2048-2052`) and `PlatformBridge::Drop`/`shutdown` clears Now Playing/unregisters handlers (`lib.rs:779-800`), `NowPlayingBridge::Drop` also shuts down | Pure `macos::now_playing` publisher/mapping/seek/normalization tests in Linux/Windows/macOS CI (`cargo test -p lumina-platform --locked`), including new P2 edge-case tests; `now_playing_native` dispatch/track-slot tests compile and run only on macOS CI test target; shared `snapshot_track_identity`/`track_position_relative_secs` tests in `lumina-platform` on Linux/CI; macOS CI compile + headless SW tests; `validate-static.sh` P2 markers; no MediaPlayer/Control Center/GUI automation | **UNVERIFIED (manual P2-6)**. Known gaps: Control Center/Now Playing artwork/metadata/elapsed/rate updates, all media-key commands, track-scoped seek behavior, main-thread lifecycle and cleanup/leaks need real-Mac verification; artwork is only local cached `file://` art URL (regular file <=32 MiB), failures fall back to metadata without artwork; macOS notifications and menu bar remain deferred/not implemented (`notify_track_change` no-op; no `NSStatusItem`); native adapter tests are macOS-target-only and were not executed locally on Linux |
+
+## P2 manual verification runbook (owner Mac; UNVERIFIED)
+
+Owner-executed companion to the P2 matrix above. **Do not mark any step passed
+from Linux/CI evidence:** every result here requires real Mac hardware, and
+all rows start **UNVERIFIED** because the owner has no Mac. Record the build
+SHA (`git rev-parse HEAD`), Mac model/macOS version, launch command/env
+(`LUMINA_RENDERER`, `--hwdec`, `LUMINA_CONFIG_DIR`/`LUMINA_DATA_DIR`), and
+attach logs/screenshots/file excerpts as evidence. Use isolated config/data
+directories when a step mutates settings, keep a sample set ready (video with
+multiple audio/subtitle tracks, tagged audio with artwork, sidecar `.srt`/
+`.ass`/`.vtt`, mixed media folder, `.m3u` with `#EXTINF`/relative paths), and
+record any network-dependent OpenSubtitles results honestly.
+
+### P2-1 — Subtitles
+
+| # | Action / setup | Expected result | Evidence to record |
+| :--- | :--- | :--- | :--- |
+| 1 | Open media with matching sidecar subtitles (`movie.srt`, `movie.en.ass`, `movie.zh.srt`) with default `[subtitles] auto_load = true`; inspect Subtitles menu/Media Info/Transcript, then set `auto_load` off in Settings -> Subtitles, Save, and reopen the media. | When enabled libmpv `sub-auto=fuzzy` discovers/loads sibling sidecars and they appear in the track list/Media Info/Transcript; when disabled no automatic sidecar load occurs; the setting persists in `config.toml`. | Config excerpt, Subtitles menu/Media Info/Transcript screenshots, logs. |
+| 2 | On media with at least two subtitle tracks, open the HUD Subtitles menu and select primary and secondary tracks; press V and Shift+V repeatedly; select the same track as secondary then as primary; toggle subtitle visibility. | Primary list shows Off plus all tracks; secondary list excludes the active primary; V cycles primary Off/tracks and Shift+V cycles secondary skipping primary; choosing the same secondary clears primary (and vice versa); visibility hides/shows subtitles; playback stays stable and OSD/Media Info match the selection. | Menu/OSD/Media Info screenshots, key-sequence notes, logs. |
+| 3 | With media loaded use Subtitles -> Load External Subtitle, drag-drop `.srt`/`.ass`/`.vtt` and a corrupt/unsupported subtitle, then try dropping a standalone subtitle with no media active and a mixed media+subtitle drop/Finder open. | Dialog/drag-drop/`OpenPaths` attach an external subtitle through `sub-add <path> select` and it appears in Media Info/Transcript; corrupt/unsupported files fail gracefully without crashing (record OSD/log); no-media subtitle drop shows the open-media-before-subtitles hint; mixed media+subtitle attaches after the media loads. | Screenshots/log excerpts, dropped file names, observed OSD text. |
+| 4 | During playback adjust delay with the Subtitles menu +/- row and Z/X shortcuts; check OSD/Stats overlay value. Set a non-zero delay on an external `.srt`, use Save Delay to SRT, inspect the file and reopen the media; also test an embedded/extracted subtitle if offered. | Delay changes subtitle sync live within the +/-60s clamp, OSD/Stats reflects `subtitle_delay`, and Z/X step matches `delay_step`; `sub-delay` reaches libmpv; saving shifts timestamps atomically, reloads the subtitle, resets delay to 0 and reports shifted cues; extracted-cache files are refused; delay resets for a new media load. | Subtitle file diff before/after, OSD/stats screenshot, logs. |
+| 5 | Settings -> Subtitles: change font, font sizes, colors, border size/color, background opacity, scale, position, bold, override ASS, codepage, delay step, preferred subtitle languages and secondary style; Save; use live scale/position menu rows and Reset; change codepage for a non-UTF8 sidecar; restart and inspect config. | All controls persist in `config.toml` and apply live via `UpdateSubtitleStyle`; live scale/position rows update OSD and persist; font/size/colors/border/background/ASS override/secondary style visibly affect subtitles or log unsupported libmpv properties safely; codepage choice reparses/reloads cue/transcript; preferred languages map to libmpv `slang` and influence selection on new media; restart preserves settings. | Config diff, before/after subtitle screenshots, logs. |
+| 6 | (Network-dependent) Open Subtitles -> Online Subtitle Search without an API key, then with an OpenSubtitles key configured; search by movie hash/filename, download/attach a result; open the Transcript sidebar, search cues and click seek. | Without a key the modal shows the set-API-key hint; with a valid key/network it returns results, downloads and attaches an external subtitle; network/proxy/DNS failures show an error without crashing; transcript lists cues for the loaded external/embedded subtitle, accounts for delay and seeks on cue click; the API key is never logged. | Modal screenshots, downloaded file path, logs (redacted), network notes. |
+
+### P2-2 — Library
+
+| # | Action / setup | Expected result | Evidence to record |
+| :--- | :--- | :--- | :--- |
+| 1 | Open Library tab -> Add Folder and pick a mixed folder with nested subfolders, hidden files and a symlink; observe the Scanning indicator, folder chip counts and OSD; then Rescan and remove the folder chip. | Native `rfd` folder picker opens; recursive scan indexes supported Video/Audio/CUE files (max depth 16, hidden skipped, symlink cycles guarded) and reports scan completion; folder chip/counts update; Rescan refreshes; remove deletes the folder and its indexed items. | Folder/tab screenshots, OSD logs, `library.db` query. |
+| 2 | With `library_auto_watch = true` (default), add a new media file inside an indexed folder and wait for any automatic rescan; toggle the setting off/on in Settings -> Appearance and Save. | Current known gap: on macOS no background watcher is active (`watch_library_folders` no-op), so the library updates only after manual Rescan; toggling persists in config but shows no watcher activity. Record actual behavior. | Logs/config excerpt, before/after library counts. |
+| 3 | Exercise Library filters: All/Video/Audio, Name/Recent/Duration sort, Items/Artists/Albums grouping, list/grid view, search input, watched All/Unwatched/Watched, tag filter and Load more with more items than one page. | Controls combine filters/sorts as coded; grouping renders audio artists/albums; grid thumbnails load/cache and list/grid switching is stable; Load more increases the page; matched count and empty states update; no crash or stale rows. | Tab/grid/grouping screenshots, logs. |
+| 4 | From library rows/stage use Play, Enqueue (+), favorite heart and audio Edit Tags; play an item and check the queue/history/favorites/watched badges. | Play opens the selected item through the controller, Enqueue appends without starting playback, favorite/tags update and persist, history/resume behavior applies per `resume_playback`, and no duplicate backend/playlist entry appears unexpectedly. | Queue/screenshots, DB query, logs. |
+| 5 | Restart the app and verify library folders/items/tags/watched/favorites persist; locate `library.db` (expected `~/Library/Application Support/lumina-player/library.db` or `LUMINA_DATA_DIR` override) and inspect it; optionally test a corrupted/read-only DB in an isolated data dir. | Rendered/library state survives restart from SQLite at the recorded path; corrupt/unopenable DB logs a warning and falls back to in-memory storage without crashing (state will not persist for that session). | `ls`/`sqlite3` output, restart screenshots, warning logs. |
+
+### P2-3 — History / playlists
+
+| # | Action / setup | Expected result | Evidence to record |
+| :--- | :--- | :--- | :--- |
+| 1 | Play several different media files, open History tab, verify progress/play-count detail and filter/search; remove one row and Clear all; quit/relaunch and confirm persistence and resume-from-row. | `playback_history` rows persist across restart, play count increments, progress reflects saved position, remove/clear persist, and clicking a row opens the source with resume behavior per `resume_playback`. | History screenshots, `sqlite3` query, logs. |
+| 2 | Build a 3+ item queue, select item 2, quit cleanly; relaunch and inspect Welcome "Last session" and press Space/click it; repeat with a forced kill after changing the queue. | Clean shutdown restores queue + cursor without autoplay, shows the Welcome last-session line/shelf, and Space/click starts the restored cursor item; forced kill may lose unsaved latest mutations (record exact result); DB persistence works when `library.db` is writable. | Welcome/queue screenshots, DB query, exit method notes. |
+| 3 | Open Playlist tab (L): Open File/Folder/URL, repeat cycle, Clear, queue filter, A-Z/Z-A/duration sort, reverse, deduplicate; click rows, up/down move, remove current/non-current; drag grip reorder with empty filter and while filter text is active. | Header/tools mutate queue as labeled; row click plays index; up/down/remove keep cursor/current highlight consistent (removing current advances or stops); repeat cycles Off/Repeat All/Repeat One/Shuffle; drag reorder works only with empty filter (disabled while filtering, documented gap); Clear stops/empties. | Screen recording/queue screenshots, logs. |
+| 4 | Create an `.m3u` with UTF-8 BOM, comments, `#EXTINF` title/duration, relative paths, a network URI and `#EXTVLCOPT:start-time/stop-time`; Import M3U via dialog, export queue via Export M3U, inspect and re-import; also open the `.m3u` via Finder/`open -a` and CLI `lumina-player file.m3u`. | Import resolves relative paths against the playlist directory, preserves titles/durations/ranges/URIs and reports imported count; export writes a valid M3U and round-trips; Finder/CLI `.m3u` routes through `route_open_paths` -> `import_m3u_file` (not media open). | `.m3u` contents, queue screenshots, OSD counts, logs. |
+| 5 | Create/save queue as a named playlist; overwrite/rename/delete, add current item, play, remove an entry; create a custom smart playlist with tag/watched/duration/folder rules; restart and verify Saved/Favorites remain. | Named saved playlists/items and smart-playlist rules persist in SQLite and reload/rename/delete/play correctly; smart playlists recompute from rules; favorites persist. | Saved-tab screenshots, DB query, restart notes. |
+| 6 | Drag-drop mixed media/dirs/CUE/M3U/subtitles/lyrics/danmaku onto the stage (with and without active media). | Routing matches `pump.rs` classification: media/dirs/CUE/M3U import, subtitles attach when media active or show open-media hint, lyrics/danmaku handle per existing paths; queue deduplicates explicit multi-path additions as coded; no crash. | Queue/stage screenshots, logs, dropped file list. |
+
+### P2-4 — Theme / i18n
+
+| # | Action / setup | Expected result | Evidence to record |
+| :--- | :--- | :--- | :--- |
+| 1 | Settings -> Appearance switch theme mode Dark/Light/System and accent colors; Save and restart; while running in System mode change macOS appearance (System Settings -> Appearance dark/light). | `Theme::change`/`sync_system_appearance` applies mode/accent immediately, persists in `config.toml`, and restart restores them; in System mode the app follows macOS dark/light changes through the pump's `window.appearance()` polling without black/corrupt frames under SW renderer. | Dark/light screenshots, config diff, restart notes, logs. |
+| 2 | Settings -> Appearance switch language English <-> 简体中文 <-> Follow System without saving (preview), then Cancel; repeat and Save; restart; inspect sidebar, menus, modals, OSD, context menu, command palette and shortcut labels. | Unsaved language preview reverts on close/cancel; Save persists/applies immediately and survives restart; all user-visible strings/placeholders use the catalog and render in the chosen locale without clipping/crash. | Before/after screenshots, config diff, restart evidence. |
+| 3 | With config `language = "system"`, set macOS system language to Simplified Chinese (or English) and launch from Finder; then launch from a terminal with `LANG=zh_CN.UTF-8` (and with `LC_ALL` overrides). | Expected to follow the system locale; current known gap is POSIX env-only resolution, so Finder launch may stay English even on Chinese macOS while terminal `LANG=zh_CN.UTF-8` yields Chinese. Record actual results honestly as a shared-path follow-up if observed. | Finder/terminal launch screenshots, env/config excerpt. |
+| 4 | Verify HUD opacity/auto-hide clamps, show-remaining-time click/persist, mini-player always-on-top switch, client titlebar/dark-light contrast and absence of a native macOS menu bar. | Sliders/chips clamp to documented ranges (opacity 0.45..=0.98, auto-hide 1.0..=10.0s), settings persist, HUD time click toggles remaining/total and persists, mini pin setting persists/applies as documented, and no native menu bar/`NSStatusItem` exists on `main` (record appearance/contrast issues). | Config diff, screenshots, menu-bar observation. |
+
+### P2-5 — Mini Player
+
+| # | Action / setup | Expected result | Evidence to record |
+| :--- | :--- | :--- | :--- |
+| 1 | With video playing and again with audio/idle, toggle Mini Player via Ctrl+M, titlebar button, context menu and command palette. | Window resizes to compact video (420px wide, aspect-derived height clamped 180..=320) or audio/idle 400x124 layout; sidebar/menus/modals hide; Mini Player OSD appears; controls remain usable; no crash/black frame. | Screenshots, window dimensions, logs. |
+| 2 | In Mini Player drag the header to move the window, toggle pin, expand/exit, close; use prev/play-pause/next, mute/volume, favorite, seek bar click/drag; single-click video stage and double-click stage. | Drag moves window; pin toggles always-on-top (`NSWindow.level` visually above another window); expand exits/restores; close follows close policy; transport/mute/volume/favorite update active playback; seek bar seeks track-relative; video single-click toggles playback and double-click returns to full player (no deferred-click double toggle); no crash. | Screen recording/screenshots, window-level observation, logs. |
+| 3 | Enter Mini Player from a normal window with sidebar open/custom size/pin state, exit, then enter while fullscreen; press F in Mini Player and Esc in Mini Player; quit from Mini Player and relaunch. | Entering from fullscreen exits fullscreen first; exiting restores pre-mini size/sidebar/pin and reloads sidebar data; F from mini exits mini then toggles fullscreen; Esc exits mini per priority; shutdown in mini persists pre-mini size rather than compact size; window position is not restored (documented gap). | Before/after screenshots, config excerpt, window-size notes. |
+| 4 | Record known-gap behavior: `mini_player_always_on_top` true/false on macOS (doc says X11-only but code applies shared always-on-top), launch/quit while mini, move mini across displays/Spaces, check fullscreen/Spaces interaction. | Observed behavior matches documented code/gaps (pin applies via NSWindow level on macOS; mini mode/position not persisted; move/fullscreen/multi-display behavior recorded); unexpected defects reported. | Notes/screenshots, config excerpt, logs. |
+
+### P2-6 — Now Playing / media keys
+
+| # | Action / setup | Expected result | Evidence to record |
+| :--- | :--- | :--- | :--- |
+| 1 | Play tagged local audio with embedded artwork and a video; open macOS Control Center/Now Playing; inspect title/artist/album/artwork, elapsed/rate and state while playing, pausing, seeking, changing speed and switching tracks. | Control Center shows the normalized snapshot title/artist/album, duration, elapsed/rate updates (on state/rate/seek changes and ~1s periodic refresh), artwork from cached local art (regular <=32 MiB; decode/size failures log and publish metadata without artwork), and playback state Playing/Paused/Unknown/Stopped; track change updates metadata. | Control Center/Now Playing screenshots, logs, config/track notes. |
+| 2 | Exercise hardware/media keys and Control Center commands for play, pause, toggle, next, previous, skip forward/backward 10/30s and position scrub; test with queue items and CUE track ranges, and change track then send a delayed position command. | Each command maps through `MPRemoteCommandCenter` to the matching `PlatformCommand` and updates app/backend exactly once (no double-fire); skip +/-10/30s; position scrub seeks track-relative, using the shared track id so a stale-track command is ignored after switching; play/pause indicators stay consistent. | Recording/notes, logs, screenshots. |
+| 3 | Stop playback, reach EOF/idle, quit cleanly and force-quit; observe Control Center/Now Playing through each; check `pmset -g assertions` during play/pause/stop/quit; relaunch and test media keys again. | Stop/idle/shutdown clears `nowPlayingInfo` and sets playback state Stopped; handlers unregister on shutdown/Drop with no stale Now Playing, leaks or double-fire after relaunch; idle assertion is held while playing a loaded source and released on pause/stop/EOF/idle/shutdown (`pmset -g assertions`); relaunch re-registers commands. | Control Center screenshots, `pmset -g assertions`, logs, process notes. |
+| 4 | Check known-gap paths: enable `desktop_notifications` and change tracks, look for a menu bar item, play media whose cached art is missing/large/corrupt, and observe main-thread/console warnings. | On `main` macOS notifications and menu bar are not implemented (`notify_track_change` no-op, no `NSStatusItem`), so no permission prompt/status item appears; artwork failures log and still publish metadata without artwork; record any crash/leak/thread warning as a defect. | Logs, screenshots, Console excerpts. |
+
+### P2 acceptance evidence log (fill on a real Mac)
+
+| Date | Build SHA | Mac model / macOS | Area (P2-1..P2-6) | Result (Pass / Fail / Blocked) | Evidence (screenshots, logs, config/DB excerpts) |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | _pending (UNVERIFIED)_ | | | | | |
 
@@ -904,17 +1036,20 @@ files, and an `.m3u` containing `#EXTINF` and relative paths.
 Owner box-ticking list for level (c) above and the P4 manual sign-off. **All
 items below are runtime checks that remain unverified** and require owner Mac
 hardware (plus owner signing credentials where noted). The detailed P1-1..P1-6
-steps, expected results and evidence fields live in the
+and P2-1..P2-6 steps, expected results and evidence fields live in the
 [P1 manual verification runbook](#p1-manual-verification-runbook-owner-mac-unverified)
-above and the [P1 acceptance evidence log](#p1-acceptance-evidence-log-fill-on-a-real-mac).
+and [P2 manual verification runbook](#p2-manual-verification-runbook-owner-mac-unverified)
+above, plus the [P1 acceptance evidence log](#p1-acceptance-evidence-log-fill-on-a-real-mac)
+and [P2 acceptance evidence log](#p2-acceptance-evidence-log-fill-on-a-real-mac).
 
 > **Current verification limitation:** the owner has no Mac available right
 > now. macOS runtime/GPU/media-key/Apple Events/signing/Gatekeeper verification
 > and throwaway Mac prototypes are deferred until a Mac is available. CI covers
 > compile + headless SW tests only (`.github/workflows/cross-platform.yml`
 > macOS job as extended by PR #32 / merge `6b12114`; latest recorded passing
-> run at `main` `4143662`), and CI does not validate GPU/Metal/VideoToolbox
-> hardware behavior or interactive P1 flows.
+> run at `main` `61864be`; `d7af6df` Cross-platform compile was in progress
+> at refresh time), and CI does not validate GPU/Metal/VideoToolbox
+> hardware behavior or interactive P1/P2 flows.
 >
 > **M2 decision:** keep SW + VideoToolbox-copy as the shipping macOS baseline.
 > CGL headless OpenGL FBO + double-buffered PBO readback is the next candidate
@@ -1003,9 +1138,9 @@ recording the evidence in the [evidence log](#p1-acceptance-evidence-log-fill-on
 - [ ] **P1-1 Open file / open URL:** CLI args (`--enqueue`, relative paths,
   URLs, folder/CUE handling), Finder/Open With/`open -a` media open, reopen/
   dock-click, single-instance IPC forwarding + launch-flag rejection,
-  `LUMINA_NO_IPC=1`, socket override/cleanup, Ctrl+U URL/resolve dialog; record
-  the known playlist/subtitle `OpenPaths` gap and absence of a custom URL
-  scheme.
+  `LUMINA_NO_IPC=1`, socket override/cleanup, Ctrl+U URL/resolve dialog;
+  verify playlist/subtitle `OpenPaths` routing (`route_open_paths`) and note
+  the absence of a custom URL scheme.
 - [ ] **P1-2 Playback controls:** Space/stage click play/pause (double-click
   fullscreen isolation), seek +/-5s/+/-30s/seek bar, volume +/-5% clamp
   0..150/mute, N/P next/previous, customizable shortcuts, HUD/titlebar/
@@ -1030,6 +1165,45 @@ recording the evidence in the [evidence log](#p1-acceptance-evidence-log-fill-on
   playlists; record the known non-recursive folder scan, filter-disabled drag
   reorder and Finder M3U-open gaps.
 
+### P2 — acceptance areas (owner Mac; UNVERIFIED)
+
+Detailed steps, expected results and evidence fields are in the
+[P2 manual verification runbook](#p2-manual-verification-runbook-owner-mac-unverified);
+tick an item only after completing its runbook rows on real Mac hardware and
+recording the evidence in the [P2 acceptance evidence log](#p2-acceptance-evidence-log-fill-on-a-real-mac).
+
+- [ ] **P2-1 Subtitles:** sidecar discovery with `auto_load` on/off, embedded/
+  external track selection + bilingual mutual exclusion, Load External
+  Subtitle/drag-drop/`OpenPaths` attach (including corrupt/no-media cases),
+  delay +/-/Z/X and save-to-file, Settings styling/codepage/preferred
+  languages persistence, OpenSubtitles search/download and Transcript behavior.
+- [ ] **P2-2 Library:** Add Folder/Rescan/remove, recursive scan depth/hidden/
+  symlink behavior, filters/sort/grouping/list-grid/search/Load more,
+  play/enqueue/favorite/tag actions, SQLite persistence + path + corrupt-DB
+  fallback; record `library_auto_watch` remaining a no-op on macOS.
+- [ ] **P2-3 History / playlists:** history persistence/progress/play count/
+  remove/clear/resume; queue+cursor clean restart and Welcome last-session;
+  Playlist tab actions/reorder/filter gap; M3U import/export round-trip plus
+  Finder/CLI routing; saved/custom smart playlists/favorites persistence;
+  drag-drop routing.
+- [ ] **P2-4 Theme / i18n:** Dark/Light/System persistence and live macOS
+  appearance following, accent/HUD clamps, English/简体中文 live preview/
+  cancel/save/restart, Follow System locale behavior from Finder vs terminal
+  (record POSIX-env-only gap), client titlebar contrast and absence of a
+  native menu bar.
+- [ ] **P2-5 Mini Player:** Ctrl+M/titlebar/context-menu/palette entry, compact
+  video/audio sizes and controls, drag/pin/expand/close/transport/volume/
+  favorite/seek/single-double-click behavior, fullscreen enter/exit and F/Esc
+  plans, restore of pre-mini size/sidebar/pin, shutdown size persistence;
+  record pin-doc mismatch, position/restart persistence and multi-display
+  gaps.
+- [ ] **P2-6 Now Playing / media keys:** Control Center metadata/artwork/
+  elapsed/rate/state updates, all media-key/control commands including
+  skip +/-10/30s and track-scoped position seek with stale-track guard,
+  stop/EOF/idle/shutdown clear + handler unregister + idle assertion release,
+  relaunch re-registration; record artwork fallback and deferred notification/
+  menu-bar gaps.
+
 ### P1 — platform bridge (owner Mac; UNVERIFIED)
 
 - [ ] **[Item 60, merged PR #30] Now Playing / media keys:** with a tagged
@@ -1051,11 +1225,11 @@ recording the evidence in the [evidence log](#p1-acceptance-evidence-log-fill-on
   media from Finder, Open With, `open -a`, and drag onto the dock icon; confirm
   paths/`file://` URLs open in the app and raise the window,
   `CFBundleDocumentTypes` extensions/roles match `lumina-core`, subtitle
-  behavior is recorded, and launch flags are not forwarded. Known P1-1 gap:
-  Finder/CLI `.m3u`/`.m3u8` and standalone subtitle opens currently route
-  through `OpenPaths`/`open_sources` instead of M3U import/external-subtitle
-  attach; record actual behavior (dialogs and drag-drop are the supported
-  paths on `main`).
+  behavior is recorded, and launch flags are not forwarded. Current `main`
+  routes Finder/CLI `.m3u`/`.m3u8` opens through `route_open_paths` to M3U
+  import and attaches standalone subtitles only when media is active
+  (otherwise the open-media-before-subtitles OSD hint); verify the actual
+  LaunchServices behavior on a real bundle.
 - [ ] **Single instance / IPC:** from a terminal, `lumina-player <file>`
   forwards to the running primary over the Unix socket (`LUMINA_SOCKET`
   override and default per-UID temp-dir socket), `--enqueue` appends, secondary
@@ -1162,8 +1336,10 @@ recording the evidence in the [evidence log](#p1-acceptance-evidence-log-fill-on
 - **P0 — compile baseline and CI (done on `main`; keep green):** the
   cross-platform workflow (PR #14) and its macOS job extension with Homebrew
   `mpv`/`ffmpeg` + headless SW tests (PR #32, `6b12114`) are merged; the
-  `4143662` `main` run passed the workspace compile check and headless SW test
-  step. Owner-approved defaults are min macOS `13.0` and arm64-first pilot.
+  `61864be` `main` run passed the workspace compile check and headless SW test
+  step; `d7af6df` (PR #104) had `CI`/`Quality gates`/`OHOS compile` pass and
+  `Cross-platform compile` in progress at refresh time. Owner-approved defaults
+  are min macOS `13.0` and arm64-first pilot.
   Remaining: keep macOS CI green (watch the headless suite for platform
   flakiness), optionally add `lumina-app` tests and `build-app.sh`/
   `build-dmg.sh` smoke runs with Helm/Compass approval, and verify the `13.0`
@@ -1180,7 +1356,8 @@ recording the evidence in the [evidence log](#p1-acceptance-evidence-log-fill-on
   module + Compass/app wiring); optionally route `.m3u`/subtitle document opens
   through shared request-sharing wiring; keep notifications deferred no-op and
   power actions as non-Linux stubs until approved/implemented.
-- **P2 — renderer and hardware decode:** `HwDecMode::VideoToolbox`, static
+- **P2 — renderer and hardware decode (roadmap slice; distinct from the Item
+  127 P2 acceptance matrix/runbook above):** `HwDecMode::VideoToolbox`, static
   capability reporting (PR #23) and UI/controller/config/snapshot capability
   filtering (PR #46) are merged; SW + VideoToolbox-copy is the shipping
   baseline. Remaining: verify the SW + `auto-safe`/`videotoolbox-copy` baseline
@@ -1242,6 +1419,13 @@ recording the evidence in the [evidence log](#p1-acceptance-evidence-log-fill-on
   packaging skeleton (SHA-pinned actions; no secrets/signing/release publication).
 - `docs/ARCHITECTURE.md`, `docs/OWNERSHIP.md`, `docs/TESTING.md`,
   `docs/PACKAGING.md`.
+- P2 acceptance/runbook (Item 127) — `crates/lumina-ui/src/**`
+  (`sidebar.rs`, `library_grid.rs`, `library_groups.rs`, `mini_player.rs`,
+  `player/pump.rs`, `player/actions.rs`, `theme.rs`, `i18n.rs`,
+  `controls/menus.rs`, `modals/settings_*.rs`), `crates/lumina-core/src/**`
+  (`config.rs`, `library.rs`, `storage.rs`, `playlist.rs`, `subtitles.rs`,
+  `sub_search.rs`, `state/controller.rs`), `crates/lumina-backend-mpv/src/**`
+  (`engine/mod.rs`, `engine/commands.rs`).
 - `packaging/macos/README.md`, `packaging/macos/Info.plist`,
   `packaging/macos/entitlements.plist`, `packaging/macos/render-homebrew-cask.sh`,
   `packaging/macos/validate-static.sh`,

@@ -192,7 +192,70 @@ if "Confirm whether to keep the mixed-case id" in docs_macos:
     raise SystemExit(
         "error: docs/MACOS.md still contains the superseded bundle-id open question"
     )
-print("  ok docs/MACOS.md and packaging/macos/README.md record bundle id and P1 runbook coverage")
+
+p2_matrix_heading = "## P2 acceptance matrix (Item 127)"
+p2_runbook_heading = "## P2 manual verification runbook"
+p2_matrix_start = docs_macos.find(p2_matrix_heading)
+p2_runbook_start = docs_macos.find(p2_runbook_heading)
+if p2_matrix_start == -1 or p2_runbook_start == -1 or p2_runbook_start <= p2_matrix_start:
+    raise SystemExit(
+        "error: docs/MACOS.md must contain the P2 acceptance matrix section followed by "
+        "the P2 manual verification runbook"
+    )
+if p2_matrix_start <= runbook_start:
+    raise SystemExit(
+        "error: docs/MACOS.md P2 acceptance matrix/runbook must follow the P1 runbook"
+    )
+p2_matrix_text = docs_macos[p2_matrix_start:p2_runbook_start]
+p2_runbook_tail = docs_macos[p2_runbook_start:]
+p2_next_section = re.search(r"^## ", p2_runbook_tail[len(p2_runbook_heading) :], re.M)
+p2_runbook_text = (
+    p2_runbook_tail[: len(p2_runbook_heading) + p2_next_section.start()]
+    if p2_next_section
+    else p2_runbook_tail
+)
+if "UNVERIFIED" not in p2_matrix_text:
+    raise SystemExit(
+        "error: docs/MACOS.md P2 acceptance matrix must mark runtime status UNVERIFIED"
+    )
+if "UNVERIFIED" not in p2_runbook_text.splitlines()[0]:
+    raise SystemExit(
+        "error: docs/MACOS.md P2 manual runbook heading must state UNVERIFIED"
+    )
+for area_number in range(1, 7):
+    area = f"P2-{area_number}"
+    row_lines = [line for line in p2_matrix_text.splitlines() if line.startswith(f"| {area} |")]
+    if len(row_lines) != 1:
+        raise SystemExit(
+            f"error: docs/MACOS.md P2 acceptance matrix must contain exactly one row {area}"
+        )
+    if "UNVERIFIED" not in row_lines[0]:
+        raise SystemExit(
+            f"error: docs/MACOS.md P2 acceptance matrix row {area} must mark runtime status "
+            "UNVERIFIED"
+        )
+    area_match = re.search(
+        rf"^### {area} — .*?(?=^### P2-|^### P2 |^## |\Z)", p2_runbook_text, re.M | re.S
+    )
+    if not area_match:
+        raise SystemExit(f"error: docs/MACOS.md P2 manual runbook is missing section {area}")
+    area_text = area_match.group(0)
+    for required in ("Expected result", "Evidence"):
+        if required not in area_text:
+            raise SystemExit(
+                f"error: docs/MACOS.md P2 runbook {area} must include {required!r} entries"
+            )
+if "P2 acceptance evidence log" not in p2_runbook_text:
+    raise SystemExit(
+        "error: docs/MACOS.md P2 manual runbook must include the P2 acceptance evidence log"
+    )
+if "P2 acceptance evidence log" in docs_macos[:p2_matrix_start]:
+    raise SystemExit(
+        "error: docs/MACOS.md P2 evidence log must appear inside the P2 runbook section"
+    )
+print(
+    "  ok docs/MACOS.md and packaging/macos/README.md record bundle id and P1/P2 runbook coverage"
+)
 
 workflow_path = root / ".github/workflows/release-macos.yml"
 if not workflow_path.is_file():
