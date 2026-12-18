@@ -11,17 +11,25 @@ fn hwdec_label(locale: Locale, mode: HwDecMode) -> &'static str {
     }
 }
 
+/// Supported hwdec modes in canonical menu order; falls back to all modes
+/// when backend capabilities were not reported.
+fn available_hwdec_modes(capabilities: &HwDecCapabilities) -> Vec<HwDecMode> {
+    capabilities.effective_modes()
+}
+
 pub(crate) fn render_video_tab(
     settings: &SettingsModal,
     locale: Locale,
     palette: UiPalette,
+    hwdec_capabilities: &HwDecCapabilities,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
-    let hwdec_modes = HwDecMode::ALL
+    let selected_hwdec = hwdec_capabilities.resolve(settings.hwdec);
+    let hwdec_modes = available_hwdec_modes(hwdec_capabilities)
         .into_iter()
         .enumerate()
         .map(|(index, mode)| {
-            let selected = settings.hwdec == mode;
+            let selected = selected_hwdec == mode;
             choice_button(
                 ("settings-hwdec", index),
                 hwdec_label(locale, mode),
@@ -705,4 +713,24 @@ pub(crate) fn render_video_tab(
                 ),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn video_hwdec_modes_filter_by_capabilities_and_fallback_to_all() {
+        let macos = lumina_core::HwDecCapabilities {
+            modes: vec![HwDecMode::AutoSafe, HwDecMode::VideoToolbox, HwDecMode::Off],
+        };
+        assert_eq!(
+            available_hwdec_modes(&macos),
+            vec![HwDecMode::AutoSafe, HwDecMode::VideoToolbox, HwDecMode::Off]
+        );
+        assert_eq!(macos.resolve(HwDecMode::VaApi), HwDecMode::AutoSafe);
+
+        let empty = lumina_core::HwDecCapabilities::default();
+        assert_eq!(available_hwdec_modes(&empty), HwDecMode::ALL.to_vec());
+    }
 }

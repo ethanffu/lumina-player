@@ -24,10 +24,10 @@ use lumina_core::PlaybackProfile;
 use lumina_core::{
     AccentColor, AppThemeMode, AudioChannelMix, AudioNormalization, ChapterSkipConfig, Config,
     CustomEqPreset, DeinterlaceMode, GaplessAudioMode, GlobalSearchHit, GlobalSearchKind,
-    HwDecMode, Language, MediaKind, MediaSource, NetworkConfig, PlaybackStatsSummary, RepeatMode,
-    ReplayGainMode, ScreenshotFormat, ShaderPreset, SkipChapterMode, StreamQuality,
-    ToneMappingMode, detect_ytdl_binary, discover_shader_files, format_duration,
-    format_extra_mpv_options, format_speed, is_shader_path, parse_custom_headers,
+    HwDecCapabilities, HwDecMode, Language, MediaKind, MediaSource, NetworkConfig,
+    PlaybackStatsSummary, RepeatMode, ReplayGainMode, ScreenshotFormat, ShaderPreset,
+    SkipChapterMode, StreamQuality, ToneMappingMode, detect_ytdl_binary, discover_shader_files,
+    format_duration, format_extra_mpv_options, format_speed, is_shader_path, parse_custom_headers,
     parse_extra_mpv_options, resolve_ytdl_playlist, shaders_dir,
 };
 
