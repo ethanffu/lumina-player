@@ -239,7 +239,8 @@ approved, the plan below documents API choices rather than implementing them.
   supply the proposed mapping and tests. For the software renderer the exact
   copy-back mode (`videotoolbox-copy` vs `videotoolbox`) must be confirmed on
   macOS, because GPU-surface frames cannot be read by `MPV_RENDER_API_TYPE_SW`
-  without a copy-back path.
+  without a copy-back path. Runtime checks are tracked in the
+  [macOS verification checklist](#macos-verification-checklist).
 - Build/link considerations: `libmpv2`/`libmpv2-sys` need libmpv headers and a
   linkable `libmpv.dylib` on the macOS build host (for example via Homebrew
   `mpv` for development, or a bundled dylib for distribution). This is
@@ -500,7 +501,7 @@ unverified.
 | :--- | :--- | :--- | :--- |
 | (a) Linux static/parse checks | Plists/entitlements XML round-trip via python3/plistlib with key/type assertions; `bash -n` (and `shellcheck` if available) on scripts; `build-app.sh` assembly with a dummy executable into a temp output dir; token/substitution checks; no Rust/shared files changed so fmt/clippy/test remain unaffected | Local commands documented in `packaging/macos/README.md` and PR body | **Verified on Linux** (see PR validation evidence); Ruby is absent so cask syntax is unverified; shellcheck availability noted in PR |
 | (b) GitHub macOS CI compile/unit/headless-SW | `cargo check/test` on macOS runner, including headless software-renderer playback tests and build-app/build-dmg smoke runs on macOS runner | `.github/workflows/cross-platform.yml` (merged via PR #14, `47a03aa`) currently runs a `macOS compile check` job `cargo check --workspace --all-targets --locked` on `macos-15`; it passed on PR #17 | **Partially verified**: macOS compile check passed on PR #17; macOS unit/headless-SW test execution is still unverified/pending, and scripts `build-dmg.sh`/`sign-and-notarize.sh` require Darwin and were only checked for syntax/help/refusal paths on Linux |
-| (c) Owner manual checklist on real Mac | GUI launch, window/Metal rendering, menu bar Show/Hide/play/next/prev/quit, Now Playing and media keys, idle inhibition, always-on-top, Apple Event file open/single instance, `Ipc` CLI forwarding, notifications decision, power actions, VideoToolbox decode, zero-copy Metal/CVPixelBuffer presentation, and Gatekeeper launch of the notarized DMG | Owner hardware checklist (see proposed P4 checklist below) | **Unverified**: no Mac hardware/signing credentials available in this task |
+| (c) Owner manual checklist on real Mac | GUI launch, window/Metal rendering, menu bar Show/Hide/play/next/prev/quit, Now Playing and media keys, idle inhibition, always-on-top, Apple Event file open/single instance, `Ipc` CLI forwarding, notifications decision, power actions, VideoToolbox decode, zero-copy Metal/CVPixelBuffer presentation, and Gatekeeper launch of the notarized DMG | Owner hardware checklist (see [macOS verification checklist](#macos-verification-checklist) below) | **Unverified**: no Mac hardware/signing credentials available in this task |
 
 Explicitly unverified items: all macOS compilation/linking; `rfd` dialogs on
 macOS; `gpui_platform` window creation and client titlebar behavior on macOS;
@@ -508,6 +509,129 @@ macOS; `gpui_platform` window creation and client titlebar behavior on macOS;
 code signing, notarization, stapling and Gatekeeper assessment; libmpv
 VideoToolbox and Metal/CVPixelBuffer behavior; helper discovery in a
 Finder-launched app.
+
+## macOS verification checklist
+
+Owner box-ticking list for level (c) above and the P4 manual sign-off. **All
+items below are unverified on Linux** and require owner Mac hardware (plus
+owner signing credentials where noted):
+
+- **[Item 60]** depends on Compass's macOS dispatch wiring (native adapters into
+  `PlatformBridge`/`lumina-app` startup); do not tick until that PR lands.
+- **[Item 61]** depends on Compass's UI capability filtering and the agreed
+  fallback for unsupported persisted `hwdec` modes.
+- **Planned / deferred** marks work with no implementation on `main` yet;
+  verify it only once the implementation lands.
+
+`HwDecMode::VideoToolbox` (`videotoolbox-copy` in libmpv) and the static
+`PlaybackBackend::hwdec_capabilities()` query are on `main`; Item 60/Item 61
+wiring and every macOS runtime result below remain pending.
+
+### M1 — hardware decode and renderer runtime (owner Mac; UNVERIFIED on Linux)
+
+- [ ] **[Item 60]** After Compass Item 60 dispatch wiring lands, build and
+  launch the macOS app; confirm the renderer baseline remains Software (`SW`)
+  with correct video frames/playback under both `LUMINA_RENDERER=sw` and the
+  default launch (no env override). Record the renderer shown in Media Info and
+  the `I` diagnostics overlay.
+- [ ] Verify libmpv `hwdec-current` is reported in the UI Media Info dialog
+  (`Ctrl+I`) and that the title-bar badge reflects the actual decode state, not
+  only the requested mode.
+- [ ] `--hwdec videotoolbox` (alias of `VideoToolbox`, maps to
+  `videotoolbox-copy`): confirm expected `hwdec-current`
+  (`videotoolbox-copy` or libmpv-reported `videotoolbox`) and correct
+  frames/playback.
+- [ ] `--hwdec videotoolbox-copy`: confirm expected VideoToolbox
+  `hwdec-current` and correct playback (seek, pause/resume, resize/fullscreen).
+- [ ] `--hwdec auto-safe`: confirm VideoToolbox (`videotoolbox-copy` or
+  `videotoolbox`) on supported hardware, clean software fallback (`no`) when
+  unavailable, and correct playback either way.
+- [ ] `--hwdec off`: confirm `hwdec-current=no` and correct playback.
+- [ ] `config.toml` `hwdec = "videotoolbox"` / `"auto-safe"` / `"off"` and
+  Settings → Video selection persist and produce the same observed
+  `hwdec-current` values as the CLI equivalents.
+- [ ] Confirm `AutoSafe` with the SW renderer on macOS either selects
+  VideoToolbox copy-back or falls back cleanly without broken/black frames;
+  record the observed libmpv log lines and `hwdec-current`.
+- [ ] VideoToolbox unavailable (VM/unsupported hardware or decoder disabled):
+  `AutoSafe` falls back to software (`hwdec-current=no`) and stays playable; an
+  explicit VideoToolbox mode fails gracefully or falls back per the chosen
+  policy without hanging, crashing or corrupting frames.
+- [ ] Verify the title-bar badge and Media Info dialog show correct requested
+  vs current values, including fallback (for example requested `videotoolbox`
+  with current `no` shows the `SW` badge and active `no`; the `I` overlay shows
+  requested and active separately).
+- [ ] **[Item 61]** Confirm only supported modes appear in the title-bar
+  hardware-decoding menu, Settings → Video and settings profiles on macOS
+  (`AutoSafe`, `VideoToolbox`, `Off` under v1 static reporting), and that an
+  unsupported persisted config mode (for example `vaapi`, `nvdec`, `vulkan`)
+  takes the agreed fallback and remains playable.
+
+> **v1 probe decision:** `hwdec_capabilities()` is static cfg reporting
+> (`[AutoSafe, VideoToolbox, Off]` on macOS) plus `AutoSafe` libmpv fallback; a
+> runtime VideoToolbox availability probe is deferred/optional unless the owner
+> requests it.
+
+### P1 — platform bridge (owner Mac; UNVERIFIED on Linux)
+
+- [ ] **[Item 60] Now Playing / media keys:** with a tagged local file (title,
+  artist, album, artwork), confirm Control Center/Now Playing and media keys
+  cover play, pause, toggle, next, previous and seek (including track-scoped
+  position), elapsed/rate updates, and that stop/idle/shutdown clears Now
+  Playing and unregisters handlers without leaks or double-firing.
+- [ ] **[Item 60] Idle inhibition:** while playing a loaded source, confirm the
+  `PreventUserIdleDisplaySleep` IOPMAssertion is held (`pmset -g assertions`);
+  pause/stop/EOF/idle/shutdown releases it; an assertion failure logs and
+  playback continues.
+- [ ] **[Item 60] Always-on-top:** confirm pin sets floating `NSWindow.level`,
+  unpin restores normal level, fullscreen/Spaces behavior is sane, window
+  recreation re-applies state, and unavailable windows return
+  `AlwaysOnTopOutcome::Unsupported` without breaking the UI.
+- [ ] **[Item 60] Apple Events / file open:** open associated media from Finder,
+  Open With, `open -a`, and drag onto the dock icon; confirm paths/`file://`
+  URLs open in the app and raise the window, `CFBundleDocumentTypes`
+  extensions/roles match `lumina-core`, subtitle behavior is recorded, and
+  launch flags are not forwarded.
+- [ ] **Single instance / IPC:** from a terminal, `lumina-player <file>`
+  forwards to the running primary over the Unix socket (`LUMINA_SOCKET`
+  override and default per-UID temp-dir socket), `--enqueue` appends, secondary
+  `--hwdec`/`--software-render` are rejected, `LUMINA_NO_IPC=1` runs standalone,
+  and stale-socket/graceful-exit cleanup works.
+- [ ] **[Item 60] Single instance / LaunchServices:** a second Finder/`open`
+  launch routes the Apple Event to the existing instance rather than spawning
+  an unsafe second owner; reopen/dock-click raises the window as agreed.
+- [ ] **Menu bar (`NSStatusItem`, planned):** once implemented and wired,
+  verify Show/Hide, Play/Pause, Next, Previous, Quit, localized labels, template
+  icon in light/dark menu bars, main-thread update marshalling, and the agreed
+  dock-icon activation policy.
+- [ ] **Notifications (deferred):** confirm track changes and startup show no
+  notification and request no permission prompt while the no-op
+  `notify_track_change` policy stands; re-check only after signed bundle
+  identity and permission UX are approved.
+- [ ] **Power actions (planned; current non-Linux stubs):** confirm suspend and
+  lock screen return clean non-fatal errors without crashing; once native
+  implementations land, verify suspend and lock screen on real hardware plus
+  denial/error handling.
+
+### Packaging, signing and Gatekeeper (owner Mac; UNVERIFIED on Linux)
+
+- [ ] Build the `.app` on macOS with a real release binary via
+  `packaging/macos/build-app.sh`; verify rendered `Info.plist` tokens, bundle
+  layout, `.icns`, optional `Contents/Frameworks`, and Finder launch.
+- [ ] Helper binaries in a Finder-launched app: verify `[export] ffmpeg_path` /
+  `[network] ytdl_path` overrides or discovered locations; clip export, contact
+  sheets, embedded subtitle extraction, video probe and yt-dlp resolution work
+  or show the unavailable hint; check the libmpv yt-dlp hook path if needed.
+- [ ] Build a DMG with `packaging/macos/build-dmg.sh` on macOS: `hdiutil` UDZO
+  image mounts, the `/Applications` symlink drag works, and the app launches
+  from the mounted image (the draft does not sign or notarize).
+- [ ] Signing/notarization/Gatekeeper (owner-approved Developer ID certificate
+  and notarytool keychain profile only): `packaging/macos/sign-and-notarize.sh`
+  signs nested dylibs/helpers first, applies hardened runtime and
+  entitlements, passes `codesign --verify --deep --strict --verbose=2`,
+  notarytool submission/staple validation and `spctl --assess`; first launch of
+  the downloaded/quarantined DMG on a clean Mac passes Gatekeeper; record
+  whether `disable-library-validation` is still required.
 
 ## Open questions
 
@@ -574,7 +698,7 @@ Finder-launched app.
   policy, file associations and `application:openURLs:` polish, downmix/key
   shortcut/Now Playing artwork polish, notification and power-action UX,
   macOS-specific window chrome/fullscreen/Spaces behavior, and owner manual
-  checklist sign-off.
+  checklist sign-off ([macOS verification checklist](#macos-verification-checklist)).
 
 ## References
 
