@@ -24,10 +24,10 @@ use libmpv2::{Format, Mpv, MpvInitializer};
 use libmpv2_sys as sys;
 use lumina_core::{
     AdvancedConfig, AudioChannelMix, AudioConfig, AudioDeviceInfo, AudioEqualizer,
-    AudioNormalization, ChapterInfo, Config, CoreError, DeinterlaceMode, HwDecMode, MediaStats,
-    NetworkConfig, PlaybackBackend, PlaybackCommand, PlaybackEvent, SubtitleConfig,
-    ToneMappingMode, TrackInfo, VideoAdjustments, VideoConfig, VideoCropMode, VideoTransform,
-    VisualizerMode, clamp_speed, clamp_volume, sanitize_extra_mpv_options,
+    AudioNormalization, ChapterInfo, Config, CoreError, DeinterlaceMode, HwDecCapabilities,
+    HwDecMode, MediaStats, NetworkConfig, PlaybackBackend, PlaybackCommand, PlaybackEvent,
+    SubtitleConfig, ToneMappingMode, TrackInfo, VideoAdjustments, VideoConfig, VideoCropMode,
+    VideoTransform, VisualizerMode, clamp_speed, clamp_volume, sanitize_extra_mpv_options,
 };
 // --- Audio Visuals, Tags & Groups ---
 use lumina_core::{AudioAnalysisExchange, MediaSource};
@@ -341,6 +341,21 @@ impl MpvBackend {
     }
 }
 
+/// Hardware decoding modes reported for the current build target.
+///
+/// No runtime probe is performed yet: `AutoSafe` lets libmpv fall back to
+/// software when no GPU decoder is usable, and explicit modes reflect the
+/// decoder families available on each platform.
+fn platform_hwdec_capabilities() -> HwDecCapabilities {
+    let mut modes = vec![HwDecMode::AutoSafe];
+    #[cfg(target_os = "macos")]
+    modes.push(HwDecMode::VideoToolbox);
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+    modes.extend([HwDecMode::VaApi, HwDecMode::NvDec, HwDecMode::Vulkan]);
+    modes.push(HwDecMode::Off);
+    HwDecCapabilities { modes }
+}
+
 impl PlaybackBackend for MpvBackend {
     fn send_command(&self, cmd: PlaybackCommand) -> Result<(), CoreError> {
         if self.shutdown.load(Ordering::SeqCst) {
@@ -363,6 +378,10 @@ impl PlaybackBackend for MpvBackend {
 
     fn sequences_events(&self) -> bool {
         true
+    }
+
+    fn hwdec_capabilities(&self) -> HwDecCapabilities {
+        platform_hwdec_capabilities()
     }
 }
 

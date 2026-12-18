@@ -24,6 +24,8 @@ pub use dialog::pick_danmaku_file;
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 pub mod inhibit;
 pub mod ipc;
+#[cfg(any(target_os = "macos", test))]
+pub mod macos;
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 pub mod mpris;
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
@@ -70,7 +72,10 @@ pub mod watcher;
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "macos"
+))]
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
@@ -277,6 +282,18 @@ pub struct PlatformBridge {
     last_tray: Option<tray::TrayState>,
     #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     notifier: Option<notify_desktop::DesktopNotifier>,
+    #[cfg(target_os = "macos")]
+    #[allow(dead_code)]
+    macos_now_playing: Option<macos::now_playing::NowPlayingPublisher>,
+    #[cfg(target_os = "macos")]
+    #[allow(dead_code)]
+    macos_now_playing_epoch: Instant,
+    #[cfg(target_os = "macos")]
+    #[allow(dead_code)]
+    macos_idle_inhibitor: Option<macos::idle_inhibit::IdleInhibitorState>,
+    #[cfg(target_os = "macos")]
+    #[allow(dead_code)]
+    macos_idle_assertion_id: Option<u32>,
 }
 
 impl PlatformBridge {
@@ -322,7 +339,21 @@ impl PlatformBridge {
                 notifier,
             }
         }
-        #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
+        #[cfg(target_os = "macos")]
+        {
+            Self {
+                commands,
+                sender,
+                macos_now_playing: Some(macos::now_playing::NowPlayingPublisher::new()),
+                macos_now_playing_epoch: Instant::now(),
+                macos_idle_inhibitor: Some(macos::idle_inhibit::IdleInhibitorState::new()),
+                macos_idle_assertion_id: None,
+            }
+        }
+        #[cfg(all(
+            not(all(target_os = "linux", not(target_env = "ohos"))),
+            not(target_os = "macos")
+        ))]
         {
             Self { commands, sender }
         }

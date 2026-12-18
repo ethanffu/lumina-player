@@ -2559,6 +2559,7 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                     HwDecMode::VaApi => i18n::translate(locale, Key::VaApi),
                     HwDecMode::NvDec => i18n::translate(locale, Key::NvDec),
                     HwDecMode::Vulkan => i18n::translate(locale, Key::VulkanVideo),
+                    HwDecMode::VideoToolbox => i18n::translate(locale, Key::VideoToolbox),
                     HwDecMode::Off => i18n::translate(locale, Key::Software),
                 };
                 rows.push(menu_row(

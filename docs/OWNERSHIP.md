@@ -163,10 +163,12 @@ Platform bots never edit these directly:
 - `MediaSource` (line 83) is `LocalPath(PathBuf)`, `Uri(String)` or
   `FileDescriptor { fd, display_name }`. `storage_uri()` / `from_storage_uri()` define
   persisted identity; `file_uri()` uses the core file-URI encoder.
-- `HwDecMode` (line 198) currently exposes `AutoSafe`, `VaApi`, `NvDec`, `Vulkan`, `Off`.
-  Explicit `D3d11va`/`VideoToolbox`/OHOS capability values and a capability query on
-  `PlaybackBackend` are **planned** Compass-owned shared-contract work after platform surveys;
-  platform bots do not add these in core.
+- `HwDecMode` (line 198) exposes `AutoSafe`, `VaApi`, `NvDec`, `Vulkan`, `VideoToolbox`
+  (`hwdec=videotoolbox-copy`) and `Off`. `PlaybackBackend::hwdec_capabilities()` returns
+  `HwDecCapabilities { modes }` with a conservative `AutoSafe` + `Off` default; `MpvBackend`
+  reports target-appropriate modes. Explicit `D3d11va`/OHOS capability values remain **planned**
+  Compass-owned shared-contract work after platform surveys; platform bots do not add these in
+  core.
 - `PlaybackCommand` (line 1375) covers load/transport, seek, volume/mute/speed, tracks,
   subtitles, `SetHwDecMode`, viewport resize, chapters/A-B loop, screenshot, frame stepping,
   transforms, deinterlace/tone mapping, audio delay/EQ/devices/normalization, network config,
@@ -182,8 +184,8 @@ Platform bots never edit these directly:
   target-gated minimal Win32 FFI or an approved target dependency handled by Compass after
   Rudder's W4 design.
 - Renderer baseline for Phase 4: Windows/macOS start on the shared software renderer plus
-  `hwdec=auto-safe`; EGL is gated to Linux desktop. Hardware-specific renderers and hwdec modes
-  follow as separate approved items.
+  `hwdec=auto-safe`; EGL is gated to Linux desktop. macOS also exposes explicit
+  `HwDecMode::VideoToolbox`; hardware-specific renderers follow as separate approved items.
 
 ### Frame, thumbnail and probe contracts
 
