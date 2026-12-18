@@ -1,0 +1,12 @@
+[package]
+name = "lumina-mobile-core"
+description = "Platform-agnostic media contracts and host/session skeleton for Lumina Player mobile backends"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+authors = ["Lumina Player Contributors"]
+repository = "https://github.com/ethanffu/lumina-player"
+rust-version = "1.100"
+
+[dependencies]
+parking_lot = "0.12"

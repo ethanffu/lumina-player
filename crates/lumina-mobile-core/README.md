@@ -1,0 +1,104 @@
+# lumina-mobile-core
+
+Keel-owned mobile shared-core crate for **Lumina Player** (Item 100, W1 T1/T2).
+
+## Ownership
+
+- **Owner:** Keel (mobile shared core lead). The crate is created under
+  `crates/lumina-mobile-core/**` per `docs/OWNERSHIP.md` and is not yet listed
+  as a root workspace member.
+- **Workspace manifest changes are Compass-owned.** Do not edit root
+  `Cargo.toml`, `Cargo.lock` or existing shared crates from this branch; use
+  the follow-up list below.
+
+## Scope
+
+- `src/media/frame.rs` — `PixelFormat`, `VideoFrame` and `FrameExchange`
+  extracted from `crates/lumina-backend-mpv/src/frame.rs` with identical
+  behavior/API plus `PixelFormat::bytes_per_pixel()` (used by
+  `VideoFrame::is_consistent()` instead of a hard-coded 4). Original unit tests
+  migrated.
+- `src/media/thumbnail.rs` — `ThumbnailFrame`, the six public thumbnail
+  constants and `thumbnail_bucket_width` / `thumbnail_bucket_secs` /
+  `thumbnail_dimensions` with their pure unit tests extracted from
+  `crates/lumina-backend-mpv/src/thumbnail.rs`. The libmpv-backed
+  `ThumbnailService` and its private cache stay in `lumina-backend-mpv`.
+- `src/media/probe.rs` — `VideoProbeMetadata`, `VideoProbeRequest`,
+  `VideoProbeResult` DTOs extracted from
+  `crates/lumina-backend-mpv/src/video_probe.rs`. `VideoProbeResult::success`
+  and `failure` are public so the mpv worker can keep calling them unchanged
+  after re-export. `VideoProbeWorker` and ffmpeg/libmpv probing stay in
+  `lumina-backend-mpv`.
+- `src/host.rs`, `src/session.rs` — minimal std-only host/session contract
+  skeleton for T4: host-polled ops/events, monotonic sequence numbers, media
+  generation isolation, idempotent shutdown and the `MobileError` error surface.
+  Rustdoc explains the T4 extension points; no `lumina-core`/`serde` dependency
+  yet.
+- `docs/playback-capabilities-spec.md` — Chinese T2 specification for
+  `BackendFeature`, `PlaybackCapabilities`, `SpeedRange`, backend capability
+  defaults, controller/snapshot/config normalization, unsupported-command
+  behavior and `CapabilitiesChanged`, ready for Helm to forward to Compass.
+
+The only external dependency is `parking_lot = "0.12"` (matches the workspace
+pin) for `FrameExchange`. There are no GPUI, libmpv, `lumina-core` or serde
+dependencies.
+
+## Compass follow-up list after this crate merges
+
+Compass owns the workspace manifests and existing shared crates. Exact changes
+needed to wire the extraction while keeping `lumina-ui` unchanged:
+
+1. **Root `Cargo.toml` and `Cargo.lock`**
+   - Add `"crates/lumina-mobile-core"` to `[workspace] members`.
+   - Add `lumina-mobile-core = { path = "crates/lumina-mobile-core" }` to
+     `[workspace.dependencies]`.
+   - Regenerate/lock `Cargo.lock` (new crate has only `parking_lot`, already in
+     the lockfile transitively; no new external version expected).
+2. **`crates/lumina-backend-mpv/Cargo.toml`**
+   - Add `lumina-mobile-core.workspace = true` under `[dependencies]`.
+3. **`crates/lumina-backend-mpv/src/frame.rs`**
+   - Remove the migrated `PixelFormat`, `VideoFrame`, `FrameExchange` definitions
+     and their unit tests; replace with
+     `pub use lumina_mobile_core::media::frame::{FrameExchange, PixelFormat, VideoFrame};`.
+   - Existing internal `crate::frame::...` paths keep resolving.
+4. **`crates/lumina-backend-mpv/src/thumbnail.rs`**
+   - Remove the migrated public constants, `ThumbnailFrame`,
+     `thumbnail_bucket_width`, `thumbnail_bucket_secs`,
+     `thumbnail_dimensions` and their two pure unit tests; replace with
+     `pub use lumina_mobile_core::media::thumbnail::{THUMBNAIL_CACHE_CAPACITY, THUMBNAIL_DEFAULT_HEIGHT, THUMBNAIL_MAX_HEIGHT, THUMBNAIL_MAX_WIDTH, THUMBNAIL_MIN_HEIGHT, ThumbnailFrame, thumbnail_bucket_secs, thumbnail_bucket_width, thumbnail_dimensions};`.
+   - Keep `ThumbnailService`, its private cache/worker, `RENDER_TIMEOUT`,
+     `LOAD_TIMEOUT` and the mpv-dependent service/cache tests.
+5. **`crates/lumina-backend-mpv/src/video_probe.rs`**
+   - Remove the migrated `VideoProbeMetadata`, `VideoProbeRequest`,
+     `VideoProbeResult` DTO definitions; replace with
+     `pub use lumina_mobile_core::media::probe::{VideoProbeMetadata, VideoProbeRequest, VideoProbeResult};`.
+   - Keep `VideoProbeWorker`, ffmpeg/libmpv probe helpers and their tests;
+     existing `VideoProbeResult::success`/`failure` calls resolve to the public
+     constructors on the re-exported type.
+6. **`crates/lumina-backend-mpv/src/lib.rs`** (optional)
+   - Existing `pub use frame::...`, `pub use thumbnail::...` and
+     `pub use video_probe::...` re-exports can stay unchanged so `lumina-ui`
+     imports from `lumina_backend_mpv` need zero changes. Optionally add
+     `pub use lumina_mobile_core;` later if direct access is desired.
+7. **Validation after Compass wiring**
+   - `cargo test -p lumina-mobile-core --locked`
+   - `cargo test -p lumina-backend-mpv --locked`
+   - `cargo check --workspace --locked` (or `--all-targets`)
+   - `cargo test --workspace --locked`
+   - `cargo fmt --all -- --check` and
+     `cargo clippy --workspace --all-targets -- -D warnings`
+
+Beacon follow-up (not edited here): update `docs/ARCHITECTURE.md` and
+`docs/OWNERSHIP.md` frame/thumbnail/probe contract locations after Compass
+switches the re-exports, and optionally add `lumina-mobile-core` to the OHOS
+compile-check crate list in `.github/workflows/ohos.yml`.
+
+### Compass note for the T2 capability spec
+
+`docs/playback-capabilities-spec.md` lists the exact Compass file paths and
+implementable code snippets for the capability negotiation contract. One
+required file beyond the summary list is
+`crates/lumina-core/src/state/player_state.rs`: adding
+`PlaybackEvent::CapabilitiesChanged` requires an arm in its exhaustive
+`PlaybackEvent` match (controller intercepts the event before forwarding it, so
+the arm is a no-op).
