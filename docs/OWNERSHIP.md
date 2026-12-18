@@ -50,8 +50,8 @@ Beacon writes shared CI workflows and shared documentation.
   (no license checks), MSRV job (Rust 1.95) and runner cost/runtime hygiene.
 - Shared docs: `README*.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `AGENTS.md`,
   `NOTICE`, `LICENSE`, `docs/ARCHITECTURE.md`, `docs/CONFIGURATION.md`, `docs/FEATURES.md`,
-  `docs/KEYBINDINGS.md`, `docs/TESTING.md`, `.github/ISSUE_TEMPLATE/**`,
-  `.github/PULL_REQUEST_TEMPLATE.md`.
+  `docs/KEYBINDINGS.md`, `docs/TESTING.md`, `.agents/skills/**`,
+  `.github/ISSUE_TEMPLATE/**`, `.github/PULL_REQUEST_TEMPLATE.md`.
 - Shared interface/ownership docs, including this `docs/OWNERSHIP.md`.
 
 ### Anchor — Linux platform lead
