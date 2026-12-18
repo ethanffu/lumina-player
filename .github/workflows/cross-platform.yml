@@ -37,7 +37,7 @@ jobs:
   macos:
     name: macOS compile check
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -50,3 +50,21 @@ jobs:
 
       - name: Cargo check workspace
         run: cargo check --workspace --all-targets --locked
+
+      - name: Install media dependencies (Homebrew)
+        timeout-minutes: 10
+        run: |
+          brew list mpv >/dev/null 2>&1 || brew install mpv
+          brew list ffmpeg >/dev/null 2>&1 || brew install ffmpeg
+          echo "HOMEBREW_PREFIX=$(brew --prefix)" >> "$GITHUB_ENV"
+
+      # lumina-app tests may be appended after Item 60 wiring lands.
+      - name: Cargo test headless (macOS)
+        timeout-minutes: 25
+        env:
+          LUMINA_RENDERER: sw
+          LIBRARY_PATH: ${{ env.HOMEBREW_PREFIX }}/lib
+          DYLD_FALLBACK_LIBRARY_PATH: ${{ env.HOMEBREW_PREFIX }}/lib
+        run: |
+          cargo test -p lumina-platform --locked
+          cargo test -p lumina-backend-mpv --locked
