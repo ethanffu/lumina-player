@@ -1,6 +1,7 @@
 # macOS packaging skeleton
 
-Status: Phase 4 macOS foundation draft (2026-12-18, base `main` `3b7ce1d`).
+Status: Phase 4 macOS foundation draft (2026-12-18, base `main` `3b7ce1d`;
+`main` later merged the cross-platform compile-check workflow in `47a03aa`).
 These files define the `.app`/DMG metadata, layout and signing drafts. Nothing
 here signs, notarizes, uploads or modifies workflows; macOS-only steps are
 **unverified** on Linux. See [`docs/MACOS.md`](../../docs/MACOS.md) for the

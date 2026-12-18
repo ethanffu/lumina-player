@@ -1,6 +1,8 @@
 # macOS platform plan
 
-Status: Phase 4 macOS P0/P3 foundation draft (2026-12-18, base `main` `3b7ce1d`).
+Status: Phase 4 macOS P0/P3 foundation draft (2026-12-18, base `main` `3b7ce1d`;
+`main` later advanced to `47a03aa` with PR #14 merging the cross-platform
+compile-check workflow while this PR was open).
 This document describes the architecture, packaging and verification plan for a
 native macOS build. No macOS backend or release artifact exists yet;
 everything involving macOS compilation, runtime behavior, signing or
@@ -69,10 +71,13 @@ Related paths:
   (`wayland`, `x11`) to Linux desktop and uses plain `gpui_platform` elsewhere;
   shared compile gates from PRs #11–#13 compile on Linux but macOS has not been
   compiled in this workspace yet.
-- `.github/workflows/ci.yml` runs only on `ubuntu-24.04`. A separate branch
-  `ethanffu/c2-ci-matrix` adds `.github/workflows/cross-platform.yml` with
-  Windows and macOS (`macos-15`) compile-check jobs; that workflow is **not
-  merged into main** at `3b7ce1d` and must be reviewed/merged by Helm/Compass.
+- `.github/workflows/ci.yml` runs only on `ubuntu-24.04`. It does not run
+  macOS tests. `.github/workflows/cross-platform.yml` (from PR #14, merged as
+  `47a03aa` after this branch's base `3b7ce1d`) adds Windows and macOS
+  (`macos-15`) compile-check jobs running
+  `cargo check --workspace --all-targets --locked`. On PR #17 the
+  `macOS compile check` job passed; it is a compile check only — no macOS
+  unit, headless software-renderer, bundle or signing tests run there yet.
 - `packaging/macos/**`, `assets/macos/**` and this document are the new
   Tiller-owned foundation files. They do not add Rust code, dependencies,
   workflows or secrets.
@@ -463,14 +468,15 @@ spctl --assess --type execute -v "$APP"
 | `crates/lumina-app/src/main.rs`, `Cargo.toml` | Compass | macOS app delegate/Apple Event wiring, activation policy, menu bar startup; Tiller may add `crates/lumina-app/src/macos.rs` or `src/platform/macos/**` by agreement. |
 | `crates/lumina-core/**` (`HwDecMode::VideoToolbox`, helper-binary lookup, path/URI fixes) | Compass | Shared contract changes requested via Helm; Tiller provides macOS proposals/tests. |
 | `crates/lumina-ui/**` | Compass | Shared UI; macOS-specific UX requests go through Helm/Compass. |
-| `.github/workflows/**`, `.github/scripts/**` | Compass / Anchor / Helm | No workflow changes in this PR. Cross-platform C2 workflow (`ethanffu/c2-ci-matrix`) and future `release-macos.yml` need review/approval; no signing secrets or triggers added here. |
+| `.github/workflows/**`, `.github/scripts/**` | Compass / Anchor / Helm | No workflow changes in this PR. Cross-platform compile-check workflow is on main via PR #14 (`47a03aa`); any extension of its macOS job (tests/headless-SW) and a future `release-macos.yml` need review/approval; no signing secrets or triggers added here. |
 | Certificates, notarization credentials, CI permission/secret changes, new dependencies, Homebrew tap creation, release publication | Helm / owner | Explicit approval gate; not requested or performed in this PR. |
 
 Shared change requests needed for the next slices (for Helm/Compass):
 
-1. Merge/review the C2 cross-platform workflow (macOS `macos-15` compile-check
-   job) and make libmpv dev packages available on the macOS runner if needed
-   for `cargo check --workspace --all-targets --locked`.
+1. Extend the merged cross-platform workflow's macOS `macos-15` job (beyond
+   `cargo check --workspace --all-targets --locked`) with macOS unit and
+   headless software-renderer tests once the P1/P2 modules need them, with
+   any libmpv runtime packages made available on the runner.
 2. Add `mod` declarations/cfg dispatch in `crates/lumina-platform/src/lib.rs`
    and any approved native-binding dependencies in its `Cargo.toml` once P1
    modules land.
@@ -493,7 +499,7 @@ unverified.
 | Level | Scope | How | Status in this PR |
 | :--- | :--- | :--- | :--- |
 | (a) Linux static/parse checks | Plists/entitlements XML round-trip via python3/plistlib with key/type assertions; `bash -n` (and `shellcheck` if available) on scripts; `build-app.sh` assembly with a dummy executable into a temp output dir; token/substitution checks; no Rust/shared files changed so fmt/clippy/test remain unaffected | Local commands documented in `packaging/macos/README.md` and PR body | **Verified on Linux** (see PR validation evidence); Ruby is absent so cask syntax is unverified; shellcheck availability noted in PR |
-| (b) GitHub macOS CI compile/unit/headless-SW | `cargo check/test` on macOS runner, including headless software-renderer playback tests once the C2 cross-platform workflow exists/merges; build-app/build-dmg smoke runs on macOS runner | `.github/workflows/cross-platform.yml` on branch `ethanffu/c2-ci-matrix` (not merged at `3b7ce1d`) currently has a `macOS compile check` job `cargo check --workspace --all-targets --locked` on `macos-15` | **Pending / unverified**: workflow not on main, no macOS compilation has run yet; scripts `build-dmg.sh`/`sign-and-notarize.sh` require Darwin and were only checked for syntax/help/refusal paths on Linux |
+| (b) GitHub macOS CI compile/unit/headless-SW | `cargo check/test` on macOS runner, including headless software-renderer playback tests and build-app/build-dmg smoke runs on macOS runner | `.github/workflows/cross-platform.yml` (merged via PR #14, `47a03aa`) currently runs a `macOS compile check` job `cargo check --workspace --all-targets --locked` on `macos-15`; it passed on PR #17 | **Partially verified**: macOS compile check passed on PR #17; macOS unit/headless-SW test execution is still unverified/pending, and scripts `build-dmg.sh`/`sign-and-notarize.sh` require Darwin and were only checked for syntax/help/refusal paths on Linux |
 | (c) Owner manual checklist on real Mac | GUI launch, window/Metal rendering, menu bar Show/Hide/play/next/prev/quit, Now Playing and media keys, idle inhibition, always-on-top, Apple Event file open/single instance, `Ipc` CLI forwarding, notifications decision, power actions, VideoToolbox decode, zero-copy Metal/CVPixelBuffer presentation, and Gatekeeper launch of the notarized DMG | Owner hardware checklist (see proposed P4 checklist below) | **Unverified**: no Mac hardware/signing credentials available in this task |
 
 Explicitly unverified items: all macOS compilation/linking; `rfd` dialogs on
@@ -537,13 +543,13 @@ Finder-launched app.
 
 ## Proposed next slices
 
-- **P0 — compile baseline and CI**: merge/review C2 cross-platform workflow
-  (`.github/workflows/cross-platform.yml` from `ethanffu/c2-ci-matrix`) so
-  macOS gets a compile check; resolve libmpv headers/pkg-config availability
-  on the macOS runner; run `cargo check --workspace --all-targets --locked` on
-  macOS and fix any non-Linux cfg/build failures via Compass-owned files.
-  Smoke-test `build-app.sh` (with a real macOS binary) and `build-dmg.sh` on a
-  macOS runner; owner confirms min macOS version and arch strategy.
+- **P0 — compile baseline and CI**: the cross-platform compile-check workflow
+  is merged on main (`47a03aa`) and its macOS `cargo check` job passed on this
+  PR; extend that job with macOS unit/headless software-renderer tests and
+  libmpv runtime availability as needed, and fix any non-Linux cfg/build
+  failures via Compass-owned files. Smoke-test `build-app.sh` (with a real
+  macOS binary) and `build-dmg.sh` on a macOS runner; owner confirms min macOS
+  version and arch strategy.
 - **P1 — platform bridge**: add Tiller-owned pure-Rust mapping/state modules
   under `crates/lumina-platform/src/macos/**` with Linux-unit-testable logic;
   request Compass wiring in `lumina-platform/src/lib.rs` and an approved
