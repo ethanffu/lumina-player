@@ -124,8 +124,55 @@ extension BridgeCapabilities {
         Double(volumeMaxPercent)
     }
 
+    /// Generic core capabilities when present; legacy fallbacks are used when
+    /// an older bridge response omits `playbackCapabilities`.
+    public var genericCapabilities: PlaybackCapabilities? {
+        playbackCapabilities
+    }
+
+    /// True when embedded audio track selection (`AVMediaSelectionGroup`) is
+    /// available. Prefers the generic feature list and falls back to the
+    /// legacy iOS flag.
+    public var supportsAudioTrackSelection: Bool {
+        if let generic = playbackCapabilities {
+            return generic.supportsAudioTrackSelection
+        }
+        return supportsTrackSelect
+    }
+
+    /// True when embedded subtitle track selection is available.
+    public var supportsSubtitleTrackSelection: Bool {
+        if let generic = playbackCapabilities {
+            return generic.supportsSubtitleTrackSelection
+        }
+        return supportsTrackSelect
+    }
+
+    /// Clamp a volume percentage using the generic capabilities when present,
+    /// otherwise the legacy `volume_max_percent` ceiling.
+    public func clampedVolume(_ volume: Double) -> Double {
+        if let generic = playbackCapabilities {
+            return generic.clampVolume(volume)
+        }
+        guard volume.isFinite else { return volumeCeiling }
+        return min(max(volume, 0.0), volumeCeiling)
+    }
+
+    /// Clamp a playback speed using the generic capabilities when present,
+    /// otherwise the legacy `speed_range`.
+    public func clampedSpeed(_ speed: Double) -> Double {
+        if let generic = playbackCapabilities {
+            return generic.clampSpeed(speed)
+        }
+        return speedRange.clamp(speed)
+    }
+
+    public var effectiveSpeedRange: SpeedRange {
+        playbackCapabilities?.speedRange ?? speedRange
+    }
+
     // Explicit UI gating helpers for controls that are hidden when a feature
-    // is unavailable on iOS v1 (supports_track_select is false until C4).
+    // is unavailable on the current platform build.
     public var showsTrackSelectionControls: Bool {
         supports(.trackSelection)
     }

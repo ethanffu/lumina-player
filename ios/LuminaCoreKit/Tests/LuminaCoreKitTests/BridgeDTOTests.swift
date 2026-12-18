@@ -29,7 +29,7 @@ final class BridgeDTOTests: XCTestCase {
       "supports_surface": true,
       "supports_background_audio": true,
       "supports_picture_in_picture": true,
-      "supports_track_select": false,
+      "supports_track_select": true,
       "supports_external_subtitle": true,
       "supports_ass_styling": false,
       "supports_dual_subtitles": false,
@@ -60,7 +60,19 @@ final class BridgeDTOTests: XCTestCase {
       "supports_ffmpeg": false,
       "supports_embedded_subtitle_extraction": false,
       "supports_stats": true,
-      "supports_hwdec_control": false
+      "supports_hwdec_control": false,
+      "playbackCapabilities": {
+        "features": [
+          "network_uri_source", "local_path_source", "audio_track_selection",
+          "subtitle_track_selection", "external_subtitles", "chapters",
+          "ab_loop", "screenshot", "video_transform", "video_adjustments", "stats"
+        ],
+        "hwdec": {"modes": ["auto-safe", "videotoolbox"]},
+        "volume_min": 0.0,
+        "volume_max": 100.0,
+        "speed_range": {"min": 0.25, "max": 4.0},
+        "revision": 0
+      }
     }
     """
 
@@ -84,6 +96,13 @@ final class BridgeDTOTests: XCTestCase {
         XCTAssertTrue(capabilities.supports(.videoTransform))
         XCTAssertTrue(capabilities.supports(.videoAdjustments))
         XCTAssertTrue(capabilities.supports(.statistics))
+        XCTAssertTrue(capabilities.supports(.trackSelection))
+        XCTAssertTrue(capabilities.showsTrackSelectionControls)
+        XCTAssertEqual(capabilities.genericCapabilities?.revision, 0)
+        XCTAssertTrue(capabilities.supportsAudioTrackSelection)
+        XCTAssertTrue(capabilities.supportsSubtitleTrackSelection)
+        XCTAssertEqual(capabilities.clampedVolume(180.0), 100.0)
+        XCTAssertEqual(capabilities.clampedSpeed(9.0), 4.0)
 
         // Unsupported desktop/mpv features hide their controls.
         XCTAssertFalse(capabilities.supports(.assStyling))
@@ -97,8 +116,6 @@ final class BridgeDTOTests: XCTestCase {
         XCTAssertFalse(capabilities.supports(.toneMappingModes))
         XCTAssertFalse(capabilities.supports(.ytdl))
         XCTAssertFalse(capabilities.supports(.ffmpeg))
-        XCTAssertFalse(capabilities.supports(.trackSelection))
-        XCTAssertFalse(capabilities.showsTrackSelectionControls)
         XCTAssertFalse(capabilities.showsEqualizerControls)
         XCTAssertFalse(capabilities.showsAssStyleControls)
         XCTAssertFalse(capabilities.showsFrameStepControls)
