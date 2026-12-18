@@ -149,7 +149,7 @@ mod imp {
                 let _ = std::fs::remove_file(&path);
                 return Err(err);
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
             {
                 // Small pipe buffer keeps visualizer latency low (~21 ms).
                 // SAFETY: valid fd and F_SETPIPE_SZ accepts an int.
