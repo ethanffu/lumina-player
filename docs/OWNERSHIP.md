@@ -44,9 +44,10 @@ Beacon writes shared CI workflows and shared documentation.
 
 - Shared CI workflows: `.github/workflows/ci.yml` (Ubuntu 24.04 format, lint and test job with
   desktop-entry/AppStream validation and release version parity, plus the MSRV check job on
-  Rust 1.100 and the `android-check` job running host format, locked `cargo check`, Clippy and
-  tests for `lumina-backend-android` and `lumina-android-bridge`; read-only, no secrets/signing or
-  artifact upload, and no Gradle/Compose Android app build), `.github/workflows/cross-platform.yml` (`Cross-platform compile`: Windows
+  Rust 1.100, the `android-check` job running host format, locked `cargo check`, Clippy and
+  tests for `lumina-backend-android` and `lumina-android-bridge`, and the `android-build` job
+  running the Gradle/Compose Android app unit tests, lint and unsigned debug APK build on
+  Ubuntu 24.04; read-only, no secrets/signing or artifact upload), `.github/workflows/cross-platform.yml` (`Cross-platform compile`: Windows
   `windows-latest` compile check, macOS `macos-15` compile check plus headless
   software-renderer tests for `lumina-platform` and `lumina-backend-mpv`, `windows-test`
   running `lumina-platform` tests on `windows-latest`, and `ios-simulator` on `macos-15` running
@@ -67,7 +68,10 @@ Beacon writes shared CI workflows and shared documentation.
   (Rust 1.100 in `ci.yml`).
 - Phase 1 mobile CI: `android-check` is present in `.github/workflows/ci.yml` (host format,
   locked check, Clippy and tests for the Android Rust crates; no release, signing or artifact
-  upload; the Gradle/Compose Android app build remains out of CI and **UNVERIFIED**).
+  upload), and `android-build` CI-verifies the Gradle/Compose Android app shell with Temurin JDK
+  17, Android SDK 35/build-tools 35.0.0 and Gradle 8.13 running `gradle test lint assembleDebug`
+  in `android/` (read-only, no secrets/signing, no artifact upload; the unsigned debug APK is not
+  uploaded, and Android device/JNI/Media3 runtime remains **UNVERIFIED**).
   `ios-simulator` is present in `.github/workflows/cross-platform.yml` (macos-15 host format,
   locked Clippy and tests for `lumina-backend-ios` and `lumina-ios-bridge`, plus an unsigned
   `xcodebuild` simulator build with `CODE_SIGNING_ALLOWED=NO`; read-only, no secrets, signing,
@@ -197,8 +201,8 @@ Platform bots never edit these directly:
   mobile FFI contracts inside Keel-owned crates are Keel-owned; Keel changes touching shared
   crates, manifests or contracts go via Helm -> Compass.
 - Beacon-written shared CI and docs: `.github/workflows/ci.yml`, `.github/workflows/cross-platform.yml`,
-  `.github/workflows/ohos.yml`, Phase 1 mobile CI (`android-check` in `ci.yml`;
-  `ios-simulator` in `cross-platform.yml`), shared CI quality gates/configs, and shared docs
+  `.github/workflows/ohos.yml`, Phase 1 mobile CI (`android-check` and `android-build` in
+  `ci.yml`; `ios-simulator` in `cross-platform.yml`), shared CI quality gates/configs, and shared docs
   (including `docs/OWNERSHIP.md`; list in the Beacon section above).
   `.github/workflows/release-android.yml` stays with Skiff (**planned**, requiring later
   approval); `.github/workflows/release-ios.yml` stays with Sextant (landed gated draft on

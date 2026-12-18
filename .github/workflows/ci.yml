@@ -91,7 +91,7 @@ jobs:
         run: cargo check --workspace --all-targets --locked
 
   # Host-side checks for the Android Rust crates. The Gradle/Compose app shell
-  # (android/**) is not built in CI yet (wrapper JAR/SDK/NDK setup undecided).
+  # (android/**) is tested, linted and built by the separate android-build job below.
   android-check:
     name: Android crates check
     runs-on: ubuntu-24.04
@@ -125,3 +125,34 @@ jobs:
 
       - name: Run Android crate tests
         run: cargo test -p lumina-backend-android -p lumina-android-bridge --locked
+
+  # Gradle/Compose Android app build, unit tests and lint (unsigned, read-only).
+  # Uses the pinned Gradle setup action because the wrapper JAR is intentionally
+  # not committed; no NDK, emulator, signing or artifact upload.
+  android-build:
+    name: Android Gradle build check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Temurin JDK 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+
+      - name: Set up Gradle 8.13
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          gradle-version: '8.13'
+
+      - name: Gradle test, lint and assemble debug
+        working-directory: android
+        timeout-minutes: 30
+        run: gradle test lint assembleDebug --no-daemon --stacktrace

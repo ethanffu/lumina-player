@@ -105,8 +105,9 @@ Apply instructions in descending order of priority.
 - Monitor builds, tests, and background jobs to completion and verify final results.
 - Never suppress errors, weaken validation, or bypass checks or hooks (such as `--no-verify`) merely to make a change pass.
 - Required CI gates on `main` span `.github/workflows/ci.yml` (format, Clippy,
-  desktop-entry/AppStream validation, release version parity, workspace tests and `android-check`
-  host format/check/Clippy/tests for `lumina-backend-android` and `lumina-android-bridge`),
+  desktop-entry/AppStream validation, release version parity, workspace tests, `android-check`
+  host format/check/Clippy/tests for `lumina-backend-android` and `lumina-android-bridge`, and
+  `android-build` Gradle unit-test/lint/assembleDebug for `android/**`),
   `.github/workflows/cross-platform.yml` (Windows and macOS workspace compile checks, macOS
   headless tests, and `ios-simulator` host format/locked Clippy/tests for `lumina-backend-ios`
   and `lumina-ios-bridge` plus an unsigned Xcode simulator build) and `.github/workflows/ohos.yml`
@@ -115,13 +116,16 @@ Apply instructions in descending order of priority.
   where applicable as they land on `main`.
 - Phase 1 mobile CI: `android-check` is present in `.github/workflows/ci.yml` (host
   format/check/Clippy/tests for `lumina-backend-android` and `lumina-android-bridge`; no release,
-  signing or artifact upload). `ios-simulator` is present in `.github/workflows/cross-platform.yml`
-  (macos-15 host format/Clippy/tests --locked for `lumina-backend-ios` and `lumina-ios-bridge`,
-  plus an unsigned `xcodebuild` simulator build with `CODE_SIGNING_ALLOWED=NO`; read-only, no
-  secrets/signing/artifact upload; simulator/device runtime and signing remain UNVERIFIED).
-  The Gradle/Compose Android app build (`android/**`) is not in CI and remains UNVERIFIED.
-  `.github/workflows/release-android.yml` and `.github/workflows/release-ios.yml` stay with Skiff
-  and Sextant respectively and require later approval.
+  signing or artifact upload), and `android-build` CI-verifies `android/**` on Ubuntu 24.04 with
+  Temurin JDK 17, Android SDK platform 35/build-tools 35.0.0 and Gradle 8.13 running
+  `gradle test lint assembleDebug` (read-only, no secrets/signing/artifact upload; unsigned debug
+  APK not uploaded; Android device/JNI/Media3 runtime remains UNVERIFIED). `ios-simulator` is
+  present in `.github/workflows/cross-platform.yml` (macos-15 host format/Clippy/tests --locked for
+  `lumina-backend-ios` and `lumina-ios-bridge`, plus an unsigned `xcodebuild` simulator build with
+  `CODE_SIGNING_ALLOWED=NO`; read-only, no secrets/signing/artifact upload; simulator/device
+  runtime and signing remain UNVERIFIED). `.github/workflows/release-android.yml` and
+  `.github/workflows/release-ios.yml` stay with Skiff and Sextant respectively and require later
+  approval.
 - The PR owner watches all required checks for each PR; failing or missing required checks block
   merge. Run the documented checks locally before pushing, and always report skipped or
   unavailable platform checks (for example Windows, macOS, Android, iOS or HarmonyOS on a Linux
