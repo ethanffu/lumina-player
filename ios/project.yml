@@ -1,0 +1,54 @@
+# XcodeGen regeneration aid for ios/LuminaPlayer.xcodeproj.
+#
+# The hand-maintained LuminaPlayer.xcodeproj is the source of truth for P0 so
+# the repository needs no extra tooling; regenerate with:
+#   xcodegen generate --spec ios/project.yml --project ios
+# then review the diff (XcodeGen may bump objectVersion and rewrite the shared
+# scheme). UNVERIFIED on Linux: neither xcodegen nor Xcode is installed here.
+name: LuminaPlayer
+options:
+  bundleIdPrefix: io.github.ethanffu
+  deploymentTarget:
+    iOS: "18.0"
+  createIntermediateGroups: true
+packages:
+  LuminaCoreKit:
+    path: LuminaCoreKit
+targets:
+  LuminaPlayer:
+    type: application
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: LuminaPlayer
+        excludes:
+          - Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.ethanffu.luminaplayer
+        PRODUCT_NAME: LuminaPlayer
+        MARKETING_VERSION: 0.1.0
+        CURRENT_PROJECT_VERSION: 1
+        SWIFT_VERSION: 5.0
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
+        IPHONEOS_DEPLOYMENT_TARGET: "18.0"
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ""
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: LuminaPlayer/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        SUPPORTS_MACCATALYST: NO
+    dependencies:
+      - package: LuminaCoreKit
+        product: LuminaCoreKit
+schemes:
+  LuminaPlayer:
+    build:
+      targets:
+        LuminaPlayer: all
+    run:
+      config: Debug
+    archive:
+      config: Release

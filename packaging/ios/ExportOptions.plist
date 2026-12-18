@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Lumina Player iOS export options template (DRAFT / UNVERIFIED).
+
+  Used by the owner-gated archive-testflight job after substituting
+  YOUR_TEAM_ID with the IOS_TEAM_ID secret into a temporary copy (never commit
+  the rendered file). method = app-store-connect targets App Store Connect /
+  TestFlight processing; manageAppVersionAndBuildNumber is false so CI/owner
+  controls CFBundleVersion from CURRENT_PROJECT_VERSION. No upload happens in
+  the P0 workflow draft; adding upload requires owner approval and App Store
+  Connect API key secrets.
+-->
+<plist version="1.0">
+<dict>
+    <key>destination</key>
+    <string>upload</string>
+    <key>method</key>
+    <string>app-store-connect</string>
+    <key>signingStyle</key>
+    <string>automatic</string>
+    <key>teamID</key>
+    <string>YOUR_TEAM_ID</string>
+    <key>manageAppVersionAndBuildNumber</key>
+    <false/>
+    <key>stripSwiftSymbols</key>
+    <true/>
+    <key>uploadSymbols</key>
+    <true/>
+</dict>
+</plist>

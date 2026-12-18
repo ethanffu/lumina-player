@@ -1,0 +1,7 @@
+# Generated xcframework (built by packaging/ios/build-rust-xcframework.sh)
+/Frameworks/
+
+# Xcode per-user state
+xcuserdata/
+*.xcscmblueprint
+*.xccheckout
