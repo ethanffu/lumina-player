@@ -6,7 +6,9 @@
 //! plus an optional `seq` (required for `command_result`).
 
 use lumina_core::backend::{MAX_SPEED, MIN_SPEED};
-use lumina_core::{MediaSource, TrackInfo};
+use lumina_core::{
+    BackendFeature, HwDecCapabilities, MediaSource, PlaybackCapabilities, TrackInfo,
+};
 use serde::{Deserialize, Serialize};
 
 /// Android API level targeted by the skeleton (`compileSdk`/`targetSdk` 35).
@@ -29,6 +31,8 @@ pub enum CommandKind {
     SetVolume,
     SetMute,
     SetSpeed,
+    SetAudioTrack,
+    SetSubtitleTrack,
     ResizeViewport,
 }
 
@@ -57,7 +61,13 @@ pub struct ExoPlayerCapabilities {
 }
 
 impl ExoPlayerCapabilities {
-    /// Conservative v1 skeleton capabilities.
+    /// Android P1 Media3/ExoPlayer capabilities.
+    ///
+    /// P1 adds direct HTTP(S) network playback (`INTERNET` permission) and
+    /// embedded audio/subtitle track selection/reporting. External subtitles,
+    /// screenshots, A-B loops and raw file-descriptor handoff stay unsupported
+    /// and are declared absent here so core capability negotiation can gate
+    /// them.
     pub fn android_v1() -> Self {
         Self {
             api_version: ANDROID_API_VERSION,
@@ -72,6 +82,8 @@ impl ExoPlayerCapabilities {
                 CommandKind::SetVolume,
                 CommandKind::SetMute,
                 CommandKind::SetSpeed,
+                CommandKind::SetAudioTrack,
+                CommandKind::SetSubtitleTrack,
                 CommandKind::ResizeViewport,
             ],
             hwdec_modes: vec!["auto-safe".to_string(), "off".to_string()],
@@ -80,15 +92,69 @@ impl ExoPlayerCapabilities {
                 max: MAX_SPEED,
             },
             volume_max_percent: EXOPLAYER_VOLUME_MAX_PERCENT,
-            supports_network: false,
-            // FileDescriptor handoff is reserved for the Kotlin Media3 host
-            // but remains unverified on device.
-            supports_fd: true,
+            // Direct http(s) URLs are handled by Media3's default HTTP data
+            // source and the app declares the INTERNET permission.
+            supports_network: true,
+            // Raw file-descriptor handoff is not implemented by the Media3
+            // host; content:// SAF URIs and file:// URIs are the supported
+            // local source paths.
+            supports_fd: false,
             supports_surface: true,
-            supports_track_select: false,
+            supports_track_select: true,
             supports_external_subtitle: false,
             supports_screenshot: false,
             supports_ab_loop: false,
+        }
+    }
+
+    /// Project the platform contract onto the shared core capability DTO.
+    ///
+    /// Only features exercised by the Android P1 host are advertised: direct
+    /// network URIs (`http(s)` and SAF `content://` media, which core maps to
+    /// [`BackendFeature::NetworkUriSource`]), local paths, and embedded
+    /// audio/subtitle track selection. File descriptors, volume boost,
+    /// external subtitles, screenshots, A-B loops and every degraded libmpv
+    /// feature family stay absent.
+    pub fn shared_playback_capabilities(&self) -> PlaybackCapabilities {
+        let mut features = Vec::new();
+        if self.supports_fd {
+            features.push(BackendFeature::FileDescriptorSource);
+        }
+        if self.supports_network {
+            features.push(BackendFeature::NetworkUriSource);
+        }
+        features.push(BackendFeature::LocalPathSource);
+        if self.supports_track_select {
+            features.push(BackendFeature::AudioTrackSelection);
+            features.push(BackendFeature::SubtitleTrackSelection);
+        }
+        if self.supports_external_subtitle {
+            features.push(BackendFeature::ExternalSubtitles);
+        }
+        if self.supports_ab_loop {
+            features.push(BackendFeature::AbLoop);
+        }
+        if self.supports_screenshot {
+            features.push(BackendFeature::Screenshot);
+        }
+
+        let hwdec = HwDecCapabilities {
+            modes: self
+                .hwdec_modes
+                .iter()
+                .filter_map(|mode| mode.parse().ok())
+                .collect(),
+        };
+        PlaybackCapabilities {
+            features,
+            hwdec,
+            volume_min: 0.0,
+            volume_max: f64::from(self.volume_max_percent),
+            speed_range: lumina_core::SpeedRange {
+                min: self.speed_range.min,
+                max: self.speed_range.max,
+            },
+            revision: 0,
         }
     }
 }
@@ -141,6 +207,16 @@ pub enum ExoPlayerOpKind {
     },
     SetSpeed {
         speed: f64,
+    },
+    /// Select an embedded audio track by the id reported in `Tracks`, or
+    /// `None` to return to the default track selection.
+    SetAudioTrack {
+        track_id: Option<i64>,
+    },
+    /// Select an embedded text/subtitle track by the id reported in `Tracks`,
+    /// or `None` to disable subtitle tracks.
+    SetSubtitleTrack {
+        track_id: Option<i64>,
     },
 }
 

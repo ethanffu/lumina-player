@@ -22,8 +22,9 @@ pub mod exoplayer;
 
 pub use backend::ExoPlayerBackend;
 pub use bridge::{
-    BridgeAction, BridgeEvent, BridgeEventsResponse, BridgePlaylist, BridgePlaylistItem,
-    BridgeSnapshot, execute_action, parse_bridge_action, parse_exoplayer_event,
+    BridgeAction, BridgeCapabilitiesResponse, BridgeEvent, BridgeEventsResponse, BridgePlaylist,
+    BridgePlaylistItem, BridgeSnapshot, MAX_VIEWPORT_DIMENSION, UiCapabilitiesJson, execute_action,
+    parse_bridge_action, parse_exoplayer_event,
 };
 pub use exoplayer::{
     ANDROID_API_VERSION, CommandKind, EXOPLAYER_VOLUME_MAX_PERCENT, ExoPlayerCapabilities,

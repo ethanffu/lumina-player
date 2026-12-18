@@ -2,12 +2,12 @@ use std::sync::Arc;
 
 use lumina_backend_android::{
     BridgeAction, BridgeEvent, BridgeSnapshot, ExoPlayerBackend, ExoPlayerEvent,
-    ExoPlayerEventKind, ExoPlayerOpKind, execute_action, parse_bridge_action,
-    parse_exoplayer_event,
+    ExoPlayerEventKind, ExoPlayerOpKind, MAX_VIEWPORT_DIMENSION, execute_action,
+    parse_bridge_action, parse_exoplayer_event,
 };
 use lumina_core::{
     Config, ControllerEvent, HwDecMode, LibraryDb, MediaSource, OsdMessage, PlaybackBackend,
-    PlaybackController, PlaybackStatus,
+    PlaybackController, PlaybackStatus, TrackInfo, TrackType,
 };
 use serde_json::json;
 
@@ -91,6 +91,70 @@ fn bridge_action_json_shapes_and_error_prefixes() {
                 a: Some(1.0),
                 b: None,
             },
+        ),
+        (
+            r#"{"action":"open_url","url":"https://example.com/a.mp4","enqueue":false}"#,
+            BridgeAction::OpenUrl {
+                url: "https://example.com/a.mp4".to_string(),
+                enqueue: false,
+            },
+        ),
+        (
+            r#"{"action":"play_index","index":2}"#,
+            BridgeAction::PlayIndex { index: 2 },
+        ),
+        (
+            r#"{"action":"remove_playlist_item","index":1}"#,
+            BridgeAction::RemovePlaylistItem { index: 1 },
+        ),
+        (
+            r#"{"action":"move_playlist_item","from":0,"to":3}"#,
+            BridgeAction::MovePlaylistItem { from: 0, to: 3 },
+        ),
+        (
+            r#"{"action":"clear_playlist"}"#,
+            BridgeAction::ClearPlaylist,
+        ),
+        (
+            r#"{"action":"set_repeat_mode","mode":"repeat_all"}"#,
+            BridgeAction::SetRepeatMode {
+                mode: lumina_core::RepeatMode::RepeatAll,
+            },
+        ),
+        (
+            r#"{"action":"cycle_repeat_mode"}"#,
+            BridgeAction::CycleRepeatMode,
+        ),
+        (
+            r#"{"action":"set_audio_track","track_id":1001}"#,
+            BridgeAction::SetAudioTrack {
+                track_id: Some(1001),
+            },
+        ),
+        (
+            r#"{"action":"set_audio_track","track_id":null}"#,
+            BridgeAction::SetAudioTrack { track_id: None },
+        ),
+        (
+            r#"{"action":"set_subtitle_track","track_id":2002}"#,
+            BridgeAction::SetSubtitleTrack {
+                track_id: Some(2002),
+            },
+        ),
+        (
+            r#"{"action":"set_subtitle_track","track_id":null}"#,
+            BridgeAction::SetSubtitleTrack { track_id: None },
+        ),
+        (
+            r#"{"action":"resize_viewport","width":1280,"height":720}"#,
+            BridgeAction::ResizeViewport {
+                width: 1280,
+                height: 720,
+            },
+        ),
+        (
+            r#"{"action":"restore_saved_queue"}"#,
+            BridgeAction::RestoreSavedQueue,
         ),
     ];
     for (json, expected) in cases {
@@ -290,6 +354,17 @@ fn execute_action_and_snapshot_projection_cover_core_state() {
     assert_eq!(value["hwdec_requested"], "auto-safe");
     assert!(value["hwdec_in_use"].is_null());
     assert_eq!(value["viewport"], json!({"width": 1280, "height": 720}));
+    assert_eq!(
+        value["capabilities"]["features"],
+        json!([
+            "network_uri_source",
+            "local_path_source",
+            "audio_track_selection",
+            "subtitle_track_selection"
+        ])
+    );
+    assert_eq!(value["capabilities"]["volume_max"], 100.0);
+    assert_eq!(value["capabilities"]["revision"], 0);
     assert_eq!(value["playlist"]["cursor"], 0);
     assert_eq!(value["playlist"]["repeat"], "off");
     assert_eq!(
@@ -348,4 +423,195 @@ fn execute_action_and_snapshot_projection_cover_core_state() {
         },
     );
     assert!(!ab_events.is_empty());
+}
+
+#[test]
+fn p1_queue_track_and_viewport_actions_drive_controller_and_ops() {
+    let backend = Arc::new(ExoPlayerBackend::new());
+    let mut controller = controller(&backend);
+    let rx = backend.subscribe_events();
+
+    let events = execute_action(
+        &mut controller,
+        BridgeAction::OpenSources {
+            sources: vec![
+                MediaSource::Uri("content://com.example/a.mp4".to_string()),
+                MediaSource::Uri("https://example.com/b.mp4".to_string()),
+            ],
+        },
+    );
+    assert!(events.contains(&ControllerEvent::PlaylistChanged));
+    let mut ops = backend.drain_ops();
+    assert_eq!(ops.len(), 1);
+    let load_op = ops.remove(0);
+    assert_eq!(load_op.generation, 1);
+    assert_eq!(load_op.seq, 1);
+    match &load_op.op {
+        ExoPlayerOpKind::Load {
+            source: MediaSource::Uri(uri),
+            ..
+        } => assert_eq!(uri, "content://com.example/a.mp4"),
+        other => panic!("expected load op, got {other:?}"),
+    }
+    for event in rx.try_iter() {
+        let _ = controller.handle_backend_event(event);
+    }
+    let translated = backend.handle_host_event(ExoPlayerEvent::new(
+        load_op.generation,
+        None,
+        ExoPlayerEventKind::Prepared {
+            duration_secs: 60.0,
+            width: Some(1280),
+            height: Some(720),
+            has_video: true,
+            has_audio: true,
+            title: None,
+        },
+    ));
+    for event in translated {
+        let _ = controller.handle_backend_event(event);
+    }
+    assert_eq!(controller.snapshot().status, PlaybackStatus::Playing);
+
+    // Track selection is allowed by the shared capabilities and reaches the
+    // host op queue; Tracks reporting updates the snapshot lists.
+    let track_events = execute_action(
+        &mut controller,
+        BridgeAction::SetAudioTrack {
+            track_id: Some(1001),
+        },
+    );
+    assert!(track_events.contains(&ControllerEvent::StateChanged));
+    execute_action(
+        &mut controller,
+        BridgeAction::SetSubtitleTrack {
+            track_id: Some(2002),
+        },
+    );
+    let ops = backend.drain_ops();
+    assert!(ops.iter().any(|op| matches!(
+        op.op,
+        ExoPlayerOpKind::SetAudioTrack {
+            track_id: Some(1001)
+        }
+    )));
+    assert!(ops.iter().any(|op| matches!(
+        op.op,
+        ExoPlayerOpKind::SetSubtitleTrack {
+            track_id: Some(2002)
+        }
+    )));
+    let audio_tracks = vec![TrackInfo {
+        id: 1001,
+        track_type: TrackType::Audio,
+        title: Some("Japanese".to_string()),
+        lang: Some("jpn".to_string()),
+        codec: Some("aac".to_string()),
+        selected: true,
+        external: false,
+        external_filename: None,
+        default: true,
+    }];
+    let subtitle_tracks = vec![TrackInfo {
+        id: 2002,
+        track_type: TrackType::Subtitle,
+        title: Some("English".to_string()),
+        lang: Some("eng".to_string()),
+        codec: Some("webvtt".to_string()),
+        selected: true,
+        external: false,
+        external_filename: None,
+        default: false,
+    }];
+    let translated = backend.handle_host_event(ExoPlayerEvent::new(
+        load_op.generation,
+        None,
+        ExoPlayerEventKind::Tracks {
+            audio: audio_tracks,
+            subtitle: subtitle_tracks,
+        },
+    ));
+    for event in translated {
+        for controller_event in controller.handle_backend_event(event) {
+            let _ = controller_event;
+        }
+    }
+    let snapshot = BridgeSnapshot::project(
+        controller.snapshot(),
+        controller.playlist(),
+        backend.viewport(),
+    );
+    assert_eq!(snapshot.audio_tracks.len(), 1);
+    assert_eq!(snapshot.subtitle_tracks.len(), 1);
+    assert_eq!(snapshot.active_audio_track, Some(1001));
+    assert_eq!(snapshot.active_subtitle_track, Some(2002));
+    assert_eq!(snapshot.playlist.items.len(), 2);
+
+    // Viewport dimensions are clamped before reaching the backend.
+    execute_action(
+        &mut controller,
+        BridgeAction::ResizeViewport {
+            width: u32::MAX,
+            height: 720,
+        },
+    );
+    assert_eq!(backend.viewport().width, MAX_VIEWPORT_DIMENSION);
+
+    // Repeat mode and queue navigation actions mutate the core playlist.
+    execute_action(
+        &mut controller,
+        BridgeAction::SetRepeatMode {
+            mode: lumina_core::RepeatMode::RepeatAll,
+        },
+    );
+    assert_eq!(
+        controller.playlist().repeat_mode(),
+        lumina_core::RepeatMode::RepeatAll
+    );
+    execute_action(&mut controller, BridgeAction::CycleRepeatMode);
+    assert_eq!(
+        controller.playlist().repeat_mode(),
+        lumina_core::RepeatMode::RepeatOne
+    );
+
+    // Next/previous/play_index/remove/move/clear all reach the controller.
+    execute_action(&mut controller, BridgeAction::NextTrack);
+    let ops = backend.drain_ops();
+    assert!(ops.iter().any(|op| matches!(
+        &op.op,
+        ExoPlayerOpKind::Load {
+            source: MediaSource::Uri(uri),
+            ..
+        } if uri == "https://example.com/b.mp4"
+    )));
+    execute_action(&mut controller, BridgeAction::PreviousTrack);
+    let _ = backend.drain_ops();
+    execute_action(&mut controller, BridgeAction::PlayIndex { index: 1 });
+    let _ = backend.drain_ops();
+    execute_action(
+        &mut controller,
+        BridgeAction::MovePlaylistItem { from: 1, to: 0 },
+    );
+    execute_action(
+        &mut controller,
+        BridgeAction::RemovePlaylistItem { index: 1 },
+    );
+    assert_eq!(controller.playlist().len(), 1);
+    execute_action(&mut controller, BridgeAction::PlayIndex { index: 0 });
+    let _ = backend.drain_ops();
+    execute_action(&mut controller, BridgeAction::ClearPlaylist);
+    assert!(controller.playlist().is_empty());
+
+    // Invalid URL input reports an OSD event instead of panicking.
+    let invalid_events = execute_action(
+        &mut controller,
+        BridgeAction::OpenUrl {
+            url: "not a url".to_string(),
+            enqueue: false,
+        },
+    );
+    assert!(!invalid_events.is_empty());
+
+    // RestoreSavedQueue is a safe no-op on an empty in-memory DB.
+    let _ = execute_action(&mut controller, BridgeAction::RestoreSavedQueue);
 }

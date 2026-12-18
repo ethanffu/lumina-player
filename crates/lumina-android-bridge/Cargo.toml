@@ -17,6 +17,7 @@ bench = false
 [dependencies]
 lumina-core.workspace = true
 lumina-backend-android.workspace = true
+lumina-mobile-core.workspace = true
 jni = "0.21.1"
 serde.workspace = true
 serde_json.workspace = true
