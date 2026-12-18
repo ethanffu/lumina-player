@@ -6,6 +6,8 @@ members = [
     "crates/lumina-platform",
     "crates/lumina-ui",
     "crates/lumina-app",
+    "crates/lumina-backend-ohos",
+    "crates/lumina-ohos-bridge",
 ]
 
 [workspace.package]
@@ -22,6 +24,8 @@ lumina-core = { path = "crates/lumina-core" }
 lumina-backend-mpv = { path = "crates/lumina-backend-mpv" }
 lumina-platform = { path = "crates/lumina-platform" }
 lumina-ui = { path = "crates/lumina-ui" }
+lumina-backend-ohos = { path = "crates/lumina-backend-ohos" }
+lumina-ohos-bridge = { path = "crates/lumina-ohos-bridge" }
 
 # Desktop UI stack (Apache-2.0)
 gpui = "0.3.0"
@@ -33,6 +37,11 @@ smallvec = "1"
 # Playback backend
 libmpv2 = "7.0.1"
 libmpv2-sys = "4.0.1"
+
+# HarmonyOS bridge (NAPI bindings for the OHOS ArkTS shell)
+napi-ohos = { version = "1.2.0", features = ["serde-json"] }
+napi-derive-ohos = "1.2.0"
+napi-build-ohos = "1.2.0"
 
 # Core / data (pure Rust where possible)
 rusqlite = { version = "0.44", features = ["bundled"] }
