@@ -49,7 +49,7 @@ Apply instructions in descending order of priority.
   `io.github.ethanffu.luminaplayer` for Android, iOS and desktop packaging conventions; exact
   per-platform identifiers follow each platform's doc/decision.
 - Documentation lives in `README.md` and `docs/` (`ARCHITECTURE.md`, `CONFIGURATION.md`,
-  `FEATURES.md`, `KEYBINDINGS.md`, `PACKAGING.md`, `TESTING.md`). `CONTRIBUTING.md` covers setup
+  `FEATURES.md`, `KEYBINDINGS.md`, `PACKAGING.md`, `PARITY.md`, `TESTING.md`). `CONTRIBUTING.md` covers setup
   and pull request expectations.
 - Ownership boundaries, shared-layer request flow and cross-platform interface contracts are in
   `docs/OWNERSHIP.md`; read it before changing shared crates/platform boundaries or adding a new

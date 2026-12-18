@@ -5,7 +5,8 @@ updated 2026-12-18 to reflect merged Phase 4 compile gates, cross-platform CI, m
 OHOS gating on main `cdd62c3` or later (PRs #10–#14, #28, #30), and Beacon's ownership of shared
 CI workflows, quality gates and shared documentation; updated 2026-12-18 for the owner-approved
 route A mobile expansion (Item 93, Item 95 handoff), adding Android, iOS/iPadOS, mobile
-shared-core and multi-form HarmonyOS ownership and the planned Phase 1 mobile CI jobs.
+shared-core and multi-form HarmonyOS ownership, the planned Phase 1 mobile CI jobs, and
+`docs/PARITY.md` v1 (Item 105).
 
 This document records who writes each path and the shared contracts that platform work must
 respect. Paths marked **planned** do not exist yet; they describe the agreed location for future
@@ -40,17 +41,21 @@ Beacon writes shared CI workflows and shared documentation.
 ### Beacon — CI, quality gates and shared documentation (sole writer)
 
 - Shared CI workflows: `.github/workflows/ci.yml` (Ubuntu 24.04 format, lint and test job with
-  desktop-entry/AppStream validation and release version parity), `.github/workflows/cross-platform.yml`
-  (`Cross-platform compile`: current `main` runs Windows `windows-latest` and macOS `macos-15`
-  compile checks only; adding headless software-renderer tests for `lumina-platform` and
-  `lumina-backend-mpv` to the macOS job is approved and pending PR #32) and
-  `.github/workflows/ohos.yml` (unsigned Ubuntu 24.04 OHOS
-  `aarch64-unknown-linux-ohos` compile check for `lumina-core` using cached Huawei CLT
-  5.1.0.840, approved PR #31). Shared workflows use read-only `contents: read` permissions, concurrency
-  cancellation and no secrets/signing.
-- Shared CI quality gates and configs (**in progress**, added by separate PRs): action SHA
-  pinning, Dependabot configuration, cargo-deny (`deny.toml`) audit for advisories/bans/sources
-  (no license checks), MSRV job (Rust 1.100) and runner cost/runtime hygiene.
+  desktop-entry/AppStream validation and release version parity, plus the MSRV check job on
+  Rust 1.100), `.github/workflows/cross-platform.yml` (`Cross-platform compile`: Windows
+  `windows-latest` compile check, macOS `macos-15` compile check plus headless
+  software-renderer tests for `lumina-platform` and `lumina-backend-mpv`, and `windows-test`
+  running `lumina-platform` tests on `windows-latest`), `.github/workflows/ohos.yml` (unsigned
+  Ubuntu 24.04 OHOS `aarch64-unknown-linux-ohos` cargo check over `lumina-core`,
+  `lumina-backend-ohos` and `lumina-ohos-bridge` with an extensible `CRATES` list, using cached
+  Huawei CLT 5.1.0.840; approved PR #31; HAP packaging deferred) and
+  `.github/workflows/quality.yml` (cargo-deny on pushes, PRs and a weekly schedule). The shared
+  CI check workflows use read-only `contents: read` permissions, concurrency cancellation and no
+  secrets/signing.
+- Shared CI quality gates and configs (landed): action SHA pinning (all workflow `uses:` entries
+  are commit-pinned), `.github/dependabot.yml` for GitHub Actions and Cargo, cargo-deny
+  (`quality.yml` / `deny.toml`; advisories/bans/sources, no license checks) and the MSRV job
+  (Rust 1.100 in `ci.yml`).
 - **Planned** Phase 1 mobile CI (**not yet present** on `main`): compile-only `android-check`
   and `ios-simulator` jobs, Beacon-owned once added. Phase 1 has no release, signing or artifact
   upload. `.github/workflows/release-android.yml` stays with Skiff and
@@ -58,7 +63,7 @@ Beacon writes shared CI workflows and shared documentation.
   approval.
 - Shared docs: `README*.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `AGENTS.md`,
   `NOTICE`, `LICENSE`, `docs/ARCHITECTURE.md`, `docs/CONFIGURATION.md`, `docs/FEATURES.md`,
-  `docs/KEYBINDINGS.md`, `docs/TESTING.md`, `.agents/skills/**`,
+  `docs/KEYBINDINGS.md`, `docs/PARITY.md`, `docs/TESTING.md`, `.agents/skills/**`,
   `.github/ISSUE_TEMPLATE/**`, `.github/PULL_REQUEST_TEMPLATE.md`.
 - Shared interface/ownership docs, including this `docs/OWNERSHIP.md`.
 
@@ -202,10 +207,14 @@ Platform bots never edit these directly:
   `ToggleWindow`.
 - `PlatformError` (line 129) has `Mpris`, `Dbus`, `Ipc` and `Other` variants. Thiserror strings
   are surfaced to logs/UI; do not silently swallow failures.
-- Shared path/URI ownership: the single source of truth is `lumina-core` (Compass).
-  `lumina-platform` re-exports/uses those helpers. `file://` encode/decode for drive letters and
-  UNC, plus verbatim-prefix normalization at boundaries, are Compass-owned core work; Rudder
-  supplies Windows tests.
+- Shared path/URI ownership: the single source of truth is `lumina-core` (Compass), and
+  `lumina-platform::source_from_arg` uses those helpers. Windows drive-letter encoding
+  (`file:///C:/...`), `file://localhost/...` decoding and canonical local UNC decoding
+  (`file:////server/share/...`) are implemented and covered by tests
+  (`encode_file_uri_emits_windows_drive_uri`, the `local_file_uri_path_for` /
+  `windows_uri_helpers_handle_drive_unc_and_percent_encoding` cases and
+  `source_from_arg_normalizes_windows_drive_and_unc_paths`); Windows runtime device behavior
+  remains unverified beyond these tests.
 
 ### Single-instance IPC and `IpcRequest`
 
@@ -279,11 +288,13 @@ Platform bots never edit these directly:
   depend on them. They are not yet extracted. Mobile FFI contract definitions may live inside
   Keel-owned mobile-only crates, but changes to existing shared types and contracts remain
   Compass-owned via Helm.
-- Known Windows file-URI gap: `crates/lumina-core/src/playlist.rs` `encode_file_uri` currently
-  emits `file://C:%5C...` for `C:\...` instead of a valid `file:///C:/...`, and
-  `local_file_uri_path` in `crates/lumina-platform/src/lib.rs:169` accepts only an optional
-  `/`-leading local path or `localhost/...`. The normalization fix is **planned** Compass-owned
-  work in `lumina-core`, with Rudder-provided Windows tests.
+- Windows file-URI normalization/encoding is implemented in `crates/lumina-core/src/playlist.rs`
+  and shared by `lumina-platform::source_from_arg`: drive paths encode as valid
+  `file:///C:/...`, `file://localhost/...` decodes locally, and UNC paths use/decode the canonical
+  `file:////server/share/...` form. Tests cover these helpers (the `encode_file_uri` drive test
+  is Windows-gated; `local_file_uri_path_for` and Windows `source_from_arg` cases are covered by
+  `playlist.rs`/`lumina-platform` tests); Windows runtime device behavior remains unverified
+  beyond tests.
 
 ### Config, library paths and data compatibility
 
@@ -332,6 +343,7 @@ Platform bots never edit these directly:
   `engine/commands.rs` (Linux `/proc/self/fd` descriptor path); they do not pull Linux desktop
   dependencies and can be converted to the OHOS-excluding predicate in a follow-up. Platform bots
   must still apply the `target_env = "ohos"` exclusion rule in all new code.
-- `lumina-core` stays free of desktop-only dependencies and is the intended pure-Rust layer for
-  OHOS DTO/state reuse via `ohos-rs`/NAPI; new OHOS workspace crates are **planned** under
-  Lantern ownership with root manifest/workspace membership edits by Compass after approval.
+- `lumina-core` stays free of desktop-only dependencies and is the pure-Rust layer reused by the
+  OHOS `lumina-backend-ohos` and `lumina-ohos-bridge` crates via `napi-ohos`; additional OHOS
+  workspace crates (for example `crates/lumina-platform-ohos/**`) are **planned** under Lantern
+  ownership with root manifest/workspace membership edits by Compass after approval.

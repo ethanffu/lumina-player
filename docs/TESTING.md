@@ -12,22 +12,31 @@ desktop-entry and AppStream validation, release-version parity and the workspace
 24.04 for pushes to `main` and pull requests (45-minute job timeout, read-only `contents: read`
 permissions).
 `.github/workflows/cross-platform.yml` runs `Cross-platform compile` with read-only permissions
-and concurrency cancellation: current `main` runs compile checks only, a Windows `windows-latest`
-compile check and a macOS `macos-15` compile check (both `cargo check --workspace --all-targets
---locked`). Extending the macOS job with headless software-renderer tests (`LUMINA_RENDERER=sw`,
-`cargo test -p lumina-platform --locked` and `cargo test -p lumina-backend-mpv --locked`) with
-Homebrew `mpv`/`ffmpeg` installed is approved and pending PR #32. Metal/GPU/GUI coverage on macOS
-remains manual.
+and concurrency cancellation. Current `main` has:
+
+- `Windows compile check` on `windows-latest`: `cargo check --workspace --all-targets --locked`
+  (compile-only; it does not build/link libmpv or run Windows GUI/device checks).
+- `macOS compile check` on `macos-15`: the same workspace compile check, then Homebrew
+  `mpv`/`ffmpeg` installation and headless software-renderer tests (`LUMINA_RENDERER=sw`,
+  `cargo test -p lumina-platform --locked` and `cargo test -p lumina-backend-mpv --locked`).
+- `Windows platform tests` (`windows-test` job) on `windows-latest`:
+  `cargo test -p lumina-platform --tests --locked`.
+
+Metal/GPU/GUI coverage on macOS and Windows runtime/device validation remain manual/unverified.
 `.github/workflows/ohos.yml` (approved PR #31) runs an unsigned Ubuntu 24.04 OHOS compile check for
 `aarch64-unknown-linux-ohos` using Huawei CLT 5.1.0.840 from `repo.huaweicloud.com`
-(SHA256-verified; extracted tool tree cached by version and SHA). It uses no secrets or signing,
-currently compiles `lumina-core` only, and has an extensible `CRATES` list for future OHOS crates;
-HAP packaging is deferred.
+(SHA256-verified; extracted tool tree cached by version and SHA). It uses no secrets or signing
+and loops `cargo check --locked --target aarch64-unknown-linux-ohos -p <crate>` over an extensible
+`CRATES` list currently set to `lumina-core lumina-backend-ohos lumina-ohos-bridge`. HAP packaging
+is deferred (not built in CI), and on-device execution is unverified.
 `.github/workflows/release-linux.yml` runs the same formatting and Clippy gates before building
 release artifacts when triggered by a `v*` tag or manual dispatch.
-Planned/in-progress quality gates (owner-approved C3, added by separate PRs): action SHA pinning,
-Dependabot configuration, cargo-deny audit (`deny.toml`; advisories/bans/sources) and an MSRV
-(`msrv` job on Rust 1.100 in `.github/workflows/ci.yml`).
+`.github/workflows/quality.yml` runs cargo-deny (advisories, bans, sources; `deny.toml`) on
+pushes to `main`, pull requests and a weekly schedule.
+Quality gates on `main`: action SHA pinning (all workflow `uses:` entries are commit-pinned),
+Dependabot configuration (`.github/dependabot.yml` for GitHub Actions and Cargo), cargo-deny audit
+(`quality.yml` using `deny.toml`; advisories/bans/sources, no license checks), and an MSRV job
+(`msrv` in `.github/workflows/ci.yml`, Rust 1.100).
 
 - `lumina-core`: unit tests covering state machine, auto-advance, resume boundaries, storage
   upserts, queue persistence, schema migrations from v1 through v12, watch-time
