@@ -57,9 +57,9 @@ component GUIDs.
 - `workflow_dispatch` (manual), or
 - push of a version tag matching `v*`.
 
-For PR #78 validation this PR temporarily adds a `pull_request` trigger so `preflight` and the
-`windows` packaging job run on the PR; remove that temporary trigger before final review/merge so
-the workflow returns to `workflow_dispatch`/`v*` tags only.
+PR #78 validation temporarily enabled a `pull_request` trigger to run `preflight` and the
+`windows` packaging job on the PR; that temporary trigger was removed before merge, so the final
+workflow is gated to `workflow_dispatch`/`v*` tags only (validated on PR #78 at commit `52fbf24`).
 
 It runs an Ubuntu preflight job (repository version parity via
 `.github/scripts/check-release-versions.sh`, Windows resource parity via
@@ -169,7 +169,8 @@ the documented invocation from the repository root works). `build-msi.sh` accept
 
 Linux-verifiable and Windows-only checks are listed in [`docs/WINDOWS.md`](../../docs/WINDOWS.md).
 The hosted `windows-latest` `release-windows.yml` build/packaging job ran green on PR #78
-(commit `62a3e89`) via the temporary `pull_request` validation trigger, including libmpv
+(validation commit `52fbf24`) via a temporary `pull_request` validation trigger (removed before
+merge), including libmpv
 provisioning, release build/link, portable zip/NSIS/MSI builds, artifact checks and upload. Every
 real Windows 10/11 device/runtime step in this directory (installed app behavior, DLL loading,
 resource/manifest rendering, NSIS/MSI install/upgrade/uninstall, optional-tool provisioning and

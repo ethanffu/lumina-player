@@ -96,15 +96,14 @@ from `lumina-player.rc` and the unused draft `lumina-player.manifest`) and adds
 - **Release pipeline:** the unsigned skeleton in `.github/workflows/release-windows.yml` exists
   with preflight version checks, pinned NSIS 3.13/WiX CLI 5.0.2/libmpv archive inputs, portable
   zip + NSIS + MSI builds and artifact upload. Its release trigger gates are `workflow_dispatch`
-  or `v*` tag pushes (PR #78 adds a temporary `pull_request` validation trigger to remove before
-  final review/merge); it uses read-only permissions, creates/updates no GitHub Release and uses
-  no secrets or signing, and no signing/winget/store manifest exists.
-  `packaging/windows/check-version-parity.sh` checks Cargo/`.rc`/tag parity (the shared
-  `.github/scripts/check-release-versions.sh` is unchanged). On PR #78 (commit `62a3e89`) the
-  temporary `pull_request` trigger ran the `preflight` and `windows` jobs green on hosted
-  `windows-latest`: provisioning, release build/link, portable zip, NSIS and MSI builds, artifact
-  checks and upload passed; real Windows 10/11 device runtime/install behavior remains
-  **UNVERIFIED**.
+  or `v*` tag pushes (dispatch/tag-only in the final workflow); it uses read-only permissions,
+  creates/updates no GitHub Release and uses no secrets or signing, and no signing/winget/store
+  manifest exists. `packaging/windows/check-version-parity.sh` checks Cargo/`.rc`/tag parity (the
+  shared `.github/scripts/check-release-versions.sh` is unchanged). PR #78 validation temporarily
+  enabled a `pull_request` trigger (removed before merge); at validation commit `52fbf24` it ran
+  the `preflight` and `windows` jobs green on hosted `windows-latest`: provisioning, release
+  build/link, portable zip, NSIS and MSI builds, artifact checks and upload passed. Real Windows
+  10/11 device runtime/install behavior remains **UNVERIFIED**.
 
 ### Platform and application code (wired on `main`)
 
@@ -202,9 +201,10 @@ trigger gates are:
 - `workflow_dispatch` (manual), or
 - a `v*` version tag push (the tag must match `Cargo.toml` / Windows resources).
 
-For PR #78 validation this PR temporarily adds a `pull_request` trigger so `preflight` and the
-`windows` packaging job run on the PR; remove that temporary trigger before final review/merge so
-the workflow returns to `workflow_dispatch`/`v*` tags only.
+PR #78 validation temporarily enabled a `pull_request` trigger to run `preflight` and the
+`windows` packaging job on the PR; that temporary trigger was removed before merge, so the final
+workflow is gated to `workflow_dispatch`/`v*` tags only. The validation run at commit `52fbf24`
+(run 50276759213) recorded `Preflight checks` and `Windows x64 (unsigned zip + NSIS + MSI)` green.
 
 It has top-level `permissions: contents: read`, pinned action commit SHAs with version comments,
 and two jobs:
@@ -284,9 +284,10 @@ are committed to the repository; ffmpeg and yt-dlp remain optional user-provisio
   --check` (no Rust changes).
 - **Verified in hosted CI on PR #78:** required repository checks (`Format, lint and test`,
   `MSRV check (Rust 1.100)`, `Windows compile check`, `Windows platform tests`,
-  `macOS compile check`, `OHOS compile check`, `cargo-deny`). Through the temporary
-  `pull_request` trigger, `Release Windows packages` also ran green on commit `62a3e89`
-  (`Preflight checks` and `Windows x64 (unsigned zip + NSIS + MSI)` on `windows-latest`): the
+  `macOS compile check`, `OHOS compile check`, `cargo-deny`). During PR #78 validation, a
+  temporary `pull_request` trigger (removed before merge) ran `Release Windows packages` green on
+  validation commit `52fbf24` (`Preflight checks` and `Windows x64 (unsigned zip + NSIS + MSI)` on
+  `windows-latest`): the
   pinned libmpv archive was provisioned and `mpv.lib` generated, the release executable built and
   linked (including the duplicate `RT_MANIFEST`/`CVT1100` fix), the portable zip staged, NSIS
   3.13 and WiX CLI 5.0.2 MSI built, artifact layout/magic/`SHA256SUMS` checks passed, and the
@@ -413,9 +414,9 @@ this docs PR edits only that file.
   `RT_MANIFEST` resource in `lumina-player.rc` (duplicate manifest regression);
   synthetic-PE smoke stage test of the portable zip (temporary dir, no downloads/signing) and
   ZIP structure/PE checks; pinned shinchiro archive SHA-256/layout inspection and NSIS zip
-  SHA-256 verification on Linux. The release workflow ran green on hosted `windows-latest` via
-  the temporary `pull_request` trigger on PR #78 (commit `62a3e89`); real Windows 10/11
-  device/runtime behavior remains UNVERIFIED.
+  SHA-256 verification on Linux. During PR #78 validation the release workflow ran green on
+  hosted `windows-latest` via a temporary `pull_request` trigger (removed before merge) at
+  validation commit `52fbf24`; real Windows 10/11 device/runtime behavior remains UNVERIFIED.
 - [x] Repository gates: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --
   -D warnings`, workspace tests on Linux (`Format, lint and test`) and `cargo-deny` (advisories,
   bans, sources) on PRs.
@@ -435,8 +436,9 @@ this docs PR edits only that file.
       (The hosted `windows-latest` `release-windows.yml` job built and linked the release
       executable with the provisioned `mpv.lib` on PR #78; `dumpbin` inspection, DLL loading and
       real Windows 10/11 device behavior remain UNVERIFIED.)
-- [x] `release-windows.yml` on a hosted `windows-latest` runner (PR #78, temporary
-      `pull_request` trigger, commit `62a3e89`): NSIS/WiX/libmpv provisioning, release build,
+- [x] `release-windows.yml` on a hosted `windows-latest` runner (PR #78 validation used a
+      temporary `pull_request` trigger, removed before merge; validation commit `52fbf24`):
+      NSIS/WiX/libmpv provisioning, release build,
       portable zip/NSIS/MSI builds, artifact magic/layout checks, `SHA256SUMS` and artifact
       upload all passed. The `workflow_dispatch`/`v*` tag trigger paths and real Windows 10/11
       device runtime/install behavior remain UNVERIFIED.
@@ -553,7 +555,7 @@ path/URI and process-tree behavior), plus repeat `release-windows.yml`'s steps o
 Windows 10/11 device to validate runtime DLL loading, resource/manifest rendering, the unsigned
 portable zip smoke test, NSIS and MSI install/upgrade/uninstall behavior and optional-tool
 provisioning (the hosted `windows-latest` build/packaging job already ran green on PR #78); also
-exercise the `workflow_dispatch`/`v*` trigger paths and remove the temporary `pull_request`
-trigger. Record OS build/session/test commit and fix any defects found. After validation, request approval for Authenticode signing, GitHub Release
+exercise the `workflow_dispatch`/`v*` trigger paths (the temporary PR validation trigger has been
+removed). Record OS build/session/test commit and fix any defects found. After validation, request approval for Authenticode signing, GitHub Release
 publication, store/winget distribution and the remaining follow-ups (SMTC artwork, audio
 visualizer/locale/font handling and `renderer_windows.rs`).
