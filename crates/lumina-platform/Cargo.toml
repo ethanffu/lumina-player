@@ -10,15 +10,17 @@ rust-version.workspace = true
 
 [dependencies]
 lumina-core.workspace = true
-rfd.workspace = true
 tracing.workspace = true
 thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 crossbeam-channel.workspace = true
-notify.workspace = true
 
-[target.'cfg(unix)'.dependencies]
+# Native file dialogs are unavailable in the HarmonyOS NEXT HAP sandbox.
+[target.'cfg(not(target_env = "ohos"))'.dependencies]
+rfd.workspace = true
+
+[target.'cfg(all(unix, not(target_env = "ohos")))'.dependencies]
 libc.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
@@ -34,6 +36,7 @@ windows-sys = { version = "0.61.2", features = [
 
 [target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies]
 image.workspace = true
+notify.workspace = true
 tokio.workspace = true
 zbus.workspace = true
 mpris-server.workspace = true
@@ -52,8 +55,10 @@ objc2-foundation = { workspace = true, features = [
     "NSBundle",
     "NSData",
     "NSDictionary",
+    "NSObject",
     "NSString",
     "NSURL",
+    "NSValue",
 ] }
 objc2-app-kit = { workspace = true, features = [
     "NSApplication",
@@ -61,9 +66,11 @@ objc2-app-kit = { workspace = true, features = [
     "NSImage",
     "NSMenu",
     "NSMenuItem",
+    "NSResponder",
     "NSStatusBar",
     "NSStatusBarButton",
     "NSStatusItem",
+    "NSView",
     "NSWindow",
 ] }
 objc2-media-player = { workspace = true, features = [
@@ -72,12 +79,17 @@ objc2-media-player = { workspace = true, features = [
     "MPRemoteCommandCenter",
     "MPRemoteCommandEvent",
     "MPRemoteControlTypes",
+    "MPMediaItem",
+    "block2",
+    "objc2-app-kit",
+    "objc2-core-foundation",
 ] }
 objc2-io-kit = { workspace = true, features = ["pwr_mgt"] }
 objc2-core-foundation = { workspace = true, features = [
     "CFDictionary",
     "CFNumber",
     "CFString",
+    "CFCGTypes",
 ] }
 
 [dev-dependencies]
