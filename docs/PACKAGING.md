@@ -23,8 +23,8 @@ against the executable's SONAME. For Ubuntu builds use the default variant.
 | Format | Tool / metadata | Artifact | Dependency strategy |
 | :--- | :--- | :--- | :--- |
 | `.pacman` | `packaging/arch/PKGBUILD` + `makepkg` | `lumina-player-<ver>-1-x86_64.pkg.tar.zst` | `mpv`, `vulkan-icd-loader`, `wayland`, `libxcb`, `libxkbcommon`, `fontconfig`, `freetype2`, `expat`, `libglvnd`, `gcc-libs`, `glibc` |
-| `.deb` | `[package.metadata.deb]` + `cargo deb` + `debian/postinst` / `postrm` | `lumina-player_<ver>-1_amd64.deb` | Default (Ubuntu) variant: `$auto` via `dpkg-shlibdeps` from the built binary (requires `libmpv2` / `libmpv.so.2`, Ubuntu 24.04+) plus explicit `libvulkan1`, `libwayland-client0`, `libwayland-cursor0`, `libfontconfig1`, `libfreetype6`, `libexpat1`. Local Arch variant hardcodes the full Debian dependency list. EGL/GL are `dlopen`-only and not yet declared in `Depends` (see Runtime requirements). |
-| `.rpm` | `[package.metadata.generate-rpm]` + `cargo generate-rpm` | `lumina-player-<ver>-1.x86_64.rpm` | `mpv-libs`, `vulkan-loader`, `libwayland-client`, `libwayland-cursor`, `libxcb`, `libxkbcommon`, `libxkbcommon-x11`, `fontconfig`, `freetype`, `expat`, `glibc`, `libgcc`, `libstdc++`. EGL/GL are `dlopen`-only and not yet declared in `Requires` (see Runtime requirements). |
+| `.deb` | `[package.metadata.deb]` + `cargo deb` + `debian/postinst` / `postrm` | `lumina-player_<ver>-1_amd64.deb` | Default (Ubuntu) variant: `$auto` via `dpkg-shlibdeps` from the built binary (requires `libmpv2` / `libmpv.so.2`, Ubuntu 24.04+) plus explicit `libvulkan1`, `libegl1`, `libgl1`, `libwayland-client0`, `libwayland-cursor0`, `libfontconfig1`, `libfreetype6`, `libexpat1`. Local Arch variant hardcodes the full Debian dependency list including `libegl1` and `libgl1`. |
+| `.rpm` | `[package.metadata.generate-rpm]` + `cargo generate-rpm` | `lumina-player-<ver>-1.x86_64.rpm` | `mpv-libs`, `vulkan-loader`, `libglvnd-egl`, `libglvnd-glx`, `libwayland-client`, `libwayland-cursor`, `libxcb`, `libxkbcommon`, `libxkbcommon-x11`, `fontconfig`, `freetype`, `expat`, `glibc`, `libgcc`, `libstdc++`. |
 | `.AppImage` | `packaging/appimage/build-appimage.sh` (`patchelf` + `appimagetool`) | `Lumina_Player-<ver>-x86_64.AppImage` (x86_64-only) | Bundles `libmpv.so.2` + non-core codec libs; **never** bundles glibc, `libstdc++`, `libgcc_s`, `libGL`, `libEGL`, `libvulkan`, `libva`, `libdrm`, display-server, audio-server or font-stack host libraries |
 
 All four package formats install the standardized desktop entry
@@ -45,7 +45,8 @@ with a `libGL.so.1` / `libGL.so` dynamic fallback via `libloading`). OpenGL/EGL/
 drivers (VA-API, NVDEC and Vulkan as available) must come from the host; packages intentionally do
 not bundle `libGL`, `libEGL`, `libvulkan`, `libva` or `libdrm` (see the dependency strategy table
 above). Because EGL/GL are loaded with `dlopen`, they are invisible to `ldd` and
-`dpkg-shlibdeps`:
+`dpkg-shlibdeps`; the `.deb`, `.rpm` and `.pacman` packages therefore declare the runtime packages
+below explicitly:
 
 - **Ubuntu 24.04 / Debian:** install `libegl1` and `libgl1`. Verified against Ubuntu 24.04
   (`noble`) package metadata: `libegl1` depends on `libglvnd0` and `libegl-mesa0`, while `libgl1`
@@ -59,9 +60,9 @@ above). Because EGL/GL are loaded with `dlopen`, they are invisible to `ldd` and
 - **Arch Linux:** `libglvnd` is declared in `packaging/arch/PKGBUILD`; it provides `libEGL.so.1`
   and `libGL.so.1` and depends on `mesa` and `opengl-driver`.
 
-Known package-metadata gap: the `.deb` `Depends` and `.rpm` `Requires` fields do not yet declare
-the `dlopen`-only EGL/GL packages above, so install the packages listed for your distribution if
-the host does not already have a full Mesa stack. The Arch package already declares `libglvnd`.
+The `.deb` `Depends`, `.rpm` `Requires` and `.pacman` `depends` metadata declare the packages
+listed above for their target distributions (`libegl1`/`libgl1` for Ubuntu/Debian,
+`libglvnd-egl`/`libglvnd-glx` for Fedora, and `libglvnd` for Arch).
 
 When EGL/OpenGL is unavailable the engine falls back to the libmpv software renderer; it can also
 be forced with `LUMINA_RENDERER=sw` (or `software`) or the `--software-render` CLI flag.
