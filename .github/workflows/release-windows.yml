@@ -12,6 +12,7 @@ name: Release Windows packages
 # behavior remains UNVERIFIED on a Windows device (see docs/WINDOWS.md).
 
 on:
+  pull_request: # TEMPORARY validation trigger; removed before final review.
   push:
     tags: ["v*"]
   workflow_dispatch:
