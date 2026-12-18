@@ -31,20 +31,24 @@ Apply instructions in descending order of priority.
 ## Project Context
 
 - Lumina Player is a native Rust media player with a GPUI interface and a libmpv playback backend.
-- Rust 1.100 or newer, edition 2024. The Cargo workspace has five desktop crates on `main` (not
-  all crates exist on every branch; mobile crates/layouts not listed as existing are planned):
+- Rust 1.100 or newer, edition 2024. The root Cargo workspace includes the five desktop crates
+  below plus the landed mobile crates (`lumina-backend-android`, `lumina-android-bridge`,
+  `lumina-backend-ios`, `lumina-ios-bridge`, `lumina-backend-ohos`, `lumina-ohos-bridge`,
+  `lumina-mobile-core`); not every crate exists on every branch. Desktop crates:
   - `crates/lumina-core` — pure-Rust core: state, storage, library, config, queue, study tools.
   - `crates/lumina-backend-mpv` — libmpv playback backend.
   - `crates/lumina-platform` — Linux/desktop integrations (Wayland/X11, MPRIS, notifications, etc.).
   - `crates/lumina-ui` — GPUI user interface.
   - `crates/lumina-app` — application binary and wiring.
-- Planned mobile layouts per `docs/OWNERSHIP.md` (Android, iOS/iPadOS and mobile shared-core
-  paths are not yet on `main`): Android `android/**`, `crates/lumina-backend-android/**`,
-  `crates/lumina-android-bridge/**`; iOS/iPadOS (one shared Swift/SwiftUI codebase) `ios/**`,
-  `crates/lumina-backend-ios/**`, `crates/lumina-ios-bridge/**`; Keel mobile-only crates and FFI
-  contracts inside them (for example `crates/lumina-mobile-core/**`); Lantern HarmonyOS
-  phone/tablet/PC `ohos/**`, `crates/lumina-backend-ohos/**`, `crates/lumina-ohos-bridge/**`
-  and planned `crates/lumina-platform-ohos/**`. macOS remains Rust GPUI under Tiller.
+- Landed mobile layouts and crates per `docs/OWNERSHIP.md`: Android `android/**`,
+  `crates/lumina-backend-android/**`, `crates/lumina-android-bridge/**`; iOS/iPadOS (one shared
+  Swift/SwiftUI codebase) `ios/**`, `crates/lumina-backend-ios/**`,
+  `crates/lumina-ios-bridge/**`; Keel mobile shared core `crates/lumina-mobile-core/**`;
+  Lantern HarmonyOS phone/tablet/PC `ohos/**`, `crates/lumina-backend-ohos/**`,
+  `crates/lumina-ohos-bridge/**`. Still planned: `crates/lumina-platform-ohos/**`,
+  `assets/{android,ios,ohos}/**`, `packaging/ohos/**`, `docs/OHOS.md`,
+  `.github/workflows/release-android.yml` and `release-ohos.yml`. macOS remains Rust GPUI under
+  Tiller.
 - Package/bundle identifier root (owner decision 2026-12-18):
   `io.github.ethanffu.luminaplayer` for Android, iOS and desktop packaging conventions; exact
   per-platform identifiers follow each platform's doc/decision.
