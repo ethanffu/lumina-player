@@ -1,15 +1,22 @@
 # Windows platform
 
-Status: **Phase 4 Windows pilot — W3 named-pipe IPC draft (2026-12-18, branch
-`ethanffu/win-named-pipe-ipc`, base main `868bbf0`).** The foundation work is merged:
-PR #14 added the cross-platform compile checks on `main`, and PR #16 added the packaging/assets
-foundation (`docs/WINDOWS.md`, `assets/windows/**`, `packaging/windows/**`). The W3 transport
-adds only new Rudder-owned files under `crates/lumina-platform/src/windows/**` and
-`crates/lumina-platform/tests/windows_named_pipe_ipc.rs`. The existing `Windows compile check`
-currently passes without compiling W3 because the module is not yet declared; Windows compilation
-and runtime of W3 remain **UNVERIFIED on a Windows runner/device** until Compass applies the wiring
-request below (then that job compiles the module) and a Windows host exercises it. Nothing here
-downloads binaries, signs artifacts, uses secrets, or adds a release trigger.
+Status: **Phase 4 Windows pilot — W3 named-pipe IPC merged, device validation pending (2026-12-18,
+branch `ethanffu/win-device-checklist`, base main `be31bc6`).** The foundation work and W3
+transport are merged on `main`: PR #14 added the cross-platform compile checks, PR #16 added the
+packaging/assets foundation (`docs/WINDOWS.md`, `assets/windows/**`, `packaging/windows/**`),
+PR #22 added the shared Windows fixes, and PR #24 merged the W3 transport under
+`crates/lumina-platform/src/windows/**` and
+`crates/lumina-platform/tests/windows_named_pipe_ipc.rs`.
+The wiring request below (Compass Item 52 part-d, branch `ethanffu/item52-win-ipc-wiring`) is not
+merged yet, so the existing `Windows compile check` still passes without compiling W3. Rollout is
+staged: **Phase A** (post-wiring Windows compile check) happens when that wiring PR merges;
+**Phase B** (automated `windows-test` job running
+`cargo test -p lumina-platform --tests --locked` plus
+`crates/lumina-platform/tests/windows_named_pipe_ipc_win.rs`) is proposed and pending owner
+approval; **Phase C** (manual Windows 10/11 device checklist below) remains **UNVERIFIED** until a
+human runs it. This PR changes only `docs/WINDOWS.md`. Nothing here downloads binaries, signs
+artifacts, uses secrets, or adds a release trigger. Windows compilation and runtime of W3 remain
+**UNVERIFIED on a Windows runner/device**.
 
 ## Current Windows state (verified from the Linux checkout)
 
@@ -36,7 +43,7 @@ downloads binaries, signs artifacts, uses secrets, or adds a release trigger.
 - No Windows release workflow, installer wiring, resource embedding, signing or winget manifest
   exists.
 
-### W3 Windows named-pipe IPC (new on this branch)
+### W3 Windows named-pipe IPC (merged in PR #24)
 
 - **Module layout (Rudder-owned):**
   - `crates/lumina-platform/src/windows/mod.rs` — declares `pub mod ipc;` and
@@ -101,9 +108,10 @@ downloads binaries, signs artifacts, uses secrets, or adds a release trigger.
 - `ipc.rs` keeps the shared `IpcRequest`/`IpcError` protocol on all targets, but the transport is
   `#[cfg(unix)]`. The `#[cfg(not(unix))]` stub has an `IpcServer` whose bind methods return
   `Unsupported` and `is_running() == false` / `send_request() == Err(NotRunning)`, so
-  `lumina-app` currently starts without single-instance forwarding. On this branch, W3 adds the
-  Windows named-pipe implementation under `crates/lumina-platform/src/windows/**`; it is not
-  active in the crate until Compass applies wiring request 5 below.
+  `lumina-app` currently starts without single-instance forwarding. W3 adds the Windows
+  named-pipe implementation under `crates/lumina-platform/src/windows/**` (merged in PR #24); it is
+  not active in the crate until Compass merges wiring request 5 below
+  (`ethanffu/item52-win-ipc-wiring`, Item 52 part-d).
 - `lumina-backend-mpv` audio analysis (`analysis.rs`) is Unix FIFO-only; non-Unix targets compile
   a no-op `AnalysisControl` stub, so the audio visualizer feed is inactive on Windows.
 - `detect_subtitle_font` returns the preferred font name unchanged on non-Linux targets (no
@@ -180,8 +188,9 @@ downloads binaries, signs artifacts, uses secrets, or adds a release trigger.
 | **Anchor** | Linux modules and `packaging/**` Linux content, `.github/workflows/release-linux.yml`, `.github/scripts/check-release-versions.sh` (cross-platform parity additions via Helm). |
 | **Tiller / Lantern** | macOS (`packaging/macos`, `assets/macos`, `docs/MACOS.md`) and HarmonyOS paths; Windows work does not touch them. |
 
-The merged foundation (PR #16) and this W3 PR add **only new files** in Rudder-owned paths. No
-existing shared file, Cargo manifest, workflow, or Linux packaging file is modified.
+The merged foundation (PR #16) and the merged W3 PR (#24) added **only new files** in Rudder-owned
+paths. No existing shared file, Cargo manifest, workflow, or Linux packaging file was modified.
+This checklist PR edits only `docs/WINDOWS.md`.
 
 ## Build and runtime dependencies
 
@@ -216,7 +225,10 @@ existing shared file, Cargo manifest, workflow, or Linux packaging file is modif
 
 ## Verification checklist
 
-### Linux-verifiable (run for this PR)
+> The checked Linux results below were recorded for the merged PR #24 W3 branch. This docs-only
+> checklist PR changes only `docs/WINDOWS.md` and does not re-run the Rust test suite.
+
+### Linux-verifiable (run for PR #24)
 
 - [x] `git status --short` shows only new files under `packaging/windows/`, `assets/windows/`,
   `docs/WINDOWS.md` (no Rust/shared/CI/Linux packaging edits).
@@ -396,9 +408,12 @@ Requested via Helm from Compass unless noted; no shared files are modified in th
 
 ### 5. Wire the W3 named-pipe IPC module (Compass; Helm approves target dependency)
 
-- **Status:** W3 module code is in this PR under `crates/lumina-platform/src/windows/**`; shared
-  files are untouched. Compass must apply the following minimal wiring so the module is compiled
-  and `lumina-app` uses it instead of the no-transport stub.
+- **Status:** W3 module code is merged on `main` (PR #24) under
+  `crates/lumina-platform/src/windows/**`; shared files were untouched by that PR. Compass's Item 52
+  part-d wiring PR (`ethanffu/item52-win-ipc-wiring`, open, not merged at this branch's base
+  `be31bc6`) applies the following minimal wiring so the module is compiled and `lumina-app` uses it
+  instead of the no-transport stub. Phase A (post-wiring Windows compile check) starts when it
+  merges.
 - **`crates/lumina-platform/Cargo.toml` (target dependency; `Cargo.lock` already resolves
   `windows-sys 0.61.2`):**
   ```toml
@@ -450,12 +465,127 @@ Requested via Helm from Compass unless noted; no shared files are modified in th
   Windows-target scratch typecheck of the W3 module plus this exact wiring against
   `windows-sys 0.61.2` passed `cargo check` and `cargo clippy -- -D warnings`.
 
+## W3 Windows device validation (Phase A/B/C)
+
+### Phase A — post-wiring Windows compile check
+
+- [ ] When Compass's Item 52 part-d wiring PR (`ethanffu/item52-win-ipc-wiring`) merges, the
+  existing `Windows compile check` job (`cargo check --workspace --all-targets --locked` on
+  `windows-latest`) compiles the active W3 module instead of the stub. Confirm the job actually
+  typechecks `crates/lumina-platform/src/windows/**` and record the result. **UNVERIFIED**: wiring
+  PR is open and not merged at base `be31bc6`.
+
+### Phase B — automated Windows test job (proposed, pending owner approval)
+
+- [ ] Proposed `windows-test` job (Helm/Compass-owned workflow change, not added by this docs PR):
+  runs `cargo test -p lumina-platform --tests --locked` on a Windows runner and includes
+  `crates/lumina-platform/tests/windows_named_pipe_ipc_win.rs` (Windows-only integration tests for
+  bind/forward, `--enqueue`, launch-flag rejection, `LUMINA_NO_IPC`, concurrent clients/timeouts,
+  per-user naming/DACL, busy/stale pipe classification and shutdown cleanup). Status: **proposed,
+  pending owner approval**. The Linux-runnable pure-logic suite
+  `crates/lumina-platform/tests/windows_named_pipe_ipc.rs` remains separate and already runs on
+  Linux.
+
+### Phase C — manual Windows 10/11 device validation checklist (UNVERIFIED)
+
+These items cannot be verified on a hosted Windows runner and require a human on a real Windows
+10/11 host (ideally one standalone VM and one domain-joined machine). Leave every box unchecked
+until a person records the result, with OS build, session type and test commit. Use isolated temp
+config/data dirs (`LUMINA_CONFIG_DIR`, `LUMINA_DATA_DIR`) unless a test explicitly requires the
+default user profile.
+
+#### Cross-user and cross-session DACL isolation
+
+- [ ] While the primary runs, inspect the pipe DACL for `\\.\pipe\lumina-player-<SID>` (for
+  example with Sysinternals AccessChk/PipeList or PowerShell security-descriptor tooling): only the
+  owning user SID has access (`D:P(A;;GA;;;<SID>)`), with no broad Users/Authenticated
+  Users/Everyone ACE; remote clients are rejected by `PIPE_REJECT_REMOTE_CLIENTS`.
+- [ ] From a second Windows user account on the same machine, launching `lumina-player.exe` does
+  not connect to or interfere with the first user's pipe; each user binds an independent
+  `\\.\pipe\lumina-player-<SID>` primary (verify two distinct pipes exist and both instances work).
+- [ ] Multi-session/RDP and fast-user-switch: with a primary in session A, sign in/RDP into session
+  B (same and different user); forwarding stays per-user/per-session, there are no cross-session
+  forwards, access-denied failures, or hangs, and switching back to session A preserves its
+  instance and responsiveness.
+- [ ] Elevated vs non-elevated same user (if applicable): document whether UAC elevation produces
+  a separate pipe/instance or shares the existing one, and whether that is acceptable.
+- [ ] Access-denied/busy pipe behavior: a pipe the current process cannot open
+  (`ERROR_ACCESS_DENIED`) is not classified as `NotRunning` and does not silently start a second
+  primary; record the observed error surface.
+
+#### Real application end-to-end
+
+Build `lumina-player.exe` with `libmpv-2.dll` provisioned and use isolated temp config/data dirs.
+
+- [ ] Launch the primary, then launch a second `lumina-player.exe` with the same temp config dir
+  and one local media path; the second process forwards to the first (opens/plays the media or
+  queues according to mode) and exits; the primary window/UI reflects the request.
+- [ ] `--enqueue` second launch appends the media path(s) to the queue without interrupting current
+  playback; verify both a path-bearing and path-less secondary invocation.
+- [ ] A secondary `--hwdec <value>` or `--software-render` is rejected with the matching message
+  (non-zero exit, no silent drop): `cannot apply --hwdec while another Lumina Player instance is
+  running; quit it and start lumina-player with the flag again` (and the corresponding
+  `--software-render` / `--hwdec and --software-render` wording). With no primary running, the same
+  flags are accepted and applied normally.
+- [ ] `LUMINA_NO_IPC=1` on a second launch allows a second independent instance/window with the same
+  config dir; confirm `LUMINA_NO_IPC=0` and empty do not disable IPC, and that forwarding and
+  launch-flag rejection are both bypassed while IPC is disabled.
+- [ ] Kill the primary (graceful close and hard kill via Task Manager/`TerminateProcess`), then
+  relaunch: the new primary binds cleanly without a stale-pipe or `AlreadyRunning` error and opens
+  its CLI media arguments.
+- [ ] While the primary runs, `\\.\pipe\lumina-player-<SID>` exists; after exit (graceful and
+  forced) the pipe disappears and no longer accepts connections, with no leftover process holding
+  it.
+- [ ] `LUMINA_PIPE` override: a bare name (`LUMINA_PIPE=lumina-test-pipe`) and the full form
+  (`LUMINA_PIPE=\\.\pipe\lumina-test-pipe`) resolve to the same pipe across both processes and
+  forward correctly; an override isolates the instance from other users/instances; invalid values
+  (empty, path containing `\` or `/` not under `\\.\pipe\`, non-ASCII, over 256 chars) fail with a
+  clear error.
+- [ ] Pipe-name derivation matches `\\.\pipe\lumina-player-<SID>` for the current user; document
+  whether SID lookup succeeded or the `USERDOMAIN\USERNAME` fallback (including deterministic
+  hashed over-length fallback) was used.
+
+#### Environment interactions
+
+- [ ] AV/EDR and firewall policy (Microsoft Defender, third-party EDR, Windows Firewall/AppLocker
+  named-pipe rules): pipe creation/connection is not blocked or unexpectedly delayed; if policy
+  blocks it, the app surfaces a clear failure and does not silently degrade into duplicate
+  primaries. Record observed product/policy versions.
+- [ ] Non-ASCII username/domain (for example accented or CJK user/domain names): SID lookup works;
+  the `USERDOMAIN\USERNAME` fallback path encodes a valid ASCII pipe name consistently across
+  processes and forwarding succeeds; note whether the fallback was actually exercised.
+- [ ] Sandboxed/service contexts (restricted token, AppContainer/sandbox, Windows service/session
+  0): document whether bind/forward works, falls back, or returns an explicit error, and confirm it
+  does not hang or leave a broken primary.
+- [ ] Pre-existing/foreign pipe with the same name (`\\.\pipe\lumina-player-<SID>` or a
+  `LUMINA_PIPE` name) is treated as `AlreadyRunning`/busy/protected rather than silently bypassed;
+  pipe-squatting and namespace-quota behavior are recorded.
+
+#### Long-running stability
+
+- [ ] Many launch/exit cycles (for example 100+ sequential secondary launches mixing media paths,
+  `--enqueue`, and empty invocations) against one primary: forwarding stays responsive and there is
+  no handle/thread/GDI leak or stuck process.
+- [ ] Concurrent secondary bursts (for example 16-64+ simultaneous launches, including beyond the
+  64-client cap) against a primary with realistic UI handler latency (large library/media open):
+  requests succeed or fail cleanly with no panic/deadlock, the cap/timeout behavior matches the
+  design, and the UI stays responsive.
+- [ ] Shutdown during active client I/O: exit/close the primary while secondaries are connecting or
+  reading replies; there is no hang/panic, clients exit with a clear error/`NotRunning`, and a
+  relaunch binds cleanly.
+- [ ] Stale pipe after hard process termination (Task Manager kill/`TerminateProcess`) followed by
+  immediate relaunch and a concurrent relaunch race: the bind probe/retry works, no stale pipe
+  persists, and two primaries never coexist.
+- [ ] Sustained background run (for example 24h+ idle with periodic single-instance pings): the
+  pipe remains reachable, resources stay bounded, and it disappears after exit.
+
 ## Proposed next Windows task
 
-After Compass applies wiring request 5 and the Windows compile check typechecks the active W3
-module, the next slice is a Windows runner/device validation pass for W3 (named-pipe
-single-instance smoke/regression tests, including concurrency, timeouts, launch-flag rejection and
-`LUMINA_NO_IPC`), followed by wiring the remaining `lumina-platform` Windows modules (SMTC/media keys, tray/notifications, idle
-inhibit, power, always-on-top, watcher) behind the same `pub mod windows;` declaration and a
-Windows runner job that builds with a pinned libmpv provision and runs the portable zip/NSIS smoke
-checklist.
+After Compass merges wiring request 5 (Item 52 part-d), run Phase A (confirm the Windows compile
+check typechecks the active W3 module) and seek owner approval for Phase B (the `windows-test`
+automated job). Phase C (the manual Windows 10/11 device checklist above) then validates DACL and
+multi-session isolation, real end-to-end app forwarding, environment interactions and long-running
+stability, followed by wiring the remaining `lumina-platform` Windows modules (SMTC/media keys,
+tray/notifications, idle inhibit, power, always-on-top, watcher) behind the same `pub mod windows;`
+declaration and a Windows runner job that builds with a pinned libmpv provision and runs the
+portable zip/NSIS smoke checklist.
