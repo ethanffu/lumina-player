@@ -6,6 +6,7 @@ use std::io::Write as _;
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::time::SystemTime;
 
@@ -54,24 +55,189 @@ pub const ENV_CONFIG_DIR: &str = "LUMINA_CONFIG_DIR";
 /// Override data directory (primarily for tests and portable installs).
 pub const ENV_DATA_DIR: &str = "LUMINA_DATA_DIR";
 
-/// Directory holding `config.toml`.
-pub fn config_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os(ENV_CONFIG_DIR).filter(|v| !v.is_empty()) {
-        return PathBuf::from(dir);
-    }
-    BaseDirs::new()
-        .map(|dirs| dirs.config_dir().join(APP_DIR_NAME))
-        .unwrap_or_else(|| PathBuf::from(".").join(APP_DIR_NAME))
+/// Explicit application directories injected by a mobile host shell (FFI).
+///
+/// All four paths must be non-empty absolute paths. Directories are not
+/// created by [`init_app_paths`]; consumers create them lazily when writing
+/// config/database/cache/temp files. Injected paths take precedence over the
+/// `LUMINA_CONFIG_DIR`/`LUMINA_DATA_DIR` environment variables and platform
+/// `directories` resolution.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppPaths {
+    pub config_dir: PathBuf,
+    pub data_dir: PathBuf,
+    pub cache_dir: PathBuf,
+    pub temp_dir: PathBuf,
 }
 
-/// Directory holding `library.db` and cached artwork.
-pub fn data_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os(ENV_DATA_DIR).filter(|v| !v.is_empty()) {
-        return PathBuf::from(dir);
+impl AppPaths {
+    pub fn new(
+        config_dir: impl Into<PathBuf>,
+        data_dir: impl Into<PathBuf>,
+        cache_dir: impl Into<PathBuf>,
+        temp_dir: impl Into<PathBuf>,
+    ) -> Self {
+        Self {
+            config_dir: config_dir.into(),
+            data_dir: data_dir.into(),
+            cache_dir: cache_dir.into(),
+            temp_dir: temp_dir.into(),
+        }
     }
-    BaseDirs::new()
-        .map(|dirs| dirs.data_dir().join(APP_DIR_NAME))
-        .unwrap_or_else(|| PathBuf::from(".").join(APP_DIR_NAME))
+
+    /// Validate non-empty absolute directories. Does not touch the filesystem.
+    pub fn validate(&self) -> Result<(), CoreError> {
+        for (label, path) in [
+            ("config_dir", &self.config_dir),
+            ("data_dir", &self.data_dir),
+            ("cache_dir", &self.cache_dir),
+            ("temp_dir", &self.temp_dir),
+        ] {
+            if path.as_os_str().is_empty() {
+                return Err(CoreError::InvalidInput(format!(
+                    "app paths: {label} must not be empty"
+                )));
+            }
+            if !path.is_absolute() {
+                return Err(CoreError::InvalidInput(format!(
+                    "app paths: {label} must be absolute: {}",
+                    path.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+static APP_PATHS: OnceLock<AppPaths> = OnceLock::new();
+
+/// Install process-wide explicit application paths.
+///
+/// Thread-safe via `OnceLock`: the first successful call wins. Repeating the
+/// call with identical paths is idempotent (`Ok(())`); a conflicting call
+/// returns `CoreError::Config` (FFI can map this to
+/// `MobileError::AlreadyInitialized`). Invalid empty/relative paths return
+/// `CoreError::InvalidInput` without installing anything.
+pub fn init_app_paths(paths: AppPaths) -> Result<(), CoreError> {
+    paths.validate()?;
+    if let Some(existing) = APP_PATHS.get() {
+        return if *existing == paths {
+            Ok(())
+        } else {
+            Err(CoreError::Config(
+                "app paths are already initialized with different directories".to_string(),
+            ))
+        };
+    }
+    match APP_PATHS.set(paths) {
+        Ok(()) => Ok(()),
+        Err(paths) => {
+            if APP_PATHS.get() == Some(&paths) {
+                Ok(())
+            } else {
+                Err(CoreError::Config(
+                    "app paths are already initialized with different directories".to_string(),
+                ))
+            }
+        }
+    }
+}
+
+/// Injected application paths, if [`init_app_paths`] succeeded in this process.
+pub fn app_paths() -> Option<&'static AppPaths> {
+    APP_PATHS.get()
+}
+
+fn resolve_dir(
+    injected: Option<&Path>,
+    env_value: Option<std::ffi::OsString>,
+    platform_dir: Option<PathBuf>,
+) -> Option<PathBuf> {
+    if let Some(path) = injected {
+        return Some(path.to_path_buf());
+    }
+    if let Some(dir) = env_value.filter(|value| !value.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    platform_dir
+}
+
+fn missing_dir_error(kind: &str, env_name: &str) -> CoreError {
+    CoreError::Config(format!(
+        "failed to resolve {kind} directory: no AppPaths injected, {env_name} is unset/empty and platform base directories are unavailable"
+    ))
+}
+
+/// Directory holding `config.toml`; returns an explicit error when no
+/// injected path, environment override or platform base directory exists.
+pub fn try_config_dir() -> Result<PathBuf, CoreError> {
+    resolve_dir(
+        APP_PATHS.get().map(|paths| paths.config_dir.as_path()),
+        std::env::var_os(ENV_CONFIG_DIR),
+        BaseDirs::new().map(|dirs| dirs.config_dir().join(APP_DIR_NAME)),
+    )
+    .ok_or_else(|| missing_dir_error("config", ENV_CONFIG_DIR))
+}
+
+/// Directory holding `library.db`; explicit-error variant of [`data_dir`].
+pub fn try_data_dir() -> Result<PathBuf, CoreError> {
+    resolve_dir(
+        APP_PATHS.get().map(|paths| paths.data_dir.as_path()),
+        std::env::var_os(ENV_DATA_DIR),
+        BaseDirs::new().map(|dirs| dirs.data_dir().join(APP_DIR_NAME)),
+    )
+    .ok_or_else(|| missing_dir_error("data", ENV_DATA_DIR))
+}
+
+/// Directory holding `config.toml`.
+///
+/// Precedence: injected [`AppPaths`] > `LUMINA_CONFIG_DIR` > platform config
+/// directory. On resolution failure logs a warning and returns an absolute
+/// fallback under the OS temp directory instead of the old relative
+/// `./lumina-player` path.
+pub fn config_dir() -> PathBuf {
+    try_config_dir().unwrap_or_else(|err| {
+        tracing::warn!(%err, "falling back to absolute temporary app directory for config");
+        std::env::temp_dir().join(APP_DIR_NAME)
+    })
+}
+
+/// Directory holding `library.db` and non-cache application data.
+pub fn data_dir() -> PathBuf {
+    try_data_dir().unwrap_or_else(|err| {
+        tracing::warn!(%err, "falling back to absolute temporary app directory for data");
+        std::env::temp_dir().join(APP_DIR_NAME)
+    })
+}
+
+/// Directory holding derived caches (artwork, thumbnails, extracted
+/// subtitles, fetched lyrics).
+///
+/// Injected `AppPaths::cache_dir` wins (for example iOS `Library/Caches`);
+/// without injection this stays [`data_dir`] so existing desktop cache
+/// locations are unchanged.
+pub fn cache_dir() -> PathBuf {
+    match APP_PATHS.get() {
+        Some(paths) => paths.cache_dir.clone(),
+        None => data_dir(),
+    }
+}
+
+/// Explicit-error variant of [`cache_dir`].
+pub fn try_cache_dir() -> Result<PathBuf, CoreError> {
+    match APP_PATHS.get() {
+        Some(paths) => Ok(paths.cache_dir.clone()),
+        None => try_data_dir(),
+    }
+}
+
+/// Directory for temporary scratch files (injected `AppPaths::temp_dir` wins,
+/// otherwise `std::env::temp_dir()` preserving desktop behavior).
+pub fn temp_dir() -> PathBuf {
+    APP_PATHS
+        .get()
+        .map(|paths| paths.temp_dir.clone())
+        .unwrap_or_else(std::env::temp_dir)
 }
 
 /// Full path to the TOML configuration file.
@@ -86,18 +252,18 @@ pub fn database_file_path() -> PathBuf {
 
 /// Directory holding cached embedded album artwork for MPRIS2.
 pub fn artwork_cache_dir() -> PathBuf {
-    data_dir().join("artwork-cache")
+    cache_dir().join("artwork-cache")
 }
 
 // --- Library Watch, Grid, Gestures & Tray ---
 /// Directory holding cached library poster / cover thumbnails.
 pub fn thumb_cache_dir() -> PathBuf {
-    data_dir().join("thumb-cache")
+    cache_dir().join("thumb-cache")
 }
 
 /// Directory holding extracted embedded subtitle `.srt` cache files.
 pub fn extracted_subtitle_cache_dir() -> PathBuf {
-    data_dir().join("subtitles").join("extracted")
+    cache_dir().join("subtitles").join("extracted")
 }
 
 /// Directory holding user GLSL shaders and shader hooks.
@@ -883,6 +1049,9 @@ pub struct ScreenshotConfig {
 /// Default directory for screenshots: `~/Pictures/Lumina Player`, falling
 /// back to `$XDG_DATA_HOME/lumina-player/screenshots`.
 pub fn default_screenshot_dir() -> PathBuf {
+    if let Some(paths) = app_paths() {
+        return paths.data_dir.join("screenshots");
+    }
     UserDirs::new()
         .and_then(|dirs| {
             dirs.picture_dir()
@@ -1110,6 +1279,9 @@ impl ExportConfig {
 /// Default export directory: `~/Videos/Lumina Player`, falling back to
 /// `$XDG_DATA_HOME/lumina-player/exports`.
 pub fn default_export_dir() -> PathBuf {
+    if let Some(paths) = app_paths() {
+        return paths.data_dir.join("exports");
+    }
     UserDirs::new()
         .and_then(|dirs| dirs.video_dir().map(|videos| videos.join("Lumina Player")))
         .unwrap_or_else(|| data_dir().join("exports"))
@@ -1838,6 +2010,75 @@ mod tests {
         migrate_legacy_eq_bands,
     };
     use crate::chapters::SkipChapterMode;
+
+    #[test]
+    fn app_paths_validation_rejects_empty_and_relative_paths() {
+        let valid = AppPaths::new("/a/config", "/a/data", "/a/cache", "/a/tmp");
+        assert!(valid.validate().is_ok());
+
+        for bad in [
+            AppPaths::new("", "/a/data", "/a/cache", "/a/tmp"),
+            AppPaths::new("/a/config", "data", "/a/cache", "/a/tmp"),
+            AppPaths::new("/a/config", "/a/data", "", "/a/tmp"),
+            AppPaths::new("/a/config", "/a/data", "/a/cache", "tmp"),
+            AppPaths::new("relative/config", "/a/data", "/a/cache", "/a/tmp"),
+        ] {
+            assert!(matches!(bad.validate(), Err(CoreError::InvalidInput(_))));
+        }
+    }
+
+    #[test]
+    fn path_precedence_is_injected_then_env_then_platform() {
+        use std::ffi::OsString;
+
+        let injected = Path::new("/injected");
+        let env = Some(OsString::from("/env"));
+        let platform = Some(PathBuf::from("/platform"));
+        assert_eq!(
+            resolve_dir(Some(injected), env.clone(), platform.clone()),
+            Some(PathBuf::from("/injected"))
+        );
+        assert_eq!(
+            resolve_dir(None, env.clone(), platform.clone()),
+            Some(PathBuf::from("/env"))
+        );
+        // Empty env override is ignored, matching existing `.filter(|v| !v.is_empty())`.
+        assert_eq!(
+            resolve_dir(None, Some(OsString::new()), platform.clone()),
+            Some(PathBuf::from("/platform"))
+        );
+        assert_eq!(
+            resolve_dir(None, None, platform),
+            Some(PathBuf::from("/platform"))
+        );
+        assert_eq!(resolve_dir(None, None, None), None);
+    }
+
+    #[test]
+    fn missing_platform_dirs_produce_explicit_config_error() {
+        let err = missing_dir_error("config", ENV_CONFIG_DIR);
+        assert!(matches!(err, CoreError::Config(_)));
+        assert!(err.to_string().contains(ENV_CONFIG_DIR));
+    }
+
+    #[test]
+    fn temp_dir_fallback_is_never_the_old_relative_path() {
+        let dir = temp_dir();
+        assert!(dir.is_absolute());
+        assert_eq!(dir, std::env::temp_dir());
+    }
+
+    #[test]
+    fn cache_dir_without_injection_preserves_data_dir_layout() {
+        let data = data_dir();
+        assert_eq!(cache_dir(), data);
+        assert_eq!(artwork_cache_dir(), data.join("artwork-cache"));
+        assert_eq!(thumb_cache_dir(), data.join("thumb-cache"));
+        assert_eq!(
+            extracted_subtitle_cache_dir(),
+            data.join("subtitles").join("extracted")
+        );
+    }
 
     #[test]
     fn defaults_are_valid_and_include_keybindings() {

@@ -37,6 +37,7 @@ use crate::config::{
     SubtitleConfig, bg_opacity_to_mpv_color, normalize_hex_color, screenshot_timestamp,
 };
 use crate::contact_sheet_text::draw_text;
+use crate::platform_capabilities::{PlatformCapabilities, platform_capabilities};
 use crate::process::{
     PIPE_DRAIN_TIMEOUT, PIPE_KILLED_DRAIN_TIMEOUT, STDERR_CAPTURE_LIMIT, find_configured_binary,
     find_first_binary_in_search_paths, isolate_process_group, kill_process_tree,
@@ -329,11 +330,21 @@ pub enum ExportError {
     Io(#[from] std::io::Error),
 }
 
-/// Detect an `ffmpeg` binary: prefer an explicit configured path, otherwise
-/// search the platform helper directories (including the macOS `.app`
-/// `Contents/Helpers`, Homebrew and system bin directories) and `PATH`.
-/// Returns `None` when ffmpeg is unavailable.
+/// Detect an `ffmpeg` binary: returns `None` immediately when the active
+/// [`PlatformCapabilities`] disables external ffmpeg (mobile), before probing
+/// configured paths, helper directories or `PATH`.
 pub fn detect_ffmpeg_binary(configured: Option<&Path>) -> Option<PathBuf> {
+    detect_ffmpeg_binary_with(configured, platform_capabilities())
+}
+
+/// Capability-injected variant used by host shells and unit tests.
+pub fn detect_ffmpeg_binary_with(
+    configured: Option<&Path>,
+    capabilities: PlatformCapabilities,
+) -> Option<PathBuf> {
+    if !capabilities.external_ffmpeg {
+        return None;
+    }
     let extra_dirs = platform_helper_dirs();
     let path_var = std::env::var_os("PATH");
     let windows = cfg!(windows);
@@ -345,6 +356,14 @@ pub fn detect_ffmpeg_binary(configured: Option<&Path>) -> Option<PathBuf> {
     #[cfg(not(windows))]
     let names: &[&str] = &["ffmpeg"];
     find_first_binary_in_search_paths(names, &extra_dirs, path_var.as_deref(), windows)
+}
+
+fn ensure_ffmpeg_available(capabilities: PlatformCapabilities) -> Result<(), ExportError> {
+    if capabilities.external_ffmpeg {
+        Ok(())
+    } else {
+        Err(ExportError::FfmpegNotFound)
+    }
 }
 
 /// Sanitize a media title into a safe filename component for exports.
@@ -1003,12 +1022,15 @@ pub fn extract_embedded_subtitle_for_export_with_format(
     timeout: Duration,
     cancel: &AtomicBool,
 ) -> Result<ExtractedExportSubtitle, ExportError> {
+    ensure_ffmpeg_available(platform_capabilities())?;
+    let temp_dir = crate::config::temp_dir();
+    std::fs::create_dir_all(&temp_dir)?;
     extract_embedded_subtitle_for_export_in(
         ffmpeg,
         input,
         stream_ordinal,
         format,
-        &std::env::temp_dir(),
+        &temp_dir,
         timeout,
         cancel,
     )
@@ -1226,6 +1248,9 @@ fn run_command_with_control_progress(
     capture_stdout: bool,
     progress: Option<(f64, ProgressCallback)>,
 ) -> Result<CommandOutput, ExportError> {
+    if !platform_capabilities().external_ffmpeg {
+        return Err(ExportError::FfmpegNotFound);
+    }
     let pipe_stdout = capture_stdout || progress.is_some();
     let mut command = Command::new(program);
     command
@@ -1415,6 +1440,7 @@ pub fn run_ffmpeg_export_with_progress<F>(
 where
     F: Fn(f32) + Send + Sync + 'static,
 {
+    ensure_ffmpeg_available(platform_capabilities())?;
     run_ffmpeg_export_inner(ffmpeg, request, timeout, cancel, Box::new(progress), None)
 }
 
@@ -1435,6 +1461,7 @@ pub fn run_ffmpeg_export_reserved_with_progress<F>(
 where
     F: Fn(f32) + Send + Sync + 'static,
 {
+    ensure_ffmpeg_available(platform_capabilities())?;
     if request.output != reservation.path {
         return Err(ExportError::InvalidRequest(format!(
             "request output {} does not match reserved path {}",
@@ -1772,6 +1799,7 @@ pub fn run_contact_sheet_export(
     timeout: Duration,
     cancel: &AtomicBool,
 ) -> Result<(), ExportError> {
+    ensure_ffmpeg_available(platform_capabilities())?;
     run_contact_sheet_export_inner(
         ffmpeg,
         input,
@@ -1803,6 +1831,7 @@ pub fn run_contact_sheet_export_reserved(
     timeout: Duration,
     cancel: &AtomicBool,
 ) -> Result<(), ExportError> {
+    ensure_ffmpeg_available(platform_capabilities())?;
     let output = reservation.path().to_owned();
     run_contact_sheet_export_inner(
         ffmpeg,
@@ -4488,6 +4517,34 @@ mod tests {
         assert_eq!(detect_ffmpeg_binary(Some(&fake)), Some(fake));
         let missing = dir.path().join("missing-ffmpeg");
         assert_eq!(detect_ffmpeg_binary(Some(&missing)), None);
+    }
+
+    #[test]
+    fn ffmpeg_detection_respects_injected_capabilities() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join("ffmpeg");
+        std::fs::write(&fake, b"#!/bin/sh\n").unwrap();
+        assert_eq!(
+            detect_ffmpeg_binary_with(Some(&fake), PlatformCapabilities::all_available()),
+            Some(fake.clone())
+        );
+        assert_eq!(
+            detect_ffmpeg_binary_with(Some(&fake), PlatformCapabilities::mobile_disabled()),
+            None
+        );
+        assert_eq!(
+            detect_ffmpeg_binary_with(None, PlatformCapabilities::mobile_disabled()),
+            None
+        );
+    }
+
+    #[test]
+    fn ensure_ffmpeg_available_respects_capabilities() {
+        assert!(matches!(
+            ensure_ffmpeg_available(PlatformCapabilities::mobile_disabled()),
+            Err(ExportError::FfmpegNotFound)
+        ));
+        assert!(ensure_ffmpeg_available(PlatformCapabilities::all_available()).is_ok());
     }
 
     #[test]

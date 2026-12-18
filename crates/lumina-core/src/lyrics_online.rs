@@ -10,7 +10,6 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use crate::backend::CoreError;
-use crate::config::data_dir;
 use crate::lyrics::{
     Lyrics, LyricsSource, decode_lyrics_bytes, discover_sidecar_lrc, parse_lrc, write_atomic,
     write_atomic_no_clobber,
@@ -372,7 +371,7 @@ pub fn fetch_online_lyrics(
 
 /// Directory holding cached fetched lyrics (`$XDG_DATA_HOME/lumina-player/lyrics-cache`).
 pub fn lyrics_cache_dir() -> PathBuf {
-    data_dir().join("lyrics-cache")
+    crate::config::cache_dir().join("lyrics-cache")
 }
 
 fn fnv1a64(bytes: &[u8]) -> u64 {
