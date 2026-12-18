@@ -4,7 +4,7 @@
 //! in-process MPRIS service at it through `DBUS_SESSION_BUS_ADDRESS`, so it
 //! never touches a user or CI session bus.
 
-#![cfg(target_os = "linux")]
+#![cfg(all(target_os = "linux", not(target_env = "ohos")))]
 
 use std::collections::HashMap;
 use std::future::poll_fn;
