@@ -7,6 +7,9 @@ cargo test --workspace --locked
 cargo build --release --locked
 ```
 
+The Linux P1 automated and manual acceptance checklist is in
+[`docs/LINUX_P1_ACCEPTANCE.md`](LINUX_P1_ACCEPTANCE.md).
+
 `.github/workflows/ci.yml` installs `rustfmt` + `clippy` and runs formatting, Clippy,
 desktop-entry and AppStream validation, release-version parity and the workspace tests on Ubuntu
 24.04 for pushes to `main` and pull requests (45-minute job timeout, read-only `contents: read`

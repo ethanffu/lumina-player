@@ -1,6 +1,6 @@
 # Cross-platform parity matrix (v1)
 
-Status baseline: main `3d3694f46e6fc70584e19257d378c27a007119bc` (2026-12-18).
+Status baseline: main `f82da5aa7b37046252701a13af68182929c2d8a3` (2026-12-18).
 
 This is the v1 reference for platform feature parity. It records what is actually on `main` at
 the baseline commit, not planned intent. Statuses are deliberately conservative: CI compile or
