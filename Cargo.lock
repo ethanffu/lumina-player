@@ -3642,6 +3642,7 @@ dependencies = [
  "jni",
  "lumina-backend-android",
  "lumina-core",
+ "lumina-mobile-core",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

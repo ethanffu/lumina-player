@@ -5,34 +5,109 @@
 //! this module. Keeping the projections here makes them host-testable without
 //! compiling the JNI cdylib.
 
+use lumina_core::backend::{MAX_SPEED, MAX_VOLUME, MIN_SPEED, MIN_VOLUME};
 use lumina_core::{
-    ChapterInfo, ControllerEvent, HwDecMode, MediaSource, OsdMessage, PlaybackController,
-    PlaybackStatus, PlayerSnapshot, Playlist, RepeatMode, TrackInfo,
+    BackendFeature, ChapterInfo, ControllerEvent, HwDecMode, MediaSource, OsdMessage,
+    PlaybackCapabilities, PlaybackController, PlaybackStatus, PlayerSnapshot, Playlist, RepeatMode,
+    TrackInfo,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::exoplayer::{ExoPlayerEvent, ViewportSize};
+use crate::exoplayer::{ExoPlayerCapabilities, ExoPlayerEvent, ViewportSize};
+
+/// Upper bound applied to viewport dimensions accepted by the bridge action.
+///
+/// The Compose shell reports logical window/surface dimensions; extreme
+/// values are clamped so malformed payloads cannot overflow downstream state.
+pub const MAX_VIEWPORT_DIMENSION: u32 = 16_384;
+
+fn clamp_viewport_dimension(value: u32) -> u32 {
+    value.min(MAX_VIEWPORT_DIMENSION)
+}
 
 /// High-level action accepted by the bridge `dispatch` entry point.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum BridgeAction {
-    OpenSource { source: MediaSource },
-    OpenSources { sources: Vec<MediaSource> },
-    EnqueueSources { sources: Vec<MediaSource> },
+    OpenSource {
+        source: MediaSource,
+    },
+    OpenSources {
+        sources: Vec<MediaSource>,
+    },
+    EnqueueSources {
+        sources: Vec<MediaSource>,
+    },
     Play,
     Pause,
     TogglePause,
     Stop,
-    SeekAbsolute { seconds: f64 },
-    SeekRelative { delta_secs: f64 },
-    SetVolume { volume: f64 },
-    SetMuted { muted: bool },
-    SetSpeed { speed: f64 },
+    SeekAbsolute {
+        seconds: f64,
+    },
+    SeekRelative {
+        delta_secs: f64,
+    },
+    SetVolume {
+        volume: f64,
+    },
+    SetMuted {
+        muted: bool,
+    },
+    SetSpeed {
+        speed: f64,
+    },
     NextTrack,
     PreviousTrack,
-    SetHwdec { mode: HwDecMode },
-    SetAbLoop { a: Option<f64>, b: Option<f64> },
+    SetHwdec {
+        mode: HwDecMode,
+    },
+    SetAbLoop {
+        a: Option<f64>,
+        b: Option<f64>,
+    },
+    /// Validate and open (or enqueue) a direct URL through core.
+    OpenUrl {
+        url: String,
+        #[serde(default)]
+        enqueue: bool,
+    },
+    /// Jump to a queue entry and start playback.
+    PlayIndex {
+        index: usize,
+    },
+    /// Remove a queue entry by index.
+    RemovePlaylistItem {
+        index: usize,
+    },
+    /// Move a queue entry to another index.
+    MovePlaylistItem {
+        from: usize,
+        to: usize,
+    },
+    /// Clear the queue and stop any active media.
+    ClearPlaylist,
+    /// Set the queue repeat mode (`off`, `repeat_one`, `repeat_all`, `shuffle`).
+    SetRepeatMode {
+        mode: RepeatMode,
+    },
+    /// Cycle the queue repeat mode.
+    CycleRepeatMode,
+    /// Select an embedded audio track by reported track id (`null` = default).
+    SetAudioTrack {
+        track_id: Option<i64>,
+    },
+    /// Select an embedded subtitle track by reported track id (`null` = off).
+    SetSubtitleTrack {
+        track_id: Option<i64>,
+    },
+    /// Report logical viewport size; clamped to [`MAX_VIEWPORT_DIMENSION`].
+    ResizeViewport {
+        width: u32,
+        height: u32,
+    },
+    /// Restore the queue persisted in the core SQLite database.
+    RestoreSavedQueue,
 }
 
 /// Parse a `dispatch` action JSON payload with stable bridge error prefixes.
@@ -70,6 +145,23 @@ pub fn execute_action(
         BridgeAction::PreviousTrack => controller.previous_track(),
         BridgeAction::SetHwdec { mode } => controller.set_hwdec(mode),
         BridgeAction::SetAbLoop { a, b } => controller.set_ab_loop(a, b),
+        BridgeAction::OpenUrl { url, enqueue } => controller.open_url(&url, enqueue),
+        BridgeAction::PlayIndex { index } => controller.play_index(index),
+        BridgeAction::RemovePlaylistItem { index } => controller.remove_playlist_item(index),
+        BridgeAction::MovePlaylistItem { from, to } => controller.move_playlist_item(from, to),
+        BridgeAction::ClearPlaylist => controller.clear_playlist(),
+        BridgeAction::SetRepeatMode { mode } => controller.set_repeat_mode(mode),
+        BridgeAction::CycleRepeatMode => controller.cycle_repeat_mode(),
+        BridgeAction::SetAudioTrack { track_id } => controller.set_audio_track(track_id),
+        BridgeAction::SetSubtitleTrack { track_id } => controller.set_subtitle_track(track_id),
+        BridgeAction::ResizeViewport { width, height } => {
+            controller.resize_viewport(
+                clamp_viewport_dimension(width),
+                clamp_viewport_dimension(height),
+            );
+            Vec::new()
+        }
+        BridgeAction::RestoreSavedQueue => controller.restore_saved_queue(),
     }
 }
 
@@ -219,6 +311,7 @@ pub struct BridgeSnapshot {
     pub current_chapter: Option<usize>,
     pub hwdec_requested: HwDecMode,
     pub hwdec_in_use: Option<String>,
+    pub capabilities: PlaybackCapabilities,
     pub viewport: ViewportSize,
     pub playlist: BridgePlaylist,
 }
@@ -260,6 +353,7 @@ impl BridgeSnapshot {
             current_chapter: snapshot.current_chapter,
             hwdec_requested: snapshot.hwdec_requested,
             hwdec_in_use,
+            capabilities: snapshot.capabilities.clone(),
             viewport,
             playlist: BridgePlaylist {
                 items,
@@ -293,5 +387,155 @@ pub struct BridgeEventsResponse {
 impl BridgeEventsResponse {
     pub fn new(events: Vec<BridgeEvent>) -> Self {
         Self { events }
+    }
+}
+
+/// UI-facing capability projection mirroring `lumina_mobile_core::UiCapabilitySnapshot`.
+///
+/// Serializes in the snake_case shape consumed by `UiCapabilitySnapshot::from_parts`
+/// (known + unknown feature strings, hwdec modes, sanitized volume/speed bounds
+/// and revision). Unknown feature strings are preserved forward-compatibly
+/// instead of failing; bounds are clamped with the same rules as
+/// `UiCapabilitySnapshot::sanitized`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UiCapabilitiesJson {
+    pub features: Vec<String>,
+    #[serde(default)]
+    pub unknown_features: Vec<String>,
+    #[serde(default)]
+    pub hwdec_modes: Vec<String>,
+    pub volume_min: f64,
+    pub volume_max: f64,
+    pub speed_min: f64,
+    pub speed_max: f64,
+    #[serde(default)]
+    pub revision: u32,
+}
+
+impl UiCapabilitiesJson {
+    /// Project shared `PlaybackCapabilities` onto the UI snapshot JSON shape.
+    pub fn from_playback_capabilities(capabilities: &PlaybackCapabilities) -> Self {
+        Self::from_parts(
+            capabilities.features.iter().map(|feature| feature.as_str()),
+            capabilities.hwdec.modes.iter().map(|mode| mode.as_str()),
+            capabilities.volume_min,
+            capabilities.volume_max,
+            capabilities.speed_range.min,
+            capabilities.speed_range.max,
+            capabilities.revision,
+        )
+    }
+
+    /// Sanitize and canonicalize raw bridge/wire capability parts.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_parts<I, S, J, T>(
+        feature_strings: I,
+        hwdec_mode_strings: J,
+        volume_min: f64,
+        volume_max: f64,
+        speed_min: f64,
+        speed_max: f64,
+        revision: u32,
+    ) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+        J: IntoIterator<Item = T>,
+        T: AsRef<str>,
+    {
+        let raw_features: Vec<String> = feature_strings
+            .into_iter()
+            .map(|raw| raw.as_ref().trim().to_string())
+            .filter(|raw| !raw.is_empty())
+            .collect();
+        let known_raw: Vec<String> = raw_features
+            .iter()
+            .map(|raw| raw.to_ascii_lowercase())
+            .collect();
+        let features: Vec<String> = BackendFeature::ALL
+            .into_iter()
+            .filter(|feature| known_raw.iter().any(|raw| raw == feature.as_str()))
+            .map(|feature| feature.as_str().to_string())
+            .collect();
+        let mut unknown_features: Vec<String> = raw_features
+            .into_iter()
+            .filter(|raw| {
+                let lowered = raw.to_ascii_lowercase();
+                !BackendFeature::ALL
+                    .iter()
+                    .any(|feature| feature.as_str() == lowered)
+            })
+            .collect();
+        unknown_features.sort();
+        unknown_features.dedup();
+
+        let parsed_modes: Vec<HwDecMode> = hwdec_mode_strings
+            .into_iter()
+            .filter_map(|raw| raw.as_ref().trim().parse::<HwDecMode>().ok())
+            .collect();
+        let hwdec_modes: Vec<String> = HwDecMode::ALL
+            .into_iter()
+            .filter(|mode| parsed_modes.contains(mode))
+            .map(|mode| mode.as_str().to_string())
+            .collect();
+
+        let safe_volume_min = if volume_min.is_finite() {
+            volume_min.clamp(MIN_VOLUME, MAX_VOLUME)
+        } else {
+            MIN_VOLUME
+        };
+        let safe_volume_max = if volume_max.is_finite() {
+            volume_max.clamp(safe_volume_min, MAX_VOLUME)
+        } else {
+            MAX_VOLUME
+        };
+        let valid_speed = speed_min.is_finite()
+            && speed_max.is_finite()
+            && speed_min > 0.0
+            && speed_min <= speed_max;
+        let (safe_speed_min, safe_speed_max) = if valid_speed {
+            let min = speed_min.clamp(MIN_SPEED, MAX_SPEED);
+            let max = speed_max.clamp(min, MAX_SPEED);
+            (min, max)
+        } else {
+            (MIN_SPEED, MAX_SPEED)
+        };
+
+        Self {
+            features,
+            unknown_features,
+            hwdec_modes,
+            volume_min: safe_volume_min,
+            volume_max: safe_volume_max,
+            speed_min: safe_speed_min,
+            speed_max: safe_speed_max,
+            revision,
+        }
+    }
+}
+
+/// Additive bridge capabilities payload: preserves every existing
+/// `ExoPlayerCapabilities` field and adds the shared `PlaybackCapabilities`
+/// projection plus the UI snapshot JSON shape.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BridgeCapabilitiesResponse {
+    #[serde(flatten)]
+    pub capabilities: ExoPlayerCapabilities,
+    pub playback_capabilities: PlaybackCapabilities,
+    pub ui_capabilities: UiCapabilitiesJson,
+}
+
+impl BridgeCapabilitiesResponse {
+    /// Build from the Android P1 platform capability object.
+    pub fn from_exoplayer(capabilities: ExoPlayerCapabilities) -> Self {
+        let playback_capabilities = capabilities.shared_playback_capabilities();
+        let ui_capabilities =
+            UiCapabilitiesJson::from_playback_capabilities(&playback_capabilities);
+        Self {
+            capabilities,
+            playback_capabilities,
+            ui_capabilities,
+        }
     }
 }

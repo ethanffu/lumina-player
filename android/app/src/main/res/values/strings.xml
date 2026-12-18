@@ -1,5 +1,74 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Lumina Player</string>
-    <string name="skeleton_placeholder">Android P0 skeleton: playback wiring is not implemented yet.</string>
+
+    <!-- Media sources and picker -->
+    <string name="open_media">Open media</string>
+    <string name="add_to_queue">Add to queue</string>
+    <string name="open_url">Open URL</string>
+    <string name="url_dialog_title">Open network URL</string>
+    <string name="url_hint">https://example.com/media.mp4</string>
+    <string name="url_invalid">Enter an http:// or https:// URL</string>
+    <string name="action_open">Open</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="resume_last_source">Resume last source</string>
+    <string name="no_media">No media</string>
+    <string name="unknown_media">Unknown media</string>
+
+    <!-- Transport and playback controls -->
+    <string name="action_play">Play</string>
+    <string name="action_pause">Pause</string>
+    <string name="action_stop">Stop</string>
+    <string name="action_previous">Previous</string>
+    <string name="action_next">Next</string>
+    <string name="action_fullscreen">Fullscreen</string>
+    <string name="action_exit_fullscreen">Exit fullscreen</string>
+    <string name="action_mute">Mute</string>
+    <string name="action_unmute">Unmute</string>
+    <string name="volume_label">Volume %1$d%%</string>
+    <string name="speed_label">Speed</string>
+    <string name="speed_format">%1$sx</string>
+    <string name="position_format">%1$s / %2$s</string>
+    <string name="buffering">Buffering</string>
+    <string name="buffering_percent">Buffering %1$d%%</string>
+
+    <!-- Status -->
+    <string name="status_idle">Idle</string>
+    <string name="status_loading">Loading</string>
+    <string name="status_playing">Playing</string>
+    <string name="status_paused">Paused</string>
+    <string name="status_stopped">Stopped</string>
+    <string name="status_unknown">Unknown</string>
+
+    <!-- Tracks and subtitles -->
+    <string name="section_tracks">Tracks</string>
+    <string name="audio_track">Audio track</string>
+    <string name="subtitle_track">Subtitle track</string>
+    <string name="audio_track_selected">Audio track: %1$s</string>
+    <string name="subtitle_track_selected">Subtitle track: %1$s</string>
+    <string name="audio_track_auto">Auto</string>
+    <string name="subtitles_off">Off</string>
+    <string name="track_fallback">Track %1$d</string>
+    <string name="no_tracks">No selectable tracks</string>
+    <string name="no_media_tracks">Open media to see tracks</string>
+
+    <!-- Playlist queue -->
+    <string name="section_playlist">Playlist</string>
+    <string name="queue_empty">Queue is empty</string>
+    <string name="action_clear_queue">Clear queue</string>
+    <string name="action_remove">Remove</string>
+    <string name="playlist_count">%1$d items</string>
+    <string name="playlist_count_one">1 item</string>
+    <string name="repeat_mode_format">Repeat: %1$s</string>
+    <string name="repeat_off">Off</string>
+    <string name="repeat_one">One</string>
+    <string name="repeat_all">All</string>
+    <string name="repeat_shuffle">Shuffle</string>
+
+    <!-- Settings and bridge state -->
+    <string name="settings_saved_note">Volume, speed and the last source are saved on this device.</string>
+    <string name="bridge_unavailable">Native bridge unavailable</string>
+    <string name="bridge_initializing">Initializing native bridge</string>
+    <string name="bridge_version">Bridge %1$s</string>
+    <string name="close_message">Dismiss</string>
 </resources>

@@ -339,6 +339,42 @@ fn exoplayer_op_json_shapes_and_round_trips() {
             },
             json!({"seq": 9, "generation": 2, "op": "set_speed", "speed": 1.25}),
         ),
+        (
+            ExoPlayerOp {
+                seq: 10,
+                generation: 2,
+                op: ExoPlayerOpKind::SetAudioTrack {
+                    track_id: Some(1001),
+                },
+            },
+            json!({"seq": 10, "generation": 2, "op": "set_audio_track", "track_id": 1001}),
+        ),
+        (
+            ExoPlayerOp {
+                seq: 11,
+                generation: 2,
+                op: ExoPlayerOpKind::SetAudioTrack { track_id: None },
+            },
+            json!({"seq": 11, "generation": 2, "op": "set_audio_track", "track_id": null}),
+        ),
+        (
+            ExoPlayerOp {
+                seq: 12,
+                generation: 2,
+                op: ExoPlayerOpKind::SetSubtitleTrack {
+                    track_id: Some(2002),
+                },
+            },
+            json!({"seq": 12, "generation": 2, "op": "set_subtitle_track", "track_id": 2002}),
+        ),
+        (
+            ExoPlayerOp {
+                seq: 13,
+                generation: 2,
+                op: ExoPlayerOpKind::SetSubtitleTrack { track_id: None },
+            },
+            json!({"seq": 13, "generation": 2, "op": "set_subtitle_track", "track_id": null}),
+        ),
     ];
     for (op, expected) in cases {
         let value = serde_json::to_value(&op).unwrap();

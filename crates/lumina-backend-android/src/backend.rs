@@ -11,8 +11,8 @@ use std::sync::{Mutex, MutexGuard};
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use lumina_core::{
-    CoreError, EofReason, HwDecCapabilities, HwDecMode, MediaMetadata, MediaSource,
-    PlaybackBackend, PlaybackCommand, PlaybackEvent, PlaybackStatus, clamp_speed,
+    CoreError, EofReason, HwDecMode, MediaMetadata, MediaSource, PlaybackBackend,
+    PlaybackCapabilities, PlaybackCommand, PlaybackEvent, PlaybackStatus, clamp_speed,
 };
 
 use crate::exoplayer::{
@@ -135,6 +135,14 @@ fn pending_op_info(op: &ExoPlayerOpKind) -> PendingOp {
             label: "set_speed",
             is_load: false,
         },
+        ExoPlayerOpKind::SetAudioTrack { .. } => PendingOp {
+            label: "set_audio_track",
+            is_load: false,
+        },
+        ExoPlayerOpKind::SetSubtitleTrack { .. } => PendingOp {
+            label: "set_subtitle_track",
+            is_load: false,
+        },
     }
 }
 
@@ -157,7 +165,11 @@ impl ExoPlayerBackend {
         }
     }
 
-    /// Static capability snapshot for the Android v1 skeleton.
+    /// Static platform contract capabilities for the Android P1 shell.
+    ///
+    /// This is the local JSON shape consumed by Kotlin; the shared core
+    /// projection used by [`PlaybackBackend::capabilities`] lives in
+    /// [`ExoPlayerCapabilities::shared_playback_capabilities`].
     pub fn capabilities() -> ExoPlayerCapabilities {
         ExoPlayerCapabilities::android_v1()
     }
@@ -340,12 +352,14 @@ impl ExoPlayerBackend {
             PlaybackCommand::SetAbLoop { .. } => {
                 self.degraded(&mut inner, "set_ab_loop", "A-B loop")
             }
-            PlaybackCommand::SetAudioTrack(_) => Err(CoreError::Backend(
-                "android: unsupported on Android ExoPlayer: audio track selection".to_string(),
-            )),
-            PlaybackCommand::SetSubtitleTrack(_) => Err(CoreError::Backend(
-                "android: unsupported on Android ExoPlayer: subtitle track selection".to_string(),
-            )),
+            PlaybackCommand::SetAudioTrack(track_id) => {
+                inner.enqueue(ExoPlayerOpKind::SetAudioTrack { track_id });
+                Ok(())
+            }
+            PlaybackCommand::SetSubtitleTrack(track_id) => {
+                inner.enqueue(ExoPlayerOpKind::SetSubtitleTrack { track_id });
+                Ok(())
+            }
             PlaybackCommand::SeekChapter(_) => Err(CoreError::Backend(
                 "android: unsupported on Android ExoPlayer: chapter seek".to_string(),
             )),
@@ -711,10 +725,12 @@ impl PlaybackBackend for ExoPlayerBackend {
         true
     }
 
-    fn hwdec_capabilities(&self) -> HwDecCapabilities {
-        HwDecCapabilities {
-            modes: vec![HwDecMode::AutoSafe, HwDecMode::Off],
-        }
+    fn hwdec_capabilities(&self) -> lumina_core::HwDecCapabilities {
+        PlaybackBackend::capabilities(self).hwdec
+    }
+
+    fn capabilities(&self) -> PlaybackCapabilities {
+        ExoPlayerBackend::capabilities().shared_playback_capabilities()
     }
 }
 

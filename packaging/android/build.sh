@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Build the Lumina Player Android P0 skeleton:
+# Build the Lumina Player Android P1 shell:
 #   1) cross-compile crates/lumina-android-bridge into
 #      android/app/src/main/jniLibs/<abi>/ via cargo-ndk;
 #   2) optionally run Gradle tasks in android/.
 #
 # Requirements: Rust + Android rustup target, cargo-ndk, Android NDK r27c+/r28,
-# JDK 17, Android SDK platform 35, and a bootstrapped Gradle wrapper (the
-# wrapper JAR is not committed; see android/README.md).
+# JDK 17, Android SDK platform 35/build-tools 35, and Gradle 8.13 either via a
+# bootstrapped wrapper JAR or a system `gradle` on PATH (the wrapper JAR is not
+# committed; see android/README.md).
 #
 # Packaging/signing/Play/F-Droid/16KB policy details are UNVERIFIED; see
 # packaging/android/README.md and docs/ANDROID.md.
@@ -42,17 +43,22 @@ Options:
 Environment:
   ANDROID_NDK_HOME / ANDROID_NDK_ROOT / ANDROID_HOME / ANDROID_SDK_ROOT
                         Used by cargo-ndk to locate the Android NDK
-  JAVA_HOME             JDK 17+ used by the Gradle wrapper
+  JAVA_HOME             JDK 17+ used by Gradle
+  GRADLE_CMD            Optional Gradle executable override (default: wrap
+                        gradlew when its JAR exists, else system `gradle`)
 
 The script adds -C link-arg=-Wl,-z,max-page-size=16384 to the per-target
 RUSTFLAGS for each selected ABI so the JNI .so is 16KB page-size aligned
 (NDK r27c+/r28; verify with llvm-readelf -l after building).
 
 Notes:
-  - --locked requires the Compass workspace-membership/Cargo.lock update;
-    until that lands, cargo build -p lumina-android-bridge fails cleanly.
-  - The Gradle wrapper JAR is not committed; bootstrap it once with Gradle
-    8.13+ (cd android && gradle wrapper --gradle-version 8.13 --distribution-type bin).
+  - Both Android Rust crates are workspace members on main; --locked uses the
+    workspace Cargo.lock.
+  - The Gradle wrapper JAR is not committed. When it is absent the script
+    falls back to a system `gradle` on PATH (8.13 + JDK 17 + SDK 35), matching
+    the CI command `gradle test lint assembleDebug --no-daemon --stacktrace`.
+    Bootstrap the wrapper once with Gradle 8.13+ if desired:
+    (cd android && gradle wrapper --gradle-version 8.13 --distribution-type bin).
 USAGE
 }
 
@@ -170,10 +176,6 @@ if [ "$RUN_RUST" -eq 1 ]; then
 fi
 
 if [ "$RUN_GRADLE" -eq 1 ]; then
-    [ -x "$ANDROID_DIR/gradlew" ] || die "android/gradlew not found or not executable"
-    if [ ! -f "$ANDROID_DIR/gradle/wrapper/gradle-wrapper.jar" ]; then
-        die "missing android/gradle/wrapper/gradle-wrapper.jar; bootstrap it once with Gradle 8.13+: (cd android && gradle wrapper --gradle-version 8.13 --distribution-type bin)"
-    fi
     if [ -n "${JAVA_HOME:-}" ]; then
         JAVA_BIN="$JAVA_HOME/bin/java"
     else
@@ -183,14 +185,26 @@ if [ "$RUN_GRADLE" -eq 1 ]; then
         die "JDK 17+ not found; install a JDK or set JAVA_HOME"
     fi
 
+    if [ -n "${GRADLE_CMD:-}" ]; then
+        GRADLE_BIN="$GRADLE_CMD"
+        command -v "$GRADLE_BIN" >/dev/null 2>&1 || die "GRADLE_CMD '$GRADLE_BIN' not found"
+    elif [ -f "$ANDROID_DIR/gradle/wrapper/gradle-wrapper.jar" ]; then
+        [ -x "$ANDROID_DIR/gradlew" ] || die "android/gradlew not found or not executable"
+        GRADLE_BIN="$ANDROID_DIR/gradlew"
+    elif command -v gradle >/dev/null 2>&1; then
+        GRADLE_BIN="$(command -v gradle)"
+    else
+        die "missing android/gradle/wrapper/gradle-wrapper.jar and no system 'gradle' on PATH; install Gradle 8.13 (JDK 17, SDK 35) or bootstrap the wrapper: (cd android && gradle wrapper --gradle-version 8.13 --distribution-type bin)"
+    fi
+
     IFS=',' read -r -a TASK_LIST <<< "$GRADLE_TASKS"
     [ "${#TASK_LIST[@]}" -gt 0 ] || die "--task must name at least one Gradle task"
     for task in "${TASK_LIST[@]}"; do
         [ -n "$task" ] || die "empty task entry in --task '$GRADLE_TASKS'"
     done
 
-    echo "+ (cd android && ./gradlew ${TASK_LIST[*]})"
-    (cd "$ANDROID_DIR" && ./gradlew "${TASK_LIST[@]}")
+    echo "+ (cd android && ${GRADLE_BIN} ${TASK_LIST[*]})"
+    (cd "$ANDROID_DIR" && "$GRADLE_BIN" "${TASK_LIST[@]}")
 fi
 
 echo "done"

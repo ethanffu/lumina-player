@@ -3,16 +3,17 @@ use std::sync::Arc;
 
 use crossbeam_channel::{Receiver, TryRecvError};
 use lumina_backend_android::{
-    ANDROID_API_VERSION, CommandKind, ExoPlayerBackend, ExoPlayerEvent, ExoPlayerEventKind,
-    ExoPlayerOpKind, ExoPlayerState, SpeedRange, ViewportSize,
+    ANDROID_API_VERSION, BridgeCapabilitiesResponse, CommandKind, ExoPlayerBackend,
+    ExoPlayerCapabilities, ExoPlayerEvent, ExoPlayerEventKind, ExoPlayerOpKind, ExoPlayerState,
+    SpeedRange, UiCapabilitiesJson, ViewportSize,
 };
 use lumina_core::backend::{MAX_SPEED, MIN_SPEED};
 use lumina_core::{
-    AudioChannelMix, AudioEqualizer, AudioNormalization, Config, ControllerEvent, CoreError,
-    DeinterlaceMode, EofReason, GaplessAudioMode, HwDecMode, LibraryDb, MediaSource, NetworkConfig,
-    PlaybackBackend, PlaybackCommand, PlaybackController, PlaybackEvent, PlaybackStatus,
-    ReplayGainMode, ScreenshotMode, SubtitleConfig, ToneMappingMode, TrackInfo, TrackType,
-    VideoAdjustments, VideoCropMode, VideoTransform,
+    AudioChannelMix, AudioEqualizer, AudioNormalization, BackendFeature, Config, ControllerEvent,
+    CoreError, DeinterlaceMode, EofReason, GaplessAudioMode, HwDecMode, LibraryDb, MediaSource,
+    NetworkConfig, PlaybackBackend, PlaybackCommand, PlaybackController, PlaybackEvent,
+    PlaybackStatus, ReplayGainMode, ScreenshotMode, SubtitleConfig, ToneMappingMode, TrackInfo,
+    TrackType, VideoAdjustments, VideoCropMode, VideoTransform,
 };
 
 fn uri_source(name: &str) -> MediaSource {
@@ -935,17 +936,7 @@ fn degraded_commands_warn_once_per_kind_and_keep_core_consistent() {
 fn hard_unavailable_transport_and_input_commands_return_err() {
     let backend = ExoPlayerBackend::new();
     let rx = backend.subscribe_events();
-    let cases = vec![
-        (
-            PlaybackCommand::SetAudioTrack(Some(1)),
-            "audio track selection",
-        ),
-        (
-            PlaybackCommand::SetSubtitleTrack(None),
-            "subtitle track selection",
-        ),
-        (PlaybackCommand::SeekChapter(0), "chapter seek"),
-    ];
+    let cases = vec![(PlaybackCommand::SeekChapter(0), "chapter seek")];
     for (command, needle) in cases {
         match backend.send_command(command) {
             Err(CoreError::Backend(message)) => {
@@ -964,7 +955,68 @@ fn hard_unavailable_transport_and_input_commands_return_err() {
 }
 
 #[test]
-fn capability_flags_and_hwdec_modes_match_skeleton_contract() {
+fn track_selection_commands_enqueue_ops() {
+    let backend = ExoPlayerBackend::new();
+    backend
+        .send_command(PlaybackCommand::Load {
+            source: uri_source("clip.mp4"),
+            start_position_secs: None,
+        })
+        .unwrap();
+    backend.drain_ops();
+
+    backend
+        .send_command(PlaybackCommand::SetAudioTrack(Some(1001)))
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::SetSubtitleTrack(Some(2002)))
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::SetSubtitleTrack(None))
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::SetAudioTrack(None))
+        .unwrap();
+    let ops = backend.drain_ops();
+    assert_eq!(
+        ops.iter().map(|op| op.op.clone()).collect::<Vec<_>>(),
+        vec![
+            ExoPlayerOpKind::SetAudioTrack {
+                track_id: Some(1001)
+            },
+            ExoPlayerOpKind::SetSubtitleTrack {
+                track_id: Some(2002)
+            },
+            ExoPlayerOpKind::SetSubtitleTrack { track_id: None },
+            ExoPlayerOpKind::SetAudioTrack { track_id: None },
+        ]
+    );
+    assert!(ops.iter().all(|op| op.generation == 1));
+    let seqs: Vec<u64> = ops.iter().map(|op| op.seq).collect();
+    assert_eq!(seqs, vec![2, 3, 4, 5]);
+
+    // A failed track-selection op degrades to a Warning (non-load op).
+    backend
+        .send_command(PlaybackCommand::SetSubtitleTrack(Some(99)))
+        .unwrap();
+    let op = backend.next_op().unwrap();
+    assert_eq!(
+        backend.handle_host_event(ExoPlayerEvent::new(
+            op.generation,
+            Some(op.seq),
+            ExoPlayerEventKind::CommandResult {
+                ok: false,
+                error: Some("android: unknown subtitle track".to_string()),
+            }
+        )),
+        vec![PlaybackEvent::Warning(
+            "android: unknown subtitle track".to_string()
+        )]
+    );
+}
+
+#[test]
+fn capability_flags_and_hwdec_modes_match_p1_contract() {
     let caps = ExoPlayerBackend::capabilities();
     assert_eq!(caps.api_version, ANDROID_API_VERSION);
     assert_eq!(caps.api_version, 35);
@@ -981,6 +1033,8 @@ fn capability_flags_and_hwdec_modes_match_skeleton_contract() {
             CommandKind::SetVolume,
             CommandKind::SetMute,
             CommandKind::SetSpeed,
+            CommandKind::SetAudioTrack,
+            CommandKind::SetSubtitleTrack,
             CommandKind::ResizeViewport,
         ]
     );
@@ -993,10 +1047,10 @@ fn capability_flags_and_hwdec_modes_match_skeleton_contract() {
         }
     );
     assert_eq!(caps.volume_max_percent, 100);
-    assert!(!caps.supports_network);
-    assert!(caps.supports_fd);
+    assert!(caps.supports_network);
+    assert!(!caps.supports_fd);
     assert!(caps.supports_surface);
-    assert!(!caps.supports_track_select);
+    assert!(caps.supports_track_select);
     assert!(!caps.supports_external_subtitle);
     assert!(!caps.supports_screenshot);
     assert!(!caps.supports_ab_loop);
@@ -1008,6 +1062,193 @@ fn capability_flags_and_hwdec_modes_match_skeleton_contract() {
         vec![HwDecMode::AutoSafe, HwDecMode::Off]
     );
     assert_eq!(ExoPlayerBackend::default().current_generation(), 0);
+}
+
+#[test]
+fn shared_playback_capabilities_project_android_p1_contract() {
+    let backend = ExoPlayerBackend::new();
+    let caps = PlaybackBackend::capabilities(&backend);
+    assert_eq!(
+        caps.features,
+        vec![
+            BackendFeature::NetworkUriSource,
+            BackendFeature::LocalPathSource,
+            BackendFeature::AudioTrackSelection,
+            BackendFeature::SubtitleTrackSelection,
+        ]
+    );
+    assert_eq!(caps.hwdec.modes, vec![HwDecMode::AutoSafe, HwDecMode::Off]);
+    assert_eq!(caps.volume_min, 0.0);
+    assert_eq!(caps.volume_max, 100.0);
+    assert_eq!(
+        caps.speed_range,
+        lumina_core::SpeedRange {
+            min: MIN_SPEED,
+            max: MAX_SPEED,
+        }
+    );
+    assert_eq!(caps.revision, 0);
+    assert_eq!(backend.hwdec_capabilities().modes, caps.hwdec.modes);
+
+    for absent in BackendFeature::ALL {
+        if !matches!(
+            absent,
+            BackendFeature::NetworkUriSource
+                | BackendFeature::LocalPathSource
+                | BackendFeature::AudioTrackSelection
+                | BackendFeature::SubtitleTrackSelection
+        ) {
+            assert!(!caps.supports(absent), "{absent} must be absent");
+        }
+    }
+    assert!(caps.supports_command(&PlaybackCommand::Load {
+        source: MediaSource::LocalPath(PathBuf::from("/sandbox/a.mp4")),
+        start_position_secs: None,
+    }));
+    assert!(caps.supports_command(&PlaybackCommand::Load {
+        source: MediaSource::Uri("file:///sandbox/a.mp4".to_string()),
+        start_position_secs: None,
+    }));
+    assert!(caps.supports_command(&PlaybackCommand::Load {
+        source: MediaSource::Uri("content://com.example.documents/a.mp4".to_string()),
+        start_position_secs: None,
+    }));
+    assert!(caps.supports_command(&PlaybackCommand::Load {
+        source: MediaSource::Uri("https://example.com/live.m3u8".to_string()),
+        start_position_secs: None,
+    }));
+    assert!(!caps.supports_command(&PlaybackCommand::Load {
+        source: MediaSource::FileDescriptor {
+            fd: 7,
+            display_name: "a.mp4".to_string(),
+        },
+        start_position_secs: None,
+    }));
+    assert!(caps.supports_command(&PlaybackCommand::SetAudioTrack(Some(1))));
+    assert!(caps.supports_command(&PlaybackCommand::SetSubtitleTrack(None)));
+    assert!(caps.supports_command(&PlaybackCommand::SetVolume(100.0)));
+    assert!(!caps.supports_command(&PlaybackCommand::SetVolume(120.0)));
+    assert!(caps.supports_command(&PlaybackCommand::SetSpeed(1.5)));
+    assert!(!caps.supports_command(&PlaybackCommand::TakeScreenshot {
+        path: PathBuf::from("/sandbox/shot.png"),
+        mode: ScreenshotMode::Video,
+    }));
+
+    // A controller constructed with the Android backend sees the shared
+    // projection instead of the full desktop fallback, so track selection and
+    // content:///https loads reach the host op queue.
+    let shared_backend = Arc::new(ExoPlayerBackend::new());
+    let shared_rx = shared_backend.subscribe_events();
+    let mut shared_controller = controller(&shared_backend);
+    assert_eq!(shared_controller.capabilities(), &caps);
+    assert_eq!(shared_controller.snapshot().capabilities, caps);
+    let events = shared_controller.open_url("https://example.com/clip.mp4", false);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        ControllerEvent::StateChanged | ControllerEvent::PlaylistChanged
+    )));
+    let ops = shared_backend.drain_ops();
+    assert!(ops.iter().any(|op| matches!(
+        &op.op,
+        ExoPlayerOpKind::Load {
+            source: MediaSource::Uri(uri),
+            ..
+        } if uri == "https://example.com/clip.mp4"
+    )));
+    let generation = ops[0].generation;
+    for event in shared_rx.try_iter() {
+        let _ = shared_controller.handle_backend_event(event);
+    }
+    for event in shared_backend.handle_host_event(prepared_event(generation, 30.0)) {
+        let _ = shared_controller.handle_backend_event(event);
+    }
+    shared_controller.set_audio_track(Some(1001));
+    shared_controller.set_subtitle_track(Some(2002));
+    let track_ops = shared_backend.drain_ops();
+    assert!(track_ops.iter().any(|op| matches!(
+        op.op,
+        ExoPlayerOpKind::SetAudioTrack {
+            track_id: Some(1001)
+        }
+    )));
+    assert!(track_ops.iter().any(|op| matches!(
+        op.op,
+        ExoPlayerOpKind::SetSubtitleTrack {
+            track_id: Some(2002)
+        }
+    )));
+}
+
+#[test]
+fn shared_playback_capabilities_track_platform_flags() {
+    let mut platform = ExoPlayerCapabilities::android_v1();
+    platform.supports_fd = true;
+    assert_eq!(
+        platform.shared_playback_capabilities().features,
+        vec![
+            BackendFeature::FileDescriptorSource,
+            BackendFeature::NetworkUriSource,
+            BackendFeature::LocalPathSource,
+            BackendFeature::AudioTrackSelection,
+            BackendFeature::SubtitleTrackSelection,
+        ]
+    );
+
+    platform.supports_network = false;
+    platform.supports_track_select = false;
+    platform.supports_external_subtitle = true;
+    platform.supports_ab_loop = true;
+    platform.supports_screenshot = true;
+    platform.volume_max_percent = 150;
+    let shared = platform.shared_playback_capabilities();
+    assert_eq!(
+        shared.features,
+        vec![
+            BackendFeature::FileDescriptorSource,
+            BackendFeature::LocalPathSource,
+            BackendFeature::ExternalSubtitles,
+            BackendFeature::AbLoop,
+            BackendFeature::Screenshot,
+        ]
+    );
+    assert_eq!(shared.volume_max, 150.0);
+    assert_eq!(shared.revision, 0);
+}
+
+#[test]
+fn android_capabilities_wire_json_shape() {
+    let value = serde_json::to_value(ExoPlayerBackend::capabilities()).unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!({
+            "api_version": 35,
+            "supported_commands": [
+                "load",
+                "play",
+                "pause",
+                "toggle_pause",
+                "stop",
+                "seek_absolute",
+                "seek_relative",
+                "set_volume",
+                "set_mute",
+                "set_speed",
+                "set_audio_track",
+                "set_subtitle_track",
+                "resize_viewport"
+            ],
+            "hwdec_modes": ["auto-safe", "off"],
+            "speed_range": {"min": MIN_SPEED, "max": MAX_SPEED},
+            "volume_max_percent": 100,
+            "supports_network": true,
+            "supports_fd": false,
+            "supports_surface": true,
+            "supports_track_select": true,
+            "supports_external_subtitle": false,
+            "supports_screenshot": false,
+            "supports_ab_loop": false
+        })
+    );
 }
 
 #[test]
@@ -1152,4 +1393,234 @@ fn no_is_panics_on_non_finite_or_extreme_command_values() {
             _ => {}
         }
     }
+}
+
+#[test]
+fn t4_capabilities_response_preserves_platform_json_and_projects_shared_shapes() {
+    let platform = ExoPlayerBackend::capabilities();
+    let response = BridgeCapabilitiesResponse::from_exoplayer(platform.clone());
+    let value = serde_json::to_value(&response).unwrap();
+
+    // Existing platform JSON fields stay unchanged and reflect the real P1
+    // support matrix.
+    assert_eq!(value["api_version"], 35);
+    assert_eq!(value["supports_network"], true);
+    assert_eq!(value["supports_fd"], false);
+    assert_eq!(value["supports_surface"], true);
+    assert_eq!(value["supports_track_select"], true);
+    assert_eq!(value["supports_external_subtitle"], false);
+    assert_eq!(value["supports_screenshot"], false);
+    assert_eq!(value["supports_ab_loop"], false);
+    assert_eq!(
+        value["supported_commands"],
+        serde_json::json!([
+            "load",
+            "play",
+            "pause",
+            "toggle_pause",
+            "stop",
+            "seek_absolute",
+            "seek_relative",
+            "set_volume",
+            "set_mute",
+            "set_speed",
+            "set_audio_track",
+            "set_subtitle_track",
+            "resize_viewport"
+        ])
+    );
+
+    // Shared playbackCapabilities matches the backend trait projection.
+    let playback: lumina_core::PlaybackCapabilities =
+        serde_json::from_value(value["playbackCapabilities"].clone()).unwrap();
+    assert_eq!(
+        playback,
+        PlaybackBackend::capabilities(&ExoPlayerBackend::new())
+    );
+    assert_eq!(playback.features, response.playback_capabilities.features);
+    assert_eq!(playback.volume_min, 0.0);
+    assert_eq!(playback.volume_max, 100.0);
+    assert_eq!(
+        playback.speed_range,
+        lumina_core::SpeedRange {
+            min: MIN_SPEED,
+            max: MAX_SPEED,
+        }
+    );
+    assert_eq!(playback.revision, 0);
+    assert_eq!(
+        playback.hwdec.modes,
+        vec![HwDecMode::AutoSafe, HwDecMode::Off]
+    );
+
+    // uiCapabilities uses the UiCapabilitySnapshot-compatible snake_case shape.
+    assert_eq!(
+        value["uiCapabilities"]["features"],
+        serde_json::json!([
+            "network_uri_source",
+            "local_path_source",
+            "audio_track_selection",
+            "subtitle_track_selection"
+        ])
+    );
+    assert_eq!(
+        value["uiCapabilities"]["unknown_features"],
+        serde_json::json!([])
+    );
+    assert_eq!(
+        value["uiCapabilities"]["hwdec_modes"],
+        serde_json::json!(["auto-safe", "off"])
+    );
+    assert_eq!(value["uiCapabilities"]["volume_min"], 0.0);
+    assert_eq!(value["uiCapabilities"]["volume_max"], 100.0);
+    assert_eq!(value["uiCapabilities"]["speed_min"], MIN_SPEED);
+    assert_eq!(value["uiCapabilities"]["speed_max"], MAX_SPEED);
+    assert_eq!(value["uiCapabilities"]["revision"], 0);
+}
+
+#[test]
+fn t4_ui_capabilities_unknown_features_are_preserved_and_bounds_sanitized() {
+    let ui = UiCapabilitiesJson::from_parts(
+        [
+            "future_capability",
+            "  ",
+            "future_capability",
+            "LOCAL_PATH_SOURCE",
+            "another_future",
+            "local_path_source",
+        ],
+        ["auto-safe", "auto", "off", "bogus"],
+        f64::NAN,
+        500.0,
+        5.0,
+        1.0,
+        7,
+    );
+    assert_eq!(ui.features, vec!["local_path_source"]);
+    assert_eq!(
+        ui.unknown_features,
+        vec!["another_future", "future_capability"]
+    );
+    assert_eq!(ui.hwdec_modes, vec!["auto-safe", "off"]);
+    assert_eq!((ui.volume_min, ui.volume_max), (0.0, 150.0));
+    assert_eq!((ui.speed_min, ui.speed_max), (MIN_SPEED, MAX_SPEED));
+    assert_eq!(ui.revision, 7);
+
+    let narrowed = UiCapabilitiesJson::from_parts(
+        ["volume_boost", "network_uri_source"],
+        ["videotoolbox"],
+        120.0,
+        50.0,
+        0.5,
+        2.0,
+        3,
+    );
+    assert_eq!(
+        narrowed.features,
+        vec!["network_uri_source", "volume_boost"]
+    );
+    assert_eq!(narrowed.hwdec_modes, vec!["videotoolbox"]);
+    assert_eq!((narrowed.volume_min, narrowed.volume_max), (120.0, 120.0));
+    assert_eq!((narrowed.speed_min, narrowed.speed_max), (0.5, 2.0));
+}
+
+#[test]
+fn t4_duplicate_and_unknown_sequence_results_are_safely_classified() {
+    let backend = ExoPlayerBackend::new();
+    backend
+        .send_command(PlaybackCommand::Load {
+            source: uri_source("clip.mp4"),
+            start_position_secs: None,
+        })
+        .unwrap();
+    let load_op = backend.next_op().unwrap();
+    backend.send_command(PlaybackCommand::Play).unwrap();
+    let play_op = backend.next_op().unwrap();
+    assert_eq!((load_op.seq, play_op.seq), (1, 2));
+
+    // Complete the play op once; duplicates and unknown sequences do not panic
+    // and never panic/mutate committed pending state.
+    assert!(
+        backend
+            .handle_host_event(ExoPlayerEvent::new(
+                load_op.generation,
+                Some(play_op.seq),
+                ExoPlayerEventKind::CommandResult {
+                    ok: true,
+                    error: None,
+                },
+            ))
+            .is_empty()
+    );
+    assert!(
+        backend
+            .handle_host_event(ExoPlayerEvent::new(
+                load_op.generation,
+                Some(play_op.seq),
+                ExoPlayerEventKind::CommandResult {
+                    ok: true,
+                    error: None,
+                },
+            ))
+            .is_empty()
+    );
+    assert_eq!(
+        backend.handle_host_event(ExoPlayerEvent::new(
+            load_op.generation,
+            Some(play_op.seq),
+            ExoPlayerEventKind::CommandResult {
+                ok: false,
+                error: Some("duplicate failure".to_string()),
+            },
+        )),
+        vec![PlaybackEvent::Warning(
+            "android: duplicate failure".to_string()
+        )]
+    );
+    assert!(
+        backend
+            .handle_host_event(ExoPlayerEvent::new(
+                load_op.generation,
+                Some(999),
+                ExoPlayerEventKind::CommandResult {
+                    ok: true,
+                    error: None,
+                },
+            ))
+            .is_empty()
+    );
+    assert_eq!(
+        backend.handle_host_event(ExoPlayerEvent::new(
+            load_op.generation,
+            Some(999),
+            ExoPlayerEventKind::CommandResult {
+                ok: false,
+                error: Some("unknown op".to_string()),
+            },
+        )),
+        vec![PlaybackEvent::Warning("android: unknown op".to_string())]
+    );
+
+    // Closed/shutdown behavior: shutdown is idempotent, commands fail with a
+    // prefixed error and late host events are dropped.
+    backend.shutdown();
+    assert_eq!(
+        backend.drain_ops().len(),
+        1,
+        "shutdown should queue one release op"
+    );
+    backend.shutdown();
+    assert!(backend.drain_ops().is_empty());
+    assert!(
+        backend
+            .handle_host_event(ExoPlayerEvent::new(
+                load_op.generation,
+                Some(1),
+                ExoPlayerEventKind::CommandResult {
+                    ok: false,
+                    error: Some("late".to_string()),
+                },
+            ))
+            .is_empty()
+    );
 }

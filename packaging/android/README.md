@@ -1,13 +1,17 @@
 # Android packaging notes (`packaging/android/`)
 
-Status: **P0 skeleton; policy details UNVERIFIED.** No keystore, signing
-secret, Play Console account, upload key, release workflow or signed artifact
-is included in this repository. See [`docs/ANDROID.md`](../../docs/ANDROID.md)
-for architecture, toolchain and the full pending-approval list.
+Status: **P1 playback shell build wrapper; policy details UNVERIFIED.** No
+keystore, signing secret, Play Console account, upload key, release workflow or
+signed artifact is included in this repository. CI `android-check` verifies the
+Android Rust crates on the host and `android-build` runs
+`gradle test lint assembleDebug` (unsigned debug evidence only); device/JNI/
+Media3/SAF/MediaSession runtime remains unverified. See
+[`docs/ANDROID.md`](../../docs/ANDROID.md) for architecture, toolchain and the
+full pending-approval list.
 
 ## Build script
 
-`packaging/android/build.sh` wraps the two P0 build stages:
+`packaging/android/build.sh` wraps the two build stages:
 
 ```bash
 # Debug native bridge + debug APK (once JDK/SDK/NDK/cargo-ndk are available)
@@ -27,22 +31,27 @@ Commands executed:
 1. `cargo ndk -t <abi> -o android/app/src/main/jniLibs build --locked
    [-p lumina-android-bridge] [--release]`, with per-target
    `RUSTFLAGS` adding `-C link-arg=-Wl,-z,max-page-size=16384`.
-2. `(cd android && ./gradlew <tasks>)` (default `:app:assembleDebug`, or
-   `:app:bundleRelease` for `--profile release`).
+2. `(cd android && <gradle> <tasks>)` using `./gradlew` when
+   `android/gradle/wrapper/gradle-wrapper.jar` exists, otherwise a system
+   `gradle` on `PATH` (or `GRADLE_CMD` override), default `:app:assembleDebug`
+   or `:app:bundleRelease` for `--profile release`. For example:
+   `packaging/android/build.sh --skip-rust --task test,lint,assembleDebug`.
 
 The script fails with clear messages when `cargo-ndk`, the NDK environment
 (`ANDROID_NDK_HOME` / `ANDROID_NDK_ROOT` / `ANDROID_HOME` / `ANDROID_SDK_ROOT`),
-JDK 17 (`JAVA_HOME`), or the bootstrapped Gradle wrapper JAR
-(`android/gradle/wrapper/gradle-wrapper.jar`) is missing. The wrapper JAR is
-**not** committed; bootstrap it once with Gradle 8.13+:
+JDK 17 (`JAVA_HOME`), or Gradle (neither wrapper JAR nor system `gradle`) is
+missing. The wrapper JAR is **not** committed and is not required by CI
+(`android-build` runs `gradle test lint assembleDebug --no-daemon --stacktrace`
+with Gradle 8.13 + JDK 17 + SDK 35). Bootstrap the wrapper only if desired:
 
 ```bash
 cd android
 gradle wrapper --gradle-version 8.13 --distribution-type bin
 ```
 
-`--locked` requires the pending Compass workspace-membership/Cargo.lock update
-for `lumina-backend-android` and `lumina-android-bridge`.
+Both Android Rust crates are workspace members on `main`, so `--locked` uses
+the workspace `Cargo.lock` (the bridge's `lumina-mobile-core` dependency entry
+was added for the T4 alignment).
 
 ## Identity and artifacts
 
@@ -114,21 +123,18 @@ the ELF alignment check and actual Play acceptance have not been run.
   must not be committed. Exact F-Droid NDK/Rust/Gradle support, metadata and
   reproducibility requirements are **UNVERIFIED**; re-evaluate after v1.
 
-## Pending shared-layer and approval steps
+## Shared-layer status and approval steps
 
-- **Compass:** add `crates/lumina-backend-android` and
-  `crates/lumina-android-bridge` as workspace members and add their
-  `[workspace.dependencies]` path entries; update `Cargo.lock` (including
-  `jni` 0.21.1 and transitive deps). Root manifests are untouched on this
-  branch.
-- **Beacon:** add the planned Phase 1 mobile CI compile-only `android-check`
-  job (JDK 17, Android SDK platform 35/build-tools 35.0.0, NDK r27c+/r28,
-  `aarch64-linux-android` Rust target, `cargo-ndk`, `cargo test -p
-  lumina-backend-android`, `cargo check -p lumina-android-bridge`, Gradle unit
-  tests/lint/`assembleDebug`), plus Android rows in `docs/OWNERSHIP.md` and
-  shared docs.
+- **Compass:** `crates/lumina-backend-android`, `crates/lumina-android-bridge`
+  and `crates/lumina-mobile-core` are workspace members on `main`; the
+  bridge's `lumina-mobile-core` dependency edge was added for the T4 alignment.
+- **Beacon:** CI now has `android-check` (host format/locked check/Clippy/tests
+  for the two Android Rust crates) and `android-build` (`gradle test lint
+  assembleDebug --no-daemon --stacktrace` on ubuntu-24.04 with JDK 17, SDK
+  platform 35/build-tools 35.0.0 and Gradle 8.13, no wrapper JAR, unsigned
+  only). Shared docs updates for Android P1 remain Beacon-owned via Helm.
 - **Anchor:** add Android version parity to
   `.github/scripts/check-release-versions.sh` via Helm request.
 - **Owner/Helm:** Play vs F-Droid/GitHub-only distribution decision, signing
-  key custody, permission policy (SAF-only offline first), Play Console
-  ownership, and any future `.github/workflows/release-android.yml` approval.
+  key custody, cleartext/network and permission policy, Play Console ownership,
+  and any future `.github/workflows/release-android.yml` approval.
