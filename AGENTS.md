@@ -104,7 +104,8 @@ Apply instructions in descending order of priority.
   desktop-entry/AppStream validation, release version parity and workspace tests),
   `.github/workflows/cross-platform.yml` (Windows and macOS workspace compile checks; macOS
   headless tests are still landing via open PRs) and `.github/workflows/ohos.yml` (OHOS compile
-  check). Shared quality gates (cargo-deny/audit, action SHA pinning, Dependabot, MSRV) are
+  check and unsigned ArkTS/HAP build). Shared quality gates (cargo-deny/audit, action SHA
+  pinning, Dependabot, MSRV) are
   being added by separate PRs; treat them as required where applicable as they land on `main`.
 - **Planned** Phase 1 mobile CI (**not yet present** on `main`): compile-only `android-check`
   and `ios-simulator` jobs, Beacon-owned once added, with no release, signing or artifact upload

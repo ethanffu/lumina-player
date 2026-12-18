@@ -23,12 +23,18 @@ and concurrency cancellation. Current `main` has:
   `cargo test -p lumina-platform --tests --locked`.
 
 Metal/GPU/GUI coverage on macOS and Windows runtime/device validation remain manual/unverified.
-`.github/workflows/ohos.yml` (approved PR #31) runs an unsigned Ubuntu 24.04 OHOS compile check for
-`aarch64-unknown-linux-ohos` using Huawei CLT 5.1.0.840 from `repo.huaweicloud.com`
-(SHA256-verified; extracted tool tree cached by version and SHA). It uses no secrets or signing
-and loops `cargo check --locked --target aarch64-unknown-linux-ohos -p <crate>` over an extensible
-`CRATES` list currently set to `lumina-core lumina-backend-ohos lumina-ohos-bridge`. HAP packaging
-is deferred (not built in CI), and on-device execution is unverified.
+`.github/workflows/ohos.yml` (approved PR #31) runs unsigned Ubuntu 24.04 OHOS jobs using
+Huawei CLT 5.1.0.840 from `repo.huaweicloud.com` (SHA256-verified; extracted tool tree cached by
+version and SHA), with no secrets or signing. The `OHOS compile check` job loops
+`cargo check --locked --target aarch64-unknown-linux-ohos -p <crate>` over an extensible `CRATES`
+list currently set to `lumina-core lumina-backend-ohos lumina-ohos-bridge`. The
+`OHOS ArkTS/HAP unsigned build` job builds `liblumina_ohos_bridge.so` with
+`cargo build --locked -p lumina-ohos-bridge --target aarch64-unknown-linux-ohos --release`,
+copies it into `ohos/entry/libs/arm64-v8a/`, runs `ohpm install --all` and
+`hvigorw assembleHap --mode module -p product=default -p buildMode=debug --no-daemon` in `ohos/`,
+and verifies the unsigned `entry-default-unsigned.hap` contains the bridge library, `module.json`,
+`resources.index`, `ets/modules.abc` and resources via `unzip -l`. The job does not sign, upload
+artifacts or release, and on-device execution remains unverified.
 `.github/workflows/release-linux.yml` runs the same formatting and Clippy gates before building
 release artifacts when triggered by a `v*` tag or manual dispatch.
 `.github/workflows/quality.yml` runs cargo-deny (advisories, bans, sources; `deny.toml`) on
