@@ -3683,6 +3683,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "lumina-backend-ios"
+version = "0.1.0"
+dependencies = [
+ "crossbeam-channel",
+ "lumina-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "lumina-backend-mpv"
 version = "0.1.0"
 dependencies = [
@@ -3737,6 +3750,20 @@ dependencies = [
  "tracing",
  "ureq",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "lumina-ios-bridge"
+version = "0.1.0"
+dependencies = [
+ "crossbeam-channel",
+ "lumina-backend-ios",
+ "lumina-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]
