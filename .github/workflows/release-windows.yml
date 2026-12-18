@@ -190,7 +190,8 @@ jobs:
           $version = $env:LUMINA_VERSION
           if (-not $version) { throw 'LUMINA_VERSION is not set' }
           $outFile = Join-Path $PWD "dist\windows\Lumina_Player-$version-win64-unsigned-setup.exe"
-          & makensis "/DAPP_VERSION=$version" "/DOUT_FILE=$outFile" "packaging\windows\lumina-player.nsi"
+          $stageDir = Join-Path $PWD "dist\windows\stage\Lumina Player"
+          & makensis "/DAPP_VERSION=$version" "/DSTAGE_DIR=$stageDir" "/DOUT_FILE=$outFile" "packaging\windows\lumina-player.nsi"
           if ($LASTEXITCODE -ne 0) {
             throw "makensis failed with exit code $LASTEXITCODE"
           }

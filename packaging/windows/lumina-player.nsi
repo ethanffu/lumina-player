@@ -10,8 +10,10 @@
 ; Optional defines:
 ;   APP_VERSION  default: 0.1.0 (three-part MAJOR.MINOR.PATCH; keep in sync
 ;                with Cargo.toml; checked by packaging/windows/check-version-parity.sh)
-;   STAGE_DIR    default: dist\windows\stage\Lumina Player
-;   OUT_FILE     default: dist\windows\Lumina_Player-${APP_VERSION}-win64-unsigned-setup.exe
+;   STAGE_DIR    default: ..\..\dist\windows\stage\Lumina Player (relative to
+;                this script's directory, which makensis uses as its working
+;                directory unless /NOCD is passed)
+;   OUT_FILE     default: ..\..\dist\windows\Lumina_Player-${APP_VERSION}-win64-unsigned-setup.exe
 ;
 ; Prerequisites:
 ;   - `dist\windows\stage\Lumina Player\` populated by
@@ -19,12 +21,10 @@
 ;   - NSIS 3.x installed (makensis on PATH); see packaging/windows/README.md and
 ;     .github/workflows/release-windows.yml
 ;
-; Default relative paths assume `makensis` is run from the repository root.
+; Relative defaults below are resolved against this script's directory because
+; makensis changes to the script directory by default (do not pass /NOCD).
 
 Unicode true
-
-!define SCRIPT_DIR "${__FILEDIR__}"
-!define REPO_ROOT "${SCRIPT_DIR}\..\.."
 
 !include "MUI2.nsh"
 
@@ -32,10 +32,10 @@ Unicode true
     !define APP_VERSION "0.1.0"
 !endif
 !ifndef STAGE_DIR
-    !define STAGE_DIR "dist\windows\stage\Lumina Player"
+    !define STAGE_DIR "..\..\dist\windows\stage\Lumina Player"
 !endif
 !ifndef OUT_FILE
-    !define OUT_FILE "dist\windows\Lumina_Player-${APP_VERSION}-win64-unsigned-setup.exe"
+    !define OUT_FILE "..\..\dist\windows\Lumina_Player-${APP_VERSION}-win64-unsigned-setup.exe"
 !endif
 
 !define APP_NAME "Lumina Player"
@@ -63,8 +63,8 @@ ShowInstDetails show
 ShowUninstDetails show
 
 !define MUI_ABORTWARNING
-!define MUI_ICON "${REPO_ROOT}\assets\windows\lumina-player.ico"
-!define MUI_UNICON "${REPO_ROOT}\assets\windows\lumina-player.ico"
+!define MUI_ICON "..\..\assets\windows\lumina-player.ico"
+!define MUI_UNICON "..\..\assets\windows\lumina-player.ico"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\lumina-player.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "Launch Lumina Player"
 

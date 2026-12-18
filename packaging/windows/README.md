@@ -132,8 +132,9 @@ bash packaging/windows/build-msi.sh
 
 `stage-windows-portable.sh` accepts environment overrides: `LUMINA_BIN`, `LUMINA_MPV_DLL`
 (required), `LUMINA_LICENSE`, `LUMINA_NOTICE`, `DIST_DIR`, `VERSION`. `lumina-player.nsi` accepts
-`/DAPP_VERSION=...`, `/DSTAGE_DIR=...` and `/DOUT_FILE=...`; its default relative paths assume
-`makensis` is run from the repository root. `build-msi.sh` accepts `VERSION`, `STAGE_DIR`,
+`/DAPP_VERSION=...`, `/DSTAGE_DIR=...` and `/DOUT_FILE=...`; its default relative paths are
+resolved against the script directory (makensis changes to the script directory by default, so
+the documented invocation from the repository root works). `build-msi.sh` accepts `VERSION`, `STAGE_DIR`,
 `OUT_DIR`, `OUT_FILE`, `ICON_FILE` and `WIX_BIN`. `lumina-player.wxs` defines default
 `AppVersion`/`StageDir`/`IconPath` values and can also be invoked directly with `wix build`.
 
