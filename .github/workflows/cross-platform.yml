@@ -74,9 +74,10 @@ jobs:
           cargo test -p lumina-platform --locked
           cargo test -p lumina-backend-mpv --locked
 
-  # Host Rust checks plus unsigned simulator build for the iOS Swift/Xcode
-  # shell and iOS Rust crates. Device/simulator runtime, simulator tests and
-  # signing remain unverified; no secrets or artifact upload.
+  # Host Rust checks, LuminaCoreKit SwiftPM XCTest on an iOS simulator and
+  # the unsigned simulator app build for the iOS Swift/Xcode shell and iOS
+  # Rust crates. App launch/device runtime and signing remain unverified; no
+  # secrets or artifact upload.
   ios-simulator:
     name: iOS simulator build check
     runs-on: macos-15
@@ -109,10 +110,27 @@ jobs:
             -destination 'generic/platform=iOS Simulator' \
             CODE_SIGNING_ALLOWED=NO build
 
+      - name: LuminaCoreKit SwiftPM XCTest (iOS Simulator, unsigned)
+        timeout-minutes: 20
+        working-directory: ios/LuminaCoreKit
+        run: |
+          set -euo pipefail
+          udid="$(xcrun simctl list devices available | awk -F '[()]' '/iPhone/ { print $2; exit }')"
+          if [ -z "$udid" ]; then
+            echo "No available iPhone simulator found." >&2
+            xcrun simctl list devices available >&2
+            exit 1
+          fi
+          echo "Running LuminaCoreKit XCTest on simulator $udid"
+          xcodebuild test \
+            -scheme LuminaCoreKit \
+            -destination "platform=iOS Simulator,id=$udid" \
+            CODE_SIGNING_ALLOWED=NO
+
   windows-test:
     name: Windows platform tests
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -120,8 +138,18 @@ jobs:
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
+          components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
       - name: Cargo test lumina-platform
         run: cargo test -p lumina-platform --tests --locked
+
+      - name: Cargo test shared crates
+        run: cargo test -p lumina-core -p lumina-mobile-core -p lumina-ui --locked
