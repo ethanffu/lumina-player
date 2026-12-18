@@ -14,9 +14,9 @@
 //! platform identifier:
 //!
 //! 1. Every P2/P3 contract feature in [`FEATURE_CONTRACTS`] must be declared
-//!    explicitly, in canonical order, exactly once. Omitting a feature is a
-//!    [`CapabilityContractError::MissingFeature`]; it is never an implicit
-//!    unsupported signal.
+//!    explicitly, exactly once (canonical order recommended). Omitting a
+//!    feature is a [`CapabilityContractError::MissingFeature`]; it is never an
+//!    implicit unsupported signal.
 //! 2. Non-exempt features are reportable as [`CapabilityStatus::Supported`]
 //!    and must become supported to reach parity with the Linux reference.
 //!    During staged rollout they may be declared as
@@ -60,16 +60,30 @@
 //! # Forward compatibility with `lumina_core`
 //!
 //! Features already representable by `lumina_core::BackendFeature` use
-//! [`ContractFeature::Core`] directly. Features that need a new shared flag
-//! use [`ContractFeature::Extension`] with a stable snake_case identifier from
-//! [`EngineCapability::as_str`]; that identifier is also the proposed
-//! `BackendFeature::as_str()` spelling once Compass adds the flag, so mapping
-//! the additive declaration onto the shared enum is lossless and requires no
-//! contract fork.
+//! [`ContractFeature::Core`] directly (subtitle, audio-engine, video-transform
+//! and HDR/color command families). Host-facing P2/P3 identifiers that
+//! `lumina_core` now exposes use [`ContractFeature::Parity`] with the
+//! canonical `lumina_core::ParityFeature` flags, and
+//! [`CapabilityReport::parity_capabilities`] composes them with
+//! `lumina_core::ParityCapabilities::from_playback_capabilities` rather than
+//! carrying a duplicate identifier namespace. Confirmed `lumina-core` naming
+//! decisions are consumed unchanged: rotation maps through
+//! `BackendFeature::VideoTransform` to `ParityFeature::VideoRotate`, color
+//! mapping through `BackendFeature::VideoAdjustments` to
+//! `ParityFeature::ColorManagement`, and `ParityFeature::Hdr` stays
+//! host-declared and is never derived from `ToneMapping`.
+//!
+//! The only additive identifiers local to this module are
+//! [`ContractFeature::Extension`] values from [`EngineCapability`] for
+//! owner-approved CLI exemptions (yt-dlp and ffmpeg) that have no
+//! `BackendFeature` or `ParityFeature` flag yet; each uses a stable snake_case
+//! identifier that is forward-compatible with a future shared flag.
 
 use std::fmt;
 
-use lumina_core::{BackendFeature, PlaybackCapabilities, PlaybackCommand};
+use lumina_core::{
+    BackendFeature, ParityCapabilities, ParityFeature, PlaybackCapabilities, PlaybackCommand,
+};
 
 /// Canonical P2/P3 parity tier for a contract feature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -214,43 +228,18 @@ impl fmt::Display for CapabilityGroup {
     }
 }
 
-/// Additive capability identifiers not yet present in
-/// `lumina_core::BackendFeature`.
+/// Additive engine capability identifiers with no shared
+/// `lumina_core::BackendFeature` or `lumina_core::ParityFeature` flag.
 ///
-/// Each identifier is stable snake_case and forward-compatible with a future
-/// shared `BackendFeature` variant of the same spelling. Backends include the
-/// ones they support in a [`CapabilityReport`] declaration list; Compass can
-/// later add the shared flags without renaming or forking this contract.
+/// These cover only the owner-approved CLI exemptions (yt-dlp stream
+/// resolution and ffmpeg CLI-dependent operations), which have no shared
+/// parity flags on `main`. Each identifier is stable snake_case and
+/// forward-compatible with a future shared flag of the same spelling.
+/// Backends declare the ones they support in a [`CapabilityReport`] list and
+/// report unsupported exemptions explicitly with
+/// [`UnavailabilityReason::OwnerApprovedExemption`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EngineCapability {
-    /// Probe and enumerate embedded/external subtitle tracks for discovery UI.
-    SubtitleDiscovery,
-    /// Accept resume start positions and publish resume/progress hooks for the
-    /// media library.
-    LibraryResumeHooks,
-    /// Pause/duck on background audio and mini-player focus/interruption
-    /// changes.
-    BackgroundAudioDuck,
-    /// Publish media-session metadata (title/artist/album/artwork/state) for
-    /// OS media session integrations.
-    MediaSessionMetadata,
-    /// Render seek-bar preview thumbnails/storyboards.
-    SeekThumbnails,
-    /// Provide danmaku-capable overlay/OSD hooks (host-drawn overlay events
-    /// and OSD positioning).
-    DanmakuOverlay,
-    /// Apply named playback profiles over the engine's P2/P3 controls.
-    PlaybackProfiles,
-    /// Skip intro/outro chapter ranges automatically or via UI affordance.
-    SmartChapterSkip,
-    /// Persist and seek to user bookmarks with labels.
-    Bookmarks,
-    /// Sleep-timer hook for pausing/stopping at a deadline.
-    SleepTimer,
-    /// Publish watch-time/session statistics hooks.
-    WatchStats,
-    /// Publish continue-watching/resume progress hooks.
-    ContinueWatching,
     /// Resolve yt-dlp-only stream/playlist URLs through the external yt-dlp
     /// CLI (owner-approved mobile exemption).
     YtdlStreamResolution,
@@ -269,20 +258,8 @@ pub enum EngineCapability {
 }
 
 impl EngineCapability {
-    /// All additive capabilities in canonical order.
-    pub const ALL: [Self; 17] = [
-        Self::SubtitleDiscovery,
-        Self::LibraryResumeHooks,
-        Self::BackgroundAudioDuck,
-        Self::MediaSessionMetadata,
-        Self::SeekThumbnails,
-        Self::DanmakuOverlay,
-        Self::PlaybackProfiles,
-        Self::SmartChapterSkip,
-        Self::Bookmarks,
-        Self::SleepTimer,
-        Self::WatchStats,
-        Self::ContinueWatching,
+    /// All additive CLI-exemption capabilities in canonical order.
+    pub const ALL: [Self; 5] = [
         Self::YtdlStreamResolution,
         Self::ClipExport,
         Self::ContactSheets,
@@ -293,18 +270,6 @@ impl EngineCapability {
     /// Stable snake_case identifier.
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::SubtitleDiscovery => "subtitle_discovery",
-            Self::LibraryResumeHooks => "library_resume_hooks",
-            Self::BackgroundAudioDuck => "background_audio_duck",
-            Self::MediaSessionMetadata => "media_session_metadata",
-            Self::SeekThumbnails => "seek_thumbnails",
-            Self::DanmakuOverlay => "danmaku_overlay",
-            Self::PlaybackProfiles => "playback_profiles",
-            Self::SmartChapterSkip => "smart_chapter_skip",
-            Self::Bookmarks => "bookmarks",
-            Self::SleepTimer => "sleep_timer",
-            Self::WatchStats => "watch_stats",
-            Self::ContinueWatching => "continue_watching",
             Self::YtdlStreamResolution => "ytdl_stream_resolution",
             Self::ClipExport => "clip_export",
             Self::ContactSheets => "contact_sheets",
@@ -313,9 +278,8 @@ impl EngineCapability {
         }
     }
 
-    /// Identifier the matching `lumina_core::BackendFeature` variant should use
-    /// when added to the shared enum; equal to [`Self::as_str`] so the mapping
-    /// is lossless.
+    /// Identifier a future shared capability flag should use when added; equal
+    /// to [`Self::as_str`] so the mapping is lossless.
     pub const fn proposed_backend_feature_id(self) -> &'static str {
         self.as_str()
     }
@@ -327,13 +291,16 @@ impl fmt::Display for EngineCapability {
     }
 }
 
-/// A capability either already represented by `lumina_core::BackendFeature`
-/// or supplied by this additive contract.
+/// A capability represented by `lumina_core::BackendFeature`,
+/// `lumina_core::ParityFeature`, or a local additive CLI-exemption
+/// extension.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ContractFeature {
-    /// Existing shared `lumina_core::BackendFeature` flag.
+    /// Existing shared `lumina_core::BackendFeature` playback command flag.
     Core(BackendFeature),
-    /// Additive capability awaiting a matching shared `BackendFeature` flag.
+    /// Canonical shared `lumina_core::ParityFeature` host-facing flag.
+    Parity(ParityFeature),
+    /// Additive CLI-exemption capability awaiting a shared flag.
     Extension(EngineCapability),
 }
 
@@ -342,22 +309,32 @@ impl ContractFeature {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Core(feature) => feature.as_str(),
+            Self::Parity(feature) => feature.as_str(),
             Self::Extension(feature) => feature.as_str(),
         }
     }
 
-    /// Underlying shared feature flag, when one exists on `main`.
+    /// Underlying shared playback command flag, when one exists.
     pub const fn core_feature(self) -> Option<BackendFeature> {
         match self {
             Self::Core(feature) => Some(feature),
-            Self::Extension(_) => None,
+            Self::Parity(_) | Self::Extension(_) => None,
         }
     }
 
-    /// Underlying additive capability, when this is an extension.
+    /// Underlying shared host-facing parity flag, when one exists.
+    pub const fn parity_feature(self) -> Option<ParityFeature> {
+        match self {
+            Self::Parity(feature) => Some(feature),
+            Self::Core(_) | Self::Extension(_) => None,
+        }
+    }
+
+    /// Underlying additive CLI-exemption capability, when this is an
+    /// extension.
     pub const fn extension_capability(self) -> Option<EngineCapability> {
         match self {
-            Self::Core(_) => None,
+            Self::Core(_) | Self::Parity(_) => None,
             Self::Extension(capability) => Some(capability),
         }
     }
@@ -405,7 +382,8 @@ impl fmt::Display for DegradePolicy {
 /// Complete contract metadata for one P2/P3 feature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FeatureContract {
-    /// Feature identifier (shared core flag or additive extension).
+    /// Feature identifier (shared playback flag, shared parity flag or
+    /// CLI-exemption extension).
     pub feature: ContractFeature,
     /// P2/P3 parity tier.
     pub tier: ParityTier,
@@ -448,14 +426,14 @@ const fn exempt_core_entry(
     }
 }
 
-const fn extension_entry(
-    feature: EngineCapability,
+const fn parity_entry(
+    feature: ParityFeature,
     tier: ParityTier,
     group: CapabilityGroup,
     degrade: DegradePolicy,
 ) -> FeatureContract {
     FeatureContract {
-        feature: ContractFeature::Extension(feature),
+        feature: ContractFeature::Parity(feature),
         tier,
         group,
         exemption: None,
@@ -515,29 +493,35 @@ pub const FEATURE_CONTRACTS: &[FeatureContract] = &[
         CapabilityGroup::P2SubtitleDiscoveryStyling,
         DegradePolicy::NoOpWarnOnce,
     ),
-    extension_entry(
-        EngineCapability::SubtitleDiscovery,
+    parity_entry(
+        ParityFeature::SubtitleDiscovery,
         ParityTier::P2,
         CapabilityGroup::P2SubtitleDiscoveryStyling,
         DegradePolicy::CapabilityGatedDisable,
     ),
     // P2 - library/resume hooks.
-    extension_entry(
-        EngineCapability::LibraryResumeHooks,
+    parity_entry(
+        ParityFeature::LibraryResume,
         ParityTier::P2,
         CapabilityGroup::P2LibraryResume,
         DegradePolicy::CapabilityGatedDisable,
     ),
     // P2 - background audio / mini-player pause and duck hooks.
-    extension_entry(
-        EngineCapability::BackgroundAudioDuck,
+    parity_entry(
+        ParityFeature::BackgroundAudio,
+        ParityTier::P2,
+        CapabilityGroup::P2BackgroundMiniPlayer,
+        DegradePolicy::CapabilityGatedDisable,
+    ),
+    parity_entry(
+        ParityFeature::MiniPlayer,
         ParityTier::P2,
         CapabilityGroup::P2BackgroundMiniPlayer,
         DegradePolicy::CapabilityGatedDisable,
     ),
     // P2 - media session metadata hooks.
-    extension_entry(
-        EngineCapability::MediaSessionMetadata,
+    parity_entry(
+        ParityFeature::MediaSession,
         ParityTier::P2,
         CapabilityGroup::P2MediaSessionMetadata,
         DegradePolicy::CapabilityGatedDisable,
@@ -661,15 +645,15 @@ pub const FEATURE_CONTRACTS: &[FeatureContract] = &[
         DegradePolicy::NoOpWarnOnce,
     ),
     // P3 - seek thumbnails.
-    extension_entry(
-        EngineCapability::SeekThumbnails,
+    parity_entry(
+        ParityFeature::SeekThumbnails,
         ParityTier::P3,
         CapabilityGroup::P3SeekThumbnails,
         DegradePolicy::CapabilityGatedDisable,
     ),
     // P3 - danmaku overlay/OSD hooks.
-    extension_entry(
-        EngineCapability::DanmakuOverlay,
+    parity_entry(
+        ParityFeature::Danmaku,
         ParityTier::P3,
         CapabilityGroup::P3DanmakuOverlay,
         DegradePolicy::CapabilityGatedDisable,
@@ -681,39 +665,39 @@ pub const FEATURE_CONTRACTS: &[FeatureContract] = &[
         CapabilityGroup::P3ProfilesChaptersBookmarks,
         DegradePolicy::HardReject,
     ),
-    extension_entry(
-        EngineCapability::PlaybackProfiles,
+    parity_entry(
+        ParityFeature::PlaybackProfiles,
         ParityTier::P3,
         CapabilityGroup::P3ProfilesChaptersBookmarks,
         DegradePolicy::CapabilityGatedDisable,
     ),
-    extension_entry(
-        EngineCapability::SmartChapterSkip,
+    parity_entry(
+        ParityFeature::SmartChapterSkip,
         ParityTier::P3,
         CapabilityGroup::P3ProfilesChaptersBookmarks,
         DegradePolicy::CapabilityGatedDisable,
     ),
-    extension_entry(
-        EngineCapability::Bookmarks,
+    parity_entry(
+        ParityFeature::Bookmarks,
         ParityTier::P3,
         CapabilityGroup::P3ProfilesChaptersBookmarks,
         DegradePolicy::CapabilityGatedDisable,
     ),
     // P3 - sleep timer / watch stats / continue watching.
-    extension_entry(
-        EngineCapability::SleepTimer,
+    parity_entry(
+        ParityFeature::SleepTimer,
         ParityTier::P3,
         CapabilityGroup::P3TimersStatsContinueWatching,
         DegradePolicy::CapabilityGatedDisable,
     ),
-    extension_entry(
-        EngineCapability::WatchStats,
+    parity_entry(
+        ParityFeature::WatchStats,
         ParityTier::P3,
         CapabilityGroup::P3TimersStatsContinueWatching,
         DegradePolicy::CapabilityGatedDisable,
     ),
-    extension_entry(
-        EngineCapability::ContinueWatching,
+    parity_entry(
+        ParityFeature::ContinueWatching,
         ParityTier::P3,
         CapabilityGroup::P3TimersStatsContinueWatching,
         DegradePolicy::CapabilityGatedDisable,
@@ -913,7 +897,9 @@ impl std::error::Error for CapabilityContractError {}
 /// declared [`CapabilityStatus::Supported`] (or temporarily
 /// [`UnavailabilityReason::StagedRollout`]), while features unavailable
 /// because of an owner-approved exemption cite
-/// [`UnavailabilityReason::OwnerApprovedExemption`].
+/// [`UnavailabilityReason::OwnerApprovedExemption`]. `ParityFeature` entries
+/// use the canonical shared host-facing identifiers and project onto
+/// [`ParityCapabilities`] through [`CapabilityReport::parity_capabilities`].
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CapabilityReport {
     /// Feature declarations in any order (canonical contract order is
@@ -1006,6 +992,30 @@ impl CapabilityReport {
             Some(CapabilityStatus::Unavailable { reason }) => Some(reason),
             _ => None,
         }
+    }
+
+    /// Project canonical host-facing P2/P3 parity flags for this report and
+    /// the backend's shared playback capabilities.
+    ///
+    /// Starts from [`PlaybackCapabilities::parity_capabilities`] (which derives
+    /// the subtitle/audio/video/tone-mapping/color `ParityFeature`s from
+    /// `BackendFeature`s, including `video_rotate` from
+    /// `BackendFeature::VideoTransform` and `color_management` from
+    /// `BackendFeature::VideoAdjustments`, while leaving `hdr` absent because
+    /// it is host-declared and never derived from `ToneMapping`) and adds every
+    /// supported [`ContractFeature::Parity`] declaration from this report.
+    /// CLI-exemption extensions have no shared parity flag and do not project.
+    pub fn parity_capabilities(&self, playback: &PlaybackCapabilities) -> ParityCapabilities {
+        let mut features = playback.parity_capabilities().features;
+        for declaration in &self.declarations {
+            if !declaration.is_supported() {
+                continue;
+            }
+            if let ContractFeature::Parity(feature) = declaration.feature {
+                features.push(feature);
+            }
+        }
+        ParityCapabilities::from_features(features)
     }
 }
 
@@ -1115,8 +1125,9 @@ mod tests {
     use lumina_core::{
         AudioChannelMix, AudioEqualizer, AudioNormalization, BackendFeature, DeinterlaceMode,
         GaplessAudioMode, HwDecCapabilities, HwDecMode, MediaSource, NetworkConfig,
-        PlaybackCapabilities, PlaybackCommand, ReplayGainMode, ScreenshotMode, SubtitleConfig,
-        ToneMappingMode, VideoAdjustments, VideoCropMode, VideoTransform,
+        ParityCapabilities, ParityFeature, PlaybackCapabilities, PlaybackCommand, ReplayGainMode,
+        ScreenshotMode, SubtitleConfig, ToneMappingMode, VideoAdjustments, VideoCropMode,
+        VideoTransform,
     };
 
     use super::*;
@@ -1228,6 +1239,13 @@ mod tests {
                 .count(),
             EngineCapability::ALL.len()
         );
+        assert_eq!(
+            FEATURE_CONTRACTS
+                .iter()
+                .filter(|entry| matches!(entry.feature, ContractFeature::Parity(_)))
+                .count(),
+            13
+        );
     }
 
     #[test]
@@ -1243,13 +1261,56 @@ mod tests {
             Some(BackendFeature::SubtitleStyle)
         );
         assert_eq!(
-            ContractFeature::Extension(EngineCapability::SeekThumbnails).core_feature(),
+            ContractFeature::Parity(ParityFeature::SeekThumbnails).core_feature(),
             None
         );
         assert_eq!(
-            ContractFeature::Extension(EngineCapability::SeekThumbnails).extension_capability(),
-            Some(EngineCapability::SeekThumbnails)
+            ContractFeature::Parity(ParityFeature::SeekThumbnails).extension_capability(),
+            None
         );
+        assert_eq!(
+            ContractFeature::Extension(EngineCapability::ClipExport).core_feature(),
+            None
+        );
+        assert_eq!(
+            ContractFeature::Extension(EngineCapability::ClipExport).extension_capability(),
+            Some(EngineCapability::ClipExport)
+        );
+    }
+
+    #[test]
+    fn parity_mapping_uses_canonical_lumina_core_parity_features() {
+        let parity_contract: Vec<ParityFeature> = FEATURE_CONTRACTS
+            .iter()
+            .filter_map(|entry| entry.feature.parity_feature())
+            .collect();
+        assert_eq!(
+            parity_contract,
+            vec![
+                ParityFeature::SubtitleDiscovery,
+                ParityFeature::LibraryResume,
+                ParityFeature::BackgroundAudio,
+                ParityFeature::MiniPlayer,
+                ParityFeature::MediaSession,
+                ParityFeature::SeekThumbnails,
+                ParityFeature::Danmaku,
+                ParityFeature::PlaybackProfiles,
+                ParityFeature::SmartChapterSkip,
+                ParityFeature::Bookmarks,
+                ParityFeature::SleepTimer,
+                ParityFeature::WatchStats,
+                ParityFeature::ContinueWatching,
+            ]
+        );
+        for feature in &parity_contract {
+            let feature = *feature;
+            assert_eq!(ContractFeature::Parity(feature).as_str(), feature.as_str());
+            assert_eq!(
+                ContractFeature::Parity(feature).parity_feature(),
+                Some(feature)
+            );
+        }
+        assert!(!parity_contract.contains(&ParityFeature::Hdr));
     }
 
     #[test]
@@ -1285,7 +1346,7 @@ mod tests {
             Some(OwnerExemption::FfmpegCli)
         );
         assert_eq!(
-            exemption_for_feature(ContractFeature::Extension(EngineCapability::SeekThumbnails)),
+            exemption_for_feature(ContractFeature::Parity(ParityFeature::SeekThumbnails)),
             None
         );
     }
@@ -1333,19 +1394,116 @@ mod tests {
     }
 
     #[test]
+    fn parity_capabilities_projection_combines_core_and_parity_flags() {
+        let playback = PlaybackCapabilities::desktop_full(HwDecCapabilities::default());
+        let report = CapabilityReport::full_supported();
+        let parity: ParityCapabilities = report.parity_capabilities(&playback);
+        assert!(parity.supports_all(&[
+            ParityFeature::SubtitleBasicStyling,
+            ParityFeature::AdvancedSubtitleTools,
+            ParityFeature::AudioEqualizer,
+            ParityFeature::AudioCrossfade,
+            ParityFeature::AudioGapless,
+            ParityFeature::AudioReplayGain,
+            ParityFeature::AudioChannelMix,
+            ParityFeature::VideoTransform,
+            ParityFeature::VideoRotate,
+            ParityFeature::VideoCrop,
+            ParityFeature::VideoDeinterlace,
+            ParityFeature::ToneMapping,
+            ParityFeature::ColorManagement,
+            ParityFeature::SubtitleDiscovery,
+            ParityFeature::LibraryResume,
+            ParityFeature::BackgroundAudio,
+            ParityFeature::MiniPlayer,
+            ParityFeature::MediaSession,
+            ParityFeature::SeekThumbnails,
+            ParityFeature::Danmaku,
+            ParityFeature::PlaybackProfiles,
+            ParityFeature::SmartChapterSkip,
+            ParityFeature::Bookmarks,
+            ParityFeature::SleepTimer,
+            ParityFeature::WatchStats,
+            ParityFeature::ContinueWatching,
+        ]));
+        // HDR stays host-declared and is never derived from ToneMapping. Other
+        // host/UI groups absent from this playback contract are not invented.
+        for feature in [
+            ParityFeature::Hdr,
+            ParityFeature::LibraryScan,
+            ParityFeature::History,
+            ParityFeature::Themes,
+        ] {
+            assert!(
+                !parity.supports(feature),
+                "{feature} must stay host-declared"
+            );
+        }
+    }
+
+    #[test]
+    fn parity_projection_consumes_confirmed_core_naming_and_keeps_hdr_host_declared() {
+        let playback = PlaybackCapabilities {
+            features: vec![
+                BackendFeature::ToneMapping,
+                BackendFeature::VideoTransform,
+                BackendFeature::VideoAdjustments,
+            ],
+            ..PlaybackCapabilities::default()
+        };
+        let report = review_report().report();
+        let parity = report.parity_capabilities(&playback);
+        assert!(parity.supports(ParityFeature::ToneMapping));
+        assert!(parity.supports(ParityFeature::VideoTransform));
+        assert!(parity.supports(ParityFeature::VideoRotate));
+        assert!(parity.supports(ParityFeature::ColorManagement));
+        assert!(
+            !parity.supports(ParityFeature::Hdr),
+            "Hdr must not be derived from ToneMapping"
+        );
+
+        // The engine contract retains the existing BackendFeature flags as
+        // canonical for audio/video/HDR groups.
+        for feature in [
+            BackendFeature::ToneMapping,
+            BackendFeature::VideoTransform,
+            BackendFeature::VideoAdjustments,
+            BackendFeature::AudioEqualizer,
+            BackendFeature::CrossfadeGain,
+            BackendFeature::GaplessAudio,
+            BackendFeature::ReplayGain,
+            BackendFeature::AudioChannelMix,
+        ] {
+            assert!(report.supports(ContractFeature::Core(feature)), "{feature}");
+        }
+
+        // Without playback flags or host declarations, only explicit parity
+        // contract entries remain in the projection (still no HDR).
+        let no_playback = PlaybackCapabilities {
+            features: Vec::new(),
+            ..PlaybackCapabilities::default()
+        };
+        let narrow = report.parity_capabilities(&no_playback);
+        assert!(narrow.supports(ParityFeature::SeekThumbnails));
+        assert!(narrow.supports(ParityFeature::ContinueWatching));
+        assert!(!narrow.supports(ParityFeature::ToneMapping));
+        assert!(!narrow.supports(ParityFeature::Hdr));
+    }
+
+    #[test]
     fn staged_rollout_is_temporary_not_an_exemption() {
         let report = review_report()
             .set(
-                ContractFeature::Extension(EngineCapability::SeekThumbnails),
+                ContractFeature::Parity(ParityFeature::SeekThumbnails),
                 CapabilityStatus::Unavailable {
                     reason: UnavailabilityReason::StagedRollout,
                 },
             )
             .report();
         assert_eq!(report.validate(), Ok(()));
-        assert!(!report.supports(ContractFeature::Extension(EngineCapability::SeekThumbnails)));
+        assert!(!report.supports(ContractFeature::Parity(ParityFeature::SeekThumbnails)));
         assert_eq!(
-            report.unavailable_reason(ContractFeature::Extension(EngineCapability::SeekThumbnails)),
+            report.unavailable_reason(ContractFeature::Parity(ParityFeature::SeekThumbnails)),
             Some(UnavailabilityReason::StagedRollout)
         );
     }
@@ -1354,7 +1512,7 @@ mod tests {
     fn non_exempt_features_cannot_cite_an_owner_exemption() {
         let report = review_report()
             .set(
-                ContractFeature::Extension(EngineCapability::DanmakuOverlay),
+                ContractFeature::Parity(ParityFeature::Danmaku),
                 CapabilityStatus::Unavailable {
                     reason: UnavailabilityReason::OwnerApprovedExemption(
                         OwnerExemption::MpvGlslFilterGraph,
@@ -1365,7 +1523,7 @@ mod tests {
         assert_eq!(
             report.validate(),
             Err(CapabilityContractError::ExemptionNotAllowed {
-                feature: ContractFeature::Extension(EngineCapability::DanmakuOverlay),
+                feature: ContractFeature::Parity(ParityFeature::Danmaku),
                 reason: OwnerExemption::MpvGlslFilterGraph,
             })
         );
@@ -1457,13 +1615,11 @@ mod tests {
             DegradePolicy::NoOpWarnOnce
         );
         assert_eq!(
-            degrade_policy_for_feature(ContractFeature::Extension(
-                EngineCapability::SeekThumbnails
-            )),
+            degrade_policy_for_feature(ContractFeature::Parity(ParityFeature::SeekThumbnails)),
             DegradePolicy::CapabilityGatedDisable
         );
         assert_eq!(
-            degrade_policy_for_feature(ContractFeature::Extension(EngineCapability::Bookmarks)),
+            degrade_policy_for_feature(ContractFeature::Parity(ParityFeature::Bookmarks)),
             DegradePolicy::CapabilityGatedDisable
         );
         assert_eq!(
@@ -1712,7 +1868,7 @@ mod tests {
     #[test]
     fn contract_errors_describe_the_failure() {
         let error = CapabilityContractError::ExemptionNotAllowed {
-            feature: ContractFeature::Extension(EngineCapability::Bookmarks),
+            feature: ContractFeature::Parity(ParityFeature::Bookmarks),
             reason: OwnerExemption::YtdlpCli,
         };
         assert!(error.to_string().contains("bookmarks"));
