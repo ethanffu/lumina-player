@@ -5,5 +5,11 @@
 //! `#[cfg(target_os = "windows")]` in `crates/lumina-platform/src/lib.rs`
 //! and re-exports the IPC entry points from `crates/lumina-platform/src/ipc.rs`.
 
+pub mod always_on_top;
+pub mod always_on_top_logic;
+pub mod inhibit;
+pub mod inhibit_logic;
 pub mod ipc;
 pub mod ipc_logic;
+pub mod power;
+pub mod power_logic;
