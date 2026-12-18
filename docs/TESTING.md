@@ -12,6 +12,11 @@ The Linux P1 automated and manual acceptance checklist is in
 manual checklists are owned by `docs/ANDROID.md`, `docs/IOS.md`, `docs/WINDOWS.md`, `docs/MACOS.md`
 and `ohos/README.md`.
 
+The living cross-platform verification register is
+[`docs/VERIFICATION.md`](VERIFICATION.md). It tracks VERIFIED / PARTIAL / UNVERIFIED status,
+verification method, evidence and last verified commit/date per platform and feature group; update
+requests go through Helm to Beacon-owned PRs rather than platform-local edits.
+
 `.github/workflows/ci.yml` installs `rustfmt` + `clippy` and runs formatting, Clippy,
 desktop-entry and AppStream validation, release-version parity and the workspace tests on Ubuntu
 24.04 for pushes to `main` and pull requests (45-minute job timeout, read-only `contents: read`
