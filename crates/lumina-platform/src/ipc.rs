@@ -10,9 +10,12 @@
 //! [`IpcRequest`] to a handler (the app injects `PlatformCommand::OpenPaths`
 //! into the UI loop). Secondary invocations connect, forward their paths and
 //! exit immediately, so opening a video from a file manager reuses the
-//! existing window. Platforms with a native transport wire it into this module;
-//! HarmonyOS NEXT deliberately uses the no-integration stub because Unix
-//! domain socket behavior in the HAP sandbox is unverified.
+//! existing window. On Windows the transport is the named-pipe implementation
+//! in `crate::windows::ipc`, re-exported here; Unix targets use the socket
+//! transport below. HarmonyOS NEXT deliberately uses the no-integration stub
+//! because Unix domain socket behavior in the HAP sandbox is unverified, and
+//! remaining non-Unix targets compile with protocol types and stubs until
+//! their native transport is wired in.
 
 #[cfg(all(unix, not(target_env = "ohos")))]
 use std::ffi::OsString;
@@ -676,7 +679,7 @@ mod protocol_tests {
     }
 }
 
-#[cfg(not(all(unix, not(target_env = "ohos"))))]
+#[cfg(not(any(all(unix, not(target_env = "ohos")), target_os = "windows")))]
 mod stub {
     use super::{IpcError, IpcRequest};
 
@@ -721,8 +724,11 @@ mod stub {
     }
 }
 
-#[cfg(not(all(unix, not(target_env = "ohos"))))]
+#[cfg(not(any(all(unix, not(target_env = "ohos")), target_os = "windows")))]
 pub use stub::{IpcServer, is_running, send_request};
+
+#[cfg(target_os = "windows")]
+pub use crate::windows::ipc::{IpcServer, is_running, send_request};
 
 #[cfg(all(test, unix, not(target_env = "ohos")))]
 mod tests {
