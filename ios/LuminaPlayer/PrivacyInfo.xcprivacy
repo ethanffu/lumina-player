@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Lumina Player privacy manifest (P0 skeleton).
+
+  NSPrivacyTracking is false and no data is collected by the P0 shell.
+  The required-reason API inventory under NSPrivacyAccessedAPITypes is left
+  empty here; the concrete inventory (for example FileTimestamp, UserDefaults,
+  DiskSpace, SystemBootTime from Swift/Rust crates such as rusqlite/lofty/
+  tempfile) must be completed and verified against the real app binary in C5
+  before App Store submission.
+-->
+<plist version="1.0">
+<dict>
+    <key>NSPrivacyTracking</key>
+    <false/>
+    <key>NSPrivacyTrackingDomains</key>
+    <array/>
+    <key>NSPrivacyCollectedDataTypes</key>
+    <array/>
+    <key>NSPrivacyAccessedAPITypes</key>
+    <array/>
+</dict>
+</plist>
