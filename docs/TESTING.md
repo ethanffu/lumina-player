@@ -8,7 +8,9 @@ cargo build --release --locked
 ```
 
 The Linux P1 automated and manual acceptance checklist is in
-[`docs/LINUX_P1_ACCEPTANCE.md`](LINUX_P1_ACCEPTANCE.md).
+[`docs/LINUX_P1_ACCEPTANCE.md`](LINUX_P1_ACCEPTANCE.md). Per-platform verification ceilings and
+manual checklists are owned by `docs/ANDROID.md`, `docs/IOS.md`, `docs/WINDOWS.md`, `docs/MACOS.md`
+and `ohos/README.md`.
 
 `.github/workflows/ci.yml` installs `rustfmt` + `clippy` and runs formatting, Clippy,
 desktop-entry and AppStream validation, release-version parity and the workspace tests on Ubuntu
@@ -20,17 +22,27 @@ no secrets/signing/artifact upload) that installs only `build-essential` and `pk
 `cargo check --locked --all-targets -p lumina-backend-android -p lumina-android-bridge`,
 targeted `cargo clippy -p lumina-backend-android -p lumina-android-bridge --all-targets --locked -- -D warnings`
 and `cargo test -p lumina-backend-android -p lumina-android-bridge --locked` (the bridge cdylib
-has `test = false`, so its compile/Clippy coverage comes from the check/Clippy steps). The existing
-`msrv` workspace check on Rust 1.100 also covers both Android crates because they are workspace
-members. A separate `Android Gradle build check` (`android-build`) job on Ubuntu 24.04
-(45-minute job timeout, inherited read-only `contents: read` permissions and concurrency
-cancellation, no secrets/signing/artifact upload, no NDK/emulator/Rust bridge build) sets up
-Temurin JDK 17, the Android SDK packages `platform-tools`, `platforms;android-35` and
-`build-tools;35.0.0`, and Gradle 8.13 (so the `gradle` command is available without the
-gitignored wrapper JAR), then runs `gradle test lint assembleDebug --no-daemon --stacktrace` in
-`android/` (30-minute step timeout). CI verifies the Gradle/Compose Kotlin shell's unit tests,
-lint and unsigned debug APK build; the APK is not uploaded, no signing configuration is used, and
-Android device/JNI/Media3 runtime behavior remains **UNVERIFIED**.
+has `test = false`, so its compile/Clippy coverage comes from the check/Clippy steps). This job is
+host Linux coverage for the Android Rust crates only: it does not cross-compile to an Android
+target, run `cargo-ndk`/NDK, load the JNI `.so` or execute on a device. The existing `msrv`
+workspace check on Rust 1.100 also covers both Android crates because they are workspace members.
+
+A separate `Android Gradle build check` (`android-build`) job on Ubuntu 24.04 (45-minute job
+timeout, inherited read-only `contents: read` permissions and concurrency cancellation, no
+secrets/signing/artifact upload, no NDK/emulator/Rust bridge build) sets up Temurin JDK 17, the
+Android SDK packages `platform-tools`, `platforms;android-35` and `build-tools;35.0.0`, and
+Gradle 8.13 (so the `gradle` command is available without the gitignored wrapper JAR), then runs
+`gradle test lint assembleDebug --no-daemon --stacktrace` in `android/` (30-minute step timeout).
+CI verifies the Compose/Kotlin shell's debug and release JVM unit tests, Android lint and unsigned
+debug APK assembly only; the APK is not uploaded, no signing configuration is used, the Rust JNI
+bridge is not built or packaged, and Android device/JNI-on-device/SAF/Media3/MediaSession runtime
+behavior remains **UNVERIFIED**.
+
+> **Maven Central HTTP 429 note (`android-build`):** if the job fails while downloading
+> dependencies with HTTP 429 Too Many Requests (for example the transient `jsr305` POM fetch
+> observed on PR #93 attempt 1), rerun the job once. This is an external transient rate limit,
+> not an `android/` project failure; the plain rerun passed.
+
 `.github/workflows/cross-platform.yml` runs `Cross-platform compile` with read-only permissions
 and concurrency cancellation. Current `main` has:
 
@@ -48,10 +60,13 @@ and concurrency cancellation. Current `main` has:
   and `cargo test -p lumina-backend-ios -p lumina-ios-bridge --locked`, then an unsigned
   `xcodebuild -project ios/LuminaPlayer.xcodeproj -scheme LuminaPlayer -configuration Debug -sdk
   iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build`
-  step (20-minute timeout). The existing `msrv` workspace check on Rust 1.100 also covers both
-  iOS crates because they are workspace members. CI verifies these host checks and the unsigned
-  simulator build only; simulator tests/runtime, device/AVFoundation behavior and signing remain
-  **UNVERIFIED**.
+  step (20-minute timeout) that compiles and links the SwiftUI app and the Rust static library
+  built by the Xcode pre-build script for the simulator target. The existing `msrv` workspace
+  check on Rust 1.100 also covers both iOS crates because they are workspace members. CI verifies
+  these host Rust checks (fmt, Clippy, tests) and the unsigned simulator build only; it does not
+  execute Swift/XCTest tests, launch the simulator app, validate AVFoundation playback/track
+  selection/full-screen or simulator/device runtime, cross-compile the Rust bridge for iOS
+  devices, assemble the xcframework, or sign/upload test builds. These remain **UNVERIFIED**.
 
 Metal/GPU/GUI coverage on macOS, iOS simulator/device runtime and Windows runtime/device
 validation remain manual/unverified.
@@ -59,14 +74,59 @@ validation remain manual/unverified.
 Huawei CLT 5.1.0.840 from `repo.huaweicloud.com` (SHA256-verified; extracted tool tree cached by
 version and SHA), with no secrets or signing. The `OHOS compile check` job loops
 `cargo check --locked --target aarch64-unknown-linux-ohos -p <crate>` over an extensible `CRATES`
-list currently set to `lumina-core lumina-backend-ohos lumina-ohos-bridge`. The
+list currently set to `lumina-core lumina-backend-ohos lumina-ohos-bridge`; host Rust tests for
+these crates run in the main workspace test job, not in `ohos.yml`. The
 `OHOS ArkTS/HAP unsigned build` job builds `liblumina_ohos_bridge.so` with
 `cargo build --locked -p lumina-ohos-bridge --target aarch64-unknown-linux-ohos --release`,
 copies it into `ohos/entry/libs/arm64-v8a/`, runs `ohpm install --all` and
 `hvigorw assembleHap --mode module -p product=default -p buildMode=debug --no-daemon` in `ohos/`,
 and verifies the unsigned `entry-default-unsigned.hap` contains the bridge library, `module.json`,
-`resources.index`, `ets/modules.abc` and resources via `unzip -l`. The job does not sign, upload
-artifacts or release, and on-device execution remains unverified.
+`resources.index`, `ets/modules.abc` and resources via `unzip -l`. The job compiles and packages
+only: it does not install or launch the HAP on a device/emulator, load/call the NAPI module, or
+validate AVPlayer local/network URL playback, track selection, Preferences persistence,
+`zh_CN`/dark resource selection, `default`/`tablet`/`2in1` form-factor behavior,
+AVSession/background audio, signing, artifact upload or release. All on-device OHOS runtime
+behavior remains **UNVERIFIED**.
+
+### W2/P1 mobile CI coverage and unverified boundaries
+
+W2/P1 mobile code is merged on `main` at this baseline (Android #102 merge `607ed2f`, iOS #101
+merge `5d6afa1`, HarmonyOS #97 merge `3d3694f`), but CI verifies only the boundaries below; no
+on-device runtime behavior is device-verified.
+
+- **Android:** `android-check` verifies host fmt/check/Clippy/tests for
+  `lumina-backend-android`/`lumina-android-bridge` (no Android target/NDK/`cargo-ndk` cross-build;
+  the bridge is `test = false`, so its coverage is compile/Clippy only); `android-build` verifies
+  Gradle JVM unit tests (debug and release), lint and unsigned debug APK assembly from
+  `android/**`. CI does not load or execute the JNI `.so`, build/package the Rust bridge, run an
+  emulator/device, or validate SAF/local/URL/Media3 playback, track discovery/selection,
+  queue/settings persistence, fullscreen/orientation, MediaSessionService foreground/notification
+  controls, Rust cross-compile/16KB packaging, signing or store distribution: all remain
+  **UNVERIFIED** on device.
+- **iOS/iPadOS:** `ios-simulator` verifies host Rust fmt/Clippy/tests for
+  `lumina-backend-ios`/`lumina-ios-bridge`, then an unsigned iOS Simulator `xcodebuild`
+  compile/link of the SwiftUI app and Rust static library (via the Xcode pre-build script). CI
+  does not execute Swift/XCTest tests, launch the app, validate AVFoundation local/URL/HLS
+  playback, embedded track selection, full-screen playback or C-ABI bridge calls on
+  simulator/device, cross-compile the Rust bridge for iOS devices, assemble the xcframework, or
+  sign/upload for TestFlight/App Store: all remain **UNVERIFIED**.
+- **HarmonyOS:** `ohos.yml` verifies `aarch64-unknown-linux-ohos` Rust `cargo check` for
+  `lumina-core`/`lumina-backend-ohos`/`lumina-ohos-bridge`, builds the NAPI bridge `.so`, and
+  packages/verifies the unsigned debug HAP (`ohpm install --all` + `hvigorw assembleHap`, including
+  the bridge library, `module.json`, `resources.index`, `ets/modules.abc` and resources). CI does
+  not install/launch the HAP, execute NAPI calls, validate AVPlayer local/network URL playback,
+  track selection, Preferences persistence, `zh_CN`/dark resource selection,
+  `default`/`tablet`/`2in1` form-factor behavior, AVSession/background audio, signing, artifact
+  upload or release: all remain **UNVERIFIED** on device.
+- **W3/P2:** no mobile P2 runtime features are marked `Done` on `main` at this baseline; mobile P2
+  cells are `Planned`/`Partial` in `docs/PARITY.md` and are not validated by device CI (Android's
+  basic Media3 session/notification skeleton and iOS's declared background-audio mode are
+  CI-compiled/declared only, while Now Playing and OHOS AVSession are absent).
+
+Host Rust unit/contract tests for Android, iOS, OHOS and shared crates do run on the Linux
+workspace CI and are listed under the crate coverage bullets below; they exercise contract JSON,
+capability projection, host op/event sequencing and state logic, not device/OS framework runtime.
+
 `.github/workflows/release-linux.yml` runs the same formatting and Clippy gates before building
 release artifacts when triggered by a `v*` tag or manual dispatch.
 `.github/workflows/quality.yml` runs cargo-deny (advisories, bans, sources; `deny.toml`) on

@@ -1,6 +1,6 @@
 # Cross-platform parity matrix (v1)
 
-Status baseline: main `f82da5aa7b37046252701a13af68182929c2d8a3` (2026-12-18).
+Status baseline: main `61864beb68f81a578fad9cfc1e182e5de67424bf` (2026-12-18).
 
 This is the v1 reference for platform feature parity. It records what is actually on `main` at
 the baseline commit, not planned intent. Statuses are deliberately conservative: CI compile or
@@ -94,26 +94,27 @@ code is present and CI-compiled, not device-verified. macOS cells marked **Parti
 missing or deferred platform pieces (for example menu bar, notifications, SDR-only v1 video
 baseline, packaging skeleton).
 
-HarmonyOS phone/tablet code on `main` is the API 18 skeleton: `ohos/**` ArkTS shell plus
-`crates/lumina-backend-ohos` and `crates/lumina-ohos-bridge` (`napi-ohos`). `ohos.yml` compiles
-those three crates for `aarch64-unknown-linux-ohos` and builds an unsigned ArkTS/HAP (`ohpm
-install --all` + `hvigorw assembleHap`, verifying the packaged bridge `.so` and module resources);
-signing, artifact upload and device/NAPI/AVPlayer runtime behavior remain unverified. `ohos/` and
-`lumina-backend-ohos` do not support network playback, track/subtitle selection, AVSession,
-library UI or background playback. Android has the P0 skeleton on `main`: the `android/**`
-Gradle/Compose Kotlin shell plus `crates/lumina-backend-android` and `crates/lumina-android-bridge`.
-`ci.yml`'s `android-check` job runs host format, locked check, Clippy and tests for the two Android
-Rust crates, and `android-build` runs `gradle test lint assembleDebug` in `android/` with JDK 17,
-Android SDK 35/build-tools 35.0.0 and Gradle 8.13 to build an unsigned debug APK (read-only, no
-signing/secrets/artifact upload, no NDK/emulator/Rust bridge build); Android device/JNI/Media3
-runtime behavior remains unverified. iOS has the P0 skeleton on
-`main`: `ios/**` (universal Xcode app project plus local Swift Package `LuminaCoreKit`) and the
-`lumina-backend-ios`/`lumina-ios-bridge` workspace crates. `cross-platform.yml`'s `ios-simulator`
-job runs host format, locked Clippy and tests for the two iOS Rust crates and builds the app
-unsigned for the iOS Simulator (`xcodebuild ... CODE_SIGNING_ALLOWED=NO build`, no
-secrets/signing/artifact upload); simulator tests, simulator/device runtime, AVFoundation behavior
-and signing remain unverified. HarmonyOS PC has no platform directory or workspace crates on the
-baseline commit; `crates/lumina-platform-ohos` is not present on `main`.
+W2/P1 basic playback loops have landed on `main` for all three mobile platforms, with CI coverage
+limited to compile/test/build/package boundaries (detailed in `docs/TESTING.md`). Android (#102
+merge `607ed2f`) adds the `android/**` Compose player UI, Media3 host, SAF/local and direct HTTP(S)
+URL entry, transport/track/queue/settings/fullscreen handling and expanded JNI bridge contract;
+`android-check` verifies host Rust checks/tests for `lumina-backend-android`/`lumina-android-bridge`,
+and `android-build` verifies Gradle JVM unit tests, lint and unsigned debug APK assembly (no NDK,
+emulator, signing, artifact upload or Rust bridge build). Android device/JNI/SAF/Media3/
+MediaSession runtime remains unverified. iOS/iPadOS (#101 merge `5d6afa1`) adds the SwiftUI
+player/library/settings UI, `AVPlayerHost`, embedded track selection, full-screen playback and
+C-ABI client; `ios-simulator` verifies host Rust fmt/Clippy/tests plus an unsigned simulator
+`xcodebuild` compile/link (including the Rust static-library build phase), while simulator/device
+runtime, Swift XCTest execution, device cross-compile/xcframework, AVFoundation behavior and
+signing remain unverified. HarmonyOS phone/tablet (#97 merge `3d3694f`) adds URL/local sources with
+`ohos.permission.INTERNET`, queue management, transport, capability-gated embedded track
+selection, Preferences settings persistence, adaptive/fullscreen/orientation layout and
+base/dark/`zh_CN` resources; `ohos.yml` compiles the Rust crates for `aarch64-unknown-linux-ohos`,
+builds the NAPI bridge and packages/verifies an unsigned HAP (including `default`/`tablet`/`2in1`
+device types), while device/NAPI/AVPlayer/network/Preferences/multi-form runtime, AVSession and
+signing remain unverified. HarmonyOS PC (2-in-1) has no separate platform directory or workspace
+crates on `main` (`crates/lumina-platform-ohos` is not present); the shared `ohos/**` adaptive
+shell declares `2in1`, packages the same P1 code in the unsigned HAP, and remains device-unverified.
 
 ## Feature matrix
 
@@ -121,46 +122,77 @@ baseline commit; `crates/lumina-platform-ohos` is not present on `main`.
 
 | Feature group | Linux | Windows | macOS | Android (phone/tablet) | iOS/iPadOS | HarmonyOS phone/tablet | HarmonyOS PC (2-in-1) |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| Compile in CI / unsigned app artifact | Done | Partial | Partial | Partial | Partial | Partial | In progress |
-| Shared core tests pass | Done | Partial | Partial | Partial | Partial | Partial | Planned |
+| Compile in CI / unsigned app artifact | Done | Partial | Partial | Partial | Partial | Partial | Partial |
+| Shared core tests pass | Done | Partial | Partial | Partial | Partial | Partial | Partial |
 
 Notes: Linux CI builds and attaches unsigned `.deb`/`.rpm`/`.AppImage` artifacts in
 `release-linux.yml`. Windows/macOS have compile checks (macOS also headless tests) and unsigned
-packaging skeletons, but no CI artifact build. OHOS builds an unsigned HAP in CI in `ohos.yml`
-(no signing or artifact upload) from the shell documented in `ohos/README.md`; on-device behavior
-remains unverified. Android's `Partial` P0 cells reflect host CI checks for the two Android Rust
-crates (`android-check` in `ci.yml`) plus the `android-build` job's Gradle unit-test, lint and
-`assembleDebug` run producing an unsigned debug APK that is not uploaded or signed; Android
-device/JNI/Media3 runtime remains unverified. `crates/lumina-mobile-core` is a root workspace
-member on this baseline and supplies the extracted media frame/thumbnail/probe contracts plus
-host/session skeleton re-exported by `lumina-backend-mpv`, without changing platform runtime status.
-Windows `windows-test` runs `lumina-platform` tests only, and macOS CI runs `lumina-platform` and
-`lumina-backend-mpv` tests; shared `lumina-core`/`lumina-ui` tests run on Linux CI. iOS's
-`Partial` P0 cells reflect host CI format/Clippy/tests for the two iOS Rust crates plus an
-unsigned simulator `xcodebuild` build (`ios-simulator` in `cross-platform.yml`); simulator
-tests/runtime, device/AVFoundation behavior and signing remain unverified, and the P0 app links
-only the local `LuminaCoreKit` package (not yet the Rust xcframework).
+packaging skeletons, but no CI artifact build. OHOS phone/tablet and the shared `2in1` device
+declaration build an unsigned HAP in CI in `ohos.yml` (no signing or artifact upload) from the
+shell documented in `ohos/README.md`; the W2/P1 loop (#97) is packaged into that HAP, but
+on-device/NAPI/AVPlayer runtime remains unverified. No separate HarmonyOS PC platform directory or
+`crates/lumina-platform-ohos` exists on `main`, so the HarmonyOS PC P0 cells are `Partial` from the
+shared shell only and multi-form device behavior remains unverified. Android's `Partial` P0 cells
+reflect host CI checks for the two Android Rust crates (`android-check` in `ci.yml`) plus the
+`android-build` job's Gradle unit-test, lint and `assembleDebug` run producing an unsigned debug
+APK that is not uploaded or signed; the W2/P1 Compose/Media3 loop (#102) is CI-compiled/tested but
+Android device/JNI/SAF/Media3 runtime remains unverified. `crates/lumina-mobile-core` is a root
+workspace member on this baseline and supplies the extracted media frame/thumbnail/probe contracts
+plus host/session skeleton re-exported by `lumina-backend-mpv`, without changing platform runtime
+status. Windows `windows-test` runs `lumina-platform` tests only, and macOS CI runs
+`lumina-platform` and `lumina-backend-mpv` tests; shared `lumina-core`/`lumina-ui` tests run on
+Linux CI. iOS's `Partial` P0 cells reflect host CI format/Clippy/tests for the two iOS Rust crates
+plus an unsigned simulator `xcodebuild` build (`ios-simulator` in `cross-platform.yml`);
+simulator/device runtime, AVFoundation behavior and signing remain unverified, and the W2/P1
+SwiftUI/AVPlayer app (#101) links the Rust static library through its simulator build phase (no
+device cross-compile/xcframework or Swift XCTest execution in CI).
 
 ### P1 — Basic playback
 
 | Feature group | Linux | Windows | macOS | Android (phone/tablet) | iOS/iPadOS | HarmonyOS phone/tablet | HarmonyOS PC (2-in-1) |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| Local playback (picker/URI) | Done | Unverified | Unverified | Planned | Planned | Unverified | Planned |
-| Network URL playback (direct HTTP/HTTPS/HLS) | Done | Unverified | Unverified | Planned | Planned | Planned | Planned |
-| Transport: play/pause/seek/volume/speed | Done | Unverified | Unverified | Planned | Planned | Unverified | Planned |
-| Audio/subtitle track switch | Done | Unverified | Unverified | Planned | Planned | Planned | Planned |
-| Settings persistence | Done | Unverified | Unverified | Planned | Planned | Partial | Planned |
-| Basic playlist/queue | Done | Unverified | Unverified | Planned | Planned | Partial | Planned |
-| Fullscreen / rotation / window | Done | Unverified | Unverified | Planned | Planned | Planned | Planned |
+| Local playback (picker/URI) | Done | Unverified | Unverified | Unverified | Unverified | Unverified | Unverified |
+| Network URL playback (direct HTTP/HTTPS/HLS) | Done | Unverified | Unverified | Partial | Unverified | Unverified | Unverified |
+| Transport: play/pause/seek/volume/speed | Done | Unverified | Unverified | Unverified | Unverified | Unverified | Unverified |
+| Audio/subtitle track switch | Done | Unverified | Unverified | Unverified | Unverified | Unverified | Unverified |
+| Settings persistence | Done | Unverified | Unverified | Unverified | Unverified | Unverified | Unverified |
+| Basic playlist/queue | Done | Unverified | Unverified | Unverified | Unverified | Unverified | Unverified |
+| Fullscreen / rotation / window | Done | Unverified | Unverified | Unverified | Unverified | Unverified | Unverified |
 
-Notes: the HarmonyOS skeleton opens a picked local file copied into the app sandbox, loads it via
-`AVPlayer`, and exposes play/pause/stop/seek/volume/mute/speed (with a subset of AVPlayer speeds);
-`AvPlayerCapabilities::ohos_v1()` reports network, track selection, external subtitle, screenshot
-and A-B loop as unsupported. The bridge initializes config/data in injected sandbox directories
-and projects the shared core queue into snapshots, but the shell has no settings editor or
-playlist management UI. The OHOS shell declares no `INTERNET` permission, so network playback is
-planned. Android/iOS direct network playback is subject to platform capabilities and still
-required for P1, including without yt-dlp.
+Notes: Linux remains the P1 reference; its automated/headless acceptance coverage and manual
+desktop checklist are in `docs/LINUX_P1_ACCEPTANCE.md` (manual Wayland/X11 checks were not executed
+in the headless environment). Windows and macOS keep their existing `Unverified` cells:
+`docs/WINDOWS.md` and `docs/MACOS.md` own their P1 readiness/checklists, with shared code compiled
+in CI and macOS headless SW tests/Windows pure-logic suites covering code paths only; interactive
+GUI/device/media-key/hardware-decode behavior remains unverified.
+
+Android W2/P1 (#102 merge `607ed2f`) adds the `android/**` Compose player UI, SAF local picker,
+direct HTTP(S) URL dialog, Media3 host, transport/queue/settings/fullscreen-orientation handling
+and expanded JNI bridge contract. `android-check` verifies host Rust checks/tests and
+`android-build` verifies Gradle JVM unit tests, lint and unsigned debug APK assembly; all Android
+`Unverified` cells are implemented and CI-compiled/tested only. Network URL playback is `Partial`
+because only direct HTTP(S) is wired (no HLS module, custom headers, yt-dlp or DRM); device/JNI/
+SAF/Media3 runtime and Rust cross-compile remain **UNVERIFIED**.
+
+iOS/iPadOS W2/P1 (#101 merge `5d6afa1`) adds the SwiftUI player/library/settings/full-screen UI,
+`AVPlayerHost` local/direct HTTP(S)/HLS playback and embedded audio/subtitle selection, and the
+C-ABI client; `ios-simulator` verifies host Rust fmt/Clippy/tests plus an unsigned simulator
+`xcodebuild` compile/link (including the Rust static-library build phase). All iOS P1 cells are
+`Unverified`: simulator/device AVFoundation runtime, Swift XCTest execution, C-ABI runtime, device
+cross-compile/xcframework assembly and signing are unverified; external subtitle overlay, chapters,
+screenshots and transforms remain degraded placeholders deferred to C4.
+
+HarmonyOS phone/tablet W2/P1 (#97 merge `3d3694f`) adds URL/local sources (with
+`ohos.permission.INTERNET`), queue management, transport, capability-gated embedded track
+selection, Preferences settings persistence, fullscreen/orientation/adaptive layout and
+base/dark/`zh_CN` resources. `ohos.yml` compiles the Rust crates for the OHOS target, builds the
+NAPI bridge and packages/verifies an unsigned HAP, so all P1 cells are `Unverified`; on-device
+AVPlayer/NAPI/network/track-switch/Preferences/multi-form and HTTP(S)/HLS runtime remain
+**UNVERIFIED**, and external subtitles/screenshots/A-B loop remain unsupported. HarmonyOS PC
+(2-in-1) has no separate platform directory or `crates/lumina-platform-ohos`; the shared
+`ohos/**` shell declares `default`/`tablet`/`2in1` device types with a 720vp adaptive layout and
+fullscreen/split/floating window modes, so the same P1 loop is packaged for `2in1` and marked
+`Unverified` (no PC form-factor device validation).
 
 ### P2 — Core experience
 
@@ -169,17 +201,40 @@ required for P1, including without yt-dlp.
 | Subtitle discovery + basic styling | Done | Unverified | Unverified | Planned | Planned | Planned | Planned |
 | Media library (scan/grid/resume) | Done | Unverified | Unverified | Planned | Planned | Planned | Planned |
 | History / playlists / favorites / search | Done | Unverified | Unverified | Planned | Planned | Planned | Planned |
-| Themes / locale | Done | Unverified | Unverified | Planned | Planned | Partial | Planned |
-| Background audio / mini player | Done | Unverified | Unverified | Planned | Planned | Planned | Planned |
-| System media session / integration | Done | Unverified | Partial | Planned | Planned | Planned | Planned |
+| Themes / locale | Done | Unverified | Unverified | Planned | Planned | Partial | Partial |
+| Background audio / mini player | Done | Unverified | Unverified | Partial | Partial | Planned | Planned |
+| System media session / integration | Done | Unverified | Partial | Partial | Planned | Planned | Planned |
 | Keyboard / pointer shortcuts | Done | Unverified | Unverified | Planned | Planned | Planned | Planned |
 
-Notes: Windows has SMTC, tray, notifications, named-pipe IPC, idle inhibit, power and
-always-on-top modules merged and wired, plus hosted pure-logic/Windows platform tests, but no
-device validation. macOS has Now Playing/media keys, idle inhibition, always-on-top, Apple Event
-file-open and Unix-socket IPC merged; menu bar (`NSStatusItem`) is planned, notifications are a
-deferred no-op and native power actions are non-Linux stubs. The HarmonyOS shell has English-only
-resource strings and no shared UI/locale/theme layer, AVSession, background audio or library UI.
+Notes: Linux P2 cells stay `Done` from workspace/headless coverage with interactive GUI/compositor
+checks remaining manual. Windows has SMTC, tray, notifications, named-pipe IPC, idle inhibit,
+power and always-on-top modules merged and wired, plus hosted pure-logic/Windows platform tests,
+but no device validation. macOS has Now Playing/media keys, idle inhibition, always-on-top, Apple
+Event file-open and Unix-socket IPC merged; menu bar (`NSStatusItem`) is planned, notifications
+are a deferred no-op and native power actions are non-Linux stubs, so System media
+session/integration stays `Partial`.
+
+Mobile P2 on this baseline: Android has no external subtitle discovery or basic styling (P1 only
+embeds audio/text track selection), no library scan/grid/resume UI, no history/saved-playlist/
+favorites/search UI, fixed dark Material3 colors and English-only `strings.xml` (no theme/locale
+switching), no mini player/PiP and no keyboard/pointer shortcuts. Its basic Media3
+`MediaSessionService` skeleton (shared ExoPlayer, notification/foreground-service permissions,
+service started when playing) is CI-compiled, so `Background audio / mini player` and `System
+media session / integration` are `Partial`, but foreground/notification/system-control/background
+runtime is **UNVERIFIED** on device. iOS P1 has `AVPlayerHost` and embedded track selection only:
+no external subtitle overlay/discovery/styling, no library scan/grid/resume UI, no
+history/favorites/search UI, English-only strings and no theme/locale switching, and no
+keyboard/pointer shortcuts. `Info.plist` declares the background-audio mode and the contract
+flags `supports_background_audio`/`supports_picture_in_picture` are true, so `Background audio /
+mini player` is `Partial`, but AVAudioSession background behavior, PiP/mini player and device
+runtime are unverified; `System media session / integration` is `Planned` because Now Playing/
+remote-command integration is not wired in the iOS app (the "Now Playing" label is only the
+in-app player tab). HarmonyOS phone/tablet and 2-in-1 have base English plus `zh_CN` strings and
+light/dark color resources from #97, so `Themes / locale` is `Partial` (system resource selection
+only, no in-app locale/theme switch or shared `lumina-ui` i18n reconciliation), but AVSession,
+background audio/audio focus, mini player, library/history/favorites/search UI, external subtitle
+discovery/styling and keyboard/pointer shortcuts remain `Planned`; the shell is foreground-only
+with only `ohos.permission.INTERNET`, and all resource/runtime behavior is device-**UNVERIFIED**.
 Desktop-only integrations map to mobile equivalents rather than requiring literal parity (see
 Mobile exemptions).
 
@@ -265,21 +320,23 @@ exemptions):
 
 Existing on the baseline commit:
 
-- `lumina-core` exposes `HwDecCapabilities` and `PlaybackBackend::hwdec_capabilities()`;
-  `MpvBackend` reports target-appropriate modes, and the controller, persisted config
-  normalization, settings and menus resolve/filter modes against reported capabilities.
-- The OHOS skeleton has crate-local `AvPlayerCapabilities`/`AvPlayerBackend::capabilities()` with
-  conservative v1 flags, and degrades or rejects unsupported commands with warnings/errors.
-
-In progress (W1, Compass Item 101 / T2): the shared capability model adds
-`PlaybackCapabilities` and `BackendFeature` with `PlaybackBackend::capabilities()`. Existing mpv
-backends get a conservative default/full-capability result so compatibility is preserved, and the
-existing `HwDecCapabilities`/`hwdec_capabilities()` contract is extended alongside it. These
-symbols are not on the baseline commit yet and are marked **In progress** in this v1 document.
+- `lumina-core` exposes `HwDecCapabilities`, `PlaybackBackend::hwdec_capabilities()`,
+  `PlaybackCapabilities`, `BackendFeature` and `PlaybackBackend::capabilities()`; `MpvBackend`
+  reports target-appropriate hwdec modes, the controller, persisted config normalization, settings
+  and menus resolve/filter modes against reported capabilities, and mpv backends keep a
+  conservative/full-capability result so compatibility is preserved.
+- `lumina-mobile-core` provides the shared `UiCapabilitySnapshot` contract; Android and OHOS
+  expose additive `uiCapabilities` JSON alongside `playbackCapabilities`, while iOS exposes
+  `playbackCapabilities` only (optional `uiCapabilities` is a follow-up).
+- The Android `ExoPlayerCapabilities`, iOS `IosCapabilities` and HarmonyOS `AvPlayerCapabilities`/
+  `AvPlayerBackend::capabilities()` project narrow shared `PlaybackCapabilities` instead of
+  `desktop_full`; the HarmonyOS backend retains conservative v1 flags and degrades or rejects
+  unsupported commands with warnings/errors.
 
 Backends (mpv, Android Media3, iOS AVPlayer, HarmonyOS AVPlayer) declare supported features.
 The controller and UI consult `PlaybackBackend::capabilities()` to disable, hide or explain
-unsupported actions with graceful OSD/empty states instead of hardcoding platform names.
+unsupported actions with graceful OSD/empty states instead of hardcoding platform names; the
+shared UI capability-gating work is on `main` (PR #99).
 
 FFI/contract ownership: the mobile FFI contract surface is owned by Keel in mobile-only crates
 (UniFFI single-source proposal for Swift/Kotlin; HarmonyOS keeps `napi-ohos` through
