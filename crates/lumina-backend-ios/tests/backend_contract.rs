@@ -3,12 +3,13 @@ use std::sync::Arc;
 
 use crossbeam_channel::{Receiver, TryRecvError};
 use lumina_backend_ios::{IosBackend, IosEvent, IosEventKind, IosOpKind, IosState, ViewportSize};
+use lumina_core::backend::{MAX_SPEED, MIN_SPEED};
 use lumina_core::{
-    AudioChannelMix, AudioEqualizer, AudioNormalization, Config, ControllerEvent, CoreError,
-    DeinterlaceMode, EofReason, GaplessAudioMode, HwDecMode, LibraryDb, MediaSource, NetworkConfig,
-    PlaybackBackend, PlaybackCommand, PlaybackController, PlaybackEvent, PlaybackStatus,
-    ReplayGainMode, ScreenshotMode, SubtitleConfig, ToneMappingMode, TrackInfo, TrackType,
-    VideoAdjustments, VideoCropMode, VideoTransform,
+    AudioChannelMix, AudioEqualizer, AudioNormalization, BackendFeature, Config, ControllerEvent,
+    CoreError, DeinterlaceMode, EofReason, GaplessAudioMode, HwDecMode, LibraryDb, MediaSource,
+    NetworkConfig, PlaybackBackend, PlaybackCommand, PlaybackController, PlaybackEvent,
+    PlaybackStatus, ReplayGainMode, ScreenshotMode, SubtitleConfig, ToneMappingMode, TrackInfo,
+    TrackType, VideoAdjustments, VideoCropMode, VideoTransform,
 };
 
 fn uri_source(name: &str) -> MediaSource {
@@ -971,20 +972,207 @@ fn hwdec_accepts_auto_safe_and_videotoolbox_and_warns_once_for_others() {
 }
 
 #[test]
-fn identity_critical_track_selection_returns_backend_error() {
+fn track_selection_enqueues_selection_ops_and_rejects_secondary_subtitles() {
     let backend = IosBackend::new();
     let rx = backend.subscribe_events();
-    for command in [
-        PlaybackCommand::SetAudioTrack(Some(1)),
-        PlaybackCommand::SetSubtitleTrack(Some(2)),
-        PlaybackCommand::SetSecondarySubtitleTrack(Some(3)),
-    ] {
-        let error = backend.send_command(command).unwrap_err();
-        assert!(matches!(error, CoreError::Backend(_)));
-        assert!(error.to_string().contains("ios: unsupported"));
-    }
+    backend
+        .send_command(PlaybackCommand::SetAudioTrack(Some(1)))
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::SetSubtitleTrack(Some(2)))
+        .unwrap();
+    backend
+        .send_command(PlaybackCommand::SetSubtitleTrack(None))
+        .unwrap();
     assert!(drain(&rx).is_empty());
+
+    let ops = backend.drain_ops();
+    assert_eq!(ops.len(), 3);
+    assert!(matches!(
+        ops[0].op,
+        IosOpKind::SetAudioTrack { track_id: Some(1) }
+    ));
+    assert!(matches!(
+        ops[1].op,
+        IosOpKind::SetSubtitleTrack { track_id: Some(2) }
+    ));
+    assert!(matches!(
+        ops[2].op,
+        IosOpKind::SetSubtitleTrack { track_id: None }
+    ));
+
+    let error = backend
+        .send_command(PlaybackCommand::SetSecondarySubtitleTrack(Some(3)))
+        .unwrap_err();
+    assert!(matches!(error, CoreError::Backend(_)));
+    assert!(error.to_string().contains("ios: unsupported"));
     assert!(backend.drain_ops().is_empty());
+}
+
+#[test]
+fn shared_playback_capabilities_match_ios_v1_contract() {
+    let backend = IosBackend::new();
+    let caps = PlaybackBackend::capabilities(&backend);
+    assert_eq!(
+        caps.features,
+        BackendFeature::ALL
+            .into_iter()
+            .filter(|feature| matches!(
+                feature,
+                BackendFeature::NetworkUriSource
+                    | BackendFeature::LocalPathSource
+                    | BackendFeature::AudioTrackSelection
+                    | BackendFeature::SubtitleTrackSelection
+                    | BackendFeature::ExternalSubtitles
+                    | BackendFeature::Chapters
+                    | BackendFeature::AbLoop
+                    | BackendFeature::Screenshot
+                    | BackendFeature::VideoTransform
+                    | BackendFeature::VideoAdjustments
+                    | BackendFeature::Stats
+            ))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        caps.hwdec.modes,
+        vec![HwDecMode::AutoSafe, HwDecMode::VideoToolbox]
+    );
+    assert_eq!(caps.volume_min, 0.0);
+    assert_eq!(caps.volume_max, 100.0);
+    assert_eq!(
+        caps.speed_range,
+        lumina_core::SpeedRange {
+            min: MIN_SPEED,
+            max: MAX_SPEED,
+        }
+    );
+    assert_eq!(caps.revision, 0);
+    assert_eq!(backend.hwdec_capabilities(), caps.hwdec);
+    assert_ne!(
+        caps,
+        lumina_core::PlaybackCapabilities::desktop_full(caps.hwdec.clone())
+    );
+
+    // Volume boost, fd sources and every desktop-only feature stay absent.
+    for absent in BackendFeature::ALL {
+        if matches!(
+            absent,
+            BackendFeature::NetworkUriSource
+                | BackendFeature::LocalPathSource
+                | BackendFeature::AudioTrackSelection
+                | BackendFeature::SubtitleTrackSelection
+                | BackendFeature::ExternalSubtitles
+                | BackendFeature::Chapters
+                | BackendFeature::AbLoop
+                | BackendFeature::Screenshot
+                | BackendFeature::VideoTransform
+                | BackendFeature::VideoAdjustments
+                | BackendFeature::Stats
+        ) {
+            continue;
+        }
+        assert!(!caps.supports(absent), "{absent} must be absent");
+    }
+    assert!(caps.supports_command(&PlaybackCommand::Load {
+        source: MediaSource::LocalPath(PathBuf::from("/sandbox/a.mp4")),
+        start_position_secs: None,
+    }));
+    assert!(caps.supports_command(&PlaybackCommand::Load {
+        source: MediaSource::Uri("https://example.com/live.m3u8".to_string()),
+        start_position_secs: None,
+    }));
+    assert!(!caps.supports_command(&PlaybackCommand::Load {
+        source: MediaSource::FileDescriptor {
+            fd: 7,
+            display_name: "a.mp4".to_string(),
+        },
+        start_position_secs: None,
+    }));
+    assert!(caps.supports_command(&PlaybackCommand::SetVolume(100.0)));
+    assert!(!caps.supports_command(&PlaybackCommand::SetVolume(120.0)));
+    assert!(caps.supports_command(&PlaybackCommand::SetSpeed(4.0)));
+    assert!(!caps.supports_command(&PlaybackCommand::SetSpeed(6.0)));
+    assert!(caps.supports_command(&PlaybackCommand::SetAudioTrack(Some(1))));
+    assert!(caps.supports_command(&PlaybackCommand::SetSubtitleTrack(Some(2))));
+    assert!(!caps.supports_command(&PlaybackCommand::SetSecondarySubtitleTrack(Some(3))));
+
+    // A controller constructed with the iOS backend sees the same projection.
+    let shared_backend = Arc::new(IosBackend::new());
+    let controller = controller(&shared_backend);
+    assert_eq!(controller.capabilities(), &caps);
+    assert_eq!(controller.snapshot().capabilities, caps);
+}
+
+#[test]
+fn track_selection_flow_updates_tracks_and_selection_from_host_events() {
+    let backend = Arc::new(IosBackend::new());
+    let rx = backend.subscribe_events();
+    let mut controller = controller(&backend);
+    let events = controller.open_source(uri_source("movie.mkv"));
+    assert!(!events.is_empty());
+    let ops = backend.drain_ops();
+    let load = ops
+        .iter()
+        .find(|op| matches!(op.op, IosOpKind::Load { .. }))
+        .expect("load op");
+    for event in rx.try_iter() {
+        let _ = controller.handle_backend_event(event);
+    }
+    for event in backend.handle_host_event(prepared_event(load.generation, 120.0)) {
+        let _ = controller.handle_backend_event(event);
+    }
+    let audio = TrackInfo {
+        id: 1,
+        track_type: TrackType::Audio,
+        title: Some("English".to_string()),
+        lang: Some("en".to_string()),
+        codec: None,
+        selected: true,
+        external: false,
+        external_filename: None,
+        default: true,
+    };
+    let subtitle = TrackInfo {
+        id: 1,
+        track_type: TrackType::Subtitle,
+        title: Some("English".to_string()),
+        lang: Some("en".to_string()),
+        codec: None,
+        selected: false,
+        external: false,
+        external_filename: None,
+        default: false,
+    };
+    for event in backend.handle_host_event(host_event(
+        load.generation,
+        IosEventKind::Tracks {
+            audio: vec![audio.clone()],
+            subtitle: vec![subtitle.clone()],
+        },
+    )) {
+        let _ = controller.handle_backend_event(event);
+    }
+    let snapshot = controller.snapshot();
+    assert_eq!(snapshot.audio_tracks, vec![audio]);
+    assert_eq!(snapshot.subtitle_tracks, vec![subtitle]);
+
+    let _ = controller.set_audio_track(Some(1));
+    let _ = controller.set_subtitle_track(Some(1));
+    let ops = backend.drain_ops();
+    assert!(
+        ops.iter()
+            .any(|op| matches!(op.op, IosOpKind::SetAudioTrack { track_id: Some(1) }))
+    );
+    assert!(
+        ops.iter()
+            .any(|op| matches!(op.op, IosOpKind::SetSubtitleTrack { track_id: Some(1) }))
+    );
+    let _ = controller.set_subtitle_track(None);
+    let ops = backend.drain_ops();
+    assert!(
+        ops.iter()
+            .any(|op| matches!(op.op, IosOpKind::SetSubtitleTrack { track_id: None }))
+    );
 }
 
 #[test]

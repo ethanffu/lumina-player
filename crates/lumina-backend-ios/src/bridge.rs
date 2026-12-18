@@ -5,6 +5,8 @@
 //! this module. Keeping the projections here makes them host-testable without
 //! compiling the static library.
 
+use std::path::PathBuf;
+
 use lumina_core::{
     ChapterInfo, ControllerEvent, HwDecMode, MediaSource, OsdMessage, PlaybackController,
     PlaybackStatus, PlayerSnapshot, Playlist, RepeatMode, TrackInfo,
@@ -29,8 +31,15 @@ pub enum BridgeAction {
     SetVolume { volume: f64 },
     SetMuted { muted: bool },
     SetSpeed { speed: f64 },
+    SetAudioTrack { track_id: Option<i64> },
+    SetSubtitleTrack { track_id: Option<i64> },
+    AddExternalSubtitle { path: PathBuf },
     NextTrack,
     PreviousTrack,
+    PlayPlaylistIndex { index: usize },
+    RemovePlaylistItem { index: usize },
+    ClearPlaylist,
+    SetRepeatMode { mode: RepeatMode },
     SetHwdec { mode: HwDecMode },
     SetAbLoop { a: Option<f64>, b: Option<f64> },
 }
@@ -66,8 +75,15 @@ pub fn execute_action(
         BridgeAction::SetVolume { volume } => controller.set_volume(volume),
         BridgeAction::SetMuted { muted } => controller.set_muted(muted),
         BridgeAction::SetSpeed { speed } => controller.set_speed(speed),
+        BridgeAction::SetAudioTrack { track_id } => controller.set_audio_track(track_id),
+        BridgeAction::SetSubtitleTrack { track_id } => controller.set_subtitle_track(track_id),
+        BridgeAction::AddExternalSubtitle { path } => controller.add_external_subtitle(path),
         BridgeAction::NextTrack => controller.next_track(),
         BridgeAction::PreviousTrack => controller.previous_track(),
+        BridgeAction::PlayPlaylistIndex { index } => controller.play_index(index),
+        BridgeAction::RemovePlaylistItem { index } => controller.remove_playlist_item(index),
+        BridgeAction::ClearPlaylist => controller.clear_playlist(),
+        BridgeAction::SetRepeatMode { mode } => controller.set_repeat_mode(mode),
         BridgeAction::SetHwdec { mode } => controller.set_hwdec(mode),
         BridgeAction::SetAbLoop { a, b } => controller.set_ab_loop(a, b),
     }
@@ -219,6 +235,7 @@ pub struct BridgeSnapshot {
     pub current_chapter: Option<usize>,
     pub hwdec_requested: HwDecMode,
     pub hwdec_in_use: Option<String>,
+    pub last_error: Option<String>,
     pub viewport: ViewportSize,
     pub playlist: BridgePlaylist,
 }
@@ -260,6 +277,7 @@ impl BridgeSnapshot {
             current_chapter: snapshot.current_chapter,
             hwdec_requested: snapshot.hwdec_requested,
             hwdec_in_use,
+            last_error: snapshot.last_error.clone(),
             viewport,
             playlist: BridgePlaylist {
                 items,

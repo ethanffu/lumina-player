@@ -146,6 +146,32 @@ fn ios_op_json_shapes_and_round_trips() {
         ),
         (
             IosOp {
+                seq: 101,
+                generation: 2,
+                op: IosOpKind::SetAudioTrack { track_id: Some(2) },
+            },
+            json!({
+                "seq": 101,
+                "generation": 2,
+                "op": "set_audio_track",
+                "track_id": 2
+            }),
+        ),
+        (
+            IosOp {
+                seq: 102,
+                generation: 2,
+                op: IosOpKind::SetSubtitleTrack { track_id: None },
+            },
+            json!({
+                "seq": 102,
+                "generation": 2,
+                "op": "set_subtitle_track",
+                "track_id": null
+            }),
+        ),
+        (
+            IosOp {
                 seq: 11,
                 generation: 2,
                 op: IosOpKind::SetAbLoop {
@@ -497,6 +523,8 @@ fn capabilities_json_matrix_matches_ios_avfoundation_scope() {
         CommandKind::SetVolume,
         CommandKind::SetMute,
         CommandKind::SetSpeed,
+        CommandKind::SetAudioTrack,
+        CommandKind::SetSubtitleTrack,
         CommandKind::ResizeViewport,
         CommandKind::SetHwDecMode,
         CommandKind::SetAbLoop,
@@ -517,7 +545,7 @@ fn capabilities_json_matrix_matches_ios_avfoundation_scope() {
     assert!(capabilities.supports_surface);
     assert!(capabilities.supports_background_audio);
     assert!(capabilities.supports_picture_in_picture);
-    assert!(!capabilities.supports_track_select);
+    assert!(capabilities.supports_track_select);
     assert!(capabilities.supports_external_subtitle);
     assert!(!capabilities.supports_ass_styling);
     assert!(!capabilities.supports_dual_subtitles);
@@ -555,6 +583,71 @@ fn capabilities_json_matrix_matches_ios_avfoundation_scope() {
     assert_eq!(value["supports_external_subtitle"], true);
     assert_eq!(value["hwdec_modes"], json!(["auto-safe", "videotoolbox"]));
     assert_eq!(value["speed_range"], json!({"min": 0.25, "max": 4.0}));
+    assert_eq!(value["supports_track_select"], true);
+
+    // Generic core capabilities are exposed alongside the legacy flags and
+    // match the platform feature matrix.
+    let generic = &value["playbackCapabilities"];
+    assert_eq!(generic["volume_min"], 0.0);
+    assert_eq!(generic["volume_max"], 100.0);
+    assert_eq!(generic["speed_range"], json!({"min": 0.25, "max": 4.0}));
+    assert_eq!(generic["revision"], 0);
+    assert_eq!(
+        generic["hwdec"]["modes"],
+        json!(["auto-safe", "videotoolbox"])
+    );
+    let features = generic["features"].as_array().unwrap();
+    for expected in [
+        "local_path_source",
+        "network_uri_source",
+        "audio_track_selection",
+        "subtitle_track_selection",
+        "external_subtitles",
+        "chapters",
+        "ab_loop",
+        "screenshot",
+        "video_transform",
+        "video_adjustments",
+        "stats",
+    ] {
+        assert!(
+            features.iter().any(|feature| feature == expected),
+            "missing generic feature {expected}"
+        );
+    }
+    for absent in [
+        "file_descriptor_source",
+        "volume_boost",
+        "secondary_subtitle",
+        "subtitle_delay",
+        "subtitle_style",
+        "frame_step",
+        "video_crop",
+        "deinterlace",
+        "tone_mapping",
+        "deband",
+        "interpolation",
+        "glsl_shaders",
+        "audio_delay",
+        "audio_equalizer",
+        "audio_devices",
+        "audio_normalization",
+        "replay_gain",
+        "gapless_audio",
+        "audio_channel_mix",
+        "crossfade_gain",
+        "visualizer",
+        "network_config",
+    ] {
+        assert!(
+            !features.iter().any(|feature| feature == absent),
+            "unsupported generic feature {absent} must be absent"
+        );
+    }
+    assert_eq!(
+        capabilities.playback_capabilities,
+        capabilities.shared_playback_capabilities()
+    );
     let parsed: IosCapabilities = serde_json::from_value(value).unwrap();
     assert_eq!(parsed, capabilities);
 }
