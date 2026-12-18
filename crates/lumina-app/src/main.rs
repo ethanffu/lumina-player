@@ -4,6 +4,10 @@
 //! libmpv backend and the GPUI window. Linux single-instance IPC, MPRIS2 and
 //! idle inhibition are wired in `lumina-platform`.
 
+// Hide the console window for double-clicked release builds on Windows.
+// Debug builds keep the console for logs and CLI diagnostics.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use std::process::ExitCode;
 use std::sync::Arc;
 
