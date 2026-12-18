@@ -350,6 +350,51 @@ pub(crate) fn stage_click_action(
     }
 }
 
+/// Deterministic state transition for a fullscreen toggle action, shared by
+/// the player shortcuts/title-bar path and the command palette. The caller
+/// still drives the real GPUI window toggle after leaving Mini Player.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FullscreenTogglePlan {
+    pub exit_mini_player: bool,
+    pub show_controls: bool,
+}
+
+pub(crate) fn plan_fullscreen_toggle(mini_mode: bool) -> FullscreenTogglePlan {
+    FullscreenTogglePlan {
+        exit_mini_player: mini_mode,
+        show_controls: true,
+    }
+}
+
+/// Window chrome visibility for the current render frame. Fullscreen hides the
+/// client-side resize handles; HUD auto-hide hides the title bar and HUD while
+/// leaving the stage (and sidebar) layout unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PlayerChromeLayout {
+    pub mini_player: bool,
+    pub stage: bool,
+    pub title_bar: bool,
+    pub hud: bool,
+    pub sidebar: bool,
+    pub resize_handles: bool,
+}
+
+pub(crate) fn player_chrome_layout(
+    controls_visible: bool,
+    mini_mode: bool,
+    sidebar_visible: bool,
+    is_fullscreen: bool,
+) -> PlayerChromeLayout {
+    PlayerChromeLayout {
+        mini_player: mini_mode,
+        stage: !mini_mode,
+        title_bar: controls_visible && !mini_mode,
+        hud: controls_visible && !mini_mode,
+        sidebar: sidebar_visible && !mini_mode,
+        resize_handles: !is_fullscreen,
+    }
+}
+
 impl PlayerView {
     pub(crate) fn toggle_mini_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.mini_mode {
@@ -1954,11 +1999,14 @@ impl PlayerView {
     }
 
     pub(crate) fn action_toggle_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.mini_mode {
+        let plan = plan_fullscreen_toggle(self.mini_mode);
+        if plan.exit_mini_player {
             self.exit_mini_player(window, cx);
         }
         window.toggle_fullscreen();
-        self.show_controls(cx);
+        if plan.show_controls {
+            self.show_controls(cx);
+        }
     }
 
     pub(super) fn action_exit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2124,6 +2172,63 @@ mod tests {
             exit_target(false, false, false, false, false, false, false),
             ExitTarget::None
         );
+    }
+
+    #[test]
+    fn fullscreen_toggle_plan_enters_exits_and_exits_mini_first() {
+        let mut is_fullscreen = false;
+        let mut mini_mode = false;
+
+        // Enter fullscreen from windowed mode: toggles the window and reveals
+        // the title bar/HUD chrome.
+        let plan = plan_fullscreen_toggle(mini_mode);
+        assert!(!plan.exit_mini_player);
+        assert!(plan.show_controls);
+        is_fullscreen = !is_fullscreen;
+        let controls_visible = plan.show_controls;
+        assert!(is_fullscreen);
+        assert!(controls_visible);
+        let chrome = player_chrome_layout(controls_visible, mini_mode, true, is_fullscreen);
+        assert!(chrome.title_bar && chrome.hud && chrome.sidebar);
+        assert!(!chrome.resize_handles, "fullscreen hides resize handles");
+
+        // HUD auto-hide while fullscreen hides title bar/HUD but keeps the
+        // stage and sidebar layout; resize handles stay hidden.
+        let hidden = player_chrome_layout(false, mini_mode, true, is_fullscreen);
+        assert!(!hidden.title_bar && !hidden.hud);
+        assert!(hidden.stage && hidden.sidebar);
+        assert!(!hidden.resize_handles);
+
+        // Exit fullscreen from fullscreen mode restores handles and re-shows
+        // controls.
+        let plan = plan_fullscreen_toggle(mini_mode);
+        assert!(!plan.exit_mini_player);
+        is_fullscreen = !is_fullscreen;
+        let controls_visible = plan.show_controls;
+        assert!(!is_fullscreen);
+        assert!(controls_visible);
+        let chrome = player_chrome_layout(controls_visible, mini_mode, true, is_fullscreen);
+        assert!(chrome.resize_handles);
+        assert!(chrome.title_bar && chrome.hud);
+
+        // Toggling from Mini Player exits Mini Player before toggling into
+        // fullscreen so the saved windowed bounds remain intact.
+        mini_mode = true;
+        let plan = plan_fullscreen_toggle(mini_mode);
+        assert!(plan.exit_mini_player);
+        assert!(plan.show_controls);
+        if plan.exit_mini_player {
+            mini_mode = false;
+        }
+        is_fullscreen = !is_fullscreen;
+        let controls_visible = plan.show_controls;
+        assert!(!mini_mode);
+        assert!(is_fullscreen);
+        assert!(controls_visible);
+        let mini_chrome = player_chrome_layout(true, true, true, false);
+        assert!(mini_chrome.mini_player);
+        assert!(!mini_chrome.stage && !mini_chrome.title_bar && !mini_chrome.hud);
+        assert!(!mini_chrome.sidebar);
     }
 
     #[test]

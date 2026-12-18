@@ -351,6 +351,7 @@ pub struct PlayerView {
 }
 
 mod actions;
+pub(crate) use actions::plan_fullscreen_toggle;
 mod probe_queue;
 mod pump;
 // --- Profiles & Workflow ---
@@ -1265,23 +1266,25 @@ impl Render for PlayerView {
         let sidebar_visible = self.sidebar_visible;
         let palette = theme::palette(cx, &self.controller.config().appearance);
         let mini_mode = self.mini_mode;
+        let chrome = actions::player_chrome_layout(
+            controls_visible,
+            mini_mode,
+            sidebar_visible,
+            window.is_fullscreen(),
+        );
 
-        let mini_el = mini_mode.then(|| mini_player::render_mini_player(self, cx));
-        let stage = if mini_mode {
-            div().into_any_element()
-        } else {
+        let mini_el = chrome
+            .mini_player
+            .then(|| mini_player::render_mini_player(self, cx));
+        let stage = if chrome.stage {
             self.render_stage(cx)
-        };
-        let title_bar = if controls_visible && !mini_mode {
-            Some(controls::render_title_bar(self, cx))
         } else {
-            None
+            div().into_any_element()
         };
-        let hud = if controls_visible && !mini_mode {
-            Some(controls::render_hud(self, cx))
-        } else {
-            None
-        };
+        let title_bar = chrome
+            .title_bar
+            .then(|| controls::render_title_bar(self, cx));
+        let hud = chrome.hud.then(|| controls::render_hud(self, cx));
         let menu = if mini_mode {
             None
         } else {
@@ -1309,11 +1312,7 @@ impl Render for PlayerView {
             .osd
             .message()
             .map(|message| render_osd(message, &palette).into_any_element());
-        let sidebar_el = if sidebar_visible && !mini_mode {
-            Some(sidebar::render_sidebar(self, cx))
-        } else {
-            None
-        };
+        let sidebar_el = chrome.sidebar.then(|| sidebar::render_sidebar(self, cx));
         let modal_el = modals::render_modal(self, cx);
         let context_menu_el = if mini_mode {
             None
@@ -1772,10 +1771,10 @@ impl Render for PlayerView {
             })
             .children(context_menu_el)
             .children(modal_el)
-            .children(if window.is_fullscreen() {
-                Vec::new()
-            } else {
+            .children(if chrome.resize_handles {
                 resize_handles()
+            } else {
+                Vec::new()
             })
     }
 }
