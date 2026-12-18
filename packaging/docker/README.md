@@ -1,15 +1,19 @@
 # Cross-distribution Docker helpers
 
 These helpers complement `packaging/scripts/package-all-linux.sh` for building
-and verifying packages on LTS distributions (older glibc, matching sonames).
+and verifying x86_64 packages on LTS distributions (older glibc, matching
+sonames). Prebuilt `.deb` artifacts target Ubuntu 24.04+ only (`libmpv2` /
+`libmpv.so.2`), and the `.AppImage` is x86_64-only; there are no ARM64
+artifacts (build from source for other architectures).
 
 ## Builder images
 
 ```bash
-# Ubuntu 24.04: .deb + portable .AppImage (and .rpm/.pacman metadata check)
+# Ubuntu 24.04 x86_64: .deb + portable x86_64 .AppImage (and .rpm/.pacman metadata check)
 docker build -f packaging/docker/ubuntu-24.04.Dockerfile -t lumina-builder:ubuntu24 .
 
-# Fedora: .rpm with Fedora package names (mpv-libs, vulkan-loader, ...)
+# Fedora x86_64: .rpm with Fedora package names (mpv-libs, vulkan-loader,
+# libglvnd-egl, libglvnd-glx, ...)
 docker build -f packaging/docker/fedora.Dockerfile -t lumina-builder:fedora .
 ```
 
@@ -42,8 +46,9 @@ docker run --rm -v "$PWD:/src" -w /src lumina-builder:fedora bash -lc '
 > `appimagetool` or set `APPIMAGETOOL` to an existing binary (or use the
 > GitHub Actions workflow, which installs the tools on the runner). The
 > images provide the system build and packaging prerequisites (`patchelf`,
-> `rsvg-convert`, `fakeroot`, `dpkg-dev`, `rpm` on Ubuntu; `rpm-build`,
-> `patchelf`, `librsvg2-tools`, `tar`, `gzip` on Fedora).
+> `rsvg-convert`, `fakeroot`, `dpkg-dev`, `rpm`, Mesa EGL/GL runtime packages
+> and `mesa-vulkan-drivers` on Ubuntu; `rpm-build`, `patchelf`,
+> `librsvg2-tools`, `libglvnd-egl`, `libglvnd-glx`, `tar`, `gzip` on Fedora).
 
 ## Structure / metadata verification
 
@@ -58,13 +63,14 @@ containers. It requires a running Docker daemon:
 It runs:
 
 - `fedora:latest` – `rpm -qip`, `rpm -qlp`, `rpm -qpR` on the `.rpm`
-- `ubuntu:24.04` – `dpkg-deb -I`, `dpkg-deb -c` on the `.deb`
+- `ubuntu:24.04` – `dpkg-deb -I`, `dpkg-deb -c` on the `.deb` and an `amd64`
+  Architecture check
 - local tar listing of the `.pacman` archive
-- local `Lumina_Player-*.AppImage --appimage-extract-and-run --version` plus
-  checks that the standardized desktop entry, AppStream metadata and `NOTICE`
-  are present, and the bundled-library excludelist audit (`libc`, `libGL`,
-  `libEGL`, `libvulkan`, `libva`, `libdrm`, `libstdc++`, `libgcc_s` must not be
-  bundled, including versioned SONAMEs)
+- local `Lumina_Player-*-x86_64.AppImage --appimage-extract-and-run --version`
+  plus an x86_64 artifact-name check, checks that the standardized desktop
+  entry, AppStream metadata and `NOTICE` are present, and the bundled-library
+  excludelist audit (`libc`, `libGL`, `libEGL`, `libvulkan`, `libva`, `libdrm`,
+  `libstdc++`, `libgcc_s` must not be bundled, including versioned SONAMEs)
 
 ## glibc / ABI note
 
@@ -72,5 +78,8 @@ Packages built on Arch Linux link the host's glibc and library sonames; they
 are intended for local verification and Arch-based systems (the `.pacman`
 package is native). For distribution to other distributions, build the `.deb`
 and `.AppImage` on Ubuntu 24.04 and the `.rpm` on Fedora through the
-GitHub Actions matrix (`.github/workflows/release-linux.yml`) or the builder
-images above.
+GitHub Actions workflow (`.github/workflows/release-linux.yml`) or the builder
+images above. The `.deb` targets Ubuntu 24.04+ only, the AppImage is x86_64
+only, and both builder images are x86_64. On other architectures or
+distributions, build from source with Rust >= 1.100 (`cargo build --release
+--locked`); see `docs/PACKAGING.md`.

@@ -64,7 +64,7 @@ idle inhibition and single-instance file handling.
 # Resolve runtime dependencies from the built binary with dpkg-shlibdeps so
 # libmpv2 (libmpv.so.2, required on Ubuntu 24.04 and newer) and core shared
 # libraries match the linked binary instead of hardcoding distro versions.
-depends = "$auto, libvulkan1, libwayland-client0, libwayland-cursor0, libfontconfig1, libfreetype6, libexpat1"
+depends = "$auto, libvulkan1, libegl1, libgl1, libwayland-client0, libwayland-cursor0, libfontconfig1, libfreetype6, libexpat1"
 maintainer-scripts = "debian"
 assets = [
     ["target/release/lumina-player", "usr/bin/lumina-player", "755"],
@@ -80,7 +80,7 @@ assets = [
 # The all-formats script checks the executable's SONAME before using this variant.
 [package.metadata.deb.variants.arch]
 name = "lumina-player"
-depends = "libc6, libgcc-s1, libmpv2, libvulkan1, libwayland-client0, libwayland-cursor0, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libfontconfig1, libfreetype6, libexpat1, libstdc++6"
+depends = "libc6, libgcc-s1, libmpv2, libvulkan1, libegl1, libgl1, libwayland-client0, libwayland-cursor0, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libfontconfig1, libfreetype6, libexpat1, libstdc++6"
 
 [package.metadata.generate-rpm]
 name = "lumina-player"
@@ -103,6 +103,8 @@ assets = [
 [package.metadata.generate-rpm.requires]
 mpv-libs = "*"
 vulkan-loader = "*"
+libglvnd-egl = "*"
+libglvnd-glx = "*"
 libwayland-client = "*"
 libwayland-cursor = "*"
 libxcb = "*"

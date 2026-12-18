@@ -25,6 +25,7 @@ depends=(
     'fontconfig'
     'freetype2'
     'expat'
+    'libglvnd'
     'gcc-libs'
     'glibc'
 )

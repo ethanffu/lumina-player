@@ -1,4 +1,4 @@
-# Fedora builder for Lumina Player (.rpm on the target distribution).
+# Fedora x86_64 builder for Lumina Player (.rpm on the target distribution).
 # Requires Rust >= 1.100 (the workspace MSRV in Cargo.toml); the image installs
 # the current stable toolchain through rustup and fails the build if rustc is
 # older than 1.100.
@@ -13,7 +13,8 @@
 #                 cargo generate-rpm -p crates/lumina-app -o dist'
 #
 # Building on Fedora ensures the RPM's soname requirements match Fedora's
-# package names (mpv-libs, vulkan-loader, libwayland-client, ...).
+# package names (mpv-libs, vulkan-loader, libwayland-client, libglvnd-egl,
+# libglvnd-glx, ...).
 
 FROM fedora:latest
 
@@ -21,7 +22,8 @@ RUN dnf install -y --setopt=install_weak_deps=False \
         gcc gcc-c++ clang pkgconf-pkg-config \
         mpv-devel wayland-devel libxkbcommon-devel libxkbcommon-x11-devel libxcb-devel \
         fontconfig-devel freetype-devel expat-devel vulkan-loader-devel \
-        mesa-libEGL-devel mesa-libGL-devel librsvg2-tools patchelf \
+        mesa-libEGL-devel mesa-libGL-devel libglvnd-egl libglvnd-glx \
+        librsvg2-tools patchelf \
         curl-minimal ca-certificates rpm-build tar gzip which \
     && dnf clean all
 

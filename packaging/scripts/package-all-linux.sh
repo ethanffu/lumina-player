@@ -6,10 +6,13 @@
 #   .AppImage (patchelf + appimagetool)
 # and write dist/SHA256SUMS.
 #
-# Requirements: cargo, cargo-deb, cargo-generate-rpm, makepkg, patchelf,
-# appimagetool, rsvg-convert, binutils/ldd, dpkg-deb. On Arch with a rustup toolchain, makepkg is
-# invoked with --nodeps because rustup's cargo/rust are not registered in the
-# pacman database; the PKGBUILD still declares all runtime/build dependencies.
+# Requirements: Rust >= 1.100, cargo, cargo-deb, cargo-generate-rpm, makepkg,
+# patchelf, appimagetool, rsvg-convert, binutils/ldd, dpkg-deb. This local
+# all-formats orchestrator is intended for x86_64 Arch Linux hosts (the
+# PKGBUILD is x86_64-only and the AppImage is x86_64-only). On Arch with a
+# rustup toolchain, makepkg is invoked with --nodeps because rustup's
+# cargo/rust are not registered in the pacman database; the PKGBUILD still
+# declares all runtime/build dependencies.
 
 set -euo pipefail
 
@@ -19,6 +22,11 @@ TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 DIST="$ROOT/dist"
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -n1)"
 ARCH="x86_64"
+
+if [ "$(uname -m)" != "$ARCH" ]; then
+    echo "error: package-all-linux.sh only supports $ARCH hosts (found $(uname -m))" >&2
+    exit 1
+fi
 
 missing=()
 for tool in cargo makepkg patchelf appimagetool rsvg-convert sha256sum readelf dpkg-deb; do
@@ -82,6 +90,11 @@ if ! printf '%s\n' "$depends" | grep -Eq "(^|, *)$mpv_package( |,|$)"; then
     echo "error: .deb dependencies do not match $mpv_soname: $depends" >&2
     exit 1
 fi
+deb_arch="$(dpkg-deb -f "${deb_files[0]}" Architecture)"
+if [ "$deb_arch" != "amd64" ]; then
+    echo "error: expected amd64 .deb, found architecture: $deb_arch" >&2
+    exit 1
+fi
 
 # ---------------------------------------------------------------------------
 # .rpm (cargo-generate-rpm)
@@ -107,7 +120,8 @@ rm -rf "$ROOT/packaging/arch/pkg" "$ROOT/packaging/arch/src"
 # .AppImage
 # ---------------------------------------------------------------------------
 echo "==> [5/5] Building .AppImage"
-LUMINA_BIN="$TARGET_DIR/release/lumina-player" "$ROOT/packaging/appimage/build-appimage.sh" "$DIST"
+LUMINA_BIN="$TARGET_DIR/release/lumina-player" ARCH="$ARCH" \
+    "$ROOT/packaging/appimage/build-appimage.sh" "$DIST"
 
 # ---------------------------------------------------------------------------
 # Checksums

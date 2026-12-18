@@ -23,6 +23,12 @@ BIN="${LUMINA_BIN:-${CARGO_TARGET_DIR:+$CARGO_TARGET_DIR/release/lumina-player}}
 BIN="${BIN:-$ROOT/target/release/lumina-player}"
 APPIMAGETOOL="${APPIMAGETOOL:-appimagetool}"
 ARCH="${ARCH:-x86_64}"
+HOST_ARCH="$(uname -m)"
+
+if [ "$ARCH" != "x86_64" ] || [ "$HOST_ARCH" != "x86_64" ]; then
+    echo "error: AppImage builds are x86_64-only (ARCH=$ARCH, host=$HOST_ARCH)" >&2
+    exit 1
+fi
 
 VERSION="${VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -n1)}"
 if [ -z "$VERSION" ]; then
@@ -42,6 +48,11 @@ if ! command -v "$APPIMAGETOOL" >/dev/null 2>&1; then
 fi
 if [ ! -x "$BIN" ]; then
     echo "error: release binary not found at $BIN (run: cargo build --release)" >&2
+    exit 1
+fi
+BIN_MACHINE="$(readelf -h "$BIN" | sed -n 's/^[[:space:]]*Machine:[[:space:]]*//p')"
+if [ "$BIN_MACHINE" != "Advanced Micro Devices X86-64" ]; then
+    echo "error: $BIN is not an x86_64 ELF binary (Machine: ${BIN_MACHINE:-unknown}); AppImage builds are x86_64-only" >&2
     exit 1
 fi
 
@@ -117,7 +128,13 @@ projects: https://mpv.io, https://ffmpeg.org, https://github.com/libass/libass,
 and https://code.videolan.org/videolan/libplacebo.
 
 Host-provided libraries (glibc, libGL, libEGL, libvulkan, libva, libdrm,
-Wayland/X11, PipeWire/PulseAudio, fontconfig) are intentionally NOT bundled.
+Wayland/X11, PipeWire/PulseAudio, fontconfig) are intentionally NOT bundled
+and must be provided by the host with working GPU or software drivers. On
+Ubuntu 24.04+ the libEGL.so.1 and libGL.so.1 runtime libraries are provided
+by the libegl1 and libgl1 packages (plus the Mesa libraries/drivers they
+depend on); on current Fedora they are provided by libglvnd-egl and
+libglvnd-glx (pulling mesa-libEGL, mesa-libGL and mesa-dri-drivers). This
+AppImage is x86_64-only.
 EOF
 
 # AppDir root metadata required by appimagetool (.DirIcon must be PNG).

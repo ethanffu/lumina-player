@@ -28,6 +28,26 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
+      - name: Verify x86_64 build environment
+        run: |
+          arch="$(uname -m)"
+          if [ "$arch" != "x86_64" ]; then
+            echo "error: Linux release artifacts are x86_64-only (runner is $arch)" >&2
+            exit 1
+          fi
+
+      - name: Verify Rust MSRV (>= 1.100)
+        run: |
+          RUSTC_VERSION="$(rustc --version)"
+          echo "$RUSTC_VERSION"
+          VERSION="$(printf '%s\n' "$RUSTC_VERSION" | awk '{print $2}')"
+          MAJOR="${VERSION%%.*}"
+          MINOR="${VERSION#*.}"; MINOR="${MINOR%%.*}"
+          if [ "$MAJOR" -lt 1 ] || { [ "$MAJOR" -eq 1 ] && [ "$MINOR" -lt 100 ]; }; then
+            echo "error: Rust >= 1.100 is required by Cargo.toml, found $VERSION" >&2
+            exit 1
+          fi
+
       - name: Install system dependencies
         run: |
           sudo apt-get update
@@ -57,18 +77,38 @@ jobs:
         run: ./.github/scripts/check-release-versions.sh
 
   ubuntu:
-    name: Ubuntu 24.04 (.deb + .AppImage)
+    name: Ubuntu 24.04 x86_64 (.deb + .AppImage)
     needs: preflight
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Verify x86_64 build environment
+        run: |
+          arch="$(uname -m)"
+          if [ "$arch" != "x86_64" ]; then
+            echo "error: Linux release artifacts are x86_64-only (runner is $arch)" >&2
+            exit 1
+          fi
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
           components: rustfmt, clippy
+
+      - name: Verify Rust MSRV (>= 1.100)
+        run: |
+          RUSTC_VERSION="$(rustc --version)"
+          echo "$RUSTC_VERSION"
+          VERSION="$(printf '%s\n' "$RUSTC_VERSION" | awk '{print $2}')"
+          MAJOR="${VERSION%%.*}"
+          MINOR="${VERSION#*.}"; MINOR="${MINOR%%.*}"
+          if [ "$MAJOR" -lt 1 ] || { [ "$MAJOR" -eq 1 ] && [ "$MINOR" -lt 100 ]; }; then
+            echo "error: Rust >= 1.100 is required by Cargo.toml, found $VERSION" >&2
+            exit 1
+          fi
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
@@ -80,7 +120,7 @@ jobs:
             libmpv-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev \
             libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xkb-dev \
             libfontconfig1-dev libfreetype-dev libexpat1-dev libvulkan-dev \
-            libegl1-mesa-dev libgl1-mesa-dev \
+            libegl1-mesa-dev libgl1-mesa-dev libegl1 libgl1 \
             ffmpeg librsvg2-bin file patchelf curl dpkg-dev
 
       - name: Install appimagetool 1.9.1
@@ -140,6 +180,11 @@ jobs:
             echo "error: .deb Depends do not match $NEEDED_MPV (libmpv2): $DEPENDS" >&2
             exit 1
           }
+          DEB_ARCH="$(dpkg-deb -f "$DEB" Architecture)"
+          if [ "$DEB_ARCH" != "amd64" ]; then
+            echo "error: expected amd64 .deb, found: $DEB_ARCH" >&2
+            exit 1
+          fi
 
       - name: Verify .AppImage
         run: |
@@ -156,6 +201,18 @@ jobs:
           LIBS="$WORK/squashfs-root/usr/lib/lumina-player"
           test -f "$LIBS/libmpv.so.2"
           test -f "$WORK/squashfs-root/lumina-player.png"
+          APPIMAGE_NAME="$(basename "$APPIMAGE")"
+          case "$APPIMAGE_NAME" in
+            Lumina_Player-*-x86_64.AppImage) ;;
+            *)
+              echo "error: expected x86_64 AppImage artifact name, found: $APPIMAGE_NAME" >&2
+              exit 1
+              ;;
+          esac
+          if ! readelf -h "$WORK/squashfs-root/usr/bin/lumina-player" | grep -E 'Machine:.*Advanced Micro Devices X86-64' >/dev/null; then
+            echo "error: AppImage binary is not x86_64" >&2
+            exit 1
+          fi
           if ls "$LIBS" | grep -Eq '^(libc\.so|libm\.so|libGL\.so|libGLX.*\.so|libEGL.*\.so|libOpenGL\.so|libvulkan.*\.so|libva.*\.so|libdrm.*\.so|ld-linux.*\.so)'; then
             echo "error: AppImage bundles forbidden host/driver libraries" >&2
             exit 1
@@ -164,7 +221,7 @@ jobs:
       - name: Upload packages
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: lumina-player-ubuntu-24.04
+          name: lumina-player-ubuntu-24.04-x86_64
           path: |
             dist/*.deb
             dist/*.AppImage
@@ -172,7 +229,7 @@ jobs:
           retention-days: 14
 
   fedora:
-    name: Fedora (.rpm)
+    name: Fedora x86_64 (.rpm)
     needs: preflight
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -180,13 +237,21 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Verify x86_64 build environment
+        run: |
+          arch="$(uname -m)"
+          if [ "$arch" != "x86_64" ]; then
+            echo "error: Linux release artifacts are x86_64-only (runner is $arch)" >&2
+            exit 1
+          fi
+
       - name: Install build dependencies
         run: |
           dnf install -y --setopt=install_weak_deps=False \
             gcc gcc-c++ clang pkgconf-pkg-config \
             mpv-devel wayland-devel libxkbcommon-devel libxkbcommon-x11-devel libxcb-devel \
             fontconfig-devel freetype-devel expat-devel vulkan-loader-devel \
-            mesa-libEGL-devel mesa-libGL-devel librsvg2-tools patchelf \
+            mesa-libEGL-devel mesa-libGL-devel libglvnd-egl libglvnd-glx librsvg2-tools patchelf \
             ffmpeg-free dbus-daemon rpm-build tar gzip which curl
 
       - name: Install Rust toolchain (>= 1.100)
@@ -226,13 +291,13 @@ jobs:
       - name: Upload package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: lumina-player-fedora
+          name: lumina-player-fedora-x86_64
           path: dist/*.rpm
           if-no-files-found: error
           retention-days: 14
 
   arch:
-    name: Arch Linux (.pacman)
+    name: Arch Linux x86_64 (.pacman)
     needs: preflight
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -240,11 +305,19 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Verify x86_64 build environment
+        run: |
+          arch="$(uname -m)"
+          if [ "$arch" != "x86_64" ]; then
+            echo "error: Linux release artifacts are x86_64-only (runner is $arch)" >&2
+            exit 1
+          fi
+
       - name: Install build dependencies
         run: |
           pacman -Syu --noconfirm --needed \
             git rustup mpv wayland libxcb libxkbcommon fontconfig \
-            freetype2 expat vulkan-icd-loader clang pkgconf patchelf curl ffmpeg
+            freetype2 expat vulkan-icd-loader libglvnd clang pkgconf patchelf curl ffmpeg
 
       - name: Install Rust toolchain (>= 1.100)
         run: |
@@ -296,7 +369,7 @@ jobs:
       - name: Upload package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: lumina-player-arch
+          name: lumina-player-arch-x86_64
           path: dist/*.pkg.tar.zst
           if-no-files-found: error
           retention-days: 14
@@ -315,6 +388,20 @@ jobs:
           path: dist
           merge-multiple: true
 
+      - name: Verify expected x86_64 artifact set
+        run: |
+          cd dist
+          for pattern in \
+            'lumina-player_*_amd64.deb' \
+            'lumina-player-*.x86_64.rpm' \
+            'lumina-player-*-x86_64.pkg.tar.zst' \
+            'Lumina_Player-*-x86_64.AppImage'; do
+            if ! compgen -G "$pattern" >/dev/null; then
+              echo "error: missing expected x86_64 artifact matching $pattern" >&2
+              exit 1
+            fi
+          done
+
       - name: Generate SHA256SUMS
         run: |
           cd dist
@@ -329,4 +416,17 @@ jobs:
             dist/lumina-player_*
             dist/Lumina_Player-*
             dist/SHA256SUMS
+          fail_on_unmatched_files: true
           generate_release_notes: true
+          body: |
+            ## Linux packages
+
+            Linux release artifacts are **x86_64 only** and were built and verified by this workflow:
+
+            - `lumina-player_*_amd64.deb` — `.deb` built on Ubuntu 24.04; targets **Ubuntu 24.04 or newer** and requires `libmpv2` (`libmpv.so.2`). Older Ubuntu/Debian releases are unsupported.
+            - `Lumina_Player-*-x86_64.AppImage` — x86_64 AppImage built on Ubuntu 24.04; the host must provide EGL/OpenGL (and optional Vulkan/VA-API) drivers.
+            - `lumina-player-*.x86_64.rpm` — x86_64 `.rpm` built in the `fedora:latest` container with current Fedora package names; host must provide `mpv-libs` and EGL/OpenGL runtime libraries.
+            - `lumina-player-*-x86_64.pkg.tar.zst` — native x86_64 Arch Linux package.
+            - `SHA256SUMS` — SHA-256 checksums for the attached packages.
+
+            No ARM64 or 32-bit packages are provided. On other architectures or distributions, build from source with Rust >= 1.100 (`cargo build --release --locked`) or use distribution packaging; see `docs/PACKAGING.md` in the repository.
