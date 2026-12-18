@@ -24,6 +24,8 @@ pub use dialog::pick_danmaku_file;
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 pub mod inhibit;
 pub mod ipc;
+#[cfg(any(target_os = "macos", test))]
+pub mod macos;
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 pub mod mpris;
 #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
@@ -70,7 +72,10 @@ pub mod watcher;
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "macos"
+))]
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
@@ -353,6 +358,15 @@ pub struct PlatformBridge {
     last_tray: Option<tray::TrayState>,
     #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     notifier: Option<notify_desktop::DesktopNotifier>,
+    #[cfg(target_os = "macos")]
+    #[allow(dead_code)]
+    macos_now_playing: macos::now_playing::NowPlayingPublisher,
+    #[cfg(target_os = "macos")]
+    #[allow(dead_code)]
+    macos_now_playing_epoch: Instant,
+    #[cfg(target_os = "macos")]
+    #[allow(dead_code)]
+    macos_idle_inhibitor: macos::idle_inhibit::IdleInhibitorState,
 }
 
 impl PlatformBridge {
@@ -400,7 +414,16 @@ impl PlatformBridge {
         }
         #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
         {
-            Self { commands, sender }
+            Self {
+                commands,
+                sender,
+                #[cfg(target_os = "macos")]
+                macos_now_playing: macos::now_playing::NowPlayingPublisher::new(),
+                #[cfg(target_os = "macos")]
+                macos_now_playing_epoch: Instant::now(),
+                #[cfg(target_os = "macos")]
+                macos_idle_inhibitor: macos::idle_inhibit::IdleInhibitorState::new(),
+            }
         }
     }
 
