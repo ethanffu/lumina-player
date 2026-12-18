@@ -18,6 +18,7 @@
 //! * [`modals`] – Open URL, playlist naming and Settings overlay modals.
 
 pub mod audio_view;
+pub mod capabilities;
 pub mod context_menu;
 pub mod controls;
 // --- Video Crop, Export & Danmaku ---

@@ -1,15 +1,17 @@
 use super::settings_profiles::render_profile_editor_panel;
 use super::*;
 
-const VOLUME_PRESETS: &[f64] = &[25.0, 50.0, 75.0, 100.0, 125.0, 150.0];
-
 pub(crate) fn render_playback_tab(
     settings: &SettingsModal,
     locale: Locale,
     palette: UiPalette,
     hwdec_capabilities: &HwDecCapabilities,
+    playback_capabilities: &PlaybackCapabilities,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
+    let chapter_skip_supported =
+        capabilities::supports_feature(playback_capabilities, BackendFeature::Chapters);
+    let external_ffmpeg_available = capabilities::external_ffmpeg_available();
     let repeat_modes = RepeatMode::ALL
         .into_iter()
         .enumerate()
@@ -30,9 +32,8 @@ pub(crate) fn render_playback_tab(
         })
         .collect::<Vec<_>>();
 
-    let volume_presets = VOLUME_PRESETS
-        .iter()
-        .copied()
+    let volume_presets = capabilities::volume_presets_for(playback_capabilities)
+        .into_iter()
         .map(|preset| {
             let selected = (settings.volume - preset).abs() < 0.01;
             choice_button(
@@ -50,9 +51,8 @@ pub(crate) fn render_playback_tab(
         })
         .collect::<Vec<_>>();
 
-    let speed_presets = SPEED_PRESETS
-        .iter()
-        .copied()
+    let speed_presets = capabilities::speed_presets_for(playback_capabilities)
+        .into_iter()
         .enumerate()
         .map(|(index, preset)| {
             let selected = (settings.speed - preset).abs() < 0.005;
@@ -209,10 +209,16 @@ pub(crate) fn render_playback_tab(
             })
             .collect::<Vec<_>>()
     };
-    let profile_editor_panel = settings
-        .profile_editor
-        .as_ref()
-        .map(|editor| render_profile_editor_panel(editor, locale, palette, hwdec_capabilities, cx));
+    let profile_editor_panel = settings.profile_editor.as_ref().map(|editor| {
+        render_profile_editor_panel(
+            editor,
+            locale,
+            palette,
+            hwdec_capabilities,
+            playback_capabilities,
+            cx,
+        )
+    });
     let new_profile_button = (!editing_profile).then(|| {
         modal_button(
             "settings-profile-new",
@@ -228,7 +234,7 @@ pub(crate) fn render_playback_tab(
             this.open_profile_editor(window, None, cx);
         }))
     });
-    let hold_speed_chips = [1.25_f64, 1.5, 2.0, 2.5, 3.0, 4.0]
+    let hold_speed_chips = capabilities::hold_speed_presets_for(playback_capabilities)
         .into_iter()
         .enumerate()
         .map(|(index, preset)| {
@@ -488,48 +494,53 @@ pub(crate) fn render_playback_tab(
             locale,
             Key::SettingsChapterSkip,
         )))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .gap(px(6.))
-                .children(chapter_skip_modes),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(TEXT_MUTED)
-                        .child(i18n::translate(locale, Key::SettingsChapterIntroPatterns)),
-                )
-                .child(
-                    Input::new(&settings.chapter_skip_intro)
-                        .w_full()
-                        .cleanable(true),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(TEXT_MUTED)
-                        .child(i18n::translate(locale, Key::SettingsChapterOutroPatterns)),
-                )
-                .child(
-                    Input::new(&settings.chapter_skip_outro)
-                        .w_full()
-                        .cleanable(true),
-                )
-                .child(
-                    div()
-                        .text_size(px(10.5))
-                        .text_color(TEXT_MUTED)
-                        .child(i18n::translate(locale, Key::SettingsChapterPatternsHint)),
-                ),
-        )
+        .when(chapter_skip_supported, |el| {
+            el.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .children(chapter_skip_modes),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(TEXT_MUTED)
+                            .child(i18n::translate(locale, Key::SettingsChapterIntroPatterns)),
+                    )
+                    .child(
+                        Input::new(&settings.chapter_skip_intro)
+                            .w_full()
+                            .cleanable(true),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(TEXT_MUTED)
+                            .child(i18n::translate(locale, Key::SettingsChapterOutroPatterns)),
+                    )
+                    .child(
+                        Input::new(&settings.chapter_skip_outro)
+                            .w_full()
+                            .cleanable(true),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(TEXT_MUTED)
+                            .child(i18n::translate(locale, Key::SettingsChapterPatternsHint)),
+                    ),
+            )
+        })
+        .when(!chapter_skip_supported, |el| {
+            el.child(capability_hint(locale, Key::CapabilityBackendUnsupported))
+        })
         // --- Profiles & Workflow ---
         .child(section_label(i18n::translate(locale, Key::Profiles)))
         .child(
@@ -620,72 +631,84 @@ pub(crate) fn render_playback_tab(
         .children(profile_editor_panel)
         // --- Export settings ---
         .child(section_label(i18n::translate(locale, Key::SettingsExport)))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(TEXT_MUTED)
-                        .child(i18n::translate(locale, Key::SettingsExportDirectory)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
-                                .text_size(px(11.5))
-                                .text_color(TEXT_MUTED)
-                                .child(export_directory.display().to_string()),
-                        )
-                        .child(
-                            modal_button(
-                                "settings-export-browse",
-                                i18n::translate(locale, Key::ChooseFolder),
-                                false,
-                                palette,
+        .when(external_ffmpeg_available, |el| {
+            el.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(TEXT_MUTED)
+                            .child(i18n::translate(locale, Key::SettingsExportDirectory)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .truncate()
+                                    .text_size(px(11.5))
+                                    .text_color(TEXT_MUTED)
+                                    .child(export_directory.display().to_string()),
                             )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.pick_export_folder(cx);
-                            })),
-                        )
-                        .child(
-                            modal_button(
-                                "settings-export-default",
-                                i18n::translate(locale, Key::Default),
-                                false,
-                                palette,
+                            .child(
+                                modal_button(
+                                    "settings-export-browse",
+                                    i18n::translate(locale, Key::ChooseFolder),
+                                    false,
+                                    palette,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.pick_export_folder(cx);
+                                    },
+                                )),
                             )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                if let Some(Modal::Settings(settings)) = &mut this.modal {
-                                    settings.export_directory = None;
-                                }
-                                cx.notify();
-                            })),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(TEXT_MUTED)
-                        .child(i18n::translate(locale, Key::SettingsFfmpegPath)),
-                )
-                .child(
-                    Input::new(&settings.export_ffmpeg_path_input)
-                        .w_full()
-                        .cleanable(true),
-                ),
-        )
+                            .child(
+                                modal_button(
+                                    "settings-export-default",
+                                    i18n::translate(locale, Key::Default),
+                                    false,
+                                    palette,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        if let Some(Modal::Settings(settings)) = &mut this.modal {
+                                            settings.export_directory = None;
+                                        }
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(TEXT_MUTED)
+                            .child(i18n::translate(locale, Key::SettingsFfmpegPath)),
+                    )
+                    .child(
+                        Input::new(&settings.export_ffmpeg_path_input)
+                            .w_full()
+                            .cleanable(true),
+                    ),
+            )
+        })
+        .when(!external_ffmpeg_available, |el| {
+            el.child(capability_hint(
+                locale,
+                Key::CapabilityExternalFfmpegUnavailable,
+            ))
+        })
         // --- Library Watch, Grid, Gestures & Tray ---
         .child(section_label(i18n::translate(
             locale,

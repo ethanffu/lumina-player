@@ -8,14 +8,15 @@ use gpui::{
 use gpui_component::slider::Slider;
 use gpui_kit_assets::IconName;
 use lumina_core::{
-    Bookmark, PlaybackStatus, PlayerSnapshot, RepeatMode, ScreenshotMode, format_duration,
-    format_speed,
+    BackendFeature, Bookmark, PlaybackStatus, PlayerSnapshot, RepeatMode, ScreenshotMode,
+    format_duration, format_speed,
 };
 
 use super::{
     BOOKMARK_COLOR, TEXT, TEXT_MUTED, compact_icon_button, icon_button, tabular_figures,
     text_button, tooltip_text, with_tooltip,
 };
+use crate::capabilities;
 use crate::i18n::{self, Key, Locale};
 use crate::player::{MenuKind, PlayerView};
 use crate::theme::{UiPalette, palette};
@@ -459,7 +460,8 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
 
     let paused_on_video = snapshot.status == PlaybackStatus::Paused
         && snapshot.has_video
-        && snapshot.source.is_some();
+        && snapshot.source.is_some()
+        && capabilities::supports_feature(&snapshot.capabilities, BackendFeature::FrameStep);
     let mut transport = div().flex().flex_row().items_center().gap(px(4.));
     if paused_on_video {
         transport = transport.child(with_tooltip(
@@ -535,7 +537,8 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
             tooltip_text(locale, &resolved_bindings, Key::Next, Some("next")),
         ));
 
-    let ab_active = snapshot.ab_loop_a.is_some() || snapshot.ab_loop_b.is_some();
+    let ab_active = (snapshot.ab_loop_a.is_some() || snapshot.ab_loop_b.is_some())
+        && capabilities::supports_feature(&snapshot.capabilities, BackendFeature::AbLoop);
     let video_loaded = snapshot.has_video && snapshot.source.is_some();
     let mut extras = div()
         .flex()
@@ -610,7 +613,9 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
                 Some("cycle_subtitle"),
             ),
         ));
-    if !snapshot.chapters.is_empty() {
+    if !snapshot.chapters.is_empty()
+        && capabilities::supports_feature(&snapshot.capabilities, BackendFeature::Chapters)
+    {
         extras = extras.child(with_tooltip(
             icon_button(
                 "hud-chapters",
@@ -642,7 +647,9 @@ pub fn render_hud(view: &PlayerView, cx: &mut Context<PlayerView>) -> AnyElement
             Some("toggle_bookmarks"),
         ),
     ));
-    if video_loaded {
+    if video_loaded
+        && capabilities::supports_feature(&snapshot.capabilities, BackendFeature::Screenshot)
+    {
         extras = extras.child(with_tooltip(
             icon_button("hud-screenshot", IconName::Camera, false, palette).on_click(cx.listener(
                 |this, _, _, cx| {

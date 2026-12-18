@@ -7,8 +7,11 @@ pub(crate) fn render_appearance_tab(
     settings: &SettingsModal,
     locale: Locale,
     palette: UiPalette,
+    playback_capabilities: &PlaybackCapabilities,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
+    let visualizer_supported =
+        capabilities::supports_feature(playback_capabilities, BackendFeature::Visualizer);
     let language_chips = [
         (Language::System, Key::SettingsLanguageSystem),
         (Language::En, Key::SettingsLanguageEn),
@@ -271,20 +274,25 @@ pub(crate) fn render_appearance_tab(
             locale,
             Key::SettingsVisualizer,
         )))
-        .child(
-            div()
-                .text_size(px(10.5))
-                .text_color(TEXT_MUTED)
-                .child(i18n::translate(locale, Key::SettingsVisualizerHint)),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .gap(px(6.))
-                .children(visualizer_chips),
-        )
+        .when(visualizer_supported, |el| {
+            el.child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(TEXT_MUTED)
+                    .child(i18n::translate(locale, Key::SettingsVisualizerHint)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .children(visualizer_chips),
+            )
+        })
+        .when(!visualizer_supported, |el| {
+            el.child(capability_hint(locale, Key::CapabilityBackendUnsupported))
+        })
         .child(
             div()
                 .flex()

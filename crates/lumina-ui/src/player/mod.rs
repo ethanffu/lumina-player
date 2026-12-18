@@ -24,12 +24,12 @@ use lumina_backend_mpv::{
     thumbnail_bucket_secs,
 };
 use lumina_core::{
-    AppThemeMode, AudioMetadata, ControllerEvent, FavoriteEntry, HistoryEntry, LibraryFolder,
-    LibraryItem, LibrarySortBy, Lyrics, LyricsSource, MediaKind, MediaSource, OsdMessage,
-    PlaybackController, PlaybackEvent, PlaybackStatus, PlaylistItem, PlaylistRecord, RepeatMode,
-    ScreenshotMode, SmartPlaylistKind, VIDEO_ZOOM_STEP, cache_audio_artwork, decode_lyrics_bytes,
-    extract_audio_metadata, is_playlist_path, is_subtitle_path, load_lyrics_for_audio, parse_lrc,
-    scan_library_folder,
+    AppThemeMode, AudioMetadata, BackendFeature, ControllerEvent, FavoriteEntry, HistoryEntry,
+    LibraryFolder, LibraryItem, LibrarySortBy, Lyrics, LyricsSource, MediaKind, MediaSource,
+    OsdMessage, PlaybackController, PlaybackEvent, PlaybackStatus, PlaylistItem, PlaylistRecord,
+    RepeatMode, ScreenshotMode, SmartPlaylistKind, VIDEO_ZOOM_STEP, cache_audio_artwork,
+    decode_lyrics_bytes, extract_audio_metadata, is_playlist_path, is_subtitle_path,
+    load_lyrics_for_audio, parse_lrc, scan_library_folder,
 };
 use lumina_platform::{
     LoopStatus as PlatformLoopStatus, PlatformBridge, PlatformCommand, source_from_arg,
@@ -37,6 +37,7 @@ use lumina_platform::{
 use smallvec::SmallVec;
 
 use crate::audio_view::{self, AudioViewProps};
+use crate::capabilities;
 use crate::context_menu::{self, ContextMenuState};
 use crate::controls;
 use crate::i18n::{self, Key, Locale};
@@ -263,7 +264,7 @@ pub struct PlayerView {
     pub(crate) library_tag_input: gpui::Entity<InputState>,
     _library_tag_input_subscription: Subscription,
     // --- Background video metadata probe worker ---
-    video_probe_worker: VideoProbeWorker,
+    video_probe_worker: Option<VideoProbeWorker>,
     video_probe_queue: probe_queue::VideoProbeQueue,
     /// Equalizer preset staged from the Settings modal; applied only on Save.
     pub(crate) settings_eq_draft: Option<lumina_core::AudioEqualizer>,
@@ -379,11 +380,16 @@ impl PlayerView {
                 .step(1.0)
                 .default_value(0.0)
         });
-        let initial_volume = controller.snapshot().volume as f32;
+        let initial_capabilities = controller.snapshot().capabilities.clone();
+        let (volume_min, volume_max) = capabilities::effective_volume_range(&initial_capabilities);
+        let initial_volume = capabilities::clamp_volume_for_capabilities(
+            &initial_capabilities,
+            controller.snapshot().volume,
+        ) as f32;
         let volume_slider = cx.new(|_| {
             SliderState::new()
-                .min(0.0)
-                .max(150.0)
+                .min(volume_min as f32)
+                .max(volume_max as f32)
                 .step(1.0)
                 .default_value(initial_volume)
         });
@@ -523,8 +529,8 @@ impl PlayerView {
 
         let continue_watching = controller.recent_in_progress(4);
         let favorite_uris = sidebar::favorite_uri_set(controller.favorites(""));
-        let video_probe_worker =
-            VideoProbeWorker::start(controller.config().export.ffmpeg_path.clone());
+        let video_probe_worker = capabilities::video_probe_available()
+            .then(|| VideoProbeWorker::start(controller.config().export.ffmpeg_path.clone()));
         let mut view = Self {
             controller,
             frames,
@@ -709,6 +715,11 @@ impl PlayerView {
         self.controller.snapshot().clone()
     }
 
+    /// True when the active playback backend declares `feature`.
+    pub(crate) fn supports_feature(&self, feature: BackendFeature) -> bool {
+        capabilities::supports_feature(&self.controller.snapshot().capabilities, feature)
+    }
+
     // --- Audio Visuals, Tags & Groups ---
     /// Attach the backend's lock-light audio analysis exchange to this view.
     pub fn set_audio_analysis(&mut self, exchange: lumina_core::AudioAnalysisExchange) {
@@ -725,8 +736,11 @@ impl PlayerView {
     /// changes, shutting down the old worker and retrying queued/failed probes
     /// with the new binary.
     pub(crate) fn restart_video_probe_worker(&mut self, ffmpeg_path: Option<PathBuf>) {
-        self.video_probe_worker.shutdown();
-        self.video_probe_worker = VideoProbeWorker::start(ffmpeg_path);
+        if let Some(worker) = self.video_probe_worker.take() {
+            worker.shutdown();
+        }
+        self.video_probe_worker =
+            capabilities::video_probe_available().then(|| VideoProbeWorker::start(ffmpeg_path));
         self.video_probe_queue = probe_queue::VideoProbeQueue::new();
     }
 
@@ -964,7 +978,14 @@ impl PlayerView {
                     palette,
                     locale,
                     // --- Audio Visuals, Tags & Groups ---
-                    visualizer_mode: appearance.visualizer_mode,
+                    visualizer_mode: if capabilities::supports_feature(
+                        &snapshot.capabilities,
+                        BackendFeature::Visualizer,
+                    ) {
+                        appearance.visualizer_mode
+                    } else {
+                        lumina_core::VisualizerMode::Off
+                    },
                     analysis: Some(&self.audio_analysis_frame),
                     backdrop: self.audio_backdrop,
                     dynamic_backdrop: appearance.dynamic_audio_backdrop,
@@ -1271,7 +1292,10 @@ impl Render for PlayerView {
         let hold_pill = self.render_hold_speed_pill(palette);
         let mono_font = cx.theme().mono_font_family.to_string();
         let ui_font = cx.theme().font_family.to_string();
-        let stats = if self.show_stats && !mini_mode {
+        let stats = if self.show_stats
+            && !mini_mode
+            && capabilities::supports_feature(&snapshot.capabilities, BackendFeature::Stats)
+        {
             Some(stats_overlay::render_stats_overlay(
                 &snapshot,
                 &mono_font,
@@ -1386,15 +1410,11 @@ impl Render for PlayerView {
                 this.action_seek_relative(30.0, cx);
             }))
             .on_action(cx.listener(|this, _: &VolumeUp, _, cx| {
-                let events = this
-                    .controller
-                    .adjust_volume(lumina_core::backend::VOLUME_STEP);
+                let events = this.adjust_volume_guarded(lumina_core::backend::VOLUME_STEP);
                 this.apply_and_show(events, cx);
             }))
             .on_action(cx.listener(|this, _: &VolumeDown, _, cx| {
-                let events = this
-                    .controller
-                    .adjust_volume(-lumina_core::backend::VOLUME_STEP);
+                let events = this.adjust_volume_guarded(-lumina_core::backend::VOLUME_STEP);
                 this.apply_and_show(events, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleMute, _, cx| {
@@ -1408,15 +1428,11 @@ impl Render for PlayerView {
                 this.action_exit(window, cx);
             }))
             .on_action(cx.listener(|this, _: &SpeedDown, _, cx| {
-                let events = this
-                    .controller
-                    .adjust_speed(-lumina_core::backend::SPEED_STEP);
+                let events = this.adjust_speed_guarded(-lumina_core::backend::SPEED_STEP);
                 this.apply_and_show(events, cx);
             }))
             .on_action(cx.listener(|this, _: &SpeedUp, _, cx| {
-                let events = this
-                    .controller
-                    .adjust_speed(lumina_core::backend::SPEED_STEP);
+                let events = this.adjust_speed_guarded(lumina_core::backend::SPEED_STEP);
                 this.apply_and_show(events, cx);
             }))
             .on_action(cx.listener(|this, _: &SpeedReset, _, cx| {
@@ -1424,28 +1440,46 @@ impl Render for PlayerView {
                 this.apply_and_show(events, cx);
             }))
             .on_action(cx.listener(|this, _: &CycleSubtitle, _, cx| {
+                if !this.supports_feature(BackendFeature::SubtitleTrackSelection) {
+                    return;
+                }
                 let events = this.controller.cycle_subtitle_track();
                 this.apply_and_show(events, cx);
             }))
             .on_action(cx.listener(|this, _: &CycleSecondarySubtitle, _, cx| {
+                if !this.supports_feature(BackendFeature::SecondarySubtitle) {
+                    return;
+                }
                 let events = this.controller.cycle_secondary_subtitle_track();
                 this.apply_and_show(events, cx);
             }))
             .on_action(cx.listener(|this, _: &CycleAudio, _, cx| {
+                if !this.supports_feature(BackendFeature::AudioTrackSelection) {
+                    return;
+                }
                 let events = this.controller.cycle_audio_track();
                 this.apply_and_show(events, cx);
             }))
             .on_action(cx.listener(|this, _: &SubtitleDelayDown, _, cx| {
+                if !this.supports_feature(BackendFeature::SubtitleDelay) {
+                    return;
+                }
                 let step = this.controller.config().subtitles.delay_step;
                 let events = this.controller.adjust_subtitle_delay(-step);
                 this.apply_and_show(events, cx);
             }))
             .on_action(cx.listener(|this, _: &SubtitleDelayUp, _, cx| {
+                if !this.supports_feature(BackendFeature::SubtitleDelay) {
+                    return;
+                }
                 let step = this.controller.config().subtitles.delay_step;
                 let events = this.controller.adjust_subtitle_delay(step);
                 this.apply_and_show(events, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleStats, _, cx| {
+                if !this.supports_feature(BackendFeature::Stats) {
+                    return;
+                }
                 this.action_toggle_stats(cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
@@ -1469,50 +1503,83 @@ impl Render for PlayerView {
                 this.apply_and_show(events, cx);
             }))
             .on_action(cx.listener(|this, _: &ChapterPrev, _, cx| {
+                if !this.supports_feature(BackendFeature::Chapters) {
+                    return;
+                }
                 let events = this.controller.previous_chapter();
                 this.apply_and_show(events, cx);
             }))
             .on_action(cx.listener(|this, _: &ChapterNext, _, cx| {
+                if !this.supports_feature(BackendFeature::Chapters) {
+                    return;
+                }
                 let events = this.controller.next_chapter();
                 this.apply_and_show(events, cx);
             }))
             .on_action(cx.listener(|this, _: &AbLoop, _, cx| {
+                if !this.supports_feature(BackendFeature::AbLoop) {
+                    return;
+                }
                 let events = this.controller.cycle_ab_loop();
                 this.apply_and_show(events, cx);
             }))
             .on_action(cx.listener(|this, _: &AbLoopClear, _, cx| {
+                if !this.supports_feature(BackendFeature::AbLoop) {
+                    return;
+                }
                 let events = this.controller.clear_ab_loop();
                 this.apply_and_show(events, cx);
             }))
             .on_action(cx.listener(|this, _: &Screenshot, _, cx| {
+                if !this.supports_feature(BackendFeature::Screenshot) {
+                    return;
+                }
                 let events = this.controller.take_screenshot(ScreenshotMode::Subtitles);
                 this.apply_and_show(events, cx);
             }))
             .on_action(cx.listener(|this, _: &ScreenshotVideo, _, cx| {
+                if !this.supports_feature(BackendFeature::Screenshot) {
+                    return;
+                }
                 let events = this.controller.take_screenshot(ScreenshotMode::Video);
                 this.apply_and_show(events, cx);
             }))
             .on_action(cx.listener(|this, _: &FrameStepForward, _, cx| {
+                if !this.supports_feature(BackendFeature::FrameStep) {
+                    return;
+                }
                 let events = this.controller.frame_step_forward();
                 this.apply_and_show(events, cx);
             }))
             .on_action(cx.listener(|this, _: &FrameStepBackward, _, cx| {
+                if !this.supports_feature(BackendFeature::FrameStep) {
+                    return;
+                }
                 let events = this.controller.frame_step_backward();
                 this.apply_and_show(events, cx);
             }))
             .on_action(cx.listener(|this, _: &AudioDelayDown, _, cx| {
+                if !this.supports_feature(BackendFeature::AudioDelay) {
+                    return;
+                }
                 let events = this
                     .controller
                     .adjust_audio_delay(-lumina_core::backend::AUDIO_DELAY_STEP_SECS);
                 this.apply_and_show(events, cx);
             }))
             .on_action(cx.listener(|this, _: &AudioDelayUp, _, cx| {
+                if !this.supports_feature(BackendFeature::AudioDelay) {
+                    return;
+                }
                 let events = this
                     .controller
                     .adjust_audio_delay(lumina_core::backend::AUDIO_DELAY_STEP_SECS);
                 this.apply_and_show(events, cx);
             }))
             .on_action(cx.listener(|this, _: &RotateVideo, _, cx| {
+                if !this.supports_feature(BackendFeature::VideoTransform) {
+                    return;
+                }
                 let events = this.controller.rotate_video();
                 this.apply_and_show(events, cx);
             }))
@@ -1540,26 +1607,44 @@ impl Render for PlayerView {
                 this.apply_and_show(events, cx);
             }))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| {
+                if !this.supports_feature(BackendFeature::VideoTransform) {
+                    return;
+                }
                 let events = this.controller.adjust_video_zoom(VIDEO_ZOOM_STEP);
                 this.apply_and_show(events, cx);
             }))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| {
+                if !this.supports_feature(BackendFeature::VideoTransform) {
+                    return;
+                }
                 let events = this.controller.adjust_video_zoom(-VIDEO_ZOOM_STEP);
                 this.apply_and_show(events, cx);
             }))
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| {
+                if !this.supports_feature(BackendFeature::VideoTransform) {
+                    return;
+                }
                 let events = this.controller.reset_video_zoom();
                 this.apply_and_show(events, cx);
             }))
             .on_action(cx.listener(|this, _: &CycleDeinterlace, _, cx| {
+                if !this.supports_feature(BackendFeature::Deinterlace) {
+                    return;
+                }
                 let events = this.controller.cycle_deinterlace();
                 this.apply_and_show(events, cx);
             }))
             .on_action(cx.listener(|this, _: &SubtitleScaleUp, _, cx| {
+                if !this.supports_feature(BackendFeature::SubtitleStyle) {
+                    return;
+                }
                 let events = this.controller.adjust_subtitle_scale(0.1);
                 this.apply_and_show(events, cx);
             }))
             .on_action(cx.listener(|this, _: &SubtitleScaleDown, _, cx| {
+                if !this.supports_feature(BackendFeature::SubtitleStyle) {
+                    return;
+                }
                 let events = this.controller.adjust_subtitle_scale(-0.1);
                 this.apply_and_show(events, cx);
             }))
@@ -1567,18 +1652,30 @@ impl Render for PlayerView {
                 this.toggle_menu(MenuKind::SleepTimer, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleSubVisibility, _, cx| {
+                if !this.supports_feature(BackendFeature::SubtitleVisibility) {
+                    return;
+                }
                 let events = this.controller.toggle_subtitle_visibility();
                 this.apply_and_show(events, cx);
             }))
             .on_action(cx.listener(|this, _: &SubSeekPrev, _, cx| {
+                if !this.supports_feature(BackendFeature::SubtitleCueSeek) {
+                    return;
+                }
                 let events = this.controller.seek_prev_subtitle();
                 this.apply_and_show(events, cx);
             }))
             .on_action(cx.listener(|this, _: &SubSeekNext, _, cx| {
+                if !this.supports_feature(BackendFeature::SubtitleCueSeek) {
+                    return;
+                }
                 let events = this.controller.seek_next_subtitle();
                 this.apply_and_show(events, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleDeband, _, cx| {
+                if !this.supports_feature(BackendFeature::Deband) {
+                    return;
+                }
                 let events = this.controller.toggle_deband();
                 this.apply_and_show(events, cx);
             }))
@@ -1586,6 +1683,9 @@ impl Render for PlayerView {
                 this.open_media_info_modal(window, cx);
             }))
             .on_action(cx.listener(|this, _: &SkipChapter, _, cx| {
+                if !this.supports_feature(BackendFeature::Chapters) {
+                    return;
+                }
                 let events = this.controller.skip_active_chapter();
                 this.apply_and_show(events, cx);
             }))
@@ -1598,11 +1698,17 @@ impl Render for PlayerView {
             }))
             // --- Subtitle Study Tools ---
             .on_action(cx.listener(|this, _: &ToggleSentenceRepeat, _, cx| {
+                if !this.supports_feature(BackendFeature::ActiveSubtitleCue) {
+                    return;
+                }
                 let events = this.controller.toggle_sentence_repeat();
                 this.apply_and_show(events, cx);
             }))
             // --- Video Crop, Export & Danmaku ---
             .on_action(cx.listener(|this, _: &CycleVideoCrop, _, cx| {
+                if !this.supports_feature(BackendFeature::VideoCrop) {
+                    return;
+                }
                 let events = this.controller.cycle_video_crop();
                 this.apply_and_show(events, cx);
             }))
