@@ -301,3 +301,61 @@ fn window_error_classification_and_call_mapping() {
         .expect_err("failed SetWindowPos with no error code must fail");
     assert!(pos_unknown.contains("unknown Windows error"));
 }
+
+#[test]
+fn p1_playback_inhibit_and_fullscreen_style_lifecycle() {
+    // Playback start acquires idle inhibition once; repeated active updates are
+    // no-ops; stop releases with ES_CONTINUOUS.
+    let mut inhibit = InhibitState::new();
+    assert_eq!(
+        inhibit.set_active(true),
+        InhibitAction::SetFlags(inhibit_logic::ACTIVE_FLAGS)
+    );
+    assert_eq!(inhibit.set_active(true), InhibitAction::None);
+    assert_eq!(inhibit.flags(), inhibit_logic::ACTIVE_FLAGS);
+    assert_eq!(
+        inhibit.set_active(false),
+        InhibitAction::SetFlags(inhibit_logic::RELEASED_FLAGS)
+    );
+    assert_eq!(inhibit.flags(), inhibit_logic::RELEASED_FLAGS);
+
+    // Shutdown is terminal even if playback was active and never re-inhibits.
+    assert_eq!(
+        inhibit.set_active(true),
+        InhibitAction::SetFlags(inhibit_logic::ACTIVE_FLAGS)
+    );
+    assert_eq!(
+        inhibit.shutdown(),
+        InhibitAction::SetFlags(inhibit_logic::RELEASED_FLAGS)
+    );
+    assert_eq!(inhibit.flags(), inhibit_logic::RELEASED_FLAGS);
+    assert_eq!(inhibit.set_active(true), InhibitAction::None);
+    assert_eq!(inhibit.shutdown(), InhibitAction::None);
+
+    // Fullscreen/always-on-top toggles only WS_EX_TOPMOST and preserves every
+    // other extended-style bit across the full u32 range.
+    for base in [0u32, 0x0004_0080, 0x0000_0008, 0xFFFF_FFF7, u32::MAX] {
+        let pinned = always_on_top_logic::compute_ex_style(base, true);
+        assert_eq!(pinned, base | always_on_top_logic::WS_EX_TOPMOST);
+        assert!(always_on_top_logic::is_topmost(pinned));
+        let restored = always_on_top_logic::compute_ex_style(pinned, false);
+        assert_eq!(restored, base & !always_on_top_logic::WS_EX_TOPMOST);
+        assert!(!always_on_top_logic::is_topmost(restored));
+    }
+    assert_eq!(
+        always_on_top_logic::SET_WINDOW_POS_FLAGS,
+        always_on_top_logic::SWP_NOSIZE
+            | always_on_top_logic::SWP_NOMOVE
+            | always_on_top_logic::SWP_NOACTIVATE
+            | always_on_top_logic::SWP_NOOWNERZORDER
+    );
+
+    // Style helpers treat nonzero results as success regardless of stale
+    // GetLastError values; SetWindowPos failure always reports an error.
+    assert_eq!(
+        always_on_top_logic::check_style_call("set style", 0x80, 5),
+        Ok(())
+    );
+    assert_eq!(always_on_top_logic::map_window_pos_result(true, 5), Ok(()));
+    assert!(always_on_top_logic::map_window_pos_result(false, 1400).is_err());
+}

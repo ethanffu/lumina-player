@@ -413,3 +413,142 @@ fn record_event_changes_handles_rescan_mapping_and_shared_media_policy() {
     );
     assert!(debounce.is_empty());
 }
+
+#[test]
+fn p1_library_changes_batch_per_root_and_nested_roots_once() {
+    let now = Instant::now();
+    let outer = p(r"C:\Media");
+    let nested = p(r"C:\Media\Music");
+    let roots = vec![outer.clone(), nested.clone()];
+
+    let mut debounce = Debounce::new(Duration::from_millis(1500));
+    record_event_changes(
+        WatchEventKind::CLOSE_WRITE,
+        &[
+            p(r"c:/media/music/new song.flac"),
+            p(r"C:/Media/Music/Second.mp4"),
+            p(r"C:\Media\notes.txt"),
+            p(r"C:\Media\.cache\hidden.mp4"),
+        ],
+        &roots,
+        &mut debounce,
+        now,
+        lumina_core::is_media_path,
+        |_| false,
+    );
+    // Both media writes map to the nested and outer roots once each; non-media
+    // and hidden paths are ignored.
+    assert_eq!(
+        debounce.take_due(now + Duration::from_millis(1500)),
+        vec![outer.clone(), nested.clone()]
+    );
+    assert!(debounce.is_empty());
+
+    // A structural later event resets the quiet deadline for the owning roots
+    // and they are emitted once when the debounce finally expires.
+    let mut debounce = Debounce::new(Duration::from_millis(1500));
+    record_event_changes(
+        WatchEventKind::DIR_OR_MEDIA,
+        &[p(r"C:\Media\Music\Album\01.mkv")],
+        &roots,
+        &mut debounce,
+        now,
+        lumina_core::is_media_path,
+        |_| false,
+    );
+    record_event_changes(
+        WatchEventKind::STRUCTURAL,
+        &[p(r"C:\Media\Music\Album")],
+        &roots,
+        &mut debounce,
+        now + Duration::from_millis(500),
+        lumina_core::is_media_path,
+        |_| false,
+    );
+    assert!(
+        debounce
+            .take_due(now + Duration::from_millis(1500))
+            .is_empty()
+    );
+    assert_eq!(
+        debounce.take_due(now + Duration::from_millis(2000)),
+        vec![outer, nested]
+    );
+
+    // Rescan schedules every configured root; an empty watch list schedules
+    // nothing.
+    let mut debounce = Debounce::new(Duration::from_millis(100));
+    record_event_changes(
+        WatchEventKind::RESCAN,
+        &[],
+        &roots,
+        &mut debounce,
+        now,
+        lumina_core::is_media_path,
+        |_| false,
+    );
+    assert_eq!(
+        debounce.take_due(now + Duration::from_millis(100)),
+        vec![p(r"C:\Media"), p(r"C:\Media\Music")]
+    );
+    let mut empty = Debounce::new(Duration::from_millis(100));
+    record_event_changes(
+        WatchEventKind::RESCAN,
+        &[],
+        &[],
+        &mut empty,
+        now,
+        lumina_core::is_media_path,
+        |_| false,
+    );
+    assert!(empty.is_empty());
+}
+
+#[test]
+fn p1_windows_path_normalization_is_separator_and_case_insensitive() {
+    assert!(path_is_under_root(
+        Path::new(r"c:\MEDIA\\Movies//Clip.MKV"),
+        Path::new(r"C:/media/movies")
+    ));
+    assert!(path_is_under_root(
+        Path::new(r"C:\Media\Movies"),
+        Path::new(r"c:/media/MOVIES/")
+    ));
+    assert!(path_is_under_root(
+        Path::new(r"C:\Media\Movies"),
+        Path::new("")
+    ));
+    assert!(!path_is_under_root(
+        Path::new(r"C:\Media\Movies2"),
+        Path::new(r"C:\Media\Movies")
+    ));
+
+    // Root mapping preserves configured order and duplicate entries.
+    assert_eq!(
+        roots_for_path(
+            Path::new(r"c:\media\movies\Clip.mkv"),
+            &[
+                p(r"C:\Media"),
+                p(r"D:\Other"),
+                p(r"C:\Media\Movies"),
+                p(r"C:\Media"),
+            ]
+        ),
+        vec![p(r"C:\Media"), p(r"C:\Media\Movies"), p(r"C:\Media")]
+    );
+
+    // Hidden components are only rejected below the watched root, not because
+    // the root path itself contains a dot-prefixed directory.
+    assert!(is_hidden_watch_path(
+        Path::new(r"C:\Media\Movies\.cache\Clip.mkv"),
+        Path::new(r"C:\Media")
+    ));
+    assert!(!is_hidden_watch_path(
+        Path::new(r"C:\Users\me\.cache\Music\Clip.mkv"),
+        Path::new(r"C:\Users\me\.cache\Music")
+    ));
+    assert!(!is_hidden_watch_path(
+        Path::new(r"C:\Media\Movies\\Clip.mkv"),
+        Path::new(r"C:\Media")
+    ));
+}

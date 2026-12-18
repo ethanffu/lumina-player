@@ -331,3 +331,125 @@ fn connect_probe_and_bind_error_classification() {
     }
     assert_eq!(ipc_logic::classify_bind_error(None), BindDisposition::Io);
 }
+
+#[test]
+fn p1_forward_requests_cover_local_unicode_url_and_enqueue_paths() {
+    // Single-instance forwarding carries local Windows paths (spaces, non-ASCII,
+    // UNC), URLs and the Enqueue vs Play Now choice over one JSON line.
+    let sources = [
+        r"C:\Users\Alice\视频 Library\clip 1.mkv",
+        r"\\server\share\music\song.flac",
+        "https://example.com/watch?v=abc123",
+    ];
+    let request = request_with_paths(&sources, true);
+    let encoded = ipc_logic::encode_request_line(&request).unwrap();
+    assert!(encoded.ends_with(b"\n"));
+    assert_eq!(encoded.iter().filter(|byte| **byte == b'\n').count(), 1);
+
+    let reply = ipc_logic::process_request_bytes::<IpcRequest, _>(&encoded, |decoded| {
+        assert_eq!(
+            decoded.paths,
+            sources
+                .iter()
+                .map(|path| (*path).to_string())
+                .collect::<Vec<_>>()
+        );
+        assert!(decoded.enqueue);
+        assert!(!decoded.has_launch_flags());
+        Ok(())
+    });
+    assert_eq!(reply, b"OK\n");
+
+    let url_only = request_with_paths(&["rtsp://camera.local/stream"], false);
+    assert_eq!(
+        String::from_utf8(ipc_logic::encode_request_line(&url_only).unwrap()).unwrap(),
+        "{\"paths\":[\"rtsp://camera.local/stream\"],\"enqueue\":false}\n"
+    );
+
+    // Startup-only CLI flags cannot be forwarded to an existing primary.
+    let both = ipc_logic::launch_flags_rejection(Some("d3d11va"), true).unwrap();
+    assert_eq!(
+        both,
+        "cannot apply --hwdec and --software-render while another Lumina Player instance is running; quit it and start lumina-player with the flag again"
+    );
+    assert_eq!(ipc_logic::launch_flags_rejection(None, false), None);
+    assert!(ipc_logic::launch_flags_rejection(Some("auto-safe"), false).is_some());
+    assert!(ipc_logic::launch_flags_rejection(None, true).is_some());
+}
+
+#[test]
+fn p1_pipe_resolution_precedence_boundaries_and_validation() {
+    let sid = "S-1-5-21-1-2-3-1001";
+    // LUMINA_PIPE override wins; an empty override falls back to the per-user SID.
+    assert_eq!(
+        ipc_logic::resolve_pipe_name(Some(OsStr::new(r"\\.\pipe\p1-test")), Some(sid)).unwrap(),
+        r"\\.\pipe\p1-test"
+    );
+    assert_eq!(
+        ipc_logic::resolve_pipe_name(Some(OsStr::new("")), Some(sid)).unwrap(),
+        format!(r"\\.\pipe\lumina-player-{sid}")
+    );
+    assert!(ipc_logic::resolve_pipe_name(Some(OsStr::new("")), None).is_err());
+    assert!(ipc_logic::resolve_pipe_name(None, Some("   ")).is_err());
+
+    // Non-ASCII/fallback identities are hex-escaped deterministically and stay
+    // printable ASCII within the Windows pipe-name limit.
+    let unicode = ipc_logic::pipe_name_for_identity("用户\\Alice").unwrap();
+    assert!(unicode.starts_with(ipc_logic::PIPE_PREFIX));
+    assert!(unicode.bytes().all(|b| b.is_ascii_graphic() || b == b' '));
+    assert_eq!(
+        unicode,
+        ipc_logic::pipe_name_for_identity("用户\\Alice").unwrap()
+    );
+    assert_ne!(
+        unicode,
+        ipc_logic::pipe_name_for_identity("用户\\Bob").unwrap()
+    );
+
+    // Exact length boundary: an identity fitting the limit is kept verbatim;
+    // longer identities hash deterministically under the limit.
+    let prefix_len = ipc_logic::PIPE_PREFIX.len();
+    let fits_len = ipc_logic::MAX_PIPE_NAME_LEN - prefix_len;
+    let fits_identity = "a".repeat(fits_len);
+    let fits = ipc_logic::pipe_name_for_identity(&fits_identity).unwrap();
+    assert_eq!(fits.len(), ipc_logic::MAX_PIPE_NAME_LEN);
+    assert!(fits.ends_with(&fits_identity));
+    let too_long = "a".repeat(fits_len + 1);
+    let hashed = ipc_logic::pipe_name_for_identity(&too_long).unwrap();
+    assert!(hashed.len() <= ipc_logic::MAX_PIPE_NAME_LEN);
+    assert_eq!(
+        hashed,
+        ipc_logic::pipe_name_for_identity(&too_long).unwrap()
+    );
+    assert_ne!(hashed, fits);
+
+    // Pipe paths accept the exact length limit and reject control/non-ASCII
+    // characters or embedded path separators.
+    let max_suffix_len = ipc_logic::MAX_PIPE_NAME_LEN - ipc_logic::PIPE_PATH_PREFIX.len();
+    assert!(
+        ipc_logic::validate_pipe_path(&format!(
+            "{}{}",
+            ipc_logic::PIPE_PATH_PREFIX,
+            "a".repeat(max_suffix_len)
+        ))
+        .is_ok()
+    );
+    assert!(
+        ipc_logic::validate_pipe_path(&format!(
+            "{}{}",
+            ipc_logic::PIPE_PATH_PREFIX,
+            "a".repeat(max_suffix_len + 1)
+        ))
+        .is_err()
+    );
+    for bad in [
+        r"\\.\pipe\bad\name",
+        r"\\.\pipe\bad/name",
+        "\\\\.\\pipe\\é",
+        "\\\\.\\pipe\\a\u{0}b",
+        "\\\\.\\pipe\\a\u{1}b",
+        "\\\\.\\pipe\\a\u{7f}b",
+    ] {
+        assert!(ipc_logic::validate_pipe_path(bad).is_err(), "pipe {bad:?}");
+    }
+}
