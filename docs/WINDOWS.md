@@ -5,10 +5,11 @@ Status: **Phase 4 Windows pilot — W3 named-pipe IPC draft (2026-12-18, branch
 PR #14 added the cross-platform compile checks on `main`, and PR #16 added the packaging/assets
 foundation (`docs/WINDOWS.md`, `assets/windows/**`, `packaging/windows/**`). The W3 transport
 adds only new Rudder-owned files under `crates/lumina-platform/src/windows/**` and
-`crates/lumina-platform/tests/windows_named_pipe_ipc.rs`; Windows compilation and runtime remain
-**UNVERIFIED on a Windows runner/device** until Compass applies the wiring request below and the
-merged `cross-platform.yml` job passes. Nothing here downloads binaries, signs artifacts, uses
-secrets, or adds a release trigger.
+`crates/lumina-platform/tests/windows_named_pipe_ipc.rs`. The existing `Windows compile check`
+currently passes without compiling W3 because the module is not yet declared; Windows compilation
+and runtime of W3 remain **UNVERIFIED on a Windows runner/device** until Compass applies the wiring
+request below (then that job compiles the module) and a Windows host exercises it. Nothing here
+downloads binaries, signs artifacts, uses secrets, or adds a release trigger.
 
 ## Current Windows state (verified from the Linux checkout)
 
@@ -247,9 +248,10 @@ existing shared file, Cargo manifest, workflow, or Linux packaging file is modif
 ### Windows runner/device-only (NOT yet run — treat as UNVERIFIED)
 
 - [ ] Compass's `Windows compile check` job (`cargo check --workspace --all-targets --locked` on
-  `windows-latest`, from merged `cross-platform.yml`) passes once wiring request 5 lands; record
-  its result on the W3 PR. `cargo check` does not link, so it does not prove libmpv
-  import-library provisioning.
+  `windows-latest`, from merged `cross-platform.yml`) compiles the W3 module after wiring request 5
+  lands; record the post-wiring result on the W3 PR. (The job passed at PR #24 head `0bb74aa`
+  while the module was still unwired, so that pass did not typecheck W3.) `cargo check` does not
+  link, so it does not prove libmpv import-library provisioning.
 - [ ] Windows named-pipe IPC test run on a Windows host once wired: bind/forward/secondary
   round trip (including `--enqueue`), handler `ERR` reflection, launch-flag rejection via
   `bind_with_handler`, `LUMINA_NO_IPC` standalone behavior, concurrent clients/stalled-client
@@ -441,17 +443,19 @@ Requested via Helm from Compass unless noted; no shared files are modified in th
   `#[cfg(target_os = "windows")] pub mod windows;` declaration later; Rudder supplies pure-logic
   helpers and module code/tests in owned paths. The `LUMINA_PIPE` override (`\\.\pipe\...`) is
   available for isolated device testing/portable setups.
-- **Expected CI before wiring:** the PR's `Windows compile check` may fail only on the missing
-  `windows-sys` dependency and missing `crate::windows` module declaration; after the wiring
-  above it should compile (verified locally with an offline Windows-target scratch typecheck of
-  the same module/wiring against `windows-sys 0.61.2`).
+- **Actual CI state at PR #24:** `Format, lint and test`, `Windows compile check` and
+  `macOS compile check` all passed at head `0bb74aa`, but `Windows compile check` did not compile
+  the W3 module because the module declaration/re-export/dependency wiring is not on the branch
+  yet; it will exercise the module only after the snippets above land. A local offline
+  Windows-target scratch typecheck of the W3 module plus this exact wiring against
+  `windows-sys 0.61.2` passed `cargo check` and `cargo clippy -- -D warnings`.
 
 ## Proposed next Windows task
 
-After Compass applies wiring request 5 and the Windows compile check passes, the next slice is a
-Windows runner/device validation pass for W3 (named-pipe single-instance smoke/regression tests,
-including concurrency, timeouts, launch-flag rejection and `LUMINA_NO_IPC`), followed by wiring
-the remaining `lumina-platform` Windows modules (SMTC/media keys, tray/notifications, idle
+After Compass applies wiring request 5 and the Windows compile check typechecks the active W3
+module, the next slice is a Windows runner/device validation pass for W3 (named-pipe
+single-instance smoke/regression tests, including concurrency, timeouts, launch-flag rejection and
+`LUMINA_NO_IPC`), followed by wiring the remaining `lumina-platform` Windows modules (SMTC/media keys, tray/notifications, idle
 inhibit, power, always-on-top, watcher) behind the same `pub mod windows;` declaration and a
 Windows runner job that builds with a pinned libmpv provision and runs the portable zip/NSIS smoke
 checklist.
