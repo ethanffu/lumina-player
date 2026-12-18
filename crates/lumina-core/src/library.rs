@@ -61,7 +61,8 @@ pub fn classify_media_path(path: &Path) -> Option<MediaKind> {
 }
 
 /// Fingerprint of an already-indexed file used to skip re-parsing unchanged audio.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ExistingMediaFingerprint {
     pub file_size: Option<u64>,
     pub modified_at: Option<i64>,
@@ -73,7 +74,8 @@ pub struct ExistingMediaFingerprint {
 /// metadata parsing is skipped and `title` is left empty (with `artist`,
 /// `album` and `duration_secs` set to `None`) so database synchronization can
 /// preserve the previously stored metadata.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ScannedMediaItem {
     pub uri: String,
     pub title: String,

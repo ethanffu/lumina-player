@@ -127,7 +127,8 @@ impl ProfileConditions {
 }
 
 /// Runtime properties of the media used for profile matching.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ProfileMatchContext {
     pub media_kind: Option<MediaKind>,
     pub path: String,

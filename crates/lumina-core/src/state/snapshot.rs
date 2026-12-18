@@ -9,6 +9,8 @@ use crate::library::MediaKind;
 use crate::playlist::RepeatMode;
 use crate::storage::Bookmark;
 
+use serde::{Deserialize, Serialize};
+
 use super::{RESUME_END_MARGIN_SECS, RESUME_MIN_SECS};
 
 /// Sleep timer trigger mode.
@@ -405,8 +407,10 @@ impl PlayerSnapshot {
     }
 }
 /// Source category for one global search result.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum GlobalSearchKind {
+    #[default]
     Queue,
     Library,
     Favorite,
@@ -427,7 +431,8 @@ impl GlobalSearchKind {
 }
 
 /// One merged global-search result.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct GlobalSearchHit {
     pub kind: GlobalSearchKind,
     pub title: String,
