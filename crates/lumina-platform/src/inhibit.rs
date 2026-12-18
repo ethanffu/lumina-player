@@ -11,13 +11,18 @@
 //! or stops, at which point it is released automatically.
 
 use std::collections::HashMap;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use parking_lot::Mutex;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 const APP_NAME: &str = "Lumina Player";
 const INHIBIT_REASON: &str = "Playing media";
+const DBUS_METHOD_TIMEOUT: Duration = Duration::from_millis(500);
+const DBUS_CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
+const SHUTDOWN_WAIT_TIMEOUT: Duration = Duration::from_millis(500);
 
 #[zbus::proxy(
     interface = "org.freedesktop.ScreenSaver",
@@ -203,6 +208,7 @@ async fn release(conn: &zbus::Connection, inhibit: ActiveInhibit) -> Result<(), 
 pub struct Inhibitor {
     tx: Option<UnboundedSender<bool>>,
     thread: Mutex<Option<JoinHandle<()>>>,
+    done_rx: Mutex<Option<Receiver<()>>>,
 }
 
 impl Inhibitor {
@@ -210,13 +216,18 @@ impl Inhibitor {
     /// available the worker simply becomes a no-op.
     pub fn start() -> Self {
         let (tx, rx) = unbounded_channel::<bool>();
+        let (done_tx, done_rx) = std::sync::mpsc::sync_channel::<()>(1);
         let thread = thread::Builder::new()
             .name("lumina-inhibit".into())
-            .spawn(move || worker(rx))
+            .spawn(move || {
+                worker(rx);
+                let _ = done_tx.send(());
+            })
             .ok();
         Self {
             tx: Some(tx),
             thread: Mutex::new(thread),
+            done_rx: Mutex::new(Some(done_rx)),
         }
     }
 
@@ -228,11 +239,29 @@ impl Inhibitor {
         }
     }
 
-    /// Stop the worker, releasing any active inhibitor.
+    /// Stop the worker, releasing any active inhibitor. Waits only briefly
+    /// for the worker and detaches it if a stuck D-Bus operation outlives the
+    /// deadline so UI shutdown never hangs.
     pub fn shutdown(&mut self) {
         self.tx.take();
-        if let Some(thread) = self.thread.lock().take() {
-            let _ = thread.join();
+        let thread = self.thread.lock().take();
+        let done_rx = self.done_rx.lock().take();
+        if let Some(thread) = thread {
+            let finished = match done_rx {
+                Some(rx) => !matches!(
+                    rx.recv_timeout(SHUTDOWN_WAIT_TIMEOUT),
+                    Err(RecvTimeoutError::Timeout)
+                ),
+                None => false,
+            };
+            if finished {
+                let _ = thread.join();
+            } else {
+                tracing::warn!(
+                    timeout_ms = SHUTDOWN_WAIT_TIMEOUT.as_millis(),
+                    "idle inhibit worker did not stop before timeout; detaching"
+                );
+            }
         }
     }
 }
@@ -255,11 +284,23 @@ fn worker(mut rx: UnboundedReceiver<bool>) {
         }
     };
     runtime.block_on(async move {
-        let connection = match zbus::Connection::session().await {
-            Ok(connection) => connection,
-            Err(err) => {
+        let connection = match tokio::time::timeout(
+            DBUS_CONNECT_TIMEOUT,
+            zbus::connection::Builder::session()
+                .method_timeout(DBUS_METHOD_TIMEOUT)
+                .build(),
+        )
+        .await
+        {
+            Ok(Ok(connection)) => connection,
+            Ok(Err(err)) => {
                 tracing::debug!(%err, "idle inhibit disabled: no D-Bus session bus");
                 // Drain requests so senders never block; nothing to do.
+                while rx.recv().await.is_some() {}
+                return;
+            }
+            Err(_) => {
+                tracing::debug!("idle inhibit disabled: D-Bus connection timed out");
                 while rx.recv().await.is_some() {}
                 return;
             }
@@ -304,7 +345,6 @@ fn worker(mut rx: UnboundedReceiver<bool>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     #[test]
     fn inhibitor_worker_lifecycle_never_panics_without_backend() {

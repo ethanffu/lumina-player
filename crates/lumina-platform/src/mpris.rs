@@ -3,7 +3,9 @@
 //! and remote Play/Pause/Next/Previous/Seek/SetPosition/Volume/Rate/OpenUri
 //! routed back to the UI as [`PlatformCommand`]s.
 
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use crossbeam_channel::Sender;
 use mpris_server::zbus::Result as ZbusResult;
@@ -21,6 +23,11 @@ use crate::{LoopStatus as PlatformLoopStatus, PlatformCommand, PlatformError, tr
 pub const BUS_NAME_SUFFIX: &str = "lumina_player";
 /// Human readable identity exposed on D-Bus.
 pub const IDENTITY: &str = "Lumina Player";
+
+const MPRIS_READY_TIMEOUT: Duration = Duration::from_millis(750);
+const MPRIS_BUILD_TIMEOUT: Duration = Duration::from_secs(1);
+const MPRIS_OPERATION_TIMEOUT: Duration = Duration::from_millis(500);
+const SHUTDOWN_WAIT_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// MPRIS-relevant projection of the player state.
 #[derive(Debug, Clone, PartialEq)]
@@ -355,115 +362,181 @@ pub struct MprisService {
     update_tx: Option<mpsc::UnboundedSender<MprisUpdate>>,
     shutdown_tx: Option<tokio::sync::oneshot::Sender<()>>,
     thread: Mutex<Option<JoinHandle<()>>>,
+    done_rx: Mutex<Option<Receiver<()>>>,
+}
+
+fn wait_for_worker(thread: JoinHandle<()>, done_rx: Option<Receiver<()>>) {
+    let finished = match done_rx {
+        Some(rx) => !matches!(
+            rx.recv_timeout(SHUTDOWN_WAIT_TIMEOUT),
+            Err(RecvTimeoutError::Timeout)
+        ),
+        None => false,
+    };
+    if finished {
+        let _ = thread.join();
+    } else {
+        tracing::warn!(
+            timeout_ms = SHUTDOWN_WAIT_TIMEOUT.as_millis(),
+            "MPRIS worker did not stop before timeout; detaching"
+        );
+    }
 }
 
 impl MprisService {
     /// Start the MPRIS2 service on a dedicated thread. Returns an error when
-    /// no D-Bus session is available or the bus name cannot be acquired.
+    /// no D-Bus session is available, the bus name cannot be acquired, or the
+    /// service does not become ready within the startup deadline.
     pub fn start(commands: Sender<PlatformCommand>) -> Result<Self, PlatformError> {
         let (update_tx, mut update_rx) = mpsc::unbounded_channel::<MprisUpdate>();
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
+        let (done_tx, done_rx) = std::sync::mpsc::sync_channel::<()>(1);
 
         let thread = thread::Builder::new()
             .name("lumina-mpris".into())
             .spawn(move || {
-                let runtime = match tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                {
-                    Ok(runtime) => runtime,
-                    Err(err) => {
-                        let _ = ready_tx.send(Err(format!("tokio runtime: {err}")));
-                        return;
-                    }
-                };
-                let local = tokio::task::LocalSet::new();
-                local.block_on(&runtime, async move {
-                    let builder = Player::builder(BUS_NAME_SUFFIX)
-                        .identity(IDENTITY)
-                        .desktop_entry("io.github.ethanffu.LuminaPlayer")
-                        .supported_uri_schemes(["file", "http", "https", "rtsp", "rtmp", "mms"])
-                        .supported_mime_types([
-                            "video/mp4",
-                            "video/x-matroska",
-                            "video/webm",
-                            "video/quicktime",
-                            "video/x-msvideo",
-                            "audio/mpeg",
-                            "audio/flac",
-                            "audio/ogg",
-                            "audio/opus",
-                            "audio/mp4",
-                            "audio/wav",
-                        ])
-                        .can_quit(true)
-                        .can_raise(true)
-                        .can_play(true)
-                        .can_pause(true)
-                        .can_seek(true)
-                        .can_go_next(false)
-                        .can_go_previous(false)
-                        .can_control(true)
-                        .minimum_rate(lumina_core::backend::MIN_SPEED)
-                        .maximum_rate(lumina_core::backend::MAX_SPEED);
-                    let player = match builder.build().await {
-                        Ok(player) => player,
+                let run = move || {
+                    let runtime = match tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                    {
+                        Ok(runtime) => runtime,
                         Err(err) => {
-                            let _ = ready_tx.send(Err(format!("D-Bus session: {err}")));
+                            let _ = ready_tx.send(Err(format!("tokio runtime: {err}")));
                             return;
                         }
                     };
-
-                    connect_commands(&player, commands);
-
-                    let mut server = std::pin::pin!(player.run());
-                    let mut shutdown_rx = shutdown_rx;
-                    let _ = ready_tx.send(Ok(()));
-                    loop {
-                        match next_service_event(&mut update_rx, &mut shutdown_rx, server.as_mut())
-                            .await
+                    let local = tokio::task::LocalSet::new();
+                    local.block_on(&runtime, async move {
+                        let builder = Player::builder(BUS_NAME_SUFFIX)
+                            .identity(IDENTITY)
+                            .desktop_entry("io.github.ethanffu.LuminaPlayer")
+                            .supported_uri_schemes(["file", "http", "https", "rtsp", "rtmp", "mms"])
+                            .supported_mime_types([
+                                "video/mp4",
+                                "video/x-matroska",
+                                "video/webm",
+                                "video/quicktime",
+                                "video/x-msvideo",
+                                "audio/mpeg",
+                                "audio/flac",
+                                "audio/ogg",
+                                "audio/opus",
+                                "audio/mp4",
+                                "audio/wav",
+                            ])
+                            .can_quit(true)
+                            .can_raise(true)
+                            .can_play(true)
+                            .can_pause(true)
+                            .can_seek(true)
+                            .can_go_next(false)
+                            .can_go_previous(false)
+                            .can_control(true)
+                            .minimum_rate(lumina_core::backend::MIN_SPEED)
+                            .maximum_rate(lumina_core::backend::MAX_SPEED);
+                        let player = match tokio::time::timeout(
+                            MPRIS_BUILD_TIMEOUT,
+                            builder.build(),
+                        )
+                        .await
                         {
-                            ServiceEvent::Shutdown => {
-                                tracing::debug!("MPRIS shutdown requested");
-                                break;
+                            Ok(Ok(player)) => player,
+                            Ok(Err(err)) => {
+                                let _ = ready_tx.send(Err(format!("D-Bus session: {err}")));
+                                return;
                             }
-                            ServiceEvent::ServerDone => {
-                                tracing::debug!("MPRIS server task ended");
-                                break;
+                            Err(_) => {
+                                let _ = ready_tx.send(Err(format!(
+                                    "D-Bus session timed out after {}ms",
+                                    MPRIS_BUILD_TIMEOUT.as_millis()
+                                )));
+                                return;
                             }
-                            ServiceEvent::Closed => break,
-                            ServiceEvent::Update(update) => {
-                                let MprisUpdate::State { state, seeked } = *update;
-                                tokio::select! {
-                                    biased;
-                                    _ = &mut shutdown_rx => break,
-                                    result = apply_state(&player, &state, seeked) => {
-                                        if let Err(err) = result {
-                                            tracing::debug!(%err, "MPRIS state update failed");
+                        };
+
+                        connect_commands(&player, commands);
+
+                        let mut server = std::pin::pin!(player.run());
+                        let mut shutdown_rx = shutdown_rx;
+                        let _ = ready_tx.send(Ok(()));
+                        loop {
+                            match next_service_event(
+                                &mut update_rx,
+                                &mut shutdown_rx,
+                                server.as_mut(),
+                            )
+                            .await
+                            {
+                                ServiceEvent::Shutdown => {
+                                    tracing::debug!("MPRIS shutdown requested");
+                                    break;
+                                }
+                                ServiceEvent::ServerDone => {
+                                    tracing::debug!("MPRIS server task ended");
+                                    break;
+                                }
+                                ServiceEvent::Closed => break,
+                                ServiceEvent::Update(update) => {
+                                    let MprisUpdate::State { state, seeked } = *update;
+                                    tokio::select! {
+                                        biased;
+                                        _ = &mut shutdown_rx => break,
+                                        result = tokio::time::timeout(
+                                            MPRIS_OPERATION_TIMEOUT,
+                                            apply_state(&player, &state, seeked),
+                                        ) => match result {
+                                            Ok(Ok(())) => {}
+                                            Ok(Err(err)) => {
+                                                tracing::debug!(%err, "MPRIS state update failed");
+                                            }
+                                            Err(_) => {
+                                                tracing::debug!("MPRIS state update timed out");
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
-                    }
-                    // Dropping `server` and `player` releases the bus name.
-                });
+                        // Dropping `server` and `player` releases the bus name.
+                    });
+                };
+                run();
+                let _ = done_tx.send(());
             })
             .map_err(|err| PlatformError::Mpris(format!("failed to spawn MPRIS thread: {err}")))?;
 
-        match ready_rx.recv() {
+        match ready_rx.recv_timeout(MPRIS_READY_TIMEOUT) {
             Ok(Ok(())) => Ok(Self {
                 update_tx: Some(update_tx),
                 shutdown_tx: Some(shutdown_tx),
                 thread: Mutex::new(Some(thread)),
+                done_rx: Mutex::new(Some(done_rx)),
             }),
             Ok(Err(message)) => {
-                let _ = thread.join();
+                drop(update_tx);
+                let _ = shutdown_tx.send(());
+                wait_for_worker(thread, Some(done_rx));
                 Err(PlatformError::Mpris(message))
             }
-            Err(_) => {
-                let _ = thread.join();
+            Err(RecvTimeoutError::Timeout) => {
+                tracing::warn!(
+                    timeout_ms = MPRIS_READY_TIMEOUT.as_millis(),
+                    "MPRIS service did not become ready before timeout; disabling"
+                );
+                drop(update_tx);
+                let _ = shutdown_tx.send(());
+                wait_for_worker(thread, Some(done_rx));
+                Err(PlatformError::Mpris(format!(
+                    "MPRIS service did not become ready within {}ms",
+                    MPRIS_READY_TIMEOUT.as_millis()
+                )))
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                drop(update_tx);
+                let _ = shutdown_tx.send(());
+                wait_for_worker(thread, Some(done_rx));
                 Err(PlatformError::Mpris(
                     "MPRIS thread exited before becoming ready".into(),
                 ))
@@ -482,14 +555,17 @@ impl MprisService {
         }
     }
 
-    /// Stop the service and join its thread.
+    /// Stop the service and wait briefly for its thread, detaching it if a
+    /// stuck D-Bus operation outlives the shutdown deadline.
     pub fn shutdown(&mut self) {
         if let Some(shutdown_tx) = self.shutdown_tx.take() {
             let _ = shutdown_tx.send(());
         }
         self.update_tx.take();
-        if let Some(thread) = self.thread.lock().take() {
-            let _ = thread.join();
+        let thread = self.thread.lock().take();
+        let done_rx = self.done_rx.lock().take();
+        if let Some(thread) = thread {
+            wait_for_worker(thread, done_rx);
         }
     }
 }
@@ -895,6 +971,7 @@ mod tests {
         let (update_tx, mut update_rx) = mpsc::unbounded_channel::<MprisUpdate>();
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<()>(1);
+        let (done_tx, done_rx) = std::sync::mpsc::sync_channel::<()>(1);
         let processed = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let processed_thread = processed.clone();
         let thread = std::thread::Builder::new()
@@ -916,6 +993,7 @@ mod tests {
                         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
                     }
                 });
+                let _ = done_tx.send(());
             })
             .expect("spawn test service thread");
         ready_rx.recv().expect("service thread ready");
@@ -932,6 +1010,7 @@ mod tests {
             update_tx: Some(update_tx),
             shutdown_tx: Some(shutdown_tx),
             thread: Mutex::new(Some(thread)),
+            done_rx: Mutex::new(Some(done_rx)),
         };
         let started = std::time::Instant::now();
         service.shutdown();
