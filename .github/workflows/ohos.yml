@@ -91,11 +91,12 @@ jobs:
             echo "LD_LIBRARY_PATH=$OHOS_SDK_NATIVE/llvm/lib"
           } >> "$GITHUB_ENV"
 
-      # Add future OHOS crates (such as lumina-backend-ohos and lumina-ohos-bridge)
-      # to CRATES once they are members of the workspace.
+      # Checks the workspace crates that build for OHOS: lumina-core,
+      # lumina-backend-ohos and lumina-ohos-bridge. Add future OHOS crates to
+      # CRATES once they are members of the workspace.
       - name: Cargo check OHOS target
         env:
-          CRATES: lumina-core
+          CRATES: lumina-core lumina-backend-ohos lumina-ohos-bridge
         run: |
           set -euo pipefail
           for crate in $CRATES; do
