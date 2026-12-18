@@ -1,13 +1,13 @@
 # Cross-platform parity matrix (v1)
 
-Status baseline: main `287dd03a4e13f58d86b6188f7952cbd69c7586e3` (2026-12-18).
+Status baseline: main `4143662b7b0f6b8f8b693d5aaa27f99456709020` (2026-12-18).
 
 This is the v1 reference for platform feature parity. It records what is actually on `main` at
 the baseline commit, not planned intent. Statuses are deliberately conservative: CI compile or
 headless coverage is distinguished from device runtime verification. `docs/FEATURES.md` remains
 the detailed desktop feature reference, and each platform document owns its own verification
-details (planned `docs/ANDROID.md`, `docs/IOS.md` and `docs/OHOS.md`; existing `docs/WINDOWS.md`,
-`docs/MACOS.md`, `docs/TESTING.md` and `ohos/README.md`).
+details (`docs/ANDROID.md`, `docs/IOS.md`, `docs/WINDOWS.md`, `docs/MACOS.md`,
+`docs/TESTING.md` and `ohos/README.md` exist on `main`; `docs/OHOS.md` is still planned).
 
 ## Parity baseline: Linux MVP feature completeness
 
@@ -128,8 +128,9 @@ packaging skeletons, but no CI artifact build. OHOS builds an unsigned HAP in CI
 (no signing or artifact upload) from the shell documented in `ohos/README.md`; on-device behavior
 remains unverified. Android's `Partial` P0 cells reflect host CI checks for the two Android Rust
 crates (`android-check` in `ci.yml`) while the unsigned Gradle/Compose app artifact is not built in
-CI and device runtime is unverified; `crates/lumina-mobile-core` is still not wired into the root
-workspace on this baseline.
+CI and device runtime is unverified. `crates/lumina-mobile-core` is a root workspace member on
+this baseline and supplies the extracted media frame/thumbnail/probe contracts plus host/session
+skeleton re-exported by `lumina-backend-mpv`, without changing platform runtime status.
 Windows `windows-test` runs `lumina-platform` tests only, and macOS CI runs `lumina-platform` and
 `lumina-backend-mpv` tests; shared `lumina-core`/`lumina-ui` tests run on Linux CI. iOS's
 `Partial` P0 cells reflect host CI format/Clippy/tests for the two iOS Rust crates plus an

@@ -1,14 +1,16 @@
 # macOS packaging skeleton
 
-Status: Item 104 macOS packaging/release skeleton refresh (2026-12-18, base
-`main` `287dd03`). These files define the `.app` metadata/layout, DMG build,
-Homebrew cask preparation, static validation and the unsigned
+Status: Item 116 macOS P1 acceptance and bundle-id refresh (2026-12-18, base
+`main` `4143662`; includes the Item 104 / PR #71 packaging and unsigned release
+skeleton). These files define the `.app` metadata/layout, DMG build, Homebrew
+cask preparation, static validation and the unsigned
 `.github/workflows/release-macos.yml` skeleton. Nothing here signs, notarizes,
 creates a GitHub Release, holds secrets, pushes a release tag or publishes a
 Homebrew cask/tap; those stages are owner-deferred. No real Mac is available, so
 macOS-only runtime behavior (launch, DMG mount, signing, notarization,
-Gatekeeper) remains **UNVERIFIED**. See [`docs/MACOS.md`](../../docs/MACOS.md)
-for the architecture, integration plan, verification levels and approval gates.
+Gatekeeper and the P1 manual acceptance runbook) remains **UNVERIFIED**. See
+[`docs/MACOS.md`](../../docs/MACOS.md) for the architecture, integration plan,
+verification levels, P1 acceptance matrix/runbook and approval gates.
 
 ## Layout
 
@@ -44,11 +46,16 @@ Related:
 | `@@BUILD_NUMBER@@` | `CFBundleVersion` | `--build-number` / `LUMINA_BUILD_NUMBER`, default `1` (numeric dot-separated) |
 | `@@MIN_MACOS@@` | `LSMinimumSystemVersion` | `--min-macos` / `LUMINA_MIN_MACOS`, owner-approved default `13.0` (verify on a real Mac) |
 
-`Info.plist` uses bundle identifier `io.github.ethanffu.LuminaPlayer`, matching
-the current README/Linux app id (the `docs/OWNERSHIP.md` root package identifier
-decision records lowercase `io.github.ethanffu.luminaplayer`; reconciling the
-macOS identifier is an open owner/Helm question because shared docs and Linux
-assets would also change).
+`Info.plist` uses the resolved lowercase macOS bundle identifier
+`io.github.ethanffu.luminaplayer` (Helm/owner decision 2026-12-18; the same
+lowercase root identifier applies to iOS/iPadOS, Android and OHOS). The cask
+`zap` paths, `build-app.sh` identifier assertion, `validate-static.sh` expected
+value and `docs/MACOS.md` wording were updated in Item 116. The Linux desktop
+app id `io.github.ethanffu.LuminaPlayer` stays unchanged for packaging
+compatibility, and shared Linux assets/READMEs/MPRIS etc. intentionally keep
+the mixed-case id. The shared runtime `app_id` literal in
+`crates/lumina-app/src/main.rs` is outside Tiller's paths and was not changed;
+harmonizing it would be a separate Compass/Helm request.
 
 `homebrew/lumina-player.rb.template` uses `@@VERSION@@`, `@@DMG_URL@@` and
 `@@SHA256@@`. Render it with `render-homebrew-cask.sh` only when a real
@@ -182,9 +189,13 @@ unsigned workflow. It checks:
   `entitlements.plist` with expected keys/types, document-type extensions
   parsed from `crates/lumina-core/src/playlist.rs`, and the single documented
   boolean entitlement with no App Sandbox;
-- cask template placeholders/app stanza/bundle id, sample rendering from both
-  `--sha256` and `--dmg`, no leftover `@@` tokens and `ruby -c` when Ruby is
-  available;
+- cask template placeholders/app stanza/lowercase bundle id and zap paths,
+  sample rendering from both `--sha256` and `--dmg`, no leftover `@@` tokens
+  and `ruby -c` when Ruby is available; rejects the old mixed-case macOS bundle
+  id in `Info.plist`, the cask template and `build-app.sh`;
+- lowercase macOS bundle id recorded in `docs/MACOS.md` and this README, plus
+  `docs/MACOS.md` P1 acceptance matrix/runbook markers for all `P1-1`..`P1-6`
+  rows/sections with `Expected result` and `Evidence` entries (Item 116);
 - `.github/workflows/release-macos.yml` existence, full-SHA action pins (regex),
   no `${{ secrets.* }}` expressions, local referenced paths exist and optional
   PyYAML parse when installed;
@@ -192,13 +203,16 @@ unsigned workflow. It checks:
   temp directory with layout + rendered `Info.plist` value assertions, and
   cleanup of temporary files.
 
-Local validation on Linux for this refresh passed `validate-static.sh`
-(`bash -n`, Python plistlib assertions, workflow SHA-pin/secret/reference checks
-and YAML parse via PyYAML, dummy bundle assembly, cask rendering checks) and
-`git diff --check`. `plutil -lint`, `lipo`, `hdiutil`, `ditto`, `codesign` and
-`ruby -c` are macOS/host-tool dependent: `plutil`/`lipo`/`hdiutil`/`ditto` paths
-run only on macOS (CI/real Mac), and Ruby is absent locally so rendered cask
-syntax is **unverified** here (will be checked on macOS runner if Ruby exists).
+Local validation on Linux for this Item 116 refresh passed `validate-static.sh`
+(`bash -n`, Python plistlib assertions, lowercase bundle-id/cask/documentation
+and P1 acceptance-matrix consistency checks, workflow SHA-pin/secret/reference
+checks and YAML parse via PyYAML, dummy bundle assembly, cask rendering checks)
+and `git diff --check`. `plutil -lint`, `lipo`, `hdiutil`, `ditto`, `codesign`
+and `ruby -c` are macOS/host-tool dependent: `plutil`/`lipo`/`hdiutil`/`ditto`
+paths run only on macOS (CI/real Mac), and Ruby is absent locally so rendered
+cask syntax is **unverified** here (will be checked on macOS runner if Ruby
+exists). The P1 runtime runbook in `docs/MACOS.md` is manual-only on real Mac
+hardware and remains **UNVERIFIED**.
 
 macOS-only and unverified: real bundle launch, `.icns` rendering, code signing,
 notarization, stapling, Gatekeeper, `hdiutil` DMG creation/mount, workflow
@@ -220,10 +234,12 @@ The following remain deferred and are not done in this skeleton:
 
 ## Open packaging questions
 
-- Bundle identifier harmonization: current `Info.plist`/cask/README/Linux use
-  `io.github.ethanffu.LuminaPlayer`; `docs/OWNERSHIP.md` records root
-  `io.github.ethanffu.luminaplayer` for desktop packaging conventions. Changing
-  it needs owner/Helm direction and shared doc/Linux asset updates.
+- Bundle identifier harmonization is resolved for macOS (2026-12-18
+  Helm/owner decision): `Info.plist`, cask zap paths, `build-app.sh`,
+  `validate-static.sh` and macOS docs use lowercase
+  `io.github.ethanffu.luminaplayer`; Linux packaging/compatibility ids keep the
+  existing `io.github.ethanffu.LuminaPlayer`. The shared runtime `app_id`
+  literal in `crates/lumina-app/src/main.rs` remains out of Tiller scope.
 - Bundle `libmpv` (+ codec dylibs) in `Contents/Frameworks` with
   `install_name_tool`/rpath fixes and notices, or link against Homebrew
   `libmpv` for the pilot? (The unsigned workflow only links Homebrew `mpv`.)

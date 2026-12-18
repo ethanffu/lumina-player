@@ -470,3 +470,98 @@ fn hresult_classification_and_error_formatting() {
     assert!(smtc_logic::is_valid_hwnd(isize::MAX));
     assert!(!smtc_logic::is_valid_hwnd(0));
 }
+
+#[test]
+fn p1_playback_and_track_transitions_update_smtc_significantly() {
+    let playing = state();
+    let mut paused = playing.clone();
+    paused.playback_status = SmtcPlaybackStatus::Paused;
+    assert!(!playing.same_significant(&paused));
+    assert!(playing.same_timeline(&paused));
+    assert!(playing.same_metadata(&paused));
+
+    // Positions within the refresh threshold are redundant; seeks beyond it
+    // refresh the timeline.
+    let mut near = playing.clone();
+    near.position_secs += 0.75;
+    assert!(playing.same_timeline(&near));
+    assert!(playing.same_significant(&near));
+    let mut seek = playing.clone();
+    seek.position_secs += 1.25;
+    assert!(!playing.same_timeline(&seek));
+    assert!(!playing.same_significant(&seek));
+
+    // Track switches change metadata and timeline independently.
+    let mut next_track = playing.clone();
+    next_track.title = "Next Track".into();
+    next_track.artist = Some("Next Artist".into());
+    next_track.album = None;
+    next_track.position_secs = 0.0;
+    next_track.duration_secs = 240.0;
+    assert!(!playing.same_metadata(&next_track));
+    assert!(!playing.same_timeline(&next_track));
+    assert!(!playing.same_significant(&next_track));
+
+    // Duration/rate jitter below tolerance is redundant; meaningful changes are
+    // significant.
+    let mut duration_jitter = playing.clone();
+    duration_jitter.duration_secs += 0.0005;
+    assert!(playing.same_timeline(&duration_jitter));
+    let mut duration_change = playing.clone();
+    duration_change.duration_secs += 0.01;
+    assert!(!playing.same_timeline(&duration_change));
+    let mut rate_jitter = playing.clone();
+    rate_jitter.rate += 0.0005;
+    assert!(playing.same_significant(&rate_jitter));
+    let mut rate_change = playing.clone();
+    rate_change.rate = 2.0;
+    assert!(!playing.same_significant(&rate_change));
+}
+
+#[test]
+fn p1_smtc_command_map_covers_all_controls_and_metadata_sanitization() {
+    use smtc_logic::SmtcButton;
+    assert_eq!(
+        smtc_logic::command_for_button(SmtcButton::Play),
+        PlatformCommand::Play
+    );
+    assert_eq!(
+        smtc_logic::command_for_button(SmtcButton::Pause),
+        PlatformCommand::Pause
+    );
+    assert_eq!(
+        smtc_logic::command_for_button(SmtcButton::TogglePlayPause),
+        PlatformCommand::TogglePlayPause
+    );
+    assert_eq!(
+        smtc_logic::command_for_button(SmtcButton::Stop),
+        PlatformCommand::Stop
+    );
+    assert_eq!(
+        smtc_logic::command_for_button(SmtcButton::Next),
+        PlatformCommand::Next
+    );
+    assert_eq!(
+        smtc_logic::command_for_button(SmtcButton::Previous),
+        PlatformCommand::Previous
+    );
+
+    // Metadata from local/stream tracks is sanitized without truncating
+    // non-ASCII or emoji text; empty optional fields are cleared.
+    let meta = smtc_logic::sanitize_metadata("  电影 😀\tPart 2 ", Some("歌手\n"), Some("  "));
+    assert_eq!(meta.title, "电影 😀 Part 2");
+    assert_eq!(meta.artist.as_deref(), Some("歌手"));
+    assert_eq!(meta.album, None);
+
+    // Fractional seconds floor to TimeSpan ticks; seek limits match duration.
+    assert_eq!(smtc_logic::secs_to_ticks(0.123456789), 1_234_567);
+    assert_eq!(
+        smtc_logic::timeline_from(42.0, 120.0).max_seek_ticks,
+        1_200_000_000
+    );
+    assert_eq!(
+        SmtcState::default().normalized().title,
+        smtc_logic::DEFAULT_TITLE
+    );
+    assert_eq!(SmtcState::default().timeline(), SmtcTimeline::default());
+}

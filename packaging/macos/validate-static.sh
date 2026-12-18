@@ -51,8 +51,11 @@ with (script_dir / "Info.plist").open("rb") as handle:
 if not isinstance(info, dict):
     raise SystemExit("error: Info.plist root must be a dictionary")
 
+macos_bundle_id = "io.github.ethanffu.luminaplayer"
+legacy_mixed_bundle_id = "io.github.ethanffu.LuminaPlayer"
+
 expected_values = {
-    "CFBundleIdentifier": "io.github.ethanffu.LuminaPlayer",
+    "CFBundleIdentifier": macos_bundle_id,
     "CFBundleExecutable": "lumina-player",
     "CFBundlePackageType": "APPL",
     "CFBundleIconFile": "LuminaPlayer",
@@ -124,12 +127,72 @@ for token in ("@@VERSION@@", "@@DMG_URL@@", "@@SHA256@@"):
         raise SystemExit(f"error: cask template is missing {token}")
 if 'app "Lumina Player.app"' not in cask_template:
     raise SystemExit("error: cask template must install Lumina Player.app")
-if info["CFBundleIdentifier"] not in cask_template:
+if info["CFBundleIdentifier"] != macos_bundle_id:
     raise SystemExit(
-        "error: cask template zap paths must reference CFBundleIdentifier "
-        f"{info['CFBundleIdentifier']}"
+        f"error: Info.plist CFBundleIdentifier must be the resolved macOS id {macos_bundle_id!r}"
     )
-print("  ok cask template placeholders, app stanza and bundle identifier")
+for artifact in (
+    "packaging/macos/Info.plist",
+    "packaging/macos/homebrew/lumina-player.rb.template",
+    "packaging/macos/build-app.sh",
+):
+    artifact_text = (root / artifact).read_text(encoding="utf-8")
+    if legacy_mixed_bundle_id in artifact_text:
+        raise SystemExit(
+            f"error: {artifact} still references the old mixed-case macOS bundle id "
+            f"{legacy_mixed_bundle_id}; use {macos_bundle_id}"
+        )
+for zap_path in (
+    f"~/Library/Preferences/{macos_bundle_id}.plist",
+    f"~/Library/Saved Application State/{macos_bundle_id}.savedState",
+):
+    if zap_path not in cask_template:
+        raise SystemExit(f"error: cask template zap paths must include {zap_path}")
+print("  ok cask template placeholders, app stanza and lowercase bundle identifier")
+
+docs_path = root / "docs/MACOS.md"
+packaging_readme_path = script_dir / "README.md"
+for doc_path in (docs_path, packaging_readme_path):
+    if not doc_path.is_file():
+        raise SystemExit(f"error: missing documentation file: {doc_path.relative_to(root)}")
+    doc_text = doc_path.read_text(encoding="utf-8")
+    if macos_bundle_id not in doc_text:
+        raise SystemExit(
+            f"error: {doc_path.relative_to(root)} must record the resolved macOS bundle id "
+            f"{macos_bundle_id}"
+        )
+docs_macos = docs_path.read_text(encoding="utf-8")
+matrix_heading = "## P1 acceptance matrix (Item 116)"
+runbook_heading = "## P1 manual verification runbook"
+matrix_start = docs_macos.find(matrix_heading)
+runbook_start = docs_macos.find(runbook_heading)
+if matrix_start == -1 or runbook_start == -1 or runbook_start <= matrix_start:
+    raise SystemExit(
+        "error: docs/MACOS.md must contain the P1 acceptance matrix section followed by "
+        "the P1 manual verification runbook"
+    )
+matrix_text = docs_macos[matrix_start:runbook_start]
+runbook_text = docs_macos[runbook_start:]
+for area_number in range(1, 7):
+    area = f"P1-{area_number}"
+    if f"| {area} |" not in matrix_text:
+        raise SystemExit(f"error: docs/MACOS.md P1 acceptance matrix is missing row {area}")
+    area_match = re.search(
+        rf"^### {area} — .*?(?=^### P1-|^## |\Z)", runbook_text, re.M | re.S
+    )
+    if not area_match:
+        raise SystemExit(f"error: docs/MACOS.md P1 manual runbook is missing section {area}")
+    area_text = area_match.group(0)
+    for required in ("Expected result", "Evidence"):
+        if required not in area_text:
+            raise SystemExit(
+                f"error: docs/MACOS.md P1 runbook {area} must include {required!r} entries"
+            )
+if "Confirm whether to keep the mixed-case id" in docs_macos:
+    raise SystemExit(
+        "error: docs/MACOS.md still contains the superseded bundle-id open question"
+    )
+print("  ok docs/MACOS.md and packaging/macos/README.md record bundle id and P1 runbook coverage")
 
 workflow_path = root / ".github/workflows/release-macos.yml"
 if not workflow_path.is_file():
@@ -209,7 +272,7 @@ checks = {
     "CFBundleVersion": "1",
     "LSMinimumSystemVersion": "13.0",
     "CFBundleExecutable": "lumina-player",
-    "CFBundleIdentifier": "io.github.ethanffu.LuminaPlayer",
+    "CFBundleIdentifier": "io.github.ethanffu.luminaplayer",
 }
 for key, expected in checks.items():
     actual = info.get(key)

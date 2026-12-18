@@ -29,7 +29,7 @@ cask "lumina-player" do
   zap trash: [
     "~/Library/Application Support/lumina-player",
     "~/Library/Caches/lumina-player",
-    "~/Library/Preferences/io.github.ethanffu.LuminaPlayer.plist",
-    "~/Library/Saved Application State/io.github.ethanffu.LuminaPlayer.savedState",
+    "~/Library/Preferences/io.github.ethanffu.luminaplayer.plist",
+    "~/Library/Saved Application State/io.github.ethanffu.luminaplayer.savedState",
   ]
 end
