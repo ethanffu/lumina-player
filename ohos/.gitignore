@@ -1,0 +1,18 @@
+# HarmonyOS / hvigor build outputs and local tool state
+oh_modules/
+.hvigor/
+local.properties
+*.hap
+*.har
+*.hsp
+*.app
+
+# Entry module build products and native bridge artifact copied from Rust build
+entry/build/
+entry/libs/arm64-v8a/*.so
+
+# Local environment / caches
+.idea/
+.cxx/
+*.log
+.DS_Store
