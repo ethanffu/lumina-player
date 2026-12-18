@@ -3651,7 +3651,7 @@ dependencies = [
  "crossbeam-channel",
  "directories",
  "encoding_rs",
- "fontdb 0.23.0",
+ "fontdb 0.24.0",
  "image",
  "libc",
  "lofty",
