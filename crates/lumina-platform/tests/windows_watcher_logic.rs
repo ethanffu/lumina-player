@@ -624,9 +624,13 @@ fn p2_library_scan_and_watch_events_refresh_roots_once_per_quiet_window() {
             .take_due(now + Duration::from_millis(1699))
             .is_empty()
     );
+    let local_due = debounce.take_due(now + Duration::from_millis(1700));
+    assert_eq!(local_due.len(), 2);
     assert_eq!(
-        debounce.take_due(now + Duration::from_millis(1700)),
-        vec![local.clone(), nested.clone()]
+        local_due.into_iter().collect::<BTreeSet<_>>(),
+        [local.clone(), nested.clone()]
+            .into_iter()
+            .collect::<BTreeSet<_>>()
     );
     assert_eq!(
         debounce.take_due(now + Duration::from_millis(1900)),
@@ -677,8 +681,13 @@ fn p2_library_scan_and_watch_events_refresh_roots_once_per_quiet_window() {
             .take_due(now + Duration::from_millis(1500))
             .is_empty()
     );
+    let all_due = debounce.take_due(now + Duration::from_millis(1800));
+    assert_eq!(all_due.len(), 3);
+    // `PathBuf` ordering differs between Windows (component/prefix-aware)
+    // and Unix (byte-wise), so compare the emitted roots as a set while still
+    // asserting each root is emitted exactly once.
     assert_eq!(
-        debounce.take_due(now + Duration::from_millis(1800)),
-        vec![local, nested, unc]
+        all_due.into_iter().collect::<BTreeSet<_>>(),
+        [local, nested, unc].into_iter().collect::<BTreeSet<_>>()
     );
 }
