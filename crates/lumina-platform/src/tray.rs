@@ -9,7 +9,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use crossbeam_channel::Sender;
 use parking_lot::Mutex;
@@ -18,6 +20,10 @@ use tokio::sync::oneshot;
 use zbus::{OwnedObjectPath, OwnedVariant};
 
 use crate::{PlatformCommand, TrayLabels};
+
+const DBUS_METHOD_TIMEOUT: Duration = Duration::from_millis(500);
+const DBUS_CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
+const SHUTDOWN_WAIT_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// Track metadata mirrored to the StatusNotifierItem tooltip.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -661,6 +667,7 @@ impl Drop for WatcherLifecycle {
 pub struct TrayService {
     shutdown: Mutex<Option<oneshot::Sender<()>>>,
     thread: Mutex<Option<JoinHandle<()>>>,
+    done_rx: Mutex<Option<Receiver<()>>>,
     state_tx: Mutex<Option<UnboundedSender<TrayState>>>,
     watcher_active: Arc<AtomicBool>,
 }
@@ -670,6 +677,7 @@ impl TrayService {
     pub fn start(commands: Sender<PlatformCommand>) -> Self {
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
         let (state_tx, state_rx) = unbounded_channel::<TrayState>();
+        let (done_tx, done_rx) = std::sync::mpsc::sync_channel::<()>(1);
         let initial_state = TrayState::default();
         let watcher_active = Arc::new(AtomicBool::new(false));
         let watcher_flag = watcher_active.clone();
@@ -683,6 +691,7 @@ impl TrayService {
                     Ok(runtime) => runtime,
                     Err(err) => {
                         tracing::debug!(%err, "tray runtime unavailable");
+                        let _ = done_tx.send(());
                         return;
                     }
                 };
@@ -694,11 +703,13 @@ impl TrayService {
                         tracing::debug!(%err, "system tray unavailable");
                     }
                 });
+                let _ = done_tx.send(());
             })
             .ok();
         Self {
             shutdown: Mutex::new(Some(shutdown_tx)),
             thread: Mutex::new(thread),
+            done_rx: Mutex::new(Some(done_rx)),
             state_tx: Mutex::new(Some(state_tx)),
             watcher_active,
         }
@@ -718,14 +729,32 @@ impl TrayService {
         self.watcher_active.load(Ordering::Acquire)
     }
 
-    /// Stop the tray worker and release its bus name.
+    /// Stop the tray worker and release its bus name. Waits only briefly for
+    /// the worker and detaches it if a stuck D-Bus operation outlives the
+    /// deadline so UI shutdown never hangs.
     pub fn shutdown(&mut self) {
         self.state_tx.lock().take();
         if let Some(tx) = self.shutdown.lock().take() {
             let _ = tx.send(());
         }
-        if let Some(thread) = self.thread.lock().take() {
-            let _ = thread.join();
+        let thread = self.thread.lock().take();
+        let done_rx = self.done_rx.lock().take();
+        if let Some(thread) = thread {
+            let finished = match done_rx {
+                Some(rx) => !matches!(
+                    rx.recv_timeout(SHUTDOWN_WAIT_TIMEOUT),
+                    Err(RecvTimeoutError::Timeout)
+                ),
+                None => false,
+            };
+            if finished {
+                let _ = thread.join();
+            } else {
+                tracing::warn!(
+                    timeout_ms = SHUTDOWN_WAIT_TIMEOUT.as_millis(),
+                    "system tray worker did not stop before timeout; detaching"
+                );
+            }
         }
         self.watcher_active.store(false, Ordering::Release);
     }
@@ -759,12 +788,17 @@ async fn run_service(
         revision: revision.clone(),
     };
     let service_name = tray_bus_name(std::process::id());
-    let connection = zbus::connection::Builder::session()
-        .name(service_name.clone())
-        .serve_at(ITEM_PATH, item)
-        .serve_at(MENU_PATH, menu)
-        .build()
-        .await?;
+    let connection = tokio::time::timeout(
+        DBUS_CONNECT_TIMEOUT,
+        zbus::connection::Builder::session()
+            .name(service_name.clone())
+            .serve_at(ITEM_PATH, item)
+            .serve_at(MENU_PATH, menu)
+            .method_timeout(DBUS_METHOD_TIMEOUT)
+            .build(),
+    )
+    .await
+    .map_err(|_| zbus::Error::Failure("system tray D-Bus connection timed out".into()))??;
     let dbus = zbus::fdo::DBusProxy::new(&connection).await?;
     // Subscribe before querying so a watcher replacement between the query
     // and the signal stream cannot be missed.
@@ -793,26 +827,30 @@ async fn run_service(
                         update_tray_state(&state, &revision, next_state)
                     {
                         if signals.layout_updated {
-                            let _ = connection
-                                .emit_signal(
+                            let _ = tokio::time::timeout(
+                                DBUS_METHOD_TIMEOUT,
+                                connection.emit_signal(
                                     None::<()>,
                                     MENU_PATH,
                                     "com.canonical.dbusmenu",
                                     "LayoutUpdated",
                                     &layout_updated_args(revision),
-                                )
-                                .await;
+                                ),
+                            )
+                            .await;
                         }
                         if signals.new_tooltip {
-                            let _ = connection
-                                .emit_signal(
+                            let _ = tokio::time::timeout(
+                                DBUS_METHOD_TIMEOUT,
+                                connection.emit_signal(
                                     None::<()>,
                                     ITEM_PATH,
                                     "org.kde.StatusNotifierItem",
                                     "NewToolTip",
                                     &(),
-                                )
-                                .await;
+                                ),
+                            )
+                            .await;
                         }
                     }
                 }
