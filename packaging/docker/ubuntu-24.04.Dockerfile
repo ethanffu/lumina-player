@@ -1,4 +1,6 @@
-# LTS Ubuntu 24.04 builder for Lumina Player (.deb + high-compatibility .AppImage).
+# LTS Ubuntu 24.04 x86_64 builder for Lumina Player (.deb + high-compatibility
+# .AppImage). The resulting .deb targets Ubuntu 24.04+ only (libmpv2/libmpv.so.2)
+# and the AppImage is x86_64-only.
 #
 # Build the image:
 #   docker build -f packaging/docker/ubuntu-24.04.Dockerfile -t lumina-builder:ubuntu24 .
@@ -29,7 +31,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libmpv-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev \
         libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xkb-dev \
         libfontconfig1-dev libfreetype-dev libexpat1-dev libvulkan-dev \
-        libegl1-mesa-dev libgl1-mesa-dev mesa-vulkan-drivers \
+        libegl1-mesa-dev libgl1-mesa-dev libegl1 libgl1 mesa-vulkan-drivers \
         librsvg2-bin file patchelf fakeroot dpkg-dev rpm \
     && rm -rf /var/lib/apt/lists/*
 

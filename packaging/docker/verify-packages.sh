@@ -35,7 +35,7 @@ echo "==> Verifying .deb metadata with ubuntu:24.04"
 DEB="$(ls "$DIST"/lumina-player_*.deb 2>/dev/null | head -n1 || true)"
 if [ -n "$DEB" ]; then
     docker run --rm -v "$DIST:/dist:ro" ubuntu:24.04 \
-        sh -c 'dpkg-deb -I /dist/lumina-player_*.deb && dpkg-deb -c /dist/lumina-player_*.deb' \
+        sh -c 'dpkg-deb -I /dist/lumina-player_*.deb && dpkg-deb -c /dist/lumina-player_*.deb && test "$(dpkg-deb -f /dist/lumina-player_*.deb Architecture)" = amd64' \
         | sed -n '1,80p'
 else
     echo "error: no .deb found in $DIST" >&2
@@ -60,6 +60,13 @@ echo
 echo "==> Verifying .AppImage version and excludelist"
 APPIMAGE="$(ls "$DIST"/Lumina_Player-*.AppImage 2>/dev/null | head -n1 || true)"
 if [ -n "$APPIMAGE" ]; then
+    case "$(basename "$APPIMAGE")" in
+        Lumina_Player-*-x86_64.AppImage) ;;
+        *)
+            echo "error: expected x86_64 AppImage artifact name, found: $(basename "$APPIMAGE")" >&2
+            fail=1
+            ;;
+    esac
     "$APPIMAGE" --appimage-extract-and-run --version
     WORK="$(mktemp -d "${TMPDIR:-/tmp}/lumina-appimage-verify.XXXXXX")"
     trap 'rm -rf "$WORK"' EXIT
