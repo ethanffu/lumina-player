@@ -983,28 +983,30 @@ fn software_fallback_renders_bgra_frames_and_resizes() {
             height: 136,
         })
         .unwrap();
-    let resized = wait_for_frame(
-        &backend,
-        &frame_rx,
-        first.pts_generation,
-        Duration::from_secs(8),
-    )
-    .map(|frame| {
-        // Skip any frame still produced at the old size before the resize
-        // command was processed.
+    // Skip frames still produced at the old size while the asynchronous
+    // ResizeViewport command was in flight, until the resized frame arrives.
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut seen_generation = first.pts_generation;
+    let mut last_observed = (first.width, first.height);
+    let resized = loop {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            panic!(
+                "no resized frame produced before timeout: last observed {}x{} at generation {seen_generation}",
+                last_observed.0, last_observed.1
+            );
+        };
+        let Some(frame) = wait_for_frame(&backend, &frame_rx, seen_generation, remaining) else {
+            panic!(
+                "no resized frame produced before timeout: last observed {}x{} at generation {seen_generation}",
+                last_observed.0, last_observed.1
+            );
+        };
+        seen_generation = frame.pts_generation;
+        last_observed = (frame.width, frame.height);
         if frame.width == 240 && frame.height == 136 {
-            frame
-        } else {
-            wait_for_frame(
-                &backend,
-                &frame_rx,
-                frame.pts_generation,
-                Duration::from_secs(8),
-            )
-            .expect("resized frame")
+            break frame;
         }
-    })
-    .expect("frame after resize");
+    };
     assert_frame_has_content(&resized, 240, 136);
     assert!(
         resized
@@ -2479,23 +2481,21 @@ fn software_rotation_applies_after_crop_in_source_coordinates() {
         matches!(event, PlaybackEvent::StateChanged(PlaybackStatus::Paused))
     })
     .expect("paused");
-    std::thread::sleep(Duration::from_millis(200));
 
     for rotation in [VideoRotation::Deg90, VideoRotation::Deg270] {
         backend
             .send_command(PlaybackCommand::SetVideoCrop(VideoCropMode::Off))
             .unwrap();
-        let generation = backend.frames().latest_generation();
+        let before_rotation = backend.frames().latest_generation();
         backend
             .send_command(PlaybackCommand::SetVideoTransform(VideoTransform {
                 rotation,
                 ..VideoTransform::default()
             }))
             .unwrap();
-        let _ = wait_for_frame(&backend, &frame_rx, generation, Duration::from_secs(5))
+        let _ = wait_for_frame(&backend, &frame_rx, before_rotation, Duration::from_secs(5))
             .expect("frame after rotation");
-        std::thread::sleep(Duration::from_millis(200));
-        let generation = backend.frames().latest_generation();
+        let before_crop = backend.frames().latest_generation();
         backend
             .send_command(PlaybackCommand::SetVideoCrop(VideoCropMode::Custom {
                 w: 80,
@@ -2504,11 +2504,14 @@ fn software_rotation_applies_after_crop_in_source_coordinates() {
                 y: 0,
             }))
             .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut frame = wait_for_frame(&backend, &frame_rx, generation, Duration::from_secs(5))
+        let crop_started = Instant::now();
+        let deadline = crop_started + Duration::from_secs(5);
+        let mut frame = wait_for_frame(&backend, &frame_rx, before_crop, Duration::from_secs(5))
             .expect("frame after rotation then crop");
         let mut saw_red = false;
+        let mut checked = 0usize;
         loop {
+            checked += 1;
             let x = frame.width / 2;
             let y = frame.height / 2;
             let offset = (y * frame.stride + x * 4) as usize;
@@ -2522,20 +2525,25 @@ fn software_rotation_applies_after_crop_in_source_coordinates() {
             let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
                 break;
             };
-            let next_generation = backend.frames().latest_generation();
-            match wait_for_frame(
-                &backend,
-                &frame_rx,
-                next_generation,
-                remaining.min(Duration::from_millis(250)),
-            ) {
+            match wait_for_frame(&backend, &frame_rx, frame.pts_generation, remaining) {
                 Some(next) => frame = next,
                 None => break,
             }
         }
+        let x = frame.width / 2;
+        let y = frame.height / 2;
+        let offset = (y * frame.stride + x * 4) as usize;
+        let (blue, green, red, alpha) = (
+            frame.pixels[offset],
+            frame.pixels[offset + 1],
+            frame.pixels[offset + 2],
+            frame.pixels[offset + 3],
+        );
         assert!(
             saw_red,
-            "{rotation:?} should crop source top-left red before rotating"
+            "{rotation:?} should crop source top-left red before rotating: checked {checked} frame(s) through generation {}, last center BGRA=({blue}, {green}, {red}, {alpha}), elapsed {:.1?}",
+            frame.pts_generation,
+            crop_started.elapsed()
         );
     }
     backend.shutdown();

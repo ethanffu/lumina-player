@@ -15,7 +15,7 @@ use lumina_core::{
 };
 
 use super::commands::report_command_result;
-use super::{EngineState, EventHub, Renderer};
+use super::{EngineState, EventHub, RenderHandle};
 use crate::frame::{FrameExchange, VideoFrame};
 
 /// Encode a value for mpv's comma-separated `script-opts` key/value list with
@@ -762,7 +762,7 @@ fn spawn_screenshot_cleanup(path: PathBuf) {
 
 pub(super) fn take_screenshot(
     mpv: &Mpv,
-    renderer: &mut Renderer<'_>,
+    renderer: &RenderHandle,
     state: &mut EngineState,
     path: &Path,
     mode: ScreenshotMode,
@@ -809,11 +809,8 @@ pub(super) fn take_screenshot(
 
     let mut latest = frames.peek_latest();
     if latest.is_none() && state.media_loaded && state.has_video {
-        let mut ignore_notify = |_generation: u64| {};
-        if let Err(err) = renderer.render(frames, &mut ignore_notify) {
+        if let Err(err) = renderer.capture_frame() {
             tracing::debug!(%err, "failed to render frame for screenshot fallback");
-        } else if let Err(err) = renderer.flush_pending(frames, &mut ignore_notify) {
-            tracing::debug!(%err, "failed to flush frame for screenshot fallback");
         }
         latest = frames.peek_latest();
     }
