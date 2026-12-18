@@ -46,7 +46,15 @@ if (-not (Test-Path -LiteralPath $archive)) {
     if ($archiveParent -and -not (Test-Path -LiteralPath $archiveParent)) {
         New-Item -ItemType Directory -Path $archiveParent -Force | Out-Null
     }
-    Invoke-WebRequest -Uri $Url -OutFile $archive -UseBasicParsing
+    $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+    if ($curl) {
+        & $curl.Source -fL --retry 3 --retry-delay 2 -o $archive $Url
+        if ($LASTEXITCODE -ne 0) {
+            throw "libmpv archive download failed with exit code $LASTEXITCODE"
+        }
+    } else {
+        Invoke-WebRequest -Uri $Url -OutFile $archive -UseBasicParsing
+    }
 } else {
     Write-Host "Using existing libmpv archive: $archive"
 }

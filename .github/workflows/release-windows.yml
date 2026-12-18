@@ -86,7 +86,10 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $archive = Join-Path $env:RUNNER_TEMP "nsis-$env:NSIS_VERSION.zip"
-          Invoke-WebRequest -Uri $env:NSIS_URL -OutFile $archive -UseBasicParsing
+          & curl.exe -fL --retry 3 --retry-delay 2 -o $archive $env:NSIS_URL
+          if ($LASTEXITCODE -ne 0) {
+            throw "NSIS download failed with exit code $LASTEXITCODE"
+          }
           $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
           $expected = $env:NSIS_SHA256.ToLowerInvariant()
           if ($actual -ne $expected) {
