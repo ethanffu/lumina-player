@@ -134,7 +134,6 @@ cat > "$APPDIR/AppRun" <<'EOF'
 # executable and bundled libraries so libmpv resolves without overriding the
 # host's GPU, display-server and audio library lookup.
 HERE="$(dirname "$(readlink -f "$0")")"
-export LUMINA_APPIMAGE=1
 exec "$HERE/usr/bin/lumina-player" "$@"
 EOF
 chmod 755 "$APPDIR/AppRun"
