@@ -471,6 +471,14 @@ Notes:
   `src/macos.rs`: it uses already-present `gpui`, `lumina-platform`,
   `crossbeam-channel` and `tracing` (GPUI's public `on_open_urls`/`on_reopen`
   hooks back the Apple Event handling).
+- **Merged Item 55 status (`be31bc6`)**: the target dependency table still omits
+  the explicit features marked `NEW` above (`NSObject`/`NSValue`,
+  `NSResponder`/`NSView`, `MPMediaItem`/`block2`/`objc2-app-kit`/
+  `objc2-core-foundation`, `CFCGTypes`). It currently compiles because the
+  workspace dependencies leave `default` features enabled, which transitively
+  provide all of them (`cargo tree -p lumina-platform --target
+  x86_64-apple-darwin -e features`). Add the explicit features if/when
+  `default-features = false` is introduced so the native adapters do not break.
 
 ### 3. `lumina-backend-mpv` `renderer_macos` cfg arm and libmpv link plan
 

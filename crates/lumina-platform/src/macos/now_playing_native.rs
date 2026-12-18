@@ -139,7 +139,7 @@ pub fn artwork_path_for_url(art_url: Option<&str>) -> Option<PathBuf> {
     let raw = art_url?;
     match crate::source_from_arg(raw) {
         lumina_core::MediaSource::LocalPath(path) => Some(path),
-        lumina_core::MediaSource::Uri(_) => None,
+        _ => None,
     }
 }
 
