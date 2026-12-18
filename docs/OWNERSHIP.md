@@ -1,7 +1,8 @@
 # Ownership and cross-platform interface contracts
 
-Status: owner-approved Phase 3 matrix and Phase 4 wave 0 baseline (2026-12-17, Item 46; base
-main `94c52d2`).
+Status: owner-approved Phase 3 ownership matrix and interface rulings (2026-12-17, Item 46);
+updated 2026-12-18 to reflect merged Phase 4 compile gates and cross-platform CI on main
+`47a03aa` (PRs #10–#14).
 
 This document records who writes each path and the shared contracts that platform work must
 respect. Paths marked **planned** do not exist yet; they describe the agreed location for future
@@ -29,8 +30,11 @@ change via Helm and Compass writes it.
 - `crates/lumina-app/Cargo.toml` — Compass owns, except Anchor's scoped packaging exception
   below.
 - Root `Cargo.toml`, `Cargo.lock`, `.cargo/**`.
-- `.github/workflows/ci.yml`; shared CI matrix, quality gates and audits (Dependabot,
-  cargo-audit/deny, action SHA pinning, MSRV job).
+- Shared CI workflows `.github/workflows/ci.yml` (Linux format/lint/test job on ubuntu-24.04)
+  and `.github/workflows/cross-platform.yml` (`Cross-platform compile`: Windows `windows-latest`
+  and macOS `macos-15` arm64 `cargo check --workspace --all-targets --locked` jobs, read-only
+  permissions, concurrency cancellation, 30-minute timeouts, no secrets/signing); shared CI
+  matrix, quality gates and audits (Dependabot, cargo-audit/deny, action SHA pinning, MSRV job).
 - Shared docs: `README*.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `AGENTS.md`,
   `NOTICE`, `LICENSE`, `docs/ARCHITECTURE.md`, `docs/CONFIGURATION.md`, `docs/FEATURES.md`,
   `docs/KEYBINDINGS.md`, `docs/TESTING.md`, `.github/ISSUE_TEMPLATE/**`,
@@ -97,8 +101,8 @@ change via Helm and Compass writes it.
 
 Platform bots never edit these directly:
 
-- `crates/lumina-core/**`, `crates/lumina-ui/**`, root `Cargo.toml`/`Cargo.lock`,
-  `.github/workflows/ci.yml`.
+- `crates/lumina-core/**`, `crates/lumina-ui/**`, root `Cargo.toml`/`Cargo.lock`, shared CI
+  workflows `.github/workflows/ci.yml` and `.github/workflows/cross-platform.yml`.
 - `crates/lumina-platform/{Cargo.toml,src/lib.rs,src/dialog.rs,src/power.rs,src/ipc.rs}`.
 - `crates/lumina-backend-mpv/{Cargo.toml,src/lib.rs,src/engine/**,src/frame.rs,src/renderer_sw.rs,src/thumbnail.rs,src/video_probe.rs}`.
 - `crates/lumina-app/{Cargo.toml,src/main.rs}`.
@@ -110,7 +114,7 @@ Platform bots never edit these directly:
 ### Platform façade: `PlatformBridge`, `PlatformCommand`, `PlatformError`
 
 - Source of truth: `crates/lumina-platform/src/lib.rs`.
-- `PlatformBridge` (line 303) is a concrete façade, not a trait-object registry. Compass owns
+- `PlatformBridge` (line 334) is a concrete façade, not a trait-object registry. Compass owns
   `src/lib.rs` and adds `cfg` arms/module declarations; Rudder and Tiller implement their own
   `src/windows/**` and `src/macos/**` modules behind it. Lantern uses a dedicated
   `crates/lumina-platform-ohos/**` crate, not shared façade modules. Pure helpers should be
@@ -120,11 +124,11 @@ Platform bots never edit these directly:
   `PlatformCommand` values; `update(...)` pushes playback state to OS integrations;
   `watch_library_folders`, `notify_track_change`, `tray_watcher_active` and `shutdown` are the
   remaining façade entry points.
-- `PlatformCommand` (line 53) carries UI-facing commands: transport/playback controls, track-
+- `PlatformCommand` (line 84) carries UI-facing commands: transport/playback controls, track-
   scoped seeks (`SetPositionForTrackMicros` with `track_id`), volume/rate/loop/shuffle,
   `OpenUri`, `OpenPaths { paths, enqueue }`, `Raise`, `Quit`, `LibraryFolderChanged`, and
   `ToggleWindow`.
-- `PlatformError` (line 98) has `Mpris`, `Dbus`, `Ipc` and `Other` variants. Thiserror strings
+- `PlatformError` (line 129) has `Mpris`, `Dbus`, `Ipc` and `Other` variants. Thiserror strings
   are surfaced to logs/UI; do not silently swallow failures.
 - Shared path/URI ownership: the single source of truth is `lumina-core` (Compass).
   `lumina-platform` re-exports/uses those helpers. `file://` encode/decode for drive letters and
@@ -133,7 +137,7 @@ Platform bots never edit these directly:
 
 ### Single-instance IPC and `IpcRequest`
 
-- Shared protocol: `crates/lumina-platform/src/ipc.rs`. `IpcRequest` (line 46) fields are
+- Shared protocol: `crates/lumina-platform/src/ipc.rs`. `IpcRequest` (line 68) fields are
   `paths: Vec<String>`, `enqueue: bool` (serde default false), `hwdec: Option<String>` and
   `software_render: bool` (both serde-defaulted so older peers remain compatible).
   `with_launch_flags` attaches startup-only flags; `has_launch_flags` detects them.
@@ -141,8 +145,10 @@ Platform bots never edit these directly:
   or `--software-render` probe for a running primary (`ipc::is_running()`) and report a clear
   error instead of silently dropping flags; the primary's IPC handler also rejects flagged
   requests defensively. Paths/enqueue requests become `PlatformCommand::OpenPaths` plus `Raise`.
-- Shared protocol stays Compass-owned in `ipc.rs`. Unix transport stays `#[cfg(unix)]`
-  (Linux/macOS; currently also gated `#[cfg(unix)] pub mod ipc;` in `src/lib.rs`). Windows
+- Shared protocol stays Compass-owned in `ipc.rs`, compiled on all platforms through the
+  unconditional `pub mod ipc;` in `src/lib.rs`. Unix transport stays `#[cfg(unix)]` (Linux/macOS);
+  non-Unix targets compile the shared protocol types plus no-transport stubs (`IpcServer::bind`
+  returns unsupported, `is_running` is false, `send_request` returns `NotRunning`). Windows
   named-pipe transport is **planned** under Rudder's `crates/lumina-platform/src/windows/**`
   behind the existing request/server API. Apple Event/file-open handling is **planned** in
   Tiller's `src/macos/**` plus the Info.plist.
@@ -198,7 +204,7 @@ Platform bots never edit these directly:
   the chosen boundaries before Lantern depends on them. They are not yet extracted.
 - Known Windows file-URI gap: `crates/lumina-core/src/playlist.rs` `encode_file_uri` currently
   emits `file://C:%5C...` for `C:\...` instead of a valid `file:///C:/...`, and
-  `local_file_uri_path` in `crates/lumina-platform/src/lib.rs:138` accepts only an optional
+  `local_file_uri_path` in `crates/lumina-platform/src/lib.rs:169` accepts only an optional
   `/`-leading local path or `localhost/...`. The normalization fix is **planned** Compass-owned
   work in `lumina-core`, with Rudder-provided Windows tests.
 
@@ -234,13 +240,21 @@ Platform bots never edit these directly:
   `all(target_os = "linux", not(target_env = "ohos"))` and/or feature-based gating, or exclude
   OHOS from desktop workspace builds. No Linux desktop dependencies or `gpui_platform` Linux
   features may be compiled for OHOS.
-- Current risk (pre-C4-0): `crates/lumina-platform/Cargo.toml` gates `zbus`, `tokio`,
-  `mpris-server`, `x11rb`, `raw-window-handle`, `parking_lot` and `image` with
-  `cfg(target_os = "linux")`, and `src/lib.rs` gates `inhibit`, `mpris`, `niri`, `window`,
-  `notify_desktop`, `tray` and `watcher` with `#[cfg(target_os = "linux")]`. Those would also
-  compile for OHOS unless gated with `target_env = "ohos"` or excluded from the OHOS workspace
-  build. Compass owns the prerequisite portability gating (C4-0); platform bots must assume the
-  `target_env = "ohos"` exclusion rule in new code.
+- Merged C4-0 portability gating (PRs #10, #12, #13; main `47a03aa`): Linux-desktop-only target
+  dependencies are gated with `cfg(all(target_os = "linux", not(target_env = "ohos")))`:
+  `crates/lumina-app/Cargo.toml` (`gpui_platform` `wayland`/`x11` features only on Linux
+  non-OHOS, plain `gpui_platform` elsewhere), `crates/lumina-backend-mpv/Cargo.toml`
+  (`khronos-egl`, `gl`, `libloading`), and `crates/lumina-platform/Cargo.toml` (`image`, `tokio`,
+  `zbus`, `mpris-server`, `parking_lot`, `raw-window-handle`, `x11rb`). Shared source gates use
+  `all(target_os = "linux", not(target_env = "ohos"))` or the negated fallback in
+  `crates/lumina-platform/src/lib.rs` and `power.rs`, `crates/lumina-backend-mpv/src/lib.rs` and
+  `engine/mod.rs`, `crates/lumina-ui/src/player/mod.rs` and `actions.rs`, plus the shared
+  always-on-top facade and cross-platform `ipc.rs` protocol/no-transport stubs.
+- Remaining known OHOS cleanup (non-blocking): plain `target_os = "linux"` checks remain in shared
+  `crates/lumina-backend-mpv/src/engine/mod.rs` (subtitle-font probe fast path) and
+  `engine/commands.rs` (Linux `/proc/self/fd` descriptor path); they do not pull Linux desktop
+  dependencies and can be converted to the OHOS-excluding predicate in a follow-up. Platform bots
+  must still apply the `target_env = "ohos"` exclusion rule in all new code.
 - `lumina-core` stays free of desktop-only dependencies and is the intended pure-Rust layer for
   OHOS DTO/state reuse via `ohos-rs`/NAPI; new OHOS workspace crates are **planned** under
   Lantern ownership with root manifest/workspace membership edits by Compass after approval.
