@@ -7,13 +7,23 @@ pub(crate) fn render_network_tab(
     settings: &SettingsModal,
     locale: Locale,
     palette: UiPalette,
+    playback_capabilities: &PlaybackCapabilities,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
-    let status_text = match settings.ytdl_binary.as_ref() {
-        Some(path) => locale.fmt(Key::SettingsYtdlDetected, &[&path.display().to_string()]),
-        None => i18n::translate(locale, Key::SettingsYtdlNotFound).to_string(),
+    let external_ytdlp_available = capabilities::external_ytdlp_available();
+    let network_config_supported =
+        capabilities::supports_feature(playback_capabilities, BackendFeature::NetworkConfig);
+    let status_text = if !external_ytdlp_available {
+        i18n::translate(locale, Key::CapabilityExternalYtdlpUnavailable).to_string()
+    } else {
+        match settings.ytdl_binary.as_ref() {
+            Some(path) => locale.fmt(Key::SettingsYtdlDetected, &[&path.display().to_string()]),
+            None => i18n::translate(locale, Key::SettingsYtdlNotFound).to_string(),
+        }
     };
-    let status_color = if settings.ytdl_binary.is_some() {
+    let status_color = if !external_ytdlp_available {
+        TEXT_MUTED
+    } else if settings.ytdl_binary.is_some() {
         hsla(0.42, 0.85, 0.62, 1.0)
     } else {
         DANGER
@@ -150,87 +160,96 @@ pub(crate) fn render_network_tab(
                                 .child(status_text),
                         ),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(TEXT_MUTED)
-                                .child(i18n::translate(locale, Key::SettingsYtdlEnable)),
-                        )
-                        .child(
-                            Switch::new("settings-ytdl-enabled")
-                                .checked(settings.ytdl_enabled)
-                                .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                                    if let Some(Modal::Settings(settings)) = &mut this.modal {
-                                        settings.ytdl_enabled = *checked;
-                                    }
-                                    cx.notify();
-                                })),
-                        ),
-                ),
+                .when(external_ytdlp_available, |el| {
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(TEXT_MUTED)
+                                    .child(i18n::translate(locale, Key::SettingsYtdlEnable)),
+                            )
+                            .child(
+                                Switch::new("settings-ytdl-enabled")
+                                    .checked(settings.ytdl_enabled)
+                                    .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                        if let Some(Modal::Settings(settings)) = &mut this.modal {
+                                            settings.ytdl_enabled = *checked;
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                }),
         )
-        .child(input_row(
-            i18n::translate(locale, Key::SettingsYtdlPath),
-            &settings.ytdl_path_input,
-            false,
-        ))
-        .child(section_label(i18n::translate(locale, Key::SettingsQuality)))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .gap(px(6.))
-                .children(quality_chips),
-        )
-        .child(input_row(
-            i18n::translate(locale, Key::SettingsProxy),
-            &settings.proxy_input,
-            true,
-        ))
-        .child(input_row(
-            i18n::translate(locale, Key::SettingsUserAgent),
-            &settings.user_agent_input,
-            false,
-        ))
-        .child(input_row(
-            i18n::translate(locale, Key::SettingsReferrer),
-            &settings.referrer_input,
-            false,
-        ))
-        .child(textarea_row(
-            i18n::translate(locale, Key::SettingsHeaders),
-            &settings.headers_input,
-        ))
-        .child(secret_storage_note(locale))
-        .child(section_label(i18n::translate(
-            locale,
-            Key::SettingsCacheSize,
-        )))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .gap(px(6.))
-                .children(cache_chips),
-        )
-        .child(section_label(i18n::translate(
-            locale,
-            Key::SettingsReadahead,
-        )))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .gap(px(6.))
-                .children(readahead_chips),
-        )
+        .when(external_ytdlp_available, |el| {
+            el.child(input_row(
+                i18n::translate(locale, Key::SettingsYtdlPath),
+                &settings.ytdl_path_input,
+                false,
+            ))
+            .child(section_label(i18n::translate(locale, Key::SettingsQuality)))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .children(quality_chips),
+            )
+        })
+        .when(!network_config_supported, |el| {
+            el.child(capability_hint(locale, Key::CapabilityBackendUnsupported))
+        })
+        .when(network_config_supported, |el| {
+            el.child(input_row(
+                i18n::translate(locale, Key::SettingsProxy),
+                &settings.proxy_input,
+                true,
+            ))
+            .child(input_row(
+                i18n::translate(locale, Key::SettingsUserAgent),
+                &settings.user_agent_input,
+                false,
+            ))
+            .child(input_row(
+                i18n::translate(locale, Key::SettingsReferrer),
+                &settings.referrer_input,
+                false,
+            ))
+            .child(textarea_row(
+                i18n::translate(locale, Key::SettingsHeaders),
+                &settings.headers_input,
+            ))
+            .child(secret_storage_note(locale))
+            .child(section_label(i18n::translate(
+                locale,
+                Key::SettingsCacheSize,
+            )))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .children(cache_chips),
+            )
+            .child(section_label(i18n::translate(
+                locale,
+                Key::SettingsReadahead,
+            )))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .children(readahead_chips),
+            )
+        })
         .into_any_element()
 }

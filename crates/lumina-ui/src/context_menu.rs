@@ -11,8 +11,9 @@ use gpui::{
     point, px, size,
 };
 use gpui_kit_assets::IconName;
-use lumina_core::{PlaybackStatus, ScreenshotMode};
+use lumina_core::{BackendFeature, PlaybackStatus, ScreenshotMode};
 
+use crate::capabilities;
 use crate::i18n::{self, Key};
 use crate::player::{MenuKind, PlayerView};
 use crate::theme;
@@ -173,6 +174,7 @@ pub(crate) fn render_context_menu(
     let palette = theme::palette(cx, &view.controller.config().appearance);
     let locale = view.locale;
     let t = |key: Key| i18n::translate(locale, key);
+    let supports = |feature: BackendFeature| snapshot.capabilities.supports(feature);
 
     let mut rows: Vec<AnyElement> = Vec::new();
 
@@ -221,7 +223,9 @@ pub(crate) fn render_context_menu(
             this.apply_and_show(events, cx);
         },
     ));
-    if let Some(prompt) = snapshot.active_skip_prompt.as_ref() {
+    if supports(BackendFeature::Chapters)
+        && let Some(prompt) = snapshot.active_skip_prompt.as_ref()
+    {
         let kind_label = i18n::skip_chapter_kind_label(locale, prompt.kind);
         rows.push(context_item(
             "ctx-skip-chapter",
@@ -319,7 +323,7 @@ pub(crate) fn render_context_menu(
         cx,
         |this, _window, cx| this.toggle_menu(MenuKind::Bookmarks, cx),
     ));
-    if !audio_mode {
+    if !audio_mode && supports(BackendFeature::Screenshot) {
         rows.push(context_item(
             "ctx-screenshot",
             t(Key::CtxScreenshotSubs),
@@ -340,6 +344,8 @@ pub(crate) fn render_context_menu(
                 this.apply_and_show(events, cx);
             },
         ));
+    }
+    if !audio_mode && capabilities::external_ffmpeg_available() {
         // --- Video Crop, Export & Danmaku ---
         rows.push(context_item(
             "ctx-export-clip",
@@ -359,7 +365,7 @@ pub(crate) fn render_context_menu(
     rows.push(context_separator());
 
     rows.push(context_header(t(Key::CtxMenus)));
-    if !audio_mode {
+    if !audio_mode && supports(BackendFeature::SubtitleVisibility) {
         rows.push(context_item(
             "ctx-toggle-subtitles",
             t(Key::CtxToggleSubtitles),
@@ -370,6 +376,8 @@ pub(crate) fn render_context_menu(
                 this.apply_and_show(events, cx);
             },
         ));
+    }
+    if !audio_mode {
         rows.push(context_item(
             "ctx-toggle-danmaku",
             t(Key::CtxToggleDanmaku),
@@ -392,7 +400,9 @@ pub(crate) fn render_context_menu(
             ),
         ]);
     }
-    menu_links.push(("ctx-menu-chapters", t(Key::CtxChapters), MenuKind::Chapters));
+    if supports(BackendFeature::Chapters) {
+        menu_links.push(("ctx-menu-chapters", t(Key::CtxChapters), MenuKind::Chapters));
+    }
     for (id, label, kind) in menu_links {
         rows.push(context_item(
             id,

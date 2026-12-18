@@ -184,8 +184,13 @@ impl PlayerView {
             && self.hold_space.should_activate(now, HOLD_SPACE_THRESHOLD)
             && playing
         {
-            let prior = self.controller.snapshot().speed;
-            let target = lumina_core::clamp_hold_speed(self.controller.config().hold_speed);
+            let snapshot = self.controller.snapshot();
+            let prior = snapshot.speed;
+            let requested = lumina_core::clamp_hold_speed(self.controller.config().hold_speed);
+            let target = crate::capabilities::clamp_speed_for_capabilities(
+                &snapshot.capabilities,
+                requested,
+            );
             self.hold_space.mark_boosted(prior, target);
             self.apply_speed_silently(target, cx);
             cx.notify();

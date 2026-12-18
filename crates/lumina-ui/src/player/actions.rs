@@ -378,7 +378,8 @@ impl PlayerView {
         self.context_menu = None;
         let opening = self.open_menu != Some(kind);
         self.open_menu = if opening { Some(kind) } else { None };
-        if opening && kind == MenuKind::Audio {
+        if opening && kind == MenuKind::Audio && self.supports_feature(BackendFeature::AudioDevices)
+        {
             let _ = self.controller.refresh_audio_devices();
         }
         self.controls_visible = true;
@@ -390,12 +391,33 @@ impl PlayerView {
         self.cancel_pending_stage_click();
         self.context_menu = None;
         self.open_menu = Some(kind);
-        if kind == MenuKind::Audio {
+        if kind == MenuKind::Audio && self.supports_feature(BackendFeature::AudioDevices) {
             let _ = self.controller.refresh_audio_devices();
         }
         self.controls_visible = true;
         self.last_mouse_activity = Instant::now();
         cx.notify();
+    }
+
+    /// Adjust volume by `delta`, clamping to the active backend's effective
+    /// volume range (including `VolumeBoost` support) before issuing SetVolume.
+    pub(crate) fn adjust_volume_guarded(&mut self, delta: f64) -> Vec<ControllerEvent> {
+        let snapshot = self.controller.snapshot();
+        let target = capabilities::clamp_volume_for_capabilities(
+            &snapshot.capabilities,
+            snapshot.volume + delta,
+        );
+        self.controller.set_volume(target)
+    }
+
+    /// Adjust speed by `delta`, clamping to the active backend's speed range.
+    pub(crate) fn adjust_speed_guarded(&mut self, delta: f64) -> Vec<ControllerEvent> {
+        let snapshot = self.controller.snapshot();
+        let target = capabilities::clamp_speed_for_capabilities(
+            &snapshot.capabilities,
+            snapshot.speed + delta,
+        );
+        self.controller.set_speed(target)
     }
 
     pub(crate) fn on_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
@@ -407,14 +429,10 @@ impl PlayerView {
             return;
         }
         if dy > 0.0 {
-            let events = self
-                .controller
-                .adjust_volume(lumina_core::backend::VOLUME_STEP);
+            let events = self.adjust_volume_guarded(lumina_core::backend::VOLUME_STEP);
             self.apply_and_show(events, cx);
         } else if dy < 0.0 {
-            let events = self
-                .controller
-                .adjust_volume(-lumina_core::backend::VOLUME_STEP);
+            let events = self.adjust_volume_guarded(-lumina_core::backend::VOLUME_STEP);
             self.apply_and_show(events, cx);
         }
     }
@@ -450,12 +468,15 @@ impl PlayerView {
         }
         let input = self.controller.config().input.clone();
         if event.modifiers.control && input.pinch_zoom && self.stage_has_video() {
+            cx.stop_propagation();
+            if !self.supports_feature(BackendFeature::VideoTransform) {
+                return;
+            }
             let delta = crate::gestures::scroll_zoom_delta(dy);
             if delta.abs() > 0.0001 {
                 let events = self.controller.adjust_video_zoom(delta);
                 self.apply_and_show(events, cx);
             }
-            cx.stop_propagation();
             return;
         }
         if input.swipe_seek && crate::gestures::is_horizontal_scroll(dx, dy) {
@@ -473,6 +494,7 @@ impl PlayerView {
         if self.modal.is_some()
             || !self.controller.config().input.pinch_zoom
             || !self.stage_has_video()
+            || !self.supports_feature(BackendFeature::VideoTransform)
         {
             return;
         }
@@ -552,7 +574,10 @@ impl PlayerView {
                     .seek_relative(crate::gestures::right_drag_seek_secs(dx))
             }
             crate::gestures::RightDragMode::Brightness => {
-                if dy == 0.0 || !self.stage_has_video() {
+                if dy == 0.0
+                    || !self.stage_has_video()
+                    || !self.supports_feature(BackendFeature::VideoAdjustments)
+                {
                     return;
                 }
                 self.controller
@@ -562,8 +587,8 @@ impl PlayerView {
                 if dy == 0.0 {
                     return;
                 }
-                self.controller
-                    .adjust_volume(crate::gestures::right_drag_volume_delta(dy))
+                let delta = crate::gestures::right_drag_volume_delta(dy);
+                self.adjust_volume_guarded(delta)
             }
         };
         self.apply_and_show(events, cx);
@@ -873,7 +898,11 @@ impl PlayerView {
         {
             return dirty;
         }
-        let ffmpeg = lumina_core::detect_ffmpeg_binary(configured.as_deref());
+        let ffmpeg = if capabilities::external_ffmpeg_available() {
+            lumina_core::detect_ffmpeg_binary(configured.as_deref())
+        } else {
+            None
+        };
         self.embedded_transcript_ffmpeg_checked = true;
         self.embedded_transcript_ffmpeg_setting = configured;
         let Some(ffmpeg) = ffmpeg else {
@@ -1882,6 +1911,16 @@ impl PlayerView {
     }
 
     pub(crate) fn load_subtitle_dialog(&mut self, cx: &mut Context<Self>) {
+        if !self.supports_feature(BackendFeature::ExternalSubtitles) {
+            self.osd.show(
+                i18n::translate(self.locale, Key::CapabilityBackendUnsupported),
+                Instant::now(),
+            );
+            self.controls_visible = true;
+            self.last_mouse_activity = Instant::now();
+            cx.notify();
+            return;
+        }
         let labels = i18n::dialog_labels(self.locale);
         cx.spawn(async move |this, cx| {
             if let Some(path) = lumina_platform::dialog::pick_subtitle_file(&labels).await {
@@ -1960,6 +1999,11 @@ impl PlayerView {
     }
 
     pub(crate) fn action_toggle_stats(&mut self, cx: &mut Context<Self>) {
+        if !self.supports_feature(BackendFeature::Stats) {
+            self.show_stats = false;
+            cx.notify();
+            return;
+        }
         self.show_stats = !self.show_stats;
         if self.show_stats {
             self.controls_visible = true;

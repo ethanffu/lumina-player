@@ -562,8 +562,29 @@ pub(crate) fn render_profile_editor_panel(
     locale: Locale,
     palette: UiPalette,
     hwdec_capabilities: &HwDecCapabilities,
+    playback_capabilities: &PlaybackCapabilities,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
+    let deinterlace_supported =
+        capabilities::supports_feature(playback_capabilities, BackendFeature::Deinterlace);
+    let tone_mapping_supported =
+        capabilities::supports_feature(playback_capabilities, BackendFeature::ToneMapping);
+    let deband_supported =
+        capabilities::supports_feature(playback_capabilities, BackendFeature::Deband);
+    let interpolation_supported =
+        capabilities::supports_feature(playback_capabilities, BackendFeature::Interpolation);
+    let shaders_supported =
+        capabilities::supports_feature(playback_capabilities, BackendFeature::GlslShaders);
+    let normalization_supported =
+        capabilities::supports_feature(playback_capabilities, BackendFeature::AudioNormalization);
+    let equalizer_supported =
+        capabilities::supports_feature(playback_capabilities, BackendFeature::AudioEqualizer);
+    let chapters_supported =
+        capabilities::supports_feature(playback_capabilities, BackendFeature::Chapters);
+    let subtitle_style_supported =
+        capabilities::supports_feature(playback_capabilities, BackendFeature::SubtitleStyle);
+    let preferred_languages_supported =
+        capabilities::supports_feature(playback_capabilities, BackendFeature::PreferredLanguages);
     let kind_choices = [
         (None, Key::ProfileMediaAny),
         (Some(MediaKind::Video), Key::Video),
@@ -856,114 +877,136 @@ pub(crate) fn render_profile_editor_panel(
             cx,
             |draft, value| draft.hwdec = value,
         ))
-        .child(override_option_row(
-            "profile-editor-deinterlace",
-            i18n::translate(locale, Key::Deinterlace).to_string(),
-            editor.overrides.deinterlace,
-            deinterlace_choices,
-            palette,
-            cx,
-            |draft, value| draft.deinterlace = value,
-        ))
-        .child(override_option_row(
-            "profile-editor-tone-mapping",
-            i18n::translate(locale, Key::HdrToneMapping).to_string(),
-            editor.overrides.tone_mapping,
-            tone_mapping_choices,
-            palette,
-            cx,
-            |draft, value| draft.tone_mapping = value,
-        ))
-        .child(override_option_row(
-            "profile-editor-deband",
-            i18n::translate(locale, Key::Debanding).to_string(),
-            editor.overrides.deband,
-            bool_choices.clone(),
-            palette,
-            cx,
-            |draft, value| draft.deband = value,
-        ))
-        .child(override_option_row(
-            "profile-editor-interpolation",
-            i18n::translate(locale, Key::MotionInterpolation).to_string(),
-            editor.overrides.interpolation,
-            bool_choices,
-            palette,
-            cx,
-            |draft, value| draft.interpolation = value,
-        ))
-        .child(override_toggle_row(
-            "profile-editor-shaders-override",
-            i18n::translate(locale, Key::ProfileShaders).to_string(),
-            editor.overrides.shaders_override,
-            locale,
-            palette,
-            cx,
-            |draft, value| draft.shaders_override = value,
-        ))
-        .when(editor.overrides.shaders_override, |panel| {
-            panel.child(Textarea::new(&editor.shaders_input).w_full())
+        .when(deinterlace_supported, |panel| {
+            panel.child(override_option_row(
+                "profile-editor-deinterlace",
+                i18n::translate(locale, Key::Deinterlace).to_string(),
+                editor.overrides.deinterlace,
+                deinterlace_choices,
+                palette,
+                cx,
+                |draft, value| draft.deinterlace = value,
+            ))
         })
-        .child(override_option_row(
-            "profile-editor-audio-norm",
-            i18n::translate(locale, Key::AudioNormalization).to_string(),
-            editor.overrides.audio_normalization,
-            audio_norm_choices,
-            palette,
-            cx,
-            |draft, value| draft.audio_normalization = value,
-        ))
-        .child(override_option_row(
-            "profile-editor-eq-preset",
-            i18n::translate(locale, Key::InfoEqualizer).to_string(),
-            editor.overrides.eq_preset,
-            eq_preset_choices,
-            palette,
-            cx,
-            |draft, value| draft.eq_preset = value,
-        ))
+        .when(tone_mapping_supported, |panel| {
+            panel.child(override_option_row(
+                "profile-editor-tone-mapping",
+                i18n::translate(locale, Key::HdrToneMapping).to_string(),
+                editor.overrides.tone_mapping,
+                tone_mapping_choices,
+                palette,
+                cx,
+                |draft, value| draft.tone_mapping = value,
+            ))
+        })
+        .when(deband_supported, |panel| {
+            panel.child(override_option_row(
+                "profile-editor-deband",
+                i18n::translate(locale, Key::Debanding).to_string(),
+                editor.overrides.deband,
+                bool_choices.clone(),
+                palette,
+                cx,
+                |draft, value| draft.deband = value,
+            ))
+        })
+        .when(interpolation_supported, |panel| {
+            panel.child(override_option_row(
+                "profile-editor-interpolation",
+                i18n::translate(locale, Key::MotionInterpolation).to_string(),
+                editor.overrides.interpolation,
+                bool_choices,
+                palette,
+                cx,
+                |draft, value| draft.interpolation = value,
+            ))
+        })
+        .when(shaders_supported, |panel| {
+            panel
+                .child(override_toggle_row(
+                    "profile-editor-shaders-override",
+                    i18n::translate(locale, Key::ProfileShaders).to_string(),
+                    editor.overrides.shaders_override,
+                    locale,
+                    palette,
+                    cx,
+                    |draft, value| draft.shaders_override = value,
+                ))
+                .when(editor.overrides.shaders_override, |panel| {
+                    panel.child(Textarea::new(&editor.shaders_input).w_full())
+                })
+        })
+        .when(normalization_supported, |panel| {
+            panel.child(override_option_row(
+                "profile-editor-audio-norm",
+                i18n::translate(locale, Key::AudioNormalization).to_string(),
+                editor.overrides.audio_normalization,
+                audio_norm_choices,
+                palette,
+                cx,
+                |draft, value| draft.audio_normalization = value,
+            ))
+        })
+        .when(equalizer_supported, |panel| {
+            panel.child(override_option_row(
+                "profile-editor-eq-preset",
+                i18n::translate(locale, Key::InfoEqualizer).to_string(),
+                editor.overrides.eq_preset,
+                eq_preset_choices,
+                palette,
+                cx,
+                |draft, value| draft.eq_preset = value,
+            ))
+        })
         .child(field(
             i18n::translate(locale, Key::ProfileSpeed),
             &editor.speed_input,
         ))
-        .child(override_option_row(
-            "profile-editor-chapter-skip",
-            i18n::translate(locale, Key::SettingsChapterSkip).to_string(),
-            editor.overrides.chapter_skip_mode,
-            chapter_skip_choices,
-            palette,
-            cx,
-            |draft, value| draft.chapter_skip_mode = value,
-        ))
-        .child(field(
-            i18n::translate(locale, Key::ProfileSubtitleScale),
-            &editor.subtitle_scale_input,
-        ))
-        .child(override_toggle_row(
-            "profile-editor-preferred-audio-override",
-            i18n::translate(locale, Key::ProfilePreferredAudioLangs).to_string(),
-            editor.overrides.preferred_audio_langs_override,
-            locale,
-            palette,
-            cx,
-            |draft, value| draft.preferred_audio_langs_override = value,
-        ))
-        .when(editor.overrides.preferred_audio_langs_override, |panel| {
-            panel.child(input_only(&editor.preferred_audio_langs_input))
+        .when(chapters_supported, |panel| {
+            panel.child(override_option_row(
+                "profile-editor-chapter-skip",
+                i18n::translate(locale, Key::SettingsChapterSkip).to_string(),
+                editor.overrides.chapter_skip_mode,
+                chapter_skip_choices,
+                palette,
+                cx,
+                |draft, value| draft.chapter_skip_mode = value,
+            ))
         })
-        .child(override_toggle_row(
-            "profile-editor-preferred-subtitle-override",
-            i18n::translate(locale, Key::ProfilePreferredSubtitleLangs).to_string(),
-            editor.overrides.preferred_subtitle_langs_override,
-            locale,
-            palette,
-            cx,
-            |draft, value| draft.preferred_subtitle_langs_override = value,
-        ))
-        .when(
-            editor.overrides.preferred_subtitle_langs_override,
-            |panel| panel.child(input_only(&editor.preferred_subtitle_langs_input)),
-        );
+        .when(subtitle_style_supported, |panel| {
+            panel.child(field(
+                i18n::translate(locale, Key::ProfileSubtitleScale),
+                &editor.subtitle_scale_input,
+            ))
+        })
+        .when(preferred_languages_supported, |panel| {
+            panel
+                .child(override_toggle_row(
+                    "profile-editor-preferred-audio-override",
+                    i18n::translate(locale, Key::ProfilePreferredAudioLangs).to_string(),
+                    editor.overrides.preferred_audio_langs_override,
+                    locale,
+                    palette,
+                    cx,
+                    |draft, value| draft.preferred_audio_langs_override = value,
+                ))
+                .when(editor.overrides.preferred_audio_langs_override, |panel| {
+                    panel.child(input_only(&editor.preferred_audio_langs_input))
+                })
+                .child(override_toggle_row(
+                    "profile-editor-preferred-subtitle-override",
+                    i18n::translate(locale, Key::ProfilePreferredSubtitleLangs).to_string(),
+                    editor.overrides.preferred_subtitle_langs_override,
+                    locale,
+                    palette,
+                    cx,
+                    |draft, value| draft.preferred_subtitle_langs_override = value,
+                ))
+                .when(
+                    editor.overrides.preferred_subtitle_langs_override,
+                    |panel| panel.child(input_only(&editor.preferred_subtitle_langs_input)),
+                )
+        });
     if let Some(error) = &editor.error {
         panel = panel.child(
             div()

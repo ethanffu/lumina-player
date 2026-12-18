@@ -74,8 +74,25 @@ pub(crate) fn render_audio_tab(
     settings: &SettingsModal,
     locale: Locale,
     palette: UiPalette,
+    playback_capabilities: &PlaybackCapabilities,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
+    let audio_devices_supported =
+        capabilities::supports_feature(playback_capabilities, BackendFeature::AudioDevices);
+    let preferred_languages_supported =
+        capabilities::supports_feature(playback_capabilities, BackendFeature::PreferredLanguages);
+    let normalization_supported =
+        capabilities::supports_feature(playback_capabilities, BackendFeature::AudioNormalization);
+    let replaygain_supported =
+        capabilities::supports_feature(playback_capabilities, BackendFeature::ReplayGain);
+    let gapless_supported =
+        capabilities::supports_feature(playback_capabilities, BackendFeature::GaplessAudio);
+    let channel_mix_supported =
+        capabilities::supports_feature(playback_capabilities, BackendFeature::AudioChannelMix);
+    let crossfade_supported =
+        capabilities::supports_feature(playback_capabilities, BackendFeature::CrossfadeGain);
+    let equalizer_supported =
+        capabilities::supports_feature(playback_capabilities, BackendFeature::AudioEqualizer);
     let audio_devices = view.controller.snapshot().audio_devices.clone();
     let current_device = settings
         .audio_output_device_input
@@ -336,148 +353,188 @@ pub(crate) fn render_audio_tab(
             locale,
             Key::AudioOutputDevice,
         )))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .gap(px(6.))
-                .children(device_choices),
-        )
-        .child(
-            div().w_full().child(
-                Input::new(&settings.audio_output_device_input)
-                    .w_full()
-                    .cleanable(true),
-            ),
-        )
-        .child(
-            div()
-                .text_size(px(10.5))
-                .text_color(TEXT_MUTED)
-                .child(i18n::translate(locale, Key::SettingsAudioOutputDeviceHint)),
-        )
+        .when(audio_devices_supported, |el| {
+            el.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .children(device_choices),
+            )
+            .child(
+                div().w_full().child(
+                    Input::new(&settings.audio_output_device_input)
+                        .w_full()
+                        .cleanable(true),
+                ),
+            )
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(TEXT_MUTED)
+                    .child(i18n::translate(locale, Key::SettingsAudioOutputDeviceHint)),
+            )
+        })
+        .when(!audio_devices_supported, |el| {
+            el.child(capability_hint(locale, Key::CapabilityBackendUnsupported))
+        })
         .child(section_label(i18n::translate(
             locale,
             Key::SettingsPreferredAudioLanguage,
         )))
-        .child(
-            div().w_full().child(
-                Input::new(&settings.preferred_audio_input)
-                    .w_full()
-                    .cleanable(true),
-            ),
-        )
-        .child(
-            div()
-                .text_size(px(10.5))
-                .text_color(TEXT_MUTED)
-                .child(i18n::translate(
-                    locale,
-                    Key::SettingsPreferredAudioLanguageHint,
-                )),
-        )
+        .when(preferred_languages_supported, |el| {
+            el.child(
+                div().w_full().child(
+                    Input::new(&settings.preferred_audio_input)
+                        .w_full()
+                        .cleanable(true),
+                ),
+            )
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(TEXT_MUTED)
+                    .child(i18n::translate(
+                        locale,
+                        Key::SettingsPreferredAudioLanguageHint,
+                    )),
+            )
+        })
+        .when(!preferred_languages_supported, |el| {
+            el.child(capability_hint(locale, Key::CapabilityBackendUnsupported))
+        })
         .child(section_label(i18n::translate(
             locale,
             Key::AudioNormalization,
         )))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .gap(px(6.))
-                .children(audio_norm_modes),
-        )
+        .when(normalization_supported, |el| {
+            el.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .children(audio_norm_modes),
+            )
+        })
+        .when(!normalization_supported, |el| {
+            el.child(capability_hint(locale, Key::CapabilityBackendUnsupported))
+        })
         // --- Audiophile Engine ---
         .child(section_label(i18n::translate(locale, Key::ReplayGain)))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .gap(px(6.))
-                .children(replaygain_modes),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(10.))
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(TEXT)
-                        .child(i18n::translate(locale, Key::ReplayGainPreamp)),
-                )
-                .child(replaygain_preamp_stepper),
-        )
-        .child(section_label(i18n::translate(locale, Key::GaplessAudio)))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .gap(px(6.))
-                .children(gapless_modes),
-        )
-        .child(section_label(i18n::translate(locale, Key::AudioChannelMix)))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .gap(px(6.))
-                .children(channel_mix_modes),
-        )
-        .child(section_label(i18n::translate(locale, Key::AudioCrossfade)))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(10.))
-                .child(
-                    div()
-                        .text_size(px(10.5))
-                        .text_color(TEXT_MUTED)
-                        .child(i18n::translate(locale, Key::AudioCrossfadeHint)),
-                )
-                .child(crossfade_stepper),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(8.))
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(TEXT)
-                        .child(i18n::translate(locale, Key::CustomEqPresets)),
-                )
-                .child(
-                    modal_button(
-                        "settings-eq-preset-save",
-                        i18n::translate(locale, Key::SaveEqPreset),
-                        false,
-                        palette,
+        .when(replaygain_supported, |el| {
+            el.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .children(replaygain_modes),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(TEXT)
+                            .child(i18n::translate(locale, Key::ReplayGainPreamp)),
                     )
-                    .h(px(22.))
-                    .px(px(6.))
-                    .text_size(px(10.))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.open_save_eq_preset_modal(window, cx);
-                    })),
-                ),
-        )
-        .child(div().flex().flex_col().gap(px(3.)).children(eq_preset_rows))
+                    .child(replaygain_preamp_stepper),
+            )
+        })
+        .when(!replaygain_supported, |el| {
+            el.child(capability_hint(locale, Key::CapabilityBackendUnsupported))
+        })
+        .child(section_label(i18n::translate(locale, Key::GaplessAudio)))
+        .when(gapless_supported, |el| {
+            el.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .children(gapless_modes),
+            )
+        })
+        .when(!gapless_supported, |el| {
+            el.child(capability_hint(locale, Key::CapabilityBackendUnsupported))
+        })
+        .child(section_label(i18n::translate(locale, Key::AudioChannelMix)))
+        .when(channel_mix_supported, |el| {
+            el.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .children(channel_mix_modes),
+            )
+        })
+        .when(!channel_mix_supported, |el| {
+            el.child(capability_hint(locale, Key::CapabilityBackendUnsupported))
+        })
+        .child(section_label(i18n::translate(locale, Key::AudioCrossfade)))
+        .when(crossfade_supported, |el| {
+            el.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(TEXT_MUTED)
+                            .child(i18n::translate(locale, Key::AudioCrossfadeHint)),
+                    )
+                    .child(crossfade_stepper),
+            )
+        })
+        .when(!crossfade_supported, |el| {
+            el.child(capability_hint(locale, Key::CapabilityBackendUnsupported))
+        })
+        .when(equalizer_supported, |el| {
+            el.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(TEXT)
+                            .child(i18n::translate(locale, Key::CustomEqPresets)),
+                    )
+                    .child(
+                        modal_button(
+                            "settings-eq-preset-save",
+                            i18n::translate(locale, Key::SaveEqPreset),
+                            false,
+                            palette,
+                        )
+                        .h(px(22.))
+                        .px(px(6.))
+                        .text_size(px(10.))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.open_save_eq_preset_modal(window, cx);
+                        })),
+                    ),
+            )
+            .child(div().flex().flex_col().gap(px(3.)).children(eq_preset_rows))
+        })
+        .when(!equalizer_supported, |el| {
+            el.child(capability_hint(locale, Key::CapabilityBackendUnsupported))
+        })
         .into_any_element()
 }
 

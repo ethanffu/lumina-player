@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::player::MenuKind;
-use lumina_core::{BookmarkExportFormat, Config, PlayerSnapshot};
+use lumina_core::{BackendFeature, BookmarkExportFormat, Config, PlayerSnapshot};
 
 pub(crate) struct CommandPaletteModal {
     pub input: Entity<InputState>,
@@ -203,6 +203,11 @@ pub(crate) fn build_command_palette_entries(
     let action_category = PaletteCategory::Action;
     let action_subtitle = action_category.label(locale).to_string();
     for (action, fallback_label) in ACTION_LABELS {
+        if let Some(feature) = capabilities::required_feature_for_action(action)
+            && !snapshot.capabilities.supports(feature)
+        {
+            continue;
+        }
         let title = shortcut_label(locale, action)
             .map(str::to_string)
             .unwrap_or_else(|| (*fallback_label).to_string());
@@ -246,69 +251,81 @@ pub(crate) fn build_command_palette_entries(
 
     let shader_category = PaletteCategory::ShaderPreset;
     let shader_subtitle = shader_category.label(locale).to_string();
-    for preset in &config.video.shader_presets {
-        entries.push(CommandPaletteEntry {
-            category: shader_category,
-            title: preset.name.clone(),
-            subtitle: shader_subtitle.clone(),
-            shortcut: String::new(),
-            search_text: format!("shader preset glsl {}", preset.name),
-            action: PaletteAction::ShaderPreset(preset.name.clone()),
-        });
+    if snapshot.capabilities.supports(BackendFeature::GlslShaders) {
+        for preset in &config.video.shader_presets {
+            entries.push(CommandPaletteEntry {
+                category: shader_category,
+                title: preset.name.clone(),
+                subtitle: shader_subtitle.clone(),
+                shortcut: String::new(),
+                search_text: format!("shader preset glsl {}", preset.name),
+                action: PaletteAction::ShaderPreset(preset.name.clone()),
+            });
+        }
     }
 
     let audio_category = PaletteCategory::AudioTrack;
-    for track in &snapshot.audio_tracks {
-        let selected = snapshot.active_audio_track == Some(track.id);
-        let subtitle = if selected {
-            format!(
-                "{} · {}",
-                audio_category.label(locale),
-                i18n::translate(locale, Key::MediaSelected)
-            )
-        } else {
-            audio_category.label(locale).to_string()
-        };
-        entries.push(CommandPaletteEntry {
-            category: audio_category,
-            title: i18n::track_label(locale, track),
-            subtitle,
-            shortcut: String::new(),
-            search_text: format!(
-                "audio track {} {} {}",
-                track.id,
-                track.lang.as_deref().unwrap_or(""),
-                track.title.as_deref().unwrap_or("")
-            ),
-            action: PaletteAction::AudioTrack(Some(track.id)),
-        });
+    if snapshot
+        .capabilities
+        .supports(BackendFeature::AudioTrackSelection)
+    {
+        for track in &snapshot.audio_tracks {
+            let selected = snapshot.active_audio_track == Some(track.id);
+            let subtitle = if selected {
+                format!(
+                    "{} · {}",
+                    audio_category.label(locale),
+                    i18n::translate(locale, Key::MediaSelected)
+                )
+            } else {
+                audio_category.label(locale).to_string()
+            };
+            entries.push(CommandPaletteEntry {
+                category: audio_category,
+                title: i18n::track_label(locale, track),
+                subtitle,
+                shortcut: String::new(),
+                search_text: format!(
+                    "audio track {} {} {}",
+                    track.id,
+                    track.lang.as_deref().unwrap_or(""),
+                    track.title.as_deref().unwrap_or("")
+                ),
+                action: PaletteAction::AudioTrack(Some(track.id)),
+            });
+        }
     }
 
     let subtitle_category = PaletteCategory::SubtitleTrack;
-    for track in &snapshot.subtitle_tracks {
-        let selected = snapshot.active_subtitle_track == Some(track.id);
-        let subtitle = if selected {
-            format!(
-                "{} · {}",
-                subtitle_category.label(locale),
-                i18n::translate(locale, Key::MediaSelected)
-            )
-        } else {
-            subtitle_category.label(locale).to_string()
-        };
-        entries.push(CommandPaletteEntry {
-            category: subtitle_category,
-            title: i18n::track_label(locale, track),
-            subtitle,
-            shortcut: String::new(),
-            search_text: format!(
-                "subtitle track {} {} {}",
-                track.id,
-                track.lang.as_deref().unwrap_or(""),
-                track.title.as_deref().unwrap_or("")
-            ),
-            action: PaletteAction::SubtitleTrack(Some(track.id)),
-        });
+    if snapshot
+        .capabilities
+        .supports(BackendFeature::SubtitleTrackSelection)
+    {
+        for track in &snapshot.subtitle_tracks {
+            let selected = snapshot.active_subtitle_track == Some(track.id);
+            let subtitle = if selected {
+                format!(
+                    "{} · {}",
+                    subtitle_category.label(locale),
+                    i18n::translate(locale, Key::MediaSelected)
+                )
+            } else {
+                subtitle_category.label(locale).to_string()
+            };
+            entries.push(CommandPaletteEntry {
+                category: subtitle_category,
+                title: i18n::track_label(locale, track),
+                subtitle,
+                shortcut: String::new(),
+                search_text: format!(
+                    "subtitle track {} {} {}",
+                    track.id,
+                    track.lang.as_deref().unwrap_or(""),
+                    track.title.as_deref().unwrap_or("")
+                ),
+                action: PaletteAction::SubtitleTrack(Some(track.id)),
+            });
+        }
     }
 
     let settings_category = PaletteCategory::Settings;
@@ -890,6 +907,9 @@ impl PlayerView {
                 self.apply_and_show(events, cx);
             }
             PaletteAction::ShaderPreset(name) => {
+                if !self.supports_feature(BackendFeature::GlslShaders) {
+                    return;
+                }
                 let events = self.controller.apply_shader_preset(&name);
                 self.apply_and_show(events, cx);
                 if !self.controller.snapshot().active_shaders.is_empty()
@@ -903,10 +923,16 @@ impl PlayerView {
                 }
             }
             PaletteAction::AudioTrack(id) => {
+                if !self.supports_feature(BackendFeature::AudioTrackSelection) {
+                    return;
+                }
                 let events = self.controller.set_audio_track(id);
                 self.apply_and_show(events, cx);
             }
             PaletteAction::SubtitleTrack(id) => {
+                if !self.supports_feature(BackendFeature::SubtitleTrackSelection) {
+                    return;
+                }
                 let events = self.controller.set_subtitle_track(id);
                 self.apply_and_show(events, cx);
             }
@@ -931,6 +957,11 @@ impl PlayerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(feature) = capabilities::required_feature_for_action(action)
+            && !self.supports_feature(feature)
+        {
+            return;
+        }
         let Some(shortcut) = palette_shortcut_for_action(action) else {
             tracing::debug!(%action, "unmapped command palette action");
             return;
@@ -941,12 +972,12 @@ impl PlayerView {
             PaletteShortcut::SeekForward => self.controller.seek_relative(5.0),
             PaletteShortcut::SeekBackwardLarge => self.controller.seek_relative(-30.0),
             PaletteShortcut::SeekForwardLarge => self.controller.seek_relative(30.0),
-            PaletteShortcut::VolumeUp => self
-                .controller
-                .adjust_volume(lumina_core::backend::VOLUME_STEP),
-            PaletteShortcut::VolumeDown => self
-                .controller
-                .adjust_volume(-lumina_core::backend::VOLUME_STEP),
+            PaletteShortcut::VolumeUp => {
+                self.adjust_volume_guarded(lumina_core::backend::VOLUME_STEP)
+            }
+            PaletteShortcut::VolumeDown => {
+                self.adjust_volume_guarded(-lumina_core::backend::VOLUME_STEP)
+            }
             PaletteShortcut::Mute => self.controller.toggle_mute(),
             PaletteShortcut::Fullscreen => {
                 if self.mini_mode {
@@ -993,12 +1024,10 @@ impl PlayerView {
                 }
                 Vec::new()
             }
-            PaletteShortcut::SpeedDown => self
-                .controller
-                .adjust_speed(-lumina_core::backend::SPEED_STEP),
-            PaletteShortcut::SpeedUp => self
-                .controller
-                .adjust_speed(lumina_core::backend::SPEED_STEP),
+            PaletteShortcut::SpeedDown => {
+                self.adjust_speed_guarded(-lumina_core::backend::SPEED_STEP)
+            }
+            PaletteShortcut::SpeedUp => self.adjust_speed_guarded(lumina_core::backend::SPEED_STEP),
             PaletteShortcut::SpeedReset => self.controller.reset_speed(),
             PaletteShortcut::CycleSubtitle => self.controller.cycle_subtitle_track(),
             PaletteShortcut::CycleSecondarySubtitle => {

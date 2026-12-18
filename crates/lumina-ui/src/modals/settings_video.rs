@@ -22,8 +22,21 @@ pub(crate) fn render_video_tab(
     locale: Locale,
     palette: UiPalette,
     hwdec_capabilities: &HwDecCapabilities,
+    playback_capabilities: &PlaybackCapabilities,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
+    let deinterlace_supported =
+        capabilities::supports_feature(playback_capabilities, BackendFeature::Deinterlace);
+    let tone_mapping_supported =
+        capabilities::supports_feature(playback_capabilities, BackendFeature::ToneMapping);
+    let deband_supported =
+        capabilities::supports_feature(playback_capabilities, BackendFeature::Deband);
+    let interpolation_supported =
+        capabilities::supports_feature(playback_capabilities, BackendFeature::Interpolation);
+    let shaders_supported =
+        capabilities::supports_feature(playback_capabilities, BackendFeature::GlslShaders);
+    let screenshots_supported =
+        capabilities::supports_feature(playback_capabilities, BackendFeature::Screenshot);
     let selected_hwdec = hwdec_capabilities.resolve(settings.hwdec);
     let hwdec_modes = available_hwdec_modes(hwdec_capabilities)
         .into_iter()
@@ -359,102 +372,122 @@ pub(crate) fn render_video_tab(
                 .children(hwdec_modes),
         )
         .child(section_label(i18n::translate(locale, Key::Deinterlace)))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .gap(px(6.))
-                .children(deinterlace_modes),
-        )
+        .when(deinterlace_supported, |el| {
+            el.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .children(deinterlace_modes),
+            )
+        })
+        .when(!deinterlace_supported, |el| {
+            el.child(capability_hint(locale, Key::CapabilityBackendUnsupported))
+        })
         .child(section_label(i18n::translate(locale, Key::HdrToneMapping)))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .gap(px(6.))
-                .children(tone_mapping_modes),
-        )
+        .when(tone_mapping_supported, |el| {
+            el.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .children(tone_mapping_modes),
+            )
+        })
+        .when(!tone_mapping_supported, |el| {
+            el.child(capability_hint(locale, Key::CapabilityBackendUnsupported))
+        })
         .child(section_label(i18n::translate(locale, Key::Debanding)))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(10.))
-                .py(px(2.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(1.))
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .text_color(TEXT)
-                                .child(i18n::translate(locale, Key::Debanding)),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(10.5))
-                                .text_color(TEXT_MUTED)
-                                .child(i18n::translate(locale, Key::DebandingHint)),
-                        ),
-                )
-                .child(
-                    Switch::new("settings-deband")
-                        .checked(settings.deband)
-                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                            if let Some(Modal::Settings(settings)) = &mut this.modal {
-                                settings.deband = *checked;
-                            }
-                            cx.notify();
-                        })),
-                ),
-        )
+        .when(deband_supported, |el| {
+            el.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.))
+                    .py(px(2.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(TEXT)
+                                    .child(i18n::translate(locale, Key::Debanding)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(TEXT_MUTED)
+                                    .child(i18n::translate(locale, Key::DebandingHint)),
+                            ),
+                    )
+                    .child(
+                        Switch::new("settings-deband")
+                            .checked(settings.deband)
+                            .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                if let Some(Modal::Settings(settings)) = &mut this.modal {
+                                    settings.deband = *checked;
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            )
+        })
+        .when(!deband_supported, |el| {
+            el.child(capability_hint(locale, Key::CapabilityBackendUnsupported))
+        })
         .child(section_label(i18n::translate(
             locale,
             Key::MotionInterpolation,
         )))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(10.))
-                .py(px(2.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(1.))
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .text_color(TEXT)
-                                .child(i18n::translate(locale, Key::MotionInterpolation)),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(10.5))
-                                .text_color(TEXT_MUTED)
-                                .child(i18n::translate(locale, Key::MotionInterpolationHint)),
-                        ),
-                )
-                .child(
-                    Switch::new("settings-interpolation")
-                        .checked(settings.interpolation)
-                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                            if let Some(Modal::Settings(settings)) = &mut this.modal {
-                                settings.interpolation = *checked;
-                            }
-                            cx.notify();
-                        })),
-                ),
-        )
+        .when(interpolation_supported, |el| {
+            el.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.))
+                    .py(px(2.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(TEXT)
+                                    .child(i18n::translate(locale, Key::MotionInterpolation)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(TEXT_MUTED)
+                                    .child(i18n::translate(locale, Key::MotionInterpolationHint)),
+                            ),
+                    )
+                    .child(
+                        Switch::new("settings-interpolation")
+                            .checked(settings.interpolation)
+                            .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                if let Some(Modal::Settings(settings)) = &mut this.modal {
+                                    settings.interpolation = *checked;
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            )
+        })
+        .when(!interpolation_supported, |el| {
+            el.child(capability_hint(locale, Key::CapabilityBackendUnsupported))
+        })
         .child(
             div()
                 .flex()
@@ -493,81 +526,148 @@ pub(crate) fn render_video_tab(
                 ),
         )
         .child(section_label(i18n::translate(locale, Key::Shaders)))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .child(
-                    div()
-                        .text_size(px(10.5))
-                        .text_color(TEXT_MUTED)
-                        .child(i18n::translate(locale, Key::ShadersDirectory)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(
+        .when(shaders_supported, |el| {
+            el.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(TEXT_MUTED)
+                            .child(i18n::translate(locale, Key::ShadersDirectory)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .truncate()
+                                    .text_size(px(11.))
+                                    .text_color(TEXT_MUTED)
+                                    .child(shaders_dir().display().to_string()),
+                            )
+                            .child(
+                                modal_button(
+                                    "settings-shaders-import",
+                                    i18n::translate(locale, Key::ShadersImport),
+                                    false,
+                                    palette,
+                                )
+                                .h(px(24.))
+                                .px(px(8.))
+                                .text_size(px(10.5))
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.import_shaders_dialog(cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                modal_button(
+                                    "settings-shaders-rescan",
+                                    i18n::translate(locale, Key::ShadersRescan),
+                                    false,
+                                    palette,
+                                )
+                                .h(px(24.))
+                                .px(px(8.))
+                                .text_size(px(10.5))
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.rescan_shaders(cx);
+                                    },
+                                )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(TEXT)
+                                    .child(i18n::translate(locale, Key::ShadersActiveStack)),
+                            )
+                            .when(!settings.active_shaders.is_empty(), |el| {
+                                el.child(
+                                    modal_button(
+                                        "settings-shaders-clear",
+                                        i18n::translate(locale, Key::ShadersClearAll),
+                                        false,
+                                        palette,
+                                    )
+                                    .h(px(22.))
+                                    .px(px(6.))
+                                    .text_size(px(10.))
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            if let Some(Modal::Settings(settings)) = &mut this.modal
+                                            {
+                                                settings.active_shaders.clear();
+                                            }
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                            }),
+                    )
+                    .when(settings.active_shaders.is_empty(), |el| {
+                        el.child(
                             div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
                                 .text_size(px(11.))
                                 .text_color(TEXT_MUTED)
-                                .child(shaders_dir().display().to_string()),
+                                .px(px(8.))
+                                .py(px(4.))
+                                .child(i18n::translate(locale, Key::ShadersActiveEmpty)),
                         )
-                        .child(
-                            modal_button(
-                                "settings-shaders-import",
-                                i18n::translate(locale, Key::ShadersImport),
-                                false,
-                                palette,
+                    })
+                    .children(active_shader_rows)
+                    .child(
+                        div()
+                            .pt(px(4.))
+                            .text_size(px(11.5))
+                            .text_color(TEXT)
+                            .child(i18n::translate(locale, Key::ShadersDiscovered)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap(px(4.))
+                            .children(discovered_shader_rows),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.))
+                            .pt(px(4.))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(TEXT)
+                                    .child(i18n::translate(locale, Key::ShaderPresets)),
                             )
-                            .h(px(24.))
-                            .px(px(8.))
-                            .text_size(px(10.5))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.import_shaders_dialog(cx);
-                            })),
-                        )
-                        .child(
-                            modal_button(
-                                "settings-shaders-rescan",
-                                i18n::translate(locale, Key::ShadersRescan),
-                                false,
-                                palette,
-                            )
-                            .h(px(24.))
-                            .px(px(8.))
-                            .text_size(px(10.5))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.rescan_shaders(cx);
-                            })),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(6.))
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(TEXT)
-                                .child(i18n::translate(locale, Key::ShadersActiveStack)),
-                        )
-                        .when(!settings.active_shaders.is_empty(), |el| {
-                            el.child(
+                            .child(
                                 modal_button(
-                                    "settings-shaders-clear",
-                                    i18n::translate(locale, Key::ShadersClearAll),
+                                    "settings-shader-preset-save",
+                                    i18n::translate(locale, Key::ShaderPresetSaveCurrent),
                                     false,
                                     palette,
                                 )
@@ -575,143 +675,95 @@ pub(crate) fn render_video_tab(
                                 .px(px(6.))
                                 .text_size(px(10.))
                                 .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        if let Some(Modal::Settings(settings)) = &mut this.modal {
-                                            settings.active_shaders.clear();
-                                        }
-                                        cx.notify();
+                                    |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.open_save_shader_preset_modal(window, cx);
                                     },
                                 )),
-                            )
-                        }),
-                )
-                .when(settings.active_shaders.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(TEXT_MUTED)
-                            .px(px(8.))
-                            .py(px(4.))
-                            .child(i18n::translate(locale, Key::ShadersActiveEmpty)),
+                            ),
                     )
-                })
-                .children(active_shader_rows)
-                .child(
-                    div()
-                        .pt(px(4.))
-                        .text_size(px(11.5))
-                        .text_color(TEXT)
-                        .child(i18n::translate(locale, Key::ShadersDiscovered)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .flex_wrap()
-                        .gap(px(4.))
-                        .children(discovered_shader_rows),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(6.))
-                        .pt(px(4.))
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(TEXT)
-                                .child(i18n::translate(locale, Key::ShaderPresets)),
-                        )
-                        .child(
-                            modal_button(
-                                "settings-shader-preset-save",
-                                i18n::translate(locale, Key::ShaderPresetSaveCurrent),
-                                false,
-                                palette,
-                            )
-                            .h(px(22.))
-                            .px(px(6.))
-                            .text_size(px(10.))
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.open_save_shader_preset_modal(window, cx);
-                                },
-                            )),
-                        ),
-                )
-                .children(preset_rows),
-        )
+                    .children(preset_rows),
+            )
+        })
+        .when(!shaders_supported, |el| {
+            el.child(capability_hint(locale, Key::CapabilityBackendUnsupported))
+        })
         .child(section_label(i18n::translate(
             locale,
             Key::SettingsScreenshots,
         )))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.))
-                                .truncate()
-                                .text_size(px(11.5))
-                                .text_color(TEXT_MUTED)
-                                .child(screenshot_directory.display().to_string()),
-                        )
-                        .child(
-                            modal_button(
-                                "settings-screenshot-browse",
-                                i18n::translate(locale, Key::ChooseFolder),
-                                false,
-                                palette,
+        .when(screenshots_supported, |el| {
+            el.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .truncate()
+                                    .text_size(px(11.5))
+                                    .text_color(TEXT_MUTED)
+                                    .child(screenshot_directory.display().to_string()),
                             )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.pick_screenshot_folder(cx);
-                            })),
-                        )
-                        .child(
-                            modal_button(
-                                "settings-screenshot-default",
-                                i18n::translate(locale, Key::Default),
-                                false,
-                                palette,
+                            .child(
+                                modal_button(
+                                    "settings-screenshot-browse",
+                                    i18n::translate(locale, Key::ChooseFolder),
+                                    false,
+                                    palette,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.pick_screenshot_folder(cx);
+                                    },
+                                )),
                             )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                if let Some(Modal::Settings(settings)) = &mut this.modal {
-                                    settings.screenshot_directory = None;
-                                }
-                                cx.notify();
-                            })),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(TEXT_MUTED)
-                                .child(i18n::translate(locale, Key::Format)),
-                        )
-                        .children(screenshot_formats),
-                ),
-        )
+                            .child(
+                                modal_button(
+                                    "settings-screenshot-default",
+                                    i18n::translate(locale, Key::Default),
+                                    false,
+                                    palette,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        if let Some(Modal::Settings(settings)) = &mut this.modal {
+                                            settings.screenshot_directory = None;
+                                        }
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(TEXT_MUTED)
+                                    .child(i18n::translate(locale, Key::Format)),
+                            )
+                            .children(screenshot_formats),
+                    ),
+            )
+        })
+        .when(!screenshots_supported, |el| {
+            el.child(capability_hint(locale, Key::CapabilityBackendUnsupported))
+        })
         .into_any_element()
 }
 

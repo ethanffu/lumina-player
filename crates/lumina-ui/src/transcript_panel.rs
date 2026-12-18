@@ -19,6 +19,7 @@ use gpui_component::input::Input;
 use gpui_kit_assets::IconName;
 use lumina_core::{SubtitleDocument, format_duration};
 
+use crate::capabilities;
 use crate::i18n::{self, Key};
 use crate::player::{
     EmbeddedTranscriptViewState, PlayerView, current_embedded_transcript_target,
@@ -256,14 +257,25 @@ pub(crate) fn render_transcript_tab(view: &PlayerView, cx: &mut Context<PlayerVi
                     String::new(),
                     None,
                 ),
-                EmbeddedTranscriptViewState::FfmpegMissing => (
-                    i18n::translate(locale, Key::TranscriptFfmpegMissing).to_string(),
-                    i18n::translate(locale, Key::TranscriptFfmpegMissingHint).to_string(),
-                    Some((
-                        "transcript-retry-extract",
-                        i18n::translate(locale, Key::TranscriptRetryExtract),
-                    )),
-                ),
+                EmbeddedTranscriptViewState::FfmpegMissing => {
+                    if capabilities::external_ffmpeg_available() {
+                        (
+                            i18n::translate(locale, Key::TranscriptFfmpegMissing).to_string(),
+                            i18n::translate(locale, Key::TranscriptFfmpegMissingHint).to_string(),
+                            Some((
+                                "transcript-retry-extract",
+                                i18n::translate(locale, Key::TranscriptRetryExtract),
+                            )),
+                        )
+                    } else {
+                        (
+                            i18n::translate(locale, Key::TranscriptFfmpegMissing).to_string(),
+                            i18n::translate(locale, Key::CapabilityExternalFfmpegUnavailable)
+                                .to_string(),
+                            None,
+                        )
+                    }
+                }
                 EmbeddedTranscriptViewState::Failed(message) => (
                     locale.fmt(Key::TranscriptExtractFailed, &[message]),
                     i18n::translate(locale, Key::TranscriptExtractFailedHint).to_string(),
