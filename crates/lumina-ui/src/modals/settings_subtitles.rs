@@ -26,6 +26,8 @@ pub(crate) fn render_subtitles_tab(
 ) -> AnyElement {
     let external_subtitles_supported =
         capabilities::supports_feature(playback_capabilities, BackendFeature::ExternalSubtitles);
+    let online_subtitle_search_supported =
+        capabilities::online_subtitle_search_available_with(playback_capabilities);
     let style_supported =
         capabilities::supports_feature(playback_capabilities, BackendFeature::SubtitleStyle);
     let secondary_subtitle_supported =
@@ -658,7 +660,7 @@ pub(crate) fn render_subtitles_tab(
             locale,
             Key::SettingsOpenSubtitles,
         )))
-        .when(external_subtitles_supported, |el| {
+        .when(online_subtitle_search_supported, |el| {
             el.child(
                 div().w_full().child(
                     Input::new(&settings.opensubtitles_api_key_input)
@@ -675,7 +677,7 @@ pub(crate) fn render_subtitles_tab(
             )
             .child(secret_storage_note(locale))
         })
-        .when(!external_subtitles_supported, |el| {
+        .when(!online_subtitle_search_supported, |el| {
             el.child(capability_hint(locale, Key::CapabilityBackendUnsupported))
         })
         // --- Video Crop, Export & Danmaku ---

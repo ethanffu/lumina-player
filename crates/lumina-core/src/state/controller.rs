@@ -209,12 +209,10 @@ impl PlaybackController {
     pub fn new(backend: Arc<dyn PlaybackBackend>, db: LibraryDb, mut config: Config) -> Self {
         let capabilities = backend.capabilities();
         let hwdec_capabilities = capabilities.hwdec.clone();
-        // Unsupported persisted hwdec selections (base config or a profile
-        // override) normalize to AutoSafe for this backend so UI, effective
-        // state and subsequent saves all agree.
-        config.normalize_hwdec_for_capabilities(&hwdec_capabilities);
-        config.volume = capabilities.clamp_volume(config.volume);
-        config.speed = capabilities.clamp_speed(config.speed);
+        // Unsupported persisted hardware decoding and out-of-range volume/speed
+        // selections (base config or profile overrides) normalize for this
+        // backend so UI, effective state and subsequent saves all agree.
+        config.normalize_for_capabilities(&capabilities);
         let mut state = PlayerState::new(&config);
         state.snapshot.capabilities = capabilities.clone();
         state.snapshot.hwdec_capabilities = hwdec_capabilities.clone();
@@ -323,10 +321,7 @@ impl PlaybackController {
 
     fn apply_capabilities(&mut self, capabilities: PlaybackCapabilities) {
         self.hwdec_capabilities = capabilities.hwdec.clone();
-        self.config
-            .normalize_hwdec_for_capabilities(&self.hwdec_capabilities);
-        self.config.volume = capabilities.clamp_volume(self.config.volume);
-        self.config.speed = capabilities.clamp_speed(self.config.speed);
+        self.config.normalize_for_capabilities(&capabilities);
         self.capabilities = capabilities;
         self.warned_unsupported_features.clear();
         self.warned_unsupported_commands.clear();
@@ -551,6 +546,17 @@ impl PlaybackController {
         let Some(item) = self.state.playlist.get(index).cloned() else {
             return Vec::new();
         };
+        if !self.capabilities.supports_source(&item.source) {
+            let feature = PlaybackCapabilities::source_feature(&item.source);
+            if self.warned_unsupported_features.insert(feature) {
+                tracing::warn!(
+                    feature = %feature,
+                    "playback backend does not support media source; skipping load"
+                );
+            }
+            let err = CoreError::UnsupportedFeature(feature);
+            return vec![ControllerEvent::Osd(OsdMessage::Error(err.to_string()))];
+        }
         self.pending_load_pause = false;
         if self.can_switch_same_source_cue(&item) {
             return self.switch_same_source_cue(index, item, natural_advance, rollback);
@@ -3441,9 +3447,7 @@ impl PlaybackController {
     /// settings panel.
     pub fn update_config(&mut self, mut next: Config) -> Result<Vec<ControllerEvent>, CoreError> {
         next.validate();
-        next.normalize_hwdec_for_capabilities(&self.hwdec_capabilities);
-        next.volume = self.capabilities.clamp_volume(next.volume);
-        next.speed = self.capabilities.clamp_speed(next.speed);
+        next.normalize_for_capabilities(&self.capabilities);
         if let Some(path) = &self.config_path {
             next.save_to(path)?;
         }
@@ -4780,7 +4784,9 @@ impl PlaybackController {
         }
         self.state.playlist.set_items(items);
         let mut events = self.load_index(position, true);
-        events.push(ControllerEvent::Osd(OsdMessage::PlaylistLoaded));
+        if events.contains(&ControllerEvent::StateChanged) {
+            events.push(ControllerEvent::Osd(OsdMessage::PlaylistLoaded));
+        }
         events
     }
 
@@ -4936,7 +4942,12 @@ impl PlaybackController {
             self.state.playlist.set_items(items);
             self.load_index(0, true)
         };
-        events.push(ControllerEvent::Osd(OsdMessage::PlaylistImported(count)));
+        if !events
+            .iter()
+            .any(|event| matches!(event, ControllerEvent::Osd(OsdMessage::Error(_))))
+        {
+            events.push(ControllerEvent::Osd(OsdMessage::PlaylistImported(count)));
+        }
         events
     }
 

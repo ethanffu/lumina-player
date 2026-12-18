@@ -11166,6 +11166,33 @@ struct RestrictedBackend {
     events: Receiver<PlaybackEvent>,
 }
 
+struct LocalOnlyBackend {
+    commands: crossbeam_channel::Sender<PlaybackCommand>,
+    events: Receiver<PlaybackEvent>,
+}
+
+impl PlaybackBackend for LocalOnlyBackend {
+    fn send_command(&self, cmd: PlaybackCommand) -> Result<(), CoreError> {
+        self.commands
+            .send(cmd)
+            .map_err(|err| CoreError::Backend(err.to_string()))
+    }
+
+    fn subscribe_events(&self) -> Receiver<PlaybackEvent> {
+        self.events.clone()
+    }
+
+    fn shutdown(&self) {}
+
+    fn capabilities(&self) -> PlaybackCapabilities {
+        let mut capabilities = restricted_capabilities();
+        capabilities
+            .features
+            .retain(|feature| *feature != BackendFeature::NetworkUriSource);
+        capabilities
+    }
+}
+
 impl PlaybackBackend for RestrictedBackend {
     fn send_command(&self, cmd: PlaybackCommand) -> Result<(), CoreError> {
         self.commands
@@ -11206,6 +11233,14 @@ fn restricted_capabilities_normalize_initial_state_and_skip_unsupported_commands
     cfg.volume = 140.0;
     cfg.speed = 3.0;
     cfg.hwdec = HwDecMode::VaApi;
+    cfg.profiles.push(crate::profiles::PlaybackProfile::new(
+        "Narrow",
+        crate::profiles::ProfileConditions::default(),
+        crate::profiles::ProfileOverrides {
+            speed: Some(3.5),
+            ..crate::profiles::ProfileOverrides::default()
+        },
+    ));
     let (cmd_tx, commands) = crossbeam_channel::unbounded();
     let (_event_tx, events) = crossbeam_channel::unbounded();
     let backend = Arc::new(RestrictedBackend {
@@ -11225,6 +11260,21 @@ fn restricted_capabilities_normalize_initial_state_and_skip_unsupported_commands
     assert_eq!(controller.config().volume, 100.0);
     assert_eq!(controller.config().speed, 2.0);
     assert_eq!(controller.config().hwdec, HwDecMode::AutoSafe);
+    assert_eq!(controller.config().profiles[0].overrides.speed, Some(2.0));
+
+    // Loading a config through update_config also normalizes profile speed.
+    let mut next = Config::default();
+    next.profiles.push(crate::profiles::PlaybackProfile::new(
+        "Narrow",
+        crate::profiles::ProfileConditions::default(),
+        crate::profiles::ProfileOverrides {
+            speed: Some(3.5),
+            ..crate::profiles::ProfileOverrides::default()
+        },
+    ));
+    controller.update_config(next).unwrap();
+    assert_eq!(controller.config().profiles[0].overrides.speed, Some(2.0));
+    while commands.try_recv().is_ok() {}
 
     // Supported commands are still forwarded after clamping into the range.
     controller.set_volume(120.0);
@@ -11260,6 +11310,69 @@ fn restricted_capabilities_normalize_initial_state_and_skip_unsupported_commands
             .is_ok()
     );
     assert!(commands.try_recv().is_err());
+}
+
+#[test]
+fn unsupported_source_load_reports_error_without_leaving_loading_state() {
+    let db = LibraryDb::open_in_memory().unwrap();
+    let playlist_id = db.create_playlist("Remote").unwrap();
+    db.add_playlist_item(
+        playlist_id,
+        &PlaylistItem {
+            source: MediaSource::Uri("https://example.com/movie.m4v".into()),
+            title: "movie.m4v".into(),
+            duration_secs: None,
+            start_secs: None,
+            end_secs: None,
+        },
+    )
+    .unwrap();
+    let (cmd_tx, commands) = crossbeam_channel::unbounded();
+    let (_event_tx, events) = crossbeam_channel::unbounded();
+    let backend = Arc::new(LocalOnlyBackend {
+        commands: cmd_tx,
+        events,
+    });
+    let mut controller = PlaybackController::new(backend, db, config());
+    let events = controller.open_source(MediaSource::Uri("https://example.com/movie.m4v".into()));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        ControllerEvent::Osd(OsdMessage::Error(message))
+            if message.contains("unsupported backend feature: network_uri_source")
+    )));
+    assert_eq!(controller.snapshot().source, None);
+    assert_eq!(controller.snapshot().status, PlaybackStatus::Idle);
+    assert!(commands.try_recv().is_err());
+
+    // Saved-playlist entries use the same precheck and must not append a
+    // misleading "Playlist loaded" OSD over the unsupported-source error.
+    let events = controller.load_saved_playlist(playlist_id);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        ControllerEvent::Osd(OsdMessage::Error(message))
+            if message.contains("unsupported backend feature: network_uri_source")
+    )));
+    assert!(!events.contains(&ControllerEvent::Osd(OsdMessage::PlaylistLoaded)));
+    assert_eq!(controller.snapshot().source, None);
+    assert_eq!(controller.snapshot().status, PlaybackStatus::Idle);
+    assert!(commands.try_recv().is_err());
+
+    // Supported local sources (including local `file://` URIs) still load.
+    let events = controller.open_source(MediaSource::Uri(
+        "file:///tmp/lumina-local-source.mp4".into(),
+    ));
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, ControllerEvent::StateChanged))
+    );
+    assert!(matches!(
+        commands.try_recv(),
+        Ok(PlaybackCommand::Load {
+            source: MediaSource::Uri(_),
+            ..
+        })
+    ));
 }
 
 #[test]

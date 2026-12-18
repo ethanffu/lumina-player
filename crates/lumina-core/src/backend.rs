@@ -562,6 +562,16 @@ impl PlaybackCapabilities {
         self.features.contains(&feature)
     }
 
+    /// Backend feature required to load `source`.
+    pub fn source_feature(source: &MediaSource) -> BackendFeature {
+        source_required_feature(source)
+    }
+
+    /// True when `source` can be loaded by this backend.
+    pub fn supports_source(&self, source: &MediaSource) -> bool {
+        self.supports(Self::source_feature(source))
+    }
+
     /// True when `cmd` can be forwarded to this backend.
     pub fn supports_command(&self, cmd: &PlaybackCommand) -> bool {
         if let Some(feature) = cmd.required_feature()
@@ -570,7 +580,7 @@ impl PlaybackCapabilities {
             return false;
         }
         match cmd {
-            PlaybackCommand::Load { source, .. } => self.supports(source_required_feature(source)),
+            PlaybackCommand::Load { source, .. } => self.supports_source(source),
             PlaybackCommand::SetVolume(volume) => {
                 volume.is_finite() && *volume >= self.volume_min && *volume <= self.volume_max
             }
@@ -2171,6 +2181,46 @@ mod tests {
                 serde_json::Value::String(feature.as_str().to_string())
             );
         }
+    }
+
+    #[test]
+    fn source_capability_helpers_match_declared_features() {
+        let local_only = PlaybackCapabilities {
+            features: vec![BackendFeature::LocalPathSource],
+            ..PlaybackCapabilities::default()
+        };
+        assert_eq!(
+            PlaybackCapabilities::source_feature(&MediaSource::LocalPath(PathBuf::from(
+                "/tmp/a.mkv"
+            ))),
+            BackendFeature::LocalPathSource
+        );
+        assert_eq!(
+            PlaybackCapabilities::source_feature(&MediaSource::Uri("file:///tmp/a.mkv".into())),
+            BackendFeature::LocalPathSource
+        );
+        assert_eq!(
+            PlaybackCapabilities::source_feature(&MediaSource::Uri(
+                "https://example.com/a.m3u8".into()
+            )),
+            BackendFeature::NetworkUriSource
+        );
+        assert_eq!(
+            PlaybackCapabilities::source_feature(&MediaSource::FileDescriptor {
+                fd: 1,
+                display_name: "a.mkv".into(),
+            }),
+            BackendFeature::FileDescriptorSource
+        );
+        assert!(local_only.supports_source(&MediaSource::LocalPath(PathBuf::from("/tmp/a.mkv"))));
+        assert!(local_only.supports_source(&MediaSource::Uri("file:///tmp/a.mkv".into())));
+        assert!(
+            !local_only.supports_source(&MediaSource::Uri("https://example.com/a.m3u8".into()))
+        );
+        assert!(!local_only.supports_source(&MediaSource::FileDescriptor {
+            fd: 1,
+            display_name: "a.mkv".into(),
+        }));
     }
 
     #[test]

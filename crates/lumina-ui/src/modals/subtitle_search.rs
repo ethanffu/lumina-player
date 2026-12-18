@@ -429,6 +429,18 @@ impl PlayerView {
     ) {
         self.open_menu = None;
         self.context_menu = None;
+        if !capabilities::online_subtitle_search_available_with(
+            &self.controller.snapshot().capabilities,
+        ) {
+            self.osd.show(
+                i18n::translate(self.locale, Key::CapabilityBackendUnsupported),
+                Instant::now(),
+            );
+            self.controls_visible = true;
+            self.last_mouse_activity = Instant::now();
+            cx.notify();
+            return;
+        }
         let locale = self.locale;
         let snapshot = self.controller.snapshot();
         let initial_query = snapshot
@@ -583,6 +595,17 @@ impl PlayerView {
         if !can_start_subtitle_search(modal.searching, modal.downloading.is_some()) {
             return;
         }
+        if !capabilities::online_subtitle_search_available_with(
+            &self.controller.snapshot().capabilities,
+        ) {
+            if let Some(Modal::SubtitleSearch(modal)) = &mut self.modal {
+                modal.error = Some(
+                    i18n::translate(self.locale, Key::CapabilityBackendUnsupported).to_string(),
+                );
+            }
+            cx.notify();
+            return;
+        }
         let modal_generation = modal.generation;
         let query = modal.query.read(cx).value().trim().to_string();
         let language = modal.language.read(cx).value().trim().to_string();
@@ -702,6 +725,17 @@ impl PlayerView {
             modal.downloading.is_some(),
             !modal.results.is_empty(),
         ) {
+            return;
+        }
+        if !capabilities::online_subtitle_search_available_with(
+            &self.controller.snapshot().capabilities,
+        ) {
+            if let Some(Modal::SubtitleSearch(modal)) = &mut self.modal {
+                modal.error = Some(
+                    i18n::translate(self.locale, Key::CapabilityBackendUnsupported).to_string(),
+                );
+            }
+            cx.notify();
             return;
         }
         let modal_generation = modal.generation;
