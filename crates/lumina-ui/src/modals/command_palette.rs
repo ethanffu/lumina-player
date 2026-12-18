@@ -2,7 +2,7 @@
 //! shader presets, tracks and settings tabs with live shortcut hints.
 
 use super::*;
-use crate::player::MenuKind;
+use crate::player::{MenuKind, plan_fullscreen_toggle};
 use lumina_core::{BackendFeature, BookmarkExportFormat, Config, PlayerSnapshot};
 
 pub(crate) struct CommandPaletteModal {
@@ -980,11 +980,14 @@ impl PlayerView {
             }
             PaletteShortcut::Mute => self.controller.toggle_mute(),
             PaletteShortcut::Fullscreen => {
-                if self.mini_mode {
+                let plan = plan_fullscreen_toggle(self.mini_mode);
+                if plan.exit_mini_player {
                     self.exit_mini_player(window, cx);
                 }
                 window.toggle_fullscreen();
-                self.show_controls(cx);
+                if plan.show_controls {
+                    self.show_controls(cx);
+                }
                 Vec::new()
             }
             PaletteShortcut::ExitFullscreen => {
@@ -1286,6 +1289,45 @@ mod tests {
         assert_eq!(clamp_palette_selection(5, 3), 2);
         assert_eq!(clamp_palette_selection(130, 200), 119);
         assert_eq!(clamp_palette_selection(10, 200), 10);
+    }
+
+    #[test]
+    fn palette_fullscreen_shortcut_uses_shared_toggle_plan() {
+        assert_eq!(
+            palette_shortcut_for_action("fullscreen"),
+            Some(PaletteShortcut::Fullscreen)
+        );
+        assert_eq!(
+            palette_shortcut_for_action("exit_fullscreen"),
+            Some(PaletteShortcut::ExitFullscreen)
+        );
+        let mut mini_mode = false;
+        let mut is_fullscreen = false;
+        let first = plan_fullscreen_toggle(mini_mode);
+        assert!(!first.exit_mini_player);
+        assert!(first.show_controls);
+        if first.exit_mini_player {
+            mini_mode = false;
+        }
+        is_fullscreen = !is_fullscreen;
+        assert!(is_fullscreen);
+
+        let second = plan_fullscreen_toggle(mini_mode);
+        assert!(!second.exit_mini_player);
+        assert!(second.show_controls);
+        is_fullscreen = !is_fullscreen;
+        assert!(!is_fullscreen);
+
+        mini_mode = true;
+        let from_mini = plan_fullscreen_toggle(mini_mode);
+        assert!(from_mini.exit_mini_player);
+        assert!(from_mini.show_controls);
+        if from_mini.exit_mini_player {
+            mini_mode = false;
+        }
+        is_fullscreen = !is_fullscreen;
+        assert!(!mini_mode);
+        assert!(is_fullscreen);
     }
 
     #[test]

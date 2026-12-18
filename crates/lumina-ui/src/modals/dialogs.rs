@@ -603,6 +603,11 @@ pub(crate) fn render_save_eq_preset(
     )
 }
 
+fn next_open_url_modal_token(token: &mut u64) -> u64 {
+    *token = token.wrapping_add(1);
+    *token
+}
+
 fn open_url_resolver_is_current(active_modal_token: Option<u64>, request_token: u64) -> bool {
     active_modal_token == Some(request_token)
 }
@@ -612,6 +617,16 @@ fn open_url_resolver_generation_is_current(
     request_generation: u64,
 ) -> bool {
     active_generation == request_generation
+}
+
+fn open_url_resolver_result_is_current(
+    active_modal_token: Option<u64>,
+    request_token: u64,
+    active_generation: u64,
+    request_generation: u64,
+) -> bool {
+    open_url_resolver_is_current(active_modal_token, request_token)
+        && open_url_resolver_generation_is_current(active_generation, request_generation)
 }
 
 fn invalidate_open_url_resolver_on_input_change(
@@ -639,6 +654,71 @@ fn commit_open_url_quality(
     controller.update_network_config(network).map(|_| ())
 }
 
+/// Confirm the Open URL modal: commit the quality draft, then route the
+/// trimmed URL through `PlaybackController::open_url` (play now or enqueue).
+pub(crate) fn submit_open_url_flow(
+    controller: &mut lumina_core::state::PlaybackController,
+    raw_value: &str,
+    quality: StreamQuality,
+    enqueue: bool,
+) -> Result<Vec<lumina_core::ControllerEvent>, lumina_core::CoreError> {
+    commit_open_url_quality(controller, quality)?;
+    Ok(controller.open_url(raw_value.trim(), enqueue))
+}
+
+/// Whether the Resolve Playlist buttons are actionable in the Open URL modal.
+fn open_url_resolve_enabled(
+    external_ytdlp_available: bool,
+    ytdl_binary: Option<&PathBuf>,
+    resolving: bool,
+    raw_input: &str,
+) -> bool {
+    external_ytdlp_available && ytdl_binary.is_some() && !resolving && !raw_input.trim().is_empty()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OpenUrlResolvePreflight {
+    Ignore,
+    ShowMessage { key: Key, show_controls: bool },
+    Proceed,
+}
+
+/// Pre-flight checks before spawning the external yt-dlp playlist resolver.
+pub(crate) fn open_url_resolve_preflight(
+    raw_url: &str,
+    already_resolving: bool,
+    external_ytdlp_available: bool,
+    ytdl_binary: Option<&std::path::Path>,
+) -> OpenUrlResolvePreflight {
+    if raw_url.trim().is_empty() || already_resolving {
+        return OpenUrlResolvePreflight::Ignore;
+    }
+    if !external_ytdlp_available {
+        return OpenUrlResolvePreflight::ShowMessage {
+            key: Key::CapabilityExternalYtdlpUnavailable,
+            show_controls: true,
+        };
+    }
+    if ytdl_binary.is_none() {
+        return OpenUrlResolvePreflight::ShowMessage {
+            key: Key::SettingsYtdlNotFound,
+            show_controls: false,
+        };
+    }
+    OpenUrlResolvePreflight::Proceed
+}
+
+/// Apply a completed yt-dlp playlist result through the controller and report
+/// the resolved item count used for the confirmation OSD.
+pub(crate) fn apply_resolved_playlist_flow(
+    controller: &mut lumina_core::state::PlaybackController,
+    items: Vec<lumina_core::PlaylistItem>,
+    enqueue: bool,
+) -> (Vec<lumina_core::ControllerEvent>, usize) {
+    let count = items.len();
+    (controller.open_resolved_items(items, enqueue), count)
+}
+
 pub(crate) fn render_open_url(
     view: &PlayerView,
     modal: &OpenUrlModal,
@@ -651,10 +731,13 @@ pub(crate) fn render_open_url(
         .ytdl_binary
         .as_ref()
         .filter(|_| external_ytdlp_available);
-    let can_resolve = external_ytdlp_available
-        && detected.is_some()
-        && !modal.resolving
-        && !modal.input.read(cx).value().trim().is_empty();
+    let input_value = modal.input.read(cx).value();
+    let can_resolve = open_url_resolve_enabled(
+        external_ytdlp_available,
+        modal.ytdl_binary.as_ref(),
+        modal.resolving,
+        input_value.as_ref(),
+    );
 
     let quality_buttons = StreamQuality::ALL
         .into_iter()
@@ -1771,7 +1854,7 @@ impl PlayerView {
         } else {
             None
         };
-        self.open_url_modal_token = self.open_url_modal_token.wrapping_add(1);
+        self.open_url_modal_token = next_open_url_modal_token(&mut self.open_url_modal_token);
         self.modal = Some(Modal::OpenUrl(OpenUrlModal {
             input: input.clone(),
             quality,
@@ -2187,11 +2270,20 @@ impl PlayerView {
             ),
             _ => return,
         };
-        if !self.try_commit_open_url_quality(quality, cx) {
-            return;
-        }
+        let events = match submit_open_url_flow(&mut self.controller, &value, quality, enqueue) {
+            Ok(events) => events,
+            Err(err) => {
+                self.osd.show(
+                    self.locale
+                        .fmt(Key::FailedSaveSettings, &[&err.to_string()]),
+                    Instant::now(),
+                );
+                self.controls_visible = true;
+                cx.notify();
+                return;
+            }
+        };
         self.close_modal(window, cx);
-        let events = self.controller.open_url(&value, enqueue);
         self.apply_and_show(events, cx);
     }
 
@@ -2213,24 +2305,25 @@ impl PlayerView {
                 ),
                 _ => return,
             };
-        if url.is_empty() || already_resolving {
-            return;
-        }
-        if !capabilities::external_ytdlp_available() {
-            self.osd.show(
-                i18n::translate(self.locale, Key::CapabilityExternalYtdlpUnavailable),
-                Instant::now(),
-            );
-            self.controls_visible = true;
-            cx.notify();
-            return;
+        match open_url_resolve_preflight(
+            &url,
+            already_resolving,
+            capabilities::external_ytdlp_available(),
+            ytdl_binary.as_deref(),
+        ) {
+            OpenUrlResolvePreflight::Ignore => return,
+            OpenUrlResolvePreflight::ShowMessage { key, show_controls } => {
+                self.osd
+                    .show(i18n::translate(self.locale, key), Instant::now());
+                if show_controls {
+                    self.controls_visible = true;
+                }
+                cx.notify();
+                return;
+            }
+            OpenUrlResolvePreflight::Proceed => {}
         }
         let Some(binary) = ytdl_binary else {
-            self.osd.show(
-                i18n::translate(self.locale, Key::SettingsYtdlNotFound),
-                Instant::now(),
-            );
-            cx.notify();
             return;
         };
         if !self.try_commit_open_url_quality(quality, cx) {
@@ -2252,12 +2345,12 @@ impl PlayerView {
                     Some(Modal::OpenUrl(modal)) => (Some(modal.token), modal.resolve_generation),
                     _ => (None, 0),
                 };
-                if !open_url_resolver_is_current(active_token, modal_token)
-                    || !open_url_resolver_generation_is_current(
-                        active_generation,
-                        resolve_generation,
-                    )
-                {
+                if !open_url_resolver_result_is_current(
+                    active_token,
+                    modal_token,
+                    active_generation,
+                    resolve_generation,
+                ) {
                     tracing::debug!(
                         modal_token,
                         resolve_generation,
@@ -2271,9 +2364,9 @@ impl PlayerView {
                 }
                 match result {
                     Ok(items) => {
-                        let count = items.len();
+                        let (events, count) =
+                            apply_resolved_playlist_flow(&mut this.controller, items, enqueue);
                         this.close_modal(window, cx);
-                        let events = this.controller.open_resolved_items(items, enqueue);
                         this.apply_and_show(events, cx);
                         let key = if enqueue {
                             Key::PlaylistResolvedEnqueued
@@ -3315,5 +3408,306 @@ mod tests {
             ),
             "公路（副本 2）"
         );
+    }
+    #[test]
+    fn open_url_modal_token_guard_rejects_stale_resolver_results() {
+        let mut token = u64::MAX;
+        assert_eq!(next_open_url_modal_token(&mut token), 0);
+        assert_eq!(next_open_url_modal_token(&mut token), 1);
+        let old_token = 0;
+        let new_token = token;
+        assert!(open_url_resolver_result_is_current(
+            Some(new_token),
+            new_token,
+            2,
+            2
+        ));
+        assert!(
+            !open_url_resolver_result_is_current(Some(new_token), old_token, 2, 2),
+            "closing/reopening the modal must discard the previous resolver"
+        );
+        assert!(
+            !open_url_resolver_result_is_current(Some(new_token), new_token, 3, 2),
+            "editing the URL must discard the previous resolver generation"
+        );
+        assert!(!open_url_resolver_result_is_current(None, new_token, 2, 2));
+    }
+
+    #[test]
+    fn open_url_submit_flow_dispatches_trimmed_uri_play_now_and_enqueue() {
+        let dir = open_url_test_dir("submit");
+        let config_path = dir.join("config.toml");
+        let initial = Config::default();
+        initial.save_to(&config_path).unwrap();
+        let (mut controller, commands) = open_url_test_controller(initial, config_path.clone());
+
+        // Cancel (modal closed without confirming) leaves config and playback
+        // untouched; editing the quality draft alone also persists nothing.
+        assert_eq!(
+            controller.config().network.ytdl_quality,
+            StreamQuality::Best
+        );
+        assert!(commands.try_recv().is_err());
+        assert_eq!(
+            Config::load_from(&config_path)
+                .unwrap()
+                .network
+                .ytdl_quality,
+            StreamQuality::Best
+        );
+
+        // Enter / Play Now: quality draft is persisted, trimmed URL becomes a
+        // MediaSource::Uri and dispatches a Load for the backing backend.
+        let events = submit_open_url_flow(
+            &mut controller,
+            "  https://example.com/live.m3u8  ",
+            StreamQuality::Max720p,
+            false,
+        )
+        .unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, lumina_core::ControllerEvent::PlaylistChanged))
+        );
+        assert_eq!(
+            controller.config().network.ytdl_quality,
+            StreamQuality::Max720p
+        );
+        assert_eq!(
+            Config::load_from(&config_path)
+                .unwrap()
+                .network
+                .ytdl_quality,
+            StreamQuality::Max720p
+        );
+        assert_eq!(controller.playlist().len(), 1);
+        assert_eq!(
+            controller.playlist().items()[0].source,
+            MediaSource::Uri("https://example.com/live.m3u8".to_string())
+        );
+        let mut sent = Vec::new();
+        while let Ok(command) = commands.try_recv() {
+            sent.push(command);
+        }
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            lumina_core::PlaybackCommand::UpdateNetworkConfig(network)
+                if network.ytdl_quality == StreamQuality::Max720p
+        )));
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            lumina_core::PlaybackCommand::Load { source: MediaSource::Uri(uri), .. }
+                if uri == "https://example.com/live.m3u8"
+        )));
+
+        // Enqueue path appends the trimmed URL without issuing a second Load.
+        let events = submit_open_url_flow(
+            &mut controller,
+            "  rtsp://camera.local/stream  ",
+            StreamQuality::Max720p,
+            true,
+        )
+        .unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, lumina_core::ControllerEvent::PlaylistChanged))
+        );
+        assert_eq!(controller.playlist().len(), 2);
+        assert_eq!(
+            controller.playlist().items()[1].source,
+            MediaSource::Uri("rtsp://camera.local/stream".to_string())
+        );
+        let mut sent = Vec::new();
+        while let Ok(command) = commands.try_recv() {
+            sent.push(command);
+        }
+        assert!(
+            sent.iter()
+                .all(|command| !matches!(command, lumina_core::PlaybackCommand::Load { .. })),
+            "enqueue must not start playback, got {sent:?}"
+        );
+
+        // Empty/invalid input closes through the controller OSD path without
+        // mutating the playlist or sending commands.
+        for (input, expected_fragment) in [("   ", "URL"), ("not a url", "not a url")] {
+            let events =
+                submit_open_url_flow(&mut controller, input, StreamQuality::Max720p, false)
+                    .unwrap();
+            assert!(
+                events.iter().any(|event| matches!(
+                    event,
+                    lumina_core::ControllerEvent::Osd(message)
+                        if message.to_english_string().contains(expected_fragment)
+                )),
+                "expected URL error for {input:?}, got {events:?}"
+            );
+            assert_eq!(controller.playlist().len(), 2);
+            assert!(commands.try_recv().is_err());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_url_submit_flow_surfaces_quality_commit_errors_without_dispatch() {
+        let dir = open_url_test_dir("submit-error");
+        let initial = Config::default();
+        initial.save_to(dir.join("config.toml")).unwrap();
+        // Point persistence at the directory itself so the atomic save fails.
+        let (mut controller, commands) = open_url_test_controller(initial, dir.clone());
+
+        let err = submit_open_url_flow(
+            &mut controller,
+            "https://example.com/movie.mkv",
+            StreamQuality::Max720p,
+            false,
+        )
+        .unwrap_err();
+        assert!(!err.to_string().trim().is_empty());
+        assert!(controller.playlist().is_empty());
+        assert_eq!(
+            controller.config().network.ytdl_quality,
+            StreamQuality::Best
+        );
+        assert!(commands.try_recv().is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_url_resolve_gate_handles_disabled_external_tools_and_playlists() {
+        let binary = std::path::PathBuf::from("/usr/bin/yt-dlp");
+        assert!(open_url_resolve_enabled(
+            true,
+            Some(&binary),
+            false,
+            "https://example.com/list"
+        ));
+        assert!(!open_url_resolve_enabled(
+            false,
+            Some(&binary),
+            false,
+            "https://example.com/list"
+        ));
+        assert!(!open_url_resolve_enabled(
+            true,
+            None,
+            false,
+            "https://example.com/list"
+        ));
+        assert!(!open_url_resolve_enabled(
+            true,
+            Some(&binary),
+            true,
+            "https://example.com/list"
+        ));
+        assert!(!open_url_resolve_enabled(true, Some(&binary), false, "   "));
+
+        assert_eq!(
+            open_url_resolve_preflight("   ", false, true, Some(binary.as_path())),
+            OpenUrlResolvePreflight::Ignore
+        );
+        assert_eq!(
+            open_url_resolve_preflight(
+                "https://example.com/list",
+                true,
+                true,
+                Some(binary.as_path())
+            ),
+            OpenUrlResolvePreflight::Ignore
+        );
+        assert_eq!(
+            open_url_resolve_preflight("https://example.com/list", false, false, None),
+            OpenUrlResolvePreflight::ShowMessage {
+                key: Key::CapabilityExternalYtdlpUnavailable,
+                show_controls: true,
+            }
+        );
+        assert_eq!(
+            open_url_resolve_preflight("https://example.com/list", false, true, None),
+            OpenUrlResolvePreflight::ShowMessage {
+                key: Key::SettingsYtdlNotFound,
+                show_controls: false,
+            }
+        );
+        assert_eq!(
+            open_url_resolve_preflight(
+                "https://example.com/list",
+                false,
+                true,
+                Some(binary.as_path())
+            ),
+            OpenUrlResolvePreflight::Proceed
+        );
+        for locale in Locale::ALL {
+            assert!(
+                !i18n::translate(locale, Key::CapabilityExternalYtdlpUnavailable)
+                    .trim()
+                    .is_empty()
+            );
+            assert!(
+                !i18n::translate(locale, Key::SettingsYtdlNotFound)
+                    .trim()
+                    .is_empty()
+            );
+        }
+
+        // Resolved playlist items preserve titles, open or enqueue correctly,
+        // and report the count used for the OSD message.
+        let dir = open_url_test_dir("playlist-result");
+        let config_path = dir.join("config.toml");
+        let initial = Config::default();
+        initial.save_to(&config_path).unwrap();
+        let (mut controller, commands) = open_url_test_controller(initial, config_path);
+        let items = vec![
+            lumina_core::PlaylistItem::with_title(
+                MediaSource::Uri("https://example.com/watch?v=1".to_string()),
+                "Episode 1",
+            ),
+            lumina_core::PlaylistItem::with_title(
+                MediaSource::Uri("https://example.com/watch?v=2".to_string()),
+                "Episode 2",
+            ),
+        ];
+        let (events, count) = apply_resolved_playlist_flow(&mut controller, items, false);
+        assert_eq!(count, 2);
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, lumina_core::ControllerEvent::PlaylistChanged))
+        );
+        assert_eq!(controller.playlist().len(), 2);
+        assert_eq!(controller.playlist().items()[0].title, "Episode 1");
+        assert_eq!(controller.playlist().items()[1].title, "Episode 2");
+        let mut sent = Vec::new();
+        while let Ok(command) = commands.try_recv() {
+            sent.push(command);
+        }
+        assert!(sent.iter().any(|command| matches!(
+            command,
+            lumina_core::PlaybackCommand::Load { source: MediaSource::Uri(uri), .. }
+                if uri == "https://example.com/watch?v=1"
+        )));
+
+        let (events, count) = apply_resolved_playlist_flow(
+            &mut controller,
+            vec![lumina_core::PlaylistItem::with_title(
+                MediaSource::Uri("https://example.com/watch?v=3".to_string()),
+                "Episode 3",
+            )],
+            true,
+        );
+        assert_eq!(count, 1);
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, lumina_core::ControllerEvent::PlaylistChanged))
+        );
+        assert_eq!(controller.playlist().len(), 3);
+        assert!(commands.try_recv().is_err());
+        let (events, count) = apply_resolved_playlist_flow(&mut controller, Vec::new(), false);
+        assert_eq!(count, 0);
+        assert!(events.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

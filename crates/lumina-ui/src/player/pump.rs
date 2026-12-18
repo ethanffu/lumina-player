@@ -10,6 +10,53 @@ const VIDEO_PROBE_REFILL_THRESHOLD: usize = 8;
 /// Maximum newly discovered candidate videos queued per background refill.
 const VIDEO_PROBE_SCAN_LIMIT: usize = 64;
 
+/// Entering Mini Player must leave compositor fullscreen first so the saved
+/// normal window bounds are restored before shrinking.
+pub(crate) fn mini_player_entry_exits_fullscreen(is_fullscreen: bool) -> bool {
+    is_fullscreen
+}
+
+/// Inputs to the HUD auto-hide decision. Pointer hover over any chrome element
+/// or an open menu/modal/drag keeps the title bar and HUD visible, including
+/// while fullscreen.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct HudAutoHideState {
+    pub controls_visible: bool,
+    pub has_source: bool,
+    pub pointer_over_chrome: bool,
+    pub overlay_open: bool,
+    pub dragging: bool,
+    pub idle: Duration,
+    pub threshold: Duration,
+}
+
+pub(crate) fn controls_should_auto_hide(state: HudAutoHideState) -> bool {
+    state.controls_visible
+        && state.has_source
+        && !state.pointer_over_chrome
+        && !state.overlay_open
+        && !state.dragging
+        && state.idle >= state.threshold
+}
+
+/// Size to persist on shutdown. Fullscreen never overwrites the last
+/// windowed bounds; Mini Player restores its pre-mini size.
+pub(crate) fn shutdown_window_size(
+    is_fullscreen: bool,
+    mini_mode: bool,
+    pre_mini_size: Option<Size<gpui::Pixels>>,
+    current_size: Size<gpui::Pixels>,
+) -> Option<Size<gpui::Pixels>> {
+    if is_fullscreen {
+        return None;
+    }
+    if mini_mode {
+        pre_mini_size
+    } else {
+        Some(current_size)
+    }
+}
+
 struct AudioViewLoadResult {
     token: u64,
     key: String,
@@ -569,7 +616,7 @@ impl PlayerView {
         if self.mini_mode {
             return;
         }
-        if window.is_fullscreen() {
+        if mini_player_entry_exits_fullscreen(window.is_fullscreen()) {
             window.toggle_fullscreen();
         }
         self.pre_mini_size = Some(window.bounds().size);
@@ -1501,18 +1548,19 @@ impl PlayerView {
         let hud_auto_hide =
             Duration::from_secs_f32(self.controller.config().appearance.hud_auto_hide_secs);
         let has_source = self.controller.snapshot().source.is_some();
-        if self.controls_visible
-            && has_source
-            && !self.hud_hovered
-            && !self.title_bar_hovered
-            && !self.mini_player_hovered
-            && self.open_menu.is_none()
-            && self.modal.is_none()
-            && self.context_menu.is_none()
-            && !self.seek_dragging
-            && !self.volume_dragging
-            && now.duration_since(self.last_mouse_activity) >= hud_auto_hide
-        {
+        if controls_should_auto_hide(HudAutoHideState {
+            controls_visible: self.controls_visible,
+            has_source,
+            pointer_over_chrome: self.hud_hovered
+                || self.title_bar_hovered
+                || self.mini_player_hovered,
+            overlay_open: self.open_menu.is_some()
+                || self.modal.is_some()
+                || self.context_menu.is_some(),
+            dragging: self.seek_dragging || self.volume_dragging,
+            idle: now.duration_since(self.last_mouse_activity),
+            threshold: hud_auto_hide,
+        }) {
             self.controls_visible = false;
             dirty = true;
         }
@@ -1983,15 +2031,13 @@ impl PlayerView {
         self.shut_down = true;
         self.cancel_embedded_transcript();
         self.pending_drop_lyrics = None;
-        if let Some(window) = window.as_deref()
-            && !window.is_fullscreen()
-        {
-            let size = if self.mini_mode {
-                self.pre_mini_size
-            } else {
-                // Preserve normal window dimensions when exiting from mini mode.
-                Some(window.bounds().size)
-            };
+        if let Some(window) = window.as_deref() {
+            let size = shutdown_window_size(
+                window.is_fullscreen(),
+                self.mini_mode,
+                self.pre_mini_size,
+                window.bounds().size,
+            );
             if let Some(size) = size {
                 let width = size.width.as_f32().round().max(0.0) as u32;
                 let height = size.height.as_f32().round().max(0.0) as u32;
@@ -2382,6 +2428,63 @@ mod tests {
             current_lyrics_revision,
             load_lyrics_revision
         ));
+    }
+
+    #[test]
+    fn fullscreen_pump_sync_preserves_window_bounds_and_autohides_chrome() {
+        assert!(mini_player_entry_exits_fullscreen(true));
+        assert!(!mini_player_entry_exits_fullscreen(false));
+
+        let normal = Size::new(px(1280.), px(720.));
+        let mini = Size::new(px(480.), px(270.));
+        assert!(
+            shutdown_window_size(true, false, None, normal).is_none(),
+            "shutting down fullscreen must not save the monitor-sized bounds"
+        );
+        let saved = shutdown_window_size(false, false, Some(mini), normal).unwrap();
+        assert_eq!(saved.width.as_f32(), 1280.0);
+        assert_eq!(saved.height.as_f32(), 720.0);
+        let mini_saved = shutdown_window_size(false, true, Some(mini), normal).unwrap();
+        assert_eq!(mini_saved.width.as_f32(), 480.0);
+        assert_eq!(mini_saved.height.as_f32(), 270.0);
+        assert!(shutdown_window_size(false, true, None, normal).is_none());
+
+        let base = HudAutoHideState {
+            controls_visible: true,
+            has_source: true,
+            pointer_over_chrome: false,
+            overlay_open: false,
+            dragging: false,
+            idle: Duration::from_millis(2500),
+            threshold: Duration::from_millis(2500),
+        };
+        assert!(controls_should_auto_hide(base));
+        assert!(!controls_should_auto_hide(HudAutoHideState {
+            idle: Duration::from_millis(2499),
+            ..base
+        }));
+        // Fullscreen relies on the same helper; hovering the title bar keeps
+        // chrome visible, while open overlays and drags also prevent hiding.
+        assert!(!controls_should_auto_hide(HudAutoHideState {
+            pointer_over_chrome: true,
+            ..base
+        }));
+        assert!(!controls_should_auto_hide(HudAutoHideState {
+            overlay_open: true,
+            ..base
+        }));
+        assert!(!controls_should_auto_hide(HudAutoHideState {
+            dragging: true,
+            ..base
+        }));
+        assert!(!controls_should_auto_hide(HudAutoHideState {
+            has_source: false,
+            ..base
+        }));
+        assert!(!controls_should_auto_hide(HudAutoHideState {
+            controls_visible: false,
+            ..base
+        }));
     }
 
     #[test]
