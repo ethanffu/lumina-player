@@ -29,8 +29,12 @@ pub mod thumbnail;
 pub mod video_probe;
 
 pub use engine::{
-    EngineConfig, MpvBackend, RendererKind, build_audio_eq_filter, build_audio_norm_filter,
-    build_video_crop_filter, detect_subtitle_font, encode_bgra_frame,
+    CapabilityContractError, CapabilityDeclaration, CapabilityGroup, CapabilityReport,
+    CapabilityStatus, CommandDegrade, ContractFeature, DegradePolicy, EngineCapability,
+    EngineConfig, FEATURE_CONTRACTS, FeatureContract, MpvBackend, OwnerExemption, ParityTier,
+    RendererKind, UnavailabilityReason, build_audio_eq_filter, build_audio_norm_filter,
+    build_video_crop_filter, command_warn_key, contract_entry, degrade_for_command,
+    degrade_policy_for_feature, detect_subtitle_font, encode_bgra_frame, exemption_for_feature,
 };
 pub use frame::{FrameExchange, PixelFormat, VideoFrame};
 pub use thumbnail::{
