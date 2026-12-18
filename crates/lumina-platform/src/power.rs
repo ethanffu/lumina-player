@@ -4,8 +4,10 @@
 //! (`org.freedesktop.login1.Manager.Suspend(false)` and
 //! `org.freedesktop.login1.Session.Lock`) and tries the desktop
 //! `org.freedesktop.ScreenSaver.Lock` session-bus service first for lock
-//! screen. Non-Linux targets return a clean, non-fatal error so the UI can
-//! surface an OSD message.
+//! screen. Windows delegates to the native `SetSuspendState` /
+//! `LockWorkStation` implementation in [`crate::windows::power`]. Remaining
+//! targets return a clean, non-fatal error so the UI can surface an OSD
+//! message.
 
 use crate::PlatformError;
 
@@ -47,8 +49,23 @@ pub async fn lock_screen() -> Result<(), PlatformError> {
     linux::lock_screen_lazy().await
 }
 
-/// Suspend the machine (non-Linux stub returns a clean non-fatal error).
-#[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
+/// Suspend the machine via Windows `SetSuspendState`.
+#[cfg(target_os = "windows")]
+pub async fn suspend() -> Result<(), PlatformError> {
+    crate::windows::power::suspend().await
+}
+
+/// Lock the current session via Windows `LockWorkStation`.
+#[cfg(target_os = "windows")]
+pub async fn lock_screen() -> Result<(), PlatformError> {
+    crate::windows::power::lock_screen().await
+}
+
+/// Suspend the machine (non-Linux/Windows stub returns a clean non-fatal error).
+#[cfg(all(
+    not(all(target_os = "linux", not(target_env = "ohos"))),
+    not(target_os = "windows")
+))]
 pub async fn suspend() -> Result<(), PlatformError> {
     Err(PlatformError::Other(format!(
         "{} is not supported on this platform",
@@ -56,8 +73,11 @@ pub async fn suspend() -> Result<(), PlatformError> {
     )))
 }
 
-/// Lock the current session (non-Linux stub returns a clean non-fatal error).
-#[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
+/// Lock the current session (non-Linux/Windows stub returns a clean non-fatal error).
+#[cfg(all(
+    not(all(target_os = "linux", not(target_env = "ohos"))),
+    not(target_os = "windows")
+))]
 pub async fn lock_screen() -> Result<(), PlatformError> {
     Err(PlatformError::Other(format!(
         "{} is not supported on this platform",
@@ -71,7 +91,14 @@ pub fn suspend_blocking() -> Result<(), PlatformError> {
     {
         block_on(suspend())
     }
-    #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
+    #[cfg(target_os = "windows")]
+    {
+        crate::windows::power::suspend_blocking()
+    }
+    #[cfg(all(
+        not(all(target_os = "linux", not(target_env = "ohos"))),
+        not(target_os = "windows")
+    ))]
     {
         Err(PlatformError::Other(format!(
             "{} is not supported on this platform",
@@ -86,7 +113,14 @@ pub fn lock_screen_blocking() -> Result<(), PlatformError> {
     {
         block_on(lock_screen())
     }
-    #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
+    #[cfg(target_os = "windows")]
+    {
+        crate::windows::power::lock_screen_blocking()
+    }
+    #[cfg(all(
+        not(all(target_os = "linux", not(target_env = "ohos"))),
+        not(target_os = "windows")
+    ))]
     {
         Err(PlatformError::Other(format!(
             "{} is not supported on this platform",
