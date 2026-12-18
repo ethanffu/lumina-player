@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::backend::{CoreError, MediaSource};
 use crate::config::NetworkConfig;
+use crate::platform_capabilities::{PlatformCapabilities, platform_capabilities};
 use crate::playlist::{PlaylistItem, title_from_source};
 use crate::process::{
     PIPE_DRAIN_TIMEOUT, PIPE_KILLED_DRAIN_TIMEOUT, STDERR_CAPTURE_LIMIT, find_configured_binary,
@@ -74,6 +75,17 @@ impl StreamQuality {
 /// does not exist returns `None` instead of silently falling back to a system
 /// binary.
 pub fn detect_ytdl_binary(configured: Option<&Path>) -> Option<PathBuf> {
+    detect_ytdl_binary_with(configured, platform_capabilities())
+}
+
+/// Capability-injected variant used by host shells and unit tests.
+pub fn detect_ytdl_binary_with(
+    configured: Option<&Path>,
+    capabilities: PlatformCapabilities,
+) -> Option<PathBuf> {
+    if !capabilities.external_ytdlp {
+        return None;
+    }
     let extra_dirs = platform_helper_dirs();
     let path_var = std::env::var_os("PATH");
     let windows = cfg!(windows);
@@ -86,6 +98,17 @@ pub fn detect_ytdl_binary(configured: Option<&Path>) -> Option<PathBuf> {
         path_var.as_deref(),
         windows,
     )
+}
+
+fn ensure_ytdl_available(capabilities: PlatformCapabilities) -> Result<(), CoreError> {
+    if capabilities.external_ytdlp {
+        Ok(())
+    } else {
+        Err(CoreError::InvalidInput(
+            "yt-dlp playlist resolution is unavailable: external yt-dlp is disabled on this platform"
+                .to_string(),
+        ))
+    }
 }
 
 fn valid_network_option_value(value: &str) -> bool {
@@ -360,9 +383,16 @@ impl YtdlConfigFile {
         if content.trim().is_empty() {
             return Ok(None);
         }
+        let temp_dir = crate::config::temp_dir();
+        std::fs::create_dir_all(&temp_dir).map_err(|err| {
+            format!(
+                "failed to create temp directory {}: {err}",
+                temp_dir.display()
+            )
+        })?;
         for _ in 0..YTDL_CONFIG_CREATE_ATTEMPTS {
             let unique = YTDL_CONFIG_COUNTER.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
+            let path = temp_dir.join(format!(
                 "lumina-ytdl-config-{}-{unique}.conf",
                 std::process::id()
             ));
@@ -543,10 +573,20 @@ pub fn resolve_ytdl_playlist(
     url: &str,
     config: &NetworkConfig,
 ) -> Result<Vec<PlaylistItem>, CoreError> {
+    resolve_ytdl_playlist_with(binary, url, config, platform_capabilities())
+}
+
+fn resolve_ytdl_playlist_with(
+    binary: &Path,
+    url: &str,
+    config: &NetworkConfig,
+    capabilities: PlatformCapabilities,
+) -> Result<Vec<PlaylistItem>, CoreError> {
     let url = url.trim();
     if url.is_empty() {
         return Err(CoreError::InvalidInput("URL cannot be empty".to_string()));
     }
+    ensure_ytdl_available(capabilities)?;
     let config_file = YtdlConfigFile::prepare(config).map_err(CoreError::Backend)?;
     let mut command = Command::new(binary);
     command.args(["--flat-playlist", "--dump-single-json", "--no-warnings"]);
@@ -812,6 +852,74 @@ mod tests {
         assert_eq!(detect_ytdl_binary(Some(&dir.path().join("missing"))), None);
         // Only configured paths are checked without a PATH override helper.
         assert!(detect_ytdl_binary(None).is_none() || detect_ytdl_binary(None).is_some());
+    }
+
+    #[test]
+    fn detect_ytdl_respects_injected_capabilities() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join("yt-dlp");
+        std::fs::write(&fake, b"#!/bin/sh\n").unwrap();
+        assert_eq!(
+            detect_ytdl_binary_with(Some(&fake), PlatformCapabilities::all_available()),
+            Some(fake.clone())
+        );
+        assert_eq!(
+            detect_ytdl_binary_with(Some(&fake), PlatformCapabilities::mobile_disabled()),
+            None
+        );
+        assert_eq!(
+            detect_ytdl_binary_with(None, PlatformCapabilities::mobile_disabled()),
+            None
+        );
+    }
+
+    #[test]
+    fn ensure_ytdl_available_respects_capabilities() {
+        assert!(matches!(
+            ensure_ytdl_available(PlatformCapabilities::mobile_disabled()),
+            Err(CoreError::InvalidInput(_))
+        ));
+        assert!(ensure_ytdl_available(PlatformCapabilities::all_available()).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_ytdl_playlist_mobile_disabled_does_not_spawn() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("spawned");
+        let script = dir.path().join("fake-ytdl");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf started > '{}'\nprintf '%s' '{{}}'\n",
+                marker.display()
+            ),
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+        let err = resolve_ytdl_playlist_with(
+            &script,
+            "https://example.com/list",
+            &NetworkConfig::default(),
+            PlatformCapabilities::mobile_disabled(),
+        )
+        .expect_err("capability-disabled resolution must fail");
+        assert!(
+            matches!(err, CoreError::InvalidInput(ref message) if message.contains("unavailable"))
+        );
+        assert!(!marker.exists(), "yt-dlp must not be spawned");
+
+        let empty = resolve_ytdl_playlist_with(
+            &script,
+            "   ",
+            &NetworkConfig::default(),
+            PlatformCapabilities::mobile_disabled(),
+        )
+        .expect_err("empty url must still fail");
+        assert!(matches!(empty, CoreError::InvalidInput(message) if message.contains("URL")));
     }
 
     #[test]

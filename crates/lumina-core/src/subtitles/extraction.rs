@@ -267,6 +267,19 @@ fn extract_embedded_subtitle_to_cache_with_timeout(
 /// process runs in its own process group with a bounded timeout and
 /// cooperative cancellation; partial output is discarded and successful
 /// output is published atomically.
+fn ensure_ffmpeg_enabled(
+    capabilities: crate::platform_capabilities::PlatformCapabilities,
+) -> Result<(), CoreError> {
+    if capabilities.external_ffmpeg {
+        Ok(())
+    } else {
+        Err(CoreError::InvalidInput(
+            "embedded subtitle extraction is unavailable: external ffmpeg is disabled on this platform"
+                .to_string(),
+        ))
+    }
+}
+
 pub fn extract_embedded_subtitle_to_cache(
     ffmpeg: &Path,
     media_path: &Path,
@@ -274,6 +287,7 @@ pub fn extract_embedded_subtitle_to_cache(
     cache_dir: &Path,
     cancel: &AtomicBool,
 ) -> Result<PathBuf, CoreError> {
+    ensure_ffmpeg_enabled(crate::platform_capabilities::platform_capabilities())?;
     extract_embedded_subtitle_to_cache_with_timeout(
         ffmpeg,
         media_path,
@@ -541,6 +555,22 @@ mod tests {
             .map(|entries| entries.flatten().collect())
             .unwrap_or_default();
         assert!(entries.is_empty(), "{:?}", entries.len());
+    }
+
+    #[test]
+    fn ensure_ffmpeg_enabled_respects_capabilities() {
+        assert!(matches!(
+            ensure_ffmpeg_enabled(
+                crate::platform_capabilities::PlatformCapabilities::mobile_disabled()
+            ),
+            Err(CoreError::InvalidInput(_))
+        ));
+        assert!(
+            ensure_ffmpeg_enabled(
+                crate::platform_capabilities::PlatformCapabilities::all_available()
+            )
+            .is_ok()
+        );
     }
 
     #[test]
