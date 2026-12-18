@@ -1,0 +1,31 @@
+# Homebrew cask template for Lumina Player (draft, not yet published).
+#
+# Placeholders to substitute when a release artifact exists:
+#   @@VERSION@@  release version (for example 0.1.0)
+#   @@DMG_URL@@  https://github.com/ethanffu/lumina-player/releases/download/v@@VERSION@@/Lumina_Player-@@VERSION@@.dmg
+#   @@SHA256@@   sha256 of the DMG
+#
+# Publishing requires owner approval for a Homebrew tap/repository and a
+# release workflow; this repository does not create a tap or release secrets.
+cask "lumina-player" do
+  version "@@VERSION@@"
+  sha256 "@@SHA256@@"
+
+  url "@@DMG_URL@@"
+  name "Lumina Player"
+  desc "Fast, native media player with hardware decoding"
+  homepage "https://github.com/ethanffu/lumina-player"
+
+  livecheck do
+    skip "Auto-update feeds are not configured until the release workflow and tap are approved"
+  end
+
+  app "Lumina Player.app"
+
+  zap trash: [
+    "~/Library/Application Support/lumina-player",
+    "~/Library/Caches/lumina-player",
+    "~/Library/Preferences/io.github.ethanffu.LuminaPlayer.plist",
+    "~/Library/Saved Application State/io.github.ethanffu.LuminaPlayer.savedState",
+  ]
+end
