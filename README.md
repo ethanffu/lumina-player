@@ -26,7 +26,7 @@ See [docs/FEATURES.md](docs/FEATURES.md) for the complete feature reference, [do
 
 ## Build & run (Linux)
 
-Requires Rust 1.95+ (edition 2024), `cargo`, and Linux system libraries for GPUI, libmpv and desktop integration (full Arch/Debian/Fedora package lists in [CONTRIBUTING.md](CONTRIBUTING.md#system-dependencies)).
+Requires Rust 1.100+ (MSRV 1.100; edition 2024), `cargo`, and Linux system libraries for GPUI, libmpv and desktop integration (full Arch/Debian/Fedora package lists in [CONTRIBUTING.md](CONTRIBUTING.md#system-dependencies)).
 
 ```bash
 cargo build --release --locked

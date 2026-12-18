@@ -26,7 +26,7 @@ Lumina Player（`lumina-player`、アプリ ID `io.github.ethanffu.LuminaPlayer`
 
 ## ビルドと実行（Linux）
 
-Rust 1.95+（edition 2024）、`cargo`、および GPUI・libmpv・デスクトップ統合に必要な Linux システムライブラリが必要です（Arch／Debian／Fedora の完全なパッケージ一覧は [CONTRIBUTING.md](CONTRIBUTING.md#system-dependencies)）。
+Rust 1.100+（MSRV 1.100；edition 2024）、`cargo`、および GPUI・libmpv・デスクトップ統合に必要な Linux システムライブラリが必要です（Arch／Debian／Fedora の完全なパッケージ一覧は [CONTRIBUTING.md](CONTRIBUTING.md#system-dependencies)）。
 
 ```bash
 cargo build --release --locked

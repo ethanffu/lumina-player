@@ -26,7 +26,7 @@ Lumina Player（`lumina-player`，應用程式 ID `io.github.ethanffu.LuminaPlay
 
 ## 建置與執行（Linux）
 
-需要 Rust 1.95+（edition 2024）、`cargo`，以及 GPUI、libmpv 與桌面整合所需的 Linux 系統函式庫（Arch/Debian/Fedora 完整套件清單見 [CONTRIBUTING.md](CONTRIBUTING.md#system-dependencies)）。
+需要 Rust 1.100+（MSRV 1.100；edition 2024）、`cargo`，以及 GPUI、libmpv 與桌面整合所需的 Linux 系統函式庫（Arch/Debian/Fedora 完整套件清單見 [CONTRIBUTING.md](CONTRIBUTING.md#system-dependencies)）。
 
 ```bash
 cargo build --release --locked

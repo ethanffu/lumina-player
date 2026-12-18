@@ -26,7 +26,7 @@ Consulte [docs/FEATURES.md](docs/FEATURES.md) para a referência completa de rec
 
 ## Compilação e execução (Linux)
 
-Requer Rust 1.95+ (edição 2024), `cargo` e bibliotecas do sistema Linux para GPUI, libmpv e integração com o desktop (listas completas de pacotes para Arch/Debian/Fedora em [CONTRIBUTING.md](CONTRIBUTING.md#system-dependencies)).
+Requer Rust 1.100+ (MSRV 1.100; edição 2024), `cargo` e bibliotecas do sistema Linux para GPUI, libmpv e integração com o desktop (listas completas de pacotes para Arch/Debian/Fedora em [CONTRIBUTING.md](CONTRIBUTING.md#system-dependencies)).
 
 ```bash
 cargo build --release --locked

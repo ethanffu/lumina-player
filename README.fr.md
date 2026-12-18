@@ -26,7 +26,7 @@ Consultez [docs/FEATURES.md](docs/FEATURES.md) pour la référence complète des
 
 ## Compilation et exécution (Linux)
 
-Nécessite Rust 1.95+ (édition 2024), `cargo` et les bibliothèques système Linux pour GPUI, libmpv et l'intégration au bureau (listes complètes des paquets pour Arch/Debian/Fedora dans [CONTRIBUTING.md](CONTRIBUTING.md#system-dependencies)).
+Nécessite Rust 1.100+ (MSRV 1.100 ; édition 2024), `cargo` et les bibliothèques système Linux pour GPUI, libmpv et l'intégration au bureau (listes complètes des paquets pour Arch/Debian/Fedora dans [CONTRIBUTING.md](CONTRIBUTING.md#system-dependencies)).
 
 ```bash
 cargo build --release --locked

@@ -26,7 +26,7 @@ Die vollständige Funktionsreferenz finden Sie in [docs/FEATURES.md](docs/FEATUR
 
 ## Bauen & Ausführen (Linux)
 
-Erfordert Rust 1.95+ (Edition 2024), `cargo` und Linux-Systembibliotheken für GPUI, libmpv und Desktop-Integration (vollständige Paketlisten für Arch/Debian/Fedora in [CONTRIBUTING.md](CONTRIBUTING.md#system-dependencies)).
+Erfordert Rust 1.100+ (MSRV 1.100; Edition 2024), `cargo` und Linux-Systembibliotheken für GPUI, libmpv und Desktop-Integration (vollständige Paketlisten für Arch/Debian/Fedora in [CONTRIBUTING.md](CONTRIBUTING.md#system-dependencies)).
 
 ```bash
 cargo build --release --locked

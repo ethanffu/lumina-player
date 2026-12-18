@@ -27,7 +27,7 @@ Consulte [docs/FEATURES.md](docs/FEATURES.md) para la referencia completa de fun
 
 ## Compilación y ejecución (Linux)
 
-Requiere Rust 1.95+ (edición 2024), `cargo` y bibliotecas del sistema Linux para GPUI, libmpv e integración de escritorio (listas completas de paquetes para Arch/Debian/Fedora en [CONTRIBUTING.md](CONTRIBUTING.md#system-dependencies)).
+Requiere Rust 1.100+ (MSRV 1.100; edición 2024), `cargo` y bibliotecas del sistema Linux para GPUI, libmpv e integración de escritorio (listas completas de paquetes para Arch/Debian/Fedora en [CONTRIBUTING.md](CONTRIBUTING.md#system-dependencies)).
 
 ```bash
 cargo build --release --locked
