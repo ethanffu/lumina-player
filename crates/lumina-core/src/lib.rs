@@ -24,6 +24,7 @@ pub mod library;
 pub mod lyrics;
 pub mod lyrics_online;
 pub mod metadata;
+pub mod parity_capabilities;
 pub mod platform_capabilities;
 pub mod playlist;
 mod process;
@@ -120,6 +121,7 @@ pub use metadata::{
     AudioArtwork, AudioMetadata, AudioTagEdit, extract_artwork, extract_audio_metadata,
     write_audio_metadata,
 };
+pub use parity_capabilities::{ParityCapabilities, ParityFeature};
 pub use platform_capabilities::{
     PlatformCapabilities, default_external_tools_enabled, init_platform_capabilities,
     platform_capabilities,

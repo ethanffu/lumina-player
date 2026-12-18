@@ -35,7 +35,8 @@ const QUEUE_CURSOR_KEY: &str = "saved_queue.current_index";
 const SCHEMA_VERSION: i64 = 12;
 
 /// Persisted resume data for a media source.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ResumeEntry {
     pub uri: String,
     pub title: String,
@@ -47,7 +48,8 @@ pub struct ResumeEntry {
 }
 
 /// Row shown in the History tab of the sidebar.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct HistoryEntry {
     pub uri: String,
     pub title: String,
@@ -78,7 +80,8 @@ impl HistoryEntry {
 }
 
 /// Saved user playlist summary.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PlaylistRecord {
     pub id: i64,
     pub name: String,
@@ -87,7 +90,8 @@ pub struct PlaylistRecord {
 }
 
 /// Persisted timestamp bookmark for a media source.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Bookmark {
     pub id: i64,
     pub uri: String,
@@ -102,7 +106,8 @@ pub struct Bookmark {
 }
 
 /// A monitored local library folder.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct LibraryFolder {
     pub id: i64,
     pub path: String,
@@ -112,7 +117,8 @@ pub struct LibraryFolder {
 }
 
 /// An indexed local media file.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct LibraryItem {
     pub id: i64,
     pub folder_id: i64,
@@ -380,7 +386,8 @@ impl SmartPlaylistFolderScope {
 }
 
 /// User-editable rule definition for a custom smart playlist.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct CustomSmartPlaylistDraft {
     pub name: String,
     pub media_kind: SmartPlaylistMediaKind,
@@ -478,7 +485,8 @@ impl CustomSmartPlaylistDraft {
 }
 
 /// Persisted custom smart playlist rule and timestamps.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct CustomSmartPlaylist {
     pub id: i64,
     pub name: String,
@@ -526,7 +534,8 @@ impl CustomSmartPlaylist {
 }
 
 /// A starred media entry.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct FavoriteEntry {
     pub uri: String,
     pub title: String,
@@ -553,7 +562,8 @@ impl FavoriteEntry {
 }
 
 /// One entry in the Top Played list.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TopPlayedItem {
     pub uri: String,
     pub title: String,
@@ -570,7 +580,8 @@ impl TopPlayedItem {
 }
 
 /// Aggregate playback and library statistics shown in Settings → Stats.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PlaybackStatsSummary {
     pub total_watch_secs: f64,
     pub total_plays: u64,
