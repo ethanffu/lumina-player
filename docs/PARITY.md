@@ -1,6 +1,6 @@
 # Cross-platform parity matrix (v1)
 
-Status baseline: main `4143662b7b0f6b8f8b693d5aaa27f99456709020` (2026-12-18).
+Status baseline: main `9d8f5ba035f9cc9bebd9315553d657396fbbded9` (2026-12-18).
 
 This is the v1 reference for platform feature parity. It records what is actually on `main` at
 the baseline commit, not planned intent. Statuses are deliberately conservative: CI compile or
@@ -103,8 +103,10 @@ signing, artifact upload and device/NAPI/AVPlayer runtime behavior remain unveri
 library UI or background playback. Android has the P0 skeleton on `main`: the `android/**`
 Gradle/Compose Kotlin shell plus `crates/lumina-backend-android` and `crates/lumina-android-bridge`.
 `ci.yml`'s `android-check` job runs host format, locked check, Clippy and tests for the two Android
-Rust crates; the unsigned Gradle/Compose app artifact is not built in CI (wrapper JAR/SDK/NDK setup
-undecided) and Android device/JNI runtime behavior remains unverified. iOS has the P0 skeleton on
+Rust crates, and `android-build` runs `gradle test lint assembleDebug` in `android/` with JDK 17,
+Android SDK 35/build-tools 35.0.0 and Gradle 8.13 to build an unsigned debug APK (read-only, no
+signing/secrets/artifact upload, no NDK/emulator/Rust bridge build); Android device/JNI/Media3
+runtime behavior remains unverified. iOS has the P0 skeleton on
 `main`: `ios/**` (universal Xcode app project plus local Swift Package `LuminaCoreKit`) and the
 `lumina-backend-ios`/`lumina-ios-bridge` workspace crates. `cross-platform.yml`'s `ios-simulator`
 job runs host format, locked Clippy and tests for the two iOS Rust crates and builds the app
@@ -127,10 +129,11 @@ Notes: Linux CI builds and attaches unsigned `.deb`/`.rpm`/`.AppImage` artifacts
 packaging skeletons, but no CI artifact build. OHOS builds an unsigned HAP in CI in `ohos.yml`
 (no signing or artifact upload) from the shell documented in `ohos/README.md`; on-device behavior
 remains unverified. Android's `Partial` P0 cells reflect host CI checks for the two Android Rust
-crates (`android-check` in `ci.yml`) while the unsigned Gradle/Compose app artifact is not built in
-CI and device runtime is unverified. `crates/lumina-mobile-core` is a root workspace member on
-this baseline and supplies the extracted media frame/thumbnail/probe contracts plus host/session
-skeleton re-exported by `lumina-backend-mpv`, without changing platform runtime status.
+crates (`android-check` in `ci.yml`) plus the `android-build` job's Gradle unit-test, lint and
+`assembleDebug` run producing an unsigned debug APK that is not uploaded or signed; Android
+device/JNI/Media3 runtime remains unverified. `crates/lumina-mobile-core` is a root workspace
+member on this baseline and supplies the extracted media frame/thumbnail/probe contracts plus
+host/session skeleton re-exported by `lumina-backend-mpv`, without changing platform runtime status.
 Windows `windows-test` runs `lumina-platform` tests only, and macOS CI runs `lumina-platform` and
 `lumina-backend-mpv` tests; shared `lumina-core`/`lumina-ui` tests run on Linux CI. iOS's
 `Partial` P0 cells reflect host CI format/Clippy/tests for the two iOS Rust crates plus an

@@ -19,9 +19,15 @@ targeted `cargo clippy -p lumina-backend-android -p lumina-android-bridge --all-
 and `cargo test -p lumina-backend-android -p lumina-android-bridge --locked` (the bridge cdylib
 has `test = false`, so its compile/Clippy coverage comes from the check/Clippy steps). The existing
 `msrv` workspace check on Rust 1.100 also covers both Android crates because they are workspace
-members. The Gradle/Jetpack Compose Android app build (`android/**`) is not built in CI and remains
-**UNVERIFIED** (wrapper JAR absent; Android SDK/NDK setup undecided), and Android device/JNI
-runtime behavior is unverified.
+members. A separate `Android Gradle build check` (`android-build`) job on Ubuntu 24.04
+(45-minute job timeout, inherited read-only `contents: read` permissions and concurrency
+cancellation, no secrets/signing/artifact upload, no NDK/emulator/Rust bridge build) sets up
+Temurin JDK 17, the Android SDK packages `platform-tools`, `platforms;android-35` and
+`build-tools;35.0.0`, and Gradle 8.13 (so the `gradle` command is available without the
+gitignored wrapper JAR), then runs `gradle test lint assembleDebug --no-daemon --stacktrace` in
+`android/` (30-minute step timeout). CI verifies the Gradle/Compose Kotlin shell's unit tests,
+lint and unsigned debug APK build; the APK is not uploaded, no signing configuration is used, and
+Android device/JNI/Media3 runtime behavior remains **UNVERIFIED**.
 `.github/workflows/cross-platform.yml` runs `Cross-platform compile` with read-only permissions
 and concurrency cancellation. Current `main` has:
 
