@@ -1,6 +1,6 @@
 # Cross-platform parity matrix (v1)
 
-Status baseline: main `9d8f5ba035f9cc9bebd9315553d657396fbbded9` (2026-12-18).
+Status baseline: main `f82da5aa7b37046252701a13af68182929c2d8a3` (2026-12-18).
 
 This is the v1 reference for platform feature parity. It records what is actually on `main` at
 the baseline commit, not planned intent. Statuses are deliberately conservative: CI compile or
@@ -212,7 +212,7 @@ exemptions and their reasons are listed below.
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | Unsigned packaging / release pipeline | Done | Partial | Partial | Planned | Planned | Partial | Planned |
 | Signing / store distribution | Planned | Planned | Partial | Planned | Planned | Planned | Planned |
-| Verification checklist / platform docs | Done | Partial | Partial | Planned | Planned | Partial | Planned |
+| Verification checklist / platform docs | Done | Partial | Partial | Partial | Planned | Partial | Planned |
 
 Notes: Linux has `release-linux.yml` building unsigned `.deb`, `.rpm` and `.AppImage` artifacts
 and attaching them to tagged GitHub releases, plus `docs/TESTING.md`/`docs/PACKAGING.md`. Windows
@@ -223,6 +223,11 @@ are on `main`. OHOS builds an unsigned HAP in CI in `ohos.yml` (no artifact uplo
 the local build still documented in `ohos/README.md`; there is no signing/store path and no
 `docs/OHOS.md` yet. Mobile release workflows, signing and store distribution require later owner
 approval (Phase 1 mobile CI is compile/build-only and does not sign, upload artifacts or release).
+Android's `Partial` for verification checklist/platform docs reflects `docs/ANDROID.md`
+(verified vs **UNVERIFIED** checklist) landing on `main` and the `android-build` Gradle
+test/lint/`assembleDebug` CI check in `ci.yml` (PR #93, merge `a743b83`); Android device/JNI/Media3
+runtime, signing, store distribution and the release workflow remain **UNVERIFIED**/planned, and
+the unsigned debug APK is not uploaded or signed.
 
 ## Mobile exemptions (owner-approved 2026-12-18)
 
