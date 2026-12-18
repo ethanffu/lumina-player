@@ -98,4 +98,4 @@ license notices (`usr/share/doc/lumina-player/THIRD-PARTY.md`).
 
 ## Docker helpers
 
-The [`packaging/docker/`](../packaging/docker) directory contains matching Ubuntu 24.04 and Fedora builder images, `verify-packages.sh`, and additional cross-distribution notes. The images set `CARGO_TARGET_DIR=/tmp/lumina-target`; the Fedora image enforces the Rust MSRV (`>= 1.95`). See [`packaging/docker/README.md`](../packaging/docker/README.md) for the full guide and the packaging-tool installation notes.
+The [`packaging/docker/`](../packaging/docker) directory contains matching Ubuntu 24.04 and Fedora builder images, `verify-packages.sh`, and additional cross-distribution notes. The images set `CARGO_TARGET_DIR=/tmp/lumina-target`; the Fedora image enforces the Rust MSRV (`>= 1.100`). See [`packaging/docker/README.md`](../packaging/docker/README.md) for the full guide and the packaging-tool installation notes.
