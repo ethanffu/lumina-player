@@ -71,6 +71,41 @@ jobs:
           cargo test -p lumina-platform --locked
           cargo test -p lumina-backend-mpv --locked
 
+  # Host Rust checks plus unsigned simulator build for the iOS Swift/Xcode
+  # shell and iOS Rust crates. Device/simulator runtime, simulator tests and
+  # signing remain unverified; no secrets or artifact upload.
+  ios-simulator:
+    name: iOS simulator build check
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy (iOS crates)
+        run: cargo clippy -p lumina-backend-ios -p lumina-ios-bridge --all-targets --locked -- -D warnings
+
+      - name: Run iOS crate tests
+        run: cargo test -p lumina-backend-ios -p lumina-ios-bridge --locked
+
+      - name: Simulator build (unsigned)
+        timeout-minutes: 20
+        run: |
+          xcodebuild -project ios/LuminaPlayer.xcodeproj -scheme LuminaPlayer \
+            -configuration Debug -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO build
+
   windows-test:
     name: Windows platform tests
     runs-on: windows-latest

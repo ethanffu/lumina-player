@@ -5,7 +5,7 @@ updated 2026-12-18 to reflect merged Phase 4 compile gates, cross-platform CI, m
 OHOS gating on main `cdd62c3` or later (PRs #10–#14, #28, #30), and Beacon's ownership of shared
 CI workflows, quality gates and shared documentation; updated 2026-12-18 for the owner-approved
 route A mobile expansion (Item 93, Item 95 handoff), adding Android, iOS/iPadOS, mobile
-shared-core and multi-form HarmonyOS ownership, the planned Phase 1 mobile CI jobs, and
+shared-core and multi-form HarmonyOS ownership, the Phase 1 mobile CI jobs, and
 `docs/PARITY.md` v1 (Item 105).
 
 This document records who writes each path and the shared contracts that platform work must
@@ -46,9 +46,11 @@ Beacon writes shared CI workflows and shared documentation.
   tests for `lumina-backend-android` and `lumina-android-bridge`; read-only, no secrets/signing or
   artifact upload, and no Gradle/Compose Android app build), `.github/workflows/cross-platform.yml` (`Cross-platform compile`: Windows
   `windows-latest` compile check, macOS `macos-15` compile check plus headless
-  software-renderer tests for `lumina-platform` and `lumina-backend-mpv`, and `windows-test`
-  running `lumina-platform` tests on `windows-latest`), `.github/workflows/ohos.yml` (unsigned
-  Ubuntu 24.04 OHOS `aarch64-unknown-linux-ohos` cargo check over `lumina-core`,
+  software-renderer tests for `lumina-platform` and `lumina-backend-mpv`, `windows-test`
+  running `lumina-platform` tests on `windows-latest`, and `ios-simulator` on `macos-15` running
+  host format/locked Clippy/tests for `lumina-backend-ios` and `lumina-ios-bridge` plus an
+  unsigned `xcodebuild` simulator build with `CODE_SIGNING_ALLOWED=NO`),
+  `.github/workflows/ohos.yml` (unsigned Ubuntu 24.04 OHOS `aarch64-unknown-linux-ohos` cargo check over `lumina-core`,
   `lumina-backend-ohos` and `lumina-ohos-bridge` with an extensible `CRATES` list, plus an
   unsigned ArkTS/HAP build job that builds `lumina-ohos-bridge`, runs `ohpm install --all` and
   `hvigorw assembleHap` in `ohos/` and verifies the packaged HAP and bridge `.so` via `unzip -l`,
@@ -63,9 +65,13 @@ Beacon writes shared CI workflows and shared documentation.
   (Rust 1.100 in `ci.yml`).
 - Phase 1 mobile CI: `android-check` is present in `.github/workflows/ci.yml` (host format,
   locked check, Clippy and tests for the Android Rust crates; no release, signing or artifact
-  upload; the Gradle/Compose Android app build remains out of CI and **UNVERIFIED**). The
-  `ios-simulator` job is still **planned**, Beacon-owned once added, with no release, signing or
-  artifact upload. `.github/workflows/release-android.yml` stays with Skiff and
+  upload; the Gradle/Compose Android app build remains out of CI and **UNVERIFIED**).
+  `ios-simulator` is present in `.github/workflows/cross-platform.yml` (macos-15 host format,
+  locked Clippy and tests for `lumina-backend-ios` and `lumina-ios-bridge`, plus an unsigned
+  `xcodebuild` simulator build with `CODE_SIGNING_ALLOWED=NO`; read-only, no secrets, signing,
+  simulator tests or artifact upload; simulator/device runtime, AVFoundation behavior and
+  signing remain **UNVERIFIED**). The OHOS unsigned HAP build in `.github/workflows/ohos.yml`
+  has also landed. `.github/workflows/release-android.yml` stays with Skiff and
   `.github/workflows/release-ios.yml` stays with Sextant; both are **planned** and require later
   approval.
 - Shared docs: `README*.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `AGENTS.md`,
@@ -179,9 +185,9 @@ Platform bots never edit these directly:
   mobile FFI contracts inside Keel-owned crates are Keel-owned; Keel changes touching shared
   crates, manifests or contracts go via Helm -> Compass.
 - Beacon-written shared CI and docs: `.github/workflows/ci.yml`, `.github/workflows/cross-platform.yml`,
-  `.github/workflows/ohos.yml`, Phase 1 mobile CI (`android-check` present in `ci.yml`;
-  `ios-simulator` still planned), shared CI quality gates/configs, and shared docs (including
-  `docs/OWNERSHIP.md`; list in the Beacon section above). `.github/workflows/release-android.yml`
+  `.github/workflows/ohos.yml`, Phase 1 mobile CI (`android-check` in `ci.yml`;
+  `ios-simulator` in `cross-platform.yml`), shared CI quality gates/configs, and shared docs
+  (including `docs/OWNERSHIP.md`; list in the Beacon section above). `.github/workflows/release-android.yml`
   and `.github/workflows/release-ios.yml` stay with Skiff and Sextant respectively (planned,
   requiring later approval).
 - `crates/lumina-platform/{Cargo.toml,src/lib.rs,src/dialog.rs,src/power.rs,src/ipc.rs}`.

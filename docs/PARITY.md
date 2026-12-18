@@ -104,9 +104,14 @@ library UI or background playback. Android has the P0 skeleton on `main`: the `a
 Gradle/Compose Kotlin shell plus `crates/lumina-backend-android` and `crates/lumina-android-bridge`.
 `ci.yml`'s `android-check` job runs host format, locked check, Clippy and tests for the two Android
 Rust crates; the unsigned Gradle/Compose app artifact is not built in CI (wrapper JAR/SDK/NDK setup
-undecided) and Android device/JNI runtime behavior remains unverified. iOS and HarmonyOS PC have no
-platform directories or workspace crates on the baseline commit; `crates/lumina-platform-ohos` is
-not present on `main`.
+undecided) and Android device/JNI runtime behavior remains unverified. iOS has the P0 skeleton on
+`main`: `ios/**` (universal Xcode app project plus local Swift Package `LuminaCoreKit`) and the
+`lumina-backend-ios`/`lumina-ios-bridge` workspace crates. `cross-platform.yml`'s `ios-simulator`
+job runs host format, locked Clippy and tests for the two iOS Rust crates and builds the app
+unsigned for the iOS Simulator (`xcodebuild ... CODE_SIGNING_ALLOWED=NO build`, no
+secrets/signing/artifact upload); simulator tests, simulator/device runtime, AVFoundation behavior
+and signing remain unverified. HarmonyOS PC has no platform directory or workspace crates on the
+baseline commit; `crates/lumina-platform-ohos` is not present on `main`.
 
 ## Feature matrix
 
@@ -114,8 +119,8 @@ not present on `main`.
 
 | Feature group | Linux | Windows | macOS | Android (phone/tablet) | iOS/iPadOS | HarmonyOS phone/tablet | HarmonyOS PC (2-in-1) |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| Compile in CI / unsigned app artifact | Done | Partial | Partial | Partial | In progress | Partial | In progress |
-| Shared core tests pass | Done | Partial | Partial | Partial | Planned | Partial | Planned |
+| Compile in CI / unsigned app artifact | Done | Partial | Partial | Partial | Partial | Partial | In progress |
+| Shared core tests pass | Done | Partial | Partial | Partial | Partial | Partial | Planned |
 
 Notes: Linux CI builds and attaches unsigned `.deb`/`.rpm`/`.AppImage` artifacts in
 `release-linux.yml`. Windows/macOS have compile checks (macOS also headless tests) and unsigned
@@ -126,7 +131,11 @@ crates (`android-check` in `ci.yml`) while the unsigned Gradle/Compose app artif
 CI and device runtime is unverified; `crates/lumina-mobile-core` is still not wired into the root
 workspace on this baseline.
 Windows `windows-test` runs `lumina-platform` tests only, and macOS CI runs `lumina-platform` and
-`lumina-backend-mpv` tests; shared `lumina-core`/`lumina-ui` tests run on Linux CI.
+`lumina-backend-mpv` tests; shared `lumina-core`/`lumina-ui` tests run on Linux CI. iOS's
+`Partial` P0 cells reflect host CI format/Clippy/tests for the two iOS Rust crates plus an
+unsigned simulator `xcodebuild` build (`ios-simulator` in `cross-platform.yml`); simulator
+tests/runtime, device/AVFoundation behavior and signing remain unverified, and the P0 app links
+only the local `LuminaCoreKit` package (not yet the Rust xcframework).
 
 ### P1 — Basic playback
 
@@ -209,7 +218,7 @@ macOS has `build-app.sh`/`build-dmg.sh`, `Info.plist`, entitlements, cask templa
 are on `main`. OHOS builds an unsigned HAP in CI in `ohos.yml` (no artifact upload/signing), with
 the local build still documented in `ohos/README.md`; there is no signing/store path and no
 `docs/OHOS.md` yet. Mobile release workflows, signing and store distribution require later owner
-approval (Phase 1 mobile CI is compile-only when added).
+approval (Phase 1 mobile CI is compile/build-only and does not sign, upload artifacts or release).
 
 ## Mobile exemptions (owner-approved 2026-12-18)
 
