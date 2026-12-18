@@ -114,7 +114,7 @@ fn init_response() -> InitResponse {
         ok: true,
         bridge_version: BRIDGE_VERSION,
         core_version: CORE_VERSION,
-        capabilities: AvPlayerBackend::capabilities(),
+        capabilities: AvPlayerBackend::avplayer_capabilities(),
     }
 }
 
@@ -124,7 +124,7 @@ fn health_response() -> HealthResponse {
         core_version: CORE_VERSION,
         api_version: BRIDGE_API_VERSION,
         target: TARGET,
-        capabilities: AvPlayerBackend::capabilities(),
+        capabilities: AvPlayerBackend::avplayer_capabilities(),
     }
 }
 
@@ -240,7 +240,7 @@ pub fn bridge_health() -> napi_ohos::Result<String> {
 /// Static OHOS AVPlayer capability snapshot (JSON).
 #[napi]
 pub fn capabilities() -> napi_ohos::Result<String> {
-    guard(|| serialize(&AvPlayerBackend::capabilities()))
+    guard(|| serialize(&AvPlayerBackend::avplayer_capabilities()))
 }
 
 /// Initialize the process-wide bridge singleton with app sandbox directories.

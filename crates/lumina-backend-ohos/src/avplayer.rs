@@ -5,7 +5,9 @@
 //! plus an optional `seq` (required for `command_result`).
 
 use lumina_core::backend::{MAX_SPEED, MIN_SPEED};
-use lumina_core::{MediaSource, TrackInfo};
+use lumina_core::{
+    BackendFeature, HwDecCapabilities, MediaSource, PlaybackCapabilities, TrackInfo,
+};
 use serde::{Deserialize, Serialize};
 
 /// HarmonyOS API level targeted by the AVPlayer skeleton.
@@ -87,6 +89,56 @@ impl AvPlayerCapabilities {
             supports_external_subtitle: false,
             supports_screenshot: false,
             supports_ab_loop: false,
+        }
+    }
+
+    /// Project the platform contract onto the shared core capability DTO.
+    ///
+    /// Only features exercised by the OHOS v1 host are advertised; `file://`
+    /// URIs and absolute sandbox `local_path` sources both map to local-path
+    /// playback, while network URIs (and every other platform flag set to
+    /// `false`) stay absent. `volume_max_percent` caps volume without
+    /// advertising [`BackendFeature::VolumeBoost`].
+    pub fn shared_playback_capabilities(&self) -> PlaybackCapabilities {
+        let mut features = Vec::new();
+        if self.supports_fd {
+            features.push(BackendFeature::FileDescriptorSource);
+        }
+        if self.supports_network {
+            features.push(BackendFeature::NetworkUriSource);
+        }
+        features.push(BackendFeature::LocalPathSource);
+        if self.supports_track_select {
+            features.push(BackendFeature::AudioTrackSelection);
+            features.push(BackendFeature::SubtitleTrackSelection);
+        }
+        if self.supports_external_subtitle {
+            features.push(BackendFeature::ExternalSubtitles);
+        }
+        if self.supports_ab_loop {
+            features.push(BackendFeature::AbLoop);
+        }
+        if self.supports_screenshot {
+            features.push(BackendFeature::Screenshot);
+        }
+
+        let hwdec = HwDecCapabilities {
+            modes: self
+                .hwdec_modes
+                .iter()
+                .filter_map(|mode| mode.parse().ok())
+                .collect(),
+        };
+        PlaybackCapabilities {
+            features,
+            hwdec,
+            volume_min: 0.0,
+            volume_max: f64::from(self.volume_max_percent),
+            speed_range: lumina_core::SpeedRange {
+                min: self.speed_range.min,
+                max: self.speed_range.max,
+            },
+            revision: 0,
         }
     }
 }

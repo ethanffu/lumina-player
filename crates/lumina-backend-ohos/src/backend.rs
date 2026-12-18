@@ -11,7 +11,8 @@ use std::sync::{Mutex, MutexGuard};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use lumina_core::{
     CoreError, EofReason, HwDecCapabilities, HwDecMode, MediaMetadata, MediaSource,
-    PlaybackBackend, PlaybackCommand, PlaybackEvent, PlaybackStatus, clamp_speed,
+    PlaybackBackend, PlaybackCapabilities, PlaybackCommand, PlaybackEvent, PlaybackStatus,
+    clamp_speed,
 };
 
 use crate::avplayer::{
@@ -156,8 +157,12 @@ impl AvPlayerBackend {
         }
     }
 
-    /// Static capability snapshot for the OHOS v1 skeleton.
-    pub fn capabilities() -> AvPlayerCapabilities {
+    /// Static platform capability snapshot for the OHOS v1 skeleton.
+    ///
+    /// This is the ArkTS/NAPI contract shape; the shared capability projection
+    /// used by [`PlaybackBackend::capabilities`] lives in
+    /// [`AvPlayerCapabilities::shared_playback_capabilities`].
+    pub fn avplayer_capabilities() -> AvPlayerCapabilities {
         AvPlayerCapabilities::ohos_v1()
     }
 
@@ -711,9 +716,11 @@ impl PlaybackBackend for AvPlayerBackend {
     }
 
     fn hwdec_capabilities(&self) -> HwDecCapabilities {
-        HwDecCapabilities {
-            modes: vec![HwDecMode::AutoSafe, HwDecMode::Off],
-        }
+        PlaybackBackend::capabilities(self).hwdec
+    }
+
+    fn capabilities(&self) -> PlaybackCapabilities {
+        AvPlayerBackend::avplayer_capabilities().shared_playback_capabilities()
     }
 }
 

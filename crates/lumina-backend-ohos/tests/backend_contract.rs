@@ -3,16 +3,16 @@ use std::sync::Arc;
 
 use crossbeam_channel::{Receiver, TryRecvError};
 use lumina_backend_ohos::{
-    AvPlayerBackend, AvPlayerEvent, AvPlayerEventKind, AvPlayerOpKind, AvPlayerState, CommandKind,
-    OHOS_API_VERSION, SpeedRange, ViewportSize,
+    AvPlayerBackend, AvPlayerCapabilities, AvPlayerEvent, AvPlayerEventKind, AvPlayerOpKind,
+    AvPlayerState, CommandKind, OHOS_API_VERSION, SpeedRange, ViewportSize,
 };
 use lumina_core::backend::{MAX_SPEED, MIN_SPEED};
 use lumina_core::{
-    AudioChannelMix, AudioEqualizer, AudioNormalization, Config, ControllerEvent, CoreError,
-    DeinterlaceMode, EofReason, GaplessAudioMode, HwDecMode, LibraryDb, MediaSource, NetworkConfig,
-    PlaybackBackend, PlaybackCommand, PlaybackController, PlaybackEvent, PlaybackStatus,
-    ReplayGainMode, ScreenshotMode, SubtitleConfig, ToneMappingMode, TrackInfo, TrackType,
-    VideoAdjustments, VideoCropMode, VideoTransform,
+    AudioChannelMix, AudioEqualizer, AudioNormalization, BackendFeature, Config, ControllerEvent,
+    CoreError, DeinterlaceMode, EofReason, GaplessAudioMode, HwDecMode, LibraryDb, MediaSource,
+    NetworkConfig, PlaybackBackend, PlaybackCommand, PlaybackController, PlaybackEvent,
+    PlaybackStatus, ReplayGainMode, ScreenshotMode, SubtitleConfig, ToneMappingMode, TrackInfo,
+    TrackType, VideoAdjustments, VideoCropMode, VideoTransform,
 };
 
 fn uri_source(name: &str) -> MediaSource {
@@ -963,7 +963,7 @@ fn hard_unavailable_transport_and_input_commands_return_err() {
 
 #[test]
 fn capability_flags_and_hwdec_modes_match_skeleton_contract() {
-    let caps = AvPlayerBackend::capabilities();
+    let caps = AvPlayerBackend::avplayer_capabilities();
     assert_eq!(caps.api_version, OHOS_API_VERSION);
     assert_eq!(caps.api_version, 18);
     assert_eq!(
@@ -1006,6 +1006,143 @@ fn capability_flags_and_hwdec_modes_match_skeleton_contract() {
         vec![HwDecMode::AutoSafe, HwDecMode::Off]
     );
     assert_eq!(AvPlayerBackend::default().current_generation(), 0);
+}
+
+#[test]
+fn shared_playback_capabilities_project_ohos_v1_contract() {
+    let backend = AvPlayerBackend::new();
+    let caps = PlaybackBackend::capabilities(&backend);
+    assert_eq!(
+        caps.features,
+        vec![
+            BackendFeature::FileDescriptorSource,
+            BackendFeature::LocalPathSource,
+        ]
+    );
+    assert_eq!(caps.hwdec.modes, vec![HwDecMode::AutoSafe, HwDecMode::Off]);
+    assert_eq!(caps.volume_min, 0.0);
+    assert_eq!(caps.volume_max, 100.0);
+    assert_eq!(
+        caps.speed_range,
+        lumina_core::SpeedRange {
+            min: MIN_SPEED,
+            max: MAX_SPEED,
+        }
+    );
+    assert_eq!(caps.revision, 0);
+    assert_eq!(backend.hwdec_capabilities().modes, caps.hwdec.modes);
+
+    // Only the genuinely supported source features are advertised; network,
+    // volume boost and every degraded feature family stay absent.
+    for absent in BackendFeature::ALL {
+        if !matches!(
+            absent,
+            BackendFeature::FileDescriptorSource | BackendFeature::LocalPathSource
+        ) {
+            assert!(!caps.supports(absent), "{absent} must be absent");
+        }
+    }
+    assert!(caps.supports_command(&PlaybackCommand::Load {
+        source: MediaSource::LocalPath(PathBuf::from("/sandbox/a.mp4")),
+        start_position_secs: None,
+    }));
+    assert!(caps.supports_command(&PlaybackCommand::Load {
+        source: MediaSource::Uri("file:///sandbox/a.mp4".to_string()),
+        start_position_secs: None,
+    }));
+    assert!(caps.supports_command(&PlaybackCommand::Load {
+        source: MediaSource::FileDescriptor {
+            fd: 7,
+            display_name: "a.mp4".to_string(),
+        },
+        start_position_secs: None,
+    }));
+    assert!(!caps.supports_command(&PlaybackCommand::Load {
+        source: MediaSource::Uri("https://example.com/live.m3u8".to_string()),
+        start_position_secs: None,
+    }));
+    assert!(caps.supports_command(&PlaybackCommand::SetVolume(100.0)));
+    assert!(!caps.supports_command(&PlaybackCommand::SetVolume(120.0)));
+    assert!(caps.supports_command(&PlaybackCommand::SetSpeed(1.5)));
+    assert!(!caps.supports_command(&PlaybackCommand::TakeScreenshot {
+        path: PathBuf::from("/sandbox/shot.png"),
+        mode: ScreenshotMode::Video,
+    }));
+
+    // A controller constructed with the OHOS backend sees the same projection
+    // instead of the full desktop fallback.
+    let shared_backend = Arc::new(AvPlayerBackend::new());
+    let controller = controller(&shared_backend);
+    assert_eq!(controller.capabilities(), &caps);
+    assert_eq!(controller.snapshot().capabilities, caps);
+}
+
+#[test]
+fn shared_playback_capabilities_track_platform_flags() {
+    let mut platform = AvPlayerCapabilities::ohos_v1();
+    platform.supports_fd = false;
+    assert_eq!(
+        platform.shared_playback_capabilities().features,
+        vec![BackendFeature::LocalPathSource]
+    );
+
+    platform.supports_fd = true;
+    platform.supports_network = true;
+    platform.supports_track_select = true;
+    platform.supports_external_subtitle = true;
+    platform.supports_screenshot = true;
+    platform.supports_ab_loop = true;
+    platform.volume_max_percent = 150;
+    let shared = platform.shared_playback_capabilities();
+    assert_eq!(
+        shared.features,
+        vec![
+            BackendFeature::FileDescriptorSource,
+            BackendFeature::NetworkUriSource,
+            BackendFeature::LocalPathSource,
+            BackendFeature::AudioTrackSelection,
+            BackendFeature::SubtitleTrackSelection,
+            BackendFeature::ExternalSubtitles,
+            BackendFeature::AbLoop,
+            BackendFeature::Screenshot,
+        ]
+    );
+    assert_eq!(shared.volume_max, 150.0);
+    assert_eq!(shared.revision, 0);
+}
+
+#[test]
+fn avplayer_capabilities_wire_json_shape_is_unchanged() {
+    let value = serde_json::to_value(AvPlayerBackend::avplayer_capabilities()).unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!({
+            "api_version": 18,
+            "supported_commands": [
+                "load",
+                "play",
+                "pause",
+                "toggle_pause",
+                "stop",
+                "seek_absolute",
+                "seek_relative",
+                "set_volume",
+                "set_mute",
+                "set_speed",
+                "resize_viewport"
+            ],
+            "hwdec_modes": ["auto-safe", "off"],
+            "speed_range": {"min": MIN_SPEED, "max": MAX_SPEED},
+            "volume_max_percent": 100,
+            "supports_network": false,
+            "supports_fd": true,
+            "supports_surface": true,
+            "supports_track_select": false,
+            "supports_external_subtitle": false,
+            "supports_screenshot": false,
+            "supports_ab_loop": false
+        })
+    );
 }
 
 #[test]
