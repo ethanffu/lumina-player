@@ -27,28 +27,45 @@
  *
  * Sandbox directories (init options JSON):
  *   {"config_dir": "<Application Support>/LuminaPlayer",
- *    "data_dir":   "<Caches or Application Support>/LuminaPlayer"}
- *   camelCase aliases `configDir`/`dataDir` are also accepted. Swift must pass
- *   writable app-sandbox paths (for example FileManager.default.urls(for:
- *   .applicationSupportDirectory, in: .userDomainMask) and .cachesDirectory);
- *   do not pass the repo or process working directory. The bridge creates the
- *   directories, sets LUMINA_CONFIG_DIR/LUMINA_DATA_DIR for lumina-core,
- *   loads config.toml (defaults when absent) and opens library.db with an
- *   in-memory fallback if SQLite cannot open the file.
+ *    "data_dir":   "<Application Support>/LuminaPlayer/Data",
+ *    "cache_dir":  "<Caches>/LuminaPlayer",
+ *    "temp_dir":   "<tmp>/LuminaPlayer"}
+ *   camelCase aliases `configDir`/`dataDir`/`cacheDir`/`tempDir` are also
+ *   accepted. All four paths must be non-empty absolute paths; `cache_dir`
+ *   defaults to `<data_dir>/cache` and `temp_dir` to `<cache_dir>/tmp`.
+ *   Swift must pass writable app-sandbox paths (for example FileManager
+ *   .default.urls(for: .applicationSupportDirectory, in: .userDomainMask),
+ *   .cachesDirectory and FileManager.default.temporaryDirectory); do not pass
+ *   the repo or process working directory. The bridge creates the
+ *   directories, installs them via lumina_core::init_app_paths (no
+ *   LUMINA_CONFIG_DIR/LUMINA_DATA_DIR environment mutation; those variables
+ *   remain a lower-precedence fallback for non-FFI callers), loads config.toml
+ *   (defaults when absent) and opens library.db with an in-memory fallback if
+ *   SQLite cannot open the file.
  *
  * Responses:
  *   - init: {"ok":true,"bridgeVersion":"0.1.0","coreVersion":"0.1.0",
  *            "capabilities":{...}}
  *   - shutdown: {"ok":true}
  *   - capabilities: capability matrix JSON object (same shape as init's
- *            `capabilities`)
+ *            `capabilities`). Legacy snake_case flags are kept in place and
+ *            the generic core projection is exposed under
+ *            `playbackCapabilities` (`features`, `hwdec.modes`, `volume_min`,
+ *            `volume_max`, `speed_range`, `revision`).
  *   - snapshot: projected player/playlist snapshot JSON object
  *   - dispatch / poll_events / on_host_event: {"events":[...]}
  *   - poll_ops: JSON array of queued host ops
- *   - errors: {"error":"<prefix>: <detail>"} with stable prefixes
- *            `invalid_json:`, `invalid_action:`, `not_initialized:`,
- *            `already_initialized:`, `null_pointer:` and `internal:`;
- *            `core:`/`invalid_input:` may wrap lumina-core failures.
+ *   - errors: {"error":"<prefix>: <detail>", "errorCode":"<code>"} where the
+ *            legacy `error` string keeps stable prefixes `invalid_json:`,
+ *            `invalid_action:`, `not_initialized:`, `already_initialized:`,
+ *            `null_pointer:`, `core:` and `internal:`; `errorCode` is the
+ *            shared mobile snake_case code: `not_initialized`,
+ *            `already_initialized`, `invalid_input` (also for invalid_json /
+ *            invalid_action / null_pointer / CoreError::Config/Metadata/
+ *            InvalidInput), `unsupported_feature`, `backend`, `storage`, `io`
+ *            (CoreError::Io and directory I/O failures) or `internal`.
+ *            CoreError::Backend/Storage/Io are mapped through the wrapped
+ *            `core:` detail.
  */
 
 #ifndef LUMINA_IOS_BRIDGE_H
@@ -66,9 +83,14 @@ const char *lumina_ios_bridge_version(void);
 
 /*
  * Initialize the process-wide singleton.
- * `options_json` = {"config_dir":"...","data_dir":"..."}.
+ * `options_json` = {"config_dir":"...","data_dir":"...","cache_dir":"...",
+ * "temp_dir":"..."} (cache/temp optional with defaults under data_dir;
+ * camelCase aliases accepted; all paths must be absolute).
  * Returns the init response JSON on success, or an error JSON
- * (`invalid_json:`, `already_initialized:`, `null_pointer:`, `core:`).
+ * (`invalid_json:`, `already_initialized:`, `null_pointer:`, `core:`) with
+ * `errorCode`. Repeated init while initialized fails with
+ * `already_initialized:`; after shutdown, re-init works only with identical
+ * app paths (conflicting paths return `already_initialized:`).
  */
 char *lumina_ios_init(const char *options_json);
 
@@ -85,7 +107,12 @@ char *lumina_ios_snapshot(void);
 
 /*
  * Dispatch one high-level bridge action JSON (e.g.
- * {"action":"open_source","source":{"local_path":"/path/movie.mp4"}}).
+ * {"action":"open_source","source":{"local_path":"/path/movie.mp4"}},
+ * {"action":"set_audio_track","track_id":2},
+ * {"action":"set_subtitle_track","track_id":null},
+ * {"action":"play_playlist_index","index":0},
+ * {"action":"remove_playlist_item","index":0}, {"action":"clear_playlist"},
+ * {"action":"set_repeat_mode","mode":"repeat_all"}).
  * Returns {"events":[...]} or an error JSON.
  */
 char *lumina_ios_dispatch(const char *action_json);
@@ -98,13 +125,16 @@ char *lumina_ios_poll_events(void);
 
 /*
  * Drain queued AVFoundation host ops for Swift as a JSON array.
- * Each op is {"seq":N,"generation":G,"op":"...",...}.
+ * Each op is {"seq":N,"generation":G,"op":"...",...}; track selection ops
+ * are `set_audio_track` / `set_subtitle_track` with `track_id` (nullable).
  */
 char *lumina_ios_poll_ops(void);
 
 /*
  * Translate one Swift AVFoundation host event JSON
- * (e.g. {"generation":1,"type":"completed"}) into {"events":[...]}.
+ * (e.g. {"generation":1,"type":"completed"},
+ * {"generation":1,"type":"tracks","audio":[...],"subtitle":[...]})
+ * into {"events":[...]}.
  */
 char *lumina_ios_on_host_event(const char *event_json);
 

@@ -54,6 +54,103 @@ public enum MediaSource: Codable, Equatable, Sendable {
 public struct SpeedRange: Codable, Equatable, Sendable {
     public let min: Double
     public let max: Double
+
+    public init(min: Double, max: Double) {
+        self.min = min
+        self.max = max
+    }
+
+    public func contains(_ speed: Double) -> Bool {
+        speed.isFinite && speed >= min && speed <= max
+    }
+
+    /// Clamp a speed into the range using the same two-decimal rounding as
+    /// Rust `SpeedRange::clamp` / `clamp_speed`.
+    public func clamp(_ speed: Double) -> Double {
+        guard speed.isFinite else {
+            return Swift.min(Swift.max(1.0, min), max)
+        }
+        let clamped = Swift.min(Swift.max(speed, min), max)
+        return (clamped * 100.0).rounded() / 100.0
+    }
+}
+
+/// Hardware-decoding modes declared by the generic `PlaybackCapabilities`.
+public struct PlaybackHwDecCapabilities: Codable, Equatable, Sendable {
+    public let modes: [String]
+}
+
+/// Generic core capability projection mirroring
+/// `lumina_core::backend::PlaybackCapabilities` serde JSON.
+///
+/// Exposed by the bridge under `playbackCapabilities` alongside the legacy
+/// iOS capability flags. UI controls consult `supportsFeature(_:)`,
+/// `clampVolume(_:)` and `clampSpeed(_:)` instead of hardcoding platform
+/// limits.
+public struct PlaybackCapabilities: Codable, Equatable, Sendable {
+    public let features: [String]
+    public let hwdec: PlaybackHwDecCapabilities
+    public let volumeMin: Double
+    public let volumeMax: Double
+    public let speedRange: SpeedRange
+    public let revision: Int
+
+    private enum CodingKeys: String, CodingKey {
+        case features
+        case hwdec
+        case volumeMin = "volume_min"
+        case volumeMax = "volume_max"
+        case speedRange = "speed_range"
+        case revision
+    }
+
+    /// True when the backend declares the generic feature identifier
+    /// (for example `audio_track_selection`, `local_path_source`).
+    public func supportsFeature(_ feature: String) -> Bool {
+        features.contains(feature)
+    }
+
+    public var supportsVolumeBoost: Bool {
+        supportsFeature("volume_boost")
+    }
+
+    public var supportsLocalPathSource: Bool {
+        supportsFeature("local_path_source")
+    }
+
+    public var supportsNetworkUriSource: Bool {
+        supportsFeature("network_uri_source")
+    }
+
+    public var supportsAudioTrackSelection: Bool {
+        supportsFeature("audio_track_selection")
+    }
+
+    public var supportsSubtitleTrackSelection: Bool {
+        supportsFeature("subtitle_track_selection")
+    }
+
+    public var supportsTrackSelection: Bool {
+        supportsAudioTrackSelection || supportsSubtitleTrackSelection
+    }
+
+    /// Clamp a volume percentage into the backend's inclusive volume range.
+    public func clampVolume(_ volume: Double) -> Double {
+        guard volume.isFinite else {
+            return Swift.min(Swift.max(100.0, volumeMin), volumeMax)
+        }
+        return Swift.min(Swift.max(volume, volumeMin), volumeMax)
+    }
+
+    /// Clamp a playback speed into the backend's inclusive speed range.
+    public func clampSpeed(_ speed: Double) -> Double {
+        speedRange.clamp(speed)
+    }
+
+    /// True when the backend advertises the requested hwdec mode string.
+    public func acceptsHwdecMode(_ mode: String) -> Bool {
+        hwdec.modes.contains(mode)
+    }
 }
 
 /// Static capability matrix returned by `lumina_ios_capabilities` and the
@@ -104,6 +201,9 @@ public struct BridgeCapabilities: Codable, Equatable, Sendable {
     public let supportsEmbeddedSubtitleExtraction: Bool
     public let supportsStats: Bool
     public let supportsHwdecControl: Bool
+    /// Generic core capability projection; optional so legacy bridge JSON
+    /// without the field still decodes.
+    public let playbackCapabilities: PlaybackCapabilities?
 
     private enum CodingKeys: String, CodingKey {
         case apiVersion = "api_version"
@@ -151,6 +251,7 @@ public struct BridgeCapabilities: Codable, Equatable, Sendable {
         case supportsEmbeddedSubtitleExtraction = "supports_embedded_subtitle_extraction"
         case supportsStats = "supports_stats"
         case supportsHwdecControl = "supports_hwdec_control"
+        case playbackCapabilities
     }
 }
 
@@ -250,6 +351,7 @@ public struct BridgeSnapshot: Codable, Equatable, Sendable {
     public let currentChapter: Int?
     public let hwdecRequested: String
     public let hwdecInUse: String?
+    public let lastError: String?
     public let viewport: BridgeViewport
     public let playlist: BridgePlaylist
 
@@ -273,6 +375,7 @@ public struct BridgeSnapshot: Codable, Equatable, Sendable {
         case currentChapter = "current_chapter"
         case hwdecRequested = "hwdec_requested"
         case hwdecInUse = "hwdec_in_use"
+        case lastError = "last_error"
         case viewport
         case playlist
     }
@@ -312,8 +415,15 @@ public enum BridgeAction: Equatable, Sendable {
     case setVolume(volume: Double)
     case setMuted(muted: Bool)
     case setSpeed(speed: Double)
+    case setAudioTrack(trackId: Int64?)
+    case setSubtitleTrack(trackId: Int64?)
+    case addExternalSubtitle(path: String)
     case nextTrack
     case previousTrack
+    case playPlaylistIndex(index: Int)
+    case removePlaylistItem(index: Int)
+    case clearPlaylist
+    case setRepeatMode(mode: String)
     case setHwdec(mode: String)
     case setAbLoop(a: Double?, b: Double?)
 
@@ -326,6 +436,9 @@ public enum BridgeAction: Equatable, Sendable {
         case volume
         case muted
         case speed
+        case trackId = "track_id"
+        case path
+        case index
         case mode
         case a
         case b
@@ -361,10 +474,24 @@ extension BridgeAction: Codable {
             self = .setMuted(muted: try container.decode(Bool.self, forKey: .muted))
         case "set_speed":
             self = .setSpeed(speed: try container.decode(Double.self, forKey: .speed))
+        case "set_audio_track":
+            self = .setAudioTrack(trackId: try container.decodeIfPresent(Int64.self, forKey: .trackId))
+        case "set_subtitle_track":
+            self = .setSubtitleTrack(trackId: try container.decodeIfPresent(Int64.self, forKey: .trackId))
+        case "add_external_subtitle":
+            self = .addExternalSubtitle(path: try container.decode(String.self, forKey: .path))
         case "next_track":
             self = .nextTrack
         case "previous_track":
             self = .previousTrack
+        case "play_playlist_index":
+            self = .playPlaylistIndex(index: try container.decode(Int.self, forKey: .index))
+        case "remove_playlist_item":
+            self = .removePlaylistItem(index: try container.decode(Int.self, forKey: .index))
+        case "clear_playlist":
+            self = .clearPlaylist
+        case "set_repeat_mode":
+            self = .setRepeatMode(mode: try container.decode(String.self, forKey: .mode))
         case "set_hwdec":
             self = .setHwdec(mode: try container.decode(String.self, forKey: .mode))
         case "set_ab_loop":
@@ -416,10 +543,30 @@ extension BridgeAction: Codable {
         case .setSpeed(let speed):
             try container.encode("set_speed", forKey: .action)
             try container.encode(speed, forKey: .speed)
+        case .setAudioTrack(let trackId):
+            try container.encode("set_audio_track", forKey: .action)
+            try container.encodeIfPresent(trackId, forKey: .trackId)
+        case .setSubtitleTrack(let trackId):
+            try container.encode("set_subtitle_track", forKey: .action)
+            try container.encodeIfPresent(trackId, forKey: .trackId)
+        case .addExternalSubtitle(let path):
+            try container.encode("add_external_subtitle", forKey: .action)
+            try container.encode(path, forKey: .path)
         case .nextTrack:
             try container.encode("next_track", forKey: .action)
         case .previousTrack:
             try container.encode("previous_track", forKey: .action)
+        case .playPlaylistIndex(let index):
+            try container.encode("play_playlist_index", forKey: .action)
+            try container.encode(index, forKey: .index)
+        case .removePlaylistItem(let index):
+            try container.encode("remove_playlist_item", forKey: .action)
+            try container.encode(index, forKey: .index)
+        case .clearPlaylist:
+            try container.encode("clear_playlist", forKey: .action)
+        case .setRepeatMode(let mode):
+            try container.encode("set_repeat_mode", forKey: .action)
+            try container.encode(mode, forKey: .mode)
         case .setHwdec(let mode):
             try container.encode("set_hwdec", forKey: .action)
             try container.encode(mode, forKey: .mode)
@@ -442,6 +589,8 @@ public enum BridgeOpKind: Equatable, Sendable {
     case setVolume(volumePercent: Double)
     case setMute(muted: Bool)
     case setSpeed(speed: Double)
+    case setAudioTrack(trackId: Int64?)
+    case setSubtitleTrack(trackId: Int64?)
     case setViewport(width: Int, height: Int)
     case setAbLoop(a: Double?, b: Double?)
     case seekChapter(index: Int)
@@ -460,6 +609,8 @@ public enum BridgeOpKind: Equatable, Sendable {
         case .setVolume: return "set_volume"
         case .setMute: return "set_mute"
         case .setSpeed: return "set_speed"
+        case .setAudioTrack: return "set_audio_track"
+        case .setSubtitleTrack: return "set_subtitle_track"
         case .setViewport: return "set_viewport"
         case .setAbLoop: return "set_ab_loop"
         case .seekChapter: return "seek_chapter"
@@ -493,6 +644,7 @@ public struct BridgeOp: Codable, Equatable, Sendable {
         case volumePercent = "volume_percent"
         case muted
         case speed
+        case trackId = "track_id"
         case width
         case height
         case a
@@ -529,6 +681,10 @@ public struct BridgeOp: Codable, Equatable, Sendable {
             kind = .setMute(muted: try container.decode(Bool.self, forKey: .muted))
         case "set_speed":
             kind = .setSpeed(speed: try container.decode(Double.self, forKey: .speed))
+        case "set_audio_track":
+            kind = .setAudioTrack(trackId: try container.decodeIfPresent(Int64.self, forKey: .trackId))
+        case "set_subtitle_track":
+            kind = .setSubtitleTrack(trackId: try container.decodeIfPresent(Int64.self, forKey: .trackId))
         case "set_viewport":
             kind = .setViewport(
                 width: try container.decode(Int.self, forKey: .width),
@@ -574,6 +730,10 @@ public struct BridgeOp: Codable, Equatable, Sendable {
             try container.encode(muted, forKey: .muted)
         case .setSpeed(let speed):
             try container.encode(speed, forKey: .speed)
+        case .setAudioTrack(let trackId):
+            try container.encodeIfPresent(trackId, forKey: .trackId)
+        case .setSubtitleTrack(let trackId):
+            try container.encodeIfPresent(trackId, forKey: .trackId)
         case .setViewport(let width, let height):
             try container.encode(width, forKey: .width)
             try container.encode(height, forKey: .height)

@@ -6,7 +6,7 @@ use lumina_backend_ios::{
 };
 use lumina_core::{
     Config, ControllerEvent, HwDecMode, LibraryDb, MediaSource, OsdMessage, PlaybackBackend,
-    PlaybackController, PlaybackStatus,
+    PlaybackController, PlaybackStatus, RepeatMode,
 };
 use serde_json::json;
 
@@ -67,10 +67,42 @@ fn bridge_action_json_shapes_and_error_prefixes() {
             r#"{"action":"set_speed","speed":1.25}"#,
             BridgeAction::SetSpeed { speed: 1.25 },
         ),
+        (
+            r#"{"action":"set_audio_track","track_id":2}"#,
+            BridgeAction::SetAudioTrack { track_id: Some(2) },
+        ),
+        (
+            r#"{"action":"set_subtitle_track","track_id":null}"#,
+            BridgeAction::SetSubtitleTrack { track_id: None },
+        ),
+        (
+            r#"{"action":"add_external_subtitle","path":"/sandbox/subs.srt"}"#,
+            BridgeAction::AddExternalSubtitle {
+                path: "/sandbox/subs.srt".into(),
+            },
+        ),
         (r#"{"action":"next_track"}"#, BridgeAction::NextTrack),
         (
             r#"{"action":"previous_track"}"#,
             BridgeAction::PreviousTrack,
+        ),
+        (
+            r#"{"action":"play_playlist_index","index":2}"#,
+            BridgeAction::PlayPlaylistIndex { index: 2 },
+        ),
+        (
+            r#"{"action":"remove_playlist_item","index":1}"#,
+            BridgeAction::RemovePlaylistItem { index: 1 },
+        ),
+        (
+            r#"{"action":"clear_playlist"}"#,
+            BridgeAction::ClearPlaylist,
+        ),
+        (
+            r#"{"action":"set_repeat_mode","mode":"repeat_all"}"#,
+            BridgeAction::SetRepeatMode {
+                mode: RepeatMode::RepeatAll,
+            },
         ),
         (
             r#"{"action":"set_hwdec","mode":"auto-safe"}"#,
@@ -95,6 +127,17 @@ fn bridge_action_json_shapes_and_error_prefixes() {
     for (json, expected) in cases {
         assert_eq!(parse_bridge_action(json).unwrap(), expected, "{json}");
     }
+
+    // Omitted optional track_id decodes as None (Swift omits nil via
+    // encodeIfPresent for set_subtitle_track / set_audio_track).
+    assert_eq!(
+        parse_bridge_action(r#"{"action":"set_subtitle_track"}"#).unwrap(),
+        BridgeAction::SetSubtitleTrack { track_id: None }
+    );
+    assert_eq!(
+        parse_bridge_action(r#"{"action":"set_audio_track"}"#).unwrap(),
+        BridgeAction::SetAudioTrack { track_id: None }
+    );
 
     let invalid_json = parse_bridge_action("{not json").unwrap_err();
     assert!(invalid_json.starts_with("invalid_json:"), "{invalid_json}");
@@ -285,6 +328,7 @@ fn execute_action_and_snapshot_projection_cover_core_state() {
     assert!(value["current_chapter"].is_null());
     assert_eq!(value["hwdec_requested"], "auto-safe");
     assert!(value["hwdec_in_use"].is_null());
+    assert!(value["last_error"].is_null());
     assert_eq!(value["viewport"], json!({"width": 1280, "height": 720}));
     assert_eq!(value["playlist"]["cursor"], 0);
     assert_eq!(value["playlist"]["repeat"], "off");
@@ -354,4 +398,54 @@ fn execute_action_and_snapshot_projection_cover_core_state() {
             b: Some(5.0)
         }
     )));
+}
+
+#[test]
+fn playlist_and_repeat_actions_drive_controller_state() {
+    let backend = Arc::new(IosBackend::new());
+    let mut controller = controller(&backend);
+    let _ = execute_action(
+        &mut controller,
+        BridgeAction::OpenSources {
+            sources: vec![
+                MediaSource::Uri("file:///sandbox/a.mp4".into()),
+                MediaSource::Uri("file:///sandbox/b.mp4".into()),
+            ],
+        },
+    );
+    backend.drain_ops();
+    assert_eq!(controller.playlist().len(), 2);
+    assert_eq!(controller.playlist().current_index(), Some(0));
+
+    let events = execute_action(
+        &mut controller,
+        BridgeAction::SetRepeatMode {
+            mode: RepeatMode::RepeatAll,
+        },
+    );
+    assert!(events.iter().any(|event| matches!(
+        event,
+        ControllerEvent::Osd(OsdMessage::PlaybackMode(RepeatMode::RepeatAll))
+    )));
+    assert_eq!(controller.playlist().repeat_mode(), RepeatMode::RepeatAll);
+
+    let _ = execute_action(
+        &mut controller,
+        BridgeAction::PlayPlaylistIndex { index: 1 },
+    );
+    let ops = backend.drain_ops();
+    assert!(ops.iter().any(|op| matches!(
+        op.op,
+        IosOpKind::Load { source: MediaSource::Uri(ref uri), .. } if uri.ends_with("b.mp4")
+    )));
+
+    let _ = execute_action(
+        &mut controller,
+        BridgeAction::RemovePlaylistItem { index: 1 },
+    );
+    assert_eq!(controller.playlist().len(), 1);
+
+    let _ = execute_action(&mut controller, BridgeAction::ClearPlaylist);
+    assert!(controller.playlist().is_empty());
+    assert_eq!(controller.snapshot().source, None);
 }

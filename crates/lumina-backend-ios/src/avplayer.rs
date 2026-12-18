@@ -7,7 +7,9 @@
 
 use std::path::PathBuf;
 
-use lumina_core::backend::{MAX_SPEED, MIN_SPEED};
+use lumina_core::backend::{
+    BackendFeature, HwDecCapabilities, MAX_SPEED, MIN_SPEED, PlaybackCapabilities,
+};
 use lumina_core::{
     ChapterInfo, MediaSource, ScreenshotMode, TrackInfo, VideoAdjustments, VideoTransform,
 };
@@ -37,6 +39,8 @@ pub enum CommandKind {
     SetVolume,
     SetMute,
     SetSpeed,
+    SetAudioTrack,
+    SetSubtitleTrack,
     ResizeViewport,
     SetHwDecMode,
     SetAbLoop,
@@ -109,14 +113,18 @@ pub struct IosCapabilities {
     pub supports_embedded_subtitle_extraction: bool,
     pub supports_stats: bool,
     pub supports_hwdec_control: bool,
+    /// Generic core capability projection (`lumina_core::PlaybackCapabilities`)
+    /// exposed alongside the legacy flags for backward compatibility.
+    #[serde(rename = "playbackCapabilities")]
+    pub playback_capabilities: PlaybackCapabilities,
 }
 
 impl IosCapabilities {
     /// Conservative iOS v1 contract capabilities derived from the AVFoundation
     /// feasibility survey (runtime behavior remains UNVERIFIED until device /
-    /// simulator validation in C3/C4).
+    /// simulator validation).
     pub fn ios_v1() -> Self {
-        Self {
+        let mut capabilities = Self {
             api_version: IOS_API_VERSION,
             supported_commands: vec![
                 CommandKind::Load,
@@ -129,6 +137,8 @@ impl IosCapabilities {
                 CommandKind::SetVolume,
                 CommandKind::SetMute,
                 CommandKind::SetSpeed,
+                CommandKind::SetAudioTrack,
+                CommandKind::SetSubtitleTrack,
                 CommandKind::ResizeViewport,
                 CommandKind::SetHwDecMode,
                 CommandKind::SetAbLoop,
@@ -155,8 +165,8 @@ impl IosCapabilities {
             supports_surface: true,
             supports_background_audio: true,
             supports_picture_in_picture: true,
-            // Embedded track selection is planned for C4 (AVMediaSelectionGroup).
-            supports_track_select: false,
+            // Embedded audio/subtitle selection via AVMediaSelectionGroup.
+            supports_track_select: true,
             supports_external_subtitle: true,
             supports_ass_styling: false,
             supports_dual_subtitles: false,
@@ -191,6 +201,88 @@ impl IosCapabilities {
             // AVFoundation chooses decoding automatically; VideoToolbox mode is
             // accepted as an advisory alias only.
             supports_hwdec_control: false,
+            // Populated below from the legacy flags so both capability views
+            // always agree.
+            playback_capabilities: PlaybackCapabilities::default(),
+        };
+        capabilities.playback_capabilities = capabilities.shared_playback_capabilities();
+        capabilities
+    }
+
+    /// Project this platform contract onto the shared core capability DTO.
+    ///
+    /// The feature list is derived from the legacy platform flags in the
+    /// canonical [`BackendFeature::ALL`] order so the two capability views can
+    /// never contradict each other. Only features honestly supported by the
+    /// iOS AVFoundation contract are advertised; desktop/libmpv features stay
+    /// absent.
+    pub fn shared_playback_capabilities(&self) -> PlaybackCapabilities {
+        let features = BackendFeature::ALL
+            .into_iter()
+            .filter(|feature| self.supports_backend_feature(*feature))
+            .collect();
+        let hwdec = HwDecCapabilities {
+            modes: self
+                .hwdec_modes
+                .iter()
+                .filter_map(|mode| mode.parse().ok())
+                .collect(),
+        };
+        PlaybackCapabilities {
+            features,
+            hwdec,
+            volume_min: 0.0,
+            volume_max: f64::from(self.volume_max_percent),
+            speed_range: lumina_core::SpeedRange {
+                min: self.speed_range.min,
+                max: self.speed_range.max,
+            },
+            revision: 0,
+        }
+    }
+
+    fn supports_backend_feature(&self, feature: BackendFeature) -> bool {
+        match feature {
+            BackendFeature::FileDescriptorSource => self.supports_fd,
+            BackendFeature::NetworkUriSource => self.supports_network,
+            BackendFeature::LocalPathSource => self.supports_local_playback,
+            BackendFeature::VolumeBoost => self.volume_max_percent > 100,
+            BackendFeature::AudioTrackSelection | BackendFeature::SubtitleTrackSelection => {
+                self.supports_track_select
+            }
+            BackendFeature::SecondarySubtitle => self.supports_dual_subtitles,
+            BackendFeature::ExternalSubtitles => self.supports_external_subtitle,
+            BackendFeature::SubtitleDelay => self.supports_subtitle_delay,
+            BackendFeature::SubtitleStyle => self.supports_subtitle_style,
+            BackendFeature::Chapters => self.supports_chapters,
+            BackendFeature::AbLoop => self.supports_ab_loop,
+            BackendFeature::Screenshot => self.supports_screenshot,
+            BackendFeature::FrameStep => self.supports_frame_step,
+            BackendFeature::VideoTransform => self.supports_video_transform,
+            BackendFeature::VideoCrop => self.supports_video_crop,
+            BackendFeature::VideoAdjustments => self.supports_video_adjustments,
+            BackendFeature::Deinterlace => self.supports_deinterlace,
+            BackendFeature::ToneMapping => self.supports_tone_mapping_modes,
+            BackendFeature::Deband => self.supports_deband,
+            BackendFeature::Interpolation => self.supports_interpolation,
+            BackendFeature::GlslShaders => self.supports_glsl_shaders,
+            BackendFeature::AudioDelay => self.supports_audio_delay,
+            BackendFeature::AudioEqualizer => self.supports_audio_eq,
+            BackendFeature::AudioDevices => self.supports_audio_devices,
+            BackendFeature::AudioNormalization => self.supports_audio_normalization,
+            BackendFeature::ReplayGain => self.supports_replaygain,
+            BackendFeature::GaplessAudio => self.supports_gapless,
+            BackendFeature::AudioChannelMix => self.supports_channel_mix,
+            BackendFeature::Visualizer => self.supports_visualizer,
+            BackendFeature::NetworkConfig => self.supports_network_config,
+            BackendFeature::Stats => self.supports_stats,
+            BackendFeature::SubtitleVisibility
+            | BackendFeature::SubtitleCodepage
+            | BackendFeature::SubtitleCueSeek
+            | BackendFeature::PreferredLanguages
+            | BackendFeature::CrossfadeGain
+            | BackendFeature::LiveMetadata
+            | BackendFeature::ActiveSubtitleCue => false,
         }
     }
 }
@@ -243,6 +335,12 @@ pub enum IosOpKind {
     },
     SetSpeed {
         speed: f64,
+    },
+    SetAudioTrack {
+        track_id: Option<i64>,
+    },
+    SetSubtitleTrack {
+        track_id: Option<i64>,
     },
     SetViewport {
         width: u32,

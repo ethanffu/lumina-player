@@ -6,7 +6,7 @@
   Version/build numbers are driven by the Xcode build settings
   MARKETING_VERSION = 0.1.0 (matches [workspace.package] version) and
   CURRENT_PROJECT_VERSION = 1. CFBundleDocumentTypes and any ATS exceptions are
-  intentionally omitted in P0; they are planned for C4/C5.
+  intentionally omitted in P1; they are planned for C4/C5.
 -->
 <plist version="1.0">
 <dict>

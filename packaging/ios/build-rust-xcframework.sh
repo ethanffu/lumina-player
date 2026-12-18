@@ -17,9 +17,8 @@ BRIDGE_MANIFEST="$ROOT/crates/lumina-ios-bridge/Cargo.toml"
 HEADERS="$ROOT/crates/lumina-ios-bridge/include"
 OUTPUT="$ROOT/ios/Frameworks/LuminaIOSBridge.xcframework"
 
-# Keep build artifacts under the repo target directory even while the crate is
-# a standalone workspace; after Compass adds root workspace membership the same
-# path is used by the root workspace build.
+# Both iOS crates are root workspace members (Compass PR #86); keep build
+# artifacts under the repo target directory shared with the root workspace.
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 
 DEVICE_TARGET="aarch64-apple-ios"
@@ -30,7 +29,8 @@ usage() {
     cat <<'EOF'
 Usage: packaging/ios/build-rust-xcframework.sh [--help]
 
-Builds crates/lumina-ios-bridge as a release static library for:
+Builds workspace member lumina-ios-bridge (--locked) as a release static
+library for:
   - aarch64-apple-ios      (device slice)
   - aarch64-apple-ios-sim  (Apple Silicon simulator slice)
 and, when the x86_64-apple-ios target and `lipo` are available, optionally lips
@@ -88,9 +88,11 @@ require_target "$SIM_TARGET"
 
 build_staticlib() {
     local target="$1"
-    echo "==> cargo build --release --lib --target $target"
+    echo "==> cargo build --locked -p lumina-ios-bridge --lib --release --target $target"
     cargo build \
-        --manifest-path "$BRIDGE_MANIFEST" \
+        --manifest-path "$ROOT/Cargo.toml" \
+        --locked \
+        -p lumina-ios-bridge \
         --release \
         --lib \
         --target "$target"

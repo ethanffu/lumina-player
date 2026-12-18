@@ -6,10 +6,13 @@
 //!
 //! Every string-returning entry point returns a heap-allocated UTF-8 JSON
 //! string owned by the caller and released with [`lumina_ios_free_string`].
-//! Responses use `{"ok": ...}` or `{"error": "..."}` envelopes with stable
-//! error prefixes (`invalid_json:`, `invalid_action:`, `not_initialized:`,
-//! `already_initialized:`, `null_pointer:`). All entry points catch panics and
-//! never unwind across the FFI boundary.
+//! Responses use `{"ok": ...}` or `{"error": "...", "errorCode": "..."}`
+//! envelopes with stable error prefixes (`invalid_json:`, `invalid_action:`,
+//! `not_initialized:`, `already_initialized:`, `null_pointer:`, `core:`) and a
+//! machine-readable `errorCode` using the shared mobile snake_case codes
+//! (`not_initialized`, `already_initialized`, `invalid_input`,
+//! `unsupported_feature`, `backend`, `storage`, `io`, `internal`, `closed`).
+//! All entry points catch panics and never unwind across the FFI boundary.
 //!
 //! All calls share one process-wide singleton guarded by a `Mutex`; the v1
 //! Swift host calls them on the main thread.
@@ -24,8 +27,10 @@ use lumina_backend_ios::{
     BridgeEvent, BridgeEventsResponse, BridgeSnapshot, IosBackend, IosCapabilities, execute_action,
     parse_bridge_action, parse_ios_event,
 };
-use lumina_core::config::{CONFIG_FILE_NAME, DATABASE_FILE_NAME, ENV_CONFIG_DIR, ENV_DATA_DIR};
-use lumina_core::{Config, LibraryDb, PlaybackBackend, PlaybackController, PlaybackEvent};
+use lumina_core::config::{AppPaths, CONFIG_FILE_NAME, DATABASE_FILE_NAME};
+use lumina_core::{
+    Config, CoreError, LibraryDb, PlaybackBackend, PlaybackController, PlaybackEvent,
+};
 use serde::{Deserialize, Serialize};
 
 const BRIDGE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -40,6 +45,10 @@ struct InitOptions {
     config_dir: String,
     #[serde(alias = "dataDir")]
     data_dir: String,
+    #[serde(default, alias = "cacheDir")]
+    cache_dir: Option<String>,
+    #[serde(default, alias = "tempDir")]
+    temp_dir: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -94,13 +103,48 @@ fn ok_json() -> String {
     serialize_or_error(&OkResponse { ok: true })
 }
 
+fn error_code_for_message(message: &str) -> &'static str {
+    let (prefix, detail) = message.split_once(':').unwrap_or(("", message));
+    match prefix.trim() {
+        "not_initialized" => "not_initialized",
+        "already_initialized" => "already_initialized",
+        "invalid_json" | "invalid_action" | "null_pointer" => "invalid_input",
+        "unsupported_feature" => "unsupported_feature",
+        "backend" => "backend",
+        "storage" => "storage",
+        "io" => "io",
+        "internal" => "internal",
+        "closed" => "closed",
+        "core" => {
+            let detail = detail.trim();
+            if detail.starts_with("playback backend error") {
+                "backend"
+            } else if detail.starts_with("storage error") {
+                "storage"
+            } else if detail.starts_with("i/o error") {
+                "io"
+            } else if detail.starts_with("unsupported backend feature") {
+                "unsupported_feature"
+            } else {
+                "invalid_input"
+            }
+        }
+        _ => "internal",
+    }
+}
+
 fn error_json(message: impl Into<String>) -> String {
     #[derive(Serialize)]
     struct ErrorResponse {
         error: String,
+        #[serde(rename = "errorCode")]
+        error_code: &'static str,
     }
+    let message = message.into();
+    let error_code = error_code_for_message(&message);
     serialize_or_error(&ErrorResponse {
-        error: message.into(),
+        error: message,
+        error_code,
     })
 }
 
@@ -108,7 +152,7 @@ fn serialize_or_error<T: Serialize>(value: &T) -> String {
     match serde_json::to_string(value) {
         Ok(json) => json,
         Err(err) => format!(
-            "{{\"error\":\"internal: failed to serialize response: {}\"}}",
+            "{{\"error\":\"internal: failed to serialize response: {}\",\"errorCode\":\"internal\"}}",
             escape_json_error(&err.to_string())
         ),
     }
@@ -171,7 +215,9 @@ fn read_c_string_arg(ptr: *const c_char, name: &str) -> Result<String, String> {
 fn into_c_string(json: String) -> *mut c_char {
     match CString::new(json) {
         Ok(cstr) => cstr.into_raw(),
-        Err(_) => match CString::new("{\"error\":\"internal: response contained NUL byte\"}") {
+        Err(_) => match CString::new(
+            "{\"error\":\"internal: response contained NUL byte\",\"errorCode\":\"internal\"}",
+        ) {
             Ok(cstr) => cstr.into_raw(),
             Err(_) => std::ptr::null_mut(),
         },
@@ -191,17 +237,43 @@ fn init_response() -> InitResponse {
     }
 }
 
+fn validate_abs_path(label: &str, value: &str) -> Result<PathBuf, String> {
+    if value.trim().is_empty() {
+        return Err(format!(
+            "invalid_json: init options {label} must be a non-empty absolute path"
+        ));
+    }
+    let path = PathBuf::from(value);
+    if !path.is_absolute() {
+        return Err(format!(
+            "invalid_json: init options {label} must be an absolute path: {value}"
+        ));
+    }
+    Ok(path)
+}
+
+fn create_dir(path: &PathBuf, label: &str) -> Result<(), String> {
+    std::fs::create_dir_all(path).map_err(|err| {
+        format!(
+            "core: i/o error: failed to create {label} directory {}: {err}",
+            path.display()
+        )
+    })
+}
+
 fn init_inner(options_json: &str) -> Result<String, String> {
     let options: InitOptions = serde_json::from_str(options_json)
         .map_err(|err| format!("invalid_json: failed to parse init options JSON: {err}"))?;
-    if options.data_dir.trim().is_empty() || options.config_dir.trim().is_empty() {
-        return Err(
-            "invalid_json: init options data_dir and config_dir must be non-empty strings"
-                .to_string(),
-        );
-    }
-    let data_dir = PathBuf::from(options.data_dir);
-    let config_dir = PathBuf::from(options.config_dir);
+    let config_dir = validate_abs_path("config_dir", &options.config_dir)?;
+    let data_dir = validate_abs_path("data_dir", &options.data_dir)?;
+    let cache_dir = match options.cache_dir.as_deref() {
+        Some(value) => validate_abs_path("cache_dir", value)?,
+        None => data_dir.join("cache"),
+    };
+    let temp_dir = match options.temp_dir.as_deref() {
+        Some(value) => validate_abs_path("temp_dir", value)?,
+        None => cache_dir.join("tmp"),
+    };
 
     let mut guard = lock_state();
     if guard.is_some() {
@@ -211,26 +283,26 @@ fn init_inner(options_json: &str) -> Result<String, String> {
         );
     }
 
-    std::fs::create_dir_all(&data_dir).map_err(|err| {
-        format!(
-            "core: failed to create data directory {}: {err}",
-            data_dir.display()
-        )
-    })?;
-    std::fs::create_dir_all(&config_dir).map_err(|err| {
-        format!(
-            "core: failed to create config directory {}: {err}",
-            config_dir.display()
-        )
-    })?;
+    create_dir(&config_dir, "config")?;
+    create_dir(&data_dir, "data")?;
+    create_dir(&cache_dir, "cache")?;
+    create_dir(&temp_dir, "temp")?;
 
-    // SAFETY: initialization runs once under the state mutex before any
-    // playback/FFI worker uses the environment. The Swift shell must pass its
-    // app sandbox Application Support / Caches directories.
-    unsafe {
-        std::env::set_var(ENV_CONFIG_DIR, &config_dir);
-        std::env::set_var(ENV_DATA_DIR, &data_dir);
-    }
+    // Install explicit app paths in lumina-core (T3 `init_app_paths`) instead
+    // of mutating process environment variables. Injected paths take
+    // precedence over LUMINA_CONFIG_DIR/LUMINA_DATA_DIR fallback variables.
+    lumina_core::init_app_paths(AppPaths::new(
+        &config_dir,
+        &data_dir,
+        &cache_dir,
+        &temp_dir,
+    ))
+    .map_err(|err| match err {
+        CoreError::Config(detail) => format!(
+            "already_initialized: app paths are already initialized with different directories: {detail}"
+        ),
+        other => format!("core: {other}"),
+    })?;
 
     let config_path = config_dir.join(CONFIG_FILE_NAME);
     let config = Config::load_from(&config_path).map_err(|err| format!("core: {err}"))?;
@@ -273,10 +345,13 @@ pub extern "C" fn lumina_ios_bridge_version() -> *const c_char {
 
 /// Initialize the process-wide bridge singleton with app sandbox directories.
 ///
-/// `options_json` is `{"config_dir": "...", "data_dir": "..."}` (camelCase
-/// `configDir`/`dataDir` aliases are also accepted). Sets
-/// `LUMINA_CONFIG_DIR`/`LUMINA_DATA_DIR`, loads `config.toml` (defaults when
-/// absent) and opens `library.db` with an in-memory fallback.
+/// `options_json` is
+/// `{"config_dir": "...", "data_dir": "...", "cache_dir": "...", "temp_dir": "..."}`
+/// (camelCase `configDir`/`dataDir`/`cacheDir`/`tempDir` aliases are also
+/// accepted). All four paths must be absolute; `cache_dir` defaults to
+/// `data_dir/cache` and `temp_dir` to `cache_dir/tmp`. Installs the paths via
+/// `lumina_core::init_app_paths`, loads `config.toml` (defaults when absent)
+/// and opens `library.db` with an in-memory fallback.
 #[unsafe(no_mangle)]
 pub extern "C" fn lumina_ios_init(options_json: *const c_char) -> *mut c_char {
     let json = guard(|| {
@@ -434,8 +509,28 @@ mod tests {
     #[test]
     fn error_json_escapes_control_characters() {
         assert_eq!(
-            error_json("bad \"quote\"\nnext"),
-            r#"{"error":"bad \"quote\"\nnext"}"#
+            error_json("invalid_json: bad \"quote\"\nnext"),
+            r#"{"error":"invalid_json: bad \"quote\"\nnext","errorCode":"invalid_input"}"#
         );
+        assert_eq!(
+            error_code_for_message("not_initialized: x"),
+            "not_initialized"
+        );
+        assert_eq!(
+            error_code_for_message("already_initialized: x"),
+            "already_initialized"
+        );
+        assert_eq!(error_code_for_message("invalid_action: x"), "invalid_input");
+        assert_eq!(error_code_for_message("null_pointer: x"), "invalid_input");
+        assert_eq!(
+            error_code_for_message("core: storage error: disk"),
+            "storage"
+        );
+        assert_eq!(
+            error_code_for_message("core: playback backend error: x"),
+            "backend"
+        );
+        assert_eq!(error_code_for_message("core: i/o error: x"), "io");
+        assert_eq!(error_code_for_message("internal: panic"), "internal");
     }
 }

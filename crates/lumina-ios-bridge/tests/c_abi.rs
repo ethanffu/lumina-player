@@ -1,5 +1,5 @@
 use std::ffi::{CStr, CString};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use lumina_ios_bridge::{
     lumina_ios_bridge_version, lumina_ios_capabilities, lumina_ios_dispatch,
@@ -40,14 +40,36 @@ fn call_with_arg(
     unsafe { take_json(function(input.as_ptr())) }
 }
 
+fn fresh_temp() -> &'static tempfile::TempDir {
+    // lumina-core's AppPaths injection is process-wide (OnceLock), so every
+    // successful init in this test binary shares the same four directories;
+    // clean their contents before each test to keep tests independent.
+    static ROOT: OnceLock<tempfile::TempDir> = OnceLock::new();
+    let root = ROOT.get_or_init(|| tempfile::tempdir().expect("shared tempdir"));
+    if let Ok(entries) = std::fs::read_dir(root.path()) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                let _ = std::fs::remove_dir_all(&path);
+            } else {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+    root
+}
+
+fn init_options(temp: &tempfile::TempDir) -> Value {
+    json!({
+        "config_dir": temp.path().join("config"),
+        "data_dir": temp.path().join("data"),
+        "cache_dir": temp.path().join("cache"),
+        "temp_dir": temp.path().join("tmp"),
+    })
+}
+
 fn init(temp: &tempfile::TempDir) -> Value {
-    let config_dir = temp.path().join("config");
-    let data_dir = temp.path().join("data");
-    let options = json!({
-        "config_dir": config_dir,
-        "data_dir": data_dir,
-    });
-    call_with_arg(lumina_ios_init, &options.to_string())
+    call_with_arg(lumina_ios_init, &init_options(temp).to_string())
 }
 
 fn reset() {
@@ -72,10 +94,13 @@ fn version_is_static_c_string_and_null_safety() {
     unsafe {
         let init_null = take_json(lumina_ios_init(std::ptr::null()));
         assert_eq!(init_null["error"], "null_pointer: options_json is null");
+        assert_eq!(init_null["errorCode"], "invalid_input");
         let dispatch_null = take_json(lumina_ios_dispatch(std::ptr::null()));
         assert_eq!(dispatch_null["error"], "null_pointer: action_json is null");
+        assert_eq!(dispatch_null["errorCode"], "invalid_input");
         let event_null = take_json(lumina_ios_on_host_event(std::ptr::null()));
         assert_eq!(event_null["error"], "null_pointer: event_json is null");
+        assert_eq!(event_null["errorCode"], "invalid_input");
     }
 
     // Before init, stateful calls fail with not_initialized while
@@ -88,6 +113,7 @@ fn version_is_static_c_string_and_null_safety() {
                 .unwrap()
                 .starts_with("not_initialized:")
         );
+        assert_eq!(snapshot["errorCode"], "not_initialized");
         let dispatch = call_with_arg(lumina_ios_dispatch, r#"{"action":"play"}"#);
         assert!(
             dispatch["error"]
@@ -126,9 +152,58 @@ fn version_is_static_c_string_and_null_safety() {
     assert_eq!(capabilities["volume_max_percent"], 100);
     assert_eq!(capabilities["supports_external_subtitle"], true);
     assert_eq!(capabilities["supports_ass_styling"], false);
+    assert_eq!(capabilities["supports_track_select"], true);
     assert_eq!(
         capabilities["hwdec_modes"],
         json!(["auto-safe", "videotoolbox"])
+    );
+    let generic = &capabilities["playbackCapabilities"];
+    assert_eq!(generic["volume_min"], 0.0);
+    assert_eq!(generic["volume_max"], 100.0);
+    assert_eq!(generic["speed_range"], json!({"min": 0.25, "max": 4.0}));
+    assert_eq!(generic["revision"], 0);
+    assert_eq!(
+        generic["hwdec"]["modes"],
+        json!(["auto-safe", "videotoolbox"])
+    );
+    let features = generic["features"].as_array().unwrap();
+    for expected in [
+        "local_path_source",
+        "network_uri_source",
+        "audio_track_selection",
+        "subtitle_track_selection",
+    ] {
+        assert!(
+            features.iter().any(|feature| feature == expected),
+            "missing generic feature {expected}"
+        );
+    }
+    for absent in [
+        "file_descriptor_source",
+        "volume_boost",
+        "secondary_subtitle",
+        "audio_equalizer",
+        "glsl_shaders",
+        "network_config",
+    ] {
+        assert!(
+            !features.iter().any(|feature| feature == absent),
+            "unsupported generic feature {absent} must be absent"
+        );
+    }
+    assert!(
+        capabilities["supported_commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|command| command == "set_audio_track")
+    );
+    assert!(
+        capabilities["supported_commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|command| command == "set_subtitle_track")
     );
     reset();
 }
@@ -137,9 +212,9 @@ fn version_is_static_c_string_and_null_safety() {
 fn init_dispatch_poll_snapshot_host_event_and_shutdown_roundtrip() {
     let _lock = test_lock();
     reset();
-    let temp = tempfile::tempdir().unwrap();
+    let temp = fresh_temp();
 
-    let init_response = init(&temp);
+    let init_response = init(temp);
     assert_eq!(init_response["ok"], true);
     assert_eq!(init_response["bridgeVersion"], "0.1.0");
     assert_eq!(init_response["coreVersion"], "0.1.0");
@@ -150,13 +225,29 @@ fn init_dispatch_poll_snapshot_host_event_and_shutdown_roundtrip() {
     );
 
     // Double init fails with already_initialized (also with different dirs).
-    let second = init(&temp);
+    let second = init(temp);
     assert!(
         second["error"]
             .as_str()
             .unwrap()
             .starts_with("already_initialized:")
     );
+    assert_eq!(second["errorCode"], "already_initialized");
+
+    // All four explicit directories are created and installed as AppPaths.
+    for path in [
+        temp.path().join("config"),
+        temp.path().join("data"),
+        temp.path().join("cache"),
+        temp.path().join("tmp"),
+    ] {
+        assert!(path.is_dir(), "missing directory {}", path.display());
+    }
+    let app_paths = lumina_core::app_paths().expect("AppPaths must be injected");
+    assert_eq!(app_paths.config_dir, temp.path().join("config"));
+    assert_eq!(app_paths.data_dir, temp.path().join("data"));
+    assert_eq!(app_paths.cache_dir, temp.path().join("cache"));
+    assert_eq!(app_paths.temp_dir, temp.path().join("tmp"));
     let other = tempfile::tempdir().unwrap();
     let other_response = init(&other);
     assert!(
@@ -276,7 +367,7 @@ fn init_dispatch_poll_snapshot_host_event_and_shutdown_roundtrip() {
             .starts_with("not_initialized:")
     );
 
-    let reinit = init(&temp);
+    let reinit = init(temp);
     assert_eq!(reinit["ok"], true);
     reset();
 }
@@ -285,7 +376,7 @@ fn init_dispatch_poll_snapshot_host_event_and_shutdown_roundtrip() {
 fn malformed_inputs_and_camel_case_options() {
     let _lock = test_lock();
     reset();
-    let temp = tempfile::tempdir().unwrap();
+    let temp = fresh_temp();
 
     let bad_init = call_with_arg(lumina_ios_init, "{not json");
     assert!(
@@ -313,6 +404,8 @@ fn malformed_inputs_and_camel_case_options() {
     let options = json!({
         "configDir": temp.path().join("config"),
         "dataDir": temp.path().join("data"),
+        "cacheDir": temp.path().join("cache"),
+        "tempDir": temp.path().join("tmp"),
     });
     let init_response = call_with_arg(lumina_ios_init, &options.to_string());
     assert_eq!(init_response["ok"], true);
@@ -324,6 +417,7 @@ fn malformed_inputs_and_camel_case_options() {
             .unwrap()
             .starts_with("invalid_json:")
     );
+    assert_eq!(bad_dispatch["errorCode"], "invalid_input");
     let bad_action = call_with_arg(lumina_ios_dispatch, r#"{"action":"nope"}"#);
     assert!(
         bad_action["error"]
@@ -331,6 +425,7 @@ fn malformed_inputs_and_camel_case_options() {
             .unwrap()
             .starts_with("invalid_action:")
     );
+    assert_eq!(bad_action["errorCode"], "invalid_input");
     let missing_field = call_with_arg(lumina_ios_dispatch, r#"{"action":"set_volume"}"#);
     assert!(
         missing_field["error"]
@@ -362,7 +457,7 @@ fn malformed_inputs_and_camel_case_options() {
 fn init_falls_back_to_in_memory_db_when_library_db_cannot_open() {
     let _lock = test_lock();
     reset();
-    let temp = tempfile::tempdir().unwrap();
+    let temp = fresh_temp();
     let data_dir = temp.path().join("data");
     // A directory at the library.db path makes SQLite open fail after the
     // data directory itself is created successfully.
@@ -370,6 +465,8 @@ fn init_falls_back_to_in_memory_db_when_library_db_cannot_open() {
     let options = json!({
         "config_dir": temp.path().join("config"),
         "data_dir": data_dir,
+        "cache_dir": temp.path().join("cache"),
+        "temp_dir": temp.path().join("tmp"),
     });
     let init_response = call_with_arg(lumina_ios_init, &options.to_string());
     assert_eq!(init_response["ok"], true);
@@ -384,7 +481,7 @@ fn init_falls_back_to_in_memory_db_when_library_db_cannot_open() {
 fn init_reports_core_errors_for_unwritable_directories() {
     let _lock = test_lock();
     reset();
-    let temp = tempfile::tempdir().unwrap();
+    let temp = fresh_temp();
     let blocked = temp.path().join("not_a_dir");
     std::fs::write(&blocked, b"file").unwrap();
     let options = json!({
@@ -398,6 +495,7 @@ fn init_reports_core_errors_for_unwritable_directories() {
             .unwrap()
             .starts_with("core:")
     );
+    assert_eq!(init_response["errorCode"], "io");
 
     // Failed init left the singleton uninitialized.
     let snapshot = unsafe { take_json(lumina_ios_snapshot()) };
@@ -407,5 +505,208 @@ fn init_reports_core_errors_for_unwritable_directories() {
             .unwrap()
             .starts_with("not_initialized:")
     );
+    reset();
+}
+
+#[test]
+fn track_selection_and_playlist_roundtrip_through_c_abi() {
+    let _lock = test_lock();
+    reset();
+    let temp = fresh_temp();
+    let init_response = init(temp);
+    assert_eq!(init_response["ok"], true);
+    assert_eq!(
+        init_response["capabilities"]["playbackCapabilities"]["revision"],
+        0
+    );
+
+    let media_path = temp.path().join("clip.mkv");
+    std::fs::write(&media_path, b"").unwrap();
+    let open_action = json!({
+        "action": "open_source",
+        "source": {"local_path": media_path},
+    });
+    let dispatch = call_with_arg(lumina_ios_dispatch, &open_action.to_string());
+    assert!(dispatch["events"].is_array());
+    let ops = unsafe { take_json(lumina_ios_poll_ops()) };
+    let load = &ops.as_array().unwrap()[0];
+    assert_eq!(load["op"], "load");
+    let generation = load["generation"].as_u64().unwrap();
+
+    let prepared = call_with_arg(
+        lumina_ios_on_host_event,
+        &json!({
+            "generation": generation,
+            "type": "prepared",
+            "duration_secs": 60.0,
+            "width": 640,
+            "height": 360,
+            "has_video": true,
+            "has_audio": true,
+            "title": "Clip"
+        })
+        .to_string(),
+    );
+    assert!(prepared["events"].is_array());
+
+    let tracks = call_with_arg(
+        lumina_ios_on_host_event,
+        &json!({
+            "generation": generation,
+            "type": "tracks",
+            "audio": [{
+                "id": 1,
+                "track_type": "audio",
+                "title": "English",
+                "lang": "en",
+                "codec": null,
+                "selected": true,
+                "external": false,
+                "external_filename": null,
+                "default": true
+            }, {
+                "id": 2,
+                "track_type": "audio",
+                "title": "Japanese",
+                "lang": "ja",
+                "codec": null,
+                "selected": false,
+                "external": false,
+                "external_filename": null,
+                "default": false
+            }],
+            "subtitle": [{
+                "id": 1,
+                "track_type": "subtitle",
+                "title": "English",
+                "lang": "en",
+                "codec": null,
+                "selected": false,
+                "external": false,
+                "external_filename": null,
+                "default": false
+            }]
+        })
+        .to_string(),
+    );
+    assert!(tracks["events"].is_array());
+
+    let snapshot = unsafe { take_json(lumina_ios_snapshot()) };
+    assert_eq!(snapshot["audio_tracks"].as_array().unwrap().len(), 2);
+    assert_eq!(snapshot["subtitle_tracks"].as_array().unwrap().len(), 1);
+    assert_eq!(snapshot["active_audio_track"], 1);
+
+    let select_audio = call_with_arg(
+        lumina_ios_dispatch,
+        r#"{"action":"set_audio_track","track_id":2}"#,
+    );
+    assert!(select_audio["events"].is_array());
+    let select_subtitle = call_with_arg(
+        lumina_ios_dispatch,
+        r#"{"action":"set_subtitle_track","track_id":1}"#,
+    );
+    assert!(select_subtitle["events"].is_array());
+    let ops = unsafe { take_json(lumina_ios_poll_ops()) };
+    let ops = ops.as_array().unwrap();
+    assert_eq!(ops.len(), 2);
+    assert_eq!(ops[0]["op"], "set_audio_track");
+    assert_eq!(ops[0]["track_id"], 2);
+    assert_eq!(ops[1]["op"], "set_subtitle_track");
+    assert_eq!(ops[1]["track_id"], 1);
+
+    // Queue actions via the bridge: enqueue a second source, clear the queue.
+    let second = temp.path().join("second.mp4");
+    std::fs::write(&second, b"").unwrap();
+    let enqueue = call_with_arg(
+        lumina_ios_dispatch,
+        &json!({
+            "action": "enqueue_sources",
+            "sources": [{"local_path": second}]
+        })
+        .to_string(),
+    );
+    assert!(enqueue["events"].is_array());
+    let snapshot = unsafe { take_json(lumina_ios_snapshot()) };
+    assert_eq!(snapshot["playlist"]["items"].as_array().unwrap().len(), 2);
+    let clear = call_with_arg(lumina_ios_dispatch, r#"{"action":"clear_playlist"}"#);
+    assert!(clear["events"].is_array());
+    let snapshot = unsafe { take_json(lumina_ios_snapshot()) };
+    assert_eq!(snapshot["playlist"]["items"], json!([]));
+    assert_eq!(snapshot["status"], "idle");
+    reset();
+}
+
+#[test]
+fn relative_and_empty_paths_are_rejected_with_invalid_input_code() {
+    let _lock = test_lock();
+    reset();
+    let temp = fresh_temp();
+
+    let relative = json!({
+        "config_dir": "relative/config",
+        "data_dir": temp.path().join("data"),
+        "cache_dir": temp.path().join("cache"),
+        "temp_dir": temp.path().join("tmp"),
+    });
+    let rejected = call_with_arg(lumina_ios_init, &relative.to_string());
+    assert!(
+        rejected["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("invalid_json:")
+    );
+    assert_eq!(rejected["errorCode"], "invalid_input");
+
+    let empty_cache = json!({
+        "config_dir": temp.path().join("config"),
+        "data_dir": temp.path().join("data"),
+        "cache_dir": "",
+        "temp_dir": temp.path().join("tmp"),
+    });
+    let rejected = call_with_arg(lumina_ios_init, &empty_cache.to_string());
+    assert!(
+        rejected["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("invalid_json:")
+    );
+    assert_eq!(rejected["errorCode"], "invalid_input");
+
+    // Failed validation must not initialize the singleton.
+    let snapshot = unsafe { take_json(lumina_ios_snapshot()) };
+    assert_eq!(snapshot["errorCode"], "not_initialized");
+    reset();
+}
+
+#[test]
+fn conflicting_reinit_after_shutdown_returns_already_initialized() {
+    let _lock = test_lock();
+    reset();
+    let temp = fresh_temp();
+    let first = init(temp);
+    assert_eq!(first["ok"], true);
+    let shutdown = unsafe { take_json(lumina_ios_shutdown()) };
+    assert_eq!(shutdown, json!({"ok": true}));
+
+    let other = json!({
+        "config_dir": temp.path().join("other/config"),
+        "data_dir": temp.path().join("other/data"),
+        "cache_dir": temp.path().join("other/cache"),
+        "temp_dir": temp.path().join("other/tmp"),
+    });
+    let conflict = call_with_arg(lumina_ios_init, &other.to_string());
+    assert!(
+        conflict["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("already_initialized:")
+    );
+    assert_eq!(conflict["errorCode"], "already_initialized");
+    let snapshot = unsafe { take_json(lumina_ios_snapshot()) };
+    assert_eq!(snapshot["errorCode"], "not_initialized");
+
+    // Re-initializing with the original directories works after shutdown.
+    let reinit = init(temp);
+    assert_eq!(reinit["ok"], true);
     reset();
 }

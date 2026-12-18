@@ -14,6 +14,8 @@
 		B10000000000000000000005 /* PlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000005 /* PlayerView.swift */; };
 		B10000000000000000000006 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000006 /* SettingsView.swift */; };
 		B10000000000000000000007 /* LuminaBridgeClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000007 /* LuminaBridgeClient.swift */; };
+		B1000000000000000000000C /* AVPlayerHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000000C /* AVPlayerHost.swift */; };
+		B1000000000000000000000D /* PlayerSurfaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000000D /* PlayerSurfaceView.swift */; };
 		B10000000000000000000009 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000009 /* PrivacyInfo.xcprivacy */; };
 		B1000000000000000000000A /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000000A /* Assets.xcassets */; };
 		B1000000000000000000000B /* LuminaCoreKit in Frameworks */ = {isa = PBXBuildFile; productRef = 210000000000000000000001 /* LuminaCoreKit */; };
@@ -27,6 +29,9 @@
 		F10000000000000000000005 /* PlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerView.swift; sourceTree = "<group>"; };
 		F10000000000000000000006 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		F10000000000000000000007 /* LuminaBridgeClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LuminaBridgeClient.swift; sourceTree = "<group>"; };
+		F1000000000000000000000C /* AVPlayerHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AVPlayerHost.swift; sourceTree = "<group>"; };
+		F1000000000000000000000D /* PlayerSurfaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerSurfaceView.swift; sourceTree = "<group>"; };
+		F1000000000000000000000E /* LuminaPlayer-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "LuminaPlayer-Bridging-Header.h"; sourceTree = "<group>"; };
 		F10000000000000000000008 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		F10000000000000000000009 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		F1000000000000000000000A /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -63,6 +68,8 @@
 				F10000000000000000000005 /* PlayerView.swift */,
 				F10000000000000000000006 /* SettingsView.swift */,
 				A10000000000000000000003 /* Bridge */,
+				A10000000000000000000005 /* Player */,
+				F1000000000000000000000E /* LuminaPlayer-Bridging-Header.h */,
 				F10000000000000000000008 /* Info.plist */,
 				F10000000000000000000009 /* PrivacyInfo.xcprivacy */,
 				F1000000000000000000000A /* Assets.xcassets */,
@@ -76,6 +83,15 @@
 				F10000000000000000000007 /* LuminaBridgeClient.swift */,
 			);
 			path = Bridge;
+			sourceTree = "<group>";
+		};
+		A10000000000000000000005 /* Player */ = {
+			isa = PBXGroup;
+			children = (
+				F1000000000000000000000C /* AVPlayerHost.swift */,
+				F1000000000000000000000D /* PlayerSurfaceView.swift */,
+			);
+			path = Player;
 			sourceTree = "<group>";
 		};
 		A10000000000000000000004 /* Products */ = {
@@ -93,6 +109,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = C10000000000000000000002 /* Build configuration list for PBXNativeTarget "LuminaPlayer" */;
 			buildPhases = (
+				E10000000000000000000004 /* Build Rust Bridge */,
 				E10000000000000000000001 /* Sources */,
 				E10000000000000000000002 /* Frameworks */,
 				E10000000000000000000003 /* Resources */,
@@ -157,6 +174,24 @@
 		};
 /* End PBXResourcesBuildPhase section */
 
+/* Begin PBXShellScriptBuildPhase section */
+		E10000000000000000000004 /* Build Rust Bridge */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+			);
+			name = "Build Rust Bridge";
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "/bin/bash \"$SRCROOT/scripts/build-rust-bridge.sh\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
 /* Begin PBXSourcesBuildPhase section */
 		E10000000000000000000001 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
@@ -169,6 +204,8 @@
 				B10000000000000000000005 /* PlayerView.swift in Sources */,
 				B10000000000000000000006 /* SettingsView.swift in Sources */,
 				B10000000000000000000007 /* LuminaBridgeClient.swift in Sources */,
+				B1000000000000000000000C /* AVPlayerHost.swift in Sources */,
+				B1000000000000000000000D /* PlayerSurfaceView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -212,7 +249,7 @@
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
-				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GCC_C_LANGUAGE_STANDARD = gnu17;
 				GCC_DYNAMIC_NO_PIC = NO;
 				GCC_NO_COMMON_BLOCKS = YES;
@@ -275,7 +312,7 @@
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
-				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GCC_C_LANGUAGE_STANDARD = gnu17;
 				GCC_NO_COMMON_BLOCKS = YES;
 				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
@@ -304,19 +341,39 @@
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = NO;
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/../crates/lumina-ios-bridge/include",
+				);
 				INFOPLIST_FILE = LuminaPlayer/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/Frameworks",
+				);
 				MARKETING_VERSION = 0.1.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-llumina_ios_bridge",
+					"-framework",
+					"Security",
+					"-framework",
+					"CoreFoundation",
+					"-framework",
+					"SystemConfiguration",
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = io.github.ethanffu.luminaplayer;
 				PRODUCT_NAME = LuminaPlayer;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
 				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
 				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = "$(SRCROOT)/LuminaPlayer/LuminaPlayer-Bridging-Header.h";
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -331,19 +388,39 @@
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = NO;
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/../crates/lumina-ios-bridge/include",
+				);
 				INFOPLIST_FILE = LuminaPlayer/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/Frameworks",
+				);
 				MARKETING_VERSION = 0.1.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-llumina_ios_bridge",
+					"-framework",
+					"Security",
+					"-framework",
+					"CoreFoundation",
+					"-framework",
+					"SystemConfiguration",
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = io.github.ethanffu.luminaplayer;
 				PRODUCT_NAME = LuminaPlayer;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
 				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
 				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = "$(SRCROOT)/LuminaPlayer/LuminaPlayer-Bridging-Header.h";
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};

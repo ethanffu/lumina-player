@@ -12,7 +12,8 @@ use std::sync::{Mutex, MutexGuard};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use lumina_core::{
     CoreError, EofReason, HwDecCapabilities, HwDecMode, MediaMetadata, MediaSource,
-    PlaybackBackend, PlaybackCommand, PlaybackEvent, PlaybackStatus, clamp_speed,
+    PlaybackBackend, PlaybackCapabilities, PlaybackCommand, PlaybackEvent, PlaybackStatus,
+    clamp_speed,
 };
 
 use crate::avplayer::{
@@ -133,6 +134,14 @@ fn pending_op_info(op: &IosOpKind) -> PendingOp {
         },
         IosOpKind::SetSpeed { .. } => PendingOp {
             label: "set_speed",
+            is_load: false,
+        },
+        IosOpKind::SetAudioTrack { .. } => PendingOp {
+            label: "set_audio_track",
+            is_load: false,
+        },
+        IosOpKind::SetSubtitleTrack { .. } => PendingOp {
+            label: "set_subtitle_track",
             is_load: false,
         },
         IosOpKind::SetViewport { .. } => PendingOp {
@@ -411,14 +420,18 @@ impl IosBackend {
                 Ok(())
             }
 
-            // Identity-critical track selection is not wired in the v1
-            // contract; AVMediaSelectionGroup selection lands with C4.
-            PlaybackCommand::SetAudioTrack(_) => Err(CoreError::Backend(
-                "ios: unsupported on iOS AVFoundation: audio track selection".to_string(),
-            )),
-            PlaybackCommand::SetSubtitleTrack(_) => Err(CoreError::Backend(
-                "ios: unsupported on iOS AVFoundation: subtitle track selection".to_string(),
-            )),
+            // Embedded track selection maps to AVMediaSelectionGroup in the
+            // Swift host; a missing id disables the subtitle track (or keeps
+            // the default audio option).
+            PlaybackCommand::SetAudioTrack(track_id) => {
+                inner.enqueue(IosOpKind::SetAudioTrack { track_id });
+                Ok(())
+            }
+            PlaybackCommand::SetSubtitleTrack(track_id) => {
+                inner.enqueue(IosOpKind::SetSubtitleTrack { track_id });
+                Ok(())
+            }
+            // Secondary/bilingual subtitles remain unsupported v1.
             PlaybackCommand::SetSecondarySubtitleTrack(_) => Err(CoreError::Backend(
                 "ios: unsupported on iOS AVFoundation: secondary subtitle track selection"
                     .to_string(),
@@ -788,6 +801,10 @@ impl PlaybackBackend for IosBackend {
         HwDecCapabilities {
             modes: vec![HwDecMode::AutoSafe, HwDecMode::VideoToolbox],
         }
+    }
+
+    fn capabilities(&self) -> PlaybackCapabilities {
+        IosBackend::capabilities().shared_playback_capabilities()
     }
 }
 
