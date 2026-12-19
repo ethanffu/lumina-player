@@ -60,12 +60,15 @@ pub struct SpeedRange {
 
 /// Capability matrix negotiated by the Swift shell after `init`.
 ///
-/// Values reflect the Phase 0 AVFoundation feasibility survey: transport,
-/// local/direct-URL playback, external subtitle overlay, chapters, A-B loop,
-/// screenshots and video transforms/adjustments are supported; ASS authored
-/// styling, libmpv filters (deinterlace/deband/interpolation/GLSL/tone-map
-/// modes), external helper binaries (yt-dlp/ffmpeg) and the v1 audio DSP
-/// surface (EQ/delay/normalization/ReplayGain) are not.
+/// Values reflect the currently implemented AVFoundation host behavior:
+/// transport, local/direct-URL playback, surface resizing, embedded track
+/// selection and A-B loop are supported; chapters, screenshots, external
+/// subtitle overlay, video transforms/adjustments, background audio, PiP and
+/// stats reporting are not implemented in the host and are advertised as
+/// unsupported until those phases land. ASS authored styling, libmpv filters
+/// (deinterlace/deband/interpolation/GLSL/tone-map modes), external helper
+/// binaries (yt-dlp/ffmpeg) and the v1 audio DSP surface
+/// (EQ/delay/normalization/ReplayGain) are not.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IosCapabilities {
     pub api_version: u32,
@@ -142,11 +145,6 @@ impl IosCapabilities {
                 CommandKind::ResizeViewport,
                 CommandKind::SetHwDecMode,
                 CommandKind::SetAbLoop,
-                CommandKind::SeekChapter,
-                CommandKind::TakeScreenshot,
-                CommandKind::AddExternalSubtitle,
-                CommandKind::SetVideoTransform,
-                CommandKind::SetVideoAdjustments,
             ],
             hwdec_modes: vec!["auto-safe".to_string(), "videotoolbox".to_string()],
             speed_range: SpeedRange {
@@ -163,21 +161,21 @@ impl IosCapabilities {
             // No fdSrc equivalent in AVFoundation; pass a sandbox path or URL.
             supports_fd: false,
             supports_surface: true,
-            supports_background_audio: true,
-            supports_picture_in_picture: true,
+            supports_background_audio: false,
+            supports_picture_in_picture: false,
             // Embedded audio/subtitle selection via AVMediaSelectionGroup.
             supports_track_select: true,
-            supports_external_subtitle: true,
+            supports_external_subtitle: false,
             supports_ass_styling: false,
             supports_dual_subtitles: false,
             supports_subtitle_delay: false,
             supports_subtitle_style: false,
-            supports_chapters: true,
+            supports_chapters: false,
             supports_ab_loop: true,
-            supports_screenshot: true,
+            supports_screenshot: false,
             supports_frame_step: false,
-            supports_video_transform: true,
-            supports_video_adjustments: true,
+            supports_video_transform: false,
+            supports_video_adjustments: false,
             supports_video_crop: false,
             supports_deinterlace: false,
             supports_tone_mapping_modes: false,
@@ -197,7 +195,7 @@ impl IosCapabilities {
             supports_ytdl: false,
             supports_ffmpeg: false,
             supports_embedded_subtitle_extraction: false,
-            supports_stats: true,
+            supports_stats: false,
             // AVFoundation chooses decoding automatically; VideoToolbox mode is
             // accepted as an advisory alias only.
             supports_hwdec_control: false,

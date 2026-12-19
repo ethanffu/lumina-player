@@ -138,19 +138,18 @@ struct SettingsView: View {
 
     private var trackSelectionFlag: String {
         guard let capabilities = model.capabilities else { return "-" }
-        if let generic = capabilities.genericCapabilities {
-            let audio = generic.supportsAudioTrackSelection ? "audio" : "audio unavailable"
-            let subtitle = generic.supportsSubtitleTrackSelection ? "subtitles" : "subtitles unavailable"
-            return "\(audio), \(subtitle)"
-        }
-        return capabilities.supports(.trackSelection) ? "Supported" : "Unavailable"
+        let audio = capabilities.supportsAudioTrackSelection ? "audio" : "audio unavailable"
+        let subtitle = capabilities.supportsSubtitleTrackSelection ? "subtitles" : "subtitles unavailable"
+        return "\(audio), \(subtitle)"
     }
 
     private func flag(_ feature: BridgeFeature) -> String {
         guard let capabilities = model.capabilities else {
             return "-"
         }
-        return capabilities.supports(feature) ? "Supported" : "Unavailable"
+        // Prefer generic playbackCapabilities.features with legacy flag
+        // fallback so degraded host features render as Unavailable.
+        return capabilities.supportsFeature(feature) ? "Supported" : "Unavailable"
     }
 
     private var appVersion: String {

@@ -395,29 +395,24 @@ impl IosBackend {
                 });
                 Ok(())
             }
-            PlaybackCommand::SeekChapter(index) => {
-                inner.enqueue(IosOpKind::SeekChapter { index });
-                Ok(())
+            // Host-unimplemented feature commands degrade honestly instead of
+            // enqueueing an op that the Swift host can only warn/fail on.
+            PlaybackCommand::SeekChapter(_) => {
+                self.degraded(&mut inner, "seek_chapter", "chapter seeking")
             }
-            PlaybackCommand::TakeScreenshot { path, mode } => {
-                inner.enqueue(IosOpKind::TakeScreenshot { path, mode });
-                Ok(())
+            PlaybackCommand::TakeScreenshot { .. } => {
+                self.degraded(&mut inner, "take_screenshot", "screenshots")
             }
-            PlaybackCommand::AddExternalSubtitle(path) => {
-                inner.enqueue(IosOpKind::AddExternalSubtitle { path });
-                Ok(())
+            PlaybackCommand::AddExternalSubtitle(_) => self.degraded(
+                &mut inner,
+                "add_external_subtitle",
+                "external subtitle overlay",
+            ),
+            PlaybackCommand::SetVideoTransform(_) => {
+                self.degraded(&mut inner, "set_video_transform", "video transform")
             }
-            PlaybackCommand::SetVideoTransform(transform) => {
-                inner.enqueue(IosOpKind::SetVideoTransform {
-                    transform: transform.clamped(),
-                });
-                Ok(())
-            }
-            PlaybackCommand::SetVideoAdjustments(adjustments) => {
-                inner.enqueue(IosOpKind::SetVideoAdjustments {
-                    adjustments: adjustments.clamped(),
-                });
-                Ok(())
+            PlaybackCommand::SetVideoAdjustments(_) => {
+                self.degraded(&mut inner, "set_video_adjustments", "video adjustments")
             }
 
             // Embedded track selection maps to AVMediaSelectionGroup in the

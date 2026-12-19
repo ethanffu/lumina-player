@@ -115,24 +115,31 @@ signing/TestFlight/App Store, and macOS runner Xcode/SDK version specifics.
   projects the legacy platform flags onto `lumina_core::PlaybackCapabilities`
   in canonical `BackendFeature::ALL` order (`volume_min = 0.0`,
   `volume_max = 100.0`, `speed_range = 0.25..=4.0`, `hwdec.modes = auto-safe +
-  videotoolbox`, `revision = 0`, no `VolumeBoost`). P1 advertises
-  `local_path_source`, `network_uri_source`, `audio_track_selection`,
-  `subtitle_track_selection`, plus the existing contract flags
-  (`external_subtitles`, `chapters`, `ab_loop`, `screenshot`, `video_transform`,
-  `video_adjustments`, `stats`); desktop/libmpv features (fd source, secondary
+  videotoolbox`, `revision = 0`, no `VolumeBoost`). The honest iOS v1 matrix
+  advertises only `local_path_source`, `network_uri_source`,
+  `audio_track_selection`, `subtitle_track_selection`, and `ab_loop` until the
+  Swift host implements the remaining features. External subtitles, chapters,
+  screenshots, video transforms/adjustments, stats, background audio and PiP
+  are reported unsupported (absent from `features` and their commands removed
+  from `supported_commands`); desktop/libmpv features (fd source, secondary
   subtitles, subtitle delay/style, crop, frame step, deinterlace/tone-map/
   deband/interpolation/GLSL, audio DSP/EQ/devices/normalization/ReplayGain,
   gapless, channel mix/crossfade, visualizer, network config, live metadata,
   active subtitle cue) remain absent. `IosBackend::capabilities()` returns this
   projection so `PlaybackController` no longer sees `desktop_full`; tests assert
   it differs from `desktop_full` and matches the legacy matrix.
-- `IosCapabilities::ios_v1()` now sets `supports_track_select: true` and adds
-  `CommandKind::SetAudioTrack`/`SetSubtitleTrack`; the legacy flags and the
-  generic `playbackCapabilities` field are populated from one source so they
-  cannot contradict each other. The field serializes as camelCase
-  `playbackCapabilities` with the exact shared `PlaybackCapabilities` shape
-  (`features` snake_case array, `hwdec.modes`, `volume_min`, `volume_max`,
-  `speed_range{min,max}`, `revision`).
+- `IosCapabilities::ios_v1()` sets true only for host-implemented behavior
+  (`supports_local_playback`, `supports_network`, `supports_direct_url`,
+  `supports_surface`, `supports_track_select`, `supports_ab_loop`) and keeps
+  `CommandKind::SetAudioTrack`/`SetSubtitleTrack` plus `SetAbLoop` in
+  `supported_commands`. Chapters, screenshots, external subtitles, video
+  transforms/adjustments, background audio, PiP and stats are false until the
+  Swift host implements them; the wire op/event enums stay intact for forward
+  compatibility. The legacy flags and the generic `playbackCapabilities` field
+  are populated from one source so they cannot contradict each other. The field
+  serializes as camelCase `playbackCapabilities` with the exact shared
+  `PlaybackCapabilities` shape (`features` snake_case array, `hwdec.modes`,
+  `volume_min`, `volume_max`, `speed_range{min,max}`, `revision`).
 - Wire JSON (`src/avplayer.rs`): `IosOp` op kinds
   `load/play/pause/stop/release/seek/set_volume/set_mute/set_speed/
   set_audio_track/set_subtitle_track/set_viewport/set_ab_loop/seek_chapter/
@@ -145,10 +152,14 @@ signing/TestFlight/App Store, and macOS runner Xcode/SDK version specifics.
   `unimplemented!`/panics). `SetAudioTrack`/`SetSubtitleTrack` enqueue
   `set_audio_track`/`set_subtitle_track` ops (a `None` subtitle id deselects
   subtitles); `SetSecondarySubtitleTrack` still returns `CoreError::Backend`.
-  Unsupported cosmetic/config commands emit one `PlaybackEvent::Warning` and
-  return `Ok(())`; `Load` with `MediaSource::FileDescriptor` returns
-  `CoreError::Backend`. Generation/seq tracking, pending start seek and
-  `CommandResult` handling mirror the previous contract.
+  `SetAbLoop` enqueues its op as implemented; the downgraded
+  `SeekChapter`/`TakeScreenshot`/`AddExternalSubtitle`/`SetVideoTransform`/
+  `SetVideoAdjustments` commands degrade with one `PlaybackEvent::Warning` per
+  kind and return `Ok(())` instead of enqueueing an unimplemented host op.
+  Unsupported cosmetic/config commands follow the same warning/no-op policy;
+  `Load` with `MediaSource::FileDescriptor` returns `CoreError::Backend`.
+  Generation/seq tracking, pending start seek and `CommandResult` handling
+  mirror the previous contract.
 - `src/bridge.rs` projects `BridgeAction` (now including track selection,
   `add_external_subtitle`, `play_playlist_index`, `remove_playlist_item`,
   `clear_playlist`, `set_repeat_mode`), `BridgeEvent`, `BridgeSnapshot` (adds
@@ -156,6 +167,8 @@ signing/TestFlight/App Store, and macOS runner Xcode/SDK version specifics.
   controller state.
 - Tests: `tests/wire_contract.rs`, `tests/backend_contract.rs` (including
   shared capability projection and track-selection flow),
+  `tests/capability_honesty.rs` (cross-checks advertised commands/flags against
+  the Swift `AVPlayerHost.swift` switch handlers and rejects false-flag leaks),
   `tests/bridge_contract.rs`, and `crates/lumina-ios-bridge/tests/c_abi.rs`.
 
 ### Capability matrix (iOS v1 contract, AVFoundation feasibility)
@@ -170,12 +183,13 @@ generic capabilities.
 | File descriptors | `supports_fd = false` | `FileDescriptor` load returns `CoreError::Backend`. |
 | Volume/speed/hwdec | `volume_max_percent = 100`, speed `0.25..=4.0`, `hwdec_modes = ["auto-safe","videotoolbox"]`, `supports_hwdec_control = false` | Host maps 0–100% to `AVPlayer.volume` 0–1, clamps speed, sets `player.rate`; >100% clamps with warning; AVFoundation chooses decoding. |
 | Tracks | `supports_track_select = true`; `supports_dual_subtitles` = false | Host enumerates `AVMediaSelectionGroup` audible/legible options, reports `tracks` events and selects via `AVPlayerItem.select(_:in:)`. Secondary subtitles remain unsupported. |
-| Subtitles | `supports_external_subtitle = true`; `supports_ass_styling`, `supports_subtitle_delay`, `supports_subtitle_style`, `supports_embedded_subtitle_extraction` = false | Embedded selection works via media selection; external subtitle overlay is not implemented in the P1 host (op reports a warning) and lands in C4. |
-| Chapters, A-B loop, screenshots, transforms/adjustments | `supports_chapters`, `supports_ab_loop`, `supports_screenshot`, `supports_video_transform`, `supports_video_adjustments` = true | P1 host implements A-B loop in the time observer; chapter seek/screenshot/transform/adjustments are contract-claimed but degraded warning/no-op in the P1 host and not exposed in P1 UI (C4). |
+| Subtitles | `supports_external_subtitle = false`; `supports_ass_styling`, `supports_subtitle_delay`, `supports_subtitle_style`, `supports_embedded_subtitle_extraction` = false | Embedded selection works via media selection; external subtitle overlay is not implemented in the Swift host, so the capability reports unsupported and `add_external_subtitle` is absent from `supported_commands` (backend degrades with a warning). Lands in later W-A/W-B phases. |
+| A-B loop | `supports_ab_loop = true` | P1 host implements A-B loop in the time observer; `set_ab_loop` is advertised and enqueued. |
+| Chapters, screenshots, transforms/adjustments | `supports_chapters`, `supports_screenshot`, `supports_video_transform`, `supports_video_adjustments` = false | Not implemented in the Swift host; `seek_chapter`/`take_screenshot`/`set_video_transform`/`set_video_adjustments` are absent from `supported_commands` and backend commands degrade with a single warning. Lands in later W-A/W-B phases. |
 | Crop, frame step | `supports_video_crop`, `supports_frame_step` = false | Warning/no-op. |
 | libmpv effects | `supports_deinterlace`, `supports_tone_mapping_modes`, `supports_deband`, `supports_interpolation`, `supports_glsl_shaders` = false | Warning/no-op, never panics. |
 | Audio DSP/audiophile | `supports_audio_delay`, `supports_audio_eq`, `supports_audio_normalization`, `supports_replaygain`, `supports_gapless`, `supports_channel_mix`, `supports_visualizer`, `supports_audio_devices` = false | Deferred; system route UI owns devices. |
-| Diagnostics/background | `supports_stats = true`, `supports_background_audio = true`, `supports_picture_in_picture = true` | Best-effort/P0 contract flags; background audio mode declared in Info.plist; PiP/stats reporting planned for C4. |
+| Diagnostics/background | `supports_stats`, `supports_background_audio`, `supports_picture_in_picture` = false | No host stats, AVAudioSession/background-audio or PiP implementation exists yet; the background audio mode in Info.plist is not an implementation claim. Reported unsupported until later W-A/W-B phases. |
 
 ### C ABI/JSON static library (`crates/lumina-ios-bridge/**`) — T4 alignment status
 
@@ -303,13 +317,17 @@ Store remain **UNVERIFIED**; see PR #101 checks for the latest status.
   player/library/settings/fullscreen; `AVPlayerHost` transport/seek/volume/
   mute/speed/AB loop/tracks/events; C ABI client wired to the sandbox-init Rust
   staticlib via Xcode build phase; packaging/docs/T4 alignment updates.
-- **C4 (next):** complete AVFoundation parity: external subtitle overlay and
-  rendering, chapters metadata/seek, screenshot via
+- **C4/W-A-W-B (next phases):** complete AVFoundation parity: external subtitle
+  overlay and rendering, chapters metadata/seek, screenshot via
   `AVPlayerItemVideoOutput`/Core Image, transforms/adjustments, PiP/background
   audio, app document types/Open-in-place, stats reporting, error/edge-case
-  polish; avoid false capability claims (either implement or downgrade
-  contract flags/UI exposure). Still no ASS styling, deinterlace/deband/
-  interpolation/GLSL/tone-map modes, audio DSP v1 or yt-dlp/ffmpeg.
+  polish. The Item 22 W-A prep already downgraded chapters, screenshots,
+  external subtitles, transforms/adjustments, background audio, PiP and stats
+  so they report unsupported and their commands are not advertised until the
+  host implements them in later W-A/W-B phases; device/simulator runtime for
+  all of these features remains **UNVERIFIED**. A-B loop, track selection and
+  local/network playback remain supported. Still no ASS styling, deinterlace/
+  deband/interpolation/GLSL/tone-map modes, audio DSP v1 or yt-dlp/ffmpeg.
 - **C5:** finalize privacy manifest required-reason API inventory, app icon
   from `assets/icons/lumina-player.svg` to planned `assets/ios/**`,
   version/build parity integration, CI signing/TestFlight activation after
