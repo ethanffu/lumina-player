@@ -5,7 +5,10 @@
  * All functions are synchronous and exchange JSON strings. Failures throw a
  * JavaScript Error; ArkTS callers must catch and surface them without crashing.
  * Keep this contract in sync with crates/lumina-ohos-bridge and
- * crates/lumina-backend-ohos (all JSON fields use snake_case tags).
+ * crates/lumina-backend-ohos. Existing v1 fields/types are preserved; P2
+ * fields (`parityCapabilities`, `p2Capabilities`, `platformCapabilities`,
+ * `exemptions`, appearance, subtitle state/cues/candidates, shortcut help,
+ * subtitle events) are additive.
  */
 declare module 'liblumina_ohos_bridge.so' {
   export interface LuminaOhosBridge {
@@ -13,10 +16,9 @@ declare module 'liblumina_ohos_bridge.so' {
     bridgeVersion(): string;
     /**
      * JSON bridge health object: bridgeVersion, coreVersion, apiVersion, target,
-     * capabilities (platform DTO), plus additive playbackCapabilities (shared
-     * lumina-core PlaybackCapabilities JSON) and uiCapabilities (UI snapshot
-     * projection with features/unknown_features/hwdec_modes/volume_min/max/
-     * speed_min/max/revision).
+     * capabilities (platform DTO), plus additive playbackCapabilities,
+     * uiCapabilities, parityCapabilities, p2Capabilities, platformCapabilities
+     * and exemptions.
      */
     bridgeHealth(): string;
     /**
@@ -33,8 +35,18 @@ declare module 'liblumina_ohos_bridge.so' {
      * stay at the top level: api_version, supported_commands, hwdec_modes,
      * speed_range, volume_max_percent, supports_network, supports_fd,
      * supports_surface, supports_track_select, supports_external_subtitle,
-     * supports_screenshot, supports_ab_loop. Additive fields: playbackCapabilities
-     * (shared PlaybackCapabilities JSON) and uiCapabilities (UI snapshot shape).
+     * supports_screenshot, supports_ab_loop. Additive fields:
+     * playbackCapabilities (shared PlaybackCapabilities JSON),
+     * uiCapabilities (snake_case UI snapshot shape),
+     * parityCapabilities {features: string[]} (canonical 35 ParityFeature ids,
+     * unknown future strings preserved),
+     * p2Capabilities {mediaLibrary, historyPlaylistsFavoritesSearch,
+     * themesLocale, backgroundAudioMiniPlayer, mediaSession,
+     * keyboardPointerShortcuts} (legacy derived aliases),
+     * platformCapabilities {externalFfmpeg, externalYtdlp} (OHOS mobile: false),
+     * exemptions {glslShadersMpvFilters, ytdlpStreamResolution,
+     * ffmpegCliDependentFeatures} each {supported:false, reason, reasonKey}.
+     * Missing new fields parse to safe defaults.
      */
     capabilities(): string;
     /**
@@ -42,13 +54,23 @@ declare module 'liblumina_ohos_bridge.so' {
      * speed, buffering, buffering_percent, audio_tracks, subtitle_tracks,
      * active_audio_track, active_subtitle_track, subtitle_visible, chapters,
      * current_chapter, hwdec_requested, hwdec_in_use, viewport, playlist,
-     * last_error, surface_id, surface_bound.
+     * last_error, surface_id, surface_bound, plus additive P2 fields:
+     * appearance (shared AppearanceConfig: language, theme_mode, accent_color,
+     * hud_opacity, hud_auto_hide_secs, ...), subtitle_delay, subtitle_codepage,
+     * subtitle_style (font_family, font_scale_percent, text_color_rgb,
+     * background_color_rgb, background_opacity_percent, outline_color_rgb,
+     * outline_enabled, outline_size, bold, italic, alignment,
+     * vertical_margin_percent), active_subtitle_cue ({text, start_secs,
+     * end_secs} | null), subtitle_candidates ([{uri, display_name, language,
+     * format, size_bytes, match_score}]), shortcuts ([{id, chord, action,
+     * label_key}]), parityCapabilities, p2Capabilities, platformCapabilities
+     * and exemptions (same additive shapes as capabilities()).
      */
     snapshot(): string;
     /**
      * Dispatch a high-level action. Returns {"events":[BridgeEvent...]}.
      *
-     * Actions:
+     * Existing actions:
      * - open_source / open_sources / enqueue_sources
      * - open_url {url, enqueue?} (http:// https:// gated on supports_network; file:// always local)
      * - restore_saved_queue
@@ -62,12 +84,36 @@ declare module 'liblumina_ohos_bridge.so' {
      *   (gated on supports_track_select; track_id null disables/defaults)
      * - set_hwdec / set_ab_loop
      * - resize_viewport {width, height} (vp; zero ignored, values clamped)
-     * - set_surface {surface_id} (null clears; updates snapshot surface binding metadata)
+     * - set_surface {surface_id} (null clears)
+     *
+     * Additive P2 actions:
+     * - discover_external_subtitles {media_path}: scan sidecars and emit a
+     *   subtitles_discovered event + update snapshot.subtitle_candidates.
+     * - add_external_subtitle {path}: load/parse a sandbox .srt/.vtt/.ass/.ssa
+     *   sidecar; rejects unsupported format/missing file/relative traversal.
+     * - set_subtitle_style {preset?: "default"|"large"|"high_contrast"} or
+     *   {style: SubtitleStyle}; persists shared SubtitleConfig.
+     * - set_subtitle_visibility {visible}
+     * - set_subtitle_delay {delay_secs}
+     * - set_subtitle_codepage {codepage}
+     * - update_appearance {language?, theme_mode?, accent_color?,
+     *   hud_opacity?, hud_auto_hide_secs?}; persists shared AppearanceConfig.
+     * - shortcut {id}: dispatch one discoverable controller shortcut
+     *   (window/navigation shortcut ids are handled by ArkTS).
      *
      * Invalid JSON/actions fail with invalid_json:/invalid_action: prefixes.
      */
     dispatch(actionJson: string): string;
-    /** Drain controller/bridge events: {"events":[BridgeEvent...]}. */
+    /**
+     * Drain controller/bridge events: {"events":[BridgeEvent...]}.
+     * Events include existing tags (state_changed, playlist_changed,
+     * history_changed, saved_playlists_changed, library_changed,
+     * favorites_changed, osd, notice, sleep_quit, sleep_suspend, sleep_lock)
+     * plus additive p2 events:
+     * - subtitles_discovered {candidates}
+     * - subtitle_cue_changed {text: string|null, start_secs: number|null,
+     *   end_secs: number|null}
+     */
     pollEvents(): string;
     /**
      * Drain pending AVPlayer ops as a JSON array. Every op carries seq and

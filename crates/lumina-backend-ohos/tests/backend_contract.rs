@@ -4,14 +4,17 @@ use std::sync::Arc;
 use crossbeam_channel::{Receiver, TryRecvError};
 use lumina_backend_ohos::{
     AvPlayerBackend, AvPlayerCapabilities, AvPlayerEvent, AvPlayerEventKind, AvPlayerOpKind,
-    AvPlayerState, BridgeCapabilitiesResponse, BridgeCapabilityMetadata, CommandKind,
-    OHOS_API_VERSION, SpeedRange, ViewportSize,
+    AvPlayerState, BridgeAction, BridgeCapabilitiesResponse, BridgeCapabilityMetadata,
+    BridgeSnapshot, CommandKind, OHOS_API_VERSION, ParityCapabilitiesProjection, SpeedRange,
+    SubtitleCue, SubtitleCueTracker, SubtitleFormat, SubtitleStyle, UiCapabilityProjection,
+    ViewportSize, execute_action, execute_action_with_backend, ohos_shortcut, ohos_shortcuts,
+    parse_bridge_action, validate_bridge_action,
 };
 use lumina_core::backend::{MAX_SPEED, MIN_SPEED};
 use lumina_core::{
     AudioChannelMix, AudioEqualizer, AudioNormalization, BackendFeature, Config, ControllerEvent,
     CoreError, DeinterlaceMode, EofReason, GaplessAudioMode, HwDecMode, LibraryDb, MediaSource,
-    NetworkConfig, PlaybackBackend, PlaybackCommand, PlaybackController, PlaybackEvent,
+    NetworkConfig, OsdMessage, PlaybackBackend, PlaybackCommand, PlaybackController, PlaybackEvent,
     PlaybackStatus, ReplayGainMode, ScreenshotMode, SubtitleConfig, ToneMappingMode, TrackInfo,
     TrackType, VideoAdjustments, VideoCropMode, VideoTransform,
 };
@@ -815,12 +818,7 @@ fn degraded_commands_warn_once_per_kind_and_keep_core_consistent() {
     let rx = backend.subscribe_events();
     let degraded = vec![
         PlaybackCommand::SetSecondarySubtitleTrack(Some(2)),
-        PlaybackCommand::AddExternalSubtitle(PathBuf::from("/sandbox/sub.srt")),
-        PlaybackCommand::SetSubtitleDelay(0.5),
-        PlaybackCommand::UpdateSubtitleStyle(SubtitleConfig::default()),
-        PlaybackCommand::SetSubtitleVisibility(false),
         PlaybackCommand::SeekSubtitle(1),
-        PlaybackCommand::SetSubtitleCodepage("utf-8".to_string()),
         PlaybackCommand::SetAudioDelay(0.2),
         PlaybackCommand::SetAudioEqualizer(AudioEqualizer::default()),
         PlaybackCommand::SetAudioDevice("default".to_string()),
@@ -873,7 +871,7 @@ fn degraded_commands_warn_once_per_kind_and_keep_core_consistent() {
 
     // Repeating degraded kinds does not spam additional warnings.
     backend
-        .send_command(PlaybackCommand::SetSubtitleDelay(0.1))
+        .send_command(PlaybackCommand::SetAudioDelay(0.1))
         .unwrap();
     backend
         .send_command(PlaybackCommand::SetDeband(false))
@@ -1112,7 +1110,7 @@ fn capability_flags_and_hwdec_modes_match_skeleton_contract() {
     assert!(caps.supports_fd);
     assert!(caps.supports_surface);
     assert!(caps.supports_track_select);
-    assert!(!caps.supports_external_subtitle);
+    assert!(caps.supports_external_subtitle);
     assert!(!caps.supports_screenshot);
     assert!(!caps.supports_ab_loop);
 
@@ -1137,6 +1135,11 @@ fn shared_playback_capabilities_project_ohos_v1_contract() {
             BackendFeature::LocalPathSource,
             BackendFeature::AudioTrackSelection,
             BackendFeature::SubtitleTrackSelection,
+            BackendFeature::ExternalSubtitles,
+            BackendFeature::SubtitleStyle,
+            BackendFeature::SubtitleVisibility,
+            BackendFeature::SubtitleDelay,
+            BackendFeature::SubtitleCodepage,
         ]
     );
     assert_eq!(caps.hwdec.modes, vec![HwDecMode::AutoSafe, HwDecMode::Off]);
@@ -1162,6 +1165,11 @@ fn shared_playback_capabilities_project_ohos_v1_contract() {
                 | BackendFeature::LocalPathSource
                 | BackendFeature::AudioTrackSelection
                 | BackendFeature::SubtitleTrackSelection
+                | BackendFeature::ExternalSubtitles
+                | BackendFeature::SubtitleStyle
+                | BackendFeature::SubtitleVisibility
+                | BackendFeature::SubtitleDelay
+                | BackendFeature::SubtitleCodepage
         ) {
             assert!(!caps.supports(absent), "{absent} must be absent");
         }
@@ -1190,6 +1198,16 @@ fn shared_playback_capabilities_project_ohos_v1_contract() {
     assert!(caps.supports_command(&PlaybackCommand::SetVolume(100.0)));
     assert!(!caps.supports_command(&PlaybackCommand::SetVolume(120.0)));
     assert!(caps.supports_command(&PlaybackCommand::SetSpeed(1.5)));
+    assert!(
+        caps.supports_command(&PlaybackCommand::AddExternalSubtitle(PathBuf::from(
+            "/sandbox/a.srt"
+        )))
+    );
+    assert!(caps.supports_command(&PlaybackCommand::UpdateSubtitleStyle(
+        SubtitleConfig::default()
+    )));
+    assert!(caps.supports_command(&PlaybackCommand::SetSubtitleDelay(0.5)));
+    assert!(caps.supports_command(&PlaybackCommand::SetSubtitleVisibility(false)));
     assert!(!caps.supports_command(&PlaybackCommand::TakeScreenshot {
         path: PathBuf::from("/sandbox/shot.png"),
         mode: ScreenshotMode::Video,
@@ -1207,6 +1225,7 @@ fn shared_playback_capabilities_project_ohos_v1_contract() {
 fn shared_playback_capabilities_track_platform_flags() {
     let mut platform = AvPlayerCapabilities::ohos_v1();
     platform.supports_fd = false;
+    platform.supports_external_subtitle = false;
     assert_eq!(
         platform.shared_playback_capabilities().features,
         vec![
@@ -1234,6 +1253,10 @@ fn shared_playback_capabilities_track_platform_flags() {
             BackendFeature::AudioTrackSelection,
             BackendFeature::SubtitleTrackSelection,
             BackendFeature::ExternalSubtitles,
+            BackendFeature::SubtitleStyle,
+            BackendFeature::SubtitleVisibility,
+            BackendFeature::SubtitleDelay,
+            BackendFeature::SubtitleCodepage,
             BackendFeature::AbLoop,
             BackendFeature::Screenshot,
         ]
@@ -1271,7 +1294,7 @@ fn avplayer_capabilities_wire_json_shape_is_unchanged() {
             "supports_fd": true,
             "supports_surface": true,
             "supports_track_select": true,
-            "supports_external_subtitle": false,
+            "supports_external_subtitle": true,
             "supports_screenshot": false,
             "supports_ab_loop": false
         })
@@ -1459,7 +1482,7 @@ fn capabilities_response_keeps_platform_fields_and_adds_shared_projections() {
     assert_eq!(value["supports_fd"], true);
     assert_eq!(value["supports_surface"], true);
     assert_eq!(value["supports_track_select"], true);
-    assert_eq!(value["supports_external_subtitle"], false);
+    assert_eq!(value["supports_external_subtitle"], true);
     assert_eq!(value["supports_screenshot"], false);
     assert_eq!(value["supports_ab_loop"], false);
     assert_eq!(value["volume_max_percent"], 100);
@@ -1476,7 +1499,12 @@ fn capabilities_response_keeps_platform_fields_and_adds_shared_projections() {
             "network_uri_source",
             "local_path_source",
             "audio_track_selection",
-            "subtitle_track_selection"
+            "subtitle_track_selection",
+            "external_subtitles",
+            "subtitle_style",
+            "subtitle_visibility",
+            "subtitle_delay",
+            "subtitle_codepage"
         ])
     );
     assert_eq!(
@@ -1512,4 +1540,690 @@ fn capabilities_response_keeps_platform_fields_and_adds_shared_projections() {
     // The full capabilities response round-trips with both old and new fields.
     let parsed: BridgeCapabilitiesResponse = serde_json::from_value(value).unwrap();
     assert_eq!(parsed, response);
+}
+
+#[test]
+fn capability_response_adds_parity_p2_platform_and_fixed_exemptions() {
+    let caps = AvPlayerCapabilities::ohos_v1();
+    let response = BridgeCapabilitiesResponse::from_capabilities(caps.clone());
+    let value = serde_json::to_value(&response).unwrap();
+    assert_eq!(
+        value["parityCapabilities"]["features"],
+        serde_json::json!([
+            "subtitle_discovery",
+            "subtitle_basic_styling",
+            "themes",
+            "locale",
+            "shortcuts"
+        ])
+    );
+    assert_eq!(value["p2Capabilities"]["themesLocale"], true);
+    assert_eq!(value["p2Capabilities"]["keyboardPointerShortcuts"], true);
+    assert_eq!(value["p2Capabilities"]["mediaLibrary"], false);
+    assert_eq!(value["p2Capabilities"]["mediaSession"], false);
+    assert_eq!(value["platformCapabilities"]["externalFfmpeg"], false);
+    assert_eq!(value["platformCapabilities"]["externalYtdlp"], false);
+    let exemptions = &value["exemptions"];
+    for (key, reason_key) in [
+        (
+            "glslShadersMpvFilters",
+            "mobile.exempt.glsl_shaders_mpv_filters",
+        ),
+        (
+            "ytdlpStreamResolution",
+            "mobile.exempt.ytdlp_stream_resolution",
+        ),
+        (
+            "ffmpegCliDependentFeatures",
+            "mobile.exempt.ffmpeg_cli_dependent_features",
+        ),
+    ] {
+        assert_eq!(exemptions[key]["supported"], false);
+        assert_eq!(exemptions[key]["reasonKey"], reason_key);
+        assert!(
+            exemptions[key]["reason"]
+                .as_str()
+                .is_some_and(|reason| !reason.is_empty())
+        );
+    }
+
+    // Metadata embedded in init/health carries the same additive contract.
+    let metadata = BridgeCapabilityMetadata::from_capabilities(&caps);
+    let metadata_value = serde_json::to_value(&metadata).unwrap();
+    assert_eq!(
+        metadata_value["parityCapabilities"],
+        value["parityCapabilities"]
+    );
+    assert_eq!(metadata_value["p2Capabilities"], value["p2Capabilities"]);
+    assert_eq!(
+        metadata_value["platformCapabilities"],
+        value["platformCapabilities"]
+    );
+    assert_eq!(metadata_value["exemptions"], value["exemptions"]);
+
+    // Old payloads omitting all new fields deserialize to conservative defaults.
+    let mut legacy = value.clone();
+    let object = legacy.as_object_mut().unwrap();
+    for key in [
+        "parityCapabilities",
+        "p2Capabilities",
+        "platformCapabilities",
+        "exemptions",
+    ] {
+        object.remove(key);
+    }
+    let parsed: BridgeCapabilitiesResponse = serde_json::from_value(legacy).unwrap();
+    assert!(parsed.parity_capabilities.features.is_empty());
+    assert!(!parsed.p2_capabilities.themes_locale);
+    assert!(!parsed.p2_capabilities.keyboard_pointer_shortcuts);
+    assert!(!parsed.platform_capabilities.external_ffmpeg);
+    assert!(!parsed.platform_capabilities.external_ytdlp);
+    assert!(!parsed.exemptions.glsl_shaders_mpv_filters.supported);
+    assert!(!parsed.exemptions.ytdlp_stream_resolution.supported);
+    assert!(!parsed.exemptions.ffmpeg_cli_dependent_features.supported);
+
+    // Unknown/future parity feature strings are preserved on parse, and a
+    // payload claiming an exemption is supported is coerced back to denied.
+    let mut customized = value.clone();
+    customized["parityCapabilities"]["features"] =
+        serde_json::json!(["themes", "future_parity_feature", "locale"]);
+    customized["exemptions"]["glslShadersMpvFilters"]["supported"] = serde_json::json!(true);
+    let parsed: BridgeCapabilitiesResponse = serde_json::from_value(customized).unwrap();
+    assert_eq!(
+        parsed.parity_capabilities.features,
+        vec![
+            "themes".to_string(),
+            "future_parity_feature".to_string(),
+            "locale".to_string()
+        ]
+    );
+    assert_eq!(
+        parsed.parity_capabilities.unknown_features(),
+        vec!["future_parity_feature".to_string()]
+    );
+    assert!(parsed.parity_capabilities.declares("future_parity_feature"));
+    assert!(
+        parsed
+            .parity_capabilities
+            .supports(lumina_core::ParityFeature::Themes)
+    );
+    assert!(!parsed.exemptions.glsl_shaders_mpv_filters.supported);
+
+    // Standalone parity projection canonicalizes known flags and preserves
+    // unknown strings sorted/deduplicated. All 35 shared ParityFeature ids are
+    // recognized in canonical order.
+    let all_shared = ParityCapabilitiesProjection::from_feature_strings(
+        lumina_core::ParityFeature::ALL
+            .iter()
+            .map(|feature| feature.as_str()),
+    );
+    assert_eq!(all_shared.features.len(), 35);
+    assert_eq!(
+        all_shared.features,
+        lumina_mobile_core::PARITY_FEATURE_WIRE_KEYS
+            .iter()
+            .map(|key| (*key).to_string())
+            .collect::<Vec<_>>()
+    );
+    assert!(all_shared.unknown_features().is_empty());
+
+    // The emitted OHOS capability payload decodes through the merged
+    // mobile-core FFI contract; canonical parity flags, legacy aliases,
+    // unknown preservation and OHOS explain-policy decisions all line up.
+    let wire = lumina_mobile_core::UiMobileCapabilitiesWire::from_json_str(&value.to_string())
+        .expect("OHOS capabilities payload must parse with mobile-core wire DTO");
+    let view = wire.to_view();
+    assert_eq!(
+        view.parity
+            .features
+            .iter()
+            .map(|feature| feature.as_str().to_string())
+            .collect::<Vec<_>>(),
+        vec![
+            "subtitle_discovery".to_string(),
+            "subtitle_basic_styling".to_string(),
+            "themes".to_string(),
+            "locale".to_string(),
+            "shortcuts".to_string()
+        ]
+    );
+    assert!(view.parity.unknown_features.is_empty());
+    let legacy = view.legacy_p2_platform();
+    assert!(legacy.themes_locale);
+    assert!(legacy.keyboard_pointer_shortcuts);
+    assert!(!legacy.media_library);
+    assert!(!legacy.history_playlists_favorites_search);
+    assert!(!legacy.background_audio_mini_player);
+    assert!(!legacy.media_session);
+    let decisions = view.degradations(lumina_mobile_core::UiMobileShell::OhosArkTs);
+    let find_decision = |group_id: &str| {
+        decisions
+            .iter()
+            .find(|decision| decision.group.as_str() == group_id)
+            .copied()
+            .expect("decision for group")
+    };
+    assert!(find_decision("subtitle_discovery_and_styling").is_supported());
+    assert!(find_decision("themes_locale").is_supported());
+    assert!(find_decision("keyboard_pointer_shortcuts").is_supported());
+    for group_id in [
+        "glsl_shaders_mpv_filters",
+        "ytdlp_stream_resolution",
+        "ffmpeg_cli_dependent_features",
+    ] {
+        let decision = find_decision(group_id);
+        assert!(!decision.is_supported());
+        assert_eq!(
+            decision.action().map(|action| action.as_str()),
+            Some("explain")
+        );
+        assert!(decision.reason_key().is_some());
+        assert!(decision.exemption().is_some());
+    }
+    let library_decision = find_decision("media_library");
+    assert!(!library_decision.is_supported());
+    assert_eq!(
+        library_decision.reason_key(),
+        Some(lumina_mobile_core::UNSUPPORTED_CAPABILITY_REASON_KEY)
+    );
+
+    // Emitted camelCase P2/exemption keys match the shared FFI naming contract.
+    let mut p2_keys: Vec<String> = value["p2Capabilities"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    let mut expected_p2_keys: Vec<String> = lumina_mobile_core::P2_PLATFORM_WIRE_KEYS
+        .iter()
+        .map(|key| lumina_mobile_core::to_camel_case(key))
+        .collect();
+    p2_keys.sort();
+    expected_p2_keys.sort();
+    assert_eq!(p2_keys, expected_p2_keys);
+    let mut exemption_keys: Vec<String> = value["exemptions"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    let mut expected_exemption_keys: Vec<String> = lumina_mobile_core::EXEMPTION_WIRE_KEYS
+        .iter()
+        .map(|key| lumina_mobile_core::to_camel_case(key))
+        .collect();
+    exemption_keys.sort();
+    expected_exemption_keys.sort();
+    assert_eq!(exemption_keys, expected_exemption_keys);
+    let response_exemptions = &response.exemptions;
+    for (feature, status) in [
+        (
+            lumina_mobile_core::UiExemptFeature::GlslShadersMpvFilters,
+            &response_exemptions.glsl_shaders_mpv_filters,
+        ),
+        (
+            lumina_mobile_core::UiExemptFeature::YtdlpStreamResolution,
+            &response_exemptions.ytdlp_stream_resolution,
+        ),
+        (
+            lumina_mobile_core::UiExemptFeature::FfmpegCliDependentFeatures,
+            &response_exemptions.ffmpeg_cli_dependent_features,
+        ),
+    ] {
+        assert_eq!(status.reason, feature.reason());
+        assert_eq!(status.reason_key, feature.reason_key());
+        assert!(!status.supported);
+        assert!(!feature.is_supported());
+    }
+    let projection = ParityCapabilitiesProjection::from_feature_strings([
+        "shortcuts",
+        "future_b",
+        "themes",
+        "future_a",
+        "themes",
+        "future_b",
+    ]);
+    assert_eq!(
+        projection.features,
+        vec![
+            "themes".to_string(),
+            "shortcuts".to_string(),
+            "future_a".to_string(),
+            "future_b".to_string()
+        ]
+    );
+    assert_eq!(
+        projection.unknown_features(),
+        vec!["future_a".to_string(), "future_b".to_string()]
+    );
+
+    // uiCapabilities keeps unknown T2 features and missing fields use safe
+    // defaults matching the shared snapshot contract.
+    let ui = serde_json::from_str::<UiCapabilityProjection>(
+        r#"{"features": ["local_path_source", "future_t2_feature"]}"#,
+    )
+    .unwrap()
+    .normalized();
+    assert_eq!(ui.features, vec!["local_path_source".to_string()]);
+    assert_eq!(ui.unknown_features, vec!["future_t2_feature".to_string()]);
+    assert_eq!(ui.volume_min, 0.0);
+    assert_eq!(ui.volume_max, 150.0);
+    assert_eq!(ui.speed_min, MIN_SPEED);
+    assert_eq!(ui.speed_max, MAX_SPEED);
+    assert_eq!(ui.revision, 0);
+}
+
+#[test]
+fn subtitle_and_appearance_actions_persist_shared_config_and_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("config.toml");
+    let backend = Arc::new(AvPlayerBackend::new());
+    let backend_trait: Arc<dyn PlaybackBackend> = backend.clone();
+    let mut controller = PlaybackController::new(
+        backend_trait,
+        LibraryDb::open_in_memory().unwrap(),
+        Config::default(),
+    )
+    .with_config_path(config_path.clone());
+
+    let style_json = serde_json::json!({
+        "action": "set_subtitle_style",
+        "style": {
+            "font_family": "Noto Sans CJK SC",
+            "font_scale_percent": 150.0,
+            "text_color_rgb": 16760320,
+            "background_color_rgb": 0,
+            "background_opacity_percent": 40.0,
+            "outline_color_rgb": 0,
+            "outline_enabled": true,
+            "outline_size": 3.0,
+            "bold": true,
+            "italic": false,
+            "alignment": "bottom",
+            "vertical_margin_percent": 10.0
+        }
+    });
+    let action = parse_bridge_action(&style_json.to_string()).unwrap();
+    assert!(validate_bridge_action(&action, &AvPlayerCapabilities::ohos_v1()).is_ok());
+    let _ = execute_action(&mut controller, action);
+    let persisted = Config::load_from(&config_path).unwrap();
+    assert_eq!(persisted.subtitles.scale, 1.5);
+    assert_eq!(persisted.subtitles.pos, 80);
+    assert!(persisted.subtitles.bold);
+    assert_eq!(persisted.subtitles.border_size, 3.0);
+    assert_eq!(persisted.subtitles.bg_opacity, 0.4);
+    let projected = SubtitleStyle::from_config(&persisted.subtitles);
+    assert_eq!(projected.font_scale_percent, 150.0);
+    assert!(projected.outline_enabled);
+    assert_eq!(projected.outline_size, 3.0);
+
+    // Preset style updates config too.
+    let preset_action =
+        parse_bridge_action(r#"{"action":"set_subtitle_style","preset":"high_contrast"}"#).unwrap();
+    let _ = execute_action(&mut controller, preset_action);
+    let persisted = Config::load_from(&config_path).unwrap();
+    assert!(persisted.subtitles.bold);
+    assert_eq!(persisted.subtitles.border_size, 3.0);
+    assert_eq!(persisted.subtitles.color, "#FFFF00");
+
+    // Invalid style payloads fail cleanly.
+    let invalid = parse_bridge_action(
+        r#"{"action":"set_subtitle_style","style":{"font_scale_percent":999.0}}"#,
+    )
+    .unwrap();
+    let err = validate_bridge_action(&invalid, &AvPlayerCapabilities::ohos_v1()).unwrap_err();
+    assert!(err.starts_with("invalid_action:"), "{err}");
+    let missing = parse_bridge_action(r#"{"action":"set_subtitle_style"}"#).unwrap();
+    assert!(validate_bridge_action(&missing, &AvPlayerCapabilities::ohos_v1()).is_err());
+
+    let appearance_action = parse_bridge_action(
+        r#"{"action":"update_appearance","language":"zh_cn","theme_mode":"dark","accent_color":"violet","hud_opacity":0.9,"hud_auto_hide_secs":3.0}"#,
+    )
+    .unwrap();
+    assert!(validate_bridge_action(&appearance_action, &AvPlayerCapabilities::ohos_v1()).is_ok());
+    let _ = execute_action(&mut controller, appearance_action);
+    let persisted = Config::load_from(&config_path).unwrap();
+    assert_eq!(persisted.appearance.language, lumina_core::Language::ZhCn);
+    assert_eq!(
+        persisted.appearance.theme_mode,
+        lumina_core::AppThemeMode::Dark
+    );
+    assert_eq!(
+        persisted.appearance.accent_color,
+        lumina_core::AccentColor::Violet
+    );
+    assert_eq!(persisted.appearance.hud_opacity, 0.9);
+    assert_eq!(persisted.appearance.hud_auto_hide_secs, 3.0);
+    let snapshot = BridgeSnapshot::project_full(
+        controller.snapshot(),
+        controller.playlist(),
+        backend.viewport(),
+        None,
+        &controller.config().appearance,
+        SubtitleStyle::from_config(&controller.config().subtitles),
+        &controller.config().subtitles.codepage,
+        None,
+        Vec::new(),
+    );
+    let value = serde_json::to_value(&snapshot).unwrap();
+    assert_eq!(value["appearance"]["language"], "zh_cn");
+    assert_eq!(value["appearance"]["theme_mode"], "dark");
+    assert_eq!(value["appearance"]["accent_color"], "violet");
+    assert_eq!(value["subtitle_style"]["bold"], serde_json::json!(true));
+    assert!(
+        value["shortcuts"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty())
+    );
+}
+
+#[test]
+fn shortcuts_map_to_controller_actions_and_validate_unknown_ids() {
+    let shortcuts = ohos_shortcuts();
+    let mut ids = std::collections::HashSet::new();
+    for item in &shortcuts {
+        assert!(
+            ids.insert(item.id.clone()),
+            "duplicate shortcut {}",
+            item.id
+        );
+        assert!(!item.chord.is_empty());
+        assert!(!item.label_key.is_empty());
+        assert!(ohos_shortcut(&item.id).is_some());
+    }
+    assert!(shortcuts.iter().any(|item| item.id == "play_pause"
+        && item.chord == "space"
+        && item.label_key == "ActionPlayPause"));
+    assert!(shortcuts.iter().any(|item| item.id == "focus_next"));
+    assert!(ohos_shortcut("missing").is_none());
+
+    let backend = Arc::new(AvPlayerBackend::new());
+    let mut controller = controller(&backend);
+    let unknown = parse_bridge_action(r#"{"action":"shortcut","id":"missing"}"#).unwrap();
+    let err = validate_bridge_action(&unknown, &AvPlayerCapabilities::ohos_v1()).unwrap_err();
+    assert!(err.starts_with("invalid_action:"), "{err}");
+    assert!(validate_bridge_action(&unknown, &AvPlayerCapabilities::ohos_v1()).is_err());
+
+    let ui_action =
+        parse_bridge_action(r#"{"action":"shortcut","id":"toggle_fullscreen"}"#).unwrap();
+    assert!(validate_bridge_action(&ui_action, &AvPlayerCapabilities::ohos_v1()).is_ok());
+    assert!(execute_action(&mut controller, ui_action).is_empty());
+
+    let volume_before = controller.snapshot().volume;
+    let volume_up = parse_bridge_action(r#"{"action":"shortcut","id":"volume_up"}"#).unwrap();
+    assert!(validate_bridge_action(&volume_up, &AvPlayerCapabilities::ohos_v1()).is_ok());
+    let events = execute_action(&mut controller, volume_up);
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, ControllerEvent::Osd(OsdMessage::Volume(_))))
+    );
+    assert!(controller.snapshot().volume >= volume_before);
+
+    let mute = parse_bridge_action(r#"{"action":"shortcut","id":"mute"}"#).unwrap();
+    let _ = execute_action(&mut controller, mute);
+    assert!(controller.snapshot().muted);
+
+    // Media loaded allows seek shortcuts to update controller state.
+    let rx = backend.subscribe_events();
+    let _ = execute_action(
+        &mut controller,
+        BridgeAction::OpenSource {
+            source: uri_source("shortcut.mp4"),
+        },
+    );
+    for event in rx.try_iter() {
+        let _ = controller.handle_backend_event(event);
+    }
+    let load_op = backend
+        .drain_ops()
+        .into_iter()
+        .find(|op| matches!(op.op, AvPlayerOpKind::Load { .. }))
+        .unwrap();
+    let prepared = backend.handle_host_event(AvPlayerEvent::new(
+        load_op.generation,
+        None,
+        AvPlayerEventKind::Prepared {
+            duration_secs: 100.0,
+            width: Some(640),
+            height: Some(360),
+            has_video: true,
+            has_audio: true,
+            title: Some("shortcut.mp4".to_string()),
+        },
+    ));
+    for event in prepared {
+        let _ = controller.handle_backend_event(event);
+    }
+    let seek = parse_bridge_action(r#"{"action":"shortcut","id":"seek_forward"}"#).unwrap();
+    let _ = execute_action(&mut controller, seek);
+    assert!(controller.snapshot().position >= 10.0);
+}
+
+#[test]
+fn external_subtitle_discovery_parse_style_and_cue_tracking() {
+    let dir = tempfile::tempdir().unwrap();
+    let media = dir.path().join("movie.mp4");
+    std::fs::write(&media, b"not a real video").unwrap();
+    let srt = dir.path().join("movie.srt");
+    std::fs::write(&srt, "1\n00:00:00,500 --> 00:00:04,000\nHello SRT\n").unwrap();
+    let vtt = dir.path().join("movie.en.vtt");
+    std::fs::write(&vtt, "WEBVTT\n\n00:00:00.500 --> 00:00:04.000\nHello VTT\n").unwrap();
+    let ass = dir.path().join("movie.zh-hans.ass");
+    std::fs::write(
+        &ass,
+        "[Script Info]\nScriptType: v4.00+\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:00.50,0:00:04.00,Default,,0,0,0,,中文 ASS 字幕\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("unrelated.srt"),
+        "1\n00:00:01,000 --> 00:00:02,000\nIgnored\n",
+    )
+    .unwrap();
+    let extra = dir.path().join("extras");
+    std::fs::create_dir_all(&extra).unwrap();
+    std::fs::write(
+        extra.join("movie.fr.srt"),
+        "1\n00:00:01,000 --> 00:00:02,000\nBonjour\n",
+    )
+    .unwrap();
+
+    let discovered = lumina_backend_ohos::discover_for_media(
+        &media,
+        std::slice::from_ref(&extra),
+        &["en".to_string()],
+    );
+    assert_eq!(discovered.scanned_directories, 2);
+    assert_eq!(
+        discovered
+            .candidates
+            .iter()
+            .map(|candidate| candidate.display_name.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "movie.en.vtt",
+            "movie.srt",
+            "movie.zh-hans.ass",
+            "movie.fr.srt"
+        ]
+    );
+    let vtt_candidate = discovered
+        .candidates
+        .iter()
+        .find(|candidate| candidate.display_name == "movie.en.vtt")
+        .unwrap();
+    assert_eq!(vtt_candidate.format, SubtitleFormat::WebVtt);
+    assert_eq!(vtt_candidate.language, "en");
+    assert_eq!(vtt_candidate.match_score, 95);
+    let srt_candidate = discovered
+        .candidates
+        .iter()
+        .find(|candidate| candidate.display_name == "movie.srt")
+        .unwrap();
+    assert_eq!(srt_candidate.match_score, 100);
+    let ass_candidate = discovered
+        .candidates
+        .iter()
+        .find(|candidate| candidate.display_name == "movie.zh-hans.ass")
+        .unwrap();
+    assert_eq!(ass_candidate.format, SubtitleFormat::Ass);
+    assert_eq!(ass_candidate.language, "zh-hans");
+    assert!(
+        discovered
+            .candidates
+            .iter()
+            .all(|candidate| candidate.display_name != "unrelated.srt")
+    );
+
+    // Bridge action validation rejects unsupported formats/missing files.
+    let unsupported =
+        parse_bridge_action(r#"{"action":"add_external_subtitle","path":"/tmp/movie.txt"}"#)
+            .unwrap();
+    assert!(validate_bridge_action(&unsupported, &AvPlayerCapabilities::ohos_v1()).is_err());
+
+    let config_path = dir.path().join("config.toml");
+    let backend = Arc::new(AvPlayerBackend::new());
+    let backend_events = backend.subscribe_events();
+    let backend_trait: Arc<dyn PlaybackBackend> = backend.clone();
+    let mut controller = PlaybackController::new(
+        backend_trait,
+        LibraryDb::open_in_memory().unwrap(),
+        Config::default(),
+    )
+    .with_config_path(config_path.clone());
+    let _ = execute_action(
+        &mut controller,
+        BridgeAction::OpenSource {
+            source: MediaSource::LocalPath(media.clone()),
+        },
+    );
+    let load_op = backend
+        .drain_ops()
+        .into_iter()
+        .find(|op| matches!(op.op, AvPlayerOpKind::Load { .. }))
+        .unwrap();
+    for event in backend_events.try_iter() {
+        let _ = controller.handle_backend_event(event);
+    }
+    let prepared = backend.handle_host_event(AvPlayerEvent::new(
+        load_op.generation,
+        None,
+        AvPlayerEventKind::Prepared {
+            duration_secs: 10.0,
+            width: Some(640),
+            height: Some(360),
+            has_video: true,
+            has_audio: true,
+            title: Some("movie.mp4".to_string()),
+        },
+    ));
+    for event in prepared {
+        let _ = controller.handle_backend_event(event);
+    }
+
+    // Discover through the bridge action and verify backend snapshot candidates.
+    let discover_action = BridgeAction::DiscoverExternalSubtitles {
+        media_path: media.to_string_lossy().into_owned(),
+    };
+    assert!(validate_bridge_action(&discover_action, &AvPlayerCapabilities::ohos_v1()).is_ok());
+    let _ = execute_action_with_backend(&mut controller, &backend, discover_action);
+    assert_eq!(backend.subtitle_candidates().candidates.len(), 3);
+
+    // Load SRT, VTT and ASS sidecars sequentially; the controller parses each
+    // via lumina-core and exposes the active cue in the snapshot projection.
+    for (path, expected_format, expected_text) in [
+        (&srt, "srt", "Hello SRT"),
+        (&vtt, "vtt", "Hello VTT"),
+        (&ass, "ass", "中文 ASS 字幕"),
+    ] {
+        let action = BridgeAction::AddExternalSubtitle {
+            path: path.to_string_lossy().into_owned(),
+        };
+        assert!(validate_bridge_action(&action, &AvPlayerCapabilities::ohos_v1()).is_ok());
+        let _ = execute_action_with_backend(&mut controller, &backend, action);
+        for event in backend_events.try_iter() {
+            let _ = controller.handle_backend_event(event);
+        }
+        let document = controller
+            .subtitle_document()
+            .expect("parsed subtitle document");
+        assert_eq!(document.format.as_str(), expected_format);
+        assert!(!document.cues.is_empty());
+        let _ = controller.handle_backend_event(PlaybackEvent::PositionChanged {
+            position: 1.0,
+            duration: 10.0,
+        });
+        let (_, cue) = controller.active_subtitle_cue().expect("active cue");
+        assert_eq!(cue.text, expected_text);
+        let active_cue = controller
+            .active_subtitle_cue()
+            .map(|(_, cue)| SubtitleCue {
+                text: cue.text.clone(),
+                start_secs: Some(cue.start_secs),
+                end_secs: Some(cue.end_secs),
+            });
+        let snapshot = BridgeSnapshot::project_full(
+            controller.snapshot(),
+            controller.playlist(),
+            backend.viewport(),
+            None,
+            &controller.config().appearance,
+            SubtitleStyle::from_config(&controller.config().subtitles),
+            &controller.config().subtitles.codepage,
+            active_cue,
+            backend.subtitle_candidates().candidates,
+        );
+        let value = serde_json::to_value(&snapshot).unwrap();
+        assert_eq!(value["active_subtitle_cue"]["text"], expected_text);
+        assert_eq!(value["subtitle_candidates"].as_array().unwrap().len(), 3);
+    }
+
+    // Subtitle style action persists and restores the safe projection.
+    let style = parse_bridge_action(
+        r#"{"action":"set_subtitle_style","style":{"font_scale_percent":125.0,"text_color_rgb":16776960,"background_opacity_percent":75.0,"outline_enabled":true,"outline_size":4.0,"bold":true,"alignment":"bottom","vertical_margin_percent":12.0}}"#,
+    )
+    .unwrap();
+    let _ = execute_action(&mut controller, style);
+    let persisted = Config::load_from(&config_path).unwrap();
+    assert_eq!(persisted.subtitles.scale, 1.25);
+    assert_eq!(persisted.subtitles.bg_opacity, 0.75);
+    assert_eq!(persisted.subtitles.border_size, 4.0);
+    assert!(persisted.subtitles.bold);
+    let projected = SubtitleStyle::from_config(&persisted.subtitles);
+    assert_eq!(projected.text_color_rgb, 0x00FF_FF00);
+    assert_eq!(projected.vertical_margin_percent, 12.0);
+
+    // Deleting/clearing subtitle track selection clears the active external
+    // document and cue; cue tracker emits one transition per change.
+    let _ = execute_action(
+        &mut controller,
+        BridgeAction::SetSubtitleTrack { track_id: None },
+    );
+    for event in backend_events.try_iter() {
+        let _ = controller.handle_backend_event(event);
+    }
+    assert!(controller.subtitle_document().is_none());
+
+    let mut tracker = SubtitleCueTracker::default();
+    assert!(tracker.observe(None).is_none());
+    let event = tracker.observe(Some(("Hello", 1.0, 2.0))).unwrap();
+    assert_eq!(
+        serde_json::to_value(&event).unwrap(),
+        serde_json::json!({
+            "event": "subtitle_cue_changed",
+            "text": "Hello",
+            "start_secs": 1.0,
+            "end_secs": 2.0
+        })
+    );
+    assert!(tracker.observe(Some(("Hello", 1.0, 2.0))).is_none());
+    let cleared = tracker.observe(None).unwrap();
+    assert_eq!(
+        serde_json::to_value(&cleared).unwrap(),
+        serde_json::json!({
+            "event": "subtitle_cue_changed",
+            "text": null,
+            "start_secs": null,
+            "end_secs": null
+        })
+    );
 }

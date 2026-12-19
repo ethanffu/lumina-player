@@ -718,3 +718,181 @@ fn parsed_host_event_json_feeds_handle_host_event() {
         other => panic!("unexpected events: {other:?}"),
     }
 }
+
+#[test]
+fn p2_bridge_action_and_event_json_shapes_round_trip() {
+    use lumina_backend_ohos::{
+        BridgeAction, BridgeEvent, ExternalSubtitleCandidate, SubtitleAlignment, SubtitleFormat,
+        SubtitleStyle, SubtitleStylePreset,
+    };
+    use lumina_core::{AccentColor, AppThemeMode, Language};
+
+    let cases = vec![
+        (
+            BridgeAction::DiscoverExternalSubtitles {
+                media_path: "/data/movie.mp4".to_string(),
+            },
+            json!({"action": "discover_external_subtitles", "media_path": "/data/movie.mp4"}),
+        ),
+        (
+            BridgeAction::AddExternalSubtitle {
+                path: "/data/movie.en.srt".to_string(),
+            },
+            json!({"action": "add_external_subtitle", "path": "/data/movie.en.srt"}),
+        ),
+        (
+            BridgeAction::SetSubtitleStyle {
+                preset: Some(SubtitleStylePreset::HighContrast),
+                style: None,
+            },
+            json!({"action": "set_subtitle_style", "preset": "high_contrast", "style": null}),
+        ),
+        (
+            BridgeAction::SetSubtitleStyle {
+                preset: None,
+                style: Some(SubtitleStyle {
+                    font_family: "Noto Sans CJK SC".to_string(),
+                    font_scale_percent: 125.0,
+                    text_color_rgb: 0x00FF_FF00,
+                    bold: true,
+                    alignment: SubtitleAlignment::Bottom,
+                    vertical_margin_percent: 10.0,
+                    ..SubtitleStyle::default()
+                }),
+            },
+            json!({
+                "action": "set_subtitle_style",
+                "preset": null,
+                "style": {
+                    "font_family": "Noto Sans CJK SC",
+                    "font_scale_percent": 125.0,
+                    "text_color_rgb": 16776960,
+                    "background_color_rgb": 0,
+                    "background_opacity_percent": 50.0,
+                    "outline_color_rgb": 0,
+                    "outline_enabled": false,
+                    "outline_size": 2.5,
+                    "bold": true,
+                    "italic": false,
+                    "alignment": "bottom",
+                    "vertical_margin_percent": 10.0
+                }
+            }),
+        ),
+        (
+            BridgeAction::SetSubtitleVisibility { visible: false },
+            json!({"action": "set_subtitle_visibility", "visible": false}),
+        ),
+        (
+            BridgeAction::SetSubtitleDelay { delay_secs: 0.5 },
+            json!({"action": "set_subtitle_delay", "delay_secs": 0.5}),
+        ),
+        (
+            BridgeAction::SetSubtitleCodepage {
+                codepage: "utf-8".to_string(),
+            },
+            json!({"action": "set_subtitle_codepage", "codepage": "utf-8"}),
+        ),
+        (
+            BridgeAction::UpdateAppearance {
+                language: Some(Language::ZhCn),
+                theme_mode: Some(AppThemeMode::Dark),
+                accent_color: Some(AccentColor::Violet),
+                hud_opacity: Some(0.5),
+                hud_auto_hide_secs: Some(3.0),
+            },
+            json!({
+                "action": "update_appearance",
+                "language": "zh_cn",
+                "theme_mode": "dark",
+                "accent_color": "violet",
+                "hud_opacity": 0.5,
+                "hud_auto_hide_secs": 3.0
+            }),
+        ),
+        (
+            BridgeAction::Shortcut {
+                id: "play_pause".to_string(),
+            },
+            json!({"action": "shortcut", "id": "play_pause"}),
+        ),
+    ];
+    for (action, expected) in cases {
+        let value = serde_json::to_value(&action).unwrap();
+        assert_eq!(value, expected);
+        let parsed: BridgeAction = serde_json::from_value(value).unwrap();
+        assert_eq!(parsed, action);
+    }
+
+    // Partial update_appearance omits unspecified fields (safe no-op fields).
+    let parsed: BridgeAction =
+        serde_json::from_value(json!({"action": "update_appearance", "theme_mode": "light"}))
+            .unwrap();
+    assert_eq!(
+        parsed,
+        BridgeAction::UpdateAppearance {
+            language: None,
+            theme_mode: Some(AppThemeMode::Light),
+            accent_color: None,
+            hud_opacity: None,
+            hud_auto_hide_secs: None,
+        }
+    );
+
+    // Subtitle discovery candidates serialize snake_case format identifiers and
+    // are embedded in both the snapshot and the subtitles_discovered event.
+    let candidate = ExternalSubtitleCandidate {
+        uri: "/data/movie.en.vtt".to_string(),
+        display_name: "movie.en.vtt".to_string(),
+        language: "en".to_string(),
+        format: SubtitleFormat::WebVtt,
+        size_bytes: 123,
+        match_score: 95,
+    };
+    assert_eq!(
+        serde_json::to_value(&candidate).unwrap(),
+        json!({
+            "uri": "/data/movie.en.vtt",
+            "display_name": "movie.en.vtt",
+            "language": "en",
+            "format": "web_vtt",
+            "size_bytes": 123,
+            "match_score": 95
+        })
+    );
+    let discovered = BridgeEvent::SubtitlesDiscovered {
+        candidates: vec![candidate],
+    };
+    assert_eq!(
+        serde_json::to_value(&discovered).unwrap()["event"],
+        "subtitles_discovered"
+    );
+    let cue_changed = BridgeEvent::SubtitleCueChanged {
+        text: Some("Hello".to_string()),
+        start_secs: Some(1.0),
+        end_secs: Some(2.0),
+    };
+    assert_eq!(
+        serde_json::to_value(&cue_changed).unwrap(),
+        json!({
+            "event": "subtitle_cue_changed",
+            "text": "Hello",
+            "start_secs": 1.0,
+            "end_secs": 2.0
+        })
+    );
+    let cleared = BridgeEvent::SubtitleCueChanged {
+        text: None,
+        start_secs: None,
+        end_secs: None,
+    };
+    assert_eq!(
+        serde_json::to_value(&cleared).unwrap(),
+        json!({
+            "event": "subtitle_cue_changed",
+            "text": null,
+            "start_secs": null,
+            "end_secs": null
+        })
+    );
+}

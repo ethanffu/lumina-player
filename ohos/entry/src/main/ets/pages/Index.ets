@@ -10,6 +10,15 @@ import {
   PlayerSettingsData,
   PlayerSettingsStore
 } from '../common/PlayerSettings';
+import { L10n } from '../common/Localization';
+import {
+  ACCENT_NAMES,
+  DARK_SURFACE,
+  LIGHT_SURFACE,
+  AccentPalette,
+  accentKey,
+  accentPalette
+} from '../common/ThemeTokens';
 
 const DOMAIN: number = 0x0000;
 const TAG: string = 'LuminaOhos';
@@ -29,6 +38,29 @@ interface BridgeMediaSource {
   file_descriptor?: BridgeFileDescriptor;
 }
 
+interface BridgeSubtitleStyle {
+  font_family?: string;
+  font_scale_percent?: number;
+  text_color_rgb?: number;
+  background_color_rgb?: number;
+  background_opacity_percent?: number;
+  outline_color_rgb?: number;
+  outline_enabled?: boolean;
+  outline_size?: number;
+  bold?: boolean;
+  italic?: boolean;
+  alignment?: string;
+  vertical_margin_percent?: number;
+}
+
+interface BridgeAppearancePayload {
+  language?: string;
+  theme_mode?: string;
+  accent_color?: string;
+  hud_opacity?: number;
+  hud_auto_hide_secs?: number;
+}
+
 interface BridgeAction {
   action: string;
   source?: BridgeMediaSource;
@@ -46,12 +78,37 @@ interface BridgeAction {
   mode?: string;
   track_id?: number | null;
   surface_id?: string | null;
+  media_path?: string;
+  path?: string;
+  preset?: string;
+  style?: BridgeSubtitleStyle;
+  visible?: boolean;
+  delay_secs?: number;
+  codepage?: string;
+  language?: string;
+  theme_mode?: string;
+  accent_color?: string;
+  hud_opacity?: number;
+  hud_auto_hide_secs?: number;
+  id?: string;
+}
+
+interface BridgeSubtitleCandidate {
+  uri: string;
+  display_name?: string;
+  language?: string;
+  format?: string;
+  size_bytes?: number;
+  match_score?: number;
 }
 
 interface BridgeEventPayload {
   event: string;
   kind?: string;
-  text?: string;
+  text?: string | null;
+  candidates?: BridgeSubtitleCandidate[];
+  start_secs?: number | null;
+  end_secs?: number | null;
 }
 
 interface BridgeEventsEnvelope {
@@ -66,6 +123,7 @@ interface BridgeTrack {
   codec?: string | null;
   selected?: boolean;
   external?: boolean;
+  external_filename?: string | null;
   default?: boolean;
 }
 
@@ -86,6 +144,19 @@ interface SnapshotPlaylist {
   repeat: string;
 }
 
+interface BridgeSubtitleCue {
+  text?: string;
+  start_secs?: number | null;
+  end_secs?: number | null;
+}
+
+interface BridgeShortcutDefinition {
+  id: string;
+  chord: string;
+  action: string;
+  label_key: string;
+}
+
 interface BridgeSnapshot {
   status?: string;
   title?: string;
@@ -102,6 +173,13 @@ interface BridgeSnapshot {
   active_audio_track?: number | null;
   active_subtitle_track?: number | null;
   subtitle_visible?: boolean;
+  subtitle_delay?: number;
+  subtitle_codepage?: string;
+  subtitle_style?: BridgeSubtitleStyle;
+  active_subtitle_cue?: BridgeSubtitleCue | null;
+  subtitle_candidates?: BridgeSubtitleCandidate[];
+  shortcuts?: BridgeShortcutDefinition[];
+  appearance?: BridgeAppearancePayload;
   chapters?: Object[];
   current_chapter?: number | null;
   hwdec_requested?: string;
@@ -111,6 +189,47 @@ interface BridgeSnapshot {
   last_error?: string | null;
   surface_id?: string | null;
   surface_bound?: boolean;
+}
+
+interface UiCapabilitiesPayload {
+  features?: string[];
+  unknown_features?: string[];
+  hwdec_modes?: string[];
+  volume_min?: number;
+  volume_max?: number;
+  speed_min?: number;
+  speed_max?: number;
+  revision?: number;
+}
+
+interface ParityCapabilitiesPayload {
+  features?: string[];
+}
+
+interface P2CapabilitiesPayload {
+  mediaLibrary?: boolean;
+  historyPlaylistsFavoritesSearch?: boolean;
+  themesLocale?: boolean;
+  backgroundAudioMiniPlayer?: boolean;
+  mediaSession?: boolean;
+  keyboardPointerShortcuts?: boolean;
+}
+
+interface PlatformCapabilitiesPayload {
+  externalFfmpeg?: boolean;
+  externalYtdlp?: boolean;
+}
+
+interface BridgeExemptionStatus {
+  supported?: boolean;
+  reason?: string;
+  reasonKey?: string;
+}
+
+interface BridgeExemptionsPayload {
+  glslShadersMpvFilters?: BridgeExemptionStatus;
+  ytdlpStreamResolution?: BridgeExemptionStatus;
+  ffmpegCliDependentFeatures?: BridgeExemptionStatus;
 }
 
 interface BridgeCapabilities {
@@ -125,6 +244,11 @@ interface BridgeCapabilities {
   supports_external_subtitle?: boolean;
   supports_screenshot?: boolean;
   supports_ab_loop?: boolean;
+  uiCapabilities?: UiCapabilitiesPayload;
+  parityCapabilities?: ParityCapabilitiesPayload;
+  p2Capabilities?: P2CapabilitiesPayload;
+  platformCapabilities?: PlatformCapabilitiesPayload;
+  exemptions?: BridgeExemptionsPayload;
 }
 
 interface UiPlaylistItem {
@@ -139,6 +263,45 @@ interface UriValidationResult {
   ok: boolean;
   errorKey: string;
 }
+
+interface UiSubtitleItem {
+  key: string;
+  uri: string;
+  title: string;
+  detail: string;
+}
+
+const FALLBACK_SHORTCUTS: BridgeShortcutDefinition[] = [
+  { id: 'play_pause', chord: 'space', action: 'toggle_pause', label_key: 'ActionPlayPause' },
+  { id: 'seek_backward', chord: 'left', action: 'seek_relative', label_key: 'ActionSeekBackward' },
+  { id: 'seek_forward', chord: 'right', action: 'seek_relative', label_key: 'ActionSeekForward' },
+  { id: 'volume_up', chord: 'up', action: 'set_volume', label_key: 'ActionVolumeUp' },
+  { id: 'volume_down', chord: 'down', action: 'set_volume', label_key: 'ActionVolumeDown' },
+  { id: 'mute', chord: 'm', action: 'set_muted', label_key: 'ActionMute' },
+  { id: 'toggle_fullscreen', chord: 'f', action: 'toggle_fullscreen', label_key: 'ActionFullscreen' },
+  { id: 'exit_fullscreen', chord: 'escape/back', action: 'exit_fullscreen', label_key: 'ActionExitFullscreen' },
+  { id: 'rotate_orientation', chord: 'r', action: 'rotate_orientation', label_key: 'Rotate' },
+  { id: 'next_track', chord: 'n', action: 'next_track', label_key: 'ActionNext' },
+  { id: 'previous_track', chord: 'p', action: 'previous_track', label_key: 'ActionPrevious' },
+  { id: 'cycle_subtitle', chord: 'v', action: 'cycle_subtitle_track', label_key: 'ActionCycleSubtitle' },
+  { id: 'toggle_subtitles', chord: 'u', action: 'toggle_subtitle_visibility', label_key: 'ActionToggleSubVisibility' },
+  { id: 'cycle_audio', chord: 'a', action: 'cycle_audio_track', label_key: 'ActionCycleAudio' },
+  { id: 'focus_next', chord: 'tab', action: 'focus_next', label_key: 'ShortcutFocusNext' },
+  { id: 'focus_previous', chord: 'shift+tab', action: 'focus_previous', label_key: 'ShortcutFocusPrevious' }
+];
+
+const FOCUS_IDS: string[] = [
+  'lumina_focus_open',
+  'lumina_focus_play',
+  'lumina_focus_seek_back',
+  'lumina_focus_seek_forward',
+  'lumina_focus_fullscreen',
+  'lumina_focus_discover',
+  'lumina_focus_load_subtitle',
+  'lumina_focus_theme_system',
+  'lumina_focus_theme_dark',
+  'lumina_focus_theme_light'
+];
 
 class LuminaSurfaceController extends XComponentController {
   private host: AvPlayerHost;
@@ -186,6 +349,13 @@ struct Index {
   private lastViewportHeight: number = 0;
   private lastReportedSurfaceId: string = '';
   private orientationStep: number = 0;
+  private focusIndex: number = -1;
+  private uiFeatures: string[] = [];
+  private parityFeatures: string[] = [];
+  private unknownFeatures: string[] = [];
+  private p2ThemesLocale: boolean = false;
+  private p2Shortcuts: boolean = false;
+  private subtitleStyleDirty: boolean = false;
 
   @State isWideLayout: boolean = false;
   @State status: string = 'idle';
@@ -221,6 +391,34 @@ struct Index {
   @State subtitleTrackCount: number = 0;
   @State isFullscreen: boolean = false;
   @State orientationLabel: string = 'Auto';
+  @State currentSource: BridgeMediaSource | null = null;
+  @State language: string = 'system';
+  @State themeMode: string = 'system';
+  @State accentColor: string = 'sky';
+  @State subtitleScalePercent: number = 100;
+  @State subtitlePos: number = 100;
+  @State subtitleColorHex: string = '#FFFFFF';
+  @State subtitleOutlineEnabled: boolean = true;
+  @State subtitleOutlineSize: number = 2.5;
+  @State subtitleOutlineColorHex: string = '#000000';
+  @State subtitleBgOpacityPercent: number = 0;
+  @State subtitleBold: boolean = false;
+  @State subtitleAutoLoad: boolean = true;
+  @State subtitleDelaySecs: number = 0;
+  @State subtitleVisible: boolean = true;
+  @State subtitleCandidates: BridgeSubtitleCandidate[] = [];
+  @State activeSubtitleCueText: string = '';
+  @State subtitleDiscoverySupported: boolean = false;
+  @State subtitleStyleSupported: boolean = false;
+  @State themesLocaleSupported: boolean = false;
+  @State shortcutsSupported: boolean = false;
+  @State platformExternalFfmpeg: boolean = false;
+  @State platformExternalYtdlp: boolean = false;
+  @State exemptionNote: string = '';
+  @State shortcutsHelpVisible: boolean = true;
+  @State shortcutHelp: BridgeShortcutDefinition[] = FALLBACK_SHORTCUTS;
+  @State subtitleNoticeText: string = '';
+  @State activeSubtitlePath: string = '';
 
   aboutToAppear(): void {
     this.active = true;
@@ -335,6 +533,362 @@ struct Index {
     return context as common.UIAbilityContext;
   }
 
+  private effectiveLanguage(): string {
+    if (this.language === 'zh_cn') {
+      return 'zh_cn';
+    }
+    if (this.language === 'en') {
+      return 'en';
+    }
+    const probe: string = this.getString($r('app.string.locale_probe'), 'en').toLowerCase();
+    return probe.startsWith('zh') ? 'zh_cn' : 'en';
+  }
+
+  private l10n(keyId: string, fallback: string): string {
+    return L10n.text(keyId, this.effectiveLanguage(), fallback);
+  }
+
+  private pageBackgroundColor(): ResourceColor {
+    if (this.themeMode === 'dark') {
+      return DARK_SURFACE.page;
+    }
+    if (this.themeMode === 'light') {
+      return LIGHT_SURFACE.page;
+    }
+    return $r('app.color.page_background');
+  }
+
+  private cardBackgroundColor(): ResourceColor {
+    if (this.themeMode === 'dark') {
+      return DARK_SURFACE.card;
+    }
+    if (this.themeMode === 'light') {
+      return LIGHT_SURFACE.card;
+    }
+    return $r('app.color.card_background');
+  }
+
+  private primaryTextColor(): ResourceColor {
+    if (this.themeMode === 'dark') {
+      return DARK_SURFACE.primaryText;
+    }
+    if (this.themeMode === 'light') {
+      return LIGHT_SURFACE.primaryText;
+    }
+    return $r('app.color.primary_text');
+  }
+
+  private secondaryTextColor(): ResourceColor {
+    if (this.themeMode === 'dark') {
+      return DARK_SURFACE.secondaryText;
+    }
+    if (this.themeMode === 'light') {
+      return LIGHT_SURFACE.secondaryText;
+    }
+    return $r('app.color.secondary_text');
+  }
+
+  private warningTextColor(): ResourceColor {
+    if (this.themeMode === 'dark') {
+      return DARK_SURFACE.warningText;
+    }
+    if (this.themeMode === 'light') {
+      return LIGHT_SURFACE.warningText;
+    }
+    return $r('app.color.warning_text');
+  }
+
+  private accent(): AccentPalette {
+    return accentPalette(this.accentColor);
+  }
+
+  private accentSolid(): string {
+    return this.accent().solid;
+  }
+
+  private accentSoft(): string {
+    return this.accent().softBg;
+  }
+
+  private accentBorder(): string {
+    return this.accent().border;
+  }
+
+  private pad2(value: number): string {
+    const clamped: number = Math.max(0, Math.min(255, Math.round(value)));
+    const hex: string = clamped.toString(16).toUpperCase();
+    return hex.length < 2 ? '0' + hex : hex;
+  }
+
+  private rgbToHex(rgb: number): string {
+    const value: number = Number.isFinite(rgb) ? Math.floor(rgb) & 0xFFFFFF : 0xFFFFFF;
+    return '#' + this.pad2((value >> 16) & 0xFF) + this.pad2((value >> 8) & 0xFF) + this.pad2(value & 0xFF);
+  }
+
+  private normalizeHex6(raw: string, fallback: string): string {
+    let value: string = raw.trim();
+    if (value.charAt(0) === '#') {
+      value = value.substring(1);
+    }
+    if (value.length === 8) {
+      value = value.substring(2);
+    }
+    if (value.length === 3) {
+      const r: string = value.charAt(0);
+      const g: string = value.charAt(1);
+      const b: string = value.charAt(2);
+      value = r + r + g + g + b + b;
+    }
+    if (value.length !== 6) {
+      return fallback;
+    }
+    for (let i = 0; i < 6; i++) {
+      const ch: string = value.charAt(i).toLowerCase();
+      const isDigit: boolean = ch >= '0' && ch <= '9';
+      const isHex: boolean = ch >= 'a' && ch <= 'f';
+      if (!isDigit && !isHex) {
+        return fallback;
+      }
+    }
+    return ('#' + value).toUpperCase();
+  }
+
+  private hexToRgb(raw: string, fallback: number): number {
+    const normalized: string = this.normalizeHex6(raw, '');
+    if (normalized.length !== 7) {
+      return fallback;
+    }
+    let value: number = 0;
+    for (let i = 1; i < normalized.length; i++) {
+      const code: number = normalized.charCodeAt(i);
+      let digit: number = 0;
+      if (code >= 48 && code <= 57) {
+        digit = code - 48;
+      } else if (code >= 65 && code <= 70) {
+        digit = code - 55;
+      } else {
+        return fallback;
+      }
+      value = value * 16 + digit;
+    }
+    return value & 0xFFFFFF;
+  }
+
+  private subtitlePosFromStyle(style: BridgeSubtitleStyle): number {
+    const alignment: string = style.alignment !== undefined ? style.alignment : 'bottom';
+    const rawMargin: number = style.vertical_margin_percent !== undefined ? style.vertical_margin_percent : 5;
+    const margin: number = Number.isFinite(rawMargin) ? Math.min(50, Math.max(0, rawMargin)) : 5;
+    if (alignment === 'middle') {
+      return 50;
+    }
+    if (alignment === 'top') {
+      return Math.round(Math.min(100, Math.max(0, margin * 2)));
+    }
+    return Math.round(Math.min(100, Math.max(0, 100 - margin * 2)));
+  }
+
+  private styleFromUi(): BridgeSubtitleStyle {
+    let alignment: string = 'bottom';
+    let margin: number = 0;
+    if (this.subtitlePos === 50) {
+      alignment = 'middle';
+      margin = 0;
+    } else if (this.subtitlePos < 50) {
+      alignment = 'top';
+      margin = this.subtitlePos * 0.5;
+    } else {
+      alignment = 'bottom';
+      margin = (100 - this.subtitlePos) * 0.5;
+    }
+    const style: BridgeSubtitleStyle = {
+      font_family: 'Noto Sans CJK SC',
+      font_scale_percent: this.subtitleScalePercent,
+      text_color_rgb: this.hexToRgb(this.subtitleColorHex, 0xFFFFFF),
+      background_color_rgb: 0,
+      background_opacity_percent: this.subtitleBgOpacityPercent,
+      outline_color_rgb: this.hexToRgb(this.subtitleOutlineColorHex, 0x000000),
+      outline_enabled: this.subtitleOutlineEnabled,
+      outline_size: this.subtitleOutlineSize,
+      bold: this.subtitleBold,
+      italic: false,
+      alignment: alignment,
+      vertical_margin_percent: margin
+    };
+    return style;
+  }
+
+  private applySubtitleStyleFromSnapshot(style: BridgeSubtitleStyle): void {
+    if (style.font_scale_percent !== undefined && Number.isFinite(style.font_scale_percent)) {
+      this.subtitleScalePercent = Math.min(300, Math.max(50, Math.round(style.font_scale_percent)));
+    }
+    if (style.text_color_rgb !== undefined && Number.isFinite(style.text_color_rgb)) {
+      this.subtitleColorHex = this.rgbToHex(style.text_color_rgb);
+    }
+    if (style.background_opacity_percent !== undefined && Number.isFinite(style.background_opacity_percent)) {
+      this.subtitleBgOpacityPercent = Math.min(100, Math.max(0, Math.round(style.background_opacity_percent)));
+    }
+    if (style.outline_color_rgb !== undefined && Number.isFinite(style.outline_color_rgb)) {
+      this.subtitleOutlineColorHex = this.rgbToHex(style.outline_color_rgb);
+    }
+    if (style.outline_enabled !== undefined) {
+      this.subtitleOutlineEnabled = style.outline_enabled;
+    }
+    if (style.outline_size !== undefined && Number.isFinite(style.outline_size)) {
+      this.subtitleOutlineSize = Math.min(6, Math.max(0, style.outline_size));
+    }
+    if (style.bold !== undefined) {
+      this.subtitleBold = style.bold;
+    }
+    this.subtitlePos = this.subtitlePosFromStyle(style);
+  }
+
+  private subtitleFontSize(): number {
+    return Math.max(10, Math.round(18 * (this.subtitleScalePercent / 100)));
+  }
+
+  private subtitleBottomMargin(): number {
+    return Math.round(8 + (100 - this.subtitlePos) * 1.4);
+  }
+
+  private subtitleBackgroundColor(): string {
+    const opacity: number = Math.min(100, Math.max(0, this.subtitleBgOpacityPercent));
+    const alpha: number = Math.round(opacity * 255 / 100);
+    return '#' + this.pad2(alpha) + '000000';
+  }
+
+  private currentLocalMediaPath(): string {
+    const source: BridgeMediaSource | null = this.currentSource;
+    if (source === null || source === undefined) {
+      return '';
+    }
+    if (source.local_path !== undefined && source.local_path.length > 0) {
+      return source.local_path;
+    }
+    if (source.uri !== undefined && source.uri.length > 0 && source.uri.toLowerCase().startsWith('file://')) {
+      return source.uri;
+    }
+    return '';
+  }
+
+  private dispatchShortcut(id: string): void {
+    const action: BridgeAction = { action: 'shortcut', id: id };
+    this.dispatchAction(action);
+    this.saveSettings();
+  }
+
+  private moveFocus(step: number): void {
+    if (FOCUS_IDS.length === 0) {
+      return;
+    }
+    this.focusIndex = (this.focusIndex + step + FOCUS_IDS.length) % FOCUS_IDS.length;
+    const target: string = FOCUS_IDS[this.focusIndex];
+    try {
+      this.getUIContext().getFocusController().requestFocus(target);
+    } catch (err) {
+      const e = err as BusinessError;
+      hilog.warn(DOMAIN, TAG, 'requestFocus failed: %{public}s', e.message);
+    }
+  }
+
+  private shortcutIdForEvent(keyText: string, keyCode: number): string {
+    const text: string = keyText.toLowerCase();
+    if (text === ' ' || text === 'space' || text === 'spacebar' || keyCode === 2050 || keyCode === 85 || keyCode === 10) {
+      return 'play_pause';
+    }
+    if (text === 'arrowleft' || text === 'left' || keyCode === 2014 || keyCode === 21) {
+      return 'seek_backward';
+    }
+    if (text === 'arrowright' || text === 'right' || keyCode === 2015 || keyCode === 22) {
+      return 'seek_forward';
+    }
+    if (text === 'arrowup' || text === 'up' || keyCode === 2012 || keyCode === 19 || keyCode === 16 || keyCode === 175) {
+      return 'volume_up';
+    }
+    if (text === 'arrowdown' || text === 'down' || keyCode === 2013 || keyCode === 20 || keyCode === 17 || keyCode === 174) {
+      return 'volume_down';
+    }
+    if (text === 'm') {
+      return 'mute';
+    }
+    if (text === 'f') {
+      return 'toggle_fullscreen';
+    }
+    if (text === 'escape' || text === 'esc' || text === 'back' || keyCode === 2 || keyCode === 2070) {
+      return 'exit_fullscreen';
+    }
+    if (text === 'r') {
+      return 'rotate_orientation';
+    }
+    if (text === 'n' || keyCode === 12 || keyCode === 87) {
+      return 'next_track';
+    }
+    if (text === 'p' || keyCode === 13 || keyCode === 88) {
+      return 'previous_track';
+    }
+    if (text === 'v') {
+      return 'cycle_subtitle';
+    }
+    if (text === 'u') {
+      return 'toggle_subtitles';
+    }
+    if (text === 'a') {
+      return 'cycle_audio';
+    }
+    if (text === '[') {
+      return 'speed_down';
+    }
+    if (text === ']') {
+      return 'speed_up';
+    }
+    if (text === 'tab' || keyCode === 2049) {
+      return 'focus_next';
+    }
+    return '';
+  }
+
+  private handleKeyEvent(event: KeyEvent): void {
+    if (event.type !== KeyType.Down || !this.shortcutsSupported) {
+      return;
+    }
+    const keyText: string = event.keyText !== undefined ? event.keyText : '';
+    const keyCode: number = typeof event.keyCode === 'number' ? event.keyCode : 0;
+    const id: string = this.shortcutIdForEvent(keyText, keyCode);
+    if (id.length === 0) {
+      return;
+    }
+    this.handleShortcutId(id);
+  }
+
+  private handleShortcutId(id: string): void {
+    if (id === 'toggle_fullscreen') {
+      this.toggleFullscreen();
+      return;
+    }
+    if (id === 'exit_fullscreen') {
+      if (this.shortcutsHelpVisible) {
+        this.shortcutsHelpVisible = false;
+        return;
+      }
+      if (this.isFullscreen) {
+        this.toggleFullscreen();
+      }
+      return;
+    }
+    if (id === 'rotate_orientation') {
+      this.cycleOrientation();
+      return;
+    }
+    if (id === 'focus_next') {
+      this.moveFocus(1);
+      return;
+    }
+    if (id === 'focus_previous') {
+      this.moveFocus(-1);
+      return;
+    }
+    this.dispatchShortcut(id);
+  }
+
   private errorMessage(err: BusinessError): string {
     if (err !== undefined && err !== null && err.message !== undefined && err.message.length > 0) {
       return err.message;
@@ -429,12 +983,95 @@ struct Index {
     }
   }
 
+  private hasUiFeature(feature: string): boolean {
+    return this.uiFeatures.indexOf(feature) >= 0;
+  }
+
+  private hasParityFeature(feature: string): boolean {
+    return this.parityFeatures.indexOf(feature) >= 0;
+  }
+
   private loadCapabilities(): void {
     try {
       const raw: string = bridge.capabilities();
       const caps = JSON.parse(raw) as BridgeCapabilities;
-      this.networkSupported = caps.supports_network === true;
-      this.trackSelectSupported = caps.supports_track_select === true;
+      const ui = caps.uiCapabilities;
+      let features: string[] = [];
+      if (ui !== undefined && ui !== null && ui.features !== undefined && ui.features !== null) {
+        features = ui.features;
+      }
+      this.unknownFeatures = ui !== undefined && ui !== null && ui.unknown_features !== undefined && ui.unknown_features !== null
+        ? ui.unknown_features : [];
+      if (features.length === 0) {
+        // Legacy payload fallback: derive the equivalent T2 feature set from
+        // the old boolean fields so old bridge responses still work safely.
+        features.push('local_path_source');
+        features.push('file_descriptor_source');
+        if (caps.supports_network === true) {
+          features.push('network_uri_source');
+        }
+        if (caps.supports_track_select === true) {
+          features.push('audio_track_selection');
+          features.push('subtitle_track_selection');
+        }
+        if (caps.supports_external_subtitle === true) {
+          features.push('external_subtitles');
+          features.push('subtitle_style');
+          features.push('subtitle_visibility');
+          features.push('subtitle_delay');
+          features.push('subtitle_codepage');
+        }
+      }
+      this.uiFeatures = features;
+      this.networkSupported = this.hasUiFeature('network_uri_source') || caps.supports_network === true;
+      this.trackSelectSupported = (this.hasUiFeature('audio_track_selection')
+        && this.hasUiFeature('subtitle_track_selection')) || caps.supports_track_select === true;
+
+      let parity: string[] = [];
+      if (caps.parityCapabilities !== undefined && caps.parityCapabilities !== null
+        && caps.parityCapabilities.features !== undefined && caps.parityCapabilities.features !== null) {
+        parity = caps.parityCapabilities.features;
+      }
+      const p2 = caps.p2Capabilities;
+      const legacyThemesLocale: boolean = p2 !== undefined && p2 !== null && p2.themesLocale === true;
+      const legacyShortcuts: boolean = p2 !== undefined && p2 !== null && p2.keyboardPointerShortcuts === true;
+      if (parity.length === 0) {
+        if (legacyThemesLocale) {
+          parity.push('themes');
+          parity.push('locale');
+        }
+        if (legacyShortcuts) {
+          parity.push('shortcuts');
+        }
+      }
+      this.parityFeatures = parity;
+      this.p2ThemesLocale = legacyThemesLocale || (this.hasParityFeature('themes') && this.hasParityFeature('locale'));
+      this.p2Shortcuts = legacyShortcuts || this.hasParityFeature('shortcuts');
+      this.themesLocaleSupported = this.p2ThemesLocale;
+      this.shortcutsSupported = this.p2Shortcuts;
+      hilog.info(DOMAIN, TAG, 'ui features=%{public}d unknown=%{public}d parity=%{public}d',
+        this.uiFeatures.length, this.unknownFeatures.length, this.parityFeatures.length);
+      this.subtitleDiscoverySupported = this.hasParityFeature('subtitle_discovery')
+        && this.hasUiFeature('external_subtitles');
+      this.subtitleStyleSupported = this.hasParityFeature('subtitle_basic_styling')
+        && this.hasUiFeature('subtitle_style');
+      const platform = caps.platformCapabilities;
+      this.platformExternalFfmpeg = platform !== undefined && platform !== null && platform.externalFfmpeg === true;
+      this.platformExternalYtdlp = platform !== undefined && platform !== null && platform.externalYtdlp === true;
+      const exemptions = caps.exemptions;
+      if (exemptions !== undefined && exemptions !== null) {
+        const shadersEnabled: boolean = exemptions.glslShadersMpvFilters !== undefined
+          && exemptions.glslShadersMpvFilters.supported === true;
+        const ytdlpEnabled: boolean = exemptions.ytdlpStreamResolution !== undefined
+          && exemptions.ytdlpStreamResolution.supported === true;
+        const ffmpegEnabled: boolean = exemptions.ffmpegCliDependentFeatures !== undefined
+          && exemptions.ffmpegCliDependentFeatures.supported === true;
+        if (shadersEnabled || ytdlpEnabled || ffmpegEnabled) {
+          hilog.warn(DOMAIN, TAG, 'bridge payload claimed an owner-approved exemption as supported; keeping it denied');
+        }
+      }
+      this.exemptionNote = this.l10n('ExemptExplanationHint',
+        'This feature requires desktop-only tooling and is disabled on this platform; other playback features still work.');
       this.capabilitiesLoaded = true;
       if (!this.networkSupported) {
         this.networkNoticeText = this.getString($r('app.string.msg_network_notice'), 'Network URL playback is currently unavailable');
@@ -443,13 +1080,22 @@ struct Index {
       }
       if (!this.trackSelectSupported) {
         this.trackNoticeText = this.getString($r('app.string.msg_tracks_unsupported'), 'Audio/subtitle track selection is not supported by this backend');
+      } else {
+        this.trackNoticeText = '';
       }
       hilog.info(DOMAIN, TAG, 'capabilities: %{public}s', raw);
     } catch (err) {
       const e = err as BusinessError;
       this.capabilitiesLoaded = false;
+      this.uiFeatures = [];
+      this.parityFeatures = [];
+      this.unknownFeatures = [];
       this.networkSupported = false;
       this.trackSelectSupported = false;
+      this.subtitleDiscoverySupported = false;
+      this.subtitleStyleSupported = false;
+      this.themesLocaleSupported = false;
+      this.shortcutsSupported = false;
       this.networkNoticeText = this.getString($r('app.string.msg_network_notice'), 'Network URL playback is currently unavailable');
       this.trackNoticeText = this.getString($r('app.string.msg_tracks_unsupported'), 'Audio/subtitle track selection is not supported by this backend');
       hilog.warn(DOMAIN, TAG, 'capabilities failed: %{public}s', e.message);
@@ -544,14 +1190,26 @@ struct Index {
     const name: string = event.event;
     if (name === 'state_changed') {
       this.refreshSnapshot();
+    } else if (name === 'subtitles_discovered') {
+      const candidates: BridgeSubtitleCandidate[] = event.candidates !== undefined && event.candidates !== null
+        ? event.candidates : [];
+      this.subtitleCandidates = candidates;
+      if (candidates.length === 0) {
+        this.subtitleNoticeText = this.l10n('P2SubtitlesNotFound', 'No subtitles found for this media');
+      } else {
+        this.subtitleNoticeText = '';
+      }
+    } else if (name === 'subtitle_cue_changed') {
+      const cueText: string = event.text !== undefined && event.text !== null ? event.text : '';
+      this.activeSubtitleCueText = cueText;
     } else if (name === 'osd') {
-      const text: string = event.text !== undefined ? event.text : '';
+      const text: string = event.text !== undefined && event.text !== null ? event.text : '';
       if (text.length > 0) {
         this.message = text;
       }
       hilog.info(DOMAIN, TAG, 'osd kind=%{public}s text=%{public}s', event.kind !== undefined ? event.kind : '', text);
     } else if (name === 'notice') {
-      const text: string = event.text !== undefined ? event.text : '';
+      const text: string = event.text !== undefined && event.text !== null ? event.text : '';
       if (text.length > 0) {
         this.setMessage(text, true);
       }
@@ -678,6 +1336,58 @@ struct Index {
       } else {
         this.audioTrackText = this.getString($r('app.string.track_unsupported'), 'Unsupported');
         this.subtitleTrackText = this.getString($r('app.string.track_unsupported'), 'Unsupported');
+      }
+
+      this.currentSource = snap.source !== undefined ? snap.source : null;
+      this.activeSubtitlePath = '';
+      for (let i = 0; i < subtitleTracks.length; i++) {
+        const track = subtitleTracks[i];
+        if (track.external === true && track.selected === true) {
+          const externalPath = track.external_filename;
+          if (externalPath !== undefined && externalPath !== null) {
+            this.activeSubtitlePath = externalPath;
+          }
+        }
+      }
+      this.subtitleVisible = snap.subtitle_visible !== false;
+      const delay = snap.subtitle_delay;
+      if (delay !== undefined && Number.isFinite(delay)) {
+        this.subtitleDelaySecs = delay;
+      }
+      const candidates = snap.subtitle_candidates;
+      if (candidates !== undefined && candidates !== null) {
+        this.subtitleCandidates = candidates;
+      }
+      const activeCue = snap.active_subtitle_cue;
+      if (activeCue !== undefined && activeCue !== null && activeCue.text !== undefined) {
+        this.activeSubtitleCueText = activeCue.text;
+      } else {
+        this.activeSubtitleCueText = '';
+      }
+      const shortcuts = snap.shortcuts;
+      if (shortcuts !== undefined && shortcuts !== null && shortcuts.length > 0) {
+        this.shortcutHelp = shortcuts;
+      } else {
+        this.shortcutHelp = FALLBACK_SHORTCUTS;
+      }
+      const appearance = snap.appearance;
+      if (appearance !== undefined && appearance !== null) {
+        if (appearance.language !== undefined && (appearance.language === 'system' || appearance.language === 'en' || appearance.language === 'zh_cn')) {
+          this.language = appearance.language;
+        }
+        if (appearance.theme_mode !== undefined && (appearance.theme_mode === 'system' || appearance.theme_mode === 'dark' || appearance.theme_mode === 'light')) {
+          this.themeMode = appearance.theme_mode;
+        }
+        if (appearance.accent_color !== undefined) {
+          const accent = appearance.accent_color;
+          if (ACCENT_NAMES.indexOf(accent) >= 0) {
+            this.accentColor = accent;
+          }
+        }
+      }
+      const subtitleStyle = snap.subtitle_style;
+      if (subtitleStyle !== undefined && subtitleStyle !== null && !this.subtitleStyleDirty) {
+        this.applySubtitleStyleFromSnapshot(subtitleStyle);
       }
 
       const playlist = snap.playlist;
@@ -933,6 +1643,152 @@ struct Index {
     const action: BridgeAction = { action: 'open_url', url: url, enqueue: enqueue };
     this.dispatchAction(action);
     this.saveSettings();
+    if (!enqueue) {
+      this.autoDiscoverSubtitles();
+    }
+  }
+
+  private autoDiscoverSubtitles(): void {
+    if (!this.subtitleDiscoverySupported) {
+      this.subtitleCandidates = [];
+      return;
+    }
+    const path: string = this.currentLocalMediaPath();
+    if (path.length === 0) {
+      this.subtitleCandidates = [];
+      this.subtitleNoticeText = '';
+      return;
+    }
+    const discover: BridgeAction = { action: 'discover_external_subtitles', media_path: path };
+    this.dispatchAction(discover);
+    if (this.subtitleAutoLoad && this.subtitleCandidates.length > 0) {
+      const first = this.subtitleCandidates[0];
+      if (first.uri !== undefined && first.uri.length > 0) {
+        this.handleLoadSubtitle(first.uri);
+      }
+    }
+  }
+
+  private handleDiscoverSubtitles(): void {
+    if (!this.subtitleDiscoverySupported) {
+      this.setMessage(this.l10n('ExemptActionUnavailable', 'Unavailable on this platform'), true);
+      return;
+    }
+    const path: string = this.currentLocalMediaPath();
+    if (path.length === 0) {
+      this.subtitleNoticeText = this.l10n('P2SubtitlesNotFound', 'No subtitles found for this media');
+      return;
+    }
+    const action: BridgeAction = { action: 'discover_external_subtitles', media_path: path };
+    this.dispatchAction(action);
+  }
+
+  private handleLoadSubtitle(path: string): void {
+    if (!this.subtitleDiscoverySupported) {
+      this.setMessage(this.l10n('ExemptActionUnavailable', 'Unavailable on this platform'), true);
+      return;
+    }
+    if (path.length === 0) {
+      return;
+    }
+    const action: BridgeAction = { action: 'add_external_subtitle', path: path };
+    this.dispatchAction(action);
+  }
+
+  private async pickAndImportSubtitle(): Promise<void> {
+    try {
+      const context = this.getAbilityContext();
+      if (context === undefined) {
+        this.setMessage(this.getString($r('app.string.msg_import_failed'), 'Failed to copy selected file into the app sandbox'), true);
+        return;
+      }
+      const documentPicker = new picker.DocumentViewPicker(context);
+      const selectOptions = new picker.DocumentSelectOptions();
+      const uris: string[] = await documentPicker.select(selectOptions);
+      if (uris === undefined || uris === null || uris.length === 0) {
+        this.setMessage(this.getString($r('app.string.msg_no_file_selected'), 'No file selected'), false);
+        return;
+      }
+      const uri: string = uris[0];
+      const fileName: string = this.safeFileName(uri).toLowerCase();
+      if (!(fileName.endsWith('.srt') || fileName.endsWith('.vtt') || fileName.endsWith('.ass') || fileName.endsWith('.ssa'))) {
+        this.setMessage(this.l10n('P2SubtitleDiscoveryHint', 'Find sidecar and online subtitles for the current media')
+          + ' (.srt/.vtt/.ass/.ssa)', true);
+        return;
+      }
+      const subtitleDir: string = context.filesDir + '/subtitles';
+      if (!fileIo.accessSync(subtitleDir)) {
+        fileIo.mkdirSync(subtitleDir, true);
+      }
+      const destPath: string = subtitleDir + '/' + Date.now().toString() + '_' + this.safeFileName(uri);
+      let srcFd: number = -1;
+      try {
+        try {
+          srcFd = fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY).fd;
+        } catch (openUriErr) {
+          const parsed = new fileUri.FileUri(uri);
+          srcFd = fileIo.openSync(parsed.path, fileIo.OpenMode.READ_ONLY).fd;
+        }
+        fileIo.copyFileSync(srcFd, destPath);
+      } finally {
+        if (srcFd >= 0) {
+          try {
+            fileIo.closeSync(srcFd);
+          } catch (closeErr) {
+            const ce = closeErr as BusinessError;
+            hilog.warn(DOMAIN, TAG, 'close picked subtitle fd failed: %{public}s', ce.message);
+          }
+        }
+      }
+      this.handleLoadSubtitle(destPath);
+    } catch (err) {
+      const e = err as BusinessError;
+      const prefix: string = this.getString($r('app.string.msg_import_failed'), 'Failed to copy selected file into the app sandbox');
+      this.setMessage(prefix + ': ' + this.errorMessage(e), true);
+    }
+  }
+
+  private handleApplySubtitleStyle(): void {
+    if (!this.subtitleStyleSupported) {
+      this.setMessage(this.l10n('ExemptActionUnavailable', 'Unavailable on this platform'), true);
+      return;
+    }
+    const action: BridgeAction = { action: 'set_subtitle_style', style: this.styleFromUi() };
+    this.subtitleStyleDirty = false;
+    this.dispatchAction(action);
+  }
+
+  private handleSubtitleVisibilityToggle(): void {
+    const next: boolean = !this.subtitleVisible;
+    const action: BridgeAction = { action: 'set_subtitle_visibility', visible: next };
+    this.dispatchAction(action);
+  }
+
+  private handleLanguageChange(value: string): void {
+    if (!this.themesLocaleSupported) {
+      this.setMessage(this.l10n('ExemptActionUnavailable', 'Unavailable on this platform'), true);
+      return;
+    }
+    const action: BridgeAction = { action: 'update_appearance', language: value };
+    this.dispatchAction(action);
+  }
+
+  private handleThemeModeChange(value: string): void {
+    if (!this.themesLocaleSupported) {
+      this.setMessage(this.l10n('ExemptActionUnavailable', 'Unavailable on this platform'), true);
+      return;
+    }
+    const action: BridgeAction = { action: 'update_appearance', theme_mode: value };
+    this.dispatchAction(action);
+  }
+
+  private handleAccentChange(value: string): void {
+    if (!this.themesLocaleSupported) {
+      this.setMessage(this.l10n('ExemptActionUnavailable', 'Unavailable on this platform'), true);
+      return;
+    }
+    const action: BridgeAction = { action: 'update_appearance', accent_color: value };
+    this.dispatchAction(action);
   }
 
   private handleOpen(): void {
@@ -993,6 +1849,7 @@ struct Index {
       } else {
         const action: BridgeAction = { action: 'open_source', source: { local_path: destPath } };
         this.dispatchAction(action);
+        this.autoDiscoverSubtitles();
       }
     } catch (err) {
       const e = err as BusinessError;
@@ -1092,34 +1949,61 @@ struct Index {
       Text($r('app.string.heading'))
         .fontSize(20)
         .fontWeight(FontWeight.Bold)
-        .fontColor($r('app.color.primary_text'))
+        .fontColor(this.primaryTextColor())
         .maxLines(2)
         .width('100%')
 
-      XComponent({
-        id: 'luminaVideoSurface',
-        type: XComponentType.SURFACE,
-        controller: this.surfaceController
-      })
-        .width('100%')
-        .aspectRatio(VIDEO_ASPECT_RATIO)
-        .backgroundColor($r('app.color.video_background'))
-        .onLoad(() => {
-          const surfaceId: string = this.surfaceController.getXComponentSurfaceId();
-          if (surfaceId.length > 0) {
-            this.handleSurfaceBound(surfaceId);
-          }
+      Stack({ alignContent: Alignment.Bottom }) {
+        XComponent({
+          id: 'luminaVideoSurface',
+          type: XComponentType.SURFACE,
+          controller: this.surfaceController
         })
+          .width('100%')
+          .height('100%')
+          .backgroundColor($r('app.color.video_background'))
+          .onLoad(() => {
+            const surfaceId: string = this.surfaceController.getXComponentSurfaceId();
+            if (surfaceId.length > 0) {
+              this.handleSurfaceBound(surfaceId);
+            }
+          })
+
+        if (this.subtitleVisible && this.activeSubtitleCueText.length > 0) {
+          Text(this.activeSubtitleCueText)
+            .fontSize(this.subtitleFontSize())
+            .fontColor(this.normalizeHex6(this.subtitleColorHex, '#FFFFFF'))
+            .fontWeight(this.subtitleBold ? FontWeight.Bold : FontWeight.Normal)
+            .backgroundColor(this.subtitleBackgroundColor())
+            .borderColor(this.normalizeHex6(this.subtitleOutlineColorHex, '#000000'))
+            .borderWidth(this.subtitleOutlineEnabled ? Math.min(4, Math.max(0, this.subtitleOutlineSize)) : 0)
+            .borderRadius(4)
+            .padding({ left: 8, right: 8, top: 2, bottom: 2 })
+            .margin({ bottom: this.subtitleBottomMargin(), left: 12, right: 12 })
+            .maxLines(4)
+            .textAlign(TextAlign.Center)
+        }
+      }
+      .width('100%')
+      .aspectRatio(VIDEO_ASPECT_RATIO)
 
       Row({ space: 8 }) {
         if (this.isFullscreen) {
-          Button($r('app.string.btn_exit_fullscreen')).fontSize(14).layoutWeight(1).onClick(() => {
-            this.toggleFullscreen();
-          })
+          Button($r('app.string.btn_exit_fullscreen'))
+            .id('lumina_focus_fullscreen')
+            .fontSize(14)
+            .layoutWeight(1)
+            .onClick(() => {
+              this.toggleFullscreen();
+            })
         } else {
-          Button($r('app.string.btn_fullscreen')).fontSize(14).layoutWeight(1).onClick(() => {
-            this.toggleFullscreen();
-          })
+          Button($r('app.string.btn_fullscreen'))
+            .id('lumina_focus_fullscreen')
+            .fontSize(14)
+            .layoutWeight(1)
+            .onClick(() => {
+              this.toggleFullscreen();
+            })
         }
         Button($r('app.string.btn_rotate')).fontSize(14).layoutWeight(1).onClick(() => {
           this.cycleOrientation();
@@ -1130,10 +2014,10 @@ struct Index {
         Text($r('app.string.label_orientation'))
           .fontSize(13)
           .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.primary_text'))
+          .fontColor(this.primaryTextColor())
         Text(this.orientationLabel)
           .fontSize(13)
-          .fontColor($r('app.color.primary_text'))
+          .fontColor(this.primaryTextColor())
       }.width('100%')
     }
     .width('100%')
@@ -1143,18 +2027,26 @@ struct Index {
   transportSection() {
     Column({ space: 8 }) {
       Row({ space: 8 }) {
-        Button($r('app.string.btn_open')).fontSize(14).layoutWeight(1).onClick(() => {
-          this.handleOpen();
-        })
+        Button($r('app.string.btn_open'))
+          .id('lumina_focus_open')
+          .fontSize(14)
+          .layoutWeight(1)
+          .onClick(() => {
+            this.handleOpen();
+          })
         Button($r('app.string.btn_add_local')).fontSize(14).layoutWeight(1).onClick(() => {
           this.handleAddLocal();
         })
       }.width('100%')
 
       Row({ space: 8 }) {
-        Button($r('app.string.btn_play')).fontSize(14).layoutWeight(1).onClick(() => {
-          this.handlePlay();
-        })
+        Button($r('app.string.btn_play'))
+          .id('lumina_focus_play')
+          .fontSize(14)
+          .layoutWeight(1)
+          .onClick(() => {
+            this.handlePlay();
+          })
         Button($r('app.string.btn_pause')).fontSize(14).layoutWeight(1).onClick(() => {
           this.handlePause();
         })
@@ -1167,12 +2059,20 @@ struct Index {
       }.width('100%')
 
       Row({ space: 8 }) {
-        Button($r('app.string.btn_seek_back')).fontSize(14).layoutWeight(1).onClick(() => {
-          this.handleSeek(-10);
-        })
-        Button($r('app.string.btn_seek_forward')).fontSize(14).layoutWeight(1).onClick(() => {
-          this.handleSeek(10);
-        })
+        Button($r('app.string.btn_seek_back'))
+          .id('lumina_focus_seek_back')
+          .fontSize(14)
+          .layoutWeight(1)
+          .onClick(() => {
+            this.handleSeek(-10);
+          })
+        Button($r('app.string.btn_seek_forward'))
+          .id('lumina_focus_seek_forward')
+          .fontSize(14)
+          .layoutWeight(1)
+          .onClick(() => {
+            this.handleSeek(10);
+          })
       }.width('100%')
 
       Row({ space: 8 }) {
@@ -1200,10 +2100,10 @@ struct Index {
         Text($r('app.string.label_url'))
           .fontSize(14)
           .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.primary_text'))
+          .fontColor(this.primaryTextColor())
         Text($r('app.string.url_placeholder'))
           .fontSize(12)
-          .fontColor($r('app.color.secondary_text'))
+          .fontColor(this.secondaryTextColor())
           .maxLines(1)
           .layoutWeight(1)
       }.width('100%')
@@ -1213,8 +2113,8 @@ struct Index {
         text: this.urlInput
       })
         .fontSize(14)
-        .fontColor($r('app.color.primary_text'))
-        .backgroundColor($r('app.color.card_background'))
+        .fontColor(this.primaryTextColor())
+        .backgroundColor(this.cardBackgroundColor())
         .onChange((value: string) => {
           this.urlInput = value;
         })
@@ -1232,7 +2132,7 @@ struct Index {
       if (this.networkNoticeText.length > 0) {
         Text(this.networkNoticeText)
           .fontSize(13)
-          .fontColor($r('app.color.warning_text'))
+          .fontColor(this.warningTextColor())
           .maxLines(2)
           .width('100%')
       }
@@ -1264,10 +2164,10 @@ struct Index {
         Text($r('app.string.label_audio'))
           .fontSize(13)
           .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.primary_text'))
+          .fontColor(this.primaryTextColor())
         Text(this.audioTrackText)
           .fontSize(13)
-          .fontColor($r('app.color.primary_text'))
+          .fontColor(this.primaryTextColor())
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
@@ -1277,10 +2177,10 @@ struct Index {
         Text($r('app.string.label_subtitle'))
           .fontSize(13)
           .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.primary_text'))
+          .fontColor(this.primaryTextColor())
         Text(this.subtitleTrackText)
           .fontSize(13)
-          .fontColor($r('app.color.primary_text'))
+          .fontColor(this.primaryTextColor())
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
@@ -1289,7 +2189,7 @@ struct Index {
       if (this.trackNoticeText.length > 0) {
         Text(this.trackNoticeText)
           .fontSize(13)
-          .fontColor($r('app.color.warning_text'))
+          .fontColor(this.warningTextColor())
           .maxLines(2)
           .width('100%')
       }
@@ -1304,14 +2204,14 @@ struct Index {
         Text($r('app.string.label_queue'))
           .fontSize(14)
           .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.primary_text'))
+          .fontColor(this.primaryTextColor())
         Text(this.playlistText)
           .fontSize(14)
-          .fontColor($r('app.color.primary_text'))
+          .fontColor(this.primaryTextColor())
           .layoutWeight(1)
         Text(this.getString($r('app.string.label_repeat'), 'Repeat') + ': ' + this.repeatText)
           .fontSize(13)
-          .fontColor($r('app.color.secondary_text'))
+          .fontColor(this.secondaryTextColor())
           .maxLines(1)
       }.width('100%')
 
@@ -1333,7 +2233,7 @@ struct Index {
       if (this.playlistItems.length === 0) {
         Text($r('app.string.empty_playlist'))
           .fontSize(13)
-          .fontColor($r('app.color.secondary_text'))
+          .fontColor(this.secondaryTextColor())
           .width('100%')
       } else {
         Column({ space: 4 }) {
@@ -1342,14 +2242,14 @@ struct Index {
               Column({ space: 2 }) {
                 Text(item.title)
                   .fontSize(13)
-                  .fontColor($r('app.color.primary_text'))
+                  .fontColor(this.primaryTextColor())
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                   .width('100%')
                 if (item.detail.length > 0 || item.isCurrent) {
                   Text((item.isCurrent ? this.getString($r('app.string.now_playing_badge'), 'Now playing') + ' ' : '') + item.detail)
                     .fontSize(11)
-                    .fontColor($r('app.color.secondary_text'))
+                    .fontColor(this.secondaryTextColor())
                     .maxLines(1)
                     .width('100%')
                 }
@@ -1366,7 +2266,7 @@ struct Index {
             }
             .width('100%')
             .padding(6)
-            .backgroundColor($r('app.color.card_background'))
+            .backgroundColor(this.cardBackgroundColor())
             .borderRadius(6)
           }, (item: UiPlaylistItem) => item.key)
         }
@@ -1376,6 +2276,573 @@ struct Index {
     .width('100%')
   }
 
+  private candidateTitle(candidate: BridgeSubtitleCandidate): string {
+    return candidate.display_name !== undefined && candidate.display_name.length > 0
+      ? candidate.display_name : candidate.uri;
+  }
+
+  private candidateDetail(candidate: BridgeSubtitleCandidate): string {
+    const parts: string[] = [];
+    if (candidate.format !== undefined && candidate.format.length > 0) {
+      parts.push(candidate.format);
+    }
+    if (candidate.language !== undefined && candidate.language.length > 0) {
+      parts.push(candidate.language);
+    }
+    if (candidate.match_score !== undefined) {
+      parts.push(candidate.match_score.toString() + '%');
+    }
+    return parts.join(' · ');
+  }
+
+  private shortcutLabel(item: BridgeShortcutDefinition): string {
+    const keyId: string = item.label_key !== undefined && item.label_key.length > 0
+      ? item.label_key : item.id;
+    return this.l10n(keyId, keyId);
+  }
+
+  @Builder
+  appearanceSection() {
+    Column({ space: 6 }) {
+      Text(this.l10n('P2ThemeLocale', 'Theme & Locale'))
+        .fontSize(15)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(this.primaryTextColor())
+        .width('100%')
+      Text(this.l10n('P2ThemeLocaleHint', 'Choose light, dark or system appearance and the display language'))
+        .fontSize(12)
+        .fontColor(this.secondaryTextColor())
+        .width('100%')
+      if (!this.themesLocaleSupported) {
+        Text(this.l10n('ExemptActionUnavailable', 'Unavailable on this platform'))
+          .fontSize(12)
+          .fontColor(this.warningTextColor())
+          .width('100%')
+      }
+
+      Text(this.l10n('SettingsThemeMode', 'Theme Mode'))
+        .fontSize(13)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.primaryTextColor())
+        .width('100%')
+      Row({ space: 6 }) {
+        Button(this.l10n('SettingsThemeSystem', 'Follow System'))
+          .id('lumina_focus_theme_system')
+          .fontSize(12)
+          .layoutWeight(1)
+          .enabled(this.themesLocaleSupported)
+          .backgroundColor(this.themeMode === 'system' ? this.accentSolid() : this.cardBackgroundColor())
+          .fontColor(this.themeMode === 'system' ? '#FFFFFF' : this.primaryTextColor())
+          .onClick(() => {
+            this.handleThemeModeChange('system');
+          })
+        Button(this.l10n('SettingsThemeDark', 'Dark'))
+          .id('lumina_focus_theme_dark')
+          .fontSize(12)
+          .layoutWeight(1)
+          .enabled(this.themesLocaleSupported)
+          .backgroundColor(this.themeMode === 'dark' ? this.accentSolid() : this.cardBackgroundColor())
+          .fontColor(this.themeMode === 'dark' ? '#FFFFFF' : this.primaryTextColor())
+          .onClick(() => {
+            this.handleThemeModeChange('dark');
+          })
+        Button(this.l10n('SettingsThemeLight', 'Light'))
+          .id('lumina_focus_theme_light')
+          .fontSize(12)
+          .layoutWeight(1)
+          .enabled(this.themesLocaleSupported)
+          .backgroundColor(this.themeMode === 'light' ? this.accentSolid() : this.cardBackgroundColor())
+          .fontColor(this.themeMode === 'light' ? '#FFFFFF' : this.primaryTextColor())
+          .onClick(() => {
+            this.handleThemeModeChange('light');
+          })
+      }.width('100%')
+
+      Text(this.l10n('SettingsAccent', 'Accent Color'))
+        .fontSize(13)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.primaryTextColor())
+        .width('100%')
+      Row({ space: 6 }) {
+        ForEach(ACCENT_NAMES, (name: string) => {
+          Button(this.l10n(accentKey(name), name))
+            .fontSize(11)
+            .layoutWeight(1)
+            .enabled(this.themesLocaleSupported)
+            .backgroundColor(accentPalette(name).solid)
+            .fontColor('#FFFFFF')
+            .borderColor(this.accentColor === name ? '#FFFFFF' : accentPalette(name).softBg)
+            .borderWidth(this.accentColor === name ? 2 : 1)
+            .onClick(() => {
+              this.handleAccentChange(name);
+            })
+        }, (name: string) => name)
+      }.width('100%')
+
+      Text(this.l10n('SettingsLanguage', 'Language'))
+        .fontSize(13)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.primaryTextColor())
+        .width('100%')
+      Row({ space: 6 }) {
+        Button(this.l10n('SettingsLanguageSystem', 'Follow System'))
+          .fontSize(12)
+          .layoutWeight(1)
+          .enabled(this.themesLocaleSupported)
+          .backgroundColor(this.language === 'system' ? this.accentSolid() : this.cardBackgroundColor())
+          .fontColor(this.language === 'system' ? '#FFFFFF' : this.primaryTextColor())
+          .onClick(() => {
+            this.handleLanguageChange('system');
+          })
+        Button(this.l10n('SettingsLanguageEn', 'English'))
+          .fontSize(12)
+          .layoutWeight(1)
+          .enabled(this.themesLocaleSupported)
+          .backgroundColor(this.language === 'en' ? this.accentSolid() : this.cardBackgroundColor())
+          .fontColor(this.language === 'en' ? '#FFFFFF' : this.primaryTextColor())
+          .onClick(() => {
+            this.handleLanguageChange('en');
+          })
+        Button(this.l10n('SettingsLanguageZhCn', '简体中文'))
+          .fontSize(12)
+          .layoutWeight(1)
+          .enabled(this.themesLocaleSupported)
+          .backgroundColor(this.language === 'zh_cn' ? this.accentSolid() : this.cardBackgroundColor())
+          .fontColor(this.language === 'zh_cn' ? '#FFFFFF' : this.primaryTextColor())
+          .onClick(() => {
+            this.handleLanguageChange('zh_cn');
+          })
+      }.width('100%')
+    }
+    .width('100%')
+    .padding(10)
+    .backgroundColor(this.cardBackgroundColor())
+    .borderRadius(8)
+    .borderColor(this.accentBorder())
+    .borderWidth(1)
+  }
+
+  @Builder
+  subtitleSection() {
+    Column({ space: 6 }) {
+      Text(this.l10n('TabSubtitles', 'Subtitles'))
+        .fontSize(15)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(this.primaryTextColor())
+        .width('100%')
+      Text(this.l10n('P2SubtitleDiscoveryHint', 'Find sidecar and online subtitles for the current media'))
+        .fontSize(12)
+        .fontColor(this.secondaryTextColor())
+        .width('100%')
+      if (!this.subtitleDiscoverySupported) {
+        Text(this.l10n('ExemptActionUnavailable', 'Unavailable on this platform'))
+          .fontSize(12)
+          .fontColor(this.warningTextColor())
+          .width('100%')
+      }
+
+      Row({ space: 6 }) {
+        Button(this.l10n('P2SubtitleDiscovery', 'Subtitle discovery'))
+          .id('lumina_focus_discover')
+          .fontSize(12)
+          .layoutWeight(1)
+          .enabled(this.subtitleDiscoverySupported)
+          .onClick(() => {
+            this.handleDiscoverSubtitles();
+          })
+        Button(this.l10n('LoadExternalSubtitle', 'Load External Subtitle…'))
+          .id('lumina_focus_load_subtitle')
+          .fontSize(12)
+          .layoutWeight(1)
+          .enabled(this.subtitleDiscoverySupported)
+          .onClick(() => {
+            this.pickAndImportSubtitle();
+          })
+      }.width('100%')
+
+      Row({ space: 6 }) {
+        Button(this.subtitleVisible
+          ? this.l10n('HideSubtitles', 'Hide Subtitles')
+          : this.l10n('ShowSubtitles', 'Show Subtitles'))
+          .fontSize(12)
+          .layoutWeight(1)
+          .enabled(this.subtitleDiscoverySupported)
+          .onClick(() => {
+            this.handleSubtitleVisibilityToggle();
+          })
+      }.width('100%')
+
+      if (this.activeSubtitlePath.length > 0) {
+        Text(this.l10n('SubtitleActive', 'Active subtitle') + ': ' + this.activeSubtitlePath)
+          .fontSize(12)
+          .fontColor(this.secondaryTextColor())
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+      }
+      if (this.subtitleDelaySecs !== 0) {
+        Text(this.l10n('SubtitleDelay', 'Subtitle Delay') + ': ' + this.subtitleDelaySecs.toString() + 's')
+          .fontSize(12)
+          .fontColor(this.secondaryTextColor())
+          .width('100%')
+      }
+      if (this.subtitleCandidates.length === 0 && this.subtitleNoticeText.length > 0) {
+        Text(this.subtitleNoticeText)
+          .fontSize(12)
+          .fontColor(this.warningTextColor())
+          .width('100%')
+      }
+      if (this.subtitleCandidates.length > 0) {
+        Column({ space: 4 }) {
+          ForEach(this.subtitleCandidates, (candidate: BridgeSubtitleCandidate) => {
+            Row({ space: 6 }) {
+              Column({ space: 2 }) {
+                Text(this.candidateTitle(candidate))
+                  .fontSize(12)
+                  .fontColor(this.primaryTextColor())
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .width('100%')
+                if (this.candidateDetail(candidate).length > 0) {
+                  Text(this.candidateDetail(candidate))
+                    .fontSize(11)
+                    .fontColor(this.secondaryTextColor())
+                    .maxLines(1)
+                    .width('100%')
+                }
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+              Button(this.l10n('SubtitleUse', 'Use'))
+                .fontSize(11)
+                .enabled(this.subtitleDiscoverySupported)
+                .onClick(() => {
+                  this.handleLoadSubtitle(candidate.uri);
+                })
+            }
+            .width('100%')
+            .padding(6)
+            .backgroundColor(this.cardBackgroundColor())
+            .borderRadius(6)
+          }, (candidate: BridgeSubtitleCandidate) => candidate.uri)
+        }.width('100%')
+      }
+
+      if (this.subtitleStyleSupported) {
+        Text(this.l10n('P2SubtitleStylingHint', 'Adjust font, size, outline and background'))
+          .fontSize(12)
+          .fontColor(this.secondaryTextColor())
+          .width('100%')
+        Row({ space: 6 }) {
+          Text(this.l10n('SettingsSubtitleScale', 'Subtitle scale'))
+            .fontSize(12)
+            .fontColor(this.primaryTextColor())
+            .layoutWeight(1)
+          Text(this.subtitleScalePercent.toString() + '%')
+            .fontSize(12)
+            .fontColor(this.accentSolid())
+        }.width('100%')
+        Slider({ value: this.subtitleScalePercent, min: 50, max: 300, step: 5 })
+          .width('100%')
+          .onChange((value: number, mode: SliderChangeMode) => {
+            void mode;
+            if (Number.isFinite(value)) {
+              this.subtitleScalePercent = Math.round(value);
+              this.subtitleStyleDirty = true;
+            }
+          })
+        Row({ space: 6 }) {
+          Text(this.l10n('SettingsSubtitlePosition', 'Vertical position'))
+            .fontSize(12)
+            .fontColor(this.primaryTextColor())
+            .layoutWeight(1)
+          Text(this.subtitlePos.toString() + '%')
+            .fontSize(12)
+            .fontColor(this.accentSolid())
+        }.width('100%')
+        Slider({ value: this.subtitlePos, min: 0, max: 100, step: 1 })
+          .width('100%')
+          .onChange((value: number, mode: SliderChangeMode) => {
+            void mode;
+            if (Number.isFinite(value)) {
+              this.subtitlePos = Math.round(value);
+              this.subtitleStyleDirty = true;
+            }
+          })
+        Row({ space: 6 }) {
+          Text(this.l10n('SettingsSubtitleColor', 'Text color'))
+            .fontSize(12)
+            .fontColor(this.primaryTextColor())
+            .width(90)
+          TextInput({ placeholder: '#RRGGBB', text: this.subtitleColorHex })
+            .fontSize(12)
+            .fontColor(this.primaryTextColor())
+            .backgroundColor(this.cardBackgroundColor())
+            .layoutWeight(1)
+            .onChange((value: string) => {
+              this.subtitleColorHex = value;
+              this.subtitleStyleDirty = true;
+            })
+        }.width('100%')
+        Row({ space: 6 }) {
+          Button(this.subtitleOutlineEnabled
+            ? this.l10n('SettingsSubtitleBorderSize', 'Outline size') + ': ' + this.subtitleOutlineSize.toString()
+            : this.l10n('SettingsSubtitleBorderSize', 'Outline size') + ': 0')
+            .fontSize(11)
+            .layoutWeight(1)
+            .onClick(() => {
+              this.subtitleOutlineEnabled = !this.subtitleOutlineEnabled;
+              this.subtitleStyleDirty = true;
+            })
+          TextInput({ placeholder: '#RRGGBB', text: this.subtitleOutlineColorHex })
+            .fontSize(12)
+            .fontColor(this.primaryTextColor())
+            .backgroundColor(this.cardBackgroundColor())
+            .width(90)
+            .onChange((value: string) => {
+              this.subtitleOutlineColorHex = value;
+              this.subtitleStyleDirty = true;
+            })
+        }.width('100%')
+        Slider({ value: this.subtitleOutlineSize, min: 0, max: 6, step: 0.5 })
+          .width('100%')
+          .enabled(this.subtitleOutlineEnabled)
+          .onChange((value: number, mode: SliderChangeMode) => {
+            void mode;
+            if (Number.isFinite(value)) {
+              this.subtitleOutlineSize = value;
+              this.subtitleStyleDirty = true;
+            }
+          })
+        Row({ space: 6 }) {
+          Text(this.l10n('SettingsSubtitleBgOpacity', 'Background box opacity'))
+            .fontSize(12)
+            .fontColor(this.primaryTextColor())
+            .layoutWeight(1)
+          Text(this.subtitleBgOpacityPercent.toString() + '%')
+            .fontSize(12)
+            .fontColor(this.accentSolid())
+        }.width('100%')
+        Slider({ value: this.subtitleBgOpacityPercent, min: 0, max: 85, step: 5 })
+          .width('100%')
+          .onChange((value: number, mode: SliderChangeMode) => {
+            void mode;
+            if (Number.isFinite(value)) {
+              this.subtitleBgOpacityPercent = Math.round(value);
+              this.subtitleStyleDirty = true;
+            }
+          })
+        Button(this.l10n('SettingsSubtitleBold', 'Bold text') + ': ' + (this.subtitleBold
+          ? this.l10n('ToggleOn', 'On')
+          : this.l10n('ToggleOff', 'Off')))
+          .fontSize(11)
+          .width('100%')
+          .backgroundColor(this.subtitleBold ? this.accentSolid() : this.cardBackgroundColor())
+          .fontColor(this.subtitleBold ? '#FFFFFF' : this.primaryTextColor())
+          .onClick(() => {
+            this.subtitleBold = !this.subtitleBold;
+            this.subtitleStyleDirty = true;
+          })
+        Button(this.l10n('SubtitleApplyStyle', 'Apply subtitle style'))
+          .fontSize(12)
+          .width('100%')
+          .backgroundColor(this.accentSolid())
+          .fontColor('#FFFFFF')
+          .onClick(() => {
+            this.handleApplySubtitleStyle();
+          })
+      }
+      if (this.subtitleNoticeText.length > 0 && this.subtitleCandidates.length > 0) {
+        Text(this.subtitleNoticeText)
+          .fontSize(12)
+          .fontColor(this.secondaryTextColor())
+          .width('100%')
+      }
+    }
+    .width('100%')
+    .padding(10)
+    .backgroundColor(this.cardBackgroundColor())
+    .borderRadius(8)
+    .borderColor(this.accentBorder())
+    .borderWidth(1)
+  }
+
+  @Builder
+  shortcutsSection() {
+    Column({ space: 6 }) {
+      Row({ space: 6 }) {
+        Text(this.l10n('P2KeyboardShortcuts', 'Keyboard Shortcuts'))
+          .fontSize(15)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.primaryTextColor())
+          .layoutWeight(1)
+        Button(this.shortcutsHelpVisible
+          ? this.l10n('ShortcutsHide', 'Hide shortcuts')
+          : this.l10n('ShortcutsShow', 'Show shortcuts'))
+          .fontSize(11)
+          .enabled(this.shortcutsSupported)
+          .onClick(() => {
+            this.shortcutsHelpVisible = !this.shortcutsHelpVisible;
+          })
+      }.width('100%')
+      Text(this.l10n('P2ShortcutsHint', 'Configure shortcuts available on this device'))
+        .fontSize(12)
+        .fontColor(this.secondaryTextColor())
+        .width('100%')
+      if (!this.shortcutsSupported) {
+        Text(this.l10n('ExemptActionUnavailable', 'Unavailable on this platform'))
+          .fontSize(12)
+          .fontColor(this.warningTextColor())
+          .width('100%')
+      }
+      if (this.shortcutsHelpVisible) {
+        Column({ space: 4 }) {
+          ForEach(this.shortcutHelp, (item: BridgeShortcutDefinition) => {
+            Row({ space: 8 }) {
+              Text(item.chord)
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.accentSolid())
+                .width(96)
+              Text(this.shortcutLabel(item))
+                .fontSize(12)
+                .fontColor(this.primaryTextColor())
+                .layoutWeight(1)
+            }
+            .width('100%')
+            .padding(5)
+            .backgroundColor(this.cardBackgroundColor())
+            .borderRadius(5)
+            .onClick(() => {
+              if (this.shortcutsSupported) {
+                this.handleShortcutId(item.id);
+              }
+            })
+          }, (item: BridgeShortcutDefinition) => item.id)
+        }.width('100%')
+      }
+    }
+    .width('100%')
+    .padding(10)
+    .backgroundColor(this.cardBackgroundColor())
+    .borderRadius(8)
+    .borderColor(this.accentBorder())
+    .borderWidth(1)
+  }
+
+  @Builder
+  exemptionsSection() {
+    Column({ space: 6 }) {
+      Text(this.l10n('UnavailableFeatures', 'Platform limitations'))
+        .fontSize(15)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(this.primaryTextColor())
+        .width('100%')
+      Text(this.exemptionNote.length > 0
+        ? this.exemptionNote
+        : this.l10n('ExemptExplanationHint', 'This feature requires desktop-only tooling and is disabled on this platform; other playback features still work.'))
+        .fontSize(12)
+        .fontColor(this.secondaryTextColor())
+        .width('100%')
+
+      Column({ space: 4 }) {
+        Text(this.l10n('ExemptShadersTitle', 'GLSL Shaders & mpv Filters'))
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.primaryTextColor())
+          .width('100%')
+        Text(this.l10n('ExemptShadersUnavailable', 'GLSL shaders and mpv-only filters are not available on this platform'))
+          .fontSize(12)
+          .fontColor(this.warningTextColor())
+          .width('100%')
+        Text(this.l10n('ExemptShadersHint', 'Debanding, motion interpolation and custom mpv filter graphs require the desktop mpv renderer and are unavailable on mobile platforms.'))
+          .fontSize(11)
+          .fontColor(this.secondaryTextColor())
+          .width('100%')
+        Row({ space: 4 }) {
+          Button(this.l10n('ExemptDebandUnavailable', 'Debanding is unavailable on this platform')).fontSize(10).layoutWeight(1).enabled(false)
+          Button(this.l10n('ExemptInterpolationUnavailable', 'Motion interpolation is unavailable on this platform')).fontSize(10).layoutWeight(1).enabled(false)
+          Button(this.l10n('ExemptMpvFiltersUnavailable', 'mpv-only filters are unavailable on this platform')).fontSize(10).layoutWeight(1).enabled(false)
+        }.width('100%')
+        Text(this.l10n('ExemptDisabledNote', 'Disabled on this platform to avoid unsupported behavior.'))
+          .fontSize(11)
+          .fontColor(this.secondaryTextColor())
+          .width('100%')
+      }
+      .width('100%')
+      .padding(8)
+      .backgroundColor(this.cardBackgroundColor())
+      .borderRadius(6)
+
+      Column({ space: 4 }) {
+        Text(this.l10n('ExemptYtdlpTitle', 'yt-dlp Stream Resolution'))
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.primaryTextColor())
+          .width('100%')
+        Text(this.l10n('ExemptYtdlpUnavailable', 'yt-dlp stream resolution is unavailable on this platform'))
+          .fontSize(12)
+          .fontColor(this.warningTextColor())
+          .width('100%')
+        Text(this.l10n('ExemptYtdlpHint', 'Direct HTTP, HTTPS and HLS links still play; open the media URL directly.'))
+          .fontSize(11)
+          .fontColor(this.secondaryTextColor())
+          .width('100%')
+        if (!this.platformExternalYtdlp) {
+          Button(this.l10n('ExemptYtdlpUnavailable', 'yt-dlp stream resolution is unavailable on this platform')).fontSize(10).width('100%').enabled(false)
+        }
+        Text(this.l10n('ExemptDisabledNote', 'Disabled on this platform to avoid unsupported behavior.'))
+          .fontSize(11)
+          .fontColor(this.secondaryTextColor())
+          .width('100%')
+      }
+      .width('100%')
+      .padding(8)
+      .backgroundColor(this.cardBackgroundColor())
+      .borderRadius(6)
+
+      Column({ space: 4 }) {
+        Text(this.l10n('ExemptFfmpegTitle', 'ffmpeg Export & Extraction'))
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.primaryTextColor())
+          .width('100%')
+        Text(this.l10n('ExemptFfmpegUnavailable', 'Clip export, contact sheets, subtitle burn-in and embedded transcript extraction are unavailable on this platform'))
+          .fontSize(12)
+          .fontColor(this.warningTextColor())
+          .width('100%')
+        Text(this.l10n('ExemptFfmpegHint', 'These tools rely on the external ffmpeg CLI, which is unavailable in the mobile sandbox.'))
+          .fontSize(11)
+          .fontColor(this.secondaryTextColor())
+          .width('100%')
+        if (!this.platformExternalFfmpeg) {
+          Row({ space: 4 }) {
+            Button(this.l10n('ExemptClipExportUnavailable', 'Clip and GIF export are unavailable on this platform')).fontSize(10).layoutWeight(1).enabled(false)
+            Button(this.l10n('ExemptContactSheetUnavailable', 'Contact sheet generation is unavailable on this platform')).fontSize(10).layoutWeight(1).enabled(false)
+          }.width('100%')
+          Row({ space: 4 }) {
+            Button(this.l10n('ExemptSubtitleBurnInUnavailable', 'Subtitle burn-in is unavailable on this platform')).fontSize(10).layoutWeight(1).enabled(false)
+            Button(this.l10n('ExemptTranscriptExtractionUnavailable', 'Embedded transcript extraction is unavailable on this platform')).fontSize(10).layoutWeight(1).enabled(false)
+          }.width('100%')
+        }
+        Text(this.l10n('ExemptDisabledNote', 'Disabled on this platform to avoid unsupported behavior.'))
+          .fontSize(11)
+          .fontColor(this.secondaryTextColor())
+          .width('100%')
+      }
+      .width('100%')
+      .padding(8)
+      .backgroundColor(this.cardBackgroundColor())
+      .borderRadius(6)
+    }
+    .width('100%')
+    .padding(10)
+    .backgroundColor(this.cardBackgroundColor())
+    .borderRadius(8)
+    .borderColor(this.accentBorder())
+    .borderWidth(1)
+  }
+
   @Builder
   secondaryPane() {
     Column({ space: 8 }) {
@@ -1383,10 +2850,10 @@ struct Index {
         Text($r('app.string.label_title'))
           .fontSize(14)
           .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.primary_text'))
+          .fontColor(this.primaryTextColor())
         Text(this.title)
           .fontSize(14)
-          .fontColor($r('app.color.primary_text'))
+          .fontColor(this.primaryTextColor())
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
@@ -1396,14 +2863,14 @@ struct Index {
         Text($r('app.string.label_status'))
           .fontSize(14)
           .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.primary_text'))
+          .fontColor(this.primaryTextColor())
         Text(this.statusLabel)
           .fontSize(14)
-          .fontColor($r('app.color.primary_text'))
+          .fontColor(this.primaryTextColor())
         if (this.bufferingText.length > 0) {
           Text(this.bufferingText)
             .fontSize(14)
-            .fontColor($r('app.color.warning_text'))
+            .fontColor(this.warningTextColor())
         }
       }.width('100%')
 
@@ -1411,10 +2878,10 @@ struct Index {
         Text($r('app.string.label_position'))
           .fontSize(14)
           .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.primary_text'))
+          .fontColor(this.primaryTextColor())
         Text(this.positionText)
           .fontSize(14)
-          .fontColor($r('app.color.primary_text'))
+          .fontColor(this.primaryTextColor())
           .layoutWeight(1)
       }.width('100%')
 
@@ -1435,19 +2902,19 @@ struct Index {
           Text($r('app.string.label_volume'))
             .fontSize(14)
             .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.primary_text'))
+            .fontColor(this.primaryTextColor())
           Text(this.volumeText)
             .fontSize(14)
-            .fontColor($r('app.color.primary_text'))
+            .fontColor(this.primaryTextColor())
         }
         Row({ space: 4 }) {
           Text($r('app.string.label_speed'))
             .fontSize(14)
             .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.primary_text'))
+            .fontColor(this.primaryTextColor())
           Text(this.speedText)
             .fontSize(14)
-            .fontColor($r('app.color.primary_text'))
+            .fontColor(this.primaryTextColor())
         }
       }.width('100%')
 
@@ -1455,15 +2922,19 @@ struct Index {
       this.urlSection()
       this.trackSection()
       this.playlistSection()
+      this.appearanceSection()
+      this.subtitleSection()
+      this.shortcutsSection()
+      this.exemptionsSection()
 
       Row({ space: 8 }) {
         Text($r('app.string.label_message'))
           .fontSize(13)
           .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.primary_text'))
+          .fontColor(this.primaryTextColor())
         Text(this.message)
           .fontSize(13)
-          .fontColor($r('app.color.primary_text'))
+          .fontColor(this.primaryTextColor())
           .maxLines(3)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
@@ -1471,7 +2942,7 @@ struct Index {
 
       Text(this.bridgeInfo)
         .fontSize(11)
-        .fontColor($r('app.color.secondary_text'))
+        .fontColor(this.secondaryTextColor())
         .maxLines(2)
         .width('100%')
     }
@@ -1498,8 +2969,13 @@ struct Index {
     .height('100%')
     .padding(12)
     .scrollBar(BarState.Auto)
-    .backgroundColor($r('app.color.page_background'))
+    .backgroundColor(this.pageBackgroundColor())
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+    .focusable(true)
+    .defaultFocus(true)
+    .onKeyEvent((event: KeyEvent) => {
+      this.handleKeyEvent(event);
+    })
     .onAreaChange((oldValue: Area, newValue: Area) => {
       this.handleRootAreaChange(oldValue, newValue);
     })
