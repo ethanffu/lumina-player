@@ -251,7 +251,7 @@ fn builtin_renderers_and_analysis_control_implement_hook_contracts() {
     assert_analysis::<crate::analysis::AnalysisControl>();
     assert_eq!(
         hooks::pcm_analysis_backend_available(),
-        cfg!(unix),
+        cfg!(any(unix, windows)),
         "availability hook must match the compiled analysis worker"
     );
 }
