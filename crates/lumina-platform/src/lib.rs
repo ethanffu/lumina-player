@@ -643,17 +643,13 @@ impl PlatformBridge {
                 }
             }
 
-            // Forward media kind so video drives the Video display properties.
-            // `art_url` still awaits a Rudder-owned artwork field/API on
-            // `SmtcState`/`SmtcService` (the `Storage_Streams` crate feature is
-            // enabled for that follow-up); artwork continues to feed the
-            // track-change notifier path.
+            // Forward media kind so video drives the Video display properties,
+            // and the shared cover-art `art_url` so SMTC updates the thumbnail.
             let media_type = if is_video_media(snapshot, playlist) {
                 windows::smtc::SmtcMediaType::Video
             } else {
                 windows::smtc::SmtcMediaType::Music
             };
-            let _ = art_url;
             if let Some(tray_service) = &self.tray {
                 let next_tray = windows::tray::TrayState::from_shared(
                     tray.window_visible,
@@ -673,7 +669,7 @@ impl PlatformBridge {
                 let metadata = snapshot.metadata.as_ref();
                 let artist = metadata.and_then(|meta| meta.artist.as_deref()).or(artist);
                 let album = metadata.and_then(|meta| meta.album.as_deref()).or(album);
-                smtc.update_with_media_type(
+                smtc.update_with_media_type_and_artwork(
                     &windows::smtc::SmtcState {
                         title: snapshot.title.clone(),
                         artist: artist.map(str::to_string),
@@ -684,6 +680,7 @@ impl PlatformBridge {
                         rate: snapshot.speed,
                     },
                     media_type,
+                    art_url,
                 );
             }
         }
