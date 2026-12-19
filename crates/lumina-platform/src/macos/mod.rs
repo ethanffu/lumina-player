@@ -38,3 +38,6 @@ pub mod power;
 #[cfg(target_os = "macos")]
 /// Native IOKit/`login.framework`/AppleScript power-action adapter.
 pub mod power_native;
+/// MacOS VideoToolbox/Metal EDR renderer negotiation, fallback and
+/// capability/parity reporting policy.
+pub mod render_policy;
