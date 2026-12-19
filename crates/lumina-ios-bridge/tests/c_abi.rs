@@ -1232,6 +1232,44 @@ fn p2_content_persists_across_c_abi_shutdown_and_reinit() {
     );
     let _ = clip_two;
 
+    // Custom smart playlist rules persist alongside saved playlists.
+    let created_rule = call_with_arg(
+        lumina_ios_dispatch,
+        &json!({
+            "action": "create_custom_smart_playlist",
+            "draft": {
+                "name": "P2 Persist Rule",
+                "media_kind": "video",
+                "query": "clip",
+                "tag": "",
+                "excluded_tags": "",
+                "require_all_tags": true,
+                "watched": "any",
+                "resume": "any",
+                "sort": "title",
+                "limit": 25,
+                "folder_ids": [],
+                "folder_scope": "any"
+            }
+        })
+        .to_string(),
+    );
+    assert_eq!(
+        created_rule["custom_smart_playlists"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        created_rule["custom_smart_playlists"][0]["name"],
+        "P2 Persist Rule"
+    );
+    let rule_id = created_rule["custom_smart_playlists"][0]["id"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(created_rule["custom_smart_playlists"][0]["item_count"], 2);
+
     // Shut down and re-initialize against the same injected sandbox dirs/DB.
     reset();
     let reinit = init(temp);
@@ -1305,5 +1343,35 @@ fn p2_content_persists_across_c_abi_shutdown_and_reinit() {
             .len(),
         2
     );
+
+    let custom_rules = call_with_arg(
+        lumina_ios_dispatch,
+        &json!({"action": "list_custom_smart_playlists"}).to_string(),
+    );
+    let rules = custom_rules["custom_smart_playlists"].as_array().unwrap();
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0]["id"], rule_id);
+    assert_eq!(rules[0]["name"], "P2 Persist Rule");
+    assert_eq!(rules[0]["limit"], 25);
+    assert_eq!(rules[0]["sort"], "title");
+    assert_eq!(rules[0]["item_count"], 2);
+    let queried_rules = call_with_arg(
+        lumina_ios_dispatch,
+        &json!({"action": "query_custom_smart_playlist", "id": rule_id}).to_string(),
+    );
+    assert_eq!(queried_rules["library_page"]["total"], 2);
+
+    // Cooperative scan cancellation resets on the next scan and does not
+    // poison the persisted library.
+    let cancelled = call_with_arg(
+        lumina_ios_dispatch,
+        &json!({"action": "cancel_library_scan"}).to_string(),
+    );
+    assert_eq!(cancelled["events"], json!([]));
+    let rescanned = call_with_arg(
+        lumina_ios_dispatch,
+        &json!({"action": "scan_library"}).to_string(),
+    );
+    assert_eq!(rescanned["library_folders"][0]["item_count"], 2);
     reset();
 }

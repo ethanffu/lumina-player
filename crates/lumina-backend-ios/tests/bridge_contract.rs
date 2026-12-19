@@ -150,6 +150,72 @@ fn bridge_action_json_shapes_and_error_prefixes() {
                 position: 1,
             },
         ),
+        (
+            r#"{"action":"cancel_library_scan"}"#,
+            BridgeAction::CancelLibraryScan,
+        ),
+        (
+            r#"{"action":"missing_video_metadata","limit":10,"after":{"duration_priority":0,"scanned_at":42,"id":7}}"#,
+            BridgeAction::MissingVideoMetadata {
+                limit: 10,
+                after: Some(lumina_backend_ios::VideoMetadataProbeCursorDto {
+                    duration_priority: 0,
+                    scanned_at: 42,
+                    id: 7,
+                }),
+            },
+        ),
+        (
+            r#"{"action":"list_custom_smart_playlists"}"#,
+            BridgeAction::ListCustomSmartPlaylists,
+        ),
+        (
+            r#"{"action":"query_custom_smart_playlist","id":9}"#,
+            BridgeAction::QueryCustomSmartPlaylist { id: 9 },
+        ),
+        (
+            r#"{"action":"create_custom_smart_playlist","draft":{"name":"Rule","media_kind":"video","limit":25}}"#,
+            BridgeAction::CreateCustomSmartPlaylist {
+                draft: Box::new(lumina_core::CustomSmartPlaylistDraft {
+                    name: "Rule".to_string(),
+                    media_kind: lumina_core::SmartPlaylistMediaKind::Video,
+                    limit: 25,
+                    ..Default::default()
+                }),
+            },
+        ),
+        (
+            r#"{"action":"update_custom_smart_playlist","id":9,"draft":{"name":"Rule 2"}}"#,
+            BridgeAction::UpdateCustomSmartPlaylist {
+                id: 9,
+                draft: Box::new(lumina_core::CustomSmartPlaylistDraft {
+                    name: "Rule 2".to_string(),
+                    ..Default::default()
+                }),
+            },
+        ),
+        (
+            r#"{"action":"preview_custom_smart_playlist","draft":{"name":"Preview","query":"clip"}}"#,
+            BridgeAction::PreviewCustomSmartPlaylist {
+                draft: Box::new(lumina_core::CustomSmartPlaylistDraft {
+                    name: "Preview".to_string(),
+                    query: "clip".to_string(),
+                    ..Default::default()
+                }),
+            },
+        ),
+        (
+            r#"{"action":"delete_custom_smart_playlist","id":9}"#,
+            BridgeAction::DeleteCustomSmartPlaylist { id: 9 },
+        ),
+        (
+            r#"{"action":"play_custom_smart_playlist","id":9}"#,
+            BridgeAction::PlayCustomSmartPlaylist { id: 9 },
+        ),
+        (
+            r#"{"action":"enqueue_custom_smart_playlist","id":9}"#,
+            BridgeAction::EnqueueCustomSmartPlaylist { id: 9 },
+        ),
     ];
     for (json, expected) in cases {
         assert_eq!(parse_bridge_action(json).unwrap(), expected, "{json}");

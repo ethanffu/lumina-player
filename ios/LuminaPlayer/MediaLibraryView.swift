@@ -21,13 +21,29 @@ struct MediaLibraryView: View {
                     model.dismissError()
                 }
             }
+            if let scanError = model.libraryScanError, !scanError.isEmpty {
+                P2ErrorBanner(message: scanError) {
+                    model.dismissLibraryScanError()
+                }
+            }
             if let scanMessage = model.libraryScanMessage {
                 HStack(spacing: 8) {
-                    ProgressView()
+                    if model.mediaLibraryScanning {
+                        ProgressView(value: model.libraryScanProgress)
+                            .frame(width: 60)
+                    }
                     Text(scanMessage)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                     Spacer()
+                    if model.mediaLibraryScanning {
+                        Button(model.t("Cancel")) {
+                            model.cancelLibraryScan()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .pointerFeedback()
+                    }
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
@@ -201,7 +217,7 @@ struct MediaLibraryView: View {
                     }
                     .pointerFeedback()
 
-                    if !model.mediaLibraryTags.isEmpty {
+                    if !model.mediaLibraryTags.isEmpty || model.libraryTagFilter != nil {
                         Menu {
                             Button {
                                 model.libraryTagFilter = nil
@@ -252,9 +268,14 @@ struct MediaLibraryView: View {
                             Text(folder.displayName)
                                 .font(.caption)
                                 .lineLimit(1)
-                            Text(model.tf("ItemCountMany", "\(folder.itemCount)"))
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
+                            Text(
+                                model.tf(
+                                    folder.itemCount == 1 ? "ItemCountOne" : "ItemCountMany",
+                                    "\(folder.itemCount)"
+                                )
+                            )
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
                         }
                         Button {
                             folderPendingRemoval = folder
