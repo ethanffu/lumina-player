@@ -1,5 +1,9 @@
 package io.github.ethanffu.luminaplayer.model
 
+import io.github.ethanffu.luminaplayer.capability.AndroidExemptions
+import io.github.ethanffu.luminaplayer.capability.CapabilityState
+import io.github.ethanffu.luminaplayer.capability.DegradeDecisionState
+import io.github.ethanffu.luminaplayer.capability.ExemptionState
 import java.util.Locale
 
 /** Media source projection matching Rust `lumina_core::MediaSource` JSON. */
@@ -78,11 +82,36 @@ data class PlaylistState(
 
 data class SnapshotCapabilities(
     val features: List<String> = emptyList(),
+    val unknownFeatures: List<String> = emptyList(),
+    val hwdecModes: List<String> = emptyList(),
     val volumeMin: Double = 0.0,
     val volumeMax: Double = 100.0,
+    val speedMin: Double = 0.25,
+    val speedMax: Double = 4.0,
     val revision: Int = 0,
+    val parityFeatures: List<String> = emptyList(),
+    val p2Platform: Map<String, Boolean> = emptyMap(),
+    val exemptions: Map<String, ExemptionState> = AndroidExemptions.defaults,
+    val degradeDecisions: List<DegradeDecisionState> = emptyList(),
 ) {
     fun supports(feature: String): Boolean = features.contains(feature)
+
+    fun paritySupports(feature: String): Boolean = parityFeatures.contains(feature)
+
+    fun toCapabilityState(): CapabilityState = CapabilityState(
+        features = features,
+        unknownFeatures = unknownFeatures,
+        hwdecModes = hwdecModes,
+        volumeMin = volumeMin,
+        volumeMax = volumeMax,
+        speedMin = speedMin,
+        speedMax = speedMax,
+        revision = revision,
+        parityFeatures = parityFeatures,
+        p2Platform = p2Platform,
+        exemptions = exemptions,
+        degradeDecisions = degradeDecisions,
+    )
 }
 
 /** Serializable projection of `lumina_backend_android::BridgeSnapshot`. */
@@ -118,6 +147,17 @@ data class BridgeEvent(
     val text: String? = null,
 )
 
+/** Core `SubtitleConfig` fields forwarded by the `update_subtitle_style` host op. */
+data class CoreSubtitleStyleOp(
+    val scale: Double = 1.0,
+    val pos: Int = 100,
+    val color: String = "#FFFFFF",
+    val borderSize: Double = 2.5,
+    val borderColor: String = "#CC000000",
+    val bgOpacity: Double = 0.0,
+    val bold: Boolean = false,
+)
+
 /** One `ExoPlayerOp` polled from Rust and executed by the Kotlin Media3Host. */
 data class HostOp(
     val seq: Long,
@@ -130,6 +170,8 @@ data class HostOp(
     val muted: Boolean = false,
     val speed: Double = 1.0,
     val trackId: Long? = null,
+    val path: String? = null,
+    val subtitleStyle: CoreSubtitleStyleOp? = null,
 )
 
 /** Pure playback time/speed formatting helpers shared by UI and unit tests. */

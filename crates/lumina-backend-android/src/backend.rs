@@ -12,12 +12,13 @@ use std::sync::{Mutex, MutexGuard};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use lumina_core::{
     CoreError, EofReason, HwDecMode, MediaMetadata, MediaSource, PlaybackBackend,
-    PlaybackCapabilities, PlaybackCommand, PlaybackEvent, PlaybackStatus, clamp_speed,
+    PlaybackCapabilities, PlaybackCommand, PlaybackEvent, PlaybackStatus, SubtitleConfig,
+    clamp_speed,
 };
 
 use crate::exoplayer::{
     EXOPLAYER_VOLUME_MAX_PERCENT, ExoPlayerCapabilities, ExoPlayerEvent, ExoPlayerEventKind,
-    ExoPlayerOp, ExoPlayerOpKind, ExoPlayerState, ViewportSize,
+    ExoPlayerOp, ExoPlayerOpKind, ExoPlayerState, SubtitleStyleOp, ViewportSize,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -143,6 +144,28 @@ fn pending_op_info(op: &ExoPlayerOpKind) -> PendingOp {
             label: "set_subtitle_track",
             is_load: false,
         },
+        ExoPlayerOpKind::AddExternalSubtitle { .. } => PendingOp {
+            label: "add_external_subtitle",
+            is_load: false,
+        },
+        ExoPlayerOpKind::UpdateSubtitleStyle { .. } => PendingOp {
+            label: "update_subtitle_style",
+            is_load: false,
+        },
+    }
+}
+
+fn subtitle_style_op(config: &SubtitleConfig) -> SubtitleStyleOp {
+    let mut validated = config.clone();
+    validated.validate();
+    SubtitleStyleOp {
+        scale: validated.scale,
+        pos: validated.pos,
+        color: validated.color,
+        border_size: validated.border_size,
+        border_color: validated.border_color,
+        bg_opacity: validated.bg_opacity,
+        bold: validated.bold,
     }
 }
 
@@ -360,6 +383,21 @@ impl ExoPlayerBackend {
                 inner.enqueue(ExoPlayerOpKind::SetSubtitleTrack { track_id });
                 Ok(())
             }
+            PlaybackCommand::AddExternalSubtitle(path) => {
+                let path = path.to_string_lossy().into_owned();
+                if path.trim().is_empty() {
+                    return Err(CoreError::Backend(
+                        "android: external subtitle path must not be empty".to_string(),
+                    ));
+                }
+                inner.enqueue(ExoPlayerOpKind::AddExternalSubtitle { path });
+                Ok(())
+            }
+            PlaybackCommand::UpdateSubtitleStyle(config) => {
+                let style = subtitle_style_op(&config);
+                inner.enqueue(ExoPlayerOpKind::UpdateSubtitleStyle { style });
+                Ok(())
+            }
             PlaybackCommand::SeekChapter(_) => Err(CoreError::Backend(
                 "android: unsupported on Android ExoPlayer: chapter seek".to_string(),
             )),
@@ -371,16 +409,8 @@ impl ExoPlayerBackend {
                 "set_secondary_subtitle_track",
                 "secondary subtitle track",
             ),
-            PlaybackCommand::AddExternalSubtitle(_) => self.degraded(
-                &mut inner,
-                "add_external_subtitle",
-                "external subtitle loading",
-            ),
             PlaybackCommand::SetSubtitleDelay(_) => {
                 self.degraded(&mut inner, "set_subtitle_delay", "subtitle delay")
-            }
-            PlaybackCommand::UpdateSubtitleStyle(_) => {
-                self.degraded(&mut inner, "update_subtitle_style", "subtitle style")
             }
             PlaybackCommand::SetSubtitleVisibility(_) => {
                 self.degraded(&mut inner, "set_subtitle_visibility", "subtitle visibility")

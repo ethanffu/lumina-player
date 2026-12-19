@@ -1,23 +1,29 @@
 # Android platform (`docs/ANDROID.md`)
 
-Status: **P1 basic playback loop implemented on branch; host Rust checks, the
-T4 bridge/backend alignment and the Gradle/Kotlin/Compose/Media3 build
-(`gradle test lint assembleDebug`) are verified (CI `android-build` green on
-PR #102), while Android device/JNI-on-device/Media3/SAF/MediaSession runtime
-behavior remains UNVERIFIED.**
+Status: **P1 basic playback loop is merged on `main`; W-A1 (Android P2
+implementation) adds external subtitle discovery/parsing/basic styling, in-app
+theme (System/Dark/Light + six accent palettes) and English/zh_CN locale
+switching, external keyboard/pointer/focus shortcuts, and W0-compatible
+35-flag parity + exemption capability projection with explained disabled UI.
+Host Rust checks (34 tests), Gradle/JVM + Robolectric tests (48 per debug/release
+variant), Android lint and unsigned debug APK assembly are locally verified on
+this branch; Android device/JNI-on-device/Media3/SAF/MediaSession/subtitle
+rendering runtime behavior remains UNVERIFIED.**
 This document covers the Android phone/tablet platform owned by Skiff (Android
-platform lead), based on `main` at `3d3694f46e6fc70584e19257d378c27a007119bc`
-(which includes Beacon's `android-check` + `android-build` CI jobs from PR #93,
-the Keel T4 alignment docs/core from PR #94, the parity baseline and OHOS P1).
+platform lead), based on `main` at `89d3085` (W0 shared contracts merged:
+Compass parity capabilities, Keel mobile-core 35-flag mirror/FFI schema, Prism
+i18n/theme tokens, Chord engine capabilities, Anchor Linux acceptance, Beacon
+testing docs; it also includes the earlier P1 Android loop,
+`android-check`/`android-build` CI jobs and OHOS P1).
 The implementation stays inside `android/**`, `crates/lumina-backend-android/**`,
 `crates/lumina-android-bridge/**`, `packaging/android/**` and `docs/ANDROID.md`.
 
-## 1. What exists on this branch (P1)
+## 1. What exists on this branch (P1 + W-A1 P2)
 
 | Path | Contents | Status |
 | :--- | :--- | :--- |
-| `android/` | Kotlin + Jetpack Compose player shell (`MainActivity`, `LuminaApp`, Compose `PlayerScreen`, `PlayerViewModel`, `PlayerPreferences`), Media3/ExoPlayer host (`player/Media3Host.kt`), basic `playback/LuminaMediaSessionService.kt`, JNI `LuminaBridge`/`BridgeManager`/`BridgeCodec`, SAF multi-document picker, URL dialog, transport/volume/speed/track/queue controls, fullscreen + orientation handling, resource strings, plain-JVM JUnit tests under `src/test/` | **CI-verified compile/tests/lint/assembleDebug** via `android-build` (debug/release unit tests + lint + unsigned debug APK); device/JNI runtime **UNVERIFIED** |
-| `crates/lumina-backend-android/` | Pure-Rust Media3/ExoPlayer contract backend implementing `lumina_core::PlaybackBackend`: narrow shared `PlaybackCapabilities` override, local `ExoPlayerCapabilities` JSON, wire DTOs + P1 ops (`set_audio_track`, `set_subtitle_track`), command mapping/degraded policy, load/stop generation sequencing, bridge projections + T4 capability metadata, host tests | **Verified on Linux host** via `cargo test -p lumina-backend-android --locked` |
+| `android/` | Kotlin + Jetpack Compose player shell with W-A1 P2 additions: shared-catalog-generated i18n (`i18n/LuminaStrings.kt` + Gradle `generateSharedI18nCatalog` from `crates/lumina-ui/assets/i18n_catalog.tsv`), theme/accent tokens (`theme/LuminaThemeTokens.kt`, `ui/LuminaTheme.kt`), external subtitle parser/style/scanner/repository (`subtitle/**`), Media3 `SubtitleConfiguration` external track attach + `SubtitleView` styling, shortcut mapping/focus dispatcher (`input/ShortcutMapping.kt`), W0 capability/exemption models (`capability/CapabilityModels.kt`), persisted appearance/locale/subtitle style preferences, Settings/Queue/Player screens, JVM + Robolectric tests under `src/test/`; retained `MainActivity`, `LuminaApp`, `PlayerScreen`, `PlayerViewModel`, `PlayerPreferences`, `player/Media3Host.kt`, basic `playback/LuminaMediaSessionService.kt`, JNI `LuminaBridge`/`BridgeManager`/`BridgeCodec`, SAF multi-document media picker + single-document subtitle picker, URL dialog, transport/volume/speed/track/queue controls, fullscreen + orientation handling | **Locally verified** via `gradle test lint assembleDebug` (48 JVM/Robolectric tests per debug/release variant + lint + unsigned debug APK); P1 was CI-verified; device/JNI/subtitle-rendering runtime **UNVERIFIED** |
+| `crates/lumina-backend-android/` | Pure-Rust Media3/ExoPlayer contract backend implementing `lumina_core::PlaybackBackend`: narrow shared `PlaybackCapabilities` override (now declaring `ExternalSubtitles`/`SubtitleStyle`), local `ExoPlayerCapabilities` JSON (`supports_external_subtitle`/`supports_subtitle_style` true), wire DTOs + ops (`set_audio_track`, `set_subtitle_track`, `add_external_subtitle`, `update_subtitle_style`), `AddExternalSubtitle`/`UpdateSubtitleStyle` command translation, W0 35-flag parity projection + three fixed deny exemptions + 18 explicit degrade decisions (`parity.rs`), command mapping/degraded policy, load/stop generation sequencing, bridge projections + T4/W0 capability metadata, host tests | **Verified on Linux host** via `cargo test -p lumina-backend-android --locked` (34 tests) |
 | `crates/lumina-android-bridge/` | `cdylib` JSON-over-JNI bridge exposing the controller + backend to Kotlin `LuminaBridge`; singleton `Mutex<Option<State>>`, `catch_unwind` on every FFI entry, `AppPaths`/`init_app_paths` injection, `MobileError` code mapping, additive shared capability JSON responses, closed-shutdown lifecycle | **Host `cargo check`/Clippy verified**; Android target/JNI-on-device runtime **UNVERIFIED** |
 | `packaging/android/` | `build.sh` (cargo-ndk + Gradle wrapper/system-`gradle` fallback, 16KB linker flag) and packaging/signing/Play/F-Droid/16KB notes | Script syntax/help/error paths verified; actual build **UNVERIFIED** |
 | `docs/ANDROID.md` | This platform document | — |
@@ -229,6 +235,133 @@ alignment budget must be approved first.
   status becomes `playing`. Foreground/notification runtime behavior on device
   is UNVERIFIED.
 
+## 4.1 W-A1 P2 implementation (Android)
+
+Status on this branch: **implemented and locally verified with Rust host tests,
+plain-JVM JUnit tests and Robolectric tests; CI checks are watched on the PR;
+device/Media3/SAF/rendering runtime remains UNVERIFIED.**
+
+### External subtitle discovery, loading and basic styling
+
+- **Discovery (`subtitle/SubtitleDiscovery.kt`)**:
+  - Local filesystem media (`local_path` or `file://`) scans the sibling directory for
+    `<media>.srt/.vtt/.ass/.ssa` and `<media>.<lang>.<ext>` sidecars, extracts a simple
+    language tag (e.g. `en`, `zh-Hans`, ignoring `forced`), scores exact matches (100)
+    above language matches (90) / modifier-only matches (80), rejects malformed/duplicate
+    candidates and reports `NOT_FOUND` when the directory has no matches.
+  - SAF single-document `content://` media reports `UNSUPPORTED_SAF` honestly: a single
+    document URI has no directory-enumeration contract (SAF tree URIs are required for
+    child listing), so the UI explains the limitation and offers the manual SAF subtitle
+    picker instead of pretending no sidecars exist.
+  - Direct `http(s)` media reports `UNSUPPORTED_NETWORK` (sidecar discovery needs a local
+    directory); the manual subtitle picker/direct URL flow remains available.
+  - Shared-contract gap handling: shared core `PlaybackCommand::AddExternalSubtitle`
+    accepts `PathBuf`. Local `file://` candidates are converted back to filesystem paths
+    and dispatched through the bridge/core `add_external_subtitle` action and Media3 host
+    op. SAF `content://` subtitle picks stay inside the shell/Media3
+    `SubtitleConfiguration` boundary and never touch the filesystem path contract; no
+    shared contract change was required.
+- **Parser (`subtitle/SubtitleParser.kt`)**: pure-Kotlin SRT/WebVTT/ASS/SSA parsing
+  (BOM/CRLF normalization, comma/dot timestamps, WebVTT headers/NOTE/STYLE/REGION blocks,
+  cue settings/markup stripping, ASS/SSA `[Events]`/`Format:`/`Dialogue:` ordering and
+  override tag stripping, cue lookup, safe empty-document warnings). Used for subtitle
+  validation/cue checks when picking files and covered by JVM tests.
+- **Android I/O (`subtitle/AndroidSubtitleRepository.kt`)**: SAF `OpenDocument` or local
+  file reading through `ContentResolver`/`File`, 5 MB size cap, display-name query,
+  format/language detection and parse failures returned as `Result` (never crash).
+- **Media3 wiring (`Media3Host.kt`)**: `setExternalSubtitle` / `add_external_subtitle`
+  builds a Media3 `MediaItem.SubtitleConfiguration` (local `file://` or SAF
+  `content://`), rebuilds the current MediaItem preserving position/play state, marks
+  those tracks `external=true` through `lumina-ext:` ids, and reports them in normal
+  `tracks` events so existing track selection applies. Shell-picked SAF subtitles also
+  disable embedded subtitle selection to avoid double rendering.
+- **Basic styling (`subtitle/SubtitleStyle.kt`, `PlayerScreen.applySubtitleStyle`)**:
+  Compose Material3 controls and persisted SharedPreferences JSON for font scale
+  (50–300%), vertical position/margin (0–50%), text color (#RRGGBB swatches), outline
+  on/off, background box opacity (0–100%), bold, plus Default/Large/HighContrast presets
+  matching the shared mobile `SubtitleStyle`/`SubtitleStylePreset` contract. Style is
+  applied to Media3 `SubtitleView` via `setFractionalTextSize`,
+  `setBottomPaddingFraction`, `CaptionStyleCompat` foreground/background/outline edge
+  and bold `Typeface`. Core `UpdateSubtitleStyle` is translated to an
+  `update_subtitle_style` host op and applied to persisted UI style.
+- **Host limitation fallback (honest)**: Media3 `SubtitleView` has no independent
+  top/middle alignment or full libass layout control; alignment/position is approximated
+  through vertical margin/bottom padding fraction, and full ASS/SSA authored styling is
+  not recreated (basic subtitle styling only). Media3 still parses/renders SRT/VTT/ASS
+  through its text renderer, so unsupported/exotic cues degrade to the Media3 text track
+  rather than crashing. Rendering pixels/fonts/ASS remain UNVERIFIED on device.
+
+### Themes / locale
+
+- **Theme tokens (`theme/LuminaThemeTokens.kt`, `ui/LuminaTheme.kt`)**: persisted
+  System/Dark/Light `ThemeMode` and six accent palettes (sky/violet/emerald/amber/
+  rose/coral) using RGBA values from Prism's `theme_tokens.tsv` (`accent.*` and
+  `surface.*` tokens), mapped into Compose Material3 light/dark `ColorScheme` and
+  applied in `MainActivity` via `LuminaPlayerTheme`.
+- **Locale (`i18n/LuminaStrings.kt`)**: persisted Follow System / English / 简体中文
+  preference resolves to English or zh_CN from the system language tag; P2 labels,
+  controls and exemption explanations resolve Prism i18n catalog Key ids
+  (`P2SubtitleDiscovery`, `P2SubtitleStyling`, `P2ThemeLocale`, `P2KeyboardShortcuts`,
+  `Exempt*`, `Capability*`, etc.). Android does **not** check in a forked catalog:
+  Gradle task `generateSharedI18nCatalog` in `android/app/build.gradle.kts` reads the
+  single source `crates/lumina-ui/assets/i18n_catalog.tsv` and generates
+  `SharedI18nCatalog.kt` under `build/generated/sharedI18n/kotlin/` for every build/test.
+  A sync test compares the generated English/zh_cn maps against the shared TSV and
+  accent/surface tokens against `theme_tokens.tsv`. Platform-only SAF/network
+  limitation strings have a tiny localized table in `LuminaStrings.platform` and are
+  not shared-catalog keys.
+
+### Keyboard / pointer / focus shortcuts
+
+- **Pure mapping (`input/ShortcutMapping.kt`)**: keycode constants mirror Android
+  `KeyEvent` values; mapping covers play/pause (Space, D-pad center, media
+  play/pause/play/pause keys), seek −/+5s (Left/Right, J/L, media rewind/fast-forward),
+  volume ±5% (Volume keys, −/=), mute (M), fullscreen (F), queue (Q), settings (S),
+  cycle screens (Tab), next/previous (media keys), and Esc/Back
+  (`BACK_OR_EXIT_FULLSCREEN`). Ctrl/Alt/Meta chords are left to the platform.
+- **Focus/back dispatch (`ShortcutDispatcher`)**: key events are handled only when the
+  root focus target has focus; Back/Esc exits fullscreen first, otherwise returns a
+  non-player screen to Player, and is left unhandled on Player root for system back.
+  `PlayerScreen` requests root focus on launch, uses Compose `onPreviewKeyEvent`,
+  `FocusRequester`/`focusable()`, and `BackHandler` for fullscreen/non-player back;
+  `PlayerViewModel.handleShortcutAction` maps actions to bridge actions/screens.
+  Robolectric tests pin our keycode constants to real `android.view.KeyEvent` values
+  and dispatch real key events through the focus-aware dispatcher.
+
+### Capability honesty + exemption degrade
+
+- **Rust projection (`crates/lumina-backend-android/src/parity.rs`)** mirrors all 35
+  shared `ParityFeature` keys in canonical order and embeds an additive
+  `AndroidParitySnapshot` in `nativeInit`, `nativeBridgeHealth`,
+  `nativeCapabilities` and `BridgeSnapshot`:
+  - `parityCapabilities.features`: only honestly implemented flags —
+    `subtitle_discovery`, `subtitle_basic_styling`, `themes`, `locale`, `shortcuts`
+    (unimplemented P2/P3 groups stay off; `media_session`, background audio/mini player,
+    library/history, audio/video/HDR, danmaku, profiles etc. remain off/false).
+  - `p2Capabilities`: legacy derived camelCase aliases (`themesLocale=true`,
+    `keyboardPointerShortcuts=true`, `mediaLibrary=false`, `mediaSession=false`, etc.).
+  - `exemptions`: fixed camelCase deny flags `glslShadersMpvFilters`,
+    `ytdlpStreamResolution`, `ffmpegCliDependentFeatures`, always `supported=false`
+    with fixed owner-approved reason/reasonKey (`mobile.exempt.*`).
+  - `degradeDecisions`: 18 canonical groups with Android `disable` action, supported
+    entries null action/reason, unsupported groups carrying
+    `mobile.capability.unsupported`, and exempt groups carrying their fixed exemption
+    reason/key/id.
+- **Kotlin projection (`capability/CapabilityModels.kt`, `BridgeCodec.parseCapabilityState`)**:
+  `BridgeManager` parses init capabilities into UI state; snapshot parsing also accepts
+  the same fields; unknown T2/parity strings are preserved; missing fields default off;
+  explicit wire claims of exemption `supported=true` are coerced to `false`.
+- **UI degrade**: Settings shows Theme/Locale, Subtitle appearance, Shortcuts help
+  labels, and an Exemptions card that does **not** hide exempt items by absence —
+  each fixed exemption has a disabled `ExemptActionUnavailable` control plus Prism
+  explanation keys (`ExemptShadersTitle/Unavailable/Hint`,
+  `ExemptYtdlpTitle/Unavailable/Hint`, `ExemptFfmpegTitle/Unavailable/Hint`,
+  `ExemptDisabledNote`) and its `reasonKey`; unsupported degradation decisions are
+  listed as disabled controls with `CapabilityBackendUnsupported`. No exempt path is
+  executed or silently skipped, and malformed capability/snapshot payloads fall back to
+  conservative defaults without crashing. Existing backend unsupported commands keep
+  one-time warning degradation (and hard chapter seek remains an explicit error).
+
 ## 5. Capabilities and gaps
 
 `ExoPlayerCapabilities` (local JSON object) and the shared core
@@ -240,11 +373,11 @@ returns the narrow shared Android projection instead of `desktop_full`:
   `seek_absolute`, `seek_relative`, `set_volume`, `set_mute`, `set_speed`,
   `set_audio_track`, `set_subtitle_track`, `resize_viewport`.
 - Shared features: `network_uri_source`, `local_path_source` (also covers
-  `file://`), `audio_track_selection`, `subtitle_track_selection`. Network URIs
-  cover direct HTTP(S) and SAF `content://` media (core maps non-`file://` URIs
-  to the network feature). `file_descriptor_source`, `volume_boost`,
-  `external_subtitles`, `screenshot`, `ab_loop` and all degraded libmpv feature
-  families are **not** declared.
+  `file://`), `audio_track_selection`, `subtitle_track_selection`,
+  `external_subtitles`, `subtitle_style`. Network URIs cover direct HTTP(S) and SAF
+  `content://` media (core maps non-`file://` URIs to the network feature).
+  `file_descriptor_source`, `volume_boost`, `screenshot`, `ab_loop` and all
+  degraded libmpv feature families are **not** declared.
 - `hwdec_modes`: `["auto-safe", "off"]`; `hwdec_capabilities()` returns the same
   modes via the shared projection. `SetHwDecMode(AutoSafe)` is accepted
   silently; other modes emit one degraded warning (ExoPlayer/MediaCodec selects
@@ -252,18 +385,25 @@ returns the narrow shared Android projection instead of `desktop_full`:
 - `speed_range`: `0.25..=4.0`; `volume_max_percent`: 100 (ExoPlayer 0–1.0
   mapping, values above 100% clamped with a one-time warning).
 - `supports_network: true`, `supports_fd: false`, `supports_surface: true`,
-  `supports_track_select: true`, `supports_external_subtitle: false`,
-  `supports_screenshot: false`, `supports_ab_loop: false`.
+  `supports_track_select: true`, `supports_external_subtitle: true`,
+  `supports_subtitle_style: true`, `supports_screenshot: false`,
+  `supports_ab_loop: false`.
+- W0 parity projection: five declared `ParityFeature` flags
+  (`subtitle_discovery`, `subtitle_basic_styling`, `themes`, `locale`, `shortcuts`),
+  derived legacy `p2Capabilities`, three fixed deny exemptions, and 18 explicit
+  `disable` degradation decisions. `media_session` and all unimplemented P2/P3 flags
+  remain false while the MediaSessionService is still only a P1 skeleton.
 
 Policy (same shape as the OHOS precedent, with `android:` prefixes):
 
 - **Degraded one-time warnings** (`PlaybackEvent::Warning`, no `Err`): subtitle
-  style/visibility/delay/codepage/cue seek, external/secondary subtitle tracks,
-  audio delay/EQ/device/normalization/ReplayGain/gapless/channel mix/crossfade
+  visibility/delay/codepage/cue seek, secondary subtitle tracks, audio
+  delay/EQ/device/normalization/ReplayGain/gapless/channel mix/crossfade
   gain/visualizer, network config, deband/interpolation/GLSL shaders, frame step,
   video transform/adjustments/deinterlace/tone mapping/crop, preferred
   languages, A-B loop, and non-`AutoSafe` hwdec modes. `TakeScreenshot` emits
-  `ScreenshotFailed` without erroring.
+  `ScreenshotFailed` without erroring. `AddExternalSubtitle` and
+  `UpdateSubtitleStyle` are translated to host ops instead of degrading.
 - **Explicit backend errors** (`CoreError::Backend`): `SeekChapter` ("unsupported
   on Android ExoPlayer"). Audio/subtitle track selection is supported in P1 and
   maps to host ops.
@@ -272,21 +412,39 @@ Policy (same shape as the OHOS precedent, with `android:` prefixes):
   errors/warnings are sanitized with an `android:` prefix; non-finite
   seek/volume/speed/start-position values are clamped/sanitized; stale
   generations and events before load are dropped.
-- **T4 capability response shape:** `nativeInit`, `nativeBridgeHealth` and
-  `nativeCapabilities` keep all existing `ExoPlayerCapabilities` fields and add
-  `playbackCapabilities` (shared `PlaybackCapabilities` JSON) plus
-  `uiCapabilities` (snake_case `UiCapabilitySnapshot`-compatible shape:
-  `features`, `unknown_features`, `hwdec_modes`, `volume_min`, `volume_max`,
-  `speed_min`, `speed_max`, `revision`; unknown feature strings are preserved
-  and bounds sanitized). `BridgeSnapshot` also projects `capabilities`.
+- **T4/W0 capability response shape:** `nativeInit`, `nativeBridgeHealth`,
+  `nativeCapabilities` and `BridgeSnapshot` keep all existing
+  `ExoPlayerCapabilities` fields plus `playbackCapabilities` (shared
+  `PlaybackCapabilities` JSON), `uiCapabilities` (snake_case
+  `UiCapabilitySnapshot`-compatible shape: `features`, `unknown_features`,
+  `hwdec_modes`, `volume_min`, `volume_max`, `speed_min`, `speed_max`,
+  `revision`; unknown features preserved and bounds sanitized), and additive W0
+  `parityCapabilities` / `p2Capabilities` / `exemptions` / `degradeDecisions`
+  objects using camelCase Android nested keys. `BridgeSnapshot` also projects
+  `capabilities`.
 
-Known P1 limitations / accepted P2-P4 deferred items (not hidden crashes):
+Known limitations / accepted deferred items (not hidden crashes; implemented P2
+items are described in §4.1):
 
-- **No external subtitle loading or secondary subtitles** in P1; embedded
-  text/subtitle track selection only. No ASS styling or subtitle delay.
-- **No screenshots, A-B loop, chapters, video transform/filters, audio DSP,
-  subtitle study tools or desktop integrations**; core capability negotiation
-  blocks unsupported commands or they degrade to warnings.
+- **Subtitles:** local sidecar discovery + manual SAF subtitle picker + basic
+  styling are implemented; automatic scanner cannot enumerate siblings for a
+  SAF single-document `content://` media URI (explained, manual picker offered).
+  Full ASS styling/alignment to independent top/middle positions, secondary
+  subtitles, subtitle delay/codepage/cue seek, and P3 transcript/study tools
+  remain degraded/not implemented; Media3 `SubtitleView` style mapping is a
+  basic fallback, and real rendered subtitle/font pixels remain UNVERIFIED.
+- **Media library, history/playlists/favorites/search, picture-in-picture/
+  mini-player, full media-session queue/notification integration, and P3
+  non-exempt features** (audio DSP, video transforms/HDR, thumbnails, danmaku,
+  profiles/chapters/bookmarks, sleep timer/stats/continue watching) remain on
+  the P2/P3 roadmap; capability flags stay off and UI does not present
+  unsupported controls as working. `MediaSessionService` remains a P1
+  background/notification skeleton.
+- **Exempt features:** GLSL shaders/mpv-only filters, yt-dlp stream resolution
+  and ffmpeg CLI export/contact sheets/subtitle burn-in/embedded transcript
+  extraction are shown as disabled/explained via Prism keys and the W0 deny
+  flags; direct HTTP(S) URLs still play without yt-dlp (HLS module remains a P1
+  network partial gap).
 - **Direct HTTP(S) URLs only** (no custom headers/proxy/network config, yt-dlp,
   or DRM); `content://` SAF URIs and local paths rely on Android
   MediaCodec/Media3 container support, so exotic formats/HDR/full ASS remain
@@ -294,13 +452,11 @@ Known P1 limitations / accepted P2-P4 deferred items (not hidden crashes):
 - **No file descriptor handoff** (`supports_fd=false`); P0 reserved fd support
   was replaced with an explicit error until a Media3-compatible fd data source
   exists.
-- `lumina-core::export`/`process`/yt-dlp assume host `ffmpeg`/subprocesses and
-  are unusable on Android; the P1 UI does not expose export or yt-dlp.
-- No P2 library/history grids, themes/locale switching, picture-in-picture,
-  audio focus edge-case QA, or full media-session controller UI yet; the
-  `MediaSessionService` is a background/notification skeleton.
-- i18n: English-only `strings.xml` for P1; reconciliation with shared i18n
-  catalogs is pending Compass.
+- **Storage permissions:** SAF only; no `READ_EXTERNAL_STORAGE`/`READ_MEDIA_*`.
+- **i18n:** P2 labels/controls/exemption explanations use the generated shared
+  Prism catalog (English/zh_CN); earlier P1 `strings.xml` labels remain
+  English-first resource strings and are not yet fully mirrored into the shared
+  catalog.
 
 ## 6. JNI contract overview
 
@@ -347,11 +503,13 @@ Wire payloads (shared snake_case JSON shapes, `android:` prefixes in messages):
   `remove_playlist_item`, `move_playlist_item`, `clear_playlist`,
   `set_audio_track` (`track_id`), `set_subtitle_track` (`track_id`),
   `resize_viewport` (clamped to 16384), `restore_saved_queue`, `set_hwdec`,
-  `set_ab_loop`.
+  `set_ab_loop`, `add_external_subtitle` (`path`).
 - **Host ops:** `{seq, generation, op: "load"|"play"|"pause"|"stop"|"release"|
   "seek"|"set_volume"|"set_mute"|"set_speed"|"set_audio_track"|
-  "set_subtitle_track", ...}`; load carries `source` and optional
-  `start_position_secs`, track ops carry `track_id` (number or `null`).
+  "set_subtitle_track"|"add_external_subtitle"|"update_subtitle_style", ...}`;
+  load carries `source` and optional `start_position_secs`, track ops carry
+  `track_id` (number or `null`), external subtitle carries `path`, style op
+  carries `{scale, pos, color, border_size, border_color, bg_opacity, bold}`.
 - **Host events:** `{generation, seq?, type: "prepared"|"state"|"position"|
   "buffering"|"completed"|"error"|"warning"|"tracks"|"command_result", ...}`.
 - **Bridge events:** `state_changed`, `playlist_changed`, `history_changed`,
@@ -363,13 +521,17 @@ Wire payloads (shared snake_case JSON shapes, `android:` prefixes in messages):
 
 Host tests in `crates/lumina-backend-android/tests/` cover action/event JSON
 shapes, `BridgeEvent` mapping, snapshot projection + shared capabilities,
-track-selection ops, queue/viewport actions, T4 capability metadata/sanitized UI
-snapshot shape, stale/duplicate/unknown sequence and closed-shutdown behavior.
-The JNI entry points themselves have no host tests because the crate defines
-`test = false` like `lumina-ohos-bridge`; Kotlin JVM unit tests cover pure
-payload construction/parsing, queue logic, time/speed formatting and settings
-models without Android framework/Robolectric (using the `org.json:json` test
-jar).
+track-selection/external-subtitle/style ops, queue/viewport actions, T4/W0
+capability metadata/sanitized UI snapshot shape, 35-flag parity projection,
+fixed exemptions and 18 degradation decisions, stale/duplicate/unknown sequence
+and closed-shutdown behavior. The JNI entry points themselves have no host tests
+because the crate defines `test = false` like `lumina-ohos-bridge`; Kotlin JVM
+unit tests cover payload construction/parsing, subtitle parser/discovery/style,
+shortcut mapping/focus dispatch, capability/exemption models, theme/locale
+resolution and settings models (plain JUnit + `org.json:json` test jar), and
+Robolectric-level tests cover SharedPreferences persistence, `ContentResolver`/
+file subtitle repository loading and Android `KeyEvent`/focus dispatch on the
+JVM without an emulator/device.
 
 ## 7. Build toolchain and versions
 
@@ -383,7 +545,8 @@ jar).
 | Media3 | 1.6.1 | `media3-exoplayer`, `media3-ui`, `media3-session` |
 | AndroidX | `core-ktx` 1.16.0, `activity-compose` 1.10.1, `lifecycle-runtime-ktx` 2.9.0, `lifecycle-viewmodel-compose` 2.9.0 | minimal shell deps |
 | Coroutines | `kotlinx-coroutines-android` 1.10.2 | background bridge dispatcher/ticker |
-| Tests | JUnit 4.13.2, `org.json:json` 20240303 (`testImplementation` only) | plain JVM unit tests |
+| Tests | JUnit 4.13.2, `org.json:json` 20240303, Robolectric 4.14.1, `androidx.test:core` 1.6.1 (`testImplementation` only; `unitTests.isIncludeAndroidResources = true`) | plain-JVM JUnit + Robolectric unit tests |
+| Shared i18n projection | Gradle `generateSharedI18nCatalog` task (in `android/app/build.gradle.kts`) | derives `SharedI18nCatalog.kt` from `crates/lumina-ui/assets/i18n_catalog.tsv` at build time; no checked-in fork |
 | `compileSdk` / `targetSdk` | 35 / 35 | required by task; verify current Play target requirement before release |
 | `minSdk` | 26 | Android 8.0; reduces legacy ABI/API burden |
 | NDK | r27c (`27.2.12479018`) or r28 | used only by `cargo-ndk` for the Rust `.so`, not required by Gradle (no externalNativeBuild) |
@@ -545,7 +708,34 @@ and Helm's W2 scope addition:
 
 ## 10. Verified vs UNVERIFIED checklist
 
-### Verified on CI (PR #102, run 50290265358; base `3d3694f` + branch changes)
+### W-A1 P2 branch local verification (2026-12-19; device runtime UNVERIFIED)
+
+- [x] **Rust host tests:** `cargo test -p lumina-backend-android --locked` —
+  **34 tests passed** (2 parity unit + 22 backend contract + 4 bridge contract +
+  6 wire contract; 0 failed), including external subtitle/style op translation,
+  W0 35-flag projection, three fixed exemptions and 18 degradation decisions.
+- [x] **Rust check/lint/format:** `cargo check -p lumina-android-bridge --locked`,
+  `cargo clippy -p lumina-backend-android -p lumina-android-bridge --all-targets
+  --locked -- -D warnings` and `cargo fmt --all -- --check` passed on this host.
+- [x] **Gradle JVM + Robolectric tests/lint/assembleDebug:** from `android/`,
+  `gradle test lint assembleDebug --no-daemon --console=plain` —
+  **BUILD SUCCESSFUL**; 13 test classes / **48 tests per debug and release JVM
+  variant** passed, including Robolectric tests for preference persistence
+  (theme/accent/locale/subtitle style), `ContentResolver`/file subtitle loading,
+  Android `KeyEvent` code/focus dispatch, parser/discovery/style, theme token
+  sync against `theme_tokens.tsv`, generated catalog sync against
+  `i18n_catalog.tsv`, capability projection and exemption explanation keys.
+  `lint` and unsigned `assembleDebug` passed locally.
+- [x] **Robolectric scope note:** tests ran on the JVM with Android framework
+  shadows/real compiled resources; this is not an emulator/device run.
+- [ ] **CI on PR:** `Android crates check` and `Android Gradle build check` are
+  watched on the opened PR; no CI run ID is recorded in this doc yet.
+- [ ] **Device/emulator runtime remains UNVERIFIED:** SAF content:// sidecar
+  picker/permissions, Media3 `SubtitleConfiguration` external track rendering
+  and styling pixels, ASS/font fallback, keyboard/D-pad focus on real hardware,
+  theme/locale visual switching, and lifecycle/config changes.
+
+### Verified on CI (P1 PR #102, run 50290265358; base `3d3694f` + P1 changes)
 
 - [x] **Gradle configuration and dependency resolution** (AGP 8.10.1, Kotlin
       2.1.21, Compose BOM 2025.05.00, Media3 1.6.1, AndroidX, Coroutines 1.10.2
@@ -559,7 +749,7 @@ and Helm's W2 scope addition:
       on a transient Maven Central HTTP 429; the rerun succeeded without code
       changes.
 
-### Verified locally (Linux host, base `3d3694f` + branch changes)
+### Verified locally (P1 branch history, Linux host, base `3d3694f` + P1 changes)
 
 - [x] **Path boundaries:** task changes are confined to `android/**`,
       `crates/lumina-backend-android/**`, `crates/lumina-android-bridge/**`,
@@ -620,6 +810,24 @@ and Helm's W2 scope addition:
 - [ ] **i18n reconciliation** of Android `strings.xml` with `lumina-ui::i18n`
       (English-only P1 strings; shared i18n work goes through Compass).
 
+### W-A1 P2-specific UNVERIFIED items
+
+- [ ] **On-device external subtitles:** SAF single-document subtitle picker
+  persistable permissions, local sibling discovery with real provider/storage
+  paths, Media3 external track discovery/selection and SRT/VTT/ASS rendering,
+  style pixels (font scale/position/color/outline/background/bold), and
+  unsupported SAF sidecar explanation behavior on real Media3/device runtime.
+- [ ] **On-device theme/locale:** Material3 color changes and System dark-mode
+  following on Android device/API levels, in-app English/zh_CN switching across
+  all rendered Compose labels (P1 resource strings remain English-first), and
+  persistence across process death.
+- [ ] **On-device shortcuts/focus:** physical external keyboard, TV remote/D-pad,
+  media keys, pointer focus traversal and Back/Esc behavior on tablet/desktop
+  form factors (pure mapping + Robolectric key dispatch are verified only).
+- [ ] **On-device capability/exemption UI:** actual bridge init payload parsing
+  from the Android-built `.so`, disabled/explained exemption card rendering,
+  and JNI runtime behavior without an emulator/device.
+
 ## 11. Pending shared-layer steps (owner: Compass / Beacon / Anchor / Helm)
 
 - **Compass:** workspace membership for the Android crates and
@@ -641,19 +849,30 @@ and Helm's W2 scope addition:
 
 ## 12. Open questions and next slices
 
-1. **P2 core experience:** library scan/grid/resume, history/saved playlists,
-   themes/locale, subtitle discovery + basic styling, background audio polish
-   and system media controls, picture-in-picture; add external subtitle loading
-   via SAF once Media3 `SubtitleConfiguration` UX is validated on device.
-2. **Track/subtitle edge cases:** multi-format audio groups, forced/default
+1. **Remaining P2 core experience:** library scan/grid/resume, history/saved
+   playlists/favorites/search, background audio polish, system media controls
+   (queue/notification integration; currently the P1 MediaSessionService
+   skeleton so `media_session` parity stays off), and picture-in-picture.
+   External subtitle loading/discovery, basic styling, themes/locale and
+   external-keyboard shortcuts are implemented on this branch with device
+   rendering/SAF runtime still pending validation.
+2. **Shared-layer follow-ups (via Skiff/Helm):** consider a shared SAF/URI
+   materialization or stream contract for core subtitle/library/M3U path-based
+   APIs (Android currently keeps SAF subtitle URIs inside Media3
+   `SubtitleConfiguration` and reports SAF auto-discovery unsupported
+   honestly); Beacon can update `docs/PARITY.md`/`docs/VERIFICATION.md`/
+   `docs/TESTING.md` P2 Android rows/status after this PR merges and CI runs.
+   Prism may later fold Android P1 `strings.xml` keys into the shared catalog
+   so all P1 labels switch with the in-app locale.
+3. **Track/subtitle edge cases:** multi-format audio groups, forced/default
    subtitle flags, subtitle visibility command mapping, and explicit software
    decoder selection for `HwDecMode::Off` (currently degraded warning).
-3. **Capability hardening:** adopt `HostBridge`/`HostSession` for shared
-   sequence/generation validation diagnostics (`HostEventStatus`) and expose
-   `UiCapabilitySnapshot` semantics to the Kotlin UI directly; confirm
+4. **Capability hardening:** adopt `HostBridge`/`HostSession` for shared
+   sequence/generation validation diagnostics (`HostEventStatus`) and keep the
+   Kotlin capability projection aligned with future shared fields; confirm
    `supports_network`/cleartext policy with the owner.
-4. **Build/CI beyond compile:** add cargo-ndk cross-build + 16KB ELF check and
+5. **Build/CI beyond compile:** add cargo-ndk cross-build + 16KB ELF check and
    unsigned APK artifact handling if Beacon/Helm policy allows; decide wrapper
    JAR strategy or keep pinned Gradle setup action.
-5. **Release/CI approvals:** Play Console/account ownership, F-Droid evaluation,
+6. **Release/CI approvals:** Play Console/account ownership, F-Droid evaluation,
    and `release-android.yml` approval after device testing.

@@ -31,8 +31,8 @@ use jni::JNIEnv;
 use jni::objects::{JObject, JString};
 use jni::sys::jstring;
 use lumina_backend_android::{
-    BridgeCapabilitiesResponse, BridgeEvent, BridgeEventsResponse, BridgeSnapshot,
-    ExoPlayerBackend, ExoPlayerCapabilities, UiCapabilitiesJson, execute_action,
+    AndroidParitySnapshot, BridgeCapabilitiesResponse, BridgeEvent, BridgeEventsResponse,
+    BridgeSnapshot, ExoPlayerBackend, ExoPlayerCapabilities, UiCapabilitiesJson, execute_action,
     parse_bridge_action, parse_exoplayer_event,
 };
 use lumina_core::config::{CONFIG_FILE_NAME, DATABASE_FILE_NAME};
@@ -72,6 +72,8 @@ struct InitResponse {
     capabilities: ExoPlayerCapabilities,
     playback_capabilities: PlaybackCapabilities,
     ui_capabilities: UiCapabilitiesJson,
+    #[serde(flatten)]
+    parity: AndroidParitySnapshot,
 }
 
 #[derive(Debug, Serialize)]
@@ -84,6 +86,8 @@ struct HealthResponse {
     capabilities: ExoPlayerCapabilities,
     playback_capabilities: PlaybackCapabilities,
     ui_capabilities: UiCapabilitiesJson,
+    #[serde(flatten)]
+    parity: AndroidParitySnapshot,
 }
 
 #[derive(Debug, Serialize)]
@@ -157,6 +161,7 @@ fn init_response() -> InitResponse {
     let capabilities = platform_capabilities();
     let playback_capabilities = capabilities.shared_playback_capabilities();
     let ui_capabilities = UiCapabilitiesJson::from_playback_capabilities(&playback_capabilities);
+    let parity = AndroidParitySnapshot::android_current(&capabilities);
     InitResponse {
         ok: true,
         bridge_version: BRIDGE_VERSION,
@@ -164,6 +169,7 @@ fn init_response() -> InitResponse {
         capabilities,
         playback_capabilities,
         ui_capabilities,
+        parity,
     }
 }
 
@@ -171,6 +177,7 @@ fn health_response() -> HealthResponse {
     let capabilities = platform_capabilities();
     let playback_capabilities = capabilities.shared_playback_capabilities();
     let ui_capabilities = UiCapabilitiesJson::from_playback_capabilities(&playback_capabilities);
+    let parity = AndroidParitySnapshot::android_current(&capabilities);
     HealthResponse {
         bridge_version: BRIDGE_VERSION,
         core_version: CORE_VERSION,
@@ -179,6 +186,7 @@ fn health_response() -> HealthResponse {
         capabilities,
         playback_capabilities,
         ui_capabilities,
+        parity,
     }
 }
 

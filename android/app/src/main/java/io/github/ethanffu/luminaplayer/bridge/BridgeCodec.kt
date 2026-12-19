@@ -1,7 +1,12 @@
 package io.github.ethanffu.luminaplayer.bridge
 
+import io.github.ethanffu.luminaplayer.capability.AndroidExemptions
+import io.github.ethanffu.luminaplayer.capability.CapabilityState
+import io.github.ethanffu.luminaplayer.capability.DegradeDecisionState
+import io.github.ethanffu.luminaplayer.capability.ExemptionState
 import io.github.ethanffu.luminaplayer.model.BridgeEvent
 import io.github.ethanffu.luminaplayer.model.BridgeSnapshot
+import io.github.ethanffu.luminaplayer.model.CoreSubtitleStyleOp
 import io.github.ethanffu.luminaplayer.model.HostOp
 import io.github.ethanffu.luminaplayer.model.MediaSourceInfo
 import io.github.ethanffu.luminaplayer.model.PlaylistItem
@@ -106,6 +111,11 @@ object BridgeCodec {
         .put("track_id", id ?: JSONObject.NULL)
         .toString()
 
+    fun addExternalSubtitle(path: String): String = JSONObject()
+        .put("action", "add_external_subtitle")
+        .put("path", path)
+        .toString()
+
     fun resizeViewport(width: Int, height: Int): String = JSONObject()
         .put("action", "resize_viewport")
         .put("width", width.coerceAtLeast(0))
@@ -148,7 +158,7 @@ object BridgeCodec {
             subtitleVisible = obj.optBoolean("subtitle_visible", true),
             hwdecRequested = obj.optString("hwdec_requested", "auto-safe"),
             hwdecInUse = obj.nullableString("hwdec_in_use"),
-            capabilities = parseCapabilities(obj.optJSONObject("capabilities")),
+            capabilities = parseSnapshotCapabilities(obj),
             viewport = ViewportSize(
                 width = viewportObj?.optInt("width", 0) ?: 0,
                 height = viewportObj?.optInt("height", 0) ?: 0,
@@ -193,6 +203,8 @@ object BridgeCodec {
                     muted = op.optBoolean("muted", false),
                     speed = finiteOr(op.optDouble("speed", 1.0), 1.0),
                     trackId = op.nullableLong("track_id"),
+                    path = op.nullableString("path"),
+                    subtitleStyle = parseCoreSubtitleStyle(op.optJSONObject("style")),
                 )
             )
         }
@@ -231,21 +243,246 @@ object BridgeCodec {
         return result
     }
 
-    private fun parseCapabilities(obj: JSONObject?): SnapshotCapabilities {
-        if (obj == null) return SnapshotCapabilities()
-        val features = mutableListOf<String>()
-        val array = obj.optJSONArray("features")
-        if (array != null) {
-            for (index in 0 until array.length()) {
-                array.optString(index).takeIf { it.isNotEmpty() }?.let(features::add)
+    private fun parseSnapshotCapabilities(root: JSONObject): SnapshotCapabilities {
+        val state = parseCapabilityState(root)
+        return SnapshotCapabilities(
+            features = state.features,
+            unknownFeatures = state.unknownFeatures,
+            hwdecModes = state.hwdecModes,
+            volumeMin = state.volumeMin,
+            volumeMax = state.volumeMax,
+            speedMin = state.speedMin,
+            speedMax = state.speedMax,
+            revision = state.revision,
+            parityFeatures = state.parityFeatures,
+            p2Platform = state.p2Platform,
+            exemptions = state.exemptions,
+            degradeDecisions = state.degradeDecisions,
+        )
+    }
+
+    private fun parseCoreSubtitleStyle(obj: JSONObject?): CoreSubtitleStyleOp? {
+        if (obj == null) return null
+        return CoreSubtitleStyleOp(
+            scale = finiteOr(obj.optDouble("scale", 1.0), 1.0),
+            pos = obj.optInt("pos", 100).coerceIn(0, 100),
+            color = obj.optString("color", "#FFFFFF"),
+            borderSize = finiteOr(obj.optDouble("border_size", 2.5), 2.5),
+            borderColor = obj.optString("border_color", "#CC000000"),
+            bgOpacity = finiteOr(obj.optDouble("bg_opacity", 0.0), 0.0),
+            bold = obj.optBoolean("bold", false),
+        )
+    }
+
+    // ------------------------------------------------------------------
+    // W0 capability payload parsing (uiCapabilities + parity + exemptions)
+    // ------------------------------------------------------------------
+
+    /** Parse an init/health/capabilities payload or snapshot object into UI capability state. */
+    fun parseCapabilityState(raw: String): CapabilityState {
+        return try {
+            parseCapabilityState(JSONObject(raw))
+        } catch (_: Throwable) {
+            CapabilityState()
+        }
+    }
+
+    fun parseCapabilityState(root: JSONObject): CapabilityState {
+        val ui = root.optJSONObject("uiCapabilities") ?: root.optJSONObject("capabilities") ?: root
+        val features = optStringList(ui, "features")
+        val unknownFeatures = optStringList(ui, "unknown_features", "unknownFeatures")
+        val hwdecModes = parseHwdecModes(ui)
+        val rawVolumeMin = optDoubleAny(ui, "volume_min", "volumeMin", default = 0.0)
+        val rawVolumeMax = optDoubleAny(ui, "volume_max", "volumeMax", default = 100.0)
+        val safeVolumeMin = finiteOr(rawVolumeMin, 0.0).coerceIn(0.0, 150.0)
+        val safeVolumeMax = finiteOr(rawVolumeMax, 150.0).coerceIn(safeVolumeMin, 150.0)
+        val rawSpeedMin = optDoubleAny(ui, "speed_min", "speedMin", default = 0.25)
+        val rawSpeedMax = optDoubleAny(ui, "speed_max", "speedMax", default = 4.0)
+        val validSpeed = rawSpeedMin.isFinite() && rawSpeedMax.isFinite() &&
+            rawSpeedMin > 0.0 && rawSpeedMin <= rawSpeedMax
+        val speedMin = if (validSpeed) rawSpeedMin.coerceIn(0.25, 4.0) else 0.25
+        val speedMax = if (validSpeed) rawSpeedMax.coerceIn(speedMin, 4.0) else 4.0
+
+        val parityObject = root.optJSONObject("parityCapabilities")
+            ?: root.optJSONObject("parity_capabilities")
+        val directParity = if (parityObject != null) {
+            optStringList(parityObject, "features")
+        } else {
+            optStringList(root, "parityFeatures", "parity_features")
+        }
+        val p2 = parseP2Platform(root)
+        val parityFeatures = when {
+            parityObject != null || directParity.isNotEmpty() -> directParity
+            p2.isNotEmpty() -> featuresFromLegacyP2(p2)
+            else -> emptyList()
+        }.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val p2Platform = if (p2.isNotEmpty()) p2 else deriveP2Platform(parityFeatures)
+
+        val exemptions = parseExemptions(root.optJSONObject("exemptions"))
+        val degradeDecisions = parseDegradeDecisions(root)
+        return CapabilityState(
+            features = features,
+            unknownFeatures = unknownFeatures,
+            hwdecModes = hwdecModes,
+            volumeMin = safeVolumeMin,
+            volumeMax = safeVolumeMax,
+            speedMin = speedMin,
+            speedMax = speedMax,
+            revision = ui.optInt("revision", 0).coerceAtLeast(0),
+            parityFeatures = parityFeatures,
+            p2Platform = p2Platform,
+            exemptions = exemptions,
+            degradeDecisions = degradeDecisions,
+        )
+    }
+
+    private fun parseHwdecModes(ui: JSONObject): List<String> {
+        val array = ui.optJSONArray("hwdec_modes")
+            ?: ui.optJSONArray("hwdecModes")
+            ?: ui.optJSONObject("hwdec")?.optJSONArray("modes")
+            ?: return emptyList()
+        return (0 until array.length()).mapNotNull { index ->
+            array.optString(index).trim().takeIf { it.isNotEmpty() }
+        }
+    }
+
+    private fun parseP2Platform(root: JSONObject): Map<String, Boolean> {
+        val obj = root.optJSONObject("p2Capabilities") ?: root.optJSONObject("p2_capabilities") ?: return emptyMap()
+        val keys = mapOf(
+            "media_library" to listOf("media_library", "mediaLibrary"),
+            "history_playlists_favorites_search" to listOf(
+                "history_playlists_favorites_search",
+                "historyPlaylistsFavoritesSearch",
+            ),
+            "themes_locale" to listOf("themes_locale", "themesLocale"),
+            "background_audio_mini_player" to listOf(
+                "background_audio_mini_player",
+                "backgroundAudioMiniPlayer",
+            ),
+            "media_session" to listOf("media_session", "mediaSession"),
+            "keyboard_pointer_shortcuts" to listOf(
+                "keyboard_pointer_shortcuts",
+                "keyboardPointerShortcuts",
+            ),
+        )
+        return keys.mapValues { (_, aliases) ->
+            aliases.any { alias -> obj.optBoolean(alias, false) }
+        }
+    }
+
+    private fun featuresFromLegacyP2(p2: Map<String, Boolean>): List<String> {
+        val result = mutableListOf<String>()
+        if (p2["media_library"] == true) {
+            result.add("library_scan")
+            result.add("library_resume")
+        }
+        if (p2["history_playlists_favorites_search"] == true) {
+            result.add("history")
+            result.add("playlists")
+            result.add("favorites")
+            result.add("search")
+        }
+        if (p2["themes_locale"] == true) {
+            result.add("themes")
+            result.add("locale")
+        }
+        if (p2["background_audio_mini_player"] == true) {
+            result.add("background_audio")
+            result.add("mini_player")
+        }
+        if (p2["media_session"] == true) result.add("media_session")
+        if (p2["keyboard_pointer_shortcuts"] == true) result.add("shortcuts")
+        return result
+    }
+
+    private fun deriveP2Platform(parity: List<String>): Map<String, Boolean> = mapOf(
+        "media_library" to (parity.contains("library_scan") && parity.contains("library_resume")),
+        "history_playlists_favorites_search" to (
+            parity.contains("history") && parity.contains("playlists") &&
+                parity.contains("favorites") && parity.contains("search")
+            ),
+        "themes_locale" to (parity.contains("themes") && parity.contains("locale")),
+        "background_audio_mini_player" to (
+            parity.contains("background_audio") && parity.contains("mini_player")
+            ),
+        "media_session" to parity.contains("media_session"),
+        "keyboard_pointer_shortcuts" to parity.contains("shortcuts"),
+    )
+
+    private fun parseExemptions(obj: JSONObject?): Map<String, ExemptionState> {
+        val result = LinkedHashMap<String, ExemptionState>(AndroidExemptions.defaults)
+        if (obj == null) return result
+        for (id in AndroidExemptions.orderedIds) {
+            val entry = findExemptionEntry(obj, id) ?: continue
+            val reason = entry.nullableString("reason")?.takeIf { it.isNotBlank() }
+                ?: AndroidExemptions.defaultReason(id)
+            val reasonKey = (entry.nullableString("reasonKey") ?: entry.nullableString("reason_key"))
+                ?.takeIf { it.isNotBlank() } ?: AndroidExemptions.defaultReasonKey(id)
+            // Exemptions are structurally never supported; ignore any wire claim.
+            result[id] = ExemptionState(
+                id = id,
+                supported = false,
+                reason = reason,
+                reasonKey = reasonKey,
+            )
+        }
+        return result
+    }
+
+    private fun findExemptionEntry(obj: JSONObject, id: String): JSONObject? {
+        obj.optJSONObject(id)?.let { return it }
+        val names = obj.keys()
+        while (names.hasNext()) {
+            val key = names.next()
+            if (AndroidExemptions.normalizeId(key) == id) {
+                return obj.optJSONObject(key)
             }
         }
-        return SnapshotCapabilities(
-            features = features,
-            volumeMin = finiteOr(obj.optDouble("volume_min", 0.0), 0.0),
-            volumeMax = finiteOr(obj.optDouble("volume_max", 100.0), 100.0),
-            revision = obj.optInt("revision", 0),
-        )
+        return null
+    }
+
+    private fun parseDegradeDecisions(root: JSONObject): List<DegradeDecisionState> {
+        val array = root.optJSONArray("degradeDecisions")
+            ?: root.optJSONArray("degrade_decisions")
+            ?: return emptyList()
+        val result = ArrayList<DegradeDecisionState>(array.length())
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            val group = item.optString("group", "").trim()
+            if (group.isEmpty()) continue
+            val exemption = item.nullableString("exemption")?.let { AndroidExemptions.normalizeId(it) }
+            result.add(
+                DegradeDecisionState(
+                    shell = item.optString("shell", "android_kotlin"),
+                    group = group,
+                    supported = item.optBoolean("supported", false),
+                    action = item.nullableString("action"),
+                    reason = item.nullableString("reason"),
+                    reasonKey = item.nullableString("reasonKey") ?: item.nullableString("reason_key"),
+                    exemption = exemption,
+                )
+            )
+        }
+        return result
+    }
+
+    private fun optStringList(obj: JSONObject, vararg names: String): List<String> {
+        val array = names.firstNotNullOfOrNull { name -> obj.optJSONArray(name) } ?: return emptyList()
+        val values = ArrayList<String>(array.length())
+        for (index in 0 until array.length()) {
+            val value = array.optString(index).trim()
+            if (value.isNotEmpty()) values.add(value)
+        }
+        return values
+    }
+
+    private fun optDoubleAny(obj: JSONObject, vararg names: String, default: Double): Double {
+        for (name in names) {
+            if (obj.has(name) && !obj.isNull(name)) {
+                return finiteOr(obj.optDouble(name, default), default)
+            }
+        }
+        return default
     }
 
     private fun parsePlaylist(obj: JSONObject?): PlaylistState {

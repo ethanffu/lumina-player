@@ -1,6 +1,7 @@
 package io.github.ethanffu.luminaplayer.bridge
 
 import android.content.Context
+import io.github.ethanffu.luminaplayer.capability.CapabilityState
 import io.github.ethanffu.luminaplayer.model.BridgeSnapshot
 import io.github.ethanffu.luminaplayer.player.Media3Host
 import java.io.File
@@ -20,6 +21,7 @@ data class BridgeManagerState(
     val available: Boolean = true,
     val initialized: Boolean = false,
     val snapshot: BridgeSnapshot? = null,
+    val capabilities: CapabilityState = CapabilityState(),
     val bridgeVersion: String? = null,
     val error: String? = null,
     val message: String? = null,
@@ -108,10 +110,12 @@ class BridgeManager private constructor(context: Context) {
             return
         }
         val version = runBridge("version") { LuminaBridge.nativeBridgeVersion() }
+        val capabilities = BridgeCodec.parseCapabilityState(initRaw)
         _state.update {
             it.copy(
                 available = true,
                 initialized = true,
+                capabilities = capabilities,
                 bridgeVersion = version,
                 error = null,
             )

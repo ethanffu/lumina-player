@@ -19,6 +19,7 @@
 mod backend;
 pub mod bridge;
 pub mod exoplayer;
+pub mod parity;
 
 pub use backend::ExoPlayerBackend;
 pub use bridge::{
@@ -29,5 +30,9 @@ pub use bridge::{
 pub use exoplayer::{
     ANDROID_API_VERSION, CommandKind, EXOPLAYER_VOLUME_MAX_PERCENT, ExoPlayerCapabilities,
     ExoPlayerEvent, ExoPlayerEventKind, ExoPlayerOp, ExoPlayerOpKind, ExoPlayerState, SpeedRange,
-    ViewportSize,
+    SubtitleStyleOp, ViewportSize,
+};
+pub use parity::{
+    ANDROID_PARITY_FEATURES, AndroidParitySnapshot, DegradeDecisionJson, ExemptionJson,
+    ExemptionsJson, P2PlatformCapabilitiesJson, PARITY_FEATURE_KEYS, ParityCapabilitiesJson,
 };

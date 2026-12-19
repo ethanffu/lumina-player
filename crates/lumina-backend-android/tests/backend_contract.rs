@@ -817,9 +817,7 @@ fn degraded_commands_warn_once_per_kind_and_keep_core_consistent() {
     let rx = backend.subscribe_events();
     let degraded = vec![
         PlaybackCommand::SetSecondarySubtitleTrack(Some(2)),
-        PlaybackCommand::AddExternalSubtitle(PathBuf::from("/sandbox/sub.srt")),
         PlaybackCommand::SetSubtitleDelay(0.5),
-        PlaybackCommand::UpdateSubtitleStyle(SubtitleConfig::default()),
         PlaybackCommand::SetSubtitleVisibility(false),
         PlaybackCommand::SeekSubtitle(1),
         PlaybackCommand::SetSubtitleCodepage("utf-8".to_string()),
@@ -1016,6 +1014,50 @@ fn track_selection_commands_enqueue_ops() {
 }
 
 #[test]
+fn external_subtitle_and_style_commands_enqueue_host_ops() {
+    let backend = ExoPlayerBackend::new();
+    let rx = backend.subscribe_events();
+    backend
+        .send_command(PlaybackCommand::AddExternalSubtitle(PathBuf::from(
+            "/sandbox/movie.en.srt",
+        )))
+        .unwrap();
+    let style = SubtitleConfig {
+        scale: 1.5,
+        pos: 85,
+        bold: true,
+        bg_opacity: 0.5,
+        ..SubtitleConfig::default()
+    };
+    backend
+        .send_command(PlaybackCommand::UpdateSubtitleStyle(style))
+        .unwrap();
+    let ops = backend.drain_ops();
+    assert_eq!(ops.len(), 2);
+    match &ops[0].op {
+        ExoPlayerOpKind::AddExternalSubtitle { path } => {
+            assert_eq!(path, "/sandbox/movie.en.srt")
+        }
+        other => panic!("expected add_external_subtitle, got {other:?}"),
+    }
+    match &ops[1].op {
+        ExoPlayerOpKind::UpdateSubtitleStyle { style } => {
+            assert!((style.scale - 1.5).abs() < 1e-6);
+            assert_eq!(style.pos, 85);
+            assert!(style.bold);
+            assert!((style.bg_opacity - 0.5).abs() < 1e-6);
+        }
+        other => panic!("expected update_subtitle_style, got {other:?}"),
+    }
+    assert!(drain(&rx).is_empty());
+
+    assert!(matches!(
+        backend.send_command(PlaybackCommand::AddExternalSubtitle(PathBuf::new())),
+        Err(CoreError::Backend(message)) if message.contains("must not be empty")
+    ));
+}
+
+#[test]
 fn capability_flags_and_hwdec_modes_match_p1_contract() {
     let caps = ExoPlayerBackend::capabilities();
     assert_eq!(caps.api_version, ANDROID_API_VERSION);
@@ -1051,7 +1093,8 @@ fn capability_flags_and_hwdec_modes_match_p1_contract() {
     assert!(!caps.supports_fd);
     assert!(caps.supports_surface);
     assert!(caps.supports_track_select);
-    assert!(!caps.supports_external_subtitle);
+    assert!(caps.supports_external_subtitle);
+    assert!(caps.supports_subtitle_style);
     assert!(!caps.supports_screenshot);
     assert!(!caps.supports_ab_loop);
 
@@ -1075,6 +1118,8 @@ fn shared_playback_capabilities_project_android_p1_contract() {
             BackendFeature::LocalPathSource,
             BackendFeature::AudioTrackSelection,
             BackendFeature::SubtitleTrackSelection,
+            BackendFeature::ExternalSubtitles,
+            BackendFeature::SubtitleStyle,
         ]
     );
     assert_eq!(caps.hwdec.modes, vec![HwDecMode::AutoSafe, HwDecMode::Off]);
@@ -1097,6 +1142,8 @@ fn shared_playback_capabilities_project_android_p1_contract() {
                 | BackendFeature::LocalPathSource
                 | BackendFeature::AudioTrackSelection
                 | BackendFeature::SubtitleTrackSelection
+                | BackendFeature::ExternalSubtitles
+                | BackendFeature::SubtitleStyle
         ) {
             assert!(!caps.supports(absent), "{absent} must be absent");
         }
@@ -1191,12 +1238,15 @@ fn shared_playback_capabilities_track_platform_flags() {
             BackendFeature::LocalPathSource,
             BackendFeature::AudioTrackSelection,
             BackendFeature::SubtitleTrackSelection,
+            BackendFeature::ExternalSubtitles,
+            BackendFeature::SubtitleStyle,
         ]
     );
 
     platform.supports_network = false;
     platform.supports_track_select = false;
     platform.supports_external_subtitle = true;
+    platform.supports_subtitle_style = true;
     platform.supports_ab_loop = true;
     platform.supports_screenshot = true;
     platform.volume_max_percent = 150;
@@ -1207,6 +1257,18 @@ fn shared_playback_capabilities_track_platform_flags() {
             BackendFeature::FileDescriptorSource,
             BackendFeature::LocalPathSource,
             BackendFeature::ExternalSubtitles,
+            BackendFeature::SubtitleStyle,
+            BackendFeature::AbLoop,
+            BackendFeature::Screenshot,
+        ]
+    );
+    platform.supports_external_subtitle = false;
+    platform.supports_subtitle_style = false;
+    assert_eq!(
+        platform.shared_playback_capabilities().features,
+        vec![
+            BackendFeature::FileDescriptorSource,
+            BackendFeature::LocalPathSource,
             BackendFeature::AbLoop,
             BackendFeature::Screenshot,
         ]
@@ -1244,7 +1306,8 @@ fn android_capabilities_wire_json_shape() {
             "supports_fd": false,
             "supports_surface": true,
             "supports_track_select": true,
-            "supports_external_subtitle": false,
+            "supports_external_subtitle": true,
+            "supports_subtitle_style": true,
             "supports_screenshot": false,
             "supports_ab_loop": false
         })
@@ -1408,7 +1471,8 @@ fn t4_capabilities_response_preserves_platform_json_and_projects_shared_shapes()
     assert_eq!(value["supports_fd"], false);
     assert_eq!(value["supports_surface"], true);
     assert_eq!(value["supports_track_select"], true);
-    assert_eq!(value["supports_external_subtitle"], false);
+    assert_eq!(value["supports_external_subtitle"], true);
+    assert_eq!(value["supports_subtitle_style"], true);
     assert_eq!(value["supports_screenshot"], false);
     assert_eq!(value["supports_ab_loop"], false);
     assert_eq!(
@@ -1460,7 +1524,9 @@ fn t4_capabilities_response_preserves_platform_json_and_projects_shared_shapes()
             "network_uri_source",
             "local_path_source",
             "audio_track_selection",
-            "subtitle_track_selection"
+            "subtitle_track_selection",
+            "external_subtitles",
+            "subtitle_style"
         ])
     );
     assert_eq!(
@@ -1476,6 +1542,58 @@ fn t4_capabilities_response_preserves_platform_json_and_projects_shared_shapes()
     assert_eq!(value["uiCapabilities"]["speed_min"], MIN_SPEED);
     assert_eq!(value["uiCapabilities"]["speed_max"], MAX_SPEED);
     assert_eq!(value["uiCapabilities"]["revision"], 0);
+
+    // W0 P2/P3 parity projection uses Android camelCase nested keys and keeps
+    // the three fixed owner-approved exemptions permanently unsupported.
+    assert_eq!(
+        value["parityCapabilities"]["features"],
+        serde_json::json!([
+            "subtitle_discovery",
+            "subtitle_basic_styling",
+            "themes",
+            "locale",
+            "shortcuts"
+        ])
+    );
+    assert_eq!(value["p2Capabilities"]["themesLocale"], true);
+    assert_eq!(value["p2Capabilities"]["mediaSession"], false);
+    assert_eq!(value["p2Capabilities"]["mediaLibrary"], false);
+    assert_eq!(value["p2Capabilities"]["keyboardPointerShortcuts"], true);
+    assert_eq!(
+        value["exemptions"]["glslShadersMpvFilters"]["supported"],
+        false
+    );
+    assert_eq!(
+        value["exemptions"]["glslShadersMpvFilters"]["reasonKey"],
+        "mobile.exempt.glsl_shaders_mpv_filters"
+    );
+    assert_eq!(
+        value["exemptions"]["ytdlpStreamResolution"]["supported"],
+        false
+    );
+    assert_eq!(
+        value["exemptions"]["ffmpegCliDependentFeatures"]["supported"],
+        false
+    );
+    let decisions = value["degradeDecisions"].as_array().unwrap();
+    assert_eq!(decisions.len(), 18);
+    let subtitle = decisions
+        .iter()
+        .find(|item| item["group"] == "subtitle_discovery_and_styling")
+        .unwrap();
+    assert_eq!(subtitle["supported"], true);
+    assert!(subtitle["action"].is_null());
+    let shaders = decisions
+        .iter()
+        .find(|item| item["group"] == "glsl_shaders_mpv_filters")
+        .unwrap();
+    assert_eq!(shaders["supported"], false);
+    assert_eq!(shaders["action"], "disable");
+    assert_eq!(
+        shaders["reasonKey"],
+        "mobile.exempt.glsl_shaders_mpv_filters"
+    );
+    assert_eq!(shaders["exemption"], "glsl_shaders_mpv_filters");
 }
 
 #[test]

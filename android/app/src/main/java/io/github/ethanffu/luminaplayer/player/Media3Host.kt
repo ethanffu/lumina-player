@@ -16,9 +16,12 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import io.github.ethanffu.luminaplayer.bridge.BridgeCodec
+import io.github.ethanffu.luminaplayer.model.CoreSubtitleStyleOp
 import io.github.ethanffu.luminaplayer.model.HostOp
 import io.github.ethanffu.luminaplayer.model.MediaSourceInfo
 import io.github.ethanffu.luminaplayer.model.TrackInfo
+import io.github.ethanffu.luminaplayer.subtitle.SubtitleFormat
+import io.github.ethanffu.luminaplayer.subtitle.SubtitleStyle
 import java.io.File
 import java.util.Locale
 
@@ -53,6 +56,13 @@ class Media3Host private constructor(context: Context) {
     /** Callback invoked on the main thread with host-event JSON for Rust. */
     @Volatile
     var onHostEvent: ((String) -> Unit)? = null
+
+    /** Callback invoked on the main thread when core forwards a subtitle style op. */
+    @Volatile
+    var onSubtitleStyleApplied: ((SubtitleStyle) -> Unit)? = null
+
+    private var currentMediaUri: Uri? = null
+    private val externalSubtitles = mutableListOf<MediaItem.SubtitleConfiguration>()
 
     private var currentGeneration: Long = 0L
     private var preparedEmitted: Boolean = false
@@ -119,6 +129,42 @@ class Media3Host private constructor(context: Context) {
             }
         })
         mainHandler.postDelayed(positionTicker, POSITION_INTERVAL_MS)
+    }
+
+    /**
+     * Attach an external subtitle track (local file or SAF content URI) through
+     * Media3 [MediaItem.SubtitleConfiguration]. Rebuilds the current MediaItem
+     * preserving position/play state so ExoPlayer keeps reporting the track in
+     * tracks with `lumina-ext:` ids marked external.
+     */
+    fun setExternalSubtitle(
+        uri: Uri,
+        id: String,
+        label: String,
+        language: String = "",
+        mimeType: String = "text/plain",
+    ) {
+        if (released) return
+        mainHandler.post {
+            if (released) return@post
+            try {
+                applyExternalSubtitle(uri, id, label, language, mimeType)
+            } catch (error: Throwable) {
+                val detail = error.message?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: error.javaClass.simpleName
+                emitEvent(BridgeCodec.hostWarning(currentGeneration, androidPrefix(detail)))
+            }
+        }
+    }
+
+    /** Drop all shell-managed external subtitle configurations. */
+    fun clearExternalSubtitles() {
+        if (released) return
+        mainHandler.post {
+            if (released || externalSubtitles.isEmpty()) return@post
+            externalSubtitles.clear()
+            rebuildMediaItemPreservingState()
+        }
     }
 
     /** Queue ops received from Rust; execution is serialized on the main thread. */
@@ -223,7 +269,7 @@ class Media3Host private constructor(context: Context) {
                     lang = format.language?.trim()?.takeIf { it.isNotEmpty() },
                     codec = (format.sampleMimeType ?: format.codecs)?.trim()?.takeIf { it.isNotEmpty() },
                     selected = group.isTrackSelected(trackIndex),
-                    external = false,
+                    external = format.id?.startsWith(EXTERNAL_SUBTITLE_ID_PREFIX) == true,
                     default = (format.selectionFlags and C.SELECTION_FLAG_DEFAULT) != 0,
                 )
                 if (trackType == "audio") {
@@ -356,6 +402,27 @@ class Media3Host private constructor(context: Context) {
             }
             "set_audio_track" -> selectTrack(op.trackId, audio = true)
             "set_subtitle_track" -> selectTrack(op.trackId, audio = false)
+            "add_external_subtitle" -> {
+                val path = op.path?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: throw IllegalArgumentException("android: add_external_subtitle op is missing path")
+                val file = File(path)
+                if (!file.isFile) {
+                    throw IllegalArgumentException("android: external subtitle file not found: ${file.name}")
+                }
+                val format = SubtitleFormat.fromExtension(file.name)
+                applyExternalSubtitle(
+                    uri = Uri.fromFile(file),
+                    id = "${EXTERNAL_SUBTITLE_ID_PREFIX}${file.name}:${externalSubtitles.size}",
+                    label = file.name,
+                    language = "",
+                    mimeType = format?.mimeType ?: "text/plain",
+                )
+            }
+            "update_subtitle_style" -> {
+                val style = op.subtitleStyle
+                    ?: throw IllegalArgumentException("android: update_subtitle_style op is missing style")
+                onSubtitleStyleApplied?.invoke(coreStyleToUiStyle(style))
+            }
             else -> throw IllegalArgumentException("android: unsupported ExoPlayer op: ${op.op}")
         }
     }
@@ -376,17 +443,93 @@ class Media3Host private constructor(context: Context) {
         lastReportedState = null
         lastBuffering = null
         currentTitle = title
+        currentMediaUri = uri
+        externalSubtitles.clear()
 
-        val builder = MediaItem.Builder().setUri(uri)
-        if (title.isNotBlank()) {
-            builder.setMediaMetadata(MediaMetadata.Builder().setTitle(title).build())
-        }
-        val mediaItem = builder.build()
+        val mediaItem = buildMediaItem()
         player.setMediaItem(mediaItem, startPositionMs)
         player.playWhenReady = true
         applyVolume()
         player.setPlaybackSpeed(currentSpeed.toFloat())
         player.prepare()
+    }
+
+    private fun buildMediaItem(): MediaItem {
+        val uri = currentMediaUri ?: throw IllegalStateException("android: load op is missing source")
+        val builder = MediaItem.Builder().setUri(uri)
+        if (currentTitle.isNotBlank()) {
+            builder.setMediaMetadata(MediaMetadata.Builder().setTitle(currentTitle).build())
+        }
+        if (externalSubtitles.isNotEmpty()) {
+            builder.setSubtitleConfigurations(externalSubtitles.toList())
+        }
+        return builder.build()
+    }
+
+    private fun applyExternalSubtitle(
+        uri: Uri,
+        id: String,
+        label: String,
+        language: String,
+        mimeType: String,
+    ) {
+        if (currentMediaUri == null) {
+            throw IllegalStateException("android: open media before loading external subtitles")
+        }
+        val normalizedUri = if (uri.scheme?.lowercase(Locale.US) == "file") {
+            val path = uri.path ?: throw IllegalArgumentException("android: invalid file subtitle URI")
+            Uri.fromFile(File(path))
+        } else {
+            uri
+        }
+        val configuration = MediaItem.SubtitleConfiguration.Builder(normalizedUri)
+            .setMimeType(mimeType)
+            .setLanguage(language.takeIf { it.isNotBlank() })
+            .setLabel(label.takeIf { it.isNotBlank() })
+            .setId(id)
+            .setSelectionFlags(0)
+            .setRoleFlags(0)
+            .build()
+        externalSubtitles.removeAll { it.id == id || it.label == label }
+        externalSubtitles.add(configuration)
+        rebuildMediaItemPreservingState()
+    }
+
+    private fun rebuildMediaItemPreservingState() {
+        if (released || currentMediaUri == null) return
+        val position = player.currentPosition.coerceAtLeast(0L)
+        val playWhenReady = player.playWhenReady
+        val mediaItem = buildMediaItem()
+        player.setMediaItem(mediaItem, position)
+        player.playWhenReady = playWhenReady
+        player.prepare()
+    }
+
+    private fun coreStyleToUiStyle(style: CoreSubtitleStyleOp): SubtitleStyle {
+        val scale = style.scale.takeIf { it.isFinite() }?.coerceIn(0.5, 2.5) ?: 1.0
+        val margin = ((100.0 - style.pos.coerceIn(0, 100)) / 2.0).coerceIn(0.0, 50.0)
+        return SubtitleStyle(
+            fontScalePercent = scale * 100.0,
+            verticalMarginPercent = margin,
+            textColorRgb = rgbFromHex(style.color, 0xFFFFFF),
+            outlineEnabled = style.borderSize > 0.0,
+            outlineColorRgb = rgbFromHex(style.borderColor, 0x000000),
+            backgroundOpacityPercent = style.bgOpacity.coerceIn(0.0, 0.85) * 100.0,
+            bold = style.bold,
+        ).normalized()
+    }
+
+    private fun rgbFromHex(raw: String, fallback: Int): Int {
+        val cleaned = raw.trim().removePrefix("#")
+        return try {
+            when (cleaned.length) {
+                6 -> cleaned.toInt(16) and 0xFFFFFF
+                8 -> cleaned.substring(2).toInt(16) and 0xFFFFFF
+                else -> fallback
+            }
+        } catch (_: NumberFormatException) {
+            fallback
+        }
     }
 
     private fun resolveSourceUri(source: MediaSourceInfo): Uri {
@@ -466,6 +609,7 @@ class Media3Host private constructor(context: Context) {
 
     companion object {
         private const val POSITION_INTERVAL_MS = 250L
+        private const val EXTERNAL_SUBTITLE_ID_PREFIX = "lumina-ext:"
         private val SUPPORTED_URI_SCHEMES = setOf("content", "file", "http", "https")
 
         @Volatile
