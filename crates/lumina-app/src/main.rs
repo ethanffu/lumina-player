@@ -80,7 +80,22 @@ fn configure_numeric_locale() {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn configure_numeric_locale() {
+    // MSVC/UCRT `LC_NUMERIC` category id; libmpv requires the C numeric locale.
+    const LC_NUMERIC: i32 = 4;
+    unsafe extern "C" {
+        fn setlocale(category: i32, locale: *const u8) -> *mut u8;
+    }
+    // SAFETY: `C` is a valid NUL-terminated static string and setlocale has no
+    // other preconditions. The Windows CRT is linked by the Rust target.
+    let result = unsafe { setlocale(LC_NUMERIC, c"C".as_ptr().cast()) };
+    if result.is_null() {
+        tracing::warn!("LC_NUMERIC=C could not be set; libmpv may reject initialization");
+    }
+}
+
+#[cfg(all(not(unix), not(windows)))]
 fn configure_numeric_locale() {}
 
 fn resolve_cli_arg(raw: &str, cwd: &std::path::Path) -> String {

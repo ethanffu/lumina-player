@@ -42,7 +42,10 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 windows = { version = "0.61", features = [
+    "Data_Xml_Dom",
     "Media",
+    "Storage_Streams",
+    "UI_Notifications",
     "Win32_System_WinRT",
     "Win32_System_Com",
     "Win32_Foundation",

@@ -367,6 +367,12 @@ impl YtdlConfigFile {
             use std::os::unix::fs::PermissionsExt;
             file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         }
+        #[cfg(windows)]
+        if let Err(err) = crate::windows_acl::harden_owner_only(path) {
+            drop(file);
+            drop(guard);
+            return Err(err);
+        }
         if let Err(err) = write_contents(&mut file) {
             drop(file);
             drop(guard);
@@ -831,6 +837,29 @@ mod tests {
             .mode()
             & 0o777;
         assert_eq!(mode, 0o600, "yt-dlp config must be owner-only");
+        assert_eq!(
+            std::fs::read_to_string(config.path()).unwrap(),
+            "--add-headers \"Authorization: Bearer top-secret\"\n"
+        );
+        let path = config.path().to_path_buf();
+        drop(config);
+        assert!(!path.exists(), "dropping config must remove the file");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_ytdl_config_file_is_owner_only_and_cleans_up() {
+        let mut network = NetworkConfig::default();
+        network
+            .headers
+            .insert("Authorization".into(), "Bearer top-secret".into());
+        let config = YtdlConfigFile::prepare(&network)
+            .unwrap()
+            .expect("single header must use a config file");
+        assert!(
+            crate::windows_acl::is_owner_only_dacl(config.path()),
+            "yt-dlp config must have an owner-only DACL"
+        );
         assert_eq!(
             std::fs::read_to_string(config.path()).unwrap(),
             "--add-headers \"Authorization: Bearer top-secret\"\n"

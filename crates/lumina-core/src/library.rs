@@ -13,6 +13,39 @@ use crate::playlist::{AUDIO_EXTENSIONS, VIDEO_EXTENSIONS};
 /// Maximum recursion depth when scanning a library folder.
 pub const MAX_SCAN_DEPTH: usize = 16;
 
+/// Windows `FILE_ATTRIBUTE_HIDDEN` bit mirrored for host-agnostic scan tests.
+pub const SCAN_FILE_ATTRIBUTE_HIDDEN: u32 = 0x0000_0002;
+/// Windows `FILE_ATTRIBUTE_SYSTEM` bit mirrored for host-agnostic scan tests.
+pub const SCAN_FILE_ATTRIBUTE_SYSTEM: u32 = 0x0000_0004;
+/// Windows `FILE_ATTRIBUTE_REPARSE_POINT` bit mirrored for host-agnostic scan tests.
+pub const SCAN_FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+
+/// True when a library entry should be skipped based on its name or Windows
+/// file attributes. Non-Windows callers pass `file_attributes = 0`, so only
+/// the dotfile rule applies there.
+pub fn should_skip_library_entry(name: &str, file_attributes: u32) -> bool {
+    name.starts_with('.')
+        || file_attributes
+            & (SCAN_FILE_ATTRIBUTE_HIDDEN
+                | SCAN_FILE_ATTRIBUTE_SYSTEM
+                | SCAN_FILE_ATTRIBUTE_REPARSE_POINT)
+            != 0
+}
+
+/// Whether an I/O error during a library scan should be tolerated (skipped)
+/// instead of aborting the scan. Windows skips inaccessible entries and
+/// system directories (`System Volume Information`, `$Recycle.Bin`, ...);
+/// other platforms keep the strict fail-the-scan policy so callers never
+/// synchronize a partial scan into the database (which would prune
+/// still-present items).
+pub fn should_tolerate_scan_error(windows: bool, kind: std::io::ErrorKind) -> bool {
+    windows && kind == std::io::ErrorKind::PermissionDenied
+}
+
+fn scan_io_error_is_tolerated(error: &std::io::Error) -> bool {
+    should_tolerate_scan_error(cfg!(windows), error.kind())
+}
+
 /// Broad media type stored in the library database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -174,6 +207,19 @@ fn scan_audio_item(
     }
 }
 
+fn entry_file_attributes(entry: &std::fs::DirEntry) -> std::io::Result<u32> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        Ok(std::fs::symlink_metadata(entry.path())?.file_attributes())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = entry;
+        Ok(0)
+    }
+}
+
 fn is_dangling_symlink_error(error: &std::io::Error) -> bool {
     if error.kind() == std::io::ErrorKind::NotFound {
         return true;
@@ -194,14 +240,18 @@ fn is_dangling_symlink_error(error: &std::io::Error) -> bool {
 }
 
 /// Recursively scan `root` for media files (max depth 16, hidden files and
-/// directories skipped, symlink cycles guarded via canonical visited
+/// directories skipped, Windows hidden/system/reparse-point entries skipped
+/// via file attributes, symlink cycles guarded via canonical visited
 /// directories).
 ///
 /// Dangling or unresolvable symbolic links are logged and skipped so one
-/// broken link cannot block a scan. Real directory read, traversal or metadata
-/// errors are returned to the caller instead of yielding a partial result, so
-/// callers must not synchronize a partial scan into the library database
-/// (which would prune still-present items).
+/// broken link cannot block a scan. On Windows, per-entry/per-directory
+/// `PermissionDenied` errors are logged and skipped so protected system
+/// directories (such as `System Volume Information`) do not abort the scan.
+/// On other platforms real directory read, traversal or metadata errors are
+/// returned to the caller instead of yielding a partial result, so callers
+/// must not synchronize a partial scan into the library database (which would
+/// prune still-present items).
 pub fn scan_library_folder(
     root: &Path,
     existing: &HashMap<String, ExistingMediaFingerprint>,
@@ -217,23 +267,79 @@ pub fn scan_library_folder(
     let mut items: Vec<ScannedMediaItem> = Vec::new();
 
     while let Some((dir, depth)) = stack.pop() {
-        let canonical_dir = std::fs::canonicalize(&dir)?;
+        let canonical_dir = match std::fs::canonicalize(&dir) {
+            Ok(canonical_dir) => canonical_dir,
+            Err(error) if depth > 0 && scan_io_error_is_tolerated(&error) => {
+                tracing::debug!(
+                    %error,
+                    path = %dir.display(),
+                    "skipping inaccessible library directory during scan"
+                );
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
         if !visited.insert(canonical_dir) {
             continue;
         }
-        let entries = std::fs::read_dir(&dir)?;
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if depth > 0 && scan_io_error_is_tolerated(&error) => {
+                tracing::debug!(
+                    %error,
+                    path = %dir.display(),
+                    "skipping inaccessible library directory during scan"
+                );
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
         let mut paths: Vec<(PathBuf, bool, bool)> = Vec::new();
         for entry in entries {
-            let entry = entry?;
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) if depth > 0 && scan_io_error_is_tolerated(&error) => {
+                    tracing::debug!(
+                        %error,
+                        path = %dir.display(),
+                        "skipping unreadable library entry during scan"
+                    );
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            };
             let path = entry.path();
             let name = path
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            if name.starts_with('.') {
+            let file_attributes = match entry_file_attributes(&entry) {
+                Ok(file_attributes) => file_attributes,
+                Err(error) if depth > 0 && scan_io_error_is_tolerated(&error) => {
+                    tracing::debug!(
+                        %error,
+                        path = %path.display(),
+                        "skipping inaccessible library entry during scan"
+                    );
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            };
+            if should_skip_library_entry(&name, file_attributes) {
                 continue;
             }
-            let file_type = entry.file_type()?;
+            let file_type = match entry.file_type() {
+                Ok(file_type) => file_type,
+                Err(error) if depth > 0 && scan_io_error_is_tolerated(&error) => {
+                    tracing::debug!(
+                        %error,
+                        path = %path.display(),
+                        "skipping unreadable library entry during scan"
+                    );
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            };
             paths.push((path, file_type.is_symlink(), file_type.is_dir()));
         }
         paths.sort_by(|a, b| a.0.cmp(&b.0));
@@ -247,6 +353,14 @@ pub fn scan_library_folder(
                             %error,
                             path = %path.display(),
                             "skipping dangling symbolic link during library scan"
+                        );
+                        continue;
+                    }
+                    Err(error) if depth > 0 && scan_io_error_is_tolerated(&error) => {
+                        tracing::debug!(
+                            %error,
+                            path = %path.display(),
+                            "skipping inaccessible library entry during scan"
                         );
                         continue;
                     }
@@ -272,7 +386,18 @@ pub fn scan_library_folder(
             let metadata = match metadata {
                 Some(metadata) => metadata,
                 None => {
-                    let metadata = std::fs::metadata(&path)?;
+                    let metadata = match std::fs::metadata(&path) {
+                        Ok(metadata) => metadata,
+                        Err(error) if depth > 0 && scan_io_error_is_tolerated(&error) => {
+                            tracing::debug!(
+                                %error,
+                                path = %path.display(),
+                                "skipping inaccessible library entry during scan"
+                            );
+                            continue;
+                        }
+                        Err(error) => return Err(error.into()),
+                    };
                     if !metadata.is_file() {
                         continue;
                     }
@@ -349,6 +474,41 @@ mod tests {
         bytes.extend_from_slice(&data_len.to_le_bytes());
         bytes.resize(44 + data_len as usize, 0);
         std::fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn scan_entry_policy_skips_hidden_system_and_reparse_entries() {
+        assert!(should_skip_library_entry(".hidden", 0));
+        assert!(should_skip_library_entry(
+            "secret.mp4",
+            SCAN_FILE_ATTRIBUTE_HIDDEN
+        ));
+        assert!(should_skip_library_entry(
+            "System Volume Information",
+            SCAN_FILE_ATTRIBUTE_SYSTEM | SCAN_FILE_ATTRIBUTE_HIDDEN
+        ));
+        assert!(should_skip_library_entry(
+            "junction",
+            SCAN_FILE_ATTRIBUTE_REPARSE_POINT
+        ));
+        assert!(!should_skip_library_entry("movie.mp4", 0));
+        assert!(!should_skip_library_entry("sub", 0));
+    }
+
+    #[test]
+    fn scan_error_policy_tolerates_windows_permission_denied_only() {
+        use std::io::ErrorKind;
+        assert!(should_tolerate_scan_error(
+            true,
+            ErrorKind::PermissionDenied
+        ));
+        assert!(!should_tolerate_scan_error(true, ErrorKind::NotFound));
+        assert!(!should_tolerate_scan_error(true, ErrorKind::Other));
+        assert!(!should_tolerate_scan_error(
+            false,
+            ErrorKind::PermissionDenied
+        ));
+        assert!(!should_tolerate_scan_error(false, ErrorKind::NotFound));
     }
 
     #[test]
