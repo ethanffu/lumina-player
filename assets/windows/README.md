@@ -1,18 +1,21 @@
-# Windows assets (draft)
+# Windows assets
 
-Status: **unverified on Windows device** (Phase 4 Windows pilot resources). The `.rc` script is
-compiled by `crates/lumina-app/build.rs` through `embed-resource` (wired in PR #22), and the
-`.ico` is referenced by the NSIS and WiX packaging scripts. The release build linked successfully
-with the embedded icon/`VERSIONINFO` and GPUI's single application manifest on the hosted
-`windows-latest` runner in PR #78; resource/manifest rendering, version metadata inspection and
-icon appearance remain UNVERIFIED on a real Windows host/device. See
+Status: **merged; unverified on a real Windows 10/11 device.** The `.rc` script is compiled by
+`crates/lumina-app/build.rs` through `embed-resource` (wired in PR #22), and the `.ico` is
+referenced by the NSIS and WiX packaging scripts. The release build linked successfully with the
+embedded icon/`VERSIONINFO` and the then-active GPUI manifest on the hosted `windows-latest`
+runner in PR #78; PR #158 now embeds a single custom application manifest from
+`crates/lumina-app/lumina-player-manifest.rc`/`lumina-player.manifest.xml` while the vendored
+`embed-resource` patch suppresses GPUI's bundled manifest link (`assets/windows/lumina-player.rc`
+still carries icon/`VERSIONINFO` only). Rendered resources/manifest behavior, version metadata
+inspection and icon appearance on a real Windows 10/11 device remain UNVERIFIED. See
 [`docs/WINDOWS.md`](../../docs/WINDOWS.md).
 
 ## Files
 
 | File | Purpose |
 | :--- | :--- |
-| `lumina-player.rc` | Resource script draft: application icon and `VERSIONINFO` metadata only. It intentionally has no `RT_MANIFEST` resource because GPUI's default `windows-manifest` feature embeds the single application manifest. |
+| `lumina-player.rc` | Resource script compiled by `build.rs`: application icon and `VERSIONINFO` metadata only. It intentionally has no `RT_MANIFEST` resource; the executable's single custom application manifest comes from Compass-owned `crates/lumina-app/lumina-player-manifest.rc`/`lumina-player.manifest.xml` (PR #158) with GPUI's bundled manifest link suppressed by the vendored `embed-resource` patch. |
 | `lumina-player.ico` | Real multi-resolution 32-bit BGRA icon (16/24/32/48/64/128/256 px), generated from `assets/icons/lumina-player.svg`; referenced by `packaging/windows/lumina-player.nsi` (installer/uninstaller UI) and `packaging/windows/build-msi.sh` (WiX shortcut/ARP icon). |
 | `generate-icon.sh` | Reproducible icon generation script using existing `rsvg-convert` and `ffmpeg`; it does not download or install anything. |
 
@@ -42,19 +45,25 @@ Windows runner/device.
 
 `crates/lumina-app/build.rs` compiles `lumina-player.rc` via `embed-resource` (PR #22). The
 resource paths in the `.rc` file are relative to `crates/lumina-app`, matching the Cargo
-build-script working directory. The `.rc` contains only the application icon and `VERSIONINFO`:
-GPUI's default `windows-manifest` feature already embeds exactly one Windows application manifest
-(`gpui/resources/windows/gpui.rc` / `gpui.manifest.xml`, type `RT_MANIFEST` ID 1). Embedding a
-second manifest resource in `lumina-player.rc` fails at link time with `CVTRES` `CVT1100`
-(duplicate `MANIFEST` resource) and `LNK1123`, so do not add one back. The standalone
-`lumina-player.manifest` draft used by the original PR #16 assets was removed for the same reason.
+build-script working directory. The `.rc` contains only the application icon and `VERSIONINFO`;
+it intentionally has no `RT_MANIFEST` resource. Since PR #158, `build.rs` also compiles
+`crates/lumina-app/lumina-player-manifest.rc` referencing
+`crates/lumina-app/lumina-player.manifest.xml` for the executable's single application manifest
+(`RT_MANIFEST` type 24 ID 1), while the vendored minimal `embed-resource` patch
+(`vendor/embed-resource`, `.cargo/config.toml` `EMBED_RESOURCE_SKIP_LINK_PACKAGES=gpui`)
+suppresses GPUI 0.3.0's bundled manifest link. Adding another `RT_MANIFEST` in
+`lumina-player.rc` would recreate duplicate `MANIFEST` `CVTRES` `CVT1100`/`LNK1123` failures; do
+not add one.
 
-The active executable manifest therefore comes from GPUI (`asInvoker`, Windows 10 `supportedOS`,
-PerMonitorV2 DPI awareness, `SegmentHeap` and the Common-Controls v6 dependency); the earlier
-Lumina draft settings that GPUI does not emit (`longPathAware`, UTF-8 `activeCodePage`, a root
-`assemblyIdentity`) are not embedded unless GPUI's manifest is customized upstream or the
-`windows-manifest` feature is replaced. Actual compilation through `rc.exe`/`llvm-rc`, the
-embedded resources and the resulting manifest behavior remain unverified on Windows.
+The active executable manifest is Compass-owned `crates/lumina-app/lumina-player.manifest.xml`
+with `asInvoker`, Windows 10 `supportedOS`, PerMonitorV2 DPI awareness (legacy `true/pm` +
+`PerMonitorV2`), `SegmentHeap`, Common-Controls v6, `longPathAware=true`, UTF-8 `activeCodePage`
+and root `assemblyIdentity` `io.github.ethanffu.LuminaPlayer` version `<workspace version>.0`;
+`build.rs` asserts version parity and host static tests
+(`crates/lumina-app/tests/windows_manifest_guard.rs`) guard the manifest and single-manifest
+setup. The hosted `windows-latest` release build compiled/linked resources on PR #78 before this
+custom manifest; `rc.exe`/resource inspection, rendering of long paths/UTF-8 active code page/
+DPI/assembly identity and version metadata remain **UNVERIFIED** on a real Windows 10/11 device.
 
 `VERSIONINFO` carries `0.1.0` from the workspace version and must be updated when the version
 changes; `packaging/windows/check-version-parity.sh` verifies it against `Cargo.toml` and the

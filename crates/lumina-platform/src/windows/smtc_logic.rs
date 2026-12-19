@@ -58,10 +58,10 @@ pub const AUTO_REPEAT_MODE_LIST: i32 = 2;
 
 /// Media type reported through `SystemMediaTransportControlsDisplayUpdater`.
 ///
-/// The shared `PlatformBridge::update` / [`SmtcState`] contract currently has
-/// no media-kind field, so [`super::smtc::SmtcService::update`] defaults to
-/// `Music`; [`super::smtc::SmtcService::update_with_media_type`] accepts an
-/// explicit type once the shared contract forwards video/audio kind.
+/// Shared `PlatformBridge::update` resolves `Video`/`Music` via
+/// `is_video_media` and forwards it with `art_url` (Compass PR #131/#142);
+/// [`super::smtc::SmtcService::update`] keeps a `Music` default for direct
+/// callers that do not supply a media kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum SmtcMediaType {
     #[default]

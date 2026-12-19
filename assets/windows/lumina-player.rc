@@ -1,13 +1,18 @@
-// DRAFT / UNVERIFIED ON WINDOWS (not compiled by a Windows resource compiler yet).
+// Compiled by crates/lumina-app/build.rs through the vendored embed-resource
+// patch (PR #22; single custom manifest PR #158); embedded resource/version
+// metadata and manifest rendering remain UNVERIFIED on a real Windows 10/11
+// device.
 //
 // Windows resource script for lumina-player.exe: application icon and
 // VERSIONINFO metadata only.
 //
-// Do NOT add an RT_MANIFEST (type 24) resource here. GPUI's default
-// `windows-manifest` feature embeds exactly one application manifest resource
-// (type 24, ID 1, language 0x0409) from `gpui/resources/windows/gpui.rc`.
-// Embedding a second manifest resource fails at link time with CVTRES CVT1100
-// ("duplicate resource type:MANIFEST name:1 language:0x0409") and LNK1123.
+// Do NOT add an RT_MANIFEST (type 24) resource here. The executable's single
+// application manifest resource is embedded separately from
+// `crates/lumina-app/lumina-player-manifest.rc` / `lumina-player.manifest.xml`
+// (PR #158) while the vendored embed-resource patch suppresses GPUI 0.3.0's
+// bundled manifest link. Adding a second manifest here fails at link time with
+// CVTRES CVT1100 ("duplicate resource type:MANIFEST name:1 language:0x0409")
+// and LNK1123.
 //
 // Resource paths below are relative to `crates/lumina-app`, the working
 // directory of the requested cargo build script (see docs/WINDOWS.md).

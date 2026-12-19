@@ -24,9 +24,11 @@ state, ownership boundaries, verification checklist and shared-change requests.
 Windows resources (`.rc`, generated `.ico`) live in
 [`assets/windows/`](../../assets/windows/README.md). `assets/windows/lumina-player.ico` is used by
 both `lumina-player.nsi` and `build-msi.sh`; the `.rc` (icon + `VERSIONINFO` only) is compiled by
-`crates/lumina-app/build.rs`. GPUI's default `windows-manifest` feature embeds the single
-application manifest; `lumina-player.rc` must not embed an `RT_MANIFEST` resource or linking fails
-with duplicate `MANIFEST` resource `CVT1100`/`LNK1123`.
+`crates/lumina-app/build.rs`. Since PR #158 the single custom application manifest is embedded
+from Compass-owned `crates/lumina-app/lumina-player-manifest.rc`/`lumina-player.manifest.xml`
+with GPUI's bundled manifest link suppressed by the vendored `embed-resource` patch;
+`assets/windows/lumina-player.rc` stays icon/`VERSIONINFO` only and must not embed an
+`RT_MANIFEST` resource or linking fails with duplicate `MANIFEST` resource `CVT1100`/`LNK1123`.
 
 ## Formats: portable zip, NSIS installer and WiX MSI
 
@@ -64,8 +66,9 @@ workflow is gated to `workflow_dispatch`/`v*` tags only (validated on PR #78 at 
 It runs an Ubuntu preflight job (repository version parity via
 `.github/scripts/check-release-versions.sh`, Windows resource parity via
 `packaging/windows/check-version-parity.sh`, shell/XML/icon sanity checks, and a guard rejecting
-any `RT_MANIFEST` resource in `assets/windows/lumina-player.rc` since GPUI supplies the single
-application manifest), then builds on `windows-latest`:
+any `RT_MANIFEST` resource in `assets/windows/lumina-player.rc` since the single custom manifest
+is embedded separately from `crates/lumina-app/lumina-player-manifest.rc`/manifest XML per PR
+#158), then builds on `windows-latest`:
 
 - installs pinned NSIS 3.13 (SourceForge zip + SHA-256) and WiX CLI 5.0.2 (`dotnet tool`, pinned
   version);
@@ -148,9 +151,11 @@ the documented invocation from the repository root works). `build-msi.sh` accept
   CLI (`wix`) for the MSI. Neither tool is installed by repository scripts; the release workflow
   downloads pinned NSIS and installs pinned WiX.
 - Windows resource embedding (`assets/windows/lumina-player.rc`) is wired in
-  `crates/lumina-app/build.rs` (PR #22); the resource script carries icon/`VERSIONINFO` only while
-  GPUI supplies the single application manifest. Rendered resources/version metadata and manifest
-  behavior still need Windows validation.
+  `crates/lumina-app/build.rs` (PR #22); the asset script carries icon/`VERSIONINFO` only while
+  PR #158 embeds the single custom manifest from
+  `crates/lumina-app/lumina-player-manifest.rc`/`lumina-player.manifest.xml` (vendored
+  `embed-resource` patch suppresses GPUI's bundled manifest link). Rendered resources/version
+  metadata and manifest behavior still need real Windows validation.
 - Windows packaging versions must be three-part `MAJOR.MINOR.PATCH`; `check-version-parity.sh`
   enforces Cargo/`.rc`/tag parity, and the NSIS/MSI version derives from the same value.
 

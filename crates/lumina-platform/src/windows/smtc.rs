@@ -28,59 +28,41 @@
 //!   level and do not prevent SMTC startup). SMTC has no volume-change-request
 //!   event; [`PlatformCommand::SetVolumePercent`] is therefore not emitted
 //!   from SMTC.
-//! * `DisplayUpdater::SetType` defaults to `Music` because the shared
-//!   `PlatformBridge::update` / `SmtcState` contract has no media-kind field;
+//! * `DisplayUpdater::SetType` uses an explicit [`SmtcMediaType`] on
 //!   [`SmtcService::update_with_media_type`] and
-//!   [`SmtcService::update_with_media_type_and_artwork`] accept an explicit
-//!   [`SmtcMediaType::Video`] once the shared contract forwards media kind.
+//!   [`SmtcService::update_with_media_type_and_artwork`]. The shared
+//!   `PlatformBridge::update` Windows arm resolves `Video`/`Music` via
+//!   `is_video_media` and forwards it (Compass PR #131); [`SmtcService::update`]
+//!   remains as a `Music` default for direct callers without a media kind.
 //!
-//! # Required target dependency (Compass/Helm Item 69)
+//! # Target dependency (already landed)
+//!
+//! `crates/lumina-platform/Cargo.toml` declares the Windows `windows` 0.61
+//! dependency (Compass-owned) with the features this module and the WinRT
+//! toast presenter use:
 //!
 //! ```toml
 //! [target.'cfg(target_os = "windows")'.dependencies]
 //! windows = { version = "0.61", features = [
+//!     "Data_Xml_Dom",
 //!     "Media",
 //!     "Storage_Streams",
+//!     "UI_Notifications",
 //!     "Win32_System_WinRT",
 //!     "Win32_System_Com",
 //!     "Win32_Foundation",
 //! ] }
 //! ```
 //!
-//! # PlatformBridge wiring sketch
+//! # PlatformBridge wiring (merged)
 //!
-//! `PlatformBridge` stores `Option<SmtcService>` (initialized to `None` until
-//! the window exists) and gains an `attach_window` method called once the GPUI
-//! window is open:
-//!
-//! ```ignore
-//! // PlatformBridge::attach_window (Windows arm)
-//! if self.smtc.is_none() {
-//!     match windows::smtc::SmtcService::start(hwnd, self.sender.clone()) {
-//!         Ok(service) => self.smtc = Some(service),
-//!         Err(err) => tracing::debug!(%err, "SMTC service unavailable"),
-//!     }
-//! }
-//!
-//! // PlatformBridge::update (Windows arm)
-//! if let Some(smtc) = &self.smtc {
-//!     let state = windows::smtc::SmtcState {
-//!         title: snapshot.title.clone(),
-//!         artist: /* snapshot metadata or tag fallback */,
-//!         album: /* snapshot metadata or tag fallback */,
-//!         playback_status: windows::smtc::SmtcPlaybackStatus::from(snapshot.status),
-//!         position_secs: snapshot.display_position(),
-//!         duration_secs: snapshot.display_duration(),
-//!         rate: snapshot.speed,
-//!     };
-//!     smtc.update_with_media_type_and_artwork(&state, media_type, art_url);
-//! }
-//!
-//! // PlatformBridge::shutdown (Windows arm)
-//! if let Some(mut smtc) = self.smtc.take() {
-//!     smtc.shutdown();
-//! }
-//! ```
+//! `PlatformBridge` stores `Option<SmtcService>`, initializes it in
+//! `attach_window` with `SmtcService::start(hwnd, self.sender.clone())`, drives
+//! it from `update` with
+//! `update_with_media_type_and_artwork(&SmtcState {...}, media_type, art_url)`
+//! (Compass PR #142 forwards the shared cover-art `art_url`), and calls
+//! `shutdown` when the bridge is torn down. All device/runtime behavior remains
+//! **UNVERIFIED** on Windows 10/11 hardware.
 //!
 //! `update` normalizes/sanitizes state and artwork through [`smtc_logic`] and
 //! skips all WinRT calls when nothing significant changed (metadata, artwork,
@@ -101,8 +83,10 @@
 //! with `SetThumbnail(None)` so no stale image remains. Thumbnail WinRT
 //! failures are non-fatal and logged at debug level like other SMTC updates
 //! (metadata still updates). The `Storage_Streams` feature is enabled on the
-//! Windows `windows` 0.61 dependency (Compass PR #131); shared
-//! `PlatformBridge::update` still needs to forward `art_url` to this method.
+//! Windows `windows` 0.61 dependency (Compass PR #131), and shared
+//! `PlatformBridge::update` has forwarded `art_url` since Compass PR #142
+//! (merged `fb068e6`); app-level thumbnail display/clearing remains
+//! device-UNVERIFIED.
 
 use std::ffi::c_void;
 use std::sync::Mutex;
@@ -254,9 +238,11 @@ impl SmtcService {
     }
 
     /// Push normalized playback state to SMTC using the default `Music` media
-    /// type (the shared update contract has no media-kind field yet).
-    /// Redundant updates are skipped and each WinRT property is only touched
-    /// when its corresponding value changed significantly.
+    /// type for callers that do not supply a media kind; the shared
+    /// `PlatformBridge::update` uses `update_with_media_type_and_artwork` with
+    /// the forwarded `Video`/`Music` type instead. Redundant updates are skipped
+    /// and each WinRT property is only touched when its corresponding value
+    /// changed significantly.
     pub fn update(&self, state: &SmtcState) {
         self.update_with_media_type_and_artwork(state, SmtcMediaType::Music, None);
     }
