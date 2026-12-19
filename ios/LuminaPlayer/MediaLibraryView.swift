@@ -314,7 +314,7 @@ struct MediaLibraryView: View {
         }
     }
 
-    private func gridCell(_ item: LibraryItem) -> some View {
+    private func gridCell(_ item: LibraryMediaItem) -> some View {
         Button {
             model.playLibraryItem(item)
         } label: {

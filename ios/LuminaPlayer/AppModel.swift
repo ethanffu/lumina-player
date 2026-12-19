@@ -99,7 +99,7 @@ final class AppModel {
 
     // P2 library/history/playlists/favorites/search state.
     var libraryFolders: [LibraryFolder] = []
-    var mediaLibraryItems: [LibraryItem] = []
+    var mediaLibraryItems: [LibraryMediaItem] = []
     var mediaLibraryTotal = 0
     var mediaLibraryTags: [String] = []
     var mediaLibraryLoading = false
@@ -118,7 +118,7 @@ final class AppModel {
     var savedPlaylists: [SavedPlaylist] = []
     var selectedPlaylistID: Int64?
     var selectedPlaylistItems: [SavedPlaylistItem] = []
-    var smartPlaylistItems: [SmartPlaylistKind: [LibraryItem]] = [:]
+    var smartPlaylistItems: [SmartPlaylistKind: [LibraryMediaItem]] = [:]
     var searchQuery = ""
     var searchResult: GlobalSearchResult?
     var recentInProgress: [HistoryEntry] = []
@@ -1032,19 +1032,19 @@ final class AppModel {
         probeMissingVideoMetadata()
     }
 
-    func playLibraryItem(_ item: LibraryItem) {
+    func playLibraryItem(_ item: LibraryMediaItem) {
         let response = send(.openSource(item.source), silent: true)
         handleBridgeEvents(response?.events ?? [])
         selectedSection = .player
         refreshSnapshot()
     }
 
-    func enqueueLibraryItem(_ item: LibraryItem) {
+    func enqueueLibraryItem(_ item: LibraryMediaItem) {
         let response = send(.enqueueSources([item.source]), silent: true)
         handleBridgeEvents(response?.events ?? [])
     }
 
-    func toggleLibraryFavorite(_ item: LibraryItem) {
+    func toggleLibraryFavorite(_ item: LibraryMediaItem) {
         toggleFavorite(uri: item.uri, title: item.title, mediaKind: item.mediaKind)
     }
 

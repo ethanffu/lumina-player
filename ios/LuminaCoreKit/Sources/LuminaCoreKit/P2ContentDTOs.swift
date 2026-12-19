@@ -97,7 +97,7 @@ public struct LibraryFolder: Codable, Equatable, Identifiable, Sendable {
 }
 
 /// One indexed library item enriched with watched/tags/favorite/progress.
-public struct LibraryItem: Codable, Equatable, Identifiable, Sendable {
+public struct LibraryMediaItem: Codable, Equatable, Identifiable, Sendable {
     public let id: Int64
     public let folderId: Int64
     public let uri: String
@@ -207,7 +207,7 @@ public struct LibraryItem: Codable, Equatable, Identifiable, Sendable {
 
 /// One filtered page of library items plus available tags.
 public struct LibraryPage: Codable, Equatable, Sendable {
-    public let items: [LibraryItem]
+    public let items: [LibraryMediaItem]
     public let total: Int
     public let offset: Int
     public let limit: Int
@@ -215,7 +215,7 @@ public struct LibraryPage: Codable, Equatable, Sendable {
     public let missingMetadata: Bool
 
     public init(
-        items: [LibraryItem] = [],
+        items: [LibraryMediaItem] = [],
         total: Int = 0,
         offset: Int = 0,
         limit: Int = 100,
@@ -232,7 +232,7 @@ public struct LibraryPage: Codable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        items = try container.decodeIfPresent([LibraryItem].self, forKey: .items) ?? []
+        items = try container.decodeIfPresent([LibraryMediaItem].self, forKey: .items) ?? []
         total = try container.decodeIfPresent(Int.self, forKey: .total) ?? 0
         offset = try container.decodeIfPresent(Int.self, forKey: .offset) ?? 0
         limit = try container.decodeIfPresent(Int.self, forKey: .limit) ?? 100
