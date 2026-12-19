@@ -1,10 +1,16 @@
 # Cross-platform parity matrix (v1)
 
 Status baseline for this W-D parity/verification sync: main
-`47a1be27f56aa85f06e1c8e97cca0c3ac99183bf` (2026-12-19). This updates the W0 v1 tracking baseline
+`09a6533f7ce61b84a230b7a9bbff0960c1b617a3` (2026-12-19 UTC; superseded tracked baselines
+`76694a488b909ae69ed3cc2a7d47cb64f154abbe`,
+`bf7dc3191620b003fabadf18c40ee5fe045eca06` and
+`8d85e37d81e19fbcfc397960f42bf276817e9de6`, prior W-D baseline
+`47a1be27f56aa85f06e1c8e97cca0c3ac99183bf`). This updates the W0 v1 tracking baseline
 `e18258358ee7daeba3a63639dc74dafd9279f93f` (2026-12-18) and historical v1 baseline
-`61864beb68f81a578fad9cfc1e182e5de67424bf` for merged W0/W-A1/W-C wave PRs; statuses remain
-deliberately conservative and device/runtime/signing behavior stays **UNVERIFIED**.
+`61864beb68f81a578fad9cfc1e182e5de67424bf` for merged W0/W-A1/W-A2/W-C wave PRs and shared
+catalog/docs work including W-A2 iOS #154, Windows D3d11va engine wiring #155, macOS parity
+follow-up #156 and Windows custom manifest/embed-resource #158; statuses remain deliberately
+conservative and device/runtime/signing behavior stays **UNVERIFIED**.
 
 This is the v1 reference for platform feature parity. It records what is actually on `main` at
 the baseline commit, not planned intent. Statuses are deliberately conservative: CI compile or
@@ -187,13 +193,18 @@ above, which remain the status vocabulary for landed work. The execution waves a
 - **W-E — bug discovery and fixes**: defects found during waves are fixed by the owning bot with
   regression tests; Helm routes any needed status/evidence update back to Beacon (W-D).
 
-At the W-D sync baseline `47a1be2` (2026-12-19), merged wave PRs are recorded with CI evidence in
-[`docs/VERIFICATION.md`](VERIFICATION.md): W0 docs/contracts (#114–#117, #120, #122, #124, #125),
-CI hooks (#119, #138), W-A1 Android (#128) and HarmonyOS (#134), W-C macOS menu bar/notifications/
-power (#121, #126) plus Metal EDR renderer/HDR policy (#130, #139), and Windows shared engine/tray/
-helper/SMTC/GPU work (#127, #129, #131, #132, #135, #136, #137, #140). W-A1 iOS (#133) is still
-open and not merged, so iOS P2 cells keep their conservative statuses. Device/emulator runtime and
-signing/store distribution remain **UNVERIFIED**.
+At the W-D sync baseline `09a6533` (2026-12-19; prior tracked baselines `76694a4`, `bf7dc31` and
+`8d85e37`), merged wave PRs are recorded with CI evidence in [`docs/VERIFICATION.md`](VERIFICATION.md):
+W0 docs/contracts (#114–#117, #120, #122, #124, #125), CI hooks (#119, #138), W-A1 Android
+(#128), iOS (#133) and HarmonyOS (#134), W-A2 Android (#148), HarmonyOS phone/tablet/PC (#147)
+and iOS (#154, replacing closed #150), shared W-A2 catalog keys (#149, #151), W-C macOS menu bar/
+notifications/power (#121, #126), Metal EDR renderer/HDR policy (#130, #139), headless Metal
+smoke-assertion fix (#141) and macOS parity follow-up #156 (notification artwork, renderer
+capability honesty, docs refresh), Windows shared engine/tray/helper/SMTC/GPU work (#127, #129,
+#131, #132, #135, #136, #137, #140, #142, #143, #146), Windows `D3d11va` hwdec capability wiring
+(#155) and Windows custom application manifest/embed-resource build support (#158). iOS W-A2 is
+merged via #154; #150 remains closed and not merged. Device/emulator runtime and signing/store
+distribution remain **UNVERIFIED**.
 
 Program scope is all owner-approved parity work, including macOS HDR/10-bit/GPU renderer in W-C;
 only signing/store distribution and release credentials are owner-gated out of scope. Current
@@ -306,11 +317,12 @@ SAF/Media3 runtime and Rust cross-compile remain **UNVERIFIED**.
 
 iOS/iPadOS W2/P1 (#101 merge `5d6afa1`) adds the SwiftUI player/library/settings/full-screen UI,
 `AVPlayerHost` local/direct HTTP(S)/HLS playback and embedded audio/subtitle selection, and the
-C-ABI client; `ios-simulator` verifies host Rust fmt/Clippy/tests plus an unsigned simulator
-`xcodebuild` compile/link (including the Rust static-library build phase). All iOS P1 cells are
-`Unverified`: simulator/device AVFoundation runtime, Swift XCTest execution, C-ABI runtime, device
-cross-compile/xcframework assembly and signing are unverified; external subtitle overlay, chapters,
-screenshots and transforms remain degraded placeholders deferred to C4.
+C-ABI client; `ios-simulator` verifies host Rust fmt/Clippy/tests, an unsigned simulator
+`xcodebuild` compile/link (including the Rust static-library build phase) and the LuminaCoreKit
+SwiftPM XCTest suite, without launching the app. All iOS P1 cells are `Unverified`: simulator and
+device AVFoundation runtime, C-ABI runtime, device cross-compile/xcframework assembly and signing
+are unverified; W-A1 #133 adds external subtitle discovery/styled overlay for external documents
+(runtime UNVERIFIED), while chapters, screenshots and transforms remain degraded placeholders.
 
 HarmonyOS phone/tablet W2/P1 (#97 merge `3d3694f`) adds URL/local sources (with
 `ohos.permission.INTERNET`), queue management, transport, capability-gated embedded track
@@ -318,7 +330,8 @@ selection, Preferences settings persistence, fullscreen/orientation/adaptive lay
 base/dark/`zh_CN` resources. `ohos.yml` compiles the Rust crates for the OHOS target, builds the
 NAPI bridge and packages/verifies an unsigned HAP, so all P1 cells are `Unverified`; on-device
 AVPlayer/NAPI/network/track-switch/Preferences/multi-form and HTTP(S)/HLS runtime remain
-**UNVERIFIED**, and external subtitles/screenshots/A-B loop remain unsupported. HarmonyOS PC
+**UNVERIFIED**, and screenshots/A-B loop remain unsupported (W-A1 #134 adds external subtitle
+discovery/styled overlay, runtime UNVERIFIED). HarmonyOS PC
 (2-in-1) has no separate platform directory or `crates/lumina-platform-ohos`; the shared
 `ohos/**` shell declares `default`/`tablet`/`2in1` device types with a 720vp adaptive layout and
 fullscreen/split/floating window modes, so the same P1 loop is packaged for `2in1` and marked
@@ -328,49 +341,93 @@ fullscreen/split/floating window modes, so the same P1 loop is packaged for `2in
 
 | Feature group | Linux | Windows | macOS | Android (phone/tablet) | iOS/iPadOS | HarmonyOS phone/tablet | HarmonyOS PC (2-in-1) |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| Subtitle discovery + basic styling | Done | Unverified | Unverified | Partial | Planned | Unverified | Unverified |
-| Media library (scan/grid/resume) | Done | Unverified | Unverified | Planned | Planned | Planned | Planned |
-| History / playlists / favorites / search | Done | Unverified | Unverified | Planned | Planned | Planned | Planned |
-| Themes / locale | Done | Unverified | Unverified | Unverified | Planned | Unverified | Unverified |
+| Subtitle discovery + basic styling | Done | Unverified | Unverified | Partial | Unverified | Unverified | Unverified |
+| Media library (scan/grid/resume) | Done | Unverified | Unverified | Unverified | Unverified | Unverified | Unverified |
+| History / playlists / favorites / search | Done | Unverified | Unverified | Unverified | Unverified | Unverified | Unverified |
+| Themes / locale | Done | Unverified | Unverified | Unverified | Unverified | Unverified | Unverified |
 | Background audio / mini player | Done | Unverified | Unverified | Partial | Partial | Planned | Planned |
 | System media session / integration | Done | Unverified | Unverified | Partial | Planned | Planned | Planned |
-| Keyboard / pointer shortcuts | Done | Unverified | Unverified | Unverified | Planned | Unverified | Unverified |
+| Keyboard / pointer shortcuts | Done | Unverified | Unverified | Unverified | Unverified | Unverified | Unverified |
 
 Notes: Linux P2 cells stay `Done` from workspace/headless coverage with interactive GUI/compositor
 checks remaining manual. Windows P2 code (SMTC, tray, notifications, named-pipe IPC, idle inhibit,
 window visibility/raise, power, always-on-top, subtitle font fallback, capability-honest UI gating
 and the shared D3D11VA/GPU-only contract) is merged (#127, #129, #131, #132, #135, #136, #137,
-#140) and CI-compiled/tested on `windows-test`, but all Windows device/runtime behavior remains
-**UNVERIFIED**. macOS Now Playing/media keys, idle inhibition, always-on-top, Apple Event
-file-open, Unix-socket IPC, menu bar status item, track-change notifications and native power
-actions are implemented (#121, merge `1dab663`) and wired into the shared platform bridge/power
-facades (#126, merge `4710830`), and compile in `macOS compile check`; macOS P2 system
-integration is `Unverified` (implemented and CI-compiled, not validated on Mac hardware).
+#140, #142 SMTC `art_url` forwarding) and CI-compiled/tested on `windows-test`, but all Windows
+device/runtime behavior remains **UNVERIFIED**. macOS Now Playing/media keys, idle inhibition,
+always-on-top, Apple Event file-open, Unix-socket IPC, menu bar status item, track-change
+notifications and native power actions are implemented (#121, merge `1dab663`) and wired into the
+shared platform bridge/power facades (#126, merge `4710830`), and #156 (head `1f2b2f4`, merge
+`76694a4`) attaches stat-checked/decoded cached local artwork to legacy track notifications
+(`ARTWORK_PATH_SUPPORTED=true`); these compile in `macOS compile check`, while macOS P2 system
+integration is `Unverified` (implemented and CI-compiled, not validated on Mac hardware, including
+notification artwork delivery).
 
 Android W-A1 (#128, merge `7e71828`) adds external subtitle parsing/discovery/basic Media3
 styling (SRT/VTT/ASS/SSA; SAF/`content://` sidecar auto-discovery unsupported with an explained
 manual SAF picker; Media3 `SubtitleView` basic styling only), System/Dark/Light + six-accent theme
 and System/English/`简体中文` locale persistence with shared catalog sync, focus-aware
 keyboard/pointer shortcuts, honest 35-flag parity/exemption capability projection and fixed deny
-exemption UI. `Android crates check` and `Android Gradle build check` pass with host Rust and
-JVM/Robolectric tests (PR #128 checks run `50440240750`; main `47a1be2` run `50443314815`), so
-subtitle discovery is `Partial` (SAF/`content://` sidecar auto-discovery unsupported), themes/
-locale and shortcuts are `Unverified`, and all Android device/JNI/SAF/Media3/input/persistence
-runtime remains **UNVERIFIED**. Android library/history/favorites/search, background audio/mini
-player beyond the basic Media3 `MediaSessionService` skeleton and full media-session runtime
-remain `Planned`/`Partial` as shown. iOS W-A1 (#133) is still open and not merged, so iOS P2
-cells keep their existing `Planned`/`Partial` values (background-audio mode declared, no device
-runtime). HarmonyOS phone/tablet and 2-in-1 W-A1 (#134, merge `bffa71d`) implements external
-sidecar discovery/parsing via shared core, an ArkUI overlay with basic styling persisted to
-`config.toml` (embedded AVPlayer subtitle tracks cannot be styled/hidden; outline is
-border-approximated; ASS override/bilingual/P3 tools absent), in-app theme/locale/accent
-persistence with Prism catalog keys plus namespaced `ohos.*` local additions, 18 discoverable
-keyboard/remote shortcuts with text-input/picker focus isolation, and additive parity/p2/platform/
-exemption capability metadata preserving old wire fields. `ohos.yml` compiles the OHOS target and
-packages the unsigned HAP (PR #134 checks run `50439808948`; main `47a1be2` run `50443314768`), so
-subtitle discovery/styling, themes/locale and shortcuts are `Unverified` on both HarmonyOS columns;
-device runtime remains **UNVERIFIED**, and library/history/background audio/AVSession remain
-`Planned`. Desktop-only integrations map to mobile equivalents rather than requiring literal
+exemption UI. Android W-A2 (#148, merge `db35ea5`) adds SAF document-tree/local folder scanning
+and grid/list library with resume, history, saved playlists/M3U, favorites, global search, queue
+sort/reverse/deduplicate and honest P2 content capability projection. `ci.yml` current main run
+`50491570359` on `09a6533` has `Android crates check` and `Android Gradle build check` success;
+PR #148 head `aa29d88` checks pass (`ci.yml` `50450728119`, `cross-platform.yml` `50450728116`,
+`ohos.yml` `50450728107`, `quality.yml` `50450728171`). Subtitle discovery remains `Partial`
+(SAF/`content://` sidecar auto-discovery unsupported); themes/locale, shortcuts, media library and
+history/playlists/favorites/search are `Unverified` (code merged and host Rust/JVM/Robolectric
+tests pass; device/JNI/SAF/Media3/input/persistence runtime **UNVERIFIED**). MediaStore collection
+scanning, smart/custom playlists, library tags/watched state, artist/album grouping, thumbnails,
+background audio/mini player beyond the basic Media3 `MediaSessionService` skeleton and full
+media-session runtime remain deferred/`Planned`/`Partial`; `docs/ANDROID.md` owns platform limits.
+
+iOS W-A1 (#133, merge `fc3932f`) implements external subtitle discovery/parsing (SRT/VTT/ASS/SSA)
+with a styled SwiftUI overlay, themes/locale catalog/accent tokens, keyboard/pointer shortcuts and
+the shared 35-flag parity/exemption capability projection. PR #133 head `fb800ba` checks pass
+(`ci.yml` `50443681411`, `cross-platform.yml` `50443681414`, `ohos.yml` `50443681395`,
+`quality.yml` `50443681458`), and current main `cross-platform.yml` run `50491570371` on
+`09a6533` passes `iOS simulator build check`. Subtitle discovery/styling, themes/locale and
+shortcuts are `Unverified`: host Rust tests, simulator compile/link and LuminaCoreKit SwiftPM
+XCTest are CI-only and no simulator/device app runtime, styled overlay rendering, folder-picker
+security-scope retention or hardware-keyboard behavior was validated on Apple hardware.
+W-A2 iOS merged via replacement PR #154 (head `09c09a6`, merge `e56e31e`, merged
+2026-12-19T12:44:18Z; branch `ethanffu/sextant-wa2-ios-p2-a2` restored after #150 was **closed and
+not merged** at 2026-12-19T07:06:25Z with head `11a7a5d` and no merge commit). PR #154 head
+checks pass (`ci.yml` `50486907604`, `cross-platform.yml` `50486907581`, `ohos.yml`
+`50486907554`, `quality.yml` `50486907614`), adding iOS library scan/resume, history, saved
+playlists/M3U, favorites, built-in smart playlists, global search, queue sort/reverse/deduplicate
+and honest P2 capability projection. Library/history/playlists/favorites/search are `Unverified`:
+code, host Rust tests, simulator compile/link and LuminaCoreKit XCTest are CI-only, with no
+simulator/device app runtime. Remaining P2 gaps include custom smart-playlist rule editing not
+exposed, placeholder artwork/thumbnails only (no seek thumbnails), synchronous scan/bounded
+metadata probe follow-ups, and background audio/PiP/media-session integration still absent;
+`Background audio / mini player` stays `Partial` (Info.plist mode declared only; capability reports
+background audio unsupported) and `System media session / integration` stays `Planned` (Now
+Playing/AVAudioSession not wired). Fixed deny exemptions remain unsupported capability flags and
+all simulator/device AVFoundation/rendering/security-scope/SQLite/keyboard/appearance runtime
+remains **UNVERIFIED**; `docs/IOS.md` owns platform limits.
+
+HarmonyOS phone/tablet and 2-in-1 W-A1 (#134, merge `bffa71d`) implements external sidecar
+discovery/parsing via shared core, an ArkUI overlay with basic styling persisted to `config.toml`
+(embedded AVPlayer subtitle tracks cannot be styled/hidden; outline is border-approximated; ASS
+override/bilingual/P3 tools absent), in-app theme/locale/accent persistence with Prism catalog
+keys plus namespaced `ohos.*` local additions, 18 discoverable keyboard/remote shortcuts with
+text-input/picker focus isolation, and additive parity/p2/platform/exemption capability metadata
+preserving old wire fields. HarmonyOS W-A2 (#147, merge `c4fdfac`) adds Rust content contracts
+and ArkUI Library/History/Saved/Favorites/Search tabs, smart playlists, tags, M3U import/export
+and honest P2 capability projection; native video-frame thumbnails are absent
+(`thumbnail.available` false, placeholder tiles). `ohos.yml` current main run `50491570397` on
+`09a6533` has both jobs success; PR #147 head `888ddda` checks pass (`ci.yml` `50452121325`,
+`cross-platform.yml` `50452121306`, `ohos.yml` `50452121343`, `quality.yml` `50452121386`).
+Subtitle discovery/styling, themes/locale, shortcuts, media library and history/playlists/
+favorites/search are `Unverified` on both HarmonyOS columns; background audio/mini player,
+AVSession and media-session integration remain `Planned`. All device/NAPI/AVPlayer/sandbox
+persistence/multi-form runtime remains **UNVERIFIED**; `ohos/README.md` owns platform limits.
+[`docs/OHOS.md`](OHOS.md) is the shared HarmonyOS summary, but on `main` it predates #147 (last
+touched by #145) and still states that media library/history/playlists/favorites/search are not
+implemented; it is stale pending Lantern refresh and does not override the merged #147/#149/#151
+evidence above. Shared catalog keys from #149/#151 are additive only and do not change desktop
+runtime. Desktop-only integrations map to mobile equivalents rather than requiring literal
 parity (see Mobile exemptions).
 
 ### P3 — Feature parity
@@ -392,20 +449,26 @@ parity (see Mobile exemptions).
 Notes: macOS's pre-wave v1 video baseline was SDR BGRA8 with the shared software renderer plus
 VideoToolbox-copy. W-C adds the VideoToolbox-copy + IOSurface/Metal EDR renderer and HDR
 render/fallback policy (#130, merge `cc11941`) and wires `RendererKind::Metal` into the shared
-dispatch with software-renderer fallback (#139, merge `40fadfa`); `macOS compile check` passes
-(PR #139 checks run `50440509359`; main `47a1be2` run `50443314795`), so macOS HDR/tone mapping/
-color is `Unverified` (code merged and CI-compiled, Mac hardware/EDR runtime **UNVERIFIED**).
-Windows shared engine/capability honesty, subtitle font fallback, renderer/PCM hooks, named-pipe
-PCM analysis availability, WGL renderer module/SMTC artwork field and the shared D3D11VA/GPU-only
-capability contract are merged (#129, #131, #135, #136, #137, #140); Windows P3 cells remain
-`Unverified` with Windows GPU/D3D11VA/WGL/PCM runtime **UNVERIFIED** (note: `HwDecMode::D3d11va`
-is on `main` via #140, but the Windows `MpvBackend` hwdec capability wiring is still a follow-up
-and currently advertises only `AutoSafe`/`Off`). W-B mobile P3 non-exempt work is not merged;
-HarmonyOS `AvPlayerBackend` accepts unsupported cosmetic commands as degraded no-ops with one
-warning per command kind and returns errors for hard-unsupported track/chapter commands;
-non-exempt P3 mobile features remain planned and capability-gated, while the owner-approved
-exemptions are fixed deny flags with explained degrade UI (#128/#134). The owner-approved mobile
-exemptions and their reasons are listed below.
+dispatch with software-renderer fallback (#139, merge `40fadfa`); #141 (merge `3cd70cd`) updates
+the headless smoke assertion to accept the Metal renderer. `macOS compile check` passes on
+current main `cross-platform.yml` run `50491570371` (`09a6533`), so macOS HDR/tone mapping/color
+is `Unverified` (code merged and CI-compiled, Mac hardware/EDR runtime **UNVERIFIED**). #156
+(head `1f2b2f4`, merge `76694a4`) adds pure `RendererRuntimeState` live capability reporting so
+detached/downgraded/fatal renderer states no longer claim HDR/EDR/10-bit output; device EDR/Metal
+runtime remains **UNVERIFIED**. Windows
+shared engine/capability honesty, subtitle font fallback, renderer/PCM hooks, named-pipe PCM
+analysis availability, WGL renderer module, SMTC artwork field and `art_url` forwarding, WGL
+renderer shared-dispatch wiring with `RendererKind::WglPbo`/`SwRenderer` fallback, the `WglPbo`
+reporting fix and the shared D3D11VA/GPU-only capability contract are merged (#129, #131, #135,
+#136, #137, #140, #142, #143, #146); `lumina-mobile-core` mirrors `D3d11va` (#144), and #155
+(head `68efa48`, merge `bf7dc31`) advertises Windows `AutoSafe`/`D3d11va`/`Off` from
+`MpvBackend::hwdec_capabilities` via pure host tests and hosted CI. Windows P3 cells remain
+`Unverified` with Windows GPU/D3D11VA `d3d11va-copy`/WGL/PCM device runtime **UNVERIFIED**.
+W-B mobile P3 non-exempt work is not merged; HarmonyOS `AvPlayerBackend` accepts unsupported
+cosmetic commands as degraded no-ops with one warning per command kind and returns errors for
+hard-unsupported track/chapter commands; non-exempt P3 mobile features remain planned and
+capability-gated, while the owner-approved exemptions are fixed deny flags with explained degrade
+UI (#128/#134). The owner-approved mobile exemptions and their reasons are listed below.
 
 ### P4 — Release maturity
 
@@ -413,7 +476,7 @@ exemptions and their reasons are listed below.
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | Unsigned packaging / release pipeline | Done | Partial | Partial | Planned | Planned | Partial | Planned |
 | Signing / store distribution | Planned | Planned | Partial | Planned | Planned | Planned | Planned |
-| Verification checklist / platform docs | Done | Partial | Partial | Partial | Planned | Partial | Partial |
+| Verification checklist / platform docs | Done | Partial | Partial | Partial | Partial | Partial | Partial |
 
 Notes: Linux has `release-linux.yml` building unsigned `.deb`, `.rpm` and `.AppImage` artifacts
 and attaching them to tagged GitHub releases, plus `docs/TESTING.md`/`docs/PACKAGING.md`. Windows
@@ -421,17 +484,22 @@ has portable/NSIS scripts and resource assets but no release workflow or CI arti
 macOS has `build-app.sh`/`build-dmg.sh`, `Info.plist`, entitlements, cask template and draft
 `sign-and-notarize.sh`; nothing is signed/notarized/published, and no release workflow or secrets
 are on `main`. OHOS builds an unsigned HAP in CI in `ohos.yml` (no artifact upload/signing), with
-the local build still documented in `ohos/README.md` and the new [`docs/OHOS.md`](OHOS.md)
-status/verification summary; there is no signing/store path. Mobile release workflows, signing
-and store distribution require later owner approval (Phase 1 mobile CI is compile/build-only and
-does not sign, upload artifacts or release). Android's `Partial` for verification checklist/
-platform docs reflects `docs/ANDROID.md` (verified vs **UNVERIFIED** checklist) landing on `main`
-and the `android-build` Gradle test/lint/`assembleDebug` CI check in `ci.yml` (PR #93, merge
-`a743b83`; W-A1 #128 extends host/JVM/Robolectric tests); Android device/JNI/Media3 runtime,
-signing, store distribution and the release workflow remain **UNVERIFIED**/planned, and the
-unsigned debug APK is not uploaded or signed. HarmonyOS phone/tablet and PC verification docs are
-`Partial`: `ohos/README.md` and `docs/OHOS.md` cover the shared shell and unsigned HAP packaging
-only, with no device/PC validation, signing, install or store path.
+the local build still documented in `ohos/README.md` and the shared [`docs/OHOS.md`](OHOS.md)
+status/verification summary (which predates #147 and is pending Lantern refresh); there is no
+signing/store path. Tiller's macOS parity follow-up #156 refreshed `docs/MACOS.md` with a P3
+acceptance matrix/manual runbook and honest renderer/notification-artwork status. Mobile release workflows, signing and store distribution require later owner
+approval (Phase 1 mobile CI is compile/build-only and does not sign, upload artifacts or release).
+Android's `Partial` for verification checklist/platform docs reflects `docs/ANDROID.md` (verified
+vs **UNVERIFIED** checklist) landing on `main` and the `android-build` Gradle test/lint/`assembleDebug`
+CI check in `ci.yml` (PR #93, merge `a743b83`; W-A1 #128 and W-A2 #148 extend host/JVM/Robolectric
+tests); Android device/JNI/Media3 runtime, signing, store distribution and the release workflow
+remain **UNVERIFIED**/planned, and the unsigned debug APK is not uploaded or signed. iOS's
+`Partial` for verification checklist/platform docs reflects merged W-A1 #133 and W-A2 #154
+updating `docs/IOS.md` with an implemented-vs-**UNVERIFIED** capability matrix and checklist;
+simulator and device app runtime and signing remain **UNVERIFIED**. HarmonyOS phone/tablet and PC verification
+docs are `Partial`: `ohos/README.md` and `docs/OHOS.md` cover the shared shell and unsigned HAP
+packaging with no device/PC validation, signing, install or store path, though `docs/OHOS.md`
+predates #147 and is pending Lantern refresh.
 
 ## Mobile exemptions (owner-approved 2026-12-18)
 
@@ -475,18 +543,25 @@ Existing on the baseline commit:
   `BackendFeature::GPU_ONLY`, `PlaybackCapabilities::{desktop_software,without_gpu_only}` and
   matching parity helpers, and makes config normalization drop GPU-only settings whose backing
   feature is absent. `MpvBackend` reports target-appropriate hwdec modes (Linux `vaapi`/`nvdec`/
-  `vulkan`; macOS `videotoolbox`; Windows and OHOS currently `auto-safe`/`off` pending Windows
-  `D3d11va` backend wiring), the controller, persisted config normalization, settings and menus
-  resolve/filter modes against reported capabilities, the desktop Linux baseline remains
-  `desktop_full`, and software-rendered backends can opt into `desktop_software` honesty.
+  `vulkan`; macOS `videotoolbox`; Windows now `auto-safe`/`d3d11va`/`off` via shared engine #155
+  with no runtime probe; OHOS/other currently `auto-safe`/`off`), the controller, persisted config
+  normalization, settings and menus resolve/filter modes against reported capabilities, the
+  desktop Linux baseline remains `desktop_full`, and software-rendered backends can opt into
+  `desktop_software` honesty. `lumina-mobile-core` mirrors `D3d11va` in its mobile FFI/UI
+  capability model (#144).
 - `lumina-mobile-core` provides the shared `UiCapabilitySnapshot` contract; Android and OHOS
   expose additive `uiCapabilities` JSON alongside `playbackCapabilities`, plus the shared mobile
-  parity/exemption wire payloads consumed by #128/#134, while iOS exposes `playbackCapabilities`
-  only (optional `uiCapabilities` is a follow-up; #133 is not merged).
+  parity/exemption wire payloads consumed by #128/#134 and extended with W-A1/W-A2 capability
+  projections (#133/#147/#148/#154), and iOS emits `uiCapabilities`, `parityCapabilities`,
+  `p2Capabilities` and `exemptions` from the shared mobile-core types via merged W-A1 #133 and
+  W-A2 #154.
 - The Android `ExoPlayerCapabilities`, iOS `IosCapabilities` and HarmonyOS `AvPlayerCapabilities`/
   `AvPlayerBackend::capabilities()` project narrow shared `PlaybackCapabilities` instead of
   `desktop_full`; the HarmonyOS backend retains conservative v1 flags, advertises implemented P2
-  subtitle/appearance features, and degrades or rejects unsupported commands with warnings/errors.
+  subtitle/appearance and W-A2 content features, and degrades or rejects unsupported commands
+  with warnings/errors. Android W-A1/W-A2 and iOS W-A1/W-A2 capability projections declare only
+  implemented P2 features; custom smart-playlist rule editing, placeholder thumbnails,
+  background audio/media session and P3 flags remain false or capability-gated.
 
 Backends (mpv, Android Media3, iOS AVPlayer, HarmonyOS AVPlayer) declare supported features.
 The controller and UI consult `PlaybackBackend::capabilities()` to disable, hide or explain
