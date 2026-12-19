@@ -3,6 +3,7 @@
 use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::io::Read;
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::mpsc::{self, Receiver};
@@ -87,41 +88,79 @@ where
     }
 }
 
-/// Place the child in its own process group on Unix so descendants can be
-/// terminated together with it.
+/// A child process spawned from an isolated command.
 ///
-/// On Windows this is a no-op at spawn time: `std::process::Command` provides
-/// no post-spawn hook to assign the process to a Job Object before it can
-/// spawn descendants. [`kill_process_tree`] therefore performs Windows
-/// Job Object assignment and process-tree enumeration at termination time.
-pub(crate) fn isolate_process_group(command: &mut Command) {
+/// On Unix the child is placed in its own process group at spawn time. On
+/// Windows it is assigned to a kill-on-close Job Object while suspended and
+/// only resumed after the assignment, so descendants it spawns later are born
+/// inside the job and cannot escape before [`kill_process_tree`] runs.
+pub(crate) struct IsolatedChild {
+    child: Child,
+    #[cfg(windows)]
+    job: Option<windows::OwnedHandle>,
+}
+
+impl IsolatedChild {
+    #[cfg(not(windows))]
+    fn new(child: Child) -> Self {
+        Self { child }
+    }
+}
+
+impl Deref for IsolatedChild {
+    type Target = Child;
+
+    fn deref(&self) -> &Child {
+        &self.child
+    }
+}
+
+impl DerefMut for IsolatedChild {
+    fn deref_mut(&mut self) -> &mut Child {
+        &mut self.child
+    }
+}
+
+/// Spawn `command` as an isolated child process.
+///
+/// On Unix this places the child in its own process group (`process_group(0)`)
+/// so [`kill_process_tree`] can signal the whole group. On Windows the child is
+/// started suspended, assigned to an unnamed Job Object configured with
+/// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, and then resumed, closing the
+/// spawn-to-kill race where a descendant could detach before the kill-time
+/// ToolHelp snapshot. Other platforms inherit the plain `Command::spawn`
+/// behavior.
+pub(crate) fn spawn_isolated_process(command: &mut Command) -> std::io::Result<IsolatedChild> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
+        command.spawn().map(IsolatedChild::new)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        let _ = command;
+        windows::spawn_in_job(command)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        command.spawn().map(IsolatedChild::new)
     }
 }
 
 /// Kill the child and its process group (on Unix) or process tree (on Windows)
 /// and reap it.
 ///
-/// On Windows the child and all discovered descendants are assigned to an
-/// unnamed Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and
-/// terminated with `TerminateJobObject`, with direct `TerminateProcess` and
-/// `Child::kill` fallbacks. Because assignment happens at kill time rather
-/// than immediately after spawn, the process tree is discovered from a
-/// Toolhelp snapshot; descendants spawned after an ancestor is assigned
-/// inherit the job automatically, but a descendant that detaches before the
-/// snapshot can still escape (a spawn-time helper returning a job handle would
-/// remove that race but requires changing this contract and its call sites).
-pub(crate) fn kill_process_tree(child: &mut Child) {
+/// On Windows the spawn-time Job Object is terminated first with
+/// `TerminateJobObject`, killing descendants that were born inside the job even
+/// if their parent or intermediate detached before termination. The kill-time
+/// ToolHelp snapshot is then still applied as a fallback: it discovers the
+/// process tree, assigns remaining processes to a fresh kill-on-close Job
+/// Object, terminates that job with `TerminateJobObject`, and falls back to
+/// direct `TerminateProcess` and `Child::kill` where assignment fails.
+pub(crate) fn kill_process_tree(child: &mut IsolatedChild) {
     #[cfg(unix)]
     {
-        if let Ok(pid) = i32::try_from(child.id()) {
+        if let Ok(pid) = i32::try_from(child.child.id()) {
             // SAFETY: the child was spawned with `process_group(0)`, so its
             // process group id equals its pid. A negative pid targets the group.
             unsafe {
@@ -133,8 +172,8 @@ pub(crate) fn kill_process_tree(child: &mut Child) {
     {
         windows::terminate_job_tree(child);
     }
-    let _ = child.kill();
-    let _ = child.wait();
+    let _ = child.child.kill();
+    let _ = child.child.wait();
 }
 
 /// Deterministic macOS helper directories probed after an explicit configured
@@ -283,12 +322,13 @@ fn collect_new_descendants(
 mod windows {
     use std::mem::size_of;
     use std::os::windows::io::AsRawHandle;
-    use std::process::Child;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Child, Command};
 
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
-        TH32CS_SNAPPROCESS,
+        TH32CS_SNAPPROCESS, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
     };
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -296,10 +336,11 @@ mod windows {
         SetInformationJobObject, TerminateJobObject,
     };
     use windows_sys::Win32::System::Threading::{
-        OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE, TerminateProcess,
+        CREATE_SUSPENDED, OpenProcess, OpenThread, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+        ResumeThread, THREAD_SUSPEND_RESUME, TerminateProcess,
     };
 
-    struct OwnedHandle(HANDLE);
+    pub(super) struct OwnedHandle(HANDLE);
 
     impl OwnedHandle {
         fn new(handle: HANDLE) -> Option<Self> {
@@ -369,7 +410,89 @@ mod windows {
         processes
     }
 
-    pub(super) fn terminate_job_tree(child: &Child) {
+    pub(super) fn spawn_in_job(command: &mut Command) -> std::io::Result<super::IsolatedChild> {
+        command.creation_flags(CREATE_SUSPENDED);
+        let mut child = command.spawn()?;
+        let job = create_kill_on_close_job();
+        let assigned = job.as_ref().is_some_and(|job| {
+            // SAFETY: `child` is suspended and alive for this borrow, and its
+            // process handle is valid; `job` owns a valid job handle.
+            (unsafe { AssignProcessToJobObject(job.0, child.as_raw_handle()) }) != 0
+        });
+        if let Err(err) = resume_primary_thread(&child) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(err);
+        }
+        Ok(super::IsolatedChild {
+            child,
+            job: if assigned { job } else { None },
+        })
+    }
+
+    fn resume_primary_thread(child: &Child) -> std::io::Result<()> {
+        let pid = child.id();
+        for attempt in 0..32 {
+            // SAFETY: TH32CS_SNAPTHREAD with pid 0 snapshots all threads; an
+            // invalid handle is rejected by OwnedHandle.
+            let Some(snapshot) =
+                OwnedHandle::new(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) })
+            else {
+                return Err(std::io::Error::other(
+                    "failed to snapshot Windows threads while resuming child",
+                ));
+            };
+            let mut entry = THREADENTRY32 {
+                dwSize: size_of::<THREADENTRY32>() as u32,
+                ..THREADENTRY32::default()
+            };
+            // SAFETY: snapshot is live and entry is a valid THREADENTRY32
+            // with dwSize initialized.
+            if unsafe { Thread32First(snapshot.0, &mut entry) } != 0 {
+                loop {
+                    if entry.th32OwnerProcessID == pid {
+                        // SAFETY: snapshot is live and entry was initialized
+                        // above; OpenThread returns an owned handle or null.
+                        if let Some(thread) = OwnedHandle::new(unsafe {
+                            OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID)
+                        }) {
+                            // SAFETY: `thread` is a live handle with
+                            // THREAD_SUSPEND_RESUME access.
+                            if unsafe { ResumeThread(thread.0) } != u32::MAX {
+                                return Ok(());
+                            }
+                        }
+                    }
+                    // SAFETY: snapshot is live and entry was initialized
+                    // above.
+                    if unsafe { Thread32Next(snapshot.0, &mut entry) } == 0 {
+                        break;
+                    }
+                }
+            }
+            drop(snapshot);
+            if attempt + 1 < 32 {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+        Err(std::io::Error::other(
+            "failed to find the suspended Windows child thread",
+        ))
+    }
+
+    pub(super) fn terminate_job_tree(child: &mut super::IsolatedChild) {
+        if let Some(job) = child.job.take() {
+            // SAFETY: `job` owns a valid job handle; terminates every process
+            // assigned at spawn time, including descendants whose intermediate
+            // parent exited before the kill-time snapshot.
+            unsafe {
+                TerminateJobObject(job.0, 1);
+            }
+        }
+        terminate_snapshot_tree(&child.child);
+    }
+
+    fn terminate_snapshot_tree(child: &Child) {
         let Some(job) = create_kill_on_close_job() else {
             return;
         };
@@ -419,6 +542,37 @@ mod windows {
             TerminateJobObject(job.0, 1);
         }
     }
+
+    #[cfg(test)]
+    pub(super) fn child_in_spawn_job(child: &super::IsolatedChild) -> bool {
+        let Some(job) = child.job.as_ref() else {
+            return false;
+        };
+        let mut in_job = 0;
+        // SAFETY: both handles are valid for the borrow.
+        let queried = unsafe {
+            windows_sys::Win32::System::JobObjects::IsProcessInJob(
+                child.as_raw_handle(),
+                job.0,
+                &mut in_job,
+            )
+        };
+        queried != 0 && in_job != 0
+    }
+
+    #[cfg(test)]
+    pub(super) fn process_is_running(pid: u32) -> bool {
+        use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
+        use windows_sys::Win32::System::Threading::{PROCESS_SYNCHRONIZE, WaitForSingleObject};
+
+        // SAFETY: requests only synchronize access; failure returns null.
+        let Some(process) = OwnedHandle::new(unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) })
+        else {
+            return false;
+        };
+        // SAFETY: `process` is a live handle with synchronize access.
+        (unsafe { WaitForSingleObject(process.0, 0) }) == WAIT_TIMEOUT
+    }
 }
 
 #[cfg(test)]
@@ -430,15 +584,15 @@ mod tests {
 
     #[cfg(any(windows, test))]
     use super::collect_new_descendants;
-    #[cfg(windows)]
-    use super::kill_process_tree;
     use super::spawn_bounded_reader;
     use super::{
         MACOS_HELPER_DIRS, bundled_macos_helpers_dir, find_binary_in_search_paths,
         find_configured_binary, find_first_binary_in_search_paths,
     };
     #[cfg(unix)]
-    use super::{isolate_process_group, kill_process_tree};
+    use super::{kill_process_tree, spawn_isolated_process};
+    #[cfg(windows)]
+    use super::{kill_process_tree, spawn_isolated_process};
 
     fn read_bounded(data: &[u8], limit: usize, keep_tail: bool) -> Vec<u8> {
         spawn_bounded_reader(Cursor::new(data.to_vec()), limit, keep_tail)
@@ -674,15 +828,14 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn isolate_process_group_sets_child_process_group() {
+    fn spawn_isolated_process_sets_child_process_group() {
         use std::process::{Command, Stdio};
 
         let mut command = Command::new("sh");
         command
             .args(["-c", "exec cat >/dev/null"])
             .stdin(Stdio::piped());
-        isolate_process_group(&mut command);
-        let mut child = command.spawn().expect("spawn isolated child");
+        let mut child = spawn_isolated_process(&mut command).expect("spawn isolated child");
         let pid = i32::try_from(child.id()).expect("child pid fits i32");
 
         // SAFETY: getpgid only reads metadata for the live child pid.
@@ -703,8 +856,7 @@ mod tests {
         command
             .args(["-c", "sleep 60 & echo $!; wait"])
             .stdout(Stdio::piped());
-        isolate_process_group(&mut command);
-        let mut child = command.spawn().expect("spawn process tree");
+        let mut child = spawn_isolated_process(&mut command).expect("spawn process tree");
         let child_pid = i32::try_from(child.id()).expect("child pid fits i32");
         let stdout = child.stdout.take().expect("piped stdout");
         let mut reader = BufReader::new(stdout);
@@ -740,6 +892,55 @@ mod tests {
         reader_thread.join().expect("reader thread");
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn spawn_isolated_process_kills_descendant_after_parent_exits() {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+        use std::time::Instant;
+
+        fn process_is_running(pid: i32) -> bool {
+            let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+                return false;
+            };
+            stat.rsplit_once(") ")
+                .and_then(|(_, rest)| rest.split_whitespace().next())
+                .is_some_and(|state| state != "Z")
+        }
+
+        let mut command = Command::new("sh");
+        command
+            .args([
+                "-c",
+                "sh -c 'sleep 60 >/dev/null 2>&1 & echo $!'; exec cat >/dev/null",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        let mut child = spawn_isolated_process(&mut command).expect("spawn isolated process");
+        let child_pid = i32::try_from(child.id()).expect("child pid fits i32");
+        let stdout = child.stdout.take().expect("piped stdout");
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        reader
+            .read_line(&mut line)
+            .expect("read detached descendant pid");
+        let descendant_pid: i32 = line.trim().parse().expect("descendant pid");
+        // SAFETY: getpgid only reads metadata for the live descendant pid.
+        let descendant_pgid = unsafe { libc::getpgid(descendant_pid) };
+        assert_eq!(descendant_pgid, child_pid);
+        assert!(process_is_running(descendant_pid));
+
+        kill_process_tree(&mut child);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while process_is_running(descendant_pid) {
+            assert!(
+                Instant::now() < deadline,
+                "detached descendant survived process-group termination"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     #[test]
     fn windows_descendant_collection_walks_process_tree() {
         let mut seen = std::collections::HashSet::from([10]);
@@ -758,6 +959,108 @@ mod tests {
     }
 
     #[cfg(windows)]
+    fn spawn_windows_tree_helper(mode: &str) -> std::process::Child {
+        use std::process::{Command, Stdio};
+
+        let executable = std::env::current_exe().expect("test executable path");
+        let mut command = Command::new(executable);
+        command
+            .arg("--exact")
+            .arg("process::tests::windows_process_tree_helper")
+            .arg("--ignored")
+            .arg("--nocapture")
+            .env("LUMINA_PROCESS_TREE_HELPER", mode)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        command.spawn().expect("spawn helper test process")
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "helper process for Windows spawn-time containment test"]
+    fn windows_process_tree_helper() {
+        let Ok(mode) = std::env::var("LUMINA_PROCESS_TREE_HELPER") else {
+            panic!("helper mode environment variable is required");
+        };
+        match mode.as_str() {
+            "top" => {
+                let mut intermediate = spawn_windows_tree_helper("intermediate");
+                let _ = intermediate.wait();
+                std::thread::sleep(Duration::from_secs(60));
+            }
+            "intermediate" => {
+                let grandchild = spawn_windows_tree_helper("grandchild");
+                let pid_file = std::env::var_os("LUMINA_PROCESS_TREE_HELPER_PID_FILE")
+                    .expect("helper pid file environment variable");
+                std::fs::write(pid_file, grandchild.id().to_string())
+                    .expect("write grandchild pid");
+                // Drop without waiting: the intermediate exits while the
+                // grandchild keeps running, so a parent-walk snapshot from
+                // the top process can no longer reach it.
+                drop(grandchild);
+            }
+            "grandchild" => std::thread::sleep(Duration::from_secs(60)),
+            other => panic!("unknown helper mode: {other}"),
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn spawn_isolated_process_contains_detached_descendant() {
+        use std::process::{Command, Stdio};
+        use std::time::Instant;
+
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("grandchild.pid");
+        let executable = std::env::current_exe().expect("test executable path");
+        let mut command = Command::new(executable);
+        command
+            .arg("--exact")
+            .arg("process::tests::windows_process_tree_helper")
+            .arg("--ignored")
+            .arg("--nocapture")
+            .env("LUMINA_PROCESS_TREE_HELPER", "top")
+            .env("LUMINA_PROCESS_TREE_HELPER_PID_FILE", &pid_file)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut child = spawn_isolated_process(&mut command).expect("spawn isolated helper tree");
+        assert!(
+            super::windows::child_in_spawn_job(&child),
+            "spawned child must be assigned to the spawn-time Job Object"
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let grandchild_pid = loop {
+            if let Ok(text) = std::fs::read_to_string(&pid_file) {
+                if let Ok(pid) = text.trim().parse::<u32>() {
+                    break pid;
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "helper did not publish grandchild pid"
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        };
+        assert!(
+            super::windows::process_is_running(grandchild_pid),
+            "grandchild must be running before kill"
+        );
+
+        kill_process_tree(&mut child);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while super::windows::process_is_running(grandchild_pid) {
+            assert!(
+                Instant::now() < deadline,
+                "detached grandchild survived spawn-time Job Object termination"
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    #[cfg(windows)]
     #[test]
     fn kill_process_tree_terminates_child_on_windows() {
         use std::process::{Command, Stdio};
@@ -768,7 +1071,7 @@ mod tests {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        let mut child = command.spawn().expect("spawn child");
+        let mut child = spawn_isolated_process(&mut command).expect("spawn child");
         kill_process_tree(&mut child);
         assert!(!child.wait().expect("reap child").success());
     }

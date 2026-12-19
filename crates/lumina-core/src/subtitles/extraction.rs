@@ -8,14 +8,14 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::backend::CoreError;
 use crate::process::{
-    BoundedPipe, PIPE_DRAIN_TIMEOUT, PIPE_KILLED_DRAIN_TIMEOUT, STDERR_CAPTURE_LIMIT,
-    isolate_process_group, kill_process_tree, spawn_bounded_reader,
+    BoundedPipe, IsolatedChild, PIPE_DRAIN_TIMEOUT, PIPE_KILLED_DRAIN_TIMEOUT,
+    STDERR_CAPTURE_LIMIT, kill_process_tree, spawn_bounded_reader, spawn_isolated_process,
 };
 
 /// Hard timeout for extracting one embedded subtitle track.
@@ -90,7 +90,7 @@ impl Drop for TemporaryPath {
     }
 }
 
-fn kill_and_drain(child: &mut Child, stderr_pipe: &mut Option<BoundedPipe>) {
+fn kill_and_drain(child: &mut IsolatedChild, stderr_pipe: &mut Option<BoundedPipe>) {
     kill_process_tree(child);
     if let Some(pipe) = stderr_pipe.take() {
         let _ = pipe.finish(PIPE_KILLED_DRAIN_TIMEOUT);
@@ -137,8 +137,7 @@ fn run_ffmpeg_extraction(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
-    isolate_process_group(&mut command);
-    let mut child = match command.spawn() {
+    let mut child = match spawn_isolated_process(&mut command) {
         Ok(child) => child,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             return Err(CoreError::InvalidInput(format!(

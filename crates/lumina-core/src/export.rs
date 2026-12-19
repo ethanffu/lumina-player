@@ -40,8 +40,8 @@ use crate::contact_sheet_text::draw_text;
 use crate::platform_capabilities::{PlatformCapabilities, platform_capabilities};
 use crate::process::{
     PIPE_DRAIN_TIMEOUT, PIPE_KILLED_DRAIN_TIMEOUT, STDERR_CAPTURE_LIMIT, find_configured_binary,
-    find_first_binary_in_search_paths, isolate_process_group, kill_process_tree,
-    platform_helper_dirs, spawn_bounded_reader,
+    find_first_binary_in_search_paths, kill_process_tree, platform_helper_dirs,
+    spawn_bounded_reader, spawn_isolated_process,
 };
 use crate::subtitles::{SUBTITLE_CODEPAGE_AUTO, normalize_codepage};
 
@@ -1262,8 +1262,7 @@ fn run_command_with_control_progress(
             Stdio::null()
         })
         .stderr(Stdio::piped());
-    isolate_process_group(&mut command);
-    let mut child = command.spawn().map_err(|err| {
+    let mut child = spawn_isolated_process(&mut command).map_err(|err| {
         if err.kind() == std::io::ErrorKind::NotFound {
             ExportError::FfmpegNotFound
         } else {
