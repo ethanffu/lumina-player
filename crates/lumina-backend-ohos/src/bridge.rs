@@ -22,8 +22,9 @@ use crate::avplayer::{
 use crate::backend::AvPlayerBackend;
 use crate::content::{
     BridgeContentSnapshot, LibraryFilter, execute_apply_library_scan, execute_export_m3u,
-    execute_scan_library_folder, execute_toggle_favorite, execute_update_media_tag, favorite_items,
-    library_filter_items, open_or_enqueue_items, validate_content_action, validate_media_reference,
+    execute_import_m3u, execute_scan_library_folder, execute_toggle_favorite,
+    execute_update_media_tag, favorite_items, library_filter_items, open_or_enqueue_items,
+    validate_content_action, validate_media_reference,
 };
 use crate::subtitles::{
     ExternalSubtitleCandidate, SubtitleCue, SubtitleStyle, SubtitleStylePreset,
@@ -156,6 +157,10 @@ pub enum BridgeAction {
     /// Override the external subtitle encoding and reload the active cue.
     SetSubtitleCodepage {
         codepage: String,
+    },
+    /// Enable or disable automatic first-sidecar loading for local media.
+    SetSubtitleAutoLoad {
+        auto_load: bool,
     },
     /// Patch persisted shared `AppearanceConfig` fields.
     UpdateAppearance {
@@ -309,6 +314,10 @@ pub enum BridgeAction {
         path: String,
         #[serde(default)]
         enqueue: bool,
+        /// Optional directory used to resolve relative playlist entries
+        /// (defaults to the playlist file's parent directory).
+        #[serde(default)]
+        base_dir: Option<String>,
     },
     /// Export the active queue to an M3U file inside the sandbox.
     ExportM3u {
@@ -511,6 +520,10 @@ pub fn validate_bridge_action(
             }
             Ok(())
         }
+        BridgeAction::SetSubtitleAutoLoad { .. } => require_feature(
+            BackendFeature::ExternalSubtitles,
+            "external subtitle auto-load",
+        ),
         BridgeAction::UpdateAppearance {
             hud_opacity,
             hud_auto_hide_secs,
@@ -648,6 +661,17 @@ fn execute_action_impl(
         BridgeAction::SetSubtitleDelay { delay_secs } => controller.set_subtitle_delay(delay_secs),
         BridgeAction::SetSubtitleCodepage { codepage } => {
             controller.set_subtitle_codepage(codepage)
+        }
+        BridgeAction::SetSubtitleAutoLoad { auto_load } => {
+            let mut next = controller.config().clone();
+            next.subtitles.auto_load = auto_load;
+            next.validate();
+            match controller.update_config(next) {
+                Ok(events) => events,
+                Err(err) => vec![ControllerEvent::Osd(OsdMessage::Error(format!(
+                    "ohos: failed to save subtitle auto-load: {err}"
+                )))],
+            }
         }
         BridgeAction::UpdateAppearance {
             language,
@@ -790,8 +814,23 @@ fn execute_action_impl(
                 controller.open_resolved_items(items, true)
             }
         }
-        BridgeAction::ImportM3u { path, enqueue } => match resolve_sandbox_path(&path) {
-            Ok(path) => controller.import_m3u_file(&path, enqueue),
+        BridgeAction::ImportM3u {
+            path,
+            enqueue,
+            base_dir,
+        } => match resolve_sandbox_path(&path) {
+            Ok(path) => {
+                let resolved_base = match base_dir {
+                    Some(raw) => match resolve_sandbox_path(&raw) {
+                        Ok(base) => Some(base),
+                        Err(message) => {
+                            return vec![ControllerEvent::Osd(OsdMessage::Error(message))];
+                        }
+                    },
+                    None => None,
+                };
+                execute_import_m3u(controller, &path, resolved_base.as_deref(), enqueue)
+            }
             Err(message) => vec![ControllerEvent::Osd(OsdMessage::Error(message))],
         },
         BridgeAction::ExportM3u { path } => match resolve_sandbox_path(&path) {

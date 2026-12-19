@@ -47,9 +47,9 @@ pub use content::{
     MAX_CUSTOM_SMART_PLAYLISTS_PROJECTION, MAX_FAVORITES_PROJECTION, MAX_HISTORY_LIMIT,
     MAX_LIBRARY_ITEM_LIMIT, MAX_SAVED_PLAYLIST_ITEMS_PROJECTION, MAX_SAVED_PLAYLISTS_PROJECTION,
     MAX_TAGS_PROJECTION, MediaTagView, SavedPlaylistItemView, SavedPlaylistView, SmartPlaylistView,
-    execute_apply_library_scan, execute_export_m3u, execute_scan_library_folder,
-    execute_toggle_favorite, execute_update_media_tag, favorite_items, library_filter_items,
-    open_or_enqueue_items, project_bridge_content, validate_content_action,
+    execute_apply_library_scan, execute_export_m3u, execute_import_m3u,
+    execute_scan_library_folder, execute_toggle_favorite, execute_update_media_tag, favorite_items,
+    library_filter_items, open_or_enqueue_items, project_bridge_content, validate_content_action,
     validate_media_reference,
 };
 pub use subtitles::{

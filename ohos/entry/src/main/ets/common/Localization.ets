@@ -398,8 +398,166 @@ export class L10n {
       case 'Off':
         return L10n.pick(language, 'Off', '关闭');
 
+      // P1 shell keys shared with the Prism catalog
+      case 'CtxFullscreen':
+        return L10n.pick(language, 'Fullscreen', '全屏');
+      case 'CtxOpen':
+        return L10n.pick(language, 'Open', '打开');
+      case 'Pause':
+        return L10n.pick(language, 'Pause', '暂停');
+      case 'StatsSpeed':
+        return L10n.pick(language, 'Speed', '速度');
+      case 'Queue':
+        return L10n.pick(language, 'Queue', '队列');
+      case 'StatsStatus':
+        return L10n.pick(language, 'Status', '状态');
+      case 'InfoTitle':
+        return L10n.pick(language, 'Title', '标题');
+      case 'Volume':
+        return L10n.pick(language, 'Volume', '音量');
+      case 'NotificationNowPlaying':
+        return L10n.pick(language, 'Now playing', '正在播放');
+      case 'AutoLabel':
+        return L10n.pick(language, 'Auto', '自动');
+      case 'Shuffle':
+        return L10n.pick(language, 'Shuffle', '随机播放');
+      case 'StatusIdle':
+        return L10n.pick(language, 'Idle', '空闲');
+      case 'StatusLoading':
+        return L10n.pick(language, 'Loading', '加载中');
+      case 'StatusPaused':
+        return L10n.pick(language, 'Paused', '已暂停');
+      case 'StatusPlaying':
+        return L10n.pick(language, 'Playing', '播放中');
+      case 'StatusStopped':
+        return L10n.pick(language, 'Stopped', '已停止');
+      case 'Default':
+        return L10n.pick(language, 'Default', '默认');
+      case 'SettingsAutoLoadSubs':
+        return L10n.pick(language, 'Auto-load sibling subtitles', '自动加载同目录字幕');
       // OHOS-local keys not present in the Prism catalog yet (requested via
       // Helm -> Prism); keep the `ohos.` namespace to avoid catalog drift.
+      // P1 shell resource strings (mirrored from base/zh_CN string.json)
+      case 'ohos.p1.btn_add_local':
+        return L10n.pick(language, 'Add to queue', '添加到队列');
+      case 'ohos.p1.btn_audio_track':
+        return L10n.pick(language, 'Audio track', '音轨');
+      case 'ohos.p1.btn_clear_queue':
+        return L10n.pick(language, 'Clear queue', '清空队列');
+      case 'ohos.p1.btn_enqueue_url':
+        return L10n.pick(language, 'Add URL', '添加 URL');
+      case 'ohos.p1.btn_exit_fullscreen':
+        return L10n.pick(language, 'Exit fullscreen', '退出全屏');
+      case 'ohos.p1.btn_mute':
+        return L10n.pick(language, 'Mute', '静音');
+      case 'ohos.p1.btn_next':
+        return L10n.pick(language, 'Next', '下一项');
+      case 'ohos.p1.btn_open_url':
+        return L10n.pick(language, 'Open URL', '打开 URL');
+      case 'ohos.p1.btn_prev':
+        return L10n.pick(language, 'Previous', '上一项');
+      case 'ohos.p1.btn_repeat':
+        return L10n.pick(language, 'Repeat', '循环模式');
+      case 'ohos.p1.btn_seek_back':
+        return L10n.pick(language, 'Seek -10s', '快退 10 秒');
+      case 'ohos.p1.btn_seek_forward':
+        return L10n.pick(language, 'Seek +10s', '快进 10 秒');
+      case 'ohos.p1.btn_stop':
+        return L10n.pick(language, 'Stop', '停止');
+      case 'ohos.p1.btn_subtitle_track':
+        return L10n.pick(language, 'Subtitle track', '字幕轨');
+      case 'ohos.p1.btn_toggle_play':
+        return L10n.pick(language, 'Play/Pause', '播放/暂停');
+      case 'ohos.p1.btn_volume_down':
+        return L10n.pick(language, 'Volume -', '音量 -');
+      case 'ohos.p1.btn_volume_up':
+        return L10n.pick(language, 'Volume +', '音量 +');
+      case 'ohos.p1.buffering':
+        return L10n.pick(language, 'Buffering', '缓冲中');
+      case 'ohos.p1.empty_playlist':
+        return L10n.pick(language, '0 items', '0 项');
+      case 'ohos.p1.heading':
+        return L10n.pick(language, 'Lumina Player - HarmonyOS shell', 'Lumina Player - HarmonyOS 外壳');
+      case 'ohos.p1.label_item':
+        return L10n.pick(language, 'item', '项');
+      case 'ohos.p1.label_items':
+        return L10n.pick(language, 'items', '项');
+      case 'ohos.p1.label_message':
+        return L10n.pick(language, 'Message', '消息');
+      case 'ohos.p1.label_orientation':
+        return L10n.pick(language, 'Orientation', '方向');
+      case 'ohos.p1.label_position':
+        return L10n.pick(language, 'Position', '位置');
+      case 'ohos.p1.label_repeat':
+        return L10n.pick(language, 'Repeat', '循环');
+      case 'ohos.p1.label_subtitle':
+        return L10n.pick(language, 'Subtitle', '字幕');
+      case 'ohos.p1.label_url':
+        return L10n.pick(language, 'Media URL', '媒体 URL');
+      case 'ohos.p1.msg_action_failed':
+        return L10n.pick(language, 'Action failed', '操作失败');
+      case 'ohos.p1.msg_bridge_unavailable':
+        return L10n.pick(language, 'Bridge unavailable', '桥接不可用');
+      case 'ohos.p1.msg_fullscreen_off':
+        return L10n.pick(language, 'Fullscreen disabled', '已退出全屏');
+      case 'ohos.p1.msg_fullscreen_on':
+        return L10n.pick(language, 'Fullscreen enabled', '已进入全屏');
+      case 'ohos.p1.msg_import_failed':
+        return L10n.pick(language, 'Failed to copy selected file into the app sandbox', '复制所选文件到应用沙箱失败');
+      case 'ohos.p1.msg_imported':
+        return L10n.pick(language, 'Imported file into app sandbox', '已导入文件到应用沙箱');
+      case 'ohos.p1.msg_network_notice':
+        return L10n.pick(language, 'Network URL playback is currently unavailable', '当前无法使用网络 URL 播放');
+      case 'ohos.p1.msg_no_file_selected':
+        return L10n.pick(language, 'No file selected', '未选择文件');
+      case 'ohos.p1.msg_no_tracks':
+        return L10n.pick(language, 'No selectable tracks are available', '没有可选择的轨道');
+      case 'ohos.p1.msg_orientation_failed':
+        return L10n.pick(language, 'Orientation change failed', '方向切换失败');
+      case 'ohos.p1.msg_poll_failed':
+        return L10n.pick(language, 'Event poll failed', '事件轮询失败');
+      case 'ohos.p1.msg_restore_failed':
+        return L10n.pick(language, 'Failed to restore saved settings', '恢复已保存设置失败');
+      case 'ohos.p1.msg_sleep_lock':
+        return L10n.pick(language, 'Sleep timer: lock', '定时停止：锁屏');
+      case 'ohos.p1.msg_sleep_quit':
+        return L10n.pick(language, 'Sleep timer: quit', '定时停止：退出');
+      case 'ohos.p1.msg_sleep_suspend':
+        return L10n.pick(language, 'Sleep timer: suspend', '定时停止：挂起');
+      case 'ohos.p1.msg_snapshot_failed':
+        return L10n.pick(language, 'Snapshot failed', '获取快照失败');
+      case 'ohos.p1.msg_tracks_unsupported':
+        return L10n.pick(language, 'Audio/subtitle track selection is not supported by this backend', '此后端不支持音频/字幕轨道选择');
+      case 'ohos.p1.msg_url_empty':
+        return L10n.pick(language, 'Enter a media URL', '请输入媒体 URL');
+      case 'ohos.p1.msg_url_invalid':
+        return L10n.pick(language, 'Invalid media URL', '媒体 URL 无效');
+      case 'ohos.p1.msg_url_network_disabled':
+        return L10n.pick(language, 'Network playback is unavailable (INTERNET permission or capability is disabled)', '网络播放不可用（INTERNET 权限或能力已禁用）');
+      case 'ohos.p1.msg_url_unsupported_scheme':
+        return L10n.pick(language, 'Only file://, http:// and https:// URLs are supported', '仅支持 file://、http:// 和 https:// URL');
+      case 'ohos.p1.msg_window_failed':
+        return L10n.pick(language, 'Window operation failed', '窗口操作失败');
+      case 'ohos.p1.msg_window_unavailable':
+        return L10n.pick(language, 'Window is unavailable', '窗口不可用');
+      case 'ohos.p1.muted_suffix':
+        return L10n.pick(language, ' (muted)', '（已静音）');
+      case 'ohos.p1.no_media':
+        return L10n.pick(language, 'No media', '无媒体');
+      case 'ohos.p1.orientation_landscape':
+        return L10n.pick(language, 'Landscape', '横屏');
+      case 'ohos.p1.orientation_portrait':
+        return L10n.pick(language, 'Portrait', '竖屏');
+      case 'ohos.p1.repeat_all':
+        return L10n.pick(language, 'Repeat all', '列表循环');
+      case 'ohos.p1.repeat_one':
+        return L10n.pick(language, 'Repeat one', '单曲循环');
+      case 'ohos.p1.track_fallback':
+        return L10n.pick(language, 'Track', '轨道');
+      case 'ohos.p1.track_unsupported':
+        return L10n.pick(language, 'Unsupported', '不支持');
+      case 'ohos.p1.url_placeholder':
+        return L10n.pick(language, 'http(s):// or file:// URL', 'http(s):// 或 file:// URL');
       case 'ohos.subtitle.use':
         return L10n.pick(language, 'Use', '使用');
       case 'ohos.subtitle.active':

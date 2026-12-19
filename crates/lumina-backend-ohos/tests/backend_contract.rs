@@ -1982,6 +1982,55 @@ fn subtitle_and_appearance_actions_persist_shared_config_and_snapshot() {
 }
 
 #[test]
+fn subtitle_auto_load_action_persists_shared_config_and_is_capability_gated() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("config.toml");
+    let backend = Arc::new(AvPlayerBackend::new());
+    let mut controller = controller(&backend).with_config_path(config_path.clone());
+
+    let disable =
+        parse_bridge_action(r#"{"action":"set_subtitle_auto_load","auto_load":false}"#).unwrap();
+    assert_eq!(
+        disable,
+        BridgeAction::SetSubtitleAutoLoad { auto_load: false }
+    );
+    assert!(validate_bridge_action(&disable, &AvPlayerCapabilities::ohos_v1()).is_ok());
+    let _ = execute_action(&mut controller, disable.clone());
+    let persisted = Config::load_from(&config_path).unwrap();
+    assert!(!persisted.subtitles.auto_load);
+    assert!(!controller.config().subtitles.auto_load);
+    let snapshot = BridgeSnapshot::project_full(
+        controller.snapshot(),
+        controller.playlist(),
+        backend.viewport(),
+        None,
+        &controller.config().appearance,
+        SubtitleStyle::from_config(&controller.config().subtitles),
+        &controller.config().subtitles.codepage,
+        controller.config().subtitles.auto_load,
+        None,
+        Vec::new(),
+    );
+    assert_eq!(
+        serde_json::to_value(&snapshot).unwrap()["subtitle_auto_load"],
+        false
+    );
+
+    // Capability honesty: bridge validation rejects the action when external
+    // subtitle support is absent.
+    let mut disabled = AvPlayerCapabilities::ohos_v1();
+    disabled.supports_external_subtitle = false;
+    let err = validate_bridge_action(&disable, &disabled).unwrap_err();
+    assert!(err.starts_with("invalid_action:"), "{err}");
+    assert!(err.contains("external subtitle auto-load"), "{err}");
+
+    let enable =
+        parse_bridge_action(r#"{"action":"set_subtitle_auto_load","auto_load":true}"#).unwrap();
+    let _ = execute_action(&mut controller, enable);
+    assert!(Config::load_from(&config_path).unwrap().subtitles.auto_load);
+}
+
+#[test]
 fn shortcuts_map_to_controller_actions_and_validate_unknown_ids() {
     let shortcuts = ohos_shortcuts();
     let mut ids = std::collections::HashSet::new();

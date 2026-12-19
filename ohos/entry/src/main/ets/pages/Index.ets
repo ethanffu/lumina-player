@@ -100,9 +100,11 @@ interface BridgeAction {
   surface_id?: string | null;
   media_path?: string;
   path?: string | null;
+  base_dir?: string;
   preset?: string;
   style?: BridgeSubtitleStyle;
   visible?: boolean;
+  auto_load?: boolean;
   delay_secs?: number;
   codepage?: string;
   language?: string;
@@ -709,12 +711,12 @@ struct Index {
 
   aboutToAppear(): void {
     this.active = true;
-    this.title = this.getString($r('app.string.no_media'), 'No media');
+    this.title = this.l10n('ohos.p1.no_media', 'No media');
     this.statusLabel = this.statusText('idle');
     this.repeatText = this.repeatTextFor('off');
-    this.orientationLabel = this.getString($r('app.string.orientation_auto'), 'Auto');
-    this.audioTrackText = this.getString($r('app.string.track_default'), 'Default');
-    this.subtitleTrackText = this.getString($r('app.string.track_off'), 'Off');
+    this.orientationLabel = this.orientationLabelForStep();
+    this.audioTrackText = this.l10n('Default', 'Default');
+    this.subtitleTrackText = this.l10n('Off', 'Off');
     this.surfaceController.onSurfaceBound = (surfaceId: string): void => {
       this.handleSurfaceBound(surfaceId);
     };
@@ -1202,34 +1204,34 @@ struct Index {
 
   private statusText(status: string): string {
     if (status === 'playing') {
-      return this.getString($r('app.string.status_playing'), 'Playing');
+      return this.l10n('StatusPlaying', 'Playing');
     }
     if (status === 'loading') {
-      return this.getString($r('app.string.status_loading'), 'Loading');
+      return this.l10n('StatusLoading', 'Loading');
     }
     if (status === 'paused') {
-      return this.getString($r('app.string.status_paused'), 'Paused');
+      return this.l10n('StatusPaused', 'Paused');
     }
     if (status === 'stopped') {
-      return this.getString($r('app.string.status_stopped'), 'Stopped');
+      return this.l10n('StatusStopped', 'Stopped');
     }
     if (status === 'idle') {
-      return this.getString($r('app.string.status_idle'), 'Idle');
+      return this.l10n('StatusIdle', 'Idle');
     }
     return status;
   }
 
   private repeatTextFor(mode: string): string {
     if (mode === 'repeat_one') {
-      return this.getString($r('app.string.repeat_one'), 'Repeat one');
+      return this.l10n('ohos.p1.repeat_one', 'Repeat one');
     }
     if (mode === 'repeat_all') {
-      return this.getString($r('app.string.repeat_all'), 'Repeat all');
+      return this.l10n('ohos.p1.repeat_all', 'Repeat all');
     }
     if (mode === 'shuffle') {
-      return this.getString($r('app.string.repeat_shuffle'), 'Shuffle');
+      return this.l10n('Shuffle', 'Shuffle');
     }
-    return this.getString($r('app.string.repeat_off'), 'Off');
+    return this.l10n('Off', 'Off');
   }
 
   private isValidRepeatMode(mode: string): boolean {
@@ -1270,7 +1272,7 @@ struct Index {
       }
     } catch (err) {
       const e = err as BusinessError;
-      this.bridgeInfo = this.getString($r('app.string.msg_bridge_unavailable'), 'Bridge unavailable') + ': ' + this.errorMessage(e);
+      this.bridgeInfo = this.l10n('ohos.p1.msg_bridge_unavailable', 'Bridge unavailable') + ': ' + this.errorMessage(e);
       hilog.error(DOMAIN, TAG, 'bridgeVersion failed: %{public}s', e.message);
     }
   }
@@ -1386,12 +1388,12 @@ struct Index {
         'This feature requires desktop-only tooling and is disabled on this platform; other playback features still work.');
       this.capabilitiesLoaded = true;
       if (!this.networkSupported) {
-        this.networkNoticeText = this.getString($r('app.string.msg_network_notice'), 'Network URL playback is currently unavailable');
+        this.networkNoticeText = this.l10n('ohos.p1.msg_network_notice', 'Network URL playback is currently unavailable');
       } else {
         this.networkNoticeText = '';
       }
       if (!this.trackSelectSupported) {
-        this.trackNoticeText = this.getString($r('app.string.msg_tracks_unsupported'), 'Audio/subtitle track selection is not supported by this backend');
+        this.trackNoticeText = this.l10n('ohos.p1.msg_tracks_unsupported', 'Audio/subtitle track selection is not supported by this backend');
       } else {
         this.trackNoticeText = '';
       }
@@ -1413,8 +1415,8 @@ struct Index {
       this.playlistsSupported = false;
       this.favoriteSupported = false;
       this.searchSupported = false;
-      this.networkNoticeText = this.getString($r('app.string.msg_network_notice'), 'Network URL playback is currently unavailable');
-      this.trackNoticeText = this.getString($r('app.string.msg_tracks_unsupported'), 'Audio/subtitle track selection is not supported by this backend');
+      this.networkNoticeText = this.l10n('ohos.p1.msg_network_notice', 'Network URL playback is currently unavailable');
+      this.trackNoticeText = this.l10n('ohos.p1.msg_tracks_unsupported', 'Audio/subtitle track selection is not supported by this backend');
       hilog.warn(DOMAIN, TAG, 'capabilities failed: %{public}s', e.message);
     }
   }
@@ -1445,7 +1447,7 @@ struct Index {
     } catch (err) {
       const e = err as BusinessError;
       hilog.warn(DOMAIN, TAG, 'restoreSettings failed: %{public}s', e.message);
-      this.setMessage(this.getString($r('app.string.msg_restore_failed'), 'Failed to restore saved settings'), false);
+      this.setMessage(this.l10n('ohos.p1.msg_restore_failed', 'Failed to restore saved settings'), false);
     }
   }
 
@@ -1462,7 +1464,7 @@ struct Index {
       return { ok: true, events: events };
     } catch (err) {
       const e = err as BusinessError;
-      this.setMessage(this.getString($r('app.string.msg_action_failed'), 'Action failed') + ' (' + action.action + '): ' + this.errorMessage(e), true);
+      this.setMessage(this.l10n('ohos.p1.msg_action_failed', 'Action failed') + ' (' + action.action + '): ' + this.errorMessage(e), true);
       return { ok: false, events: [] };
     }
   }
@@ -1507,7 +1509,7 @@ struct Index {
       this.handleEventsEnvelope(raw);
     } catch (err) {
       const e = err as BusinessError;
-      this.setMessage(this.getString($r('app.string.msg_poll_failed'), 'Event poll failed') + ': ' + this.errorMessage(e), false);
+      this.setMessage(this.l10n('ohos.p1.msg_poll_failed', 'Event poll failed') + ': ' + this.errorMessage(e), false);
     }
   }
 
@@ -1571,6 +1573,16 @@ struct Index {
     return text;
   }
 
+  private orientationLabelForStep(): string {
+    if (this.orientationStep === 1) {
+      return this.l10n('ohos.p1.orientation_landscape', 'Landscape');
+    }
+    if (this.orientationStep === 2) {
+      return this.l10n('ohos.p1.orientation_portrait', 'Portrait');
+    }
+    return this.l10n('AutoLabel', 'Auto');
+  }
+
   private handleBridgeEvent(event: BridgeEventPayload): void {
     const name: string = event.event;
     if (name === 'state_changed') {
@@ -1603,11 +1615,11 @@ struct Index {
       name === 'library_changed' || name === 'favorites_changed') {
       this.refreshSnapshot();
     } else if (name === 'sleep_quit') {
-      this.setMessage(this.getString($r('app.string.msg_sleep_quit'), 'Sleep timer: quit'), false);
+      this.setMessage(this.l10n('ohos.p1.msg_sleep_quit', 'Sleep timer: quit'), false);
     } else if (name === 'sleep_suspend') {
-      this.setMessage(this.getString($r('app.string.msg_sleep_suspend'), 'Sleep timer: suspend'), false);
+      this.setMessage(this.l10n('ohos.p1.msg_sleep_suspend', 'Sleep timer: suspend'), false);
     } else if (name === 'sleep_lock') {
-      this.setMessage(this.getString($r('app.string.msg_sleep_lock'), 'Sleep timer: lock'), false);
+      this.setMessage(this.l10n('ohos.p1.msg_sleep_lock', 'Sleep timer: lock'), false);
     } else {
       hilog.debug(DOMAIN, TAG, 'unhandled bridge event: %{public}s', name);
     }
@@ -1625,22 +1637,22 @@ struct Index {
       parts.push(track.codec);
     }
     if (parts.length === 0) {
-      const fallback: string = this.getString($r('app.string.track_fallback'), 'Track') + ' #' + track.id.toString();
+      const fallback: string = this.l10n('ohos.p1.track_fallback', 'Track') + ' #' + track.id.toString();
       return fallback;
     }
     return parts.join(' · ');
   }
 
-  private findTrackLabel(tracks: BridgeTrack[], id: number | null | undefined, fallbackKey: Resource, fallback: string): string {
+  private findTrackLabel(tracks: BridgeTrack[], id: number | null | undefined, fallbackKey: string, fallback: string): string {
     if (id === undefined || id === null) {
-      return this.getString(fallbackKey, fallback);
+      return this.l10n(fallbackKey, fallback);
     }
     for (let i = 0; i < tracks.length; i++) {
       if (tracks[i].id === id) {
         return this.trackLabel(tracks[i]);
       }
     }
-    return this.getString($r('app.string.track_fallback'), 'Track') + ' #' + id.toString();
+    return this.l10n('ohos.p1.track_fallback', 'Track') + ' #' + id.toString();
   }
 
   private refreshSnapshot(): void {
@@ -1658,7 +1670,7 @@ struct Index {
       this.statusLabel = this.statusText(status);
 
       const title: string = snap.title !== undefined ? snap.title : '';
-      this.title = title.length > 0 ? title : this.getString($r('app.string.no_media'), 'No media');
+      this.title = title.length > 0 ? title : this.l10n('ohos.p1.no_media', 'No media');
 
       let position: number = snap.position !== undefined ? snap.position : 0;
       let duration: number = snap.duration !== undefined ? snap.duration : 0;
@@ -1689,7 +1701,7 @@ struct Index {
       this.speedText = speed.toString() + 'x';
       let volText: string = Math.round(volume).toString() + '%';
       if (this.muted) {
-        volText += this.getString($r('app.string.muted_suffix'), ' (muted)');
+        volText += this.l10n('ohos.p1.muted_suffix', ' (muted)');
       }
       this.volumeText = volText;
 
@@ -1697,9 +1709,9 @@ struct Index {
       if (this.buffering) {
         const percent = snap.buffering_percent;
         if (percent !== undefined && percent !== null) {
-          this.bufferingText = this.getString($r('app.string.buffering'), 'Buffering') + ' ' + Math.round(percent).toString() + '%';
+          this.bufferingText = this.l10n('ohos.p1.buffering', 'Buffering') + ' ' + Math.round(percent).toString() + '%';
         } else {
-          this.bufferingText = this.getString($r('app.string.buffering'), 'Buffering');
+          this.bufferingText = this.l10n('ohos.p1.buffering', 'Buffering');
         }
       } else {
         this.bufferingText = '';
@@ -1712,16 +1724,16 @@ struct Index {
       const activeAudio = snap.active_audio_track !== undefined ? snap.active_audio_track : null;
       const activeSubtitle = snap.active_subtitle_track !== undefined ? snap.active_subtitle_track : null;
       if (this.trackSelectSupported) {
-        this.audioTrackText = this.findTrackLabel(audioTracks, activeAudio, $r('app.string.track_default'), 'Default');
-        this.subtitleTrackText = this.findTrackLabel(subtitleTracks, activeSubtitle, $r('app.string.track_off'), 'Off');
+        this.audioTrackText = this.findTrackLabel(audioTracks, activeAudio, 'Default', 'Default');
+        this.subtitleTrackText = this.findTrackLabel(subtitleTracks, activeSubtitle, 'Off', 'Off');
         if (audioTracks.length === 0 && subtitleTracks.length === 0) {
-          this.trackNoticeText = this.getString($r('app.string.msg_no_tracks'), 'No selectable tracks are available');
+          this.trackNoticeText = this.l10n('ohos.p1.msg_no_tracks', 'No selectable tracks are available');
         } else {
           this.trackNoticeText = '';
         }
       } else {
-        this.audioTrackText = this.getString($r('app.string.track_unsupported'), 'Unsupported');
-        this.subtitleTrackText = this.getString($r('app.string.track_unsupported'), 'Unsupported');
+        this.audioTrackText = this.l10n('ohos.p1.track_unsupported', 'Unsupported');
+        this.subtitleTrackText = this.l10n('ohos.p1.track_unsupported', 'Unsupported');
       }
 
       this.currentSource = snap.source !== undefined ? snap.source : null;
@@ -1762,6 +1774,20 @@ struct Index {
         if (appearance.language !== undefined && (appearance.language === 'system' || appearance.language === 'en' || appearance.language === 'zh_cn')) {
           this.language = appearance.language;
         }
+        // Recompute localized P1 status/meta labels after appearance updates
+        // so in-app language switching updates them on the same snapshot.
+        this.statusLabel = this.statusText(status);
+        this.title = title.length > 0 ? title : this.l10n('ohos.p1.no_media', 'No media');
+        this.orientationLabel = this.orientationLabelForStep();
+        this.repeatText = this.repeatTextFor(this.repeatMode);
+        this.exemptionNote = this.l10n('ExemptExplanationHint',
+          'This feature requires desktop-only tooling and is disabled on this platform; other playback features still work.');
+        if (!this.networkSupported) {
+          this.networkNoticeText = this.l10n('ohos.p1.msg_network_notice', 'Network URL playback is currently unavailable');
+        }
+        if (!this.trackSelectSupported) {
+          this.trackNoticeText = this.l10n('ohos.p1.msg_tracks_unsupported', 'Audio/subtitle track selection is not supported by this backend');
+        }
         if (appearance.theme_mode !== undefined && (appearance.theme_mode === 'system' || appearance.theme_mode === 'dark' || appearance.theme_mode === 'light')) {
           this.themeMode = appearance.theme_mode;
         }
@@ -1780,16 +1806,16 @@ struct Index {
       const playlist = snap.playlist;
       if (playlist !== undefined && playlist !== null && playlist.items !== undefined) {
         const count: number = playlist.items.length;
-        let itemWord = this.getString($r('app.string.label_items'), 'items');
+        let itemWord = this.l10n('ohos.p1.label_items', 'items');
         if (count === 1) {
-          itemWord = this.getString($r('app.string.label_item'), 'item');
+          itemWord = this.l10n('ohos.p1.label_item', 'item');
         }
         this.playlistText = count.toString() + ' ' + itemWord;
         const cursor = playlist.cursor;
         const nextItems: UiPlaylistItem[] = [];
         for (let i = 0; i < playlist.items.length; i++) {
           const item = playlist.items[i];
-          const itemTitle: string = item.title !== undefined && item.title.length > 0 ? item.title : this.getString($r('app.string.no_media'), 'No media');
+          const itemTitle: string = item.title !== undefined && item.title.length > 0 ? item.title : this.l10n('ohos.p1.no_media', 'No media');
           let detail: string = '';
           if (item.duration !== undefined && item.duration !== null && Number.isFinite(item.duration) && item.duration > 0) {
             detail = this.formatTime(item.duration);
@@ -1810,7 +1836,7 @@ struct Index {
         this.repeatText = this.repeatTextFor(repeat);
       } else {
         this.playlistItems = [];
-        this.playlistText = this.getString($r('app.string.empty_playlist'), '0 items');
+        this.playlistText = this.l10n('ohos.p1.empty_playlist', '0 items');
       }
 
       this.isFavorite = snap.is_favorite === true;
@@ -1864,7 +1890,7 @@ struct Index {
       }
     } catch (err) {
       const e = err as BusinessError;
-      this.setMessage(this.getString($r('app.string.msg_snapshot_failed'), 'Snapshot failed') + ': ' + this.errorMessage(e), false);
+      this.setMessage(this.l10n('ohos.p1.msg_snapshot_failed', 'Snapshot failed') + ': ' + this.errorMessage(e), false);
     }
   }
 
@@ -2008,11 +2034,11 @@ struct Index {
 
   private handleAudioTrackCycle(): void {
     if (!this.trackSelectSupported) {
-      this.setMessage(this.getString($r('app.string.msg_tracks_unsupported'), 'Audio/subtitle track selection is not supported by this backend'), true);
+      this.setMessage(this.l10n('ohos.p1.msg_tracks_unsupported', 'Audio/subtitle track selection is not supported by this backend'), true);
       return;
     }
     if (this.audioTrackCount === 0) {
-      this.setMessage(this.getString($r('app.string.msg_no_tracks'), 'No selectable tracks are available'), false);
+      this.setMessage(this.l10n('ohos.p1.msg_no_tracks', 'No selectable tracks are available'), false);
       return;
     }
     this.dispatchAction(this.actionName('cycle_audio_track'));
@@ -2020,11 +2046,11 @@ struct Index {
 
   private handleSubtitleTrackCycle(): void {
     if (!this.trackSelectSupported) {
-      this.setMessage(this.getString($r('app.string.msg_tracks_unsupported'), 'Audio/subtitle track selection is not supported by this backend'), true);
+      this.setMessage(this.l10n('ohos.p1.msg_tracks_unsupported', 'Audio/subtitle track selection is not supported by this backend'), true);
       return;
     }
     if (this.subtitleTrackCount === 0) {
-      this.setMessage(this.getString($r('app.string.msg_no_tracks'), 'No selectable tracks are available'), false);
+      this.setMessage(this.l10n('ohos.p1.msg_no_tracks', 'No selectable tracks are available'), false);
       return;
     }
     this.dispatchAction(this.actionName('cycle_subtitle_track'));
@@ -2079,13 +2105,13 @@ struct Index {
   private handleOpenUrl(enqueue: boolean): void {
     const validation = this.validateUrlInput(this.urlInput);
     if (!validation.ok) {
-      let message: string = this.getString($r('app.string.msg_url_invalid'), 'Invalid media URL');
+      let message: string = this.l10n('ohos.p1.msg_url_invalid', 'Invalid media URL');
       if (validation.errorKey === 'empty') {
-        message = this.getString($r('app.string.msg_url_empty'), 'Enter a media URL');
+        message = this.l10n('ohos.p1.msg_url_empty', 'Enter a media URL');
       } else if (validation.errorKey === 'network_disabled') {
-        message = this.getString($r('app.string.msg_url_network_disabled'), 'Network playback is unavailable (INTERNET permission or capability is disabled)');
+        message = this.l10n('ohos.p1.msg_url_network_disabled', 'Network playback is unavailable (INTERNET permission or capability is disabled)');
       } else if (validation.errorKey === 'unsupported_scheme') {
-        message = this.getString($r('app.string.msg_url_unsupported_scheme'), 'Only file://, http:// and https:// URLs are supported');
+        message = this.l10n('ohos.p1.msg_url_unsupported_scheme', 'Only file://, http:// and https:// URLs are supported');
       }
       this.setMessage(message, true);
       return;
@@ -2151,14 +2177,14 @@ struct Index {
     try {
       const context = this.getAbilityContext();
       if (context === undefined) {
-        this.setMessage(this.getString($r('app.string.msg_import_failed'), 'Failed to copy selected file into the app sandbox'), true);
+        this.setMessage(this.l10n('ohos.p1.msg_import_failed', 'Failed to copy selected file into the app sandbox'), true);
         return;
       }
       const documentPicker = new picker.DocumentViewPicker(context);
       const selectOptions = new picker.DocumentSelectOptions();
       const uris: string[] = await documentPicker.select(selectOptions);
       if (uris === undefined || uris === null || uris.length === 0) {
-        this.setMessage(this.getString($r('app.string.msg_no_file_selected'), 'No file selected'), false);
+        this.setMessage(this.l10n('ohos.p1.msg_no_file_selected', 'No file selected'), false);
         return;
       }
       const uri: string = uris[0];
@@ -2195,7 +2221,7 @@ struct Index {
       this.handleLoadSubtitle(destPath);
     } catch (err) {
       const e = err as BusinessError;
-      const prefix: string = this.getString($r('app.string.msg_import_failed'), 'Failed to copy selected file into the app sandbox');
+      const prefix: string = this.l10n('ohos.p1.msg_import_failed', 'Failed to copy selected file into the app sandbox');
       this.setMessage(prefix + ': ' + this.errorMessage(e), true);
     } finally {
       this.pickerActive = false;
@@ -2218,11 +2244,22 @@ struct Index {
     this.dispatchAction(action);
   }
 
+  private handleSubtitleAutoLoadToggle(): void {
+    if (!this.subtitleDiscoverySupported) {
+      this.setMessage(this.l10n('ExemptActionUnavailable', 'Unavailable on this platform'), true);
+      return;
+    }
+    const next: boolean = !this.subtitleAutoLoad;
+    const action: BridgeAction = { action: 'set_subtitle_auto_load', auto_load: next };
+    this.dispatchAction(action);
+  }
+
   private handleLanguageChange(value: string): void {
     if (!this.themesLocaleSupported) {
       this.setMessage(this.l10n('ExemptActionUnavailable', 'Unavailable on this platform'), true);
       return;
     }
+    this.language = value;
     const action: BridgeAction = { action: 'update_appearance', language: value };
     this.dispatchAction(action);
   }
@@ -2542,7 +2579,7 @@ struct Index {
       const selectOptions = new picker.DocumentSelectOptions();
       const uris: string[] = await documentPicker.select(selectOptions);
       if (uris === undefined || uris === null || uris.length === 0) {
-        this.setMessage(this.getString($r('app.string.msg_no_file_selected'), 'No file selected'), false);
+        this.setMessage(this.l10n('ohos.p1.msg_no_file_selected', 'No file selected'), false);
         return;
       }
       const libraryDir: string = context.filesDir + '/library';
@@ -2965,7 +3002,7 @@ struct Index {
       const selectOptions = new picker.DocumentSelectOptions();
       const uris: string[] = await documentPicker.select(selectOptions);
       if (uris === undefined || uris === null || uris.length === 0) {
-        this.setMessage(this.getString($r('app.string.msg_no_file_selected'), 'No file selected'), false);
+        this.setMessage(this.l10n('ohos.p1.msg_no_file_selected', 'No file selected'), false);
         return;
       }
       const uri: string = uris[0];
@@ -2979,6 +3016,7 @@ struct Index {
         fileIo.mkdirSync(playlistDir, true);
       }
       const destPath: string = playlistDir + '/' + Date.now().toString() + '_' + this.safeFileName(uri);
+      const sourceBaseDir: string = this.sourceDirectoryForUri(uri);
       let srcFd: number = -1;
       try {
         try {
@@ -2998,7 +3036,11 @@ struct Index {
           }
         }
       }
-      this.dispatchAction({ action: 'import_m3u', path: destPath, enqueue: false });
+      const importAction: BridgeAction = { action: 'import_m3u', path: destPath, enqueue: false };
+      if (sourceBaseDir.length > 0) {
+        importAction.base_dir = sourceBaseDir;
+      }
+      this.dispatchAction(importAction);
     } catch (err) {
       const e = err as BusinessError;
       this.setMessage(this.l10n('PlaylistImportFailed', 'Failed to import playlist') + ': ' + this.errorMessage(e), true);
@@ -3162,14 +3204,14 @@ struct Index {
     try {
       const context = this.getAbilityContext();
       if (context === undefined) {
-        this.setMessage(this.getString($r('app.string.msg_import_failed'), 'Failed to copy selected file into the app sandbox'), true);
+        this.setMessage(this.l10n('ohos.p1.msg_import_failed', 'Failed to copy selected file into the app sandbox'), true);
         return;
       }
       const documentPicker = new picker.DocumentViewPicker(context);
       const selectOptions = new picker.DocumentSelectOptions();
       const uris: string[] = await documentPicker.select(selectOptions);
       if (uris === undefined || uris === null || uris.length === 0) {
-        this.setMessage(this.getString($r('app.string.msg_no_file_selected'), 'No file selected'), false);
+        this.setMessage(this.l10n('ohos.p1.msg_no_file_selected', 'No file selected'), false);
         return;
       }
       const uri: string = uris[0];
@@ -3197,7 +3239,7 @@ struct Index {
           }
         }
       }
-      const imported: string = this.getString($r('app.string.msg_imported'), 'Imported file into app sandbox');
+      const imported: string = this.l10n('ohos.p1.msg_imported', 'Imported file into app sandbox');
       this.setMessage(imported + ': ' + destPath, false);
       if (enqueue) {
         const action: BridgeAction = {
@@ -3212,10 +3254,29 @@ struct Index {
       }
     } catch (err) {
       const e = err as BusinessError;
-      const prefix: string = this.getString($r('app.string.msg_import_failed'), 'Failed to copy selected file into the app sandbox');
+      const prefix: string = this.l10n('ohos.p1.msg_import_failed', 'Failed to copy selected file into the app sandbox');
       this.setMessage(prefix + ': ' + this.errorMessage(e), true);
     } finally {
       this.pickerActive = false;
+    }
+  }
+
+  private sourceDirectoryForUri(uri: string): string {
+    try {
+      const parsed = new fileUri.FileUri(uri);
+      const path: string = parsed.path;
+      if (path.length === 0 || path.charAt(0) !== '/') {
+        return '';
+      }
+      const slashIndex: number = path.lastIndexOf('/');
+      if (slashIndex <= 0) {
+        return '';
+      }
+      return path.substring(0, slashIndex);
+    } catch (err) {
+      const e = err as BusinessError;
+      hilog.warn(DOMAIN, TAG, 'sourceDirectoryForUri failed: %{public}s', e.message);
+      return '';
     }
   }
 
@@ -3256,7 +3317,7 @@ struct Index {
   private async toggleFullscreen(): Promise<void> {
     const context = this.getAbilityContext();
     if (context === undefined) {
-      this.setMessage(this.getString($r('app.string.msg_window_unavailable'), 'Window is unavailable'), true);
+      this.setMessage(this.l10n('ohos.p1.msg_window_unavailable', 'Window is unavailable'), true);
       return;
     }
     try {
@@ -3267,20 +3328,20 @@ struct Index {
       await win.setWindowSystemBarEnable(bars);
       this.isFullscreen = next;
       if (next) {
-        this.setMessage(this.getString($r('app.string.msg_fullscreen_on'), 'Fullscreen enabled'), false);
+        this.setMessage(this.l10n('ohos.p1.msg_fullscreen_on', 'Fullscreen enabled'), false);
       } else {
-        this.setMessage(this.getString($r('app.string.msg_fullscreen_off'), 'Fullscreen disabled'), false);
+        this.setMessage(this.l10n('ohos.p1.msg_fullscreen_off', 'Fullscreen disabled'), false);
       }
     } catch (err) {
       const e = err as BusinessError;
-      this.setMessage(this.getString($r('app.string.msg_window_failed'), 'Window operation failed') + ': ' + this.errorMessage(e), true);
+      this.setMessage(this.l10n('ohos.p1.msg_window_failed', 'Window operation failed') + ': ' + this.errorMessage(e), true);
     }
   }
 
   private async cycleOrientation(): Promise<void> {
     const context = this.getAbilityContext();
     if (context === undefined) {
-      this.setMessage(this.getString($r('app.string.msg_window_unavailable'), 'Window is unavailable'), true);
+      this.setMessage(this.l10n('ohos.p1.msg_window_unavailable', 'Window is unavailable'), true);
       return;
     }
     try {
@@ -3289,25 +3350,23 @@ struct Index {
       let orientation: window.Orientation = window.Orientation.AUTO_ROTATION;
       if (this.orientationStep === 1) {
         orientation = window.Orientation.LANDSCAPE;
-        this.orientationLabel = this.getString($r('app.string.orientation_landscape'), 'Landscape');
       } else if (this.orientationStep === 2) {
         orientation = window.Orientation.PORTRAIT;
-        this.orientationLabel = this.getString($r('app.string.orientation_portrait'), 'Portrait');
       } else {
         orientation = window.Orientation.AUTO_ROTATION;
-        this.orientationLabel = this.getString($r('app.string.orientation_auto'), 'Auto');
       }
+      this.orientationLabel = this.orientationLabelForStep();
       await win.setPreferredOrientation(orientation);
     } catch (err) {
       const e = err as BusinessError;
-      this.setMessage(this.getString($r('app.string.msg_orientation_failed'), 'Orientation change failed') + ': ' + this.errorMessage(e), true);
+      this.setMessage(this.l10n('ohos.p1.msg_orientation_failed', 'Orientation change failed') + ': ' + this.errorMessage(e), true);
     }
   }
 
   @Builder
   primaryPane() {
     Column({ space: 8 }) {
-      Text($r('app.string.heading'))
+      Text(this.l10n('ohos.p1.heading', 'Lumina Player - HarmonyOS shell'))
         .fontSize(20)
         .fontWeight(FontWeight.Bold)
         .fontColor(this.primaryTextColor())
@@ -3350,7 +3409,7 @@ struct Index {
 
       Row({ space: 8 }) {
         if (this.isFullscreen) {
-          Button($r('app.string.btn_exit_fullscreen'))
+          Button(this.l10n('ohos.p1.btn_exit_fullscreen', 'Exit fullscreen'))
             .id('lumina_focus_fullscreen')
             .fontSize(14)
             .layoutWeight(1)
@@ -3358,7 +3417,7 @@ struct Index {
               this.toggleFullscreen();
             })
         } else {
-          Button($r('app.string.btn_fullscreen'))
+          Button(this.l10n('CtxFullscreen', 'Fullscreen'))
             .id('lumina_focus_fullscreen')
             .fontSize(14)
             .layoutWeight(1)
@@ -3366,13 +3425,13 @@ struct Index {
               this.toggleFullscreen();
             })
         }
-        Button($r('app.string.btn_rotate')).fontSize(14).layoutWeight(1).onClick(() => {
+        Button(this.l10n('Rotate', 'Rotate')).fontSize(14).layoutWeight(1).onClick(() => {
           this.cycleOrientation();
         })
       }.width('100%')
 
       Row({ space: 8 }) {
-        Text($r('app.string.label_orientation'))
+        Text(this.l10n('ohos.p1.label_orientation', 'Orientation'))
           .fontSize(13)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.primaryTextColor())
@@ -3388,46 +3447,46 @@ struct Index {
   transportSection() {
     Column({ space: 8 }) {
       Row({ space: 8 }) {
-        Button($r('app.string.btn_open'))
+        Button(this.l10n('CtxOpen', 'Open'))
           .id('lumina_focus_open')
           .fontSize(14)
           .layoutWeight(1)
           .onClick(() => {
             this.handleOpen();
           })
-        Button($r('app.string.btn_add_local')).fontSize(14).layoutWeight(1).onClick(() => {
+        Button(this.l10n('ohos.p1.btn_add_local', 'Add to queue')).fontSize(14).layoutWeight(1).onClick(() => {
           this.handleAddLocal();
         })
       }.width('100%')
 
       Row({ space: 8 }) {
-        Button($r('app.string.btn_play'))
+        Button(this.l10n('Play', 'Play'))
           .id('lumina_focus_play')
           .fontSize(14)
           .layoutWeight(1)
           .onClick(() => {
             this.handlePlay();
           })
-        Button($r('app.string.btn_pause')).fontSize(14).layoutWeight(1).onClick(() => {
+        Button(this.l10n('Pause', 'Pause')).fontSize(14).layoutWeight(1).onClick(() => {
           this.handlePause();
         })
-        Button($r('app.string.btn_toggle_play')).fontSize(14).layoutWeight(1).onClick(() => {
+        Button(this.l10n('ohos.p1.btn_toggle_play', 'Play/Pause')).fontSize(14).layoutWeight(1).onClick(() => {
           this.handleTogglePlay();
         })
-        Button($r('app.string.btn_stop')).fontSize(14).layoutWeight(1).onClick(() => {
+        Button(this.l10n('ohos.p1.btn_stop', 'Stop')).fontSize(14).layoutWeight(1).onClick(() => {
           this.handleStop();
         })
       }.width('100%')
 
       Row({ space: 8 }) {
-        Button($r('app.string.btn_seek_back'))
+        Button(this.l10n('ohos.p1.btn_seek_back', 'Seek -10s'))
           .id('lumina_focus_seek_back')
           .fontSize(14)
           .layoutWeight(1)
           .onClick(() => {
             this.handleSeek(-10);
           })
-        Button($r('app.string.btn_seek_forward'))
+        Button(this.l10n('ohos.p1.btn_seek_forward', 'Seek +10s'))
           .id('lumina_focus_seek_forward')
           .fontSize(14)
           .layoutWeight(1)
@@ -3437,16 +3496,16 @@ struct Index {
       }.width('100%')
 
       Row({ space: 8 }) {
-        Button($r('app.string.btn_volume_down')).fontSize(14).layoutWeight(1).onClick(() => {
+        Button(this.l10n('ohos.p1.btn_volume_down', 'Volume -')).fontSize(14).layoutWeight(1).onClick(() => {
           this.handleVolumeStep(-10);
         })
-        Button($r('app.string.btn_volume_up')).fontSize(14).layoutWeight(1).onClick(() => {
+        Button(this.l10n('ohos.p1.btn_volume_up', 'Volume +')).fontSize(14).layoutWeight(1).onClick(() => {
           this.handleVolumeStep(10);
         })
-        Button($r('app.string.btn_mute')).fontSize(14).layoutWeight(1).onClick(() => {
+        Button(this.l10n('ohos.p1.btn_mute', 'Mute')).fontSize(14).layoutWeight(1).onClick(() => {
           this.handleMute();
         })
-        Button($r('app.string.btn_speed')).fontSize(14).layoutWeight(1).onClick(() => {
+        Button(this.l10n('StatsSpeed', 'Speed')).fontSize(14).layoutWeight(1).onClick(() => {
           this.handleSpeedCycle();
         })
       }.width('100%')
@@ -3458,11 +3517,11 @@ struct Index {
   urlSection() {
     Column({ space: 6 }) {
       Row({ space: 8 }) {
-        Text($r('app.string.label_url'))
+        Text(this.l10n('ohos.p1.label_url', 'Media URL'))
           .fontSize(14)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.primaryTextColor())
-        Text($r('app.string.url_placeholder'))
+        Text(this.l10n('ohos.p1.url_placeholder', 'http(s):// or file:// URL'))
           .fontSize(12)
           .fontColor(this.secondaryTextColor())
           .maxLines(1)
@@ -3470,7 +3529,7 @@ struct Index {
       }.width('100%')
 
       TextInput({
-        placeholder: this.getString($r('app.string.url_placeholder'), 'http(s):// or file:// URL'),
+        placeholder: this.l10n('ohos.p1.url_placeholder', 'http(s):// or file:// URL'),
         text: this.urlInput
       })
         .fontSize(14)
@@ -3488,10 +3547,10 @@ struct Index {
         .width('100%')
 
       Row({ space: 8 }) {
-        Button($r('app.string.btn_open_url')).fontSize(14).layoutWeight(1).onClick(() => {
+        Button(this.l10n('ohos.p1.btn_open_url', 'Open URL')).fontSize(14).layoutWeight(1).onClick(() => {
           this.handleOpenUrl(false);
         })
-        Button($r('app.string.btn_enqueue_url')).fontSize(14).layoutWeight(1).onClick(() => {
+        Button(this.l10n('ohos.p1.btn_enqueue_url', 'Add URL')).fontSize(14).layoutWeight(1).onClick(() => {
           this.handleOpenUrl(true);
         })
       }.width('100%')
@@ -3511,14 +3570,14 @@ struct Index {
   trackSection() {
     Column({ space: 6 }) {
       Row({ space: 8 }) {
-        Button($r('app.string.btn_audio_track'))
+        Button(this.l10n('ohos.p1.btn_audio_track', 'Audio track'))
           .fontSize(14)
           .layoutWeight(1)
           .enabled(this.trackSelectSupported && this.audioTrackCount > 0)
           .onClick(() => {
             this.handleAudioTrackCycle();
           })
-        Button($r('app.string.btn_subtitle_track'))
+        Button(this.l10n('ohos.p1.btn_subtitle_track', 'Subtitle track'))
           .fontSize(14)
           .layoutWeight(1)
           .enabled(this.trackSelectSupported && this.subtitleTrackCount > 0)
@@ -3528,7 +3587,7 @@ struct Index {
       }.width('100%')
 
       Row({ space: 8 }) {
-        Text($r('app.string.label_audio'))
+        Text(this.l10n('Audio', 'Audio'))
           .fontSize(13)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.primaryTextColor())
@@ -3541,7 +3600,7 @@ struct Index {
       }.width('100%')
 
       Row({ space: 8 }) {
-        Text($r('app.string.label_subtitle'))
+        Text(this.l10n('ohos.p1.label_subtitle', 'Subtitle'))
           .fontSize(13)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.primaryTextColor())
@@ -3568,7 +3627,7 @@ struct Index {
   playlistSection() {
     Column({ space: 6 }) {
       Row({ space: 8 }) {
-        Text($r('app.string.label_queue'))
+        Text(this.l10n('Queue', 'Queue'))
           .fontSize(14)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.primaryTextColor())
@@ -3576,23 +3635,23 @@ struct Index {
           .fontSize(14)
           .fontColor(this.primaryTextColor())
           .layoutWeight(1)
-        Text(this.getString($r('app.string.label_repeat'), 'Repeat') + ': ' + this.repeatText)
+        Text(this.l10n('ohos.p1.label_repeat', 'Repeat') + ': ' + this.repeatText)
           .fontSize(13)
           .fontColor(this.secondaryTextColor())
           .maxLines(1)
       }.width('100%')
 
       Row({ space: 8 }) {
-        Button($r('app.string.btn_prev')).fontSize(14).layoutWeight(1).onClick(() => {
+        Button(this.l10n('ohos.p1.btn_prev', 'Previous')).fontSize(14).layoutWeight(1).onClick(() => {
           this.handlePreviousTrack();
         })
-        Button($r('app.string.btn_next')).fontSize(14).layoutWeight(1).onClick(() => {
+        Button(this.l10n('ohos.p1.btn_next', 'Next')).fontSize(14).layoutWeight(1).onClick(() => {
           this.handleNextTrack();
         })
-        Button($r('app.string.btn_repeat')).fontSize(14).layoutWeight(1).onClick(() => {
+        Button(this.l10n('ohos.p1.btn_repeat', 'Repeat')).fontSize(14).layoutWeight(1).onClick(() => {
           this.handleRepeatCycle();
         })
-        Button($r('app.string.btn_clear_queue')).fontSize(14).layoutWeight(1).onClick(() => {
+        Button(this.l10n('ohos.p1.btn_clear_queue', 'Clear queue')).fontSize(14).layoutWeight(1).onClick(() => {
           this.handleClearPlaylist();
         })
       }.width('100%')
@@ -3638,7 +3697,7 @@ struct Index {
       }.width('100%')
 
       if (this.playlistItems.length === 0) {
-        Text($r('app.string.empty_playlist'))
+        Text(this.l10n('ohos.p1.empty_playlist', '0 items'))
           .fontSize(13)
           .fontColor(this.secondaryTextColor())
           .width('100%')
@@ -3654,7 +3713,7 @@ struct Index {
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                   .width('100%')
                 if (item.detail.length > 0 || item.isCurrent) {
-                  Text((item.isCurrent ? this.getString($r('app.string.now_playing_badge'), 'Now playing') + ' ' : '') + item.detail)
+                  Text((item.isCurrent ? this.l10n('NotificationNowPlaying', 'Now playing') + ' ' : '') + item.detail)
                     .fontSize(11)
                     .fontColor(this.secondaryTextColor())
                     .maxLines(1)
@@ -3676,10 +3735,10 @@ struct Index {
                 .onClick(() => {
                   this.handleQueueMove(item.index, item.index + 1);
                 })
-              Button($r('app.string.btn_play_item')).fontSize(12).onClick(() => {
+              Button(this.l10n('Play', 'Play')).fontSize(12).onClick(() => {
                 this.handlePlayIndex(item.index);
               })
-              Button($r('app.string.btn_remove_item')).fontSize(12).onClick(() => {
+              Button(this.l10n('Remove', 'Remove')).fontSize(12).onClick(() => {
                 this.handleRemovePlaylistItem(item.index);
               })
             }
@@ -5352,6 +5411,18 @@ struct Index {
           })
       }.width('100%')
 
+      Button(this.l10n('SettingsAutoLoadSubs', 'Auto-load sibling subtitles') + ': ' + (this.subtitleAutoLoad
+        ? this.l10n('On', 'On')
+        : this.l10n('Off', 'Off')))
+        .fontSize(12)
+        .width('100%')
+        .enabled(this.subtitleDiscoverySupported)
+        .backgroundColor(this.subtitleAutoLoad ? this.accentSolid() : this.cardBackgroundColor())
+        .fontColor(this.subtitleAutoLoad ? '#FFFFFF' : this.primaryTextColor())
+        .onClick(() => {
+          this.handleSubtitleAutoLoadToggle();
+        })
+
       if (this.activeSubtitlePath.length > 0) {
         Text(this.l10n('ohos.subtitle.active', 'Active subtitle') + ': ' + this.activeSubtitlePath)
           .fontSize(12)
@@ -5739,7 +5810,7 @@ struct Index {
   secondaryPane() {
     Column({ space: 8 }) {
       Row({ space: 8 }) {
-        Text($r('app.string.label_title'))
+        Text(this.l10n('InfoTitle', 'Title'))
           .fontSize(14)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.primaryTextColor())
@@ -5752,7 +5823,7 @@ struct Index {
       }.width('100%')
 
       Row({ space: 8 }) {
-        Text($r('app.string.label_status'))
+        Text(this.l10n('StatsStatus', 'Status'))
           .fontSize(14)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.primaryTextColor())
@@ -5767,7 +5838,7 @@ struct Index {
       }.width('100%')
 
       Row({ space: 8 }) {
-        Text($r('app.string.label_position'))
+        Text(this.l10n('ohos.p1.label_position', 'Position'))
           .fontSize(14)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.primaryTextColor())
@@ -5791,7 +5862,7 @@ struct Index {
 
       Row({ space: 12 }) {
         Row({ space: 4 }) {
-          Text($r('app.string.label_volume'))
+          Text(this.l10n('Volume', 'Volume'))
             .fontSize(14)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.primaryTextColor())
@@ -5800,7 +5871,7 @@ struct Index {
             .fontColor(this.primaryTextColor())
         }
         Row({ space: 4 }) {
-          Text($r('app.string.label_speed'))
+          Text(this.l10n('StatsSpeed', 'Speed'))
             .fontSize(14)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.primaryTextColor())
@@ -5821,7 +5892,7 @@ struct Index {
       this.exemptionsSection()
 
       Row({ space: 8 }) {
-        Text($r('app.string.label_message'))
+        Text(this.l10n('ohos.p1.label_message', 'Message'))
           .fontSize(13)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.primaryTextColor())
