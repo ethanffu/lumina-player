@@ -1,6 +1,10 @@
 package io.github.ethanffu.luminaplayer.bridge
 
 import android.content.Context
+import io.github.ethanffu.luminaplayer.i18n.LanguagePreference
+import io.github.ethanffu.luminaplayer.subtitle.SubtitleStyle
+import io.github.ethanffu.luminaplayer.theme.AccentPalette
+import io.github.ethanffu.luminaplayer.theme.ThemeMode
 
 /**
  * Simple on-device settings persistence for the P1 shell.
@@ -34,10 +38,39 @@ class PlayerPreferences(context: Context) {
         prefs.edit().putString(KEY_LAST_SOURCE, uri).apply()
     }
 
+    // P2 appearance/input persistence -------------------------------------------------
+
+    fun themeMode(): ThemeMode = ThemeMode.fromStorage(prefs.getString(KEY_THEME_MODE, null))
+    fun saveThemeMode(mode: ThemeMode) {
+        prefs.edit().putString(KEY_THEME_MODE, mode.storageKey).apply()
+    }
+
+    fun accentPalette(): AccentPalette =
+        AccentPalette.fromStorage(prefs.getString(KEY_ACCENT_PALETTE, null))
+    fun saveAccentPalette(accent: AccentPalette) {
+        prefs.edit().putString(KEY_ACCENT_PALETTE, accent.storageKey).apply()
+    }
+
+    fun languagePreference(): LanguagePreference =
+        LanguagePreference.fromStorage(prefs.getString(KEY_LANGUAGE, null))
+    fun saveLanguagePreference(language: LanguagePreference) {
+        prefs.edit().putString(KEY_LANGUAGE, language.storageKey).apply()
+    }
+
+    fun subtitleStyle(): SubtitleStyle =
+        SubtitleStyle.fromJson(prefs.getString(KEY_SUBTITLE_STYLE, null))
+    fun saveSubtitleStyle(style: SubtitleStyle) {
+        prefs.edit().putString(KEY_SUBTITLE_STYLE, style.normalized().toJson()).apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "lumina_player_prefs"
         private const val KEY_VOLUME = "volume"
         private const val KEY_SPEED = "speed"
         private const val KEY_LAST_SOURCE = "last_source_uri"
+        private const val KEY_THEME_MODE = "theme_mode"
+        private const val KEY_ACCENT_PALETTE = "accent_palette"
+        private const val KEY_LANGUAGE = "language"
+        private const val KEY_SUBTITLE_STYLE = "subtitle_style"
     }
 }

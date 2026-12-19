@@ -14,6 +14,7 @@ use lumina_core::{
 use serde::{Deserialize, Serialize};
 
 use crate::exoplayer::{ExoPlayerCapabilities, ExoPlayerEvent, ViewportSize};
+use crate::parity::AndroidParitySnapshot;
 
 /// Upper bound applied to viewport dimensions accepted by the bridge action.
 ///
@@ -101,6 +102,10 @@ pub enum BridgeAction {
     SetSubtitleTrack {
         track_id: Option<i64>,
     },
+    /// Attach a sidecar external subtitle file by absolute local path.
+    AddExternalSubtitle {
+        path: String,
+    },
     /// Report logical viewport size; clamped to [`MAX_VIEWPORT_DIMENSION`].
     ResizeViewport {
         width: u32,
@@ -154,6 +159,9 @@ pub fn execute_action(
         BridgeAction::CycleRepeatMode => controller.cycle_repeat_mode(),
         BridgeAction::SetAudioTrack { track_id } => controller.set_audio_track(track_id),
         BridgeAction::SetSubtitleTrack { track_id } => controller.set_subtitle_track(track_id),
+        BridgeAction::AddExternalSubtitle { path } => {
+            controller.add_external_subtitle(std::path::PathBuf::from(path))
+        }
         BridgeAction::ResizeViewport { width, height } => {
             controller.resize_viewport(
                 clamp_viewport_dimension(width),
@@ -314,6 +322,9 @@ pub struct BridgeSnapshot {
     pub capabilities: PlaybackCapabilities,
     pub viewport: ViewportSize,
     pub playlist: BridgePlaylist,
+    /// Additive W0 parity/exemption projection for the Android shell.
+    #[serde(flatten)]
+    pub parity: AndroidParitySnapshot,
 }
 
 impl BridgeSnapshot {
@@ -360,6 +371,7 @@ impl BridgeSnapshot {
                 cursor: playlist.current_index(),
                 repeat: playlist.repeat_mode(),
             },
+            parity: AndroidParitySnapshot::from_exoplayer_base(),
         }
     }
 }
@@ -524,18 +536,22 @@ pub struct BridgeCapabilitiesResponse {
     pub capabilities: ExoPlayerCapabilities,
     pub playback_capabilities: PlaybackCapabilities,
     pub ui_capabilities: UiCapabilitiesJson,
+    #[serde(flatten)]
+    pub parity: AndroidParitySnapshot,
 }
 
 impl BridgeCapabilitiesResponse {
-    /// Build from the Android P1 platform capability object.
+    /// Build from the Android P2 platform capability object.
     pub fn from_exoplayer(capabilities: ExoPlayerCapabilities) -> Self {
         let playback_capabilities = capabilities.shared_playback_capabilities();
         let ui_capabilities =
             UiCapabilitiesJson::from_playback_capabilities(&playback_capabilities);
+        let parity = AndroidParitySnapshot::android_current(&capabilities);
         Self {
             capabilities,
             playback_capabilities,
             ui_capabilities,
+            parity,
         }
     }
 }

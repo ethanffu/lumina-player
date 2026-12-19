@@ -56,6 +56,7 @@ pub struct ExoPlayerCapabilities {
     pub supports_surface: bool,
     pub supports_track_select: bool,
     pub supports_external_subtitle: bool,
+    pub supports_subtitle_style: bool,
     pub supports_screenshot: bool,
     pub supports_ab_loop: bool,
 }
@@ -64,10 +65,11 @@ impl ExoPlayerCapabilities {
     /// Android P1 Media3/ExoPlayer capabilities.
     ///
     /// P1 adds direct HTTP(S) network playback (`INTERNET` permission) and
-    /// embedded audio/subtitle track selection/reporting. External subtitles,
-    /// screenshots, A-B loops and raw file-descriptor handoff stay unsupported
-    /// and are declared absent here so core capability negotiation can gate
-    /// them.
+    /// embedded audio/subtitle track selection/reporting. P2 adds external
+    /// sidecar subtitle attachment (`SubtitleConfiguration`) and basic subtitle
+    /// styling (`SubtitleView`), so both features are declared here.
+    /// Screenshots, A-B loops and raw file-descriptor handoff stay unsupported
+    /// and are declared absent so core capability negotiation can gate them.
     pub fn android_v1() -> Self {
         Self {
             api_version: ANDROID_API_VERSION,
@@ -101,7 +103,8 @@ impl ExoPlayerCapabilities {
             supports_fd: false,
             supports_surface: true,
             supports_track_select: true,
-            supports_external_subtitle: false,
+            supports_external_subtitle: true,
+            supports_subtitle_style: true,
             supports_screenshot: false,
             supports_ab_loop: false,
         }
@@ -109,12 +112,12 @@ impl ExoPlayerCapabilities {
 
     /// Project the platform contract onto the shared core capability DTO.
     ///
-    /// Only features exercised by the Android P1 host are advertised: direct
+    /// Only features exercised by the Android host are advertised: direct
     /// network URIs (`http(s)` and SAF `content://` media, which core maps to
-    /// [`BackendFeature::NetworkUriSource`]), local paths, and embedded
-    /// audio/subtitle track selection. File descriptors, volume boost,
-    /// external subtitles, screenshots, A-B loops and every degraded libmpv
-    /// feature family stay absent.
+    /// [`BackendFeature::NetworkUriSource`]), local paths, embedded audio and
+    /// subtitle track selection, external subtitles and basic subtitle styling.
+    /// File descriptors, volume boost, screenshots, A-B loops and every
+    /// degraded libmpv feature family stay absent.
     pub fn shared_playback_capabilities(&self) -> PlaybackCapabilities {
         let mut features = Vec::new();
         if self.supports_fd {
@@ -130,6 +133,9 @@ impl ExoPlayerCapabilities {
         }
         if self.supports_external_subtitle {
             features.push(BackendFeature::ExternalSubtitles);
+        }
+        if self.supports_subtitle_style {
+            features.push(BackendFeature::SubtitleStyle);
         }
         if self.supports_ab_loop {
             features.push(BackendFeature::AbLoop);
@@ -175,6 +181,26 @@ impl Default for ViewportSize {
     }
 }
 
+/// Basic subtitle styling mirrored from core `SubtitleConfig` for the Kotlin
+/// Media3/ExoPlayer host (`SubtitleView` styling fallback).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SubtitleStyleOp {
+    /// Font scale multiplier (`0.5..=2.5`).
+    pub scale: f32,
+    /// Vertical position percentage (`0..=100`, `100` = bottom).
+    pub pos: u8,
+    /// Primary text color (`#RRGGBB` or `#AARRGGBB`).
+    pub color: String,
+    /// Outline thickness (`0.0..=6.0`).
+    pub border_size: f32,
+    /// Outline color (`#RRGGBB` or `#AARRGGBB`).
+    pub border_color: String,
+    /// Background box opacity (`0.0..=0.85`).
+    pub bg_opacity: f32,
+    /// Bold text.
+    pub bold: bool,
+}
+
 /// Command op consumed by the Kotlin Media3/ExoPlayer host.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExoPlayerOp {
@@ -217,6 +243,14 @@ pub enum ExoPlayerOpKind {
     /// or `None` to disable subtitle tracks.
     SetSubtitleTrack {
         track_id: Option<i64>,
+    },
+    /// Attach a sidecar external subtitle file by absolute filesystem path.
+    AddExternalSubtitle {
+        path: String,
+    },
+    /// Apply basic subtitle styling mirrored from core `SubtitleConfig`.
+    UpdateSubtitleStyle {
+        style: SubtitleStyleOp,
     },
 }
 

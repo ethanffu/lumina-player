@@ -14,7 +14,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -28,25 +27,31 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.ethanffu.luminaplayer.playback.LuminaMediaSessionService
+import io.github.ethanffu.luminaplayer.ui.LuminaPlayerTheme
 import io.github.ethanffu.luminaplayer.ui.PlayerScreen
 import io.github.ethanffu.luminaplayer.ui.PlayerViewModel
 
 /**
- * Single-activity Compose host for the Android P1 player.
+ * Single-activity Compose host for the Android player shell.
  *
- * Handles SAF multi-document selection (persistable read permission for
- * content:// URIs, no storage permission), runtime POST_NOTIFICATIONS request
- * on API 33+, starting the basic MediaSessionService when playback becomes
- * active, and immersive fullscreen + landscape/portrait orientation changes.
+ * Handles SAF multi-document media selection and single-document external
+ * subtitle selection (persistable read permission for content:// URIs, no
+ * storage permission), runtime POST_NOTIFICATIONS request on API 33+, starting
+ * the basic MediaSessionService when playback becomes active, immersive
+ * fullscreen + landscape/portrait orientation changes, and applying the
+ * persisted Material3 theme/accent/locale state.
  */
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
-                val viewModel: PlayerViewModel = viewModel()
-                val uiState by viewModel.uiState.collectAsState()
-
+            val viewModel: PlayerViewModel = viewModel()
+            val uiState by viewModel.uiState.collectAsState()
+            LuminaPlayerTheme(
+                themeMode = uiState.themeMode,
+                accent = uiState.accentPalette,
+                locale = uiState.locale,
+            ) {
                 val notificationPermissionLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.RequestPermission()
                 ) { }
@@ -85,6 +90,13 @@ class MainActivity : ComponentActivity() {
                         viewModel.onLocalMediaPicked(uris, pickerEnqueue)
                     }
                 }
+                val subtitlePicker = rememberLauncherForActivityResult(
+                    ActivityResultContracts.OpenDocument()
+                ) { uri: Uri? ->
+                    if (uri != null) {
+                        viewModel.onSubtitleFilePicked(uri)
+                    }
+                }
 
                 Surface(
                     modifier = Modifier.fillMaxSize(),
@@ -120,6 +132,18 @@ class MainActivity : ComponentActivity() {
                         onToggleFullscreen = { viewModel.setFullscreen(!uiState.fullscreen) },
                         onDismissMessage = viewModel::clearMessage,
                         onViewportChanged = viewModel::reportViewport,
+                        onThemeModeChange = viewModel::setThemeMode,
+                        onAccentPaletteChange = viewModel::setAccentPalette,
+                        onLanguagePreferenceChange = viewModel::setLanguagePreference,
+                        onDiscoverSubtitles = { viewModel.refreshSubtitleDiscovery() },
+                        onSelectSubtitleCandidate = viewModel::chooseSubtitleCandidate,
+                        onPickSubtitleFile = {
+                            subtitlePicker.launch(arrayOf("*/*"))
+                        },
+                        onApplySubtitleStylePreset = viewModel::applySubtitleStylePreset,
+                        onUpdateSubtitleStyle = viewModel::updateSubtitleStyle,
+                        onShortcutAction = viewModel::handleShortcutAction,
+                        onSetScreen = viewModel::setScreen,
                     )
                 }
             }

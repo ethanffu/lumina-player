@@ -1,9 +1,14 @@
 package io.github.ethanffu.luminaplayer.ui
 
+import android.graphics.Typeface
+import android.view.View
+import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -32,7 +37,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -40,15 +49,94 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import io.github.ethanffu.luminaplayer.R
+import io.github.ethanffu.luminaplayer.i18n.LanguagePreference
+import io.github.ethanffu.luminaplayer.i18n.LuminaStrings
+import io.github.ethanffu.luminaplayer.i18n.PlatformStringKey
+import io.github.ethanffu.luminaplayer.input.AppScreen
+import io.github.ethanffu.luminaplayer.input.ShortcutAction
+import io.github.ethanffu.luminaplayer.input.ShortcutDispatcher
+import io.github.ethanffu.luminaplayer.input.ShortcutMapping
+import io.github.ethanffu.luminaplayer.input.ShortcutUiState
+import io.github.ethanffu.luminaplayer.capability.AndroidExemptions
 import io.github.ethanffu.luminaplayer.model.BridgeSnapshot
 import io.github.ethanffu.luminaplayer.model.PlaylistState
 import io.github.ethanffu.luminaplayer.model.PlayerTime
 import io.github.ethanffu.luminaplayer.model.TrackInfo
+import io.github.ethanffu.luminaplayer.subtitle.ExternalSubtitleCandidate
+import io.github.ethanffu.luminaplayer.subtitle.SubtitleStyle
+import io.github.ethanffu.luminaplayer.subtitle.SubtitleStylePreset
+import io.github.ethanffu.luminaplayer.theme.AccentPalette
+import io.github.ethanffu.luminaplayer.theme.ThemeMode
+import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
-/** Top-level Compose player screen for the Android P1 playback loop. */
+/**
+ * Root focus/key wrapper for player shortcuts.
+ *
+ * Shortcuts are dispatched only when this root player surface itself is the
+ * active focus target, no dialog is open, and the key is not a focus-navigation
+ * key. When a child button/input/modal is focused, preview handling returns
+ * false so Compose controls keep D-pad/Tab/Space/Enter behavior.
+ */
+@Composable
+internal fun PlayerShortcutRoot(
+    screen: AppScreen,
+    fullscreen: Boolean,
+    dialogOpen: Boolean,
+    onShortcutAction: (ShortcutAction, Double, Double) -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    var rootFocused by remember { mutableStateOf(false) }
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        runCatching { focusRequester.requestFocus() }
+    }
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .focusRequester(focusRequester)
+            .onFocusChanged { state -> rootFocused = state.isFocused }
+            .focusable()
+            .onPreviewKeyEvent { event ->
+                val native = event.nativeKeyEvent
+                if (
+                    native.action != android.view.KeyEvent.ACTION_DOWN ||
+                    dialogOpen ||
+                    !rootFocused
+                ) {
+                    return@onPreviewKeyEvent false
+                }
+                val result = ShortcutDispatcher.dispatch(
+                    state = ShortcutUiState(
+                        screen = screen,
+                        fullscreen = fullscreen,
+                        hasFocus = rootFocused,
+                    ),
+                    keyCode = native.keyCode,
+                    ctrl = native.isCtrlPressed,
+                    alt = native.isAltPressed,
+                    meta = native.isMetaPressed,
+                )
+                if (!result.handled) {
+                    false
+                } else {
+                    result.action?.let { action ->
+                        onShortcutAction(action, result.seekDeltaSeconds, result.volumeDeltaPercent)
+                    }
+                    true
+                }
+            },
+    ) {
+        content()
+    }
+}
+
+/** Top-level Compose player screen for the Android player shell. */
 @Composable
 fun PlayerScreen(
     uiState: PlayerUiState,
@@ -74,13 +162,37 @@ fun PlayerScreen(
     onToggleFullscreen: () -> Unit,
     onDismissMessage: () -> Unit,
     onViewportChanged: (Int, Int) -> Unit,
+    onThemeModeChange: (ThemeMode) -> Unit,
+    onAccentPaletteChange: (AccentPalette) -> Unit,
+    onLanguagePreferenceChange: (LanguagePreference) -> Unit,
+    onDiscoverSubtitles: () -> Unit,
+    onSelectSubtitleCandidate: (ExternalSubtitleCandidate) -> Unit,
+    onPickSubtitleFile: () -> Unit,
+    onApplySubtitleStylePreset: (SubtitleStylePreset) -> Unit,
+    onUpdateSubtitleStyle: ((SubtitleStyle) -> SubtitleStyle) -> Unit,
+    onShortcutAction: (ShortcutAction, Double, Double) -> Unit,
+    onSetScreen: (AppScreen) -> Unit,
 ) {
     var showUrlDialog by rememberSaveable { mutableStateOf(false) }
     var showAudioDialog by rememberSaveable { mutableStateOf(false) }
     var showSubtitleDialog by rememberSaveable { mutableStateOf(false) }
     val snapshot = uiState.snapshot
+    val locale = uiState.locale
+    val dialogOpen = showUrlDialog || showAudioDialog || showSubtitleDialog
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    BackHandler(
+        enabled = !dialogOpen && (uiState.fullscreen || uiState.screen != AppScreen.PLAYER)
+    ) {
+        onShortcutAction(ShortcutAction.BACK_OR_EXIT_FULLSCREEN, 0.0, 0.0)
+    }
+
+    PlayerShortcutRoot(
+        screen = uiState.screen,
+        fullscreen = uiState.fullscreen,
+        dialogOpen = dialogOpen,
+        onShortcutAction = onShortcutAction,
+    ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val viewportWidth = constraints.maxWidth
         val viewportHeight = constraints.maxHeight
         LaunchedEffect(viewportWidth, viewportHeight) {
@@ -121,7 +233,17 @@ fun PlayerScreen(
                 onResumeLastSource = onResumeLastSource,
                 onToggleFullscreen = onToggleFullscreen,
                 onDismissMessage = onDismissMessage,
+                onThemeModeChange = onThemeModeChange,
+                onAccentPaletteChange = onAccentPaletteChange,
+                onLanguagePreferenceChange = onLanguagePreferenceChange,
+                onDiscoverSubtitles = onDiscoverSubtitles,
+                onSelectSubtitleCandidate = onSelectSubtitleCandidate,
+                onPickSubtitleFile = onPickSubtitleFile,
+                onApplySubtitleStylePreset = onApplySubtitleStylePreset,
+                onUpdateSubtitleStyle = onUpdateSubtitleStyle,
+                onSetScreen = onSetScreen,
             )
+        }
         }
     }
 
@@ -184,6 +306,15 @@ private fun NormalContent(
     onResumeLastSource: () -> Unit,
     onToggleFullscreen: () -> Unit,
     onDismissMessage: () -> Unit,
+    onThemeModeChange: (ThemeMode) -> Unit,
+    onAccentPaletteChange: (AccentPalette) -> Unit,
+    onLanguagePreferenceChange: (LanguagePreference) -> Unit,
+    onDiscoverSubtitles: () -> Unit,
+    onSelectSubtitleCandidate: (ExternalSubtitleCandidate) -> Unit,
+    onPickSubtitleFile: () -> Unit,
+    onApplySubtitleStylePreset: (SubtitleStylePreset) -> Unit,
+    onUpdateSubtitleStyle: ((SubtitleStyle) -> SubtitleStyle) -> Unit,
+    onSetScreen: (AppScreen) -> Unit,
 ) {
     val snapshot = uiState.snapshot
     Column(
@@ -203,92 +334,136 @@ private fun NormalContent(
             modifier = Modifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Button(onClick = onOpenMedia) {
-                Text(stringResource(R.string.open_media))
-            }
-            OutlinedButton(onClick = onAddToQueue) {
-                Text(stringResource(R.string.add_to_queue))
-            }
-            OutlinedButton(onClick = onShowUrlDialog) {
-                Text(stringResource(R.string.open_url))
-            }
-            if (!uiState.lastSourceUri.isNullOrBlank()) {
-                OutlinedButton(onClick = onResumeLastSource) {
-                    Text(stringResource(R.string.resume_last_source))
+            for (screen in AppScreen.entries) {
+                val label = luminaString(screen.labelKey)
+                if (uiState.screen == screen) {
+                    Button(onClick = { onSetScreen(screen) }) { Text(label) }
+                } else {
+                    OutlinedButton(onClick = { onSetScreen(screen) }) { Text(label) }
                 }
             }
         }
 
-        PlayerSurface(
-            player = player,
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(16f / 9f),
-        )
+        when (uiState.screen) {
+            AppScreen.PLAYER -> {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(onClick = onOpenMedia) {
+                        Text(stringResource(R.string.open_media))
+                    }
+                    OutlinedButton(onClick = onAddToQueue) {
+                        Text(stringResource(R.string.add_to_queue))
+                    }
+                    OutlinedButton(onClick = onShowUrlDialog) {
+                        Text(stringResource(R.string.open_url))
+                    }
+                    if (!uiState.lastSourceUri.isNullOrBlank()) {
+                        OutlinedButton(onClick = onResumeLastSource) {
+                            Text(stringResource(R.string.resume_last_source))
+                        }
+                    }
+                }
 
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            val titleText = snapshot.title.takeIf { it.isNotBlank() }
-                ?: stringResource(R.string.no_media)
-            Text(
-                text = titleText,
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                text = statusLabel(snapshot.status),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.secondary,
-            )
-        }
-        if (snapshot.buffering) {
-            val bufferingPercent = snapshot.bufferingPercent
-            val bufferingText = if (bufferingPercent != null) {
-                stringResource(R.string.buffering_percent, bufferingPercent)
-            } else {
-                stringResource(R.string.buffering)
+                PlayerSurface(
+                    player = player,
+                    subtitleStyle = uiState.subtitleStyle,
+                    subtitleVisible = snapshot.subtitleVisible,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f),
+                )
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val titleText = snapshot.title.takeIf { it.isNotBlank() }
+                        ?: stringResource(R.string.no_media)
+                    Text(
+                        text = titleText,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = statusLabel(snapshot.status),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                    )
+                }
+                if (snapshot.buffering) {
+                    val bufferingPercent = snapshot.bufferingPercent
+                    val bufferingText = if (bufferingPercent != null) {
+                        stringResource(R.string.buffering_percent, bufferingPercent)
+                    } else {
+                        stringResource(R.string.buffering)
+                    }
+                    Text(text = bufferingText, style = MaterialTheme.typography.bodySmall)
+                }
+
+                TransportControls(
+                    snapshot = snapshot,
+                    fullscreen = false,
+                    onTogglePlayback = onTogglePlayback,
+                    onStop = onStop,
+                    onPrevious = onPrevious,
+                    onNext = onNext,
+                    onSeek = onSeek,
+                    onToggleFullscreen = onToggleFullscreen,
+                )
+
+                VolumeAndSpeedControls(
+                    snapshot = snapshot,
+                    onVolumeChange = onVolumeChange,
+                    onToggleMute = onToggleMute,
+                    onSpeedChange = onSpeedChange,
+                )
+
+                TracksCard(
+                    snapshot = snapshot,
+                    onShowAudioTracks = onShowAudioTracks,
+                    onShowSubtitleTracks = onShowSubtitleTracks,
+                )
+
+                SubtitleDiscoveryCard(
+                    uiState = uiState,
+                    onDiscoverSubtitles = onDiscoverSubtitles,
+                    onSelectSubtitleCandidate = onSelectSubtitleCandidate,
+                    onPickSubtitleFile = onPickSubtitleFile,
+                )
             }
-            Text(text = bufferingText, style = MaterialTheme.typography.bodySmall)
+
+            AppScreen.QUEUE -> {
+                PlaylistCard(
+                    playlist = snapshot.playlist,
+                    onPlayIndex = onPlayIndex,
+                    onRemoveQueueItem = onRemoveQueueItem,
+                    onClearQueue = onClearQueue,
+                    onCycleRepeat = onCycleRepeat,
+                )
+            }
+
+            AppScreen.SETTINGS -> {
+                ThemeLocaleCard(
+                    uiState = uiState,
+                    onThemeModeChange = onThemeModeChange,
+                    onAccentPaletteChange = onAccentPaletteChange,
+                    onLanguagePreferenceChange = onLanguagePreferenceChange,
+                )
+                SubtitleAppearanceCard(
+                    style = uiState.subtitleStyle,
+                    onApplyPreset = onApplySubtitleStylePreset,
+                    onUpdateStyle = onUpdateSubtitleStyle,
+                )
+                ShortcutsCard(uiState = uiState)
+                ExemptionsCard(uiState = uiState)
+                Text(
+                    text = stringResource(R.string.settings_saved_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
-
-        TransportControls(
-            snapshot = snapshot,
-            fullscreen = false,
-            onTogglePlayback = onTogglePlayback,
-            onStop = onStop,
-            onPrevious = onPrevious,
-            onNext = onNext,
-            onSeek = onSeek,
-            onToggleFullscreen = onToggleFullscreen,
-        )
-
-        VolumeAndSpeedControls(
-            snapshot = snapshot,
-            onVolumeChange = onVolumeChange,
-            onToggleMute = onToggleMute,
-            onSpeedChange = onSpeedChange,
-        )
-
-        TracksCard(
-            snapshot = snapshot,
-            onShowAudioTracks = onShowAudioTracks,
-            onShowSubtitleTracks = onShowSubtitleTracks,
-        )
-
-        PlaylistCard(
-            playlist = snapshot.playlist,
-            onPlayIndex = onPlayIndex,
-            onRemoveQueueItem = onRemoveQueueItem,
-            onClearQueue = onClearQueue,
-            onCycleRepeat = onCycleRepeat,
-        )
-
-        Text(
-            text = stringResource(R.string.settings_saved_note),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 }
 
@@ -334,6 +509,8 @@ private fun FullscreenContent(
         }
         PlayerSurface(
             player = player,
+            subtitleStyle = uiState.subtitleStyle,
+            subtitleVisible = snapshot.subtitleVisible,
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
@@ -357,7 +534,12 @@ private fun FullscreenContent(
 
 @OptIn(UnstableApi::class)
 @Composable
-private fun PlayerSurface(player: Player, modifier: Modifier = Modifier) {
+private fun PlayerSurface(
+    player: Player,
+    subtitleStyle: SubtitleStyle,
+    subtitleVisible: Boolean,
+    modifier: Modifier = Modifier,
+) {
     AndroidView(
         modifier = modifier.background(Color.Black),
         factory = { context ->
@@ -365,11 +547,48 @@ private fun PlayerSurface(player: Player, modifier: Modifier = Modifier) {
                 useController = false
                 resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                 this.player = player
+                applySubtitleStyle(this, subtitleStyle, subtitleVisible)
             }
         },
         update = { view ->
             view.player = player
+            applySubtitleStyle(view, subtitleStyle, subtitleVisible)
         },
+    )
+}
+
+@OptIn(UnstableApi::class)
+private fun applySubtitleStyle(view: PlayerView, style: SubtitleStyle, visible: Boolean) {
+    val subtitleView = view.subtitleView ?: return
+    val normalized = style.normalized()
+    subtitleView.visibility = if (visible) View.VISIBLE else View.INVISIBLE
+    subtitleView.setApplyEmbeddedStyles(false)
+    subtitleView.setApplyEmbeddedFontSizes(false)
+    subtitleView.setFractionalTextSize((normalized.fontScalePercent / 100.0).toFloat(), false)
+    subtitleView.setBottomPaddingFraction(
+        (normalized.verticalMarginPercent / 100.0).toFloat().coerceIn(0f, 0.5f)
+    )
+    val textColor = (0xFF000000.toInt()) or normalized.textColorRgb
+    val bgAlpha = (normalized.backgroundOpacityPercent.coerceIn(0.0, 100.0) / 100.0 * 255.0)
+        .roundToInt()
+        .coerceIn(0, 255)
+    val backgroundColor = (bgAlpha shl 24)
+    val outlineColor = (0xFF000000.toInt()) or normalized.outlineColorRgb
+    val edgeType = if (normalized.outlineEnabled) {
+        CaptionStyleCompat.EDGE_TYPE_OUTLINE
+    } else {
+        CaptionStyleCompat.EDGE_TYPE_NONE
+    }
+    val typeface = if (normalized.bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+    subtitleView.setStyle(
+        CaptionStyleCompat(
+            textColor,
+            backgroundColor,
+            0,
+            edgeType,
+            outlineColor,
+            typeface,
+        )
     )
 }
 
@@ -652,6 +871,393 @@ private fun TracksCard(
 }
 
 @Composable
+private fun SubtitleDiscoveryCard(
+    uiState: PlayerUiState,
+    onDiscoverSubtitles: () -> Unit,
+    onSelectSubtitleCandidate: (ExternalSubtitleCandidate) -> Unit,
+    onPickSubtitleFile: () -> Unit,
+) {
+    val discovery = uiState.subtitleDiscovery
+    val locale = uiState.locale
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = luminaString("P2SubtitleDiscovery"),
+                style = MaterialTheme.typography.titleMedium,
+            )
+            Text(
+                text = luminaString("P2SubtitleDiscoveryHint"),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onDiscoverSubtitles,
+                    enabled = uiState.snapshot.hasMedia,
+                ) {
+                    Text(luminaString("P2SubtitleDiscovery"))
+                }
+                Button(onClick = onPickSubtitleFile) {
+                    Text(luminaString("LoadExternalSubtitle"))
+                }
+            }
+            if (!uiState.snapshot.hasMedia) {
+                Text(
+                    text = luminaString("OpenMediaBeforeSubtitles"),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            uiState.subtitleNotice?.let { notice ->
+                Text(
+                    text = LuminaStrings.platform(notice, locale),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            uiState.activeExternalSubtitleLabel?.let { label ->
+                Text(
+                    text = LuminaStrings.format("OsdSubtitleLoaded", locale, label),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            if (discovery.status.name == "NOT_FOUND" && uiState.subtitleNotice == null) {
+                Text(
+                    text = luminaString("P2SubtitlesNotFound"),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            for (candidate in discovery.candidates) {
+                val selected = candidate.displayName == uiState.activeExternalSubtitleLabel
+                val label = buildString {
+                    append(candidate.displayName)
+                    if (candidate.language.isNotBlank()) append(" · ${candidate.language}")
+                    append(" · ${candidate.format.wireId}")
+                }
+                if (selected) {
+                    Button(
+                        onClick = { onSelectSubtitleCandidate(candidate) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = { onSelectSubtitleCandidate(candidate) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThemeLocaleCard(
+    uiState: PlayerUiState,
+    onThemeModeChange: (ThemeMode) -> Unit,
+    onAccentPaletteChange: (AccentPalette) -> Unit,
+    onLanguagePreferenceChange: (LanguagePreference) -> Unit,
+) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = luminaString("P2ThemeLocale"),
+                style = MaterialTheme.typography.titleMedium,
+            )
+            Text(
+                text = luminaString("P2ThemeLocaleHint"),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Text(
+                text = luminaString("SettingsThemeMode"),
+                style = MaterialTheme.typography.labelLarge,
+            )
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (mode in ThemeMode.entries) {
+                    val selected = uiState.themeMode == mode
+                    val label = luminaString(mode.labelKey)
+                    if (selected) {
+                        Button(onClick = { onThemeModeChange(mode) }) { Text(label) }
+                    } else {
+                        OutlinedButton(onClick = { onThemeModeChange(mode) }) { Text(label) }
+                    }
+                }
+            }
+            Text(
+                text = luminaString("SettingsAccent"),
+                style = MaterialTheme.typography.labelLarge,
+            )
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (accent in AccentPalette.entries) {
+                    val selected = uiState.accentPalette == accent
+                    val label = buildString {
+                        append("● ")
+                        append(luminaString(accent.labelKey))
+                    }
+                    if (selected) {
+                        Button(onClick = { onAccentPaletteChange(accent) }) { Text(label) }
+                    } else {
+                        OutlinedButton(onClick = { onAccentPaletteChange(accent) }) { Text(label) }
+                    }
+                }
+            }
+            Text(
+                text = luminaString("SettingsLanguage"),
+                style = MaterialTheme.typography.labelLarge,
+            )
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (preference in LanguagePreference.entries) {
+                    val selected = uiState.languagePreference == preference
+                    val label = luminaString(preference.labelKey)
+                    if (selected) {
+                        Button(onClick = { onLanguagePreferenceChange(preference) }) { Text(label) }
+                    } else {
+                        OutlinedButton(onClick = { onLanguagePreferenceChange(preference) }) { Text(label) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SubtitleAppearanceCard(
+    style: SubtitleStyle,
+    onApplyPreset: (SubtitleStylePreset) -> Unit,
+    onUpdateStyle: ((SubtitleStyle) -> SubtitleStyle) -> Unit,
+) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = luminaString("P2SubtitleStyling"),
+                style = MaterialTheme.typography.titleMedium,
+            )
+            Text(
+                text = luminaString("P2SubtitleStylingHint"),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (preset in SubtitleStylePreset.entries) {
+                    OutlinedButton(onClick = { onApplyPreset(preset) }) {
+                        Text(luminaString(preset.labelKey))
+                    }
+                }
+            }
+            Text(
+                text = "${luminaString("SettingsSubtitleScale")} ${style.fontScalePercent.roundToInt()}%",
+                style = MaterialTheme.typography.labelLarge,
+            )
+            Slider(
+                value = style.fontScalePercent.toFloat().coerceIn(50f, 300f),
+                onValueChange = { value ->
+                    onUpdateStyle { it.copy(fontScalePercent = value.toDouble()) }
+                },
+                valueRange = 50f..300f,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                text = "${luminaString("SettingsSubtitlePosition")} ${style.verticalMarginPercent.roundToInt()}%",
+                style = MaterialTheme.typography.labelLarge,
+            )
+            Slider(
+                value = style.verticalMarginPercent.toFloat().coerceIn(0f, 50f),
+                onValueChange = { value ->
+                    onUpdateStyle { it.copy(verticalMarginPercent = value.toDouble()) }
+                },
+                valueRange = 0f..50f,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                text = luminaString("SettingsSubtitleColor"),
+                style = MaterialTheme.typography.labelLarge,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (color in SUBTITLE_TEXT_COLORS) {
+                    val selected = style.textColorRgb == color
+                    val label = String.format(Locale.US, "#%06X", color)
+                    if (selected) {
+                        Button(onClick = { onUpdateStyle { it.copy(textColorRgb = color) } }) {
+                            Text(label)
+                        }
+                    } else {
+                        OutlinedButton(onClick = { onUpdateStyle { it.copy(textColorRgb = color) } }) {
+                            Text(label)
+                        }
+                    }
+                }
+            }
+            Text(
+                text = "${luminaString("SettingsSubtitleBgOpacity")} ${style.backgroundOpacityPercent.roundToInt()}%",
+                style = MaterialTheme.typography.labelLarge,
+            )
+            Slider(
+                value = style.backgroundOpacityPercent.toFloat().coerceIn(0f, 100f),
+                onValueChange = { value ->
+                    onUpdateStyle { it.copy(backgroundOpacityPercent = value.toDouble()) }
+                },
+                valueRange = 0f..100f,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { onUpdateStyle { it.copy(outlineEnabled = !it.outlineEnabled) } }) {
+                    Text(
+                        "${luminaString("SettingsSubtitleBorderSize")}: " +
+                            luminaString(if (style.outlineEnabled) "On" else "Off")
+                    )
+                }
+                OutlinedButton(onClick = { onUpdateStyle { it.copy(bold = !it.bold) } }) {
+                    Text(
+                        "${luminaString("SettingsSubtitleBold")}: " +
+                            luminaString(if (style.bold) "On" else "Off")
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShortcutsCard(uiState: PlayerUiState) {
+    val locale = uiState.locale
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = luminaString("P2KeyboardShortcuts"),
+                style = MaterialTheme.typography.titleMedium,
+            )
+            Text(
+                text = luminaString("P2ShortcutsHint"),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Text(
+                text = LuminaStrings.platform(PlatformStringKey.SHORTCUTS_HELP, locale),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            for (entry in ShortcutMapping.helpEntries()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = luminaString(entry.action.labelKey),
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = entry.keys.joinToString(" / ") { key -> ShortcutMapping.keyLabel(key) },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExemptionsCard(uiState: PlayerUiState) {
+    val capabilities = uiState.capabilities
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = luminaString("CapabilitySettingsUnavailableHint"),
+                style = MaterialTheme.typography.titleMedium,
+            )
+            Text(
+                text = luminaString("ExemptExplanationHint"),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            for (id in AndroidExemptions.orderedIds) {
+                val exemption = capabilities.exemption(id)
+                val copy = capabilities.exemptionCopy(id)
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = luminaString(copy.titleKey),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                    OutlinedButton(
+                        onClick = {},
+                        enabled = false,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(luminaString("ExemptActionUnavailable"))
+                    }
+                    Text(
+                        text = luminaString(copy.unavailableKey),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    Text(
+                        text = luminaString(copy.hintKey),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(
+                        text = luminaString("ExemptDisabledNote") + " (" + exemption.reasonKey + ")",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            val unsupported = capabilities.unsupportedDecisions()
+            if (unsupported.isNotEmpty()) {
+                Text(
+                    text = luminaString("CapabilityBackendUnsupported"),
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                for (decision in unsupported) {
+                    OutlinedButton(
+                        onClick = {},
+                        enabled = false,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = decision.group + " — " + luminaString(
+                                "CapabilityBackendUnsupported"
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun PlaylistCard(
     playlist: PlaylistState,
     onPlayIndex: (Int) -> Unit,
@@ -885,3 +1491,4 @@ private fun repeatLabel(repeat: String): String = when (repeat) {
 }
 
 private val SPEED_PRESETS = listOf(0.5, 0.75, 1.0, 1.25, 1.5, 2.0)
+private val SUBTITLE_TEXT_COLORS = listOf(0xFFFFFF, 0xFFFF00, 0x00FFFF, 0x00FF00)

@@ -146,6 +146,12 @@ fn bridge_action_json_shapes_and_error_prefixes() {
             BridgeAction::SetSubtitleTrack { track_id: None },
         ),
         (
+            r#"{"action":"add_external_subtitle","path":"/sandbox/movie.en.srt"}"#,
+            BridgeAction::AddExternalSubtitle {
+                path: "/sandbox/movie.en.srt".to_string(),
+            },
+        ),
+        (
             r#"{"action":"resize_viewport","width":1280,"height":720}"#,
             BridgeAction::ResizeViewport {
                 width: 1280,
@@ -360,11 +366,30 @@ fn execute_action_and_snapshot_projection_cover_core_state() {
             "network_uri_source",
             "local_path_source",
             "audio_track_selection",
-            "subtitle_track_selection"
+            "subtitle_track_selection",
+            "external_subtitles",
+            "subtitle_style"
         ])
     );
     assert_eq!(value["capabilities"]["volume_max"], 100.0);
     assert_eq!(value["capabilities"]["revision"], 0);
+    assert!(
+        value["parityCapabilities"]["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|feature| feature == "subtitle_basic_styling")
+    );
+    assert_eq!(value["p2Capabilities"]["themesLocale"], false);
+    assert_eq!(value["p2Capabilities"]["mediaSession"], false);
+    assert_eq!(
+        value["exemptions"]["glslShadersMpvFilters"]["supported"],
+        false
+    );
+    assert_eq!(
+        value["exemptions"]["ffmpegCliDependentFeatures"]["reasonKey"],
+        "mobile.exempt.ffmpeg_cli_dependent_features"
+    );
     assert_eq!(value["playlist"]["cursor"], 0);
     assert_eq!(value["playlist"]["repeat"], "off");
     assert_eq!(

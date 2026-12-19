@@ -16,9 +16,12 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import io.github.ethanffu.luminaplayer.bridge.BridgeCodec
+import io.github.ethanffu.luminaplayer.model.CoreSubtitleStyleOp
 import io.github.ethanffu.luminaplayer.model.HostOp
 import io.github.ethanffu.luminaplayer.model.MediaSourceInfo
 import io.github.ethanffu.luminaplayer.model.TrackInfo
+import io.github.ethanffu.luminaplayer.subtitle.SubtitleFormat
+import io.github.ethanffu.luminaplayer.subtitle.SubtitleStyle
 import java.io.File
 import java.util.Locale
 
@@ -53,6 +56,20 @@ class Media3Host private constructor(context: Context) {
     /** Callback invoked on the main thread with host-event JSON for Rust. */
     @Volatile
     var onHostEvent: ((String) -> Unit)? = null
+
+    /** Callback invoked on the main thread when core forwards a subtitle style op. */
+    @Volatile
+    var onSubtitleStyleApplied: ((SubtitleStyle) -> Unit)? = null
+
+    private data class ExternalSubtitleMetadata(
+        val displayName: String,
+        val localPath: String?,
+    )
+
+    private var currentMediaUri: Uri? = null
+    private val externalSubtitles = mutableListOf<MediaItem.SubtitleConfiguration>()
+    private val externalSubtitleMetadata = mutableMapOf<String, ExternalSubtitleMetadata>()
+    private var pendingExternalSelectionId: String? = null
 
     private var currentGeneration: Long = 0L
     private var preparedEmitted: Boolean = false
@@ -102,7 +119,11 @@ class Media3Host private constructor(context: Context) {
             }
 
             override fun onTracksChanged(tracks: Tracks) {
-                if (released || !preparedEmitted || currentGeneration <= 0L) return
+                if (released) return
+                if (currentGeneration > 0L) {
+                    applyPendingExternalSelection(tracks)
+                }
+                if (!preparedEmitted || currentGeneration <= 0L) return
                 emitTracks(tracks)
             }
 
@@ -119,6 +140,44 @@ class Media3Host private constructor(context: Context) {
             }
         })
         mainHandler.postDelayed(positionTicker, POSITION_INTERVAL_MS)
+    }
+
+    /**
+     * Attach an external subtitle track (local file or SAF content URI) through
+     * Media3 [MediaItem.SubtitleConfiguration]. Rebuilds the current MediaItem
+     * preserving position/play state so ExoPlayer keeps reporting the track in
+     * tracks with `lumina-ext:` ids marked external.
+     */
+    fun setExternalSubtitle(
+        uri: Uri,
+        id: String,
+        label: String,
+        language: String = "",
+        mimeType: String = "text/plain",
+    ) {
+        if (released) return
+        mainHandler.post {
+            if (released) return@post
+            try {
+                applyExternalSubtitle(uri, id, label, language, mimeType)
+            } catch (error: Throwable) {
+                val detail = error.message?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: error.javaClass.simpleName
+                emitEvent(BridgeCodec.hostWarning(currentGeneration, androidPrefix(detail)))
+            }
+        }
+    }
+
+    /** Drop all shell-managed external subtitle configurations. */
+    fun clearExternalSubtitles() {
+        if (released) return
+        mainHandler.post {
+            if (released || externalSubtitles.isEmpty()) return@post
+            externalSubtitles.clear()
+            externalSubtitleMetadata.clear()
+            pendingExternalSelectionId = null
+            rebuildMediaItemPreservingState()
+        }
     }
 
     /** Queue ops received from Rust; execution is serialized on the main thread. */
@@ -138,8 +197,10 @@ class Media3Host private constructor(context: Context) {
         if (!preparedEmitted) {
             maybeEmitPrepared()
         }
+        val tracks = player.currentTracks
+        applyPendingExternalSelection(tracks)
         if (preparedEmitted) {
-            emitTracks(player.currentTracks)
+            emitTracks(tracks)
         }
         if (!completedEmitted) {
             if (player.playWhenReady) {
@@ -216,14 +277,21 @@ class Media3Host private constructor(context: Context) {
             for (trackIndex in 0 until group.length) {
                 val format = group.getTrackFormat(trackIndex)
                 val id = 1L + groupIndex.toLong() * 1000L + trackIndex.toLong()
+                val metadata = format.id?.let { externalSubtitleMetadata[it] }
+                val external = ExternalSubtitleSelection.isExternalId(format.id) || metadata != null
                 val info = TrackInfo(
                     id = id,
                     trackType = trackType,
-                    title = format.label?.trim()?.takeIf { it.isNotEmpty() },
+                    title = format.label?.trim()?.takeIf { it.isNotEmpty() } ?: metadata?.displayName,
                     lang = format.language?.trim()?.takeIf { it.isNotEmpty() },
                     codec = (format.sampleMimeType ?: format.codecs)?.trim()?.takeIf { it.isNotEmpty() },
                     selected = group.isTrackSelected(trackIndex),
-                    external = false,
+                    external = external,
+                    // Core selected_external_subtitle_path requires a local filesystem
+                    // path. Local file:// attachments provide one; SAF content://
+                    // subtitles have no PathBuf representation and stay null (documented
+                    // gap; core-side binding is not claimed for SAF).
+                    externalFilename = if (external) metadata?.localPath else null,
                     default = (format.selectionFlags and C.SELECTION_FLAG_DEFAULT) != 0,
                 )
                 if (trackType == "audio") {
@@ -356,6 +424,27 @@ class Media3Host private constructor(context: Context) {
             }
             "set_audio_track" -> selectTrack(op.trackId, audio = true)
             "set_subtitle_track" -> selectTrack(op.trackId, audio = false)
+            "add_external_subtitle" -> {
+                val path = op.path?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: throw IllegalArgumentException("android: add_external_subtitle op is missing path")
+                val file = File(path)
+                if (!file.isFile) {
+                    throw IllegalArgumentException("android: external subtitle file not found: ${file.name}")
+                }
+                val format = SubtitleFormat.fromExtension(file.name)
+                applyExternalSubtitle(
+                    uri = Uri.fromFile(file),
+                    id = "${EXTERNAL_SUBTITLE_ID_PREFIX}${file.name}:${externalSubtitles.size}",
+                    label = file.name,
+                    language = "",
+                    mimeType = format?.mimeType ?: "text/plain",
+                )
+            }
+            "update_subtitle_style" -> {
+                val style = op.subtitleStyle
+                    ?: throw IllegalArgumentException("android: update_subtitle_style op is missing style")
+                onSubtitleStyleApplied?.invoke(coreStyleToUiStyle(style))
+            }
             else -> throw IllegalArgumentException("android: unsupported ExoPlayer op: ${op.op}")
         }
     }
@@ -376,17 +465,153 @@ class Media3Host private constructor(context: Context) {
         lastReportedState = null
         lastBuffering = null
         currentTitle = title
+        currentMediaUri = uri
+        externalSubtitles.clear()
+        externalSubtitleMetadata.clear()
+        pendingExternalSelectionId = null
 
-        val builder = MediaItem.Builder().setUri(uri)
-        if (title.isNotBlank()) {
-            builder.setMediaMetadata(MediaMetadata.Builder().setTitle(title).build())
-        }
-        val mediaItem = builder.build()
+        val mediaItem = buildMediaItem()
         player.setMediaItem(mediaItem, startPositionMs)
         player.playWhenReady = true
         applyVolume()
         player.setPlaybackSpeed(currentSpeed.toFloat())
         player.prepare()
+    }
+
+    private fun buildMediaItem(): MediaItem {
+        val uri = currentMediaUri ?: throw IllegalStateException("android: load op is missing source")
+        val builder = MediaItem.Builder().setUri(uri)
+        if (currentTitle.isNotBlank()) {
+            builder.setMediaMetadata(MediaMetadata.Builder().setTitle(currentTitle).build())
+        }
+        if (externalSubtitles.isNotEmpty()) {
+            builder.setSubtitleConfigurations(externalSubtitles.toList())
+        }
+        return builder.build()
+    }
+
+    private fun applyExternalSubtitle(
+        uri: Uri,
+        id: String,
+        label: String,
+        language: String,
+        mimeType: String,
+    ) {
+        if (currentMediaUri == null) {
+            throw IllegalStateException("android: open media before loading external subtitles")
+        }
+        val normalizedUri = if (uri.scheme?.lowercase(Locale.US) == "file") {
+            val path = uri.path ?: throw IllegalArgumentException("android: invalid file subtitle URI")
+            Uri.fromFile(File(path))
+        } else {
+            uri
+        }
+        val localPath = if (normalizedUri.scheme?.lowercase(Locale.US) == "file") {
+            normalizedUri.path?.takeIf { it.isNotBlank() }?.let { File(it).absolutePath }
+        } else {
+            null
+        }
+        val configuration = buildExternalSubtitleConfiguration(
+            uri = normalizedUri,
+            id = id,
+            label = label,
+            language = language,
+            mimeType = mimeType,
+        )
+        externalSubtitles.removeAll { it.id == id || it.label == label }
+        externalSubtitleMetadata.keys
+            .filter { key -> key != id && externalSubtitleMetadata[key]?.displayName == label }
+            .forEach { key -> externalSubtitleMetadata.remove(key) }
+        externalSubtitles.add(configuration)
+        externalSubtitleMetadata[id] = ExternalSubtitleMetadata(displayName = label, localPath = localPath)
+        pendingExternalSelectionId = id
+        rebuildMediaItemPreservingState()
+    }
+
+    private fun rebuildMediaItemPreservingState() {
+        if (released || currentMediaUri == null) return
+        val position = player.currentPosition.coerceAtLeast(0L)
+        val playWhenReady = player.playWhenReady
+        val mediaItem = buildMediaItem()
+        player.setMediaItem(mediaItem, position)
+        player.playWhenReady = playWhenReady
+        player.prepare()
+    }
+
+    /**
+     * Apply the pending external subtitle selection once Media3 exposes the
+     * attached text group. Clears embedded text overrides and disables the
+     * track-type disable flag, overriding selection directly to the external
+     * track instead of disabling text tracks globally.
+     */
+    private fun applyPendingExternalSelection(tracks: Tracks) {
+        val externalId = pendingExternalSelectionId ?: return
+        val groups = tracks.groups
+        val descriptors = ArrayList<ExternalSubtitleSelection.TextGroup>(groups.size)
+        for (groupIndex in 0 until groups.size) {
+            val group = groups[groupIndex]
+            if (group.type == C.TRACK_TYPE_TEXT) {
+                descriptors.add(
+                    ExternalSubtitleSelection.TextGroup(
+                        (0 until group.length).map { trackIndex ->
+                            group.getTrackFormat(trackIndex).id
+                        }
+                    )
+                )
+            } else {
+                descriptors.add(ExternalSubtitleSelection.TextGroup(emptyList()))
+            }
+        }
+        val target = ExternalSubtitleSelection.findExternalTarget(descriptors, externalId) ?: return
+        val group = groups[target.groupIndex]
+        if (target.trackIndex !in 0 until group.length) return
+        pendingExternalSelectionId = null
+        val parameters = player.trackSelectionParameters.buildUpon()
+        parameters.clearOverridesOfType(C.TRACK_TYPE_TEXT)
+        parameters.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+        parameters.addOverride(TrackSelectionOverride(group.mediaTrackGroup, target.trackIndex))
+        player.trackSelectionParameters = parameters.build()
+    }
+
+    internal fun externalFilenameForIdForTest(id: String?): String? =
+        id?.let { externalSubtitleMetadata[it]?.localPath }
+
+    internal fun pendingExternalSelectionIdForTest(): String? = pendingExternalSelectionId
+
+    internal fun setSourceForTest(uri: Uri) {
+        currentMediaUri = uri
+        currentTitle = uri.lastPathSegment ?: "test"
+    }
+
+    internal fun applyExternalSelectionForTest(tracks: Tracks) {
+        applyPendingExternalSelection(tracks)
+    }
+
+    private fun coreStyleToUiStyle(style: CoreSubtitleStyleOp): SubtitleStyle {
+        val scale = style.scale.takeIf { it.isFinite() }?.coerceIn(0.5, 2.5) ?: 1.0
+        val margin = ((100.0 - style.pos.coerceIn(0, 100)) / 2.0).coerceIn(0.0, 50.0)
+        return SubtitleStyle(
+            fontScalePercent = scale * 100.0,
+            verticalMarginPercent = margin,
+            textColorRgb = rgbFromHex(style.color, 0xFFFFFF),
+            outlineEnabled = style.borderSize > 0.0,
+            outlineColorRgb = rgbFromHex(style.borderColor, 0x000000),
+            backgroundOpacityPercent = style.bgOpacity.coerceIn(0.0, 0.85) * 100.0,
+            bold = style.bold,
+        ).normalized()
+    }
+
+    private fun rgbFromHex(raw: String, fallback: Int): Int {
+        val cleaned = raw.trim().removePrefix("#")
+        return try {
+            when (cleaned.length) {
+                6 -> cleaned.toInt(16) and 0xFFFFFF
+                8 -> cleaned.substring(2).toInt(16) and 0xFFFFFF
+                else -> fallback
+            }
+        } catch (_: NumberFormatException) {
+            fallback
+        }
     }
 
     private fun resolveSourceUri(source: MediaSourceInfo): Uri {
@@ -415,6 +640,10 @@ class Media3Host private constructor(context: Context) {
 
     private fun selectTrack(trackId: Long?, audio: Boolean) {
         val trackType = if (audio) C.TRACK_TYPE_AUDIO else C.TRACK_TYPE_TEXT
+        if (!audio) {
+            // Explicit user selection/off overrides any pending auto-selection.
+            pendingExternalSelectionId = null
+        }
         val parameters = player.trackSelectionParameters.buildUpon()
         parameters.clearOverridesOfType(trackType)
         if (audio) {
@@ -466,7 +695,26 @@ class Media3Host private constructor(context: Context) {
 
     companion object {
         private const val POSITION_INTERVAL_MS = 250L
+        private const val EXTERNAL_SUBTITLE_ID_PREFIX = ExternalSubtitleSelection.ID_PREFIX
         private val SUPPORTED_URI_SCHEMES = setOf("content", "file", "http", "https")
+
+        internal fun buildExternalSubtitleConfiguration(
+            uri: Uri,
+            id: String,
+            label: String,
+            language: String,
+            mimeType: String,
+        ): MediaItem.SubtitleConfiguration = MediaItem.SubtitleConfiguration.Builder(uri)
+            .setMimeType(mimeType)
+            .setLanguage(language.takeIf { it.isNotBlank() })
+            .setLabel(label.takeIf { it.isNotBlank() })
+            .setId(id)
+            .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+            .setRoleFlags(0)
+            .build()
+
+        internal fun createForTest(context: Context): Media3Host =
+            Media3Host(context.applicationContext)
 
         @Volatile
         private var instance: Media3Host? = null

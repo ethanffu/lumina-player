@@ -375,6 +375,52 @@ fn exoplayer_op_json_shapes_and_round_trips() {
             },
             json!({"seq": 13, "generation": 2, "op": "set_subtitle_track", "track_id": null}),
         ),
+        (
+            ExoPlayerOp {
+                seq: 14,
+                generation: 2,
+                op: ExoPlayerOpKind::AddExternalSubtitle {
+                    path: "/sandbox/movie.en.srt".to_string(),
+                },
+            },
+            json!({
+                "seq": 14,
+                "generation": 2,
+                "op": "add_external_subtitle",
+                "path": "/sandbox/movie.en.srt"
+            }),
+        ),
+        (
+            ExoPlayerOp {
+                seq: 15,
+                generation: 2,
+                op: ExoPlayerOpKind::UpdateSubtitleStyle {
+                    style: lumina_backend_android::SubtitleStyleOp {
+                        scale: 1.25,
+                        pos: 90,
+                        color: "#FFFFFF".to_string(),
+                        border_size: 2.5,
+                        border_color: "#CC000000".to_string(),
+                        bg_opacity: 0.5,
+                        bold: true,
+                    },
+                },
+            },
+            json!({
+                "seq": 15,
+                "generation": 2,
+                "op": "update_subtitle_style",
+                "style": {
+                    "scale": 1.25,
+                    "pos": 90,
+                    "color": "#FFFFFF",
+                    "border_size": 2.5,
+                    "border_color": "#CC000000",
+                    "bg_opacity": 0.5,
+                    "bold": true
+                }
+            }),
+        ),
     ];
     for (op, expected) in cases {
         let value = serde_json::to_value(&op).unwrap();
