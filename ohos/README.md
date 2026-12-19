@@ -43,9 +43,13 @@ JSON-over-NAPI contract.
   label/control translations live in `common/ThemeTokens.ets` and
   `common/Localization.ets`: Prism catalog stable ids are used wherever the
   shared catalog has them, and OHOS-only additions are explicitly `ohos.*`
-  namespaced pending Prism catalog additions via Helm. P1 resource strings keep
-  the OHOS system resource selection. App identity strings stay in
-  `AppScope/resources/base/element/string.json`.
+  namespaced pending Prism catalog additions via Helm. All P1 and P2 shell UI
+  strings are resolved through `common/Localization.ets` so they follow the
+  in-app language (`system` resolves through `locale_probe`); P1 entries use
+  shared Prism catalog ids where an exact match exists and mirrored
+  `ohos.p1.*` local keys otherwise. OS resources remain for module metadata,
+  app identity strings (`AppScope/resources/base/element/string.json`) and
+  P1/P2 colors.
 - App identity (`AppScope/app.json5`): bundle name `io.github.ethanffu.luminaplayer`,
   label `Lumina Player`, version name `0.1.0`, version code `1`. Placeholder icons
   `AppScope/resources/base/media/app_icon.png` and
@@ -81,7 +85,7 @@ ohos/
         zh_CN/element/string.json          # OHOS-only Simplified Chinese UI strings
       ets/
         common/PlayerSettings.ets          # Preferences wrapper (volume/muted/speed/repeat/last URL), failure-tolerant
-        common/Localization.ets            # P2 Prism i18n ids + ohos.* local keys (English + 简体中文)
+        common/Localization.ets            # P1/P2 Prism i18n ids + ohos.* local keys (English + 简体中文)
         common/ThemeTokens.ets             # P2 Prism accent/surface token values
         entryability/EntryAbility.ets      # dirs + bridge.init, main window size listener, lifecycle hooks, bridge.shutdown
         pages/Index.ets                    # Adaptive GridRow/GridCol P1/P2 player UI, URL/local open, queue, tracks, subtitles, theme/locale, shortcuts, exemptions, W-A2 content browser
@@ -192,12 +196,13 @@ artifact location (directory ignored by git).
   flow through `EntryAbility`'s `windowSizeChange` listener and `onAreaChange` to
   `resize_viewport`; `XComponent` surface callbacks re-bind `surfaceId` and report
   `set_surface` to the bridge.
-- P1 colors/strings come from OHOS resources (base/dark/`zh_CN`) under OS
-  appearance/locale selection; P2 theme accents use exact Prism token ARGB
-  values, P2 labels/controls use Prism catalog stable ids where available (with
-  documented `ohos.*` local additions), and in-app appearance/locale overrides
-  persist through the bridge. The shared `lumina-ui` catalog/token assets remain
-  Prism-owned.
+- P1/P2 UI strings are resolved through `common/Localization.ets` so they
+  follow the in-app language (with `system` resolved via `locale_probe`); P1
+  colors still come from OHOS resources (base/dark/`zh_CN`) under OS appearance
+  selection, P2 theme accents use exact Prism token ARGB values, labels/controls
+  use Prism catalog stable ids where available (with documented `ohos.*` local
+  additions), and in-app appearance/locale overrides persist through the
+  bridge. The shared `lumina-ui` catalog/token assets remain Prism-owned.
 
 ### Settings persistence
 
@@ -233,9 +238,13 @@ artifact location (directory ignored by git).
   consistently by bridge validation, backend registration and the picker).
   Network URIs and file descriptors have no scannable directory and return an
   empty candidate list instead of failing. The shell auto-discovers sidecars
-  after local `open_source`/`open_url` and auto-loads the first candidate only
-  when the persisted shared `SubtitleConfig::auto_load` (projected additively as
-  `snapshot().subtitle_auto_load`) is true; no P2 UI toggle for `auto_load` yet.
+  after local `open_source`/`open_url` and auto-loads the first candidate when
+  the persisted shared `SubtitleConfig::auto_load` (projected additively as
+  `snapshot().subtitle_auto_load`) is true. The subtitle panel now exposes an
+  auto-load toggle backed by `set_subtitle_auto_load {auto_load}` (shared
+  `SubtitleConfig::auto_load` persisted via `config.toml`), gated on the
+  `subtitleDiscoverySupported` capability and disabled with the section's
+  unavailable explanation when discovery is unsupported.
   The picker copies explicit subtitle files into `<filesDir>/subtitles/` and
   loads them by path (files copied by the document picker into `media/` lose
   sidecar adjacency); unsupported picker extensions show a dedicated localized
@@ -392,12 +401,19 @@ artifact location (directory ignored by git).
   (`GlobalSearchQueue`/`GlobalSearchLibrary`/`GlobalSearchFavorites`/
   `GlobalSearchHistory`/`GlobalSearchSaved`). M3U import/export uses the shared
   decoder/atomic writer (UTF-8/UTF-16/GBK imports, CUE ranges, parent directory
-  creation) inside the injected sandbox. **M3U relative-entry limitation:**
-  `pickAndImportM3u` copies the playlist file into `${filesDir}/playlists/` and
-  `import_m3u` resolves relative entries against that copied playlist's parent
-  directory; relative paths in the source playlist must therefore be imported
-  into `${filesDir}/playlists/` (or rewritten to absolute/`file://`/network
-  URIs) before import. Absolute paths, `file://` and network URIs work directly.
+  creation) inside the injected sandbox. **M3U relative-entry resolution:**
+  `pickAndImportM3u` copies the picked playlist file into
+  `${filesDir}/playlists/` (so the sandbox owns the file) and derives the
+  original source directory from the picked URI via `sourceDirectoryForUri`,
+  sending it as the optional `base_dir` field on `import_m3u
+  {path, enqueue?, base_dir?}`. The bridge validates `base_dir` as an absolute
+  sandbox path/`file://` URI and resolves relative playlist entries against
+  `base_dir` (falling back to the playlist file's parent directory only when
+  `base_dir` is omitted), so entries resolve to the original source directory
+  rather than always the copied `${filesDir}/playlists/` parent. Absolute paths,
+  `file://` and network URIs work directly. Deriving the base directory from
+  picker URIs and accessing sibling media in the original directory remain
+  device-UNVERIFIED.
   The shell also adds queue sort/reverse/deduplicate/reorder controls
   (`sort_queue`, `reverse_queue`, `deduplicate_queue`, `move_playlist_item`),
   OSD feedback localization via additive `message_key`/`message_args` (Prism
@@ -462,28 +478,30 @@ artifact location (directory ignored by git).
   sky `softBg` is `#3860B1FB`). Explicit Dark/Light surfaces use OHOS overrides:
   `DARK_SURFACE.card` is the exact `surface.dark.menu_bg` ARGB token
   (`#D9121217`) and `LIGHT_SURFACE.card` is a documented opaque `#FFFFFF` override
-  (Prism light menu token is a translucent HUD surface); `language=system` keeps
-  OHOS resource selection for P1 colors/strings. `common/Localization.ets` uses
-  Prism shared i18n catalog stable ids for every key that exists there (for
-  example `P2ThemeLocale`, `P2SubtitleDiscovery`, `P2KeyboardShortcuts`,
-  `ActionPlayPause`, `AccentViolet`, `SettingsSubtitleScale`, `On`/`Off`, and the
-  `Exempt*` degrade keys) with matching English and `简体中文` values; the few
-  OHOS-only additions not yet in the Prism catalog are explicitly namespaced
-  `ohos.*` (subtitle use/active/apply/unsupported-format, shortcuts show/hide,
-  focus-next, platform limitations, and queue move-up/move-down) and are
-  pending a Prism catalog addition via Helm; the W-A2 generic content keys
-  (`Remove`, `Delete`, `AddCurrent`, `ImportMedia`, `ImportComplete`,
-  `ImportFailed`, `ScanFailed`, `NoCurrentMedia`, `UnsupportedM3u`,
-  `PlaylistImportFailed`) were merged in Prism PR #149 and are now consumed by
-  their shared catalog ids. Switching language updates P2 sections/controls immediately and
-  `system` resolves through the `locale_probe` OHOS resource (`base=en`,
-  `zh_CN=zh_cn`). P1 resource strings remain selected by the OS locale (in-app
-  switching fully covers the P2 theme/locale, subtitle, shortcut and exemption
-  surfaces; migrating every P1 resource string to the shared catalog is a
-  follow-up through Prism/Beacon). Adaptive phone/tablet/2-in-1 layout, safe
-  areas and fullscreen/orientation behavior are unchanged. Live visual contrast,
-  font metrics, OS dark/light resource recomposition and immediate locale
-  refresh are device-UNVERIFIED.
+  (Prism light menu token is a translucent HUD surface); `language=system`
+  uses OS resources for P1 colors and resolves in-app strings through the
+  `locale_probe` OHOS resource (`base=en`, `zh_CN=zh_cn`).
+  `common/Localization.ets` uses Prism shared i18n catalog stable ids for every
+  key that exists there (for example `P2ThemeLocale`, `P2SubtitleDiscovery`,
+  `P2KeyboardShortcuts`, `ActionPlayPause`, `AccentViolet`,
+  `SettingsSubtitleScale`, `SettingsAutoLoadSubs`, `On`/`Off`, P1 shell ids
+  such as `Play`/`Pause`/`CtxFullscreen`/`StatusPlaying`, and the `Exempt*`
+  degrade keys) with matching English and `简体中文` values. OHOS-only additions
+  not yet in the Prism catalog are explicitly namespaced `ohos.*`: the P1 shell
+  resource strings mirror `base`/`zh_CN` `string.json` as `ohos.p1.*` keys
+  (verified by host tests for EN/zh parity), plus the existing P2 local keys
+  (subtitle use/active/apply/unsupported-format, shortcuts show/hide,
+  focus-next, platform limitations, and queue move-up/move-down) pending a
+  Prism catalog addition via Helm. The W-A2 generic content keys (`Remove`,
+  `Delete`, `AddCurrent`, `ImportMedia`, `ImportComplete`, `ImportFailed`,
+  `ScanFailed`, `NoCurrentMedia`, `UnsupportedM3u`, `PlaylistImportFailed`)
+  were merged in Prism PR #149 and are now consumed by their shared catalog
+  ids. Switching language updates all P1 and P2 shell labels/controls (the
+  shell no longer reads OS-locale `app.string.*` resources except
+  `locale_probe` for `system`). Adaptive phone/tablet/2-in-1 layout, safe areas
+  and fullscreen/orientation behavior are unchanged. Live visual contrast, font
+  metrics, OS dark/light resource recomposition and immediate locale refresh
+  remain device-UNVERIFIED.
 
 ### Keyboard, pointer and remote shortcuts
 
@@ -667,7 +685,42 @@ Clean generated artifacts afterwards (`ohos/entry/build/`, `ohos/.hvigor/`,
 `ohos/oh_modules/`, `ohos/entry/libs/`, `target-verify/`); they are gitignored and
 must not be committed.
 
-### Local verification results (2026-12-19, Windows host, no OHOS target/toolchain/device)
+### Follow-up local verification results (P1 locale, auto-load toggle, M3U base_dir,
+W-A2 doc scope)
+
+Performed on a Linux host (Rust 1.100.0, `aarch64-unknown-linux-ohos` target installed,
+Huawei CLT 5.1.0.840 with API 18 SDK, hvigor 5.18.5, ohpm 5.1.3; no HarmonyOS
+device/emulator attached):
+
+- `cargo fmt --all -- --check`: exit 0.
+- `cargo clippy -p lumina-backend-ohos -p lumina-ohos-bridge --all-targets --locked -- -D warnings`:
+  exit 0 (only the pre-existing `lumina-mobile-core` missing `[lints]` manifest warning).
+- `cargo test -p lumina-backend-ohos -p lumina-ohos-bridge --locked`: exit 0;
+  6 backend unit + 28 backend contract + 10 bridge contract + 13 `content_contract`
+  + 9 wire contract tests passed, including the new M3U `base_dir` regression test,
+  the `set_subtitle_auto_load` persistence/capability-gating test, and P1 EN/zh
+  localization/call-site/resource-parity contract checks (the NAPI bridge cdylib has
+  `test = false`, so its coverage is compile/Clippy via `--all-targets`).
+- `cargo test --workspace --locked`: exit 0 (all workspace tests passed; the two
+  ignored tests are the pre-existing asset-regeneration tests in `lumina-ui`).
+- `cargo check --locked --target aarch64-unknown-linux-ohos -p lumina-core -p
+  lumina-backend-ohos -p lumina-ohos-bridge`: exit 0 locally (OHOS target); this is
+  still compile-only evidence, not device runtime verification.
+- `cargo build --locked -p lumina-ohos-bridge --target aarch64-unknown-linux-ohos
+  --release`: exit 0 locally; produced `liblumina_ohos_bridge.so`.
+- `ohpm install --all` and `hvigorw assembleHap --mode module -p product=default -p
+  buildMode=debug --no-daemon` in `ohos/` with the built `.so` copied into
+  `ohos/entry/libs/arm64-v8a/`: exit 0 (`BUILD SUCCESSFUL`); ArkTS compiled locally
+  and the unsigned HAP contains `module.json`, `resources.index`, `ets/modules.abc` and
+  `libs/arm64-v8a/liblumina_ohos_bridge.so`, with only the expected
+  `No signingConfig found for product default` warning (plus the existing duplicate
+  fullscreen focus-id ArkTS warning). No signing, install, launch, NAPI loading,
+  AVPlayer, content-browser, SQLite/M3U or multi-form device runtime was exercised.
+- Generated artifacts (`ohos/entry/build/`, `ohos/.hvigor/`, `ohos/oh_modules/`,
+  `ohos/entry/libs/`, `target/`) were cleaned or left gitignored and none were
+  committed.
+
+### Historical W-A2 host verification results (2026-12-19, Windows host, no OHOS target/toolchain/device)
 
 W-A2 + P2 host verification performed in this environment (Windows host, Rust
 1.100.1; no `aarch64-unknown-linux-ohos` rust target, Huawei CLT, ohpm or hvigor
@@ -766,11 +819,13 @@ catch and surface errors via log/message/prompt without crashing.
   `keyboardPointerShortcuts` are true while `backgroundAudioMiniPlayer` and
   `mediaSession` are false; hwdec modes `auto-safe`/`off`; volume `0..100`;
   speed `0.25..4.0`; revision `0`.
-- Deferred T4 items (see PR notes): adopting `HostBridge`/`HostSession` for the
-  backend op/sequence state machine (existing hand-written sequence/generation
-  logic is already covered by contract tests and changing it risks W2 wire
-  behavior), direct `lumina-mobile-core` dependency adoption (blocked by the
-  Compass-owned root `Cargo.lock`; local mirror locked by tests), and structured
+- Both OHOS crates (`lumina-backend-ohos` and `lumina-ohos-bridge`) already
+  depend directly on `lumina-mobile-core` in their `Cargo.toml` and consume its
+  shared parity/exemption/FFI/degrade and model contracts; there is no pending
+  direct-dependency adoption item. Deferred T4 items (see PR notes) are:
+  adopting `HostBridge`/`HostSession` for the backend op/sequence state machine
+  (existing hand-written sequence/generation logic is already covered by
+  contract tests and changing it risks W2 wire behavior), and structured
   `MobileError` codes in NAPI errors (NAPI throws JS `Error` strings; existing
   stable prefixes `invalid_json:`, `invalid_action:`, `not_initialized:`,
   `already_initialized:`, `core:`, `host:` are preserved for caller compatibility;
@@ -814,6 +869,9 @@ catch and surface errors via log/message/prompt without crashing.
     preset/style; validates ranges (font scale 50..=250) and persists shared
     `SubtitleConfig`
   - `{"action":"set_subtitle_visibility","visible":<bool>}`
+  - `{"action":"set_subtitle_auto_load","auto_load":<bool>}` — persists shared
+    `SubtitleConfig::auto_load` (`invalid_action:` when external subtitles are
+    unsupported) and projects it as `snapshot().subtitle_auto_load`
   - `{"action":"set_subtitle_delay","delay_secs":<finite n>}`
   - `{"action":"set_subtitle_codepage","codepage":"auto"|<encoding label>}`
   - `{"action":"update_appearance","language"?:"system"|"en"|"zh_cn",
@@ -842,7 +900,9 @@ catch and surface errors via log/message/prompt without crashing.
     `save_queue_as_playlist {name, overwrite?}`,
     `remove_saved_playlist_item {playlist_id, position}`,
     `play_saved_playlist {playlist_id, position?}`,
-    `enqueue_saved_playlist {playlist_id}`, `import_m3u {path, enqueue?}`,
+    `enqueue_saved_playlist {playlist_id}`,
+    `import_m3u {path, enqueue?, base_dir?}` (relative entries resolve against
+    the validated `base_dir` when supplied, otherwise the playlist parent),
     `export_m3u {path}`), favorites/search/smart-playlist actions
     (`toggle_favorite {uri, title?, media_kind?}`, `toggle_current_favorite`,
     `remove_favorite {uri}`, `query_favorites {query}`,
@@ -1012,7 +1072,9 @@ section. `capabilities()` advertises `resize_viewport`, `set_audio_track` and
    store is unavailable.
 6. P2 subtitles: open a local media file that has sibling `.srt`/`.vtt`/`.ass`
    sidecars (or use `open_url` with a `file://` URI in a populated sandbox dir);
-   confirm `subtitles_discovered`/candidate list, auto-load of the first sidecar,
+   confirm `subtitles_discovered`/candidate list, the Auto-load sibling
+   subtitles toggle (On/Off persisted via `set_subtitle_auto_load`), auto-load
+   of the first sidecar when enabled,
    overlay cue text at position 0.5-4s, `subtitle_cue_changed` events, manual
    **Load External Subtitle…** picker import, visibility toggle, and live style
    edits (scale/position/color/outline/background opacity/bold) surviving relaunch
@@ -1020,8 +1082,8 @@ section. `capabilities()` advertises `resize_viewport`, `set_audio_track` and
    document if styling is unavailable. Watch logs/overlay for no crash on empty/
    invalid subtitle files.
 7. P2 themes/locale/shortcuts: switch Theme Mode System/Dark/Light and all six
-   accent palettes, switch Language System/English/简体中文 (P2 labels/controls
-   update immediately), kill/relaunch and confirm `snapshot().appearance`
+   accent palettes, switch Language System/English/简体中文 (all P1/P2 shell
+   labels/controls update immediately), kill/relaunch and confirm `snapshot().appearance`
    restores. Attach an external keyboard/remote (or use emulator key injection)
    and exercise Space/arrows/M/F/Escape/R/N/P/V/U/A/[ ]/Tab shortcuts; confirm
    broadcast actions match UI and the Shortcuts panel lists chords; verify Back
@@ -1038,7 +1100,9 @@ section. `capabilities()` advertises `resize_viewport`, `set_audio_track` and
    update the queue/favorite state, and folder Rescan/Remove work. Exercise
    History (Continue Watching, Delete, two-step Clear History), Saved (create,
    rename, Delete, Save Queue overwrite toggle, Add Current, item Play/Remove,
-   smart playlist Play/Enqueue, M3U Import/Export under `${filesDir}`), Favorites
+   smart playlist Play/Enqueue, M3U Import/Export under `${filesDir}`; for a
+   playlist with relative entries confirm they resolve against the source
+   directory reported by the picker via `base_dir`), Favorites
    (search/clear, Play All/Enqueue All, remove, current-media favorite toggle) and
    Search (localized category labels and Play/Enqueue for queue/library/favorite/
    history/saved-playlist hits). Kill/relaunch and confirm folders/items/history/
@@ -1082,7 +1146,8 @@ section. `capabilities()` advertises `resize_viewport`, `set_audio_track` and
   positioning/scale over the XComponent surface and 250ms snapshot cue latency;
   embedded AVPlayer subtitle tracks cannot be styled/hidden by the app; in-app
   theme switching visual contrast/surface recomposition and immediate zh_CN label
-  refresh (P1 resource strings still follow OS locale);
+  refresh across all P1/P2 shell strings (source coverage and EN/zh parity are
+  host-tested; rendered runtime refresh is device-UNVERIFIED);
   `UIContext.getFocusController().requestFocus` availability/behavior; ArkUI
   `onKeyEvent` delivery/keyText/keyCode values for external keyboards, remotes,
   D-pads and media keys, `event.stopPropagation()` behavior, and TextInput/picker
@@ -1102,8 +1167,10 @@ section. `capabilities()` advertises `resize_viewport`, `set_audio_track` and
   resume-start timing, M3U reload timing, actual thumbnail pixels (bridge
   exposes contract dimensions/time buckets with `available: false` and ArkTS
   draws placeholder tiles; native frame extraction is not implemented),
-  M3U relative entries resolving under `${filesDir}/playlists/` after the
-  copy-only picker import, per-250ms content projection performance/bounds
+  picker URI source-directory derivation (`sourceDirectoryForUri`/`base_dir`)
+  and accessing sibling media in the original source directory after the
+  copy-only playlist import, subtitle `auto_load` toggle persistence/behavior on
+  device, per-250ms content projection performance/bounds
   (`ContentSnapshotCache` invalidation and `MAX_*_PROJECTION` caps are host-tested
   but device frame-time/memory behavior is UNVERIFIED), and new ArkUI content
   browser interaction/rendering/scroll/focus and mutable ForEach re-render
@@ -1120,9 +1187,10 @@ section. `capabilities()` advertises `resize_viewport`, `set_audio_track` and
   `PlaylistImportFailed`) merged in Prism PR #149 and are consumed by their
   shared ids; remaining Prism catalog requests via Helm are queue reorder labels
   (`MoveUp`/`MoveDown` equivalents, currently `ohos.queue.moveUp`/
-  `ohos.queue.moveDown`) plus the existing A1 local keys. `docs/OHOS.md` has
-  landed on main (Beacon-owned); W-A2 details are documented here for Beacon
-  sync without editing shared docs.
+  `ohos.queue.moveDown`) plus the existing A1 local keys and `ohos.p1.*` P1
+  shell keys. Lantern-owned `docs/OHOS.md` summarizes the W-A2 scope (shared
+  verification rows remain Beacon-owned via the W-D register flow); shared
+  Beacon doc updates are requested through Helm.
 - Shared-contract coverage: the OHOS crates consume the merged
   `lumina-mobile-core` parity/exemption/FFI/degrade contracts (dependency edges
   landed on main) and contract tests decode the emitted capability payload
@@ -1131,8 +1199,9 @@ section. `capabilities()` advertises `resize_viewport`, `set_audio_track` and
   content/queue contracts are covered by `content_contract` (wire shapes, scan/
   persistence, resume rules, OSD localization keys, cache invalidation, queue
   ops, overwrite replacement, localization/call-site parity and UI key/gating
-  tokens). `docs/OHOS.md` has landed on main (Beacon-owned); proposed content is
-  reported to Helm/Beacon in the PR notes.
+  tokens, plus P1 in-app EN/zh coverage and M3U `base_dir` regression tests).
+  Shared verification/parity/TESTING updates based on these results are
+  requested via Helm -> Beacon.
 - T4 alignment limitations: `HostBridge`/`HostSession` adoption, structured
   `MobileError` error-code fields, and shared crate `UiCapabilitySnapshot` parsing are
   not wired into the bridge runtime; capabilities expose the additive

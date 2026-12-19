@@ -794,6 +794,23 @@ fn p2_bridge_action_and_event_json_shapes_round_trip() {
             json!({"action": "set_subtitle_codepage", "codepage": "utf-8"}),
         ),
         (
+            BridgeAction::SetSubtitleAutoLoad { auto_load: false },
+            json!({"action": "set_subtitle_auto_load", "auto_load": false}),
+        ),
+        (
+            BridgeAction::ImportM3u {
+                path: "/data/list.m3u".to_string(),
+                enqueue: true,
+                base_dir: Some("/data/music".to_string()),
+            },
+            json!({
+                "action": "import_m3u",
+                "path": "/data/list.m3u",
+                "enqueue": true,
+                "base_dir": "/data/music"
+            }),
+        ),
+        (
             BridgeAction::UpdateAppearance {
                 language: Some(Language::ZhCn),
                 theme_mode: Some(AppThemeMode::Dark),
