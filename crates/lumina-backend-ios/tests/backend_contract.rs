@@ -27,6 +27,8 @@ fn prepared_event(generation: u64, duration_secs: f64) -> IosEvent {
             has_video: true,
             has_audio: true,
             title: None,
+            artist: None,
+            album: None,
         },
     )
 }
@@ -297,6 +299,8 @@ fn media_loaded_translation_uses_title_and_pending_start_seek() {
             has_video: true,
             has_audio: true,
             title: None,
+            artist: None,
+            album: None,
         },
     ));
     assert_eq!(
@@ -348,6 +352,8 @@ fn media_loaded_translation_uses_title_and_pending_start_seek() {
             has_video: false,
             has_audio: true,
             title: Some("Custom Title".to_string()),
+            artist: None,
+            album: None,
         },
     ));
     match events.as_slice() {

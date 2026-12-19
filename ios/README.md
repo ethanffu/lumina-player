@@ -20,9 +20,13 @@ ios/
 │   ├── ContentView.swift            # adaptive split/compact navigation
 │   ├── LibraryView.swift            # fileImporter, URL sheet, queue list
 │   ├── PlayerView.swift             # player UI + full-screen cover
+│   ├── MiniPlayerView.swift         # persistent compact mini player bar
 │   ├── SettingsView.swift           # settings persistence, capabilities, About
 │   ├── Bridge/LuminaBridgeClient.swift  # C-ABI backed client
 │   ├── Player/AVPlayerHost.swift    # AVPlayer op execution + host events
+│   ├── Player/AudioSessionController.swift   # AVAudioSession background audio
+│   ├── Player/MediaSessionController.swift   # Now Playing + remote commands
+│   ├── Player/PictureInPictureController.swift # AVKit PiP over AVPlayerLayer
 │   ├── Player/PlayerSurfaceView.swift
 │   ├── LuminaPlayer-Bridging-Header.h
 │   ├── Info.plist

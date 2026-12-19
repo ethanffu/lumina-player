@@ -2593,6 +2593,22 @@
         }
       }
     },
+    "MiniPlayerEntered": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mini Player"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "迷你播放器"
+          }
+        }
+      }
+    },
     "Next": {
       "localizations": {
         "en": {
@@ -3665,6 +3681,38 @@
         }
       }
     },
+    "P2BackgroundAudio": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Background Audio"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "后台音频"
+          }
+        }
+      }
+    },
+    "P2BackgroundAudioHint": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep playing audio while the app is in the background"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用在后台时继续播放音频"
+          }
+        }
+      }
+    },
     "P2ClearHistory": {
       "localizations": {
         "en": {
@@ -3773,6 +3821,70 @@
           "stringUnit": {
             "state": "translated",
             "value": "媒体键快捷键"
+          }
+        }
+      }
+    },
+    "P2MediaSession": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Media Session"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "媒体会话"
+          }
+        }
+      }
+    },
+    "P2MediaSessionHint": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show playback controls in system notifications and on the lock screen"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在系统通知和锁屏中显示播放控制"
+          }
+        }
+      }
+    },
+    "P2MiniPlayerHint": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show playback controls in a compact window"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在紧凑窗口中显示播放控制"
+          }
+        }
+      }
+    },
+    "P2PictureInPicture": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Picture-in-Picture"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画中画"
           }
         }
       }
@@ -3965,6 +4077,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "未找到此媒体的字幕"
+          }
+        }
+      }
+    },
+    "P2SystemIntegration": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "System Integration"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系统集成"
+          }
+        }
+      }
+    },
+    "P2SystemIntegrationHint": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Integrate playback with system media controls and notifications"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将播放与系统媒体控制和通知集成"
           }
         }
       }

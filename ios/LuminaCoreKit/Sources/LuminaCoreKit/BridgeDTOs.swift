@@ -727,6 +727,10 @@ public struct BridgeCapabilities: Codable, Equatable, Sendable {
     public let supportsThemes: Bool?
     public let supportsLocale: Bool?
     public let supportsShortcuts: Bool?
+    /// P2 W-A3 additive legacy flags for the mini player and system media
+    /// session (optional so legacy bridge JSON decodes with nil fallback).
+    public let supportsMiniPlayer: Bool?
+    public let supportsMediaSession: Bool?
     /// Generic core capability projection; optional so legacy bridge JSON
     /// without the field still decodes.
     public let playbackCapabilities: PlaybackCapabilities?
@@ -785,6 +789,8 @@ public struct BridgeCapabilities: Codable, Equatable, Sendable {
         case supportsThemes = "supports_themes"
         case supportsLocale = "supports_locale"
         case supportsShortcuts = "supports_shortcuts"
+        case supportsMiniPlayer = "supports_mini_player"
+        case supportsMediaSession = "supports_media_session"
         case playbackCapabilities
         case uiCapabilities
         case parityCapabilities
@@ -902,6 +908,11 @@ public struct BridgeSnapshot: Codable, Equatable, Sendable {
     public let libraryFolders: [LibraryFolder]
     public let recentInProgress: [HistoryEntry]
     public let isFavorite: Bool
+    /// Additive media metadata for system now-playing and video/PiP gating
+    /// (legacy JSON decodes conservatively: no video, no artist/album).
+    public let hasVideo: Bool
+    public let artist: String?
+    public let album: String?
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -934,6 +945,9 @@ public struct BridgeSnapshot: Codable, Equatable, Sendable {
         libraryFolders = try container.decodeIfPresent([LibraryFolder].self, forKey: .libraryFolders) ?? []
         recentInProgress = try container.decodeIfPresent([HistoryEntry].self, forKey: .recentInProgress) ?? []
         isFavorite = try container.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
+        hasVideo = try container.decodeIfPresent(Bool.self, forKey: .hasVideo) ?? false
+        artist = try container.decodeIfPresent(String.self, forKey: .artist)
+        album = try container.decodeIfPresent(String.self, forKey: .album)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -966,6 +980,9 @@ public struct BridgeSnapshot: Codable, Equatable, Sendable {
         case libraryFolders = "library_folders"
         case recentInProgress = "recent_in_progress"
         case isFavorite = "is_favorite"
+        case hasVideo = "has_video"
+        case artist
+        case album
     }
 }
 

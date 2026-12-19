@@ -70,14 +70,16 @@ pub struct SpeedRange {
 /// Values reflect the currently implemented AVFoundation host behavior:
 /// transport, local/direct-URL playback, surface resizing, embedded track
 /// selection, A-B loop, external subtitle sidecar discovery/parsing/basic
-/// styling overlay, in-app themes/locale and keyboard/pointer shortcuts are
-/// supported; chapters, screenshots, video transforms/adjustments, background
-/// audio, PiP and stats reporting are not implemented in the host and are
-/// advertised as unsupported until those phases land. ASS authored styling
-/// (override tags are stripped, not styled), libmpv filters
-/// (deinterlace/deband/interpolation/GLSL/tone-map modes), external helper
-/// binaries (yt-dlp/ffmpeg) and the v1 audio DSP surface
-/// (EQ/delay/normalization/ReplayGain) are not.
+/// styling overlay, in-app themes/locale, keyboard/pointer shortcuts,
+/// AVAudioSession background audio, the persistent compact mini player /
+/// Picture-in-Picture host, and `MPNowPlayingInfoCenter`/
+/// `MPRemoteCommandCenter` system media-session integration are supported;
+/// chapters, screenshots, video transforms/adjustments and stats reporting
+/// are not implemented in the host and are advertised as unsupported until
+/// those phases land. ASS authored styling (override tags are stripped, not
+/// styled), libmpv filters (deinterlace/deband/interpolation/GLSL/tone-map
+/// modes), external helper binaries (yt-dlp/ffmpeg) and the v1 audio DSP
+/// surface (EQ/delay/normalization/ReplayGain) are not.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IosCapabilities {
     pub api_version: u32,
@@ -93,6 +95,12 @@ pub struct IosCapabilities {
     pub supports_surface: bool,
     pub supports_background_audio: bool,
     pub supports_picture_in_picture: bool,
+    /// Persistent compact/mini playback surface (P2).
+    #[serde(default)]
+    pub supports_mini_player: bool,
+    /// `MPNowPlayingInfoCenter` + `MPRemoteCommandCenter` integration (P2).
+    #[serde(default)]
+    pub supports_media_session: bool,
     pub supports_track_select: bool,
     pub supports_external_subtitle: bool,
     pub supports_ass_styling: bool,
@@ -193,8 +201,15 @@ impl IosCapabilities {
             // No fdSrc equivalent in AVFoundation; pass a sandbox path or URL.
             supports_fd: false,
             supports_surface: true,
-            supports_background_audio: false,
-            supports_picture_in_picture: false,
+            // AVAudioSession playback category/activation + interruptions and
+            // the Info.plist `audio` background mode keep AVPlayer audio alive
+            // when the app leaves the foreground.
+            supports_background_audio: true,
+            // AVPictureInPictureController over the AVPlayerLayer with runtime
+            // device/video gating in the Swift host.
+            supports_picture_in_picture: true,
+            supports_mini_player: true,
+            supports_media_session: true,
             // Embedded audio/subtitle selection via AVMediaSelectionGroup.
             supports_track_select: true,
             // External sidecar discovery/parsing and styled Swift overlay.
@@ -284,6 +299,15 @@ impl IosCapabilities {
         }
         if self.supports_shortcuts {
             features.push(UiParityFeature::Shortcuts);
+        }
+        if self.supports_background_audio {
+            features.push(UiParityFeature::BackgroundAudio);
+        }
+        if self.supports_mini_player {
+            features.push(UiParityFeature::MiniPlayer);
+        }
+        if self.supports_media_session {
+            features.push(UiParityFeature::MediaSession);
         }
         // P2 content features are backed by the additive bridge actions and
         // Swift P2 screens; they have no legacy playback flags.
@@ -482,6 +506,10 @@ pub enum IosEventKind {
         has_audio: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        artist: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        album: Option<String>,
     },
     State {
         state: IosState,

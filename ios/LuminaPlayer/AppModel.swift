@@ -78,6 +78,8 @@ final class AppModel {
     var isFullScreenPlayerPresented = false
     var isSubtitleStyleSheetPresented = false
     var isURLSheetPresented = false
+    var isMiniPlayerExpanded = false
+    var isPictureInPictureActive = false
     private var bridgeStatusState: BridgeStatusState = .notInitialized
 
     var defaultVolume: Double = 100.0
@@ -127,6 +129,9 @@ final class AppModel {
     private var startedLibraryScopedURLs: [String: URL] = [:]
 
     let host = AVPlayerHost()
+    private let audioSession = AudioSessionController()
+    private let mediaSession = MediaSessionController()
+    private let pictureInPicture = PictureInPictureController()
     private let bridge: any BridgeClient
     private let bridgeInitError: String?
     private var timer: Timer?
@@ -176,6 +181,33 @@ final class AppModel {
             self?.handleHostEvent(json)
         }
 
+        self.audioSession.isPlaying = { [weak self] in
+            self?.snapshot?.status == "playing"
+        }
+        self.audioSession.onPause = { [weak self] in
+            guard let self else { return }
+            self.send(.pause)
+        }
+        self.audioSession.onResume = { [weak self] in
+            guard let self else { return }
+            self.send(.play)
+        }
+        self.audioSession.onStop = { [weak self] in
+            guard let self else { return }
+            self.send(.stop)
+        }
+        self.mediaSession.onCommand = { [weak self] command in
+            self?.handleRemoteCommand(command)
+        }
+        self.pictureInPicture.onRestore = { [weak self] in
+            self?.expandMiniPlayer()
+        }
+        self.pictureInPicture.onActiveChanged = { [weak self] active in
+            self?.isPictureInPictureActive = active
+        }
+        self.audioSession.configure()
+        self.mediaSession.registerCommands()
+
         let version = bridge.bridgeVersion()
         if let initError {
             self.bridgeStatusState = .initFailed(version: version, detail: initError)
@@ -192,6 +224,9 @@ final class AppModel {
     deinit {
         timer?.invalidate()
         host.onHostEvent = nil
+        audioSession.shutdown()
+        mediaSession.shutdown()
+        pictureInPicture.shutdown()
         host.cleanup()
         stopAllScopedAccess()
         stopAllLibraryScopes()
@@ -240,6 +275,7 @@ final class AppModel {
             snapshot = initial
             applySnapshotPreferences(initial)
             isBridgeReady = true
+            syncSystemIntegration(initial)
             send(.setVolume(volume: clampedVolume(defaultVolume)), silent: true)
             send(.setSpeed(speed: clampedSpeed(defaultSpeed)), silent: true)
             send(.setRepeatMode(mode: repeatMode), silent: true)
@@ -280,7 +316,21 @@ final class AppModel {
         do {
             let ops = try bridge.pollOps()
             for op in ops {
+                switch op.kind {
+                case .load, .play:
+                    if supportsBackgroundAudio {
+                        audioSession.activateForPlayback()
+                    }
+                default:
+                    break
+                }
                 host.execute(op)
+                switch op.kind {
+                case .stop, .release:
+                    audioSession.deactivate()
+                default:
+                    break
+                }
             }
         } catch {
             handleError(error, surface: false)
@@ -304,11 +354,36 @@ final class AppModel {
             let latest = try bridge.snapshot()
             snapshot = latest
             applySnapshotPreferences(latest)
+            syncSystemIntegration(latest)
             if let lastError = latest.lastError, !lastError.isEmpty {
                 errorMessage = lastError
             }
         } catch {
             handleError(error, surface: false)
+        }
+    }
+
+    /// Synchronize native system surfaces (now-playing/remote commands and the
+    /// AVAudioSession lifecycle) with the latest Rust controller snapshot.
+    private func syncSystemIntegration(_ latest: BridgeSnapshot) {
+        let model = NowPlayingModel(snapshot: latest)
+        mediaSession.update(
+            model: model,
+            artworkData: host.artworkData,
+            supported: supportsMediaSession
+        )
+        if supportsBackgroundAudio,
+           AudioSessionPolicy.shouldActivate(
+               status: latest.status,
+               hasSource: latest.source != nil
+           ) {
+            audioSession.activateForPlayback()
+        } else if !supportsBackgroundAudio
+                    || AudioSessionPolicy.shouldDeactivate(
+                        status: latest.status,
+                        hasSource: latest.source != nil
+                    ) {
+            audioSession.deactivate()
         }
     }
 
@@ -534,6 +609,43 @@ final class AppModel {
 
     var supportsSearch: Bool {
         capabilities?.supportsSearch ?? false
+    }
+
+    var supportsBackgroundAudio: Bool {
+        capabilities?.supportsFeature(.backgroundAudio) ?? false
+    }
+
+    var supportsMiniPlayer: Bool {
+        capabilities?.supportsFeature(.miniPlayer) ?? false
+    }
+
+    var supportsPictureInPicture: Bool {
+        capabilities?.supportsFeature(.pictureInPicture) ?? false
+    }
+
+    var supportsMediaSession: Bool {
+        capabilities?.supportsFeature(.mediaSession) ?? false
+    }
+
+    /// Persistent mini player visibility: capability-gated, hidden during
+    /// full-screen playback and when no media is active.
+    var showsMiniPlayer: Bool {
+        MiniPlayerPolicy.shouldShow(
+            capabilityEnabled: supportsMiniPlayer,
+            hasSource: snapshot?.source != nil,
+            status: snapshot?.status ?? "idle",
+            isFullScreenPresented: isFullScreenPlayerPresented
+        )
+    }
+
+    /// Runtime PiP gating combines the capability flag, AVKit device support
+    /// and the loaded media's video-track presence.
+    var isPictureInPictureAvailable: Bool {
+        PictureInPicturePolicy.availability(
+            capabilityEnabled: supportsPictureInPicture,
+            deviceSupported: PictureInPictureController.isDeviceSupported,
+            hasVideo: snapshot?.hasVideo ?? false
+        ).isAvailable
     }
 
     var isCurrentFavorite: Bool {
@@ -816,6 +928,35 @@ final class AppModel {
         if isURLSheetPresented {
             isURLSheetPresented = false
         }
+    }
+
+    /// Expand the compact mini player into the full player UI (also used as
+    /// the PiP restore callback).
+    func expandMiniPlayer() {
+        selectedSection = .player
+        isMiniPlayerExpanded = true
+    }
+
+    func collapseMiniPlayer() {
+        isMiniPlayerExpanded = false
+    }
+
+    /// Attach the active AVPlayerLayer to the PiP controller. Called by
+    /// `PlayerSurfaceView` when SwiftUI creates/updates the surface.
+    func registerPlayerLayer(_ layer: AVPlayerLayer) {
+        pictureInPicture.attach(playerLayer: layer)
+    }
+
+    func togglePictureInPicture() {
+        guard isPictureInPictureAvailable else { return }
+        pictureInPicture.toggle()
+    }
+
+    /// Map a system remote command to the shared Rust bridge action/controller
+    /// semantics (play/pause/toggle, queue next/previous, absolute/relative seek).
+    func handleRemoteCommand(_ command: SystemRemoteCommand) {
+        guard let action = command.bridgeAction else { return }
+        send(action)
     }
 
     func handleShortcut(_ action: ShortcutAction) {

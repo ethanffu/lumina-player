@@ -320,7 +320,7 @@ struct CapabilityFlag {
 
 /// Capability flags currently advertised as supported. Each maps to the
 /// generic feature(s) it projects and the command(s)/op handler(s) it exposes.
-fn true_flags(capabilities: &lumina_backend_ios::IosCapabilities) -> [CapabilityFlag; 11] {
+fn true_flags(capabilities: &lumina_backend_ios::IosCapabilities) -> [CapabilityFlag; 15] {
     [
         CapabilityFlag {
             name: "supports_local_playback",
@@ -388,14 +388,6 @@ fn true_flags(capabilities: &lumina_backend_ios::IosCapabilities) -> [Capability
             generic_features: &[],
             commands: &[],
         },
-    ]
-}
-
-/// Capability flags advertised as unsupported (including the host features
-/// downgraded until Swift implements them). Their generic features and
-/// commands must stay absent.
-fn false_flags(capabilities: &lumina_backend_ios::IosCapabilities) -> Vec<CapabilityFlag> {
-    vec![
         CapabilityFlag {
             name: "supports_background_audio",
             value: capabilities.supports_background_audio,
@@ -408,6 +400,26 @@ fn false_flags(capabilities: &lumina_backend_ios::IosCapabilities) -> Vec<Capabi
             generic_features: &[],
             commands: &[],
         },
+        CapabilityFlag {
+            name: "supports_mini_player",
+            value: capabilities.supports_mini_player,
+            generic_features: &[],
+            commands: &[],
+        },
+        CapabilityFlag {
+            name: "supports_media_session",
+            value: capabilities.supports_media_session,
+            generic_features: &[],
+            commands: &[],
+        },
+    ]
+}
+
+/// Capability flags advertised as unsupported (including the host features
+/// downgraded until Swift implements them). Their generic features and
+/// commands must stay absent.
+fn false_flags(capabilities: &lumina_backend_ios::IosCapabilities) -> Vec<CapabilityFlag> {
+    vec![
         CapabilityFlag {
             name: "supports_chapters",
             value: capabilities.supports_chapters,
@@ -676,6 +688,8 @@ fn advertised_capabilities_match_swift_host_handlers() {
             .p2_capabilities
             .history_playlists_favorites_search
     );
+    assert!(capabilities.p2_capabilities.background_audio_mini_player);
+    assert!(capabilities.p2_capabilities.media_session);
     for exempt in lumina_mobile_core::UiExemptFeature::ALL {
         assert!(!exempt.is_supported());
         assert!(
@@ -729,11 +743,93 @@ fn advertised_capabilities_match_swift_host_handlers() {
     for marker in [
         "P2ThemeLocale",
         "P2KeyboardShortcuts",
+        "P2BackgroundAudio",
+        "P2PictureInPicture",
+        "P2MediaSession",
         "ExemptSectionTitle",
         "SubtitleStyleControls()",
         "ShortcutMapping.displayActions",
     ] {
         assert!(settings.contains(marker), "SettingsView missing {marker}");
+    }
+    // P2 W-A3 background audio / mini player+PiP / media session must be
+    // backed by real native integration, not just capability flags.
+    let info_plist = read_repo_file("ios/LuminaPlayer/Info.plist");
+    assert!(info_plist.contains("<key>UIBackgroundModes</key>"));
+    assert!(info_plist.contains("<string>audio</string>"));
+    let audio_session = read_repo_file("ios/LuminaPlayer/Player/AudioSessionController.swift");
+    for marker in [
+        "AVAudioSession",
+        "setCategory(.playback",
+        "setActive(true",
+        "AVAudioSession.interruptionNotification",
+        "AVAudioSession.routeChangeNotification",
+        "mediaServicesWereResetNotification",
+        "AudioSessionPolicy",
+        "activateForPlayback",
+        "deactivate",
+    ] {
+        assert!(
+            audio_session.contains(marker),
+            "AudioSessionController missing {marker}"
+        );
+    }
+    let media_session = read_repo_file("ios/LuminaPlayer/Player/MediaSessionController.swift");
+    for marker in [
+        "MPNowPlayingInfoCenter",
+        "MPRemoteCommandCenter",
+        "MPMediaItemPropertyTitle",
+        "MPMediaItemPropertyArtist",
+        "MPMediaItemPropertyAlbumTitle",
+        "MPMediaItemPropertyPlaybackDuration",
+        "MPMediaItemPropertyArtwork",
+        "MPNowPlayingInfoPropertyElapsedPlaybackTime",
+        "MPNowPlayingInfoPropertyPlaybackRate",
+        "NowPlayingModel",
+        "changePlaybackPositionCommand",
+        "skipForwardCommand",
+        "skipBackwardCommand",
+        "playCommand",
+        "pauseCommand",
+        "togglePlayPauseCommand",
+        "nextTrackCommand",
+        "previousTrackCommand",
+        "onCommand",
+        "registerCommands",
+    ] {
+        assert!(
+            media_session.contains(marker),
+            "MediaSessionController missing {marker}"
+        );
+    }
+    let pip = read_repo_file("ios/LuminaPlayer/Player/PictureInPictureController.swift");
+    for marker in [
+        "AVPictureInPictureController",
+        "AVPictureInPictureControllerDelegate",
+        "isPictureInPictureSupported",
+        "PictureInPicturePolicy",
+        "restoreUserInterfaceForPictureInPictureStopWithCompletionHandler",
+        "startPictureInPicture",
+        "stopPictureInPicture",
+    ] {
+        assert!(
+            pip.contains(marker),
+            "PictureInPictureController missing {marker}"
+        );
+    }
+    let mini_player = read_repo_file("ios/LuminaPlayer/MiniPlayerView.swift");
+    for marker in [
+        "struct MiniPlayerBar",
+        "model.togglePlayPause",
+        "model.nextTrack",
+        "model.stopPlayback",
+        "onExpand",
+        "MiniPlayerEntered",
+    ] {
+        assert!(
+            mini_player.contains(marker),
+            "MiniPlayerView missing {marker}"
+        );
     }
     let overlay = read_repo_file("ios/LuminaPlayer/Player/SubtitleOverlayView.swift");
     assert!(overlay.contains("struct SubtitleOverlayView"));
@@ -746,6 +842,20 @@ fn advertised_capabilities_match_swift_host_handlers() {
     assert!(model.contains("setSubtitleStyle"));
     assert!(model.contains("setAppearance"));
     assert!(model.contains("discoverExternalSubtitles"));
+    for marker in [
+        "AudioSessionController",
+        "MediaSessionController",
+        "PictureInPictureController",
+        "registerPlayerLayer",
+        "expandMiniPlayer",
+        "handleRemoteCommand",
+        "audioSession.activateForPlayback",
+        "audioSession.deactivate",
+        "mediaSession.update",
+        "pictureInPicture.toggle",
+    ] {
+        assert!(model.contains(marker), "AppModel missing {marker}");
+    }
 
     // P2 content parity features must be backed by real bridge actions and
     // Swift host handlers on both the DTO decoder and AppModel wiring side.
@@ -872,6 +982,9 @@ fn advertised_capabilities_match_swift_host_handlers() {
     let content_view = read_repo_file("ios/LuminaPlayer/ContentView.swift");
     assert!(content_view.contains("noticeText"));
     assert!(content_view.contains("P2NoticeBanner"));
+    assert!(content_view.contains("MiniPlayerBar"));
+    assert!(content_view.contains("showsMiniPlayer"));
+    assert!(content_view.contains("isMiniPlayerExpanded"));
     let components = read_repo_file("ios/LuminaPlayer/P2Components.swift");
     assert!(components.contains("struct P2NoticeBanner"));
     let media_library = read_repo_file("ios/LuminaPlayer/MediaLibraryView.swift");
@@ -1038,8 +1151,8 @@ fn ios_user_visible_literals_are_localized_and_catalog_synced() {
         .filter(|key| !prism.contains_key(*key))
         .collect();
     assert_eq!(
-        shared_prism_count, 314,
-        "expected 314 exact Prism copies in the iOS L10n catalog"
+        shared_prism_count, 323,
+        "expected 323 exact Prism copies in the iOS L10n catalog"
     );
     assert_eq!(
         additive_keys.len(),
@@ -1048,8 +1161,8 @@ fn ios_user_visible_literals_are_localized_and_catalog_synced() {
     );
     assert_eq!(
         catalog_keys.len(),
-        402,
-        "expected 402 total iOS L10n catalog keys"
+        411,
+        "expected 411 total iOS L10n catalog keys"
     );
     let mut prism_value_diffs = Vec::new();
     let mut xcstring_value_diffs = Vec::new();
@@ -1217,6 +1330,7 @@ fn ios_user_visible_literals_are_localized_and_catalog_synced() {
         "ios/LuminaPlayer/Player/SubtitleOverlayView.swift",
         "ios/LuminaPlayer/KeyboardShortcuts.swift",
         "ios/LuminaPlayer/Theme.swift",
+        "ios/LuminaPlayer/MiniPlayerView.swift",
     ];
     let markers = [
         "Text(\"",
@@ -1419,6 +1533,10 @@ fn ios_p2_review_guards_are_wired() {
         "directory_access_denied",
         "returns no commands",
         "no\n  macOS-only focus-section API",
+        "AVAudioSession",
+        "MPNowPlayingInfoCenter",
+        "AVPictureInPictureController",
+        "MiniPlayerBar",
     ] {
         assert!(docs.contains(marker), "docs/IOS.md missing {marker}");
     }

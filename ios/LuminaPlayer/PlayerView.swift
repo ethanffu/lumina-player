@@ -82,6 +82,16 @@ struct PlayerView: View {
         .navigationTitle(navigationTitle)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
+                if model.isPictureInPictureAvailable {
+                    Button {
+                        model.togglePictureInPicture()
+                    } label: {
+                        Label(model.t("P2PictureInPicture"), systemImage: "pip")
+                    }
+                    .accessibilityLabel(Text(model.t("P2PictureInPicture")))
+                }
+            }
+            ToolbarItem(placement: .primaryAction) {
                 if model.supportsFavorites && hasMedia {
                     FavoriteHeartButton(isFavorite: model.isCurrentFavorite) {
                         model.toggleCurrentFavorite()
@@ -147,7 +157,12 @@ struct PlayerView: View {
         ZStack {
             Color.black
             if hasMedia {
-                PlayerSurfaceView(player: model.host.player)
+                PlayerSurfaceView(
+                    player: model.host.player,
+                    onLayerReady: { layer in
+                        model.registerPlayerLayer(layer)
+                    }
+                )
                 if let cue = model.currentSubtitleCue {
                     SubtitleOverlayView(cue: cue, style: model.subtitleStyle)
                 }
@@ -580,8 +595,13 @@ struct FullScreenPlayerView: View {
         GeometryReader { geometry in
             ZStack {
                 Color.black
-                PlayerSurfaceView(player: model.host.player)
-                    .frame(width: geometry.size.width, height: geometry.size.height)
+                PlayerSurfaceView(
+                    player: model.host.player,
+                    onLayerReady: { layer in
+                        model.registerPlayerLayer(layer)
+                    }
+                )
+                .frame(width: geometry.size.width, height: geometry.size.height)
                 if let cue = model.currentSubtitleCue {
                     SubtitleOverlayView(cue: cue, style: model.subtitleStyle)
                         .frame(width: geometry.size.width, height: geometry.size.height)
@@ -603,6 +623,16 @@ struct FullScreenPlayerView: View {
                                 .lineLimit(1)
                         }
                         Spacer()
+                        if model.isPictureInPictureAvailable {
+                            Button {
+                                model.togglePictureInPicture()
+                            } label: {
+                                Image(systemName: "pip")
+                                    .font(.title2)
+                                    .foregroundStyle(.white.opacity(0.85))
+                            }
+                            .accessibilityLabel(Text(model.t("P2PictureInPicture")))
+                        }
                         Button {
                             model.isFullScreenPlayerPresented = false
                             dismiss()

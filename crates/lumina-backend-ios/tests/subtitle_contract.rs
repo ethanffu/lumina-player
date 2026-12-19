@@ -267,6 +267,8 @@ fn bridge_actions_select_disable_and_compute_active_cue_from_position_events() {
             has_video: true,
             has_audio: true,
             title: None,
+            artist: None,
+            album: None,
         },
     )) {
         let _ = controller.handle_backend_event(event);
@@ -383,6 +385,8 @@ fn failed_external_subtitle_actions_emit_warning_osd_not_success() {
             has_video: true,
             has_audio: true,
             title: None,
+            artist: None,
+            album: None,
         },
     )) {
         let _ = controller.handle_backend_event(event);

@@ -17,12 +17,14 @@ final class PlayerLayerView: UIView {
 /// surface while the Rust contract owns playback state.
 struct PlayerSurfaceView: UIViewRepresentable {
     let player: AVPlayer
+    var onLayerReady: ((AVPlayerLayer) -> Void)? = nil
 
     func makeUIView(context: Context) -> PlayerLayerView {
         let view = PlayerLayerView()
         view.backgroundColor = .black
         view.playerLayer.player = player
         view.playerLayer.videoGravity = .resizeAspect
+        onLayerReady?(view.playerLayer)
         return view
     }
 
@@ -30,5 +32,6 @@ struct PlayerSurfaceView: UIViewRepresentable {
         if uiView.playerLayer.player !== player {
             uiView.playerLayer.player = player
         }
+        onLayerReady?(uiView.playerLayer)
     }
 }

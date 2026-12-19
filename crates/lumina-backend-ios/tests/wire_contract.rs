@@ -311,6 +311,8 @@ fn ios_event_json_shapes_and_round_trips() {
                     has_video: true,
                     has_audio: true,
                     title: Some("Title".to_string()),
+                    artist: Some("Artist".to_string()),
+                    album: Some("Album".to_string()),
                 },
             ),
             json!({
@@ -321,7 +323,9 @@ fn ios_event_json_shapes_and_round_trips() {
                 "height": 1080,
                 "has_video": true,
                 "has_audio": true,
-                "title": "Title"
+                "title": "Title",
+                "artist": "Artist",
+                "album": "Album"
             }),
         ),
         (
@@ -551,8 +555,10 @@ fn capabilities_json_matrix_matches_ios_avfoundation_scope() {
     assert!(!capabilities.supports_custom_headers);
     assert!(!capabilities.supports_fd);
     assert!(capabilities.supports_surface);
-    assert!(!capabilities.supports_background_audio);
-    assert!(!capabilities.supports_picture_in_picture);
+    assert!(capabilities.supports_background_audio);
+    assert!(capabilities.supports_picture_in_picture);
+    assert!(capabilities.supports_mini_player);
+    assert!(capabilities.supports_media_session);
     assert!(capabilities.supports_track_select);
     assert!(capabilities.supports_external_subtitle);
     assert!(!capabilities.supports_ass_styling);
@@ -605,8 +611,10 @@ fn capabilities_json_matrix_matches_ios_avfoundation_scope() {
     assert_eq!(value["supports_video_transform"], false);
     assert_eq!(value["supports_video_adjustments"], false);
     assert_eq!(value["supports_stats"], false);
-    assert_eq!(value["supports_background_audio"], false);
-    assert_eq!(value["supports_picture_in_picture"], false);
+    assert_eq!(value["supports_background_audio"], true);
+    assert_eq!(value["supports_picture_in_picture"], true);
+    assert_eq!(value["supports_mini_player"], true);
+    assert_eq!(value["supports_media_session"], true);
     assert_eq!(value["hwdec_modes"], json!(["auto-safe", "videotoolbox"]));
     assert_eq!(value["speed_range"], json!({"min": 0.25, "max": 4.0}));
     assert_eq!(value["supports_track_select"], true);
@@ -700,7 +708,10 @@ fn capabilities_json_matrix_matches_ios_avfoundation_scope() {
             "search",
             "themes",
             "locale",
-            "shortcuts"
+            "shortcuts",
+            "background_audio",
+            "mini_player",
+            "media_session"
         ])
     );
     let parity_list = parity["features"].as_array().unwrap();
@@ -718,8 +729,8 @@ fn capabilities_json_matrix_matches_ios_avfoundation_scope() {
             "media_library": true,
             "history_playlists_favorites_search": true,
             "themes_locale": true,
-            "background_audio_mini_player": false,
-            "media_session": false,
+            "background_audio_mini_player": true,
+            "media_session": true,
             "keyboard_pointer_shortcuts": true
         })
     );
@@ -767,10 +778,13 @@ fn capabilities_json_matrix_matches_ios_avfoundation_scope() {
         lumina_mobile_core::UiParityFeature::Themes,
         lumina_mobile_core::UiParityFeature::Locale,
         lumina_mobile_core::UiParityFeature::Shortcuts,
+        lumina_mobile_core::UiParityFeature::BackgroundAudio,
+        lumina_mobile_core::UiParityFeature::MiniPlayer,
+        lumina_mobile_core::UiParityFeature::MediaSession,
     ] {
         assert!(view.parity.supports(feature), "missing {feature}");
     }
-    assert_eq!(view.parity.features.len(), 11);
+    assert_eq!(view.parity.features.len(), 14);
     assert!(view.parity.supports_feature_str("subtitle_discovery"));
     for exempt in lumina_mobile_core::UiExemptFeature::ALL {
         assert!(!view.exemption_supported(exempt));
@@ -790,6 +804,8 @@ fn capabilities_json_matrix_matches_ios_avfoundation_scope() {
     assert!(legacy_p2.keyboard_pointer_shortcuts);
     assert!(legacy_p2.media_library);
     assert!(legacy_p2.history_playlists_favorites_search);
+    assert!(legacy_p2.background_audio_mini_player);
+    assert!(legacy_p2.media_session);
 
     let parsed: IosCapabilities = serde_json::from_value(value).unwrap();
     assert_eq!(parsed, capabilities);

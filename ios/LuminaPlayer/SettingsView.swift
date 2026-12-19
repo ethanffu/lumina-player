@@ -214,8 +214,19 @@ struct SettingsView: View {
             settingRow(model.t("SettingsScreenshots"), flag(.screenshot))
             settingRow(model.t("SettingsAudioEqualizer"), flag(.audioEqualizer))
             settingRow(model.t("SettingsYtdlFfmpeg"), flag(.ytdl))
+            settingRow(model.t("P2BackgroundAudio"), flag(.backgroundAudio))
+            settingRow(model.t("MiniPlayerEntered"), flag(.miniPlayer))
+            settingRow(model.t("P2PictureInPicture"), flag(.pictureInPicture))
+            settingRow(model.t("P2MediaSession"), flag(.mediaSession))
         } header: {
             Text(model.t("SettingsPlatformFeatures"))
+        } footer: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(model.t("P2BackgroundAudioHint"))
+                Text(model.t("P2MiniPlayerHint"))
+                Text(model.t("P2MediaSessionHint"))
+                Text(model.t("P2SystemIntegrationHint"))
+            }
         }
     }
 

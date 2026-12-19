@@ -23,6 +23,7 @@ final class AVPlayerHost: NSObject {
     private var item: AVPlayerItem?
     private var currentGeneration: UInt64 = 0
     private var currentTitle: String = ""
+    private var currentURL: URL?
     private var wantsPlay = false
     private var itemReady = false
     private var currentSpeed: Double = 1.0
@@ -38,6 +39,11 @@ final class AVPlayerHost: NSObject {
     private var legibleGroup: AVMediaSelectionGroup?
     private var audioOptions: [(id: Int64, option: AVMediaSelectionOption)] = []
     private var subtitleOptions: [(id: Int64, option: AVMediaSelectionOption)] = []
+
+    /// Embedded cover artwork extracted from the loaded item's common metadata
+    /// (best effort; nil when absent or unsupported). Used only by the system
+    /// now-playing center and never sent through bridge JSON.
+    private(set) var artworkData: Data?
 
     override init() {
         super.init()
@@ -70,6 +76,8 @@ final class AVPlayerHost: NSObject {
         player.replaceCurrentItem(with: nil)
         item = nil
         itemReady = false
+        artworkData = nil
+        currentURL = nil
         if let token = timeObserverToken {
             player.removeTimeObserver(token)
             timeObserverToken = nil
@@ -151,6 +159,7 @@ final class AVPlayerHost: NSObject {
         legibleGroup = nil
         audioOptions = []
         subtitleOptions = []
+        artworkData = nil
         wantsPlay = autoPlay
 
         let url: URL?
@@ -195,6 +204,7 @@ final class AVPlayerHost: NSObject {
         }
 
         currentTitle = title
+        currentURL = url
         let asset = AVURLAsset(url: url)
         let newItem = AVPlayerItem(asset: asset)
         item = newItem
@@ -262,6 +272,8 @@ final class AVPlayerHost: NSObject {
         subtitleOptions = []
         lastBuffering = false
         currentTitle = ""
+        artworkData = nil
+        currentURL = nil
         finish(op, error: nil)
     }
 
@@ -357,13 +369,24 @@ final class AVPlayerHost: NSObject {
             loadSelectionGroups(for: item)
             let hasVideo = !videoTracks.isEmpty || width != nil
             let hasAudio = !audioTracks.isEmpty || audioGroup != nil
+            // Only probe synchronous common metadata for local files so direct
+            // HTTP/HLS streams never block the main thread during preparation.
+            let metadata = currentURL?.isFileURL == true
+                ? Self.embeddedMetadata(from: item.asset)
+                : EmbeddedMetadata(title: nil, artist: nil, album: nil, artwork: nil)
+            if let embeddedTitle = metadata.title, !embeddedTitle.isEmpty {
+                currentTitle = embeddedTitle
+            }
+            artworkData = metadata.artwork
             sendPrepared(
                 duration: duration,
                 width: width,
                 height: height,
                 hasVideo: hasVideo,
                 hasAudio: hasAudio,
-                title: currentTitle
+                title: currentTitle,
+                artist: metadata.artist,
+                album: metadata.album
             )
             sendTracks()
             if wantsPlay {
@@ -535,7 +558,9 @@ final class AVPlayerHost: NSObject {
         height: Int?,
         hasVideo: Bool,
         hasAudio: Bool,
-        title: String
+        title: String,
+        artist: String?,
+        album: String?
     ) {
         var payload: [String: Any] = [
             "generation": Int(currentGeneration),
@@ -547,7 +572,47 @@ final class AVPlayerHost: NSObject {
         if let width { payload["width"] = width }
         if let height { payload["height"] = height }
         if !title.isEmpty { payload["title"] = title }
+        if let artist, !artist.isEmpty { payload["artist"] = artist }
+        if let album, !album.isEmpty { payload["album"] = album }
         sendEvent(payload)
+    }
+
+    private struct EmbeddedMetadata {
+        let title: String?
+        let artist: String?
+        let album: String?
+        let artwork: Data?
+    }
+
+    /// Best-effort embedded tag/artwork read from AVFoundation common metadata.
+    /// Never fails playback: missing or malformed tags simply stay nil.
+    private static func embeddedMetadata(from asset: AVAsset) -> EmbeddedMetadata {
+        var title: String?
+        var artist: String?
+        var album: String?
+        var artwork: Data?
+        for item in asset.commonMetadata {
+            guard let key = item.commonKey else { continue }
+            if key == .commonKeyTitle {
+                title = cleanMetadataText(item.stringValue)
+            } else if key == .commonKeyArtist {
+                artist = cleanMetadataText(item.stringValue)
+            } else if key == .commonKeyAlbumName {
+                album = cleanMetadataText(item.stringValue)
+            } else if key == .commonKeyArtwork {
+                if let data = item.dataValue,
+                   !data.isEmpty,
+                   data.count <= 16 * 1024 * 1024 {
+                    artwork = data
+                }
+            }
+        }
+        return EmbeddedMetadata(title: title, artist: artist, album: album, artwork: artwork)
+    }
+
+    private static func cleanMetadataText(_ value: String?) -> String? {
+        let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     private func sendState(_ state: String) {

@@ -663,6 +663,8 @@ impl IosBackend {
                 has_video,
                 has_audio,
                 title,
+                artist,
+                album,
             } => {
                 let duration = if duration_secs.is_finite() {
                     duration_secs.max(0.0)
@@ -681,10 +683,16 @@ impl IosBackend {
                     Some(title) if !title.trim().is_empty() => title,
                     _ => display_name,
                 };
+                let clean_tag = |value: Option<String>| {
+                    value.and_then(|text| {
+                        let trimmed = text.trim();
+                        (!trimmed.is_empty()).then(|| trimmed.to_string())
+                    })
+                };
                 let events = vec![PlaybackEvent::MediaLoaded(MediaMetadata {
                     title,
-                    artist: None,
-                    album: None,
+                    artist: clean_tag(artist),
+                    album: clean_tag(album),
                     duration_secs: duration,
                     has_video,
                     has_audio,
