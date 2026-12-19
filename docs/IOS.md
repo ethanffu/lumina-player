@@ -73,7 +73,7 @@ specifics.
   `crates/lumina-ui/assets/theme_tokens.tsv` (`lumina-ui.theme-tokens.v1`),
   the localized catalog derived from
   `crates/lumina-ui/assets/i18n_catalog.tsv`
-  (`lumina-ui.i18n-catalog.v1`, 395 keys: 304 exact Prism copies plus 91
+  (`lumina-ui.i18n-catalog.v1`, 402 keys: 311 exact Prism copies plus 91
   additive iOS-only keys with English fallback; includes P2 content screens,
   history/playlist/favorite/search/smart-playlist chrome, the Prism `Osd*`
   keys for localized bridge events, and the shared Prism #149 content keys
@@ -536,7 +536,7 @@ theme/locale rendering and persistence, signing/TestFlight/App Store remain
 - **Locale**: in-app `AppLocale::{en,zh_cn}` independent of the system
   language; `L10n` lookup table is generated from
   `crates/lumina-ui/assets/i18n_catalog.tsv` (`lumina-ui.i18n-catalog.v1`;
-  395 keys in the iOS catalog = 304 exact Prism copies including P2 content
+  402 keys in the iOS catalog = 311 exact Prism copies including P2 content
   screens/history/playlist/favorite/search/smart-playlist chrome, mapped
   `Osd*` keys and the reconciled Prism #149 shared content keys
   (`Delete`/`Remove`/`AddCurrent`/`ImportMedia`/`ImportComplete`/
@@ -653,7 +653,7 @@ theme/locale rendering and persistence, signing/TestFlight/App Store remain
   `capability_honesty` rejects any advertised content capability without a
   Swift codec + AppModel + screen handler.
 - **Localization**: all new/touched copy uses Prism key ids where available and
-  additive iOS-only keys otherwise (395 keys total = 304 Prism exact copies +
+  additive iOS-only keys otherwise (402 keys total = 311 Prism exact copies +
   91 additive). Reconciliations with Prism #149: canonical `Delete`, `Remove`
   and `AddCurrent` replace former additive `IOSDelete`/`Remove`/
   `IOSAddCurrentToPlaylist` ids, the ten shared #149 content keys are present

@@ -511,7 +511,7 @@ final class P2ContentTests: XCTestCase {
         XCTAssertEqual(L10n.format("OsdLibraryScanComplete", locale: .en, ["12"]), "Library scan complete: 12 items")
         XCTAssertEqual(L10n.format("OsdLibraryScanComplete", locale: .zhCn, ["12"]), "媒体库扫描完成：12 个项目")
         XCTAssertEqual(L10n.format("IOSDeletePlaylistMessage", locale: .en, ["Mix"]), "Delete Mix? This cannot be undone.")
-        XCTAssertTrue(L10n.catalog.count >= 395)
+        XCTAssertTrue(L10n.catalog.count >= 402)
         XCTAssertFalse(L10n.hasKey("IOSDelete"))
         XCTAssertFalse(L10n.hasKey("IOSAddCurrentToPlaylist"))
         XCTAssertTrue(L10n.hasKey("Delete"))
