@@ -1,26 +1,24 @@
 # macOS platform plan
 
-Status: current macOS status/verification refresh (2026-12-18, `main`
-`d7af6df`; the PR #71 packaging/release skeleton is merged, Item 116 added
-the P1 acceptance matrix/manual runbook, the resolved lowercase macOS bundle
-identifier and local static/documentation consistency checks, and Item 127
-adds the P2 acceptance matrix/manual runbook, static P2 marker checks and
-pure Now Playing edge-case tests). Item 37 added the Tiller-owned macOS
-VideoToolbox-copy + IOSurface/Metal EDR renderer module
+Status: current macOS status/verification refresh (2026-12-19, `main`
+`8d85e37`; PR #71 packaging/release skeleton, Item 116 P1 acceptance
+matrix/runbook and lowercase macOS bundle identifier, Item 127 P2 acceptance
+matrix/runbook, PR #126 menu bar/notification/native-power wiring, PR #139
+`renderer_macos.rs` engine wiring and PR #141 headless smoke acceptance are
+merged). This audit follow-up adds best-effort local notification artwork
+(`NSUserNotification.contentImage` via bounded `NSImage` decode; metadata-only
+fallback), honest runtime renderer capability reporting (layer attached / EDR
+downgraded / fatal state), a conservative P3 acceptance matrix/runbook and
+code-reference/baseline refreshes in Tiller-owned files. Item 37 added the
+Tiller-owned macOS VideoToolbox-copy + IOSurface/Metal EDR renderer module
 (`crates/lumina-backend-mpv/src/renderer_macos.rs`) and its host-runnable pure
 policy (`crates/lumina-platform/src/macos/render_policy.rs`); the shared
 `lumina-backend-mpv` wiring landed via Chord in PR #139, so the module compiles
 on macOS CI, while all real-Mac HDR/EDR/VideoToolbox runtime behavior stays
 **UNVERIFIED**. Verify with
 `git fetch origin && git log --oneline -1 origin/main` in case `main` has
-advanced since this refresh). Item 17 added menu bar `NSStatusItem`, macOS
-track-change notifications and native power actions in Tiller-owned
-`crates/lumina-platform/src/macos/**` modules with host-runnable tests and
-app-shell startup wiring for the menu bar/notification sender; shared
-`lib.rs`/`power.rs` wiring landed via Compass-owned shared platform files in
-PR #126. Landed-wiring status below reflects PRs #126 and #139 on current
-`main`; verification evidence dates are retained from the 2026-12-18 refresh
-and every real-Mac runtime/device result remains **UNVERIFIED**.
+advanced since this refresh. All real-Mac runtime/device results remain
+**UNVERIFIED**.
 
 The macOS platform foundation is merged on `main`:
 
@@ -46,12 +44,15 @@ The macOS platform foundation is merged on `main`:
 - PR #71 (`10bbbdb`) — macOS packaging and unsigned release skeleton
   (`packaging/macos/**`, `docs/MACOS.md`, `.github/workflows/release-macos.yml`
   from `3ee8474`).
-- Latest `main` head verified for this refresh: `d7af6df` (PR #104 merge). At
-  refresh time `CI`, `Quality gates` and `OHOS compile` had passed for
-  `d7af6df`; its `Cross-platform compile` run was still in progress, while the
-  immediately preceding `61864be` (PR #103 merge) run passed all jobs (Windows
-  compile, macOS compile check + headless SW tests, iOS simulator build,
-  Windows platform tests).
+- `main` baseline for this refresh: `8d85e37` (PR #152 merge). All main
+  workflows on `8d85e37` were green at audit time: `CI` run 50480398042,
+  `Cross-platform compile` run 50480398033 (Windows compile/tests, macOS
+  compile check + headless SW tests, iOS simulator) and `OHOS` run 50480398134,
+  plus `Quality gates` run 50480398047. Later merged macOS work includes
+  PRs #121 (menu bar/notifications/power), #126 (shared wiring), #130/#139
+  (renderer engine wiring), #141 (headless smoke accepts `RendererKind::Metal`)
+  and #152 (ownership/CI fix); these are compile/headless CI facts only, never
+  Mac runtime verification.
 
 Implemented on `main` today: Now Playing and media keys, idle inhibition,
 always-on-top, Finder/GPUI open-URL/reopen routing, Unix socket IPC, the
@@ -118,20 +119,29 @@ Related paths:
 - `docs/OWNERSHIP.md` — Tiller-owned macOS paths and shared paths owned by Compass/Prism/Chord/Beacon.
 - `docs/ARCHITECTURE.md` — cross-platform roadmap and frame/ownership invariants.
 
-## Current state (2026-12-18, main d7af6df; Item 127 P2 acceptance refresh)
+## Current state (2026-12-19, main 8d85e37; macOS parity audit follow-up)
 
-- **P2 acceptance status (Item 127).** The six P2 areas audited against
-  `main` `d7af6df` are implemented primarily in shared cross-platform code
+- **P2 acceptance status (Item 127 + audit follow-up).** The six P2 areas
+  audited against `main` `d7af6df` and refreshed against `8d85e37` are
+  implemented primarily in shared cross-platform code
   (`lumina-core`/`lumina-ui`/`lumina-backend-mpv`) plus the macOS-owned Now
   Playing/media-key adapters in `crates/lumina-platform/src/macos/**` and the
   macOS Mini Player always-on-top delegation. The P2 acceptance matrix and
   manual runbook below list concrete code references, automated/static
   coverage and known gaps for subtitles, library, history/playlists,
   theme/i18n, Mini Player and Now Playing/media keys. All P2 runtime results
-  remain **UNVERIFIED** on real Mac hardware; notably `Language::System` only
-  reads POSIX locale env vars, `library_auto_watch` is a no-op on macOS, Mini
-  Player pin/fullscreen/restore behavior is unverified, and Control
-  Center/media-key behavior is unverified.
+  remain **UNVERIFIED** on real Mac hardware. Known code-level gaps from the
+  audit: `Language::System` only reads POSIX locale env vars (no macOS
+  `AppleLanguages`/`AppleLocale` probe), `library_auto_watch` is a no-op on
+  macOS (Compass façade/Cargo wiring needed), `close_to_tray` is a no-op
+  because shared `PlatformBridge::tray_watcher_active()` returns `false` for
+  macOS despite the implemented `NSStatusItem` (and shared UI hide-to-tray
+  falls through to minimize), the subtitle font probe has no macOS CoreText
+  path (Chord-owned `engine/mod.rs`), and Mini Player
+  pin/fullscreen/restore/Control Center/media-key behavior remains unverified.
+  Notification artwork is now best-effort attached on the legacy
+  `NSUserNotification.contentImage` path (local decode failures deliver
+  metadata only; runtime rendering remains UNVERIFIED).
 
 - **macOS platform backend is wired.** `crates/lumina-platform/src/lib.rs`
   declares `#[cfg(any(target_os = "macos", test))] pub mod macos;` so the pure
@@ -174,11 +184,18 @@ Related paths:
   shared `PlatformBridge::update`/`notify_track_change`/`shutdown` macOS arms
   and `crates/lumina-platform/src/power.rs` delegation landed in PR #126
   (Compass-owned shared platform files); runtime/device behavior remains
-  **UNVERIFIED**. `watch_library_folders` is still a no-op
-  and `tray_watcher_active` returns `false` on macOS (the `watcher`/`tray`
-  modules are Linux-only). Real menu bar appearance, notification
-  permission/delivery, power-assertion/power-action behavior and AppleScript
-  consent remain **UNVERIFIED** without macOS runtime access.
+  **UNVERIFIED**. `watch_library_folders` is still a no-op and
+  `tray_watcher_active` returns `false` on macOS (the shared `watcher`/`tray`
+  modules are Linux-only). The menu bar `NSStatusItem` itself is implemented,
+  but because `tray_watcher_active()` is `false`, `close_to_tray` still exits
+  instead of hiding and shared `hide_to_tray` falls through to window
+  minimize; this needs Compass façade wiring (and optionally Prism hide/restore
+  semantics) rather than a Tiller-only change. Notifications now attach decoded
+  local artwork best-effort via legacy `contentImage`
+  (`ARTWORK_PATH_SUPPORTED = true`) with metadata-only fallback when
+  decode/size checks fail, but real menu bar appearance, notification
+  permission/delivery/artwork rendering, power-assertion/power-action behavior
+  and AppleScript consent remain **UNVERIFIED** without macOS runtime access.
 - **IPC is available on macOS.** `crates/lumina-platform/src/ipc.rs` compiles
   on all Unix targets (`cfg(all(unix, not(target_env = "ohos")))`), so macOS
   uses the same `IpcRequest` protocol and Unix-domain-socket transport. The
@@ -238,8 +255,10 @@ Related paths:
   plain `gpui_platform` elsewhere. `crates/lumina-platform/Cargo.toml` declares
   the approved macOS-only `objc2`, `block2`, `objc2-foundation`,
   `objc2-app-kit`, `objc2-media-player`, `objc2-io-kit`, `objc2-core-foundation`
-  and `raw-window-handle` dependencies (PR #23). `lumina-backend-mpv` has no
-  macOS renderer dependencies yet.
+  and `raw-window-handle` dependencies (PR #23). `lumina-backend-mpv` declares
+  a macOS-target workspace dependency on `lumina-platform` for
+  `renderer_macos.rs`/`render_policy.rs` (PR #139; no new external crate or
+  lockfile package).
 - **CI.** `.github/workflows/ci.yml` runs Linux quality gates on
   `ubuntu-24.04`. `.github/workflows/cross-platform.yml` (PR #14) now has:
   - `Windows compile check` (`cargo check --workspace --all-targets --locked`);
@@ -252,16 +271,16 @@ Related paths:
     `cargo test -p lumina-platform --locked` and
     `cargo test -p lumina-backend-mpv --locked` (PR #32, merge `6b12114`);
   - `Windows platform tests` (`cargo test -p lumina-platform --tests --locked`).
-  At `61864be` the preceding `main` `Cross-platform compile` run passed all jobs,
-  including the macOS compile check and `Cargo test headless (macOS)` step (the
-  earlier `16b31c2` refresh also recorded a passing run); at `d7af6df`
-  (PR #104) `CI`, `Quality gates` and `OHOS compile` passed and
-  `Cross-platform compile` was still in progress at refresh time. CI does **not** run
-  `lumina-app` tests or packaging/DMG/bundle smoke on macOS, and it does not
-  validate GPU/Metal/VideoToolbox hardware behavior, GUI or Apple Event
-  runtime behavior. (The earlier `e9a98bd` macOS run failed one headless SW
-  test, `software_rotation_applies_after_crop_in_source_coordinates`; watch
-  for flakiness in the new macOS headless suite.)
+  At `main` `8d85e37` the `Cross-platform compile` run 50480398033 passed all
+  jobs, including the macOS compile check and `Cargo test headless (macOS)`
+  step; `CI` run 50480398042, `OHOS` run 50480398134 and `Quality gates` run
+  50480398047 also passed. Earlier recorded green runs include `61864be` and
+  PR #141's headless smoke update accepting `RendererKind::Metal`. CI does
+  **not** run `lumina-app` tests or packaging/DMG/bundle smoke on macOS, and it
+  does not validate GPU/Metal/VideoToolbox hardware behavior, GUI or Apple
+  Event runtime behavior. (The earlier `e9a98bd` macOS run failed one headless
+  SW test, `software_rotation_applies_after_crop_in_source_coordinates`; watch
+  for flakiness in the macOS headless suite.)
 - **Packaging files and unsigned release skeleton** (`packaging/macos/**`,
   `assets/macos/**`, `.github/workflows/release-macos.yml`) are Tiller-owned.
   The Item 104 refresh (merged via PR #71, `10bbbdb`) added
@@ -441,7 +460,7 @@ below describe the merged implementation and the remaining planned pieces.
   the draft). LaunchServices routing of a second Finder/`open` launch to the
   existing instance and reopen/dock-click behavior remain unverified on real
   macOS.
-- P1-1 audit note refreshed for current `main` (`d7af6df`; supersedes the Item
+- P1-1 audit note refreshed for current `main` (`8d85e37`; supersedes the Item
   116 note): `crates/lumina-ui/src/player/pump.rs` now classifies
   `PlatformCommand::OpenPaths` inputs in `route_open_paths` and routes
   `.m3u`/`.m3u8` files to `import_m3u_file` (first playlist open behaves like
@@ -480,12 +499,16 @@ below describe the merged implementation and the remaining planned pieces.
   a `define_class!` `NSUserNotificationCenterDelegate`
   (`LuminaNotificationDelegate`) so clicks send `PlatformCommand::Raise`,
   removes the previous delivered notification when `replace_previous`, sets
-  title/informative text/stable identifier and calls `deliverNotification`.
-  There is no startup permission prompt. The existing `desktop_notifications`
-  config (default false) already gates whether `lumina-ui` calls
-  `PlatformBridge::notify_track_change`; `art_url` local paths are preserved in
-  the payload for parity but `NSUserNotification` has no arbitrary image-path
-  field, so artwork is not rendered (`ARTWORK_PATH_SUPPORTED = false`).
+  title/informative text/stable identifier, attaches artwork best-effort and
+  calls `deliverNotification`. There is no startup permission prompt. The
+  existing `desktop_notifications` config (default false) already gates whether
+  `lumina-ui` calls `PlatformBridge::notify_track_change`. `art_url` local paths
+  are stat-checked (regular file, non-empty, `<= 32 MiB`) by the pure
+  `notifications::decide_artwork_load`, decoded through `NSImage` and attached
+  with the legacy `NSUserNotification.contentImage` property
+  (`ARTWORK_PATH_SUPPORTED = true`). Missing, oversized or undecodable artwork
+  logs and still delivers the metadata-only notification; duplicate suppression
+  includes the artwork path so a late-arriving cover updates the same track.
 - Wiring: `crates/lumina-app/src/macos.rs::install` stores the command sender
   with `notifications_native::install(sender.clone())`; the shared
   `PlatformBridge::notify_track_change` macOS arm and `shutdown` cleanup call
@@ -496,10 +519,11 @@ below describe the merged implementation and the remaining planned pieces.
   signed bundle/permission UX approval; it is intentionally not added here.
 - **UNVERIFIED (real macOS runtime):** notification permission behavior,
   Notification Center banner delivery for signed/unsigned app bundles,
-  `NSUserNotification` behavior on current macOS, click-to-Raise activation,
-  replacement/removal of prior notifications, duplicate suppression across UI
-  ticks, and Automation/no-automation behavior need manual Mac verification.
-  Host tests exercise the pure state machine only; `notifications_native`
+  `NSUserNotification` behavior on current macOS, cover-artwork rendering via
+  `contentImage`, click-to-Raise activation, replacement/removal of prior
+  notifications, duplicate suppression across UI ticks, and
+  Automation/no-automation behavior need manual Mac verification. Host tests
+  exercise the pure state machine/artwork policy only; `notifications_native`
   compiles on macOS CI but is not executed against AppKit on the host.
 
 ### Power actions — implemented in Tiller modules and wired in PR #126; runtime unverified
@@ -578,7 +602,7 @@ below describe the merged implementation and the remaining planned pieces.
   Homebrew `mpv` and `ffmpeg` are installed and `LIBRARY_PATH` /
   `DYLD_FALLBACK_LIBRARY_PATH` point at `$HOMEBREW_PREFIX/lib` for the
   headless SW tests; the compile check and that test step passed on `main` at
-  `61864be`. For development/CI, Homebrew mpv is the approved convenience
+  `8d85e37` (`Cross-platform compile` run 50480398033). For development/CI, Homebrew mpv is the approved convenience
   path; for release, owner-approved distribution bundles a pinned libmpv plus
   non-system codec dylibs in `Contents/Frameworks` with install_name/rpath
   rewrite, signing and LGPL/GPL notices (see Packaging plan). Exact release
@@ -651,6 +675,10 @@ below describe the merged implementation and the remaining planned pieces.
   IOSurface -> Metal blit handoff is **not** exercised offscreen. EDR
   passthrough is also gated on an attached layer: until then negotiation stays
   SDR/tone-mapped so the BGRA8 readback never receives clipped PQ/HLG data.
+  `MacRenderer::capabilities()` derives its report from the live attachment,
+  EDR-downgrade and fatal state through `runtime_capability_report`, so this
+  default detached path does not advertise HDR/EDR/10-bit output; connecting a
+  real GPUI `CAMetalLayer` remains a Chord/Prism/Compass integration item.
 - **mpv color options:** when the negotiated plan changes, the renderer sets
   `target-prim`, `target-trc`, `tone-mapping`, `hdr-compute-peak` and
   `target-colorspace-hint` (`bt.709`/`bt.709` for SDR; `bt.2020`/`pq` or
@@ -770,19 +798,24 @@ below describe the merged implementation and the remaining planned pieces.
     `ten_bit_decode = false`, `ten_bit_output = false`; its parity set is
     `[ToneMapping]`. The native implementation reports HDR10+HLG+EDR+Metal+
     10-bit decode/output and parity `[ToneMapping, Hdr]`.
-- This PR adds the pure reporting API and tests; wiring
-  `macos_parity_capabilities(implementation)` into host/UI capability surfaces
-  (passing the real wired/runtime implementation state) is a later optional
-  Compass item. Shared parity docs (`docs/PARITY.md` etc.) are Beacon-owned; a
-  ready-to-paste status excerpt is in the Item 37 PR description for Beacon.
+- `MacRenderer::capabilities()` now reports the live runtime state through
+  `render_policy::runtime_capability_report` / `RendererRuntimeState`
+  (audit follow-up): EDR/HDR10/HLG/10-bit-output require an external
+  presentation layer attached, no EDR downgrade and a display probe supporting
+  the mode; a fatal target error reports the safe software baseline. With no
+  attached `CAMetalLayer` (the shipping app today) it advertises the native
+  renderer/SDR tone-mapping path without HDR/EDR output. Wiring the live
+  report into host/UI capability surfaces is still a later optional
+  Compass/Chord item; GPUI `CAMetalLayer` attachment remains out of scope.
+  Shared parity docs (`docs/PARITY.md` etc.) are Beacon-owned.
 
 #### Verification and UNVERIFIED runtime notes
 
 - **Host unit tests (verified locally on Windows and macOS/Linux CI):**
-  `cargo test -p lumina-platform --locked` runs the 20 pure
-  `macos::render_policy` tests covering negotiation, preference parsing,
-  source/format mapping, fallback matrix/forced-SDR regressions,
-  capability/parity honesty, presentation-layer lifecycle guards,
+  `cargo test -p lumina-platform --locked` runs the pure `macos::render_policy`
+  tests covering negotiation, preference parsing, source/format mapping,
+  fallback matrix/forced-SDR regressions, capability/parity honesty including
+  runtime layer/downgrade/fatal state, presentation-layer lifecycle guards,
   error/fallback mapping and dimension clamping. `cargo fmt --all -- --check`
   and `cargo check --workspace --all-targets --locked` are run on the host.
 - **Apple-target type-check (historical pre-PR #139 harness):** before the
@@ -889,7 +922,7 @@ Key decisions in the template:
   `crates/lumina-core/src/playlist.rs` exactly; Video/Audio also declare
   `LSItemContentTypes` `public.movie`/`public.audio`. The subtitle group is
   included because core discovers external subtitles. On current `main`
-  (`d7af6df`) `PlatformCommand::OpenPaths` is classified by `route_open_paths`
+  (`8d85e37`) `PlatformCommand::OpenPaths` is classified by `route_open_paths`
   in `crates/lumina-ui/src/player/pump.rs`: `.m3u`/`.m3u8` opens go to
   `import_m3u_file`, standalone subtitles attach via `add_external_subtitle`
   when media is already active (otherwise the open-media-before-subtitles OSD
@@ -1166,9 +1199,9 @@ current status is:
 
 | Level | Scope | How | Current status |
 | :--- | :--- | :--- | :--- |
-| (a) Linux static/parse checks | `packaging/macos/validate-static.sh`: `bash -n` on scripts; plists parsed via `python3`/`plistlib` with key/type assertions (and `plutil -lint` on macOS); document-type extensions checked against `crates/lumina-core/src/playlist.rs`; lowercase macOS bundle id checked in `Info.plist`/cask zap paths/`build-app.sh` and recorded in `docs/MACOS.md`/`packaging/macos/README.md`; P1/P2 acceptance matrix/runbook markers, all six `P1-1`..`P1-6` and `P2-1`..`P2-6` rows/sections with expected-result/evidence fields and P2 UNVERIFIED markers checked; cask template render/SHA checks; `release-macos.yml` action full-SHA/no-secrets/reference checks and YAML parse when PyYAML available; `build-app.sh` dummy assembly with rendered Info.plist assertions; pure-Rust macOS decision-module unit tests (`cargo test -p lumina-platform --locked`) via `#[cfg(any(target_os = "macos", test))]`, including P2 Now Playing publisher edge cases and Item 17 menu bar/notification/power pure tests | `packaging/macos/validate-static.sh` (documented in `packaging/macos/README.md`); release workflow also calls it; pure module tests run on Linux/Windows | **Verified on Linux** for the packaging skeleton, unsigned workflow static checks (Item 104/PR #71), bundle-id/P1/P2 documentation checks (Item 116/127) and pure macOS modules (see PR #17/#20/#23 validation evidence and Item 127 local results); Ruby is absent locally so rendered cask Ruby syntax is unverified; `shellcheck`/`plutil`/`lipo`/`hdiutil` are unavailable on Linux |
-| (b) GitHub macOS CI compile/unit/headless-SW | `cargo check/test` on macOS runner, including headless software-renderer playback tests for `lumina-platform` and `lumina-backend-mpv` plus macOS-target native adapter unit tests (`now_playing_native` dispatch/track-slot, idle/always-on-top, menu-bar command/label mapping, notification install/shutdown idempotence, power strategy mapping); Item 37 adds pure `macos::render_policy` tests that also run on Windows/Linux, and PR #139 wired `renderer_macos.rs` into the shared engine so macOS CI compiles it; `.github/workflows/release-macos.yml` is a manual `workflow_dispatch` unsigned packaging skeleton (not yet dispatched); no `lumina-app` tests or shared-workflow packaging smoke | `.github/workflows/cross-platform.yml` macOS job on `macos-15` (PR #14, extended by PR #32 `6b12114`): `cargo check --workspace --all-targets --locked`; Homebrew `mpv`/`ffmpeg`; `LUMINA_RENDERER=sw` + `LIBRARY_PATH`/`DYLD_FALLBACK_LIBRARY_PATH=$HOMEBREW_PREFIX/lib` running `cargo test -p lumina-platform --locked` and `cargo test -p lumina-backend-mpv --locked`. `.github/workflows/release-macos.yml` (Item 104/PR #71) statically validates packaging metadata then builds/uploads unsigned `.app` zip + DMG artifacts on `macos-15`; no secrets/signing/release publication | **Verified on macOS CI** (recorded at `main` `61864be`, `Cross-platform compile` run 50293649574 on 2026-12-18): the macOS compile check job passed including `Cargo test headless (macOS)`; `CI`, `Quality gates` and `OHOS compile` also passed for that push. At `d7af6df` (PR #104) `CI`, `Quality gates` and `OHOS compile` passed; its `Cross-platform compile` run was still in progress at refresh time (re-check the current head run). `lumina-app` tests, `build-app.sh`/`build-dmg.sh` smoke on macOS and GPU/Metal/VideoToolbox hardware behavior remain unverified on CI (`build-dmg.sh`/`sign-and-notarize.sh` were only syntax/help/refusal-checked on Linux). The unsigned `release-macos.yml` skeleton has not been dispatched on a macOS runner, so its packaging/DMG/artifact steps are unverified. Watch the headless suite for historical rotation-test flakiness (`e9a98bd`). Since PR #139, `renderer_macos.rs` is in the cargo module graph and compiled by macOS CI; its real-Mac HDR/EDR/VideoToolbox behavior remains **UNVERIFIED**. |
-| (c) Owner manual checklist on real Mac | P1-1..P1-6 and P2-1..P2-6 acceptance runbooks (open file/URL, playback controls, audio/subtitle track selection, settings persistence, fullscreen, playlist; subtitles, library, history/playlists, theme/i18n, Mini Player, Now Playing/media-key session), GUI launch, SW rendering, menu bar Show/Hide/play/next/prev/quit (implemented module, runtime unverified), idle inhibition, always-on-top, Apple Event file open/single instance/LaunchServices, CLI IPC forwarding, notifications permission/delivery/click behavior, native suspend/lock-screen/shutdown actions, VideoToolbox decode, Item 37 `renderer_macos.rs` HDR/EDR/Metal/IOSurface presentation and tone-map fallback (implemented module wired in PR #139, runtime UNVERIFIED), deferred GPUI EDR layer/zero-copy GPU rendering, and Gatekeeper launch of the notarized DMG | Owner hardware checklist and P1/P2 acceptance runbooks (see [P1 manual verification runbook](#p1-manual-verification-runbook-owner-mac-unverified), [P2 manual verification runbook](#p2-manual-verification-runbook-owner-mac-unverified) and [macOS verification checklist](#macos-verification-checklist) below) | **Unverified/deferred**: owner has no Mac hardware and signing credentials are held by the owner; all runtime checks await a Mac |
+| (a) Linux static/parse checks | `packaging/macos/validate-static.sh`: `bash -n` on scripts; plists parsed via `python3`/`plistlib` with key/type assertions (and `plutil -lint` on macOS); document-type extensions checked against `crates/lumina-core/src/playlist.rs`; lowercase macOS bundle id checked in `Info.plist`/cask zap paths/`build-app.sh` and recorded in `docs/MACOS.md`/`packaging/macos/README.md`; P1/P2 acceptance matrix/runbook markers, all six `P1-1`..`P1-6` and `P2-1`..`P2-6` rows/sections with expected-result/evidence fields and P2 UNVERIFIED markers checked; cask template render/SHA checks; `release-macos.yml` action full-SHA/no-secrets/reference checks and YAML parse when PyYAML available; `build-app.sh` dummy assembly with rendered Info.plist assertions; pure-Rust macOS decision-module unit tests (`cargo test -p lumina-platform --locked`) via `#[cfg(any(target_os = "macos", test))]`, including P2 Now Playing publisher edge cases, Item 17 menu bar/notification/power pure tests, and audit-follow-up notification artwork policy/fallback and renderer runtime capability-state tests | `packaging/macos/validate-static.sh` (documented in `packaging/macos/README.md`); release workflow also calls it; pure module tests run on Linux/Windows | **Verified on Linux** for the packaging skeleton, unsigned workflow static checks (Item 104/PR #71), bundle-id/P1/P2 documentation checks (Item 116/127) and pure macOS modules (see PR #17/#20/#23 validation evidence and Item 127 local results); Ruby is absent locally so rendered cask Ruby syntax is unverified; `shellcheck`/`plutil`/`lipo`/`hdiutil` are unavailable on Linux |
+| (b) GitHub macOS CI compile/unit/headless-SW | `cargo check/test` on macOS runner, including headless software-renderer playback tests for `lumina-platform` and `lumina-backend-mpv` plus macOS-target native adapter unit tests (`now_playing_native` dispatch/track-slot, idle/always-on-top, menu-bar command/label mapping, notification install/shutdown idempotence, power strategy mapping); Item 37 adds pure `macos::render_policy` tests that also run on Windows/Linux, and PR #139 wired `renderer_macos.rs` into the shared engine so macOS CI compiles it; `.github/workflows/release-macos.yml` is a manual `workflow_dispatch` unsigned packaging skeleton (not yet dispatched); no `lumina-app` tests or shared-workflow packaging smoke | `.github/workflows/cross-platform.yml` macOS job on `macos-15` (PR #14, extended by PR #32 `6b12114`): `cargo check --workspace --all-targets --locked`; Homebrew `mpv`/`ffmpeg`; `LUMINA_RENDERER=sw` + `LIBRARY_PATH`/`DYLD_FALLBACK_LIBRARY_PATH=$HOMEBREW_PREFIX/lib` running `cargo test -p lumina-platform --locked` and `cargo test -p lumina-backend-mpv --locked`. `.github/workflows/release-macos.yml` (Item 104/PR #71) statically validates packaging metadata then builds/uploads unsigned `.app` zip + DMG artifacts on `macos-15`; no secrets/signing/release publication | **Verified on macOS CI** (recorded at `main` `8d85e37`, `Cross-platform compile` run 50480398033 on 2026-12-19; `CI` run 50480398042, `OHOS` run 50480398134 and `Quality gates` run 50480398047 also passed): the macOS compile check job passed including `Cargo test headless (macOS)`. Earlier green runs include `61864be` and PR #141's headless smoke accepting `RendererKind::Metal`. `lumina-app` tests, `build-app.sh`/`build-dmg.sh` smoke on macOS and GPU/Metal/VideoToolbox hardware behavior remain unverified on CI (`build-dmg.sh`/`sign-and-notarize.sh` were only syntax/help/refusal-checked on Linux). The unsigned `release-macos.yml` skeleton has not been dispatched on a macOS runner, so its packaging/DMG/artifact steps are unverified. Since PR #139, `renderer_macos.rs` is in the cargo module graph and compiled by macOS CI; its real-Mac HDR/EDR/VideoToolbox behavior and notification artwork rendering remain **UNVERIFIED**. |
+| (c) Owner manual checklist on real Mac | P1-1..P1-6, P2-1..P2-6 and P3 acceptance runbooks (open file/URL, playback controls, audio/subtitle track selection, settings persistence, fullscreen, playlist; subtitles, library, history/playlists, theme/i18n, Mini Player, Now Playing/media-key session; P3 advanced subtitle tools, audio engine, video transforms/crop/rotate/deinterlace, HDR/tone mapping/color, GLSL filters, seek thumbnails, danmaku, yt-dlp, ffmpeg export, playback profiles and sleep timer/watch stats), GUI launch, SW rendering, menu bar Show/Hide/play/next/prev/quit (implemented module, runtime unverified), idle inhibition, always-on-top, Apple Event file open/single instance/LaunchServices, CLI IPC forwarding, notifications permission/delivery/click behavior, native suspend/lock-screen/shutdown actions, VideoToolbox decode, Item 37 `renderer_macos.rs` HDR/EDR/Metal/IOSurface presentation and tone-map fallback (implemented module wired in PR #139, runtime UNVERIFIED), deferred GPUI EDR layer/zero-copy GPU rendering, and Gatekeeper launch of the notarized DMG | Owner hardware checklist and P1/P2 acceptance runbooks (see [P1 manual verification runbook](#p1-manual-verification-runbook-owner-mac-unverified), [P2 manual verification runbook](#p2-manual-verification-runbook-owner-mac-unverified) and [macOS verification checklist](#macos-verification-checklist) below) | **Unverified/deferred**: owner has no Mac hardware and signing credentials are held by the owner; all runtime checks await a Mac |
 
 Explicitly unverified items: interactive macOS GUI/GPUI window creation and
 client titlebar behavior; all P1-1..P1-6 runtime acceptance flows (open
@@ -1179,11 +1212,12 @@ library scanning/filtering/playback/persistence, history/playlists/M3U,
 theme/i18n switching and macOS system locale/appearance behavior, Mini Player
 controls/restore/fullscreen interaction, Control Center/Now Playing/media-key
 session updates and cleanup); `rfd` dialogs on macOS; VideoToolbox hardware decode and `hwdec-current` values;
-Item 37 `renderer_macos.rs` real-Mac Metal/EDR rendering, IOSurface/Metal handoff, 10-bit P010 VideoToolbox-copy decode, `CAMetalLayer` EDR/PQ/HLG metadata and GPU/color/HDR behavior (module compiled by macOS CI since PR #139);
+all P3 acceptance flows (advanced subtitle tools/font probe, audio engine, video transforms/crop/rotate/deinterlace, HDR/tone mapping/color, GLSL shaders/mpv-only filters, seek thumbnails, danmaku, yt-dlp, ffmpeg export, playback profiles, sleep timer/watch stats);
+Item 37 `renderer_macos.rs` real-Mac Metal/EDR rendering, IOSurface/Metal handoff, 10-bit P010 VideoToolbox-copy decode, `CAMetalLayer` EDR/PQ/HLG metadata and GPU/color/HDR behavior (module compiled by macOS CI since PR #139; live capability reporting now reflects detached/downgraded/fatal state, but real-Mac presentation and GPUI layer attachment remain unverified);
 menu bar
 `NSStatusItem` appearance/actions (Tiller module implemented and wired in PR #126, runtime
 unverified); macOS notifications
-(`NSUserNotificationCenter` adapter implemented and wired in PR #126, runtime permission/delivery
+(`NSUserNotificationCenter` adapter implemented and wired in PR #126; local artwork decode/`contentImage` attachment added in the audit follow-up, runtime permission/delivery/artwork rendering
 unverified); native suspend,
 lock-screen and shutdown actions (Tiller modules implemented and wired in PR #126, runtime
 unverified); Apple
@@ -1198,7 +1232,7 @@ dylib rpath rewriting and linking.
 
 Scope: the six macOS P1 acceptance areas for the pilot. Behavior/code paths
 and automated checks below were initially audited against `main` `4143662`
-and refreshed for the current `main` `d7af6df` without a Mac; every
+and refreshed for the current `main` `8d85e37` without a Mac; every
 runtime/GUI/hardware result stays **UNVERIFIED** until the owner
 runs the [P1 manual verification runbook](#p1-manual-verification-runbook-owner-mac-unverified)
 on real Mac hardware. No row below claims runtime acceptance.
@@ -1208,7 +1242,7 @@ on real Mac hardware. No row below claims runtime acceptance.
 | P1-1 | Open file / open URL | CLI `lumina-player [MEDIA]...` opens paths/URLs (`crates/lumina-app/src/main.rs`); relative paths resolve against cwd before IPC; `--enqueue`, `--hwdec`, `--software-render`; single local file opens supported siblings, directory scans direct supported media, CUE expands, missing/unsupported paths show OSD; `file:///` + `file://localhost/` decode, other `scheme://` stays URI; Ctrl+U URL modal + optional yt-dlp playlist resolver (`crates/lumina-ui/src/modals/dialogs.rs`); GPUI `on_open_urls`/`on_reopen` -> `macos::open_file::route_open_inputs` -> `OpenPaths { enqueue: false }` + `Raise`; `Info.plist` declares Video/Audio/Playlist/Subtitle doc types mirroring `lumina-core/playlist.rs`; Unix-socket IPC single-instance forward + launch-flag rejection (`crates/lumina-platform/src/ipc.rs`, `crates/lumina-app/src/main.rs`); `LUMINA_NO_IPC=1` standalone | `packaging/macos/validate-static.sh` checks plist doc types vs core extension constants and lowercase bundle id/cask; `cargo test -p lumina-platform --locked` runs pure `macos::open_file` route/normalization tests and Unix-socket IPC tests (macOS CI/Linux); shared core open/M3U tests run in Linux CI workspace tests; no Finder/LaunchServices/GUI automation | **UNVERIFIED (manual P1-1)**. Current `main` routes `PlatformCommand::OpenPaths` through `route_open_paths` (`crates/lumina-ui/src/player/pump.rs:2131-2195`), so Finder/CLI `.m3u`/`.m3u8` opens import and standalone subtitles attach once media is active (otherwise OSD hint), in addition to dialogs and drag-drop; runtime LaunchServices behavior remains unverified. Known gaps: no `CFBundleURLTypes`/custom URL scheme; `LSMultipleInstancesProhibited` not set; stale-socket cleanup/reopen/LaunchServices behavior need a real bundle |
 | P1-2 | Playback controls | Shared keymap (`crates/lumina-ui/src/keymap.rs`, `crates/lumina-core/src/config.rs`) defaults: Space play/pause, Left/Right seek +/-5s, Shift+Left/Right +/-30s, Up/Down volume +/-5% (0..150 clamp), M mute, N/P next/previous, Ctrl+Q quit; all rebindable via `[keybindings]`/Settings Shortcuts; stage single-click toggles playback (deferred so double-click only toggles fullscreen), titlebar/HUD/context-menu transport controls, seek bar click/drag; `PlatformCommand`/`MPRemoteCommandCenter` handlers map media-key play/pause/toggle/next/previous/seek/skip +/-10/30s (`crates/lumina-platform/src/macos/now_playing*.rs`) | Shared keymap/controller tests in Linux CI workspace tests; pure `macos::now_playing` mapping tests and idle tests run Linux/macOS CI; macOS CI compile + headless SW `lumina-platform`/`lumina-backend-mpv` tests; no GUI automation | **UNVERIFIED (manual P1-2)**. Native macOS menu bar module implemented (`macos/menu_bar*.rs`; shared live-state update wiring landed in PR #126; runtime unverified); Control Center/media-key behavior unverified; mute is session-only, live speed adjustments are session-only unless saved via Settings, volume updates in-memory and is written on Settings save/clean shutdown |
 | P1-3 | Audio / subtitle track selection | HUD Audio menu (`crates/lumina-ui/src/controls/menus.rs`) lists Off + `snapshot.audio_tracks`; Subtitles menu has visibility, prev/next cue, primary/subtitle lists (Off + tracks), secondary bilingual list filtered against primary, delay/scale/position controls, Load external subtitle dialog; `A` cycles audio Off->tracks, `V` cycles primary subtitle, `Shift+V` cycles secondary skipping primary; choosing the same primary/secondary clears the other (`crates/lumina-core/src/state/controller.rs`); Ctrl+Shift+P command palette lists direct track choices; Ctrl+I Media Info lists tracks; sidecar external subtitles auto-discover via libmpv `sub-auto=fuzzy` when `[subtitles] auto_load` (default true); previous audio/subtitle/secondary selections saved in resume entry and restored after MediaLoaded | Shared controller/UI track-menu tests in Linux CI; pure `macos::now_playing` tests Linux/macOS CI; macOS CI compile + headless SW tests; no GUI/libmpv track automation | **UNVERIFIED (manual P1-3)**. Track lists depend on libmpv `TracksUpdated`; embedded multi-track/external sidecar/drag-drop attach behavior and audible switching need real playback; standalone Finder/CLI subtitle opens route through `route_open_paths` and attach only when media is active (otherwise OSD hint), runtime unverified |
-| P1-4 | Settings persistence | `Config` (`crates/lumina-core/src/config.rs`) persisted as atomic-rename TOML `config.toml` (0600 on Unix) under `directories::BaseDirs` (macOS expected `~/Library/Application Support/lumina-player/config.toml`; `LUMINA_CONFIG_DIR`/`LUMINA_DATA_DIR` override); Settings modal validates/saves via `PlaybackController::update_config` and live-applies theme/language/accent/HUD/playback/video/audio/subtitle/network/shortcuts/profiles; quick appearance/stream-quality updates persist immediately; clean `shutdown` saves config; corrupt/invalid config falls back to defaults without overwriting the file and disables that session's persistence path; window width/height saved only on clean shutdown when not fullscreen and clamped on next launch (720..3840 x 440..2160, centered); SQLite `library.db` holds queue/history/saved playlists (fallback in-memory if open fails) | Shared config save/load/validate/window-size tests in Linux CI; `validate-static.sh` checks bundle id/cask/docs consistency; macOS CI compile only (does not run all workspace tests); no GUI persistence automation | **UNVERIFIED (manual P1-4)**. Not implemented: window x/y position, maximized/mini/fullscreen/NSWindow restoration, crash-safe live volume/speed unless saved; invalid config session does not persist changes; `desktop_notifications` persists and gates the implemented `macos::notifications_native` module, and the shared `PlatformBridge::notify_track_change` macOS arm landed in PR #126 so notifications are wired in code (runtime delivery/permission remains UNVERIFIED); `library_auto_watch`/watcher and close-to-tray remain no-ops/unavailable (watcher/tray not wired); the menu bar status item receives live state via the PR #126 wiring (runtime labels/update behavior remain UNVERIFIED); exact `directories` paths and cask zap paths need real-Mac confirmation |
+| P1-4 | Settings persistence | `Config` (`crates/lumina-core/src/config.rs`) persisted as atomic-rename TOML `config.toml` (0600 on Unix) under `directories::BaseDirs` (macOS expected `~/Library/Application Support/lumina-player/config.toml`; `LUMINA_CONFIG_DIR`/`LUMINA_DATA_DIR` override); Settings modal validates/saves via `PlaybackController::update_config` and live-applies theme/language/accent/HUD/playback/video/audio/subtitle/network/shortcuts/profiles; quick appearance/stream-quality updates persist immediately; clean `shutdown` saves config; corrupt/invalid config falls back to defaults without overwriting the file and disables that session's persistence path; window width/height saved only on clean shutdown when not fullscreen and clamped on next launch (720..3840 x 440..2160, centered); SQLite `library.db` holds queue/history/saved playlists (fallback in-memory if open fails) | Shared config save/load/validate/window-size tests in Linux CI; `validate-static.sh` checks bundle id/cask/docs consistency; macOS CI compile only (does not run all workspace tests); no GUI persistence automation | **UNVERIFIED (manual P1-4)**. Not implemented: window x/y position, maximized/mini/fullscreen/NSWindow restoration, crash-safe live volume/speed unless saved; invalid config session does not persist changes; `desktop_notifications` persists and gates the implemented `macos::notifications_native` module, and the shared `PlatformBridge::notify_track_change` macOS arm landed in PR #126 so notifications are wired in code (audit follow-up adds best-effort local artwork decode/`contentImage` attachment with metadata-only fallback; runtime delivery/permission/artwork rendering remains UNVERIFIED); `library_auto_watch` remains a no-op on macOS (shared `watch_library_folders` has no macOS watcher arm and the watcher is Linux/Windows-only), and `close_to_tray` is a no-op because shared `PlatformBridge::tray_watcher_active()` returns `false` for macOS despite the implemented `NSStatusItem` (shared UI hide-to-tray also falls through to minimize; Compass façade/Prism follow-up); the menu bar status item receives live state via the PR #126 wiring (runtime labels/update behavior remain UNVERIFIED); exact `directories` paths and cask zap paths need real-Mac confirmation |
 | P1-5 | Fullscreen | `F` toggles fullscreen, `Esc` exits via `action_exit` priority context menu -> open menu -> fullscreen -> modal -> mini player -> sidebar -> stats; titlebar fullscreen button, context menu checked item, HUD/context menu, double-click video stage/titlebar drag area and command palette all call `window.toggle_fullscreen()` (`crates/lumina-ui/src/player/actions.rs`); toggling fullscreen while in mini mode exits mini first; in fullscreen client resize handles are hidden, custom titlebar/HUD remain overlays when controls are visible; viewport resize is debounced to `PlaybackCommand::ResizeViewport` for the SW renderer; fullscreen state is not persisted (shutdown skips saving size while fullscreen) | Shared keymap/exit-priority/action tests in Linux CI; macOS CI compile + headless SW playback tests only; no macOS GUI/Space/fullscreen automation | **UNVERIFIED (manual P1-5)**. Native macOS status item menu is implemented in Tiller modules (`NSStatusItem` Show/Hide/Play/Pause/Next/Previous/Quit, not a full application View menu; shared update wiring landed in PR #126, runtime unverified); native GPUI `window.toggle_fullscreen()` behavior, Spaces/fullscreen space, multi-display, titlebar/Dock/menu-bar visibility, SW frame resize/GPU path and restore-on-exit need a real Mac |
 | P1-6 | Playlist | Sidebar Playlist tab (`crates/lumina-ui/src/sidebar.rs`, toggled by `L`): Open File/Folder (direct supported media only, non-recursive), Open URL, Save queue as named playlist, Import M3U, Export M3U, repeat cycle, Clear, search filter, A-Z/sort/deduplicate; row click plays index, drag grip reorder when filter empty, up/down move, remove (advancing current or stopping), current highlight; drag-drop files/dirs/playlists/subtitles/lyrics/danmaku (`crates/lumina-ui/src/player/pump.rs`); single local open adds supported siblings, multi-path/open enqueue expands explicit sources; supported types from `lumina-core/playlist.rs` (Video+Audio+CUE, M3U/M3U8 import/export with `#EXTINF`/`#EXTVLCOPT` ranges/relative paths/network URIs, external subtitle sidecars); queue + cursor persisted to SQLite `library.db` on mutations and shutdown, restored at startup without autoplay with Welcome "Last session: <title> — press Space to continue"; named saved playlists/smart playlists persisted in DB | Shared core M3U/queue/saved-playlist tests in Linux CI; `validate-static.sh` doc-type extension match; macOS CI compile + `lumina-platform` tests; no GUI playlist automation | **UNVERIFIED (manual P1-6)**. Finder/CLI `OpenPaths` routes `.m3u`/`.m3u8` files to `import_m3u_file` via `route_open_paths` (`crates/lumina-ui/src/player/pump.rs:2131-2195`), runtime unverified; folder scan is non-recursive; drag reorder disabled while filter text is non-empty; queue/saved-playlist UI, DB persistence, reorder/remove during playback and M3U export/import need real-Mac run; `library.db` persistence is skipped if the DB cannot open (in-memory fallback) |
 
@@ -1270,7 +1304,7 @@ files, and an `.m3u` containing `#EXTINF` and relative paths.
 | 3 | Settings -> Playback/Video/Audio/Subtitles/Network: change volume, speed, default repeat, `resume_playback`, `seek_thumbnails`, subtitle auto-load/preferred languages, `hwdec` (only AutoSafe/VideoToolbox/Off offered on macOS), and a playback profile; Save; restart. | Settings save succeeds with OSD, values apply live, config TOML contains them, restart restores them; volume clamps 0..150 and speed 0.25..4.0; unsupported persisted `hwdec` (vaapi/nvdec/vulkan) normalizes to AutoSafe and remains playable. | Config `.toml` diff, OSD/screenshots, restart Media Info/Settings screenshots. |
 | 4 | Test live-vs-save semantics: change volume via Up/Down, mute with M, change speed via `[`/`]`, then quit cleanly; repeat with a forced kill after changing volume/speed. | Clean shutdown writes in-memory config changes (e.g. live volume) to `config.toml`; mute and live speed changes are session-only unless saved through Settings; forced kill loses unsaved live changes. Record exact observed behavior (this is a known limitation, not a pass/fail of a missing feature). | Before/after config excerpts and process exit method logs. |
 | 5 | Set a normal window size (for example 1400x900), quit cleanly, relaunch; then enter fullscreen and quit, move the window and relaunch, and test mini mode quit. | Clean non-fullscreen exit persists `window_width`/`window_height`, next launch is centered at that size clamped to 720..3840 x 440..2160; quitting from fullscreen does not write fullscreen dimensions; window position, maximized/fullscreen/mini state are not restored (documented gap). | Screenshots/window size readout, config excerpt for each case. |
-| 6 | Backup `config.toml`, write invalid TOML (or make it unreadable), launch, then attempt a Settings save; also toggle `desktop_notifications`, `close_to_tray` and `library_auto_watch` in Settings. | Invalid/unreadable config falls back to defaults with a warning and does not overwrite the existing file; that session's save path is disabled/errors visibly rather than clobbering; notification/tray/watcher toggles persist in config; `desktop_notifications` gates the implemented Tiller notification module (shared `notify_track_change` wiring landed in PR #126; expect macOS notification permission/delivery - runtime UNVERIFIED), while tray-hide and watcher activity remain no-ops/unavailable. Restore the config afterward. | Warning log, config checksum before/after, OSD screenshots. |
+| 6 | Backup `config.toml`, write invalid TOML (or make it unreadable), launch, then attempt a Settings save; also toggle `desktop_notifications`, `close_to_tray` and `library_auto_watch` in Settings. | Invalid/unreadable config falls back to defaults with a warning and does not overwrite the existing file; that session's save path is disabled/errors visibly rather than clobbering; notification/tray/watcher toggles persist in config; `desktop_notifications` gates the implemented Tiller notification module (shared `notify_track_change` wiring landed in PR #126; local artwork attaches best-effort via legacy `contentImage` with metadata-only fallback; permission/delivery/artwork rendering runtime UNVERIFIED), while close-to-tray remains a no-op (`tray_watcher_active()` is `false` on macOS despite the menu bar status item, so close still exits and hide falls through to minimize) and library auto-watch has no macOS watcher arm. Restore the config afterward. | Warning log, config checksum before/after, OSD screenshots. |
 
 ### P1-5 — Fullscreen
 
@@ -1304,7 +1338,7 @@ files, and an `.m3u` containing `#EXTINF` and relative paths.
 Scope: the six macOS P2 product acceptance areas for the pilot (subtitles,
 library, history/playlists, theme/i18n, Mini Player, Now Playing/media-key
 session). Behavior/code paths and automated/static checks below were audited
-against `main` `d7af6df` without a Mac; every runtime/GUI/network/hardware
+against `main` `8d85e37` without a Mac; every runtime/GUI/network/hardware
 result stays **UNVERIFIED** until the owner runs the
 [P2 manual verification runbook](#p2-manual-verification-runbook-owner-mac-unverified)
 on real Mac hardware. No row below claims runtime acceptance. (These Item 127
@@ -1313,12 +1347,12 @@ roadmap slice in [Proposed next slices](#proposed-next-slices).)
 
 | ID | Area | Actual behavior on `main` (code references) | Automated / static coverage | Runtime status and known gaps |
 | :--- | :--- | :--- | :--- | :--- |
-| P2-1 | Subtitles | `SubtitleConfig` defaults/validation (font, sizes, codepage, `auto_load`, `delay_step`, scale, position, colors, border, background, bold, ASS override, preferred languages, secondary style, OpenSubtitles key) at `crates/lumina-core/src/config.rs:461-622`; libmpv startup maps `sub-auto=fuzzy` (or `no`), `sub-codepage`, `sub-font*`, `sub-scale/pos/color/border-*`, `sub-back-color`, `sub-bold`, `sub-ass-override=force` (or `yes`), `secondary-sub-*` and `slang`/`alang` at `crates/lumina-backend-mpv/src/engine/mod.rs:965-1031`; live style updates via `PlaybackCommand::UpdateSubtitleStyle` (`engine/commands.rs:372-481`); external attach uses `sub-add <path> select` (`commands.rs:359-366`) from `add_external_subtitle` (`controller.rs:1418-1432`), Load External Subtitle dialog (`actions.rs:1958-1980`), drag-drop (`pump.rs:1950-2000`) and `route_open_paths` (`pump.rs:2131-2195`); HUD Subtitles menu visibility, cue seek, primary Off+tracks, secondary list excluding primary, delay +/- row, live scale/position rows, reset, encoding options, save-delay-to-file and OpenSubtitles search (`controls/menus.rs:810-1168`); track selection/mutual exclusion (`controller.rs:1343-1416`), delay clamp +/-60s (`controller.rs:1434-1452`), scale/position (`controller.rs:1454-1533`), atomic external `.srt/.vtt/.ass/.ssa` delay shift with extracted-cache refusal (`controller.rs:6171-6225`, `playlist.rs:SUBTITLE_EXTENSIONS`); Settings -> Subtitles exposes auto-load, font, preferred language, sizes, codepages, delay step, colors, border, bg opacity, scale/pos, bold, ASS override, secondary style and OpenSubtitles key (`modals/settings_subtitles.rs:20-690`); Z/X delay and Shift+G/F scale shortcuts (`keymap.rs:385-386,420-422`); online OpenSubtitles REST search/download (`core/sub_search.rs`, `modals/subtitle_search.rs:1-800`) | Shared config/subtitle/controller/UI tests in Linux CI workspace tests; pure `macos::now_playing` tests; macOS CI compile + headless SW `lumina-platform`/`lumina-backend-mpv`; `validate-static.sh` checks P2 matrix/runbook markers; no libmpv subtitle rendering, dialog, network or GUI automation | **UNVERIFIED (manual P2-1)**. Known gaps: all subtitle behavior is shared code with no macOS-specific provider; `detect_subtitle_font` returns the preferred family unchanged on non-Linux (`engine/mod.rs:851-862`), so default `Noto Sans CJK SC` relies on libmpv/macOS font fallback and the installed font set; sidecar discovery is libmpv `sub-auto=fuzzy` only (no app-side scanner); standalone subtitle attach requires media already loaded (otherwise OSD hint); embedded subtitle extraction/transcript and OpenSubtitles network/proxy behavior need real-Mac runs |
-| P2-2 | Library | Sidebar Library tab (`sidebar.rs:1872-2180`) with Add Folder native picker -> `add_library_folder_dialog` (`pump.rs:737-768`), Rescan (`pump.rs:770-830`), folder chips/remove, All/Video/Audio filter, Name/Recent/Duration sort, Items/Artists/Albums grouping (`library_groups.rs:24-520`), list/grid view (`library_grid.rs:54,1360`), search input, watched/tag filters, matched count and Load more pagination; scan uses shared `scan_library_folder` (recursive max depth 16, hidden skipped, symlink-cycle guarded, audio tags/CUE, video metadata probe worker) and `apply_library_scan` (`controller.rs:4015-4030`) syncing SQLite `library_folders`/`library_items`; playback Play/Enqueue from library rows (`sidebar.rs:1662-1850`), favorites and tag edit actions; DB opened from `database_file_path()` (`crates/lumina-app/src/main.rs:129-136`; `config.rs:187-190,249-251`) with in-memory fallback on open failure | Shared core library scan/storage/controller tests in Linux CI workspace tests; macOS CI compile + `lumina-platform` headless tests; `validate-static.sh` P2 markers; no macOS native dialog/scan/thumbnail GUI automation | **UNVERIFIED (manual P2-2)**. Known gaps: `library_auto_watch` and `watch_library_folders` are a no-op on macOS (`crates/lumina-platform/src/lib.rs:647-670`) and `tray_watcher_active` returns false, so only manual Add Folder/Rescan updates the library; background scan/video metadata probe/thumbnail cache and `rfd` folder picker need real-Mac runs; expected DB path `~/Library/Application Support/lumina-player/library.db` and fallback behavior need confirmation |
+| P2-1 | Subtitles | `SubtitleConfig` defaults/validation (font, sizes, codepage, `auto_load`, `delay_step`, scale, position, colors, border, background, bold, ASS override, preferred languages, secondary style, OpenSubtitles key) at `crates/lumina-core/src/config.rs:461-622`; libmpv startup maps `sub-auto=fuzzy` (or `no`), `sub-codepage`, `sub-font*`, `sub-scale/pos/color/border-*`, `sub-back-color`, `sub-bold`, `sub-ass-override=force` (or `yes`), `secondary-sub-*` and `slang`/`alang` at `crates/lumina-backend-mpv/src/engine/mod.rs:965-1031`; live style updates via `PlaybackCommand::UpdateSubtitleStyle` (`engine/commands.rs:372-481`); external attach uses `sub-add <path> select` (`commands.rs:359-366`) from `add_external_subtitle` (`controller.rs:1418-1432`), Load External Subtitle dialog (`actions.rs:1958-1980`), drag-drop (`pump.rs:1950-2000`) and `route_open_paths` (`pump.rs:2131-2195`); HUD Subtitles menu visibility, cue seek, primary Off+tracks, secondary list excluding primary, delay +/- row, live scale/position rows, reset, encoding options, save-delay-to-file and OpenSubtitles search (`controls/menus.rs:810-1168`); track selection/mutual exclusion (`controller.rs:1343-1416`), delay clamp +/-60s (`controller.rs:1434-1452`), scale/position (`controller.rs:1454-1533`), atomic external `.srt/.vtt/.ass/.ssa` delay shift with extracted-cache refusal (`controller.rs:6171-6225`, `playlist.rs:SUBTITLE_EXTENSIONS`); Settings -> Subtitles exposes auto-load, font, preferred language, sizes, codepages, delay step, colors, border, bg opacity, scale/pos, bold, ASS override, secondary style and OpenSubtitles key (`modals/settings_subtitles.rs:20-690`); Z/X delay and Shift+G/F scale shortcuts (`keymap.rs:385-386,420-422`); online OpenSubtitles REST search/download (`core/sub_search.rs`, `modals/subtitle_search.rs:1-800`) | Shared config/subtitle/controller/UI tests in Linux CI workspace tests; pure `macos::now_playing` tests; macOS CI compile + headless SW `lumina-platform`/`lumina-backend-mpv`; `validate-static.sh` checks P2 matrix/runbook markers; no libmpv subtitle rendering, dialog, network or GUI automation | **UNVERIFIED (manual P2-1)**. Known gaps: all subtitle behavior is shared code with no macOS-specific provider; `detect_subtitle_font` probes only Linux (`fc-match`/`fc-list`) and Windows (GDI) (`crates/lumina-backend-mpv/src/engine/mod.rs:1084-1099`), so macOS passes the preferred family through unchanged (default `Noto Sans CJK SC` relies on libmpv/macOS font fallback and the installed font set; a macOS CoreText probe is a Chord-owned follow-up, G4); sidecar discovery is libmpv `sub-auto=fuzzy` only (no app-side scanner); standalone subtitle attach requires media already loaded (otherwise OSD hint); embedded subtitle extraction/transcript and OpenSubtitles network/proxy behavior need real-Mac runs |
+| P2-2 | Library | Sidebar Library tab (`sidebar.rs:1872-2180`) with Add Folder native picker -> `add_library_folder_dialog` (`pump.rs:737-768`), Rescan (`pump.rs:770-830`), folder chips/remove, All/Video/Audio filter, Name/Recent/Duration sort, Items/Artists/Albums grouping (`library_groups.rs:24-520`), list/grid view (`library_grid.rs:54,1360`), search input, watched/tag filters, matched count and Load more pagination; scan uses shared `scan_library_folder` (recursive max depth 16, hidden skipped, symlink-cycle guarded, audio tags/CUE, video metadata probe worker) and `apply_library_scan` (`controller.rs:4015-4030`) syncing SQLite `library_folders`/`library_items`; playback Play/Enqueue from library rows (`sidebar.rs:1662-1850`), favorites and tag edit actions; DB opened from `database_file_path()` (`crates/lumina-app/src/main.rs:129-136`; `config.rs:187-190,249-251`) with in-memory fallback on open failure | Shared core library scan/storage/controller tests in Linux CI workspace tests; macOS CI compile + `lumina-platform` headless tests; `validate-static.sh` P2 markers; no macOS native dialog/scan/thumbnail GUI automation | **UNVERIFIED (manual P2-2)**. Known gaps: `library_auto_watch` and `watch_library_folders` are a no-op on macOS (`crates/lumina-platform/src/lib.rs:699-713`; the shared watcher is Linux/Windows-only), so only manual Add Folder/Rescan updates the library; `tray_watcher_active` also returns false on macOS, but that affects close-to-tray (see P2-5), not library updates. Background scan/video metadata probe/thumbnail cache and `rfd` folder picker need real-Mac runs; expected DB path `~/Library/Application Support/lumina-player/library.db` and fallback behavior need confirmation |
 | P2-3 | History / playlists | History tab (`sidebar.rs:1413-1605`) lists SQLite `playback_history` rows from `record_play` (`storage.rs:1249-1270`) with progress/play count/filter/remove/clear and row open-source resume via `resume_playback` (`controller.rs:571-650`); `delete_history`/`clear_history` (`controller.rs:4952-4970`); position/tracks/watched state persisted by `save_position*` (`storage.rs:1275-1360`); Playlist tab (`sidebar.rs:277-670`) Open File/Folder/URL, Save queue named, Import M3U, Export M3U, repeat cycle, Clear, search filter, A-Z/Z-A/duration/reverse/deduplicate, row click plays index, drag grip reorder only when filter empty (`can_reorder = query.is_empty()`), up/down move, remove; M3U parse/format in `playlist.rs` (`parse_m3u` line 156, `format_m3u` line 471; BOM/comments/`#EXTINF`/relative paths/network URIs/`#EXTVLCOPT` ranges), dialogs `actions.rs:1861-1895`, drag-drop/`route_open_paths` (`pump.rs:1950-2000,2131-2195`); Saved tab (`sidebar.rs:1108-1410`) named playlist create/save/overwrite/rename/delete/play/add-current/remove-item plus built-in/custom smart playlists and Favorites tab (`sidebar.rs:2284-2360`); queue+cursor saved on mutations/shutdown (`controller.rs:1024-1060`) and restored at startup without autoplay (`crates/lumina-app/src/main.rs:303`), Welcome shelf (`player/welcome_shelf.rs`) and Welcome last-session line (`player/mod.rs:1070-1120,1200-1220`) | Shared core M3U/queue/saved-playlist/history SQLite tests in Linux CI; UI `route_open_paths` tests (`pump.rs` open_paths tests) in Linux CI workspace tests; macOS CI compile + `lumina-platform` headless tests; `validate-static.sh` P2 markers; no GUI/file-dialog/drag automation | **UNVERIFIED (manual P2-3)**. Known gaps: drag reorder is disabled while the queue filter is non-empty; `library.db` persistence (history, queue, playlists) is skipped with in-memory fallback if DB open fails, so nothing persists for that session; `rfd` import/export dialogs and SQLite paths need real-Mac runs; current main routes Finder/CLI `.m3u`/`.srt` via `route_open_paths` (`pump.rs:2131-2195`, tests in `pump.rs`), superseding the earlier P1-1 OpenPaths gap, but LaunchServices runtime behavior is still unverified |
-| P2-4 | Theme / i18n | `AppearanceConfig` persists `language`, `theme_mode`, `accent_color`, HUD opacity/auto-hide, mini pin, visualizer, dynamic backdrop, close-to-tray and remaining-time (`crates/lumina-core/src/config.rs:859-935`); `AppThemeMode::{System,Dark,Light}` and `Language::{System,En,ZhCn}` (`config.rs:759-835`); `theme::apply_theme_mode` calls `Theme::sync_system_appearance` for System or `Theme::change(Dark/Light)` (`crates/lumina-ui/src/theme.rs:99-104`), palette adapts hover/surfaces to active dark/light (`theme.rs:49-95`); applied at view creation (`player/mod.rs:370-372`), on Settings save (`modals/settings.rs:707-710`), and the pump polls `window.appearance()` while in System mode to reapply on macOS appearance changes (`player/pump.rs:1369-1377`); Settings -> Appearance language/theme/accent/HUD controls (`settings_appearance.rs:6-280`), locale switch previews immediately in the modal and reverts/re-applies on close/save (`settings_appearance.rs:15-42`, `modals/mod.rs:795-803`, `settings.rs:626-710`), placeholders refreshed (`pump.rs:192-260`); `Key` catalog compile-time exhaustive for English and Simplified Chinese (`i18n.rs:15-67,1353-1660`) | Shared config/locale/i18n/theme tests in Linux CI workspace tests; pure macOS `now_playing` tests; macOS CI compile + headless SW tests; `validate-static.sh` P2 markers; no GUI appearance/locale automation | **UNVERIFIED (manual P2-4)**. Known gaps: `Language::System` resolves only `LC_ALL` > `LC_MESSAGES` > `LANG` (`config.rs:774-801`), so a Finder/LaunchServices-launched macOS app that does not inherit shell locale env falls back to English instead of reading macOS `AppleLanguages`/`AppleLocale` (needs shared `lumina-core` change via Helm/Compass); only English and Simplified Chinese locales exist; System theme following macOS dark/light and modal live language switching need real-Mac confirmation; menu bar labels use `TrayLabels`/`i18n::tray_labels` via the Tiller module (shared live-state update wiring landed in PR #126, runtime localization unverified); the shared runtime `app_id` literal remains mixed-case |
-| P2-5 | Mini Player | Toggled by keybinding `toggle_mini_player` default Ctrl+M (`keymap.rs:410-411`), title-bar/context-menu buttons (`controls/title_bar.rs:328-335`, `context_menu.rs:428-434`) and command palette; `mini_player.rs` computes 420px video size with aspect-derived height clamped 180..=320 or 400x124 audio/idle (`mini_player.rs:110-127`), renders video overlay or compact audio card with drag-region `start_window_move`, pin/expand/close header (`mini_player.rs:150-235`), prev/play-pause/next, mute/volume slider/favorite, track-relative seek bar, single-click video toggles playback and double-click returns to full player (`mini_player.rs:245-251,276-775`); `enter_mini_player` (`pump.rs:615-687`) exits fullscreen first (`mini_player_entry_exits_fullscreen`), saves pre-mini size/sidebar/pin, hides sidebar/menus, resizes window, applies `mini_player_always_on_top` via shared `set_always_on_top` (macOS NSWindow level adapter), focuses and shows Mini Player OSD; `exit_mini_player` (`pump.rs:689-735`) restores pre-mini size, sidebar, pin and reloads sidebar data; fullscreen toggle/exit plans exit mini first (`actions.rs:399-405,2001-2050`); shutdown persists pre-mini size instead of compact size (`pump.rs:44-58,2030-2045`); main window min size 320x120 allows compact dimensions (`main.rs:344-346`) | Shared UI mini/action/keymap tests in Linux CI workspace tests (including `mini_window_size`, stage clicks, fullscreen-toggle exit-mini plan, shutdown window-size); pure macOS `always_on_top` tests in Linux/CI; macOS CI compile + headless SW tests; `validate-static.sh` P2 markers; no GUI/window-manager automation | **UNVERIFIED (manual P2-5)**. Known gaps: `appearance.mini_player_always_on_top` is documented as X11-only in config (`config.rs:867-868`) but `enter_mini_player` calls the shared `set_always_on_top` on macOS too (NSWindow level via `always_on_top_native`), so pin/fullscreen/Spaces interaction needs real-Mac verification; Mini Player restores only size, not window position; mini mode/position are not persisted across restart; native window move/resize, client decorations, multi-display restore and OSD/focus behavior need a Mac run |
-| P2-6 | Now Playing / media-key session | Pure state/publisher `NowPlayingState::normalized`, `NowPlayingPublisher::decide` (track/metadata/state/rate/seek/periodic 1s/clear) and `map_remote_command` (`crates/lumina-platform/src/macos/now_playing.rs`); macOS-only `NowPlayingBridge`/`RemoteCommandRegistration`/`build_now_playing_info`/`publish_now_playing`/`clear_now_playing`/`artwork_from_path` (`now_playing_native.rs`) registers `MPRemoteCommandCenter` play, pause, togglePlayPause, nextTrack, previousTrack, changePlaybackPosition (event `positionTime`, track-scoped when track id known), skipForward/skipBackward (preferred intervals 10/30s, negative backward) with `setEnabled(true)` and RcBlock handlers sending `PlatformCommand` and returning `Success`/`CommandFailed`; publishes `MPNowPlayingInfoCenter` title/artist/album/duration/elapsed/playbackRate/artwork and sets `MPNowPlayingPlaybackState` (`Playing/Paused/Unknown/Stopped`), clears to `nowPlayingInfo=None` + `Stopped`; artwork local path regular file <=32 MiB decoded via `NSImage` best effort (`now_playing_native.rs:60-225,228-450,453-530`); `PlatformBridge` macOS fields/start/update/shutdown (`crates/lumina-platform/src/lib.rs:353-358,404-413,555-600,779-782`) feeds normalized state with `snapshot_track_identity`, metadata artist/album fallback, display duration/position, speed, monotonic `macos_epoch` and `artwork_path_for_url`, then applies idle input; UI pump calls `platform.update` each tick (`pump.rs:1610-1675`) and handles mapped `PlatformCommand`s including `track_position_relative_secs` track scoping (`pump.rs:1757-1780`); `shutdown` calls `platform.shutdown()` (`pump.rs:2048-2052`) and `PlatformBridge::Drop`/`shutdown` clears Now Playing/unregisters handlers (`lib.rs:779-800`), `NowPlayingBridge::Drop` also shuts down | Pure `macos::now_playing` publisher/mapping/seek/normalization tests in Linux/Windows/macOS CI (`cargo test -p lumina-platform --locked`), including new P2 edge-case tests; `now_playing_native` dispatch/track-slot tests compile and run only on macOS CI test target; shared `snapshot_track_identity`/`track_position_relative_secs` tests in `lumina-platform` on Linux/CI; macOS CI compile + headless SW tests; `validate-static.sh` P2 markers; no MediaPlayer/Control Center/GUI automation | **UNVERIFIED (manual P2-6)**. Known gaps: Control Center/Now Playing artwork/metadata/elapsed/rate updates, all media-key commands, track-scoped seek behavior, main-thread lifecycle and cleanup/leaks need real-Mac verification; artwork is only local cached `file://` art URL (regular file <=32 MiB), failures fall back to metadata without artwork; macOS notifications and menu bar are implemented in Tiller-owned modules (`notifications*`, `menu_bar*`; runtime UNVERIFIED; shared `notify_track_change`/`update` wiring landed in PR #126); native adapter tests are macOS-target-only and were not executed locally on Linux |
+| P2-4 | Theme / i18n | `AppearanceConfig` persists `language`, `theme_mode`, `accent_color`, HUD opacity/auto-hide, mini pin, visualizer, dynamic backdrop, close-to-tray and remaining-time (`crates/lumina-core/src/config.rs:859-935`); `AppThemeMode::{System,Dark,Light}` and `Language::{System,En,ZhCn}` (`config.rs:759-835`); `theme::apply_theme_mode` calls `Theme::sync_system_appearance` for System or `Theme::change(Dark/Light)` (`crates/lumina-ui/src/theme.rs:99-104`), palette adapts hover/surfaces to active dark/light (`theme.rs:49-95`); applied at view creation (`player/mod.rs:370-372`), on Settings save (`modals/settings.rs:707-710`), and the pump polls `window.appearance()` while in System mode to reapply on macOS appearance changes (`player/pump.rs:1369-1377`); Settings -> Appearance language/theme/accent/HUD controls (`settings_appearance.rs:6-280`), locale switch previews immediately in the modal and reverts/re-applies on close/save (`settings_appearance.rs:15-42`, `modals/mod.rs:795-803`, `settings.rs:626-710`), placeholders refreshed (`pump.rs:192-260`); `Key` catalog compile-time exhaustive for English and Simplified Chinese (`i18n.rs:15-67,1353-1660`) | Shared config/locale/i18n/theme tests in Linux CI workspace tests; pure macOS `now_playing` tests; macOS CI compile + headless SW tests; `validate-static.sh` P2 markers; no GUI appearance/locale automation | **UNVERIFIED (manual P2-4)**. Known gaps: `Language::System` resolves only `LC_ALL` > `LC_MESSAGES` > `LANG` (`crates/lumina-core/src/config.rs:783-801`), so a Finder/LaunchServices-launched macOS app that does not inherit shell locale env falls back to English instead of reading macOS `AppleLanguages`/`AppleLocale` (needs shared `lumina-core` change via Helm/Compass, G2); only English and Simplified Chinese locales exist; System theme following macOS dark/light and modal live language switching need real-Mac confirmation; menu bar labels use `TrayLabels`/`i18n::tray_labels` via the Tiller module (shared live-state update wiring landed in PR #126, runtime localization unverified); the shared runtime `app_id` literal remains mixed-case |
+| P2-5 | Mini Player | Toggled by keybinding `toggle_mini_player` default Ctrl+M (`keymap.rs:410-411`), title-bar/context-menu buttons (`controls/title_bar.rs:328-335`, `context_menu.rs:428-434`) and command palette; `mini_player.rs` computes 420px video size with aspect-derived height clamped 180..=320 or 400x124 audio/idle (`mini_player.rs:110-127`), renders video overlay or compact audio card with drag-region `start_window_move`, pin/expand/close header (`mini_player.rs:150-235`), prev/play-pause/next, mute/volume slider/favorite, track-relative seek bar, single-click video toggles playback and double-click returns to full player (`mini_player.rs:245-251,276-775`); `enter_mini_player` (`pump.rs:615-687`) exits fullscreen first (`mini_player_entry_exits_fullscreen`), saves pre-mini size/sidebar/pin, hides sidebar/menus, resizes window, applies `mini_player_always_on_top` via shared `set_always_on_top` (macOS NSWindow level adapter), focuses and shows Mini Player OSD; `exit_mini_player` (`pump.rs:689-735`) restores pre-mini size, sidebar, pin and reloads sidebar data; fullscreen toggle/exit plans exit mini first (`actions.rs:399-405,2001-2050`); shutdown persists pre-mini size instead of compact size (`pump.rs:44-58,2030-2045`); main window min size 320x120 allows compact dimensions (`main.rs:344-346`) | Shared UI mini/action/keymap tests in Linux CI workspace tests (including `mini_window_size`, stage clicks, fullscreen-toggle exit-mini plan, shutdown window-size); pure macOS `always_on_top` tests in Linux/CI; macOS CI compile + headless SW tests; `validate-static.sh` P2 markers; no GUI/window-manager automation | **UNVERIFIED (manual P2-5)**. Known gaps: `appearance.mini_player_always_on_top` is documented as X11-only in config (`crates/lumina-core/src/config.rs:937-938`) but `enter_mini_player` calls the shared `set_always_on_top` on macOS too (NSWindow level via `always_on_top_native`), so pin/fullscreen/Spaces interaction needs real-Mac verification; `close_to_tray` is currently a no-op on macOS because shared `tray_watcher_active()` returns `false` despite the `NSStatusItem` (closing exits; shared `hide_to_tray` falls through to minimize), pending Compass façade/Prism follow-up; Mini Player restores only size, not window position; mini mode/position are not persisted across restart; native window move/resize, client decorations, multi-display restore and OSD/focus behavior need a Mac run |
+| P2-6 | Now Playing / media-key session | Pure state/publisher `NowPlayingState::normalized`, `NowPlayingPublisher::decide` (track/metadata/state/rate/seek/periodic 1s/clear) and `map_remote_command` (`crates/lumina-platform/src/macos/now_playing.rs`); macOS-only `NowPlayingBridge`/`RemoteCommandRegistration`/`build_now_playing_info`/`publish_now_playing`/`clear_now_playing`/`artwork_from_path` (`now_playing_native.rs`) registers `MPRemoteCommandCenter` play, pause, togglePlayPause, nextTrack, previousTrack, changePlaybackPosition (event `positionTime`, track-scoped when track id known), skipForward/skipBackward (preferred intervals 10/30s, negative backward) with `setEnabled(true)` and RcBlock handlers sending `PlatformCommand` and returning `Success`/`CommandFailed`; publishes `MPNowPlayingInfoCenter` title/artist/album/duration/elapsed/playbackRate/artwork and sets `MPNowPlayingPlaybackState` (`Playing/Paused/Unknown/Stopped`), clears to `nowPlayingInfo=None` + `Stopped`; artwork local path regular file <=32 MiB decoded via `NSImage` best effort (`now_playing_native.rs:60-225,228-450,453-530`); `PlatformBridge` macOS fields/start/update/shutdown (`crates/lumina-platform/src/lib.rs:353-358,404-413,555-600,779-782`) feeds normalized state with `snapshot_track_identity`, metadata artist/album fallback, display duration/position, speed, monotonic `macos_epoch` and `artwork_path_for_url`, then applies idle input; UI pump calls `platform.update` each tick (`pump.rs:1610-1675`) and handles mapped `PlatformCommand`s including `track_position_relative_secs` track scoping (`pump.rs:1757-1780`); `shutdown` calls `platform.shutdown()` (`pump.rs:2048-2052`) and `PlatformBridge::Drop`/`shutdown` clears Now Playing/unregisters handlers (`lib.rs:779-800`), `NowPlayingBridge::Drop` also shuts down | Pure `macos::now_playing` publisher/mapping/seek/normalization tests in Linux/Windows/macOS CI (`cargo test -p lumina-platform --locked`), including new P2 edge-case tests; `now_playing_native` dispatch/track-slot tests compile and run only on macOS CI test target; shared `snapshot_track_identity`/`track_position_relative_secs` tests in `lumina-platform` on Linux/CI; macOS CI compile + headless SW tests; `validate-static.sh` P2 markers; no MediaPlayer/Control Center/GUI automation | **UNVERIFIED (manual P2-6)**. Known gaps: Control Center/Now Playing artwork/metadata/elapsed/rate updates, all media-key commands, track-scoped seek behavior, main-thread lifecycle and cleanup/leaks need real-Mac verification; artwork is only local cached `file://` art URL (regular file <=32 MiB), failures fall back to metadata without artwork; macOS notifications and menu bar are implemented in Tiller-owned modules (`notifications*`, `menu_bar*`; runtime UNVERIFIED; shared `notify_track_change`/`update` wiring landed in PR #126); the audit follow-up adds best-effort local artwork decode (`NSImage`, regular file <=32 MiB) attached via legacy `NSUserNotification.contentImage` (`ARTWORK_PATH_SUPPORTED = true`) with metadata-only fallback on missing/oversized/undecodable files, runtime unverified; native adapter tests are macOS-target-only and were not executed locally on Linux |
 
 ## P2 manual verification runbook (owner Mac; UNVERIFIED)
 
@@ -1390,13 +1424,66 @@ record any network-dependent OpenSubtitles results honestly.
 | 1 | Play tagged local audio with embedded artwork and a video; open macOS Control Center/Now Playing; inspect title/artist/album/artwork, elapsed/rate and state while playing, pausing, seeking, changing speed and switching tracks. | Control Center shows the normalized snapshot title/artist/album, duration, elapsed/rate updates (on state/rate/seek changes and ~1s periodic refresh), artwork from cached local art (regular <=32 MiB; decode/size failures log and publish metadata without artwork), and playback state Playing/Paused/Unknown/Stopped; track change updates metadata. | Control Center/Now Playing screenshots, logs, config/track notes. |
 | 2 | Exercise hardware/media keys and Control Center commands for play, pause, toggle, next, previous, skip forward/backward 10/30s and position scrub; test with queue items and CUE track ranges, and change track then send a delayed position command. | Each command maps through `MPRemoteCommandCenter` to the matching `PlatformCommand` and updates app/backend exactly once (no double-fire); skip +/-10/30s; position scrub seeks track-relative, using the shared track id so a stale-track command is ignored after switching; play/pause indicators stay consistent. | Recording/notes, logs, screenshots. |
 | 3 | Stop playback, reach EOF/idle, quit cleanly and force-quit; observe Control Center/Now Playing through each; check `pmset -g assertions` during play/pause/stop/quit; relaunch and test media keys again. | Stop/idle/shutdown clears `nowPlayingInfo` and sets playback state Stopped; handlers unregister on shutdown/Drop with no stale Now Playing, leaks or double-fire after relaunch; idle assertion is held while playing a loaded source and released on pause/stop/EOF/idle/shutdown (`pmset -g assertions`); relaunch re-registers commands. | Control Center screenshots, `pmset -g assertions`, logs, process notes. |
-| 4 | Exercise notifications/menu bar: enable `desktop_notifications` and change tracks, check the menu bar status item, play media whose cached art is missing/large/corrupt, and observe main-thread/console warnings. | Tiller notification/menu bar modules are implemented and shared `notify_track_change`/`update` wiring landed in PR #126 (runtime UNVERIFIED); track changes should deliver a local notification and clicking it should raise the window, and the status item should appear with localized labels; artwork failures log and still publish metadata without artwork; record any crash/leak/thread warning as a defect. | Logs, screenshots, Console excerpts. |
+| 4 | Exercise notifications/menu bar: enable `desktop_notifications` and change tracks, check the menu bar status item, play media whose cached art is present/missing/large/corrupt, and observe main-thread/console warnings. | Tiller notification/menu bar modules are implemented and shared `notify_track_change`/`update` wiring landed in PR #126 (runtime UNVERIFIED); track changes should deliver a local notification with best-effort decoded cover art via legacy `contentImage` and clicking it should raise the window, and the status item should appear with localized labels; missing/oversized/failed artwork logs and still delivers/publishes metadata without artwork; record any crash/leak/thread warning as a defect. | Logs, screenshots, Console excerpts. |
 
 ### P2 acceptance evidence log (fill on a real Mac)
 
 | Date | Build SHA | Mac model / macOS | Area (P2-1..P2-6) | Result (Pass / Fail / Blocked) | Evidence (screenshots, logs, config/DB excerpts) |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | _pending (UNVERIFIED)_ | | | | | |
+
+## P3 acceptance matrix (audit follow-up)
+
+Scope: conservative macOS P3 parity mapping against `main` `8d85e37` using shared-code evidence plus the known macOS-specific gaps G4 (subtitle font probe) and G6 (HDR/EDR/GPU capability/layer path). Every runtime/GUI/GPU/network/hardware result stays **UNVERIFIED** until the owner runs the P3 manual runbook on real Mac hardware; CI compiles the workspace and runs headless software-renderer tests only, and host unit tests exercise pure policy/state, not macOS AppKit/Metal/VideoToolbox runtime. No P3 cell claims runtime acceptance.
+
+| ID | Area | Shared-code behavior / evidence on `main` | Automated / static coverage | Runtime status and known macOS gaps |
+| :--- | :--- | :--- | :--- | :--- |
+| P3-1 | Advanced subtitle tools | Shared subtitle configuration/style/command paths live in `crates/lumina-core/src/config.rs`, `crates/lumina-backend-mpv/src/engine/{mod.rs,commands.rs}`, `crates/lumina-ui/src/controls/menus.rs` and `crates/lumina-ui/src/modals/settings_subtitles.rs`; `detect_subtitle_font` probes Linux (`fc-match`/`fc-list`) and Windows (GDI) only (`crates/lumina-backend-mpv/src/engine/mod.rs:1084-1099`), so macOS passes the preferred family through to libmpv; external delay save/transcript/OpenSubtitles search paths are shared | Linux CI workspace tests cover shared subtitle/style/delay/M3U/OpenSubtitles logic; macOS CI compile + headless SW `lumina-backend-mpv` tests; pure macOS tests do not cover libmpv subtitle rendering | **UNVERIFIED (P3-1)**. G4: no macOS CoreText installed-family/CJK fallback probe (Chord-owned `engine/mod.rs` follow-up); default `Noto Sans CJK SC` relies on libmpv/macOS font fallback; rendered CJK/styled ASS/live scale-position/delay-save/transcript/network behavior need a real Mac |
+| P3-2 | Audio engine | Shared audio delay/10-band EQ/loudness normalization/device list and filter builders in `crates/lumina-backend-mpv/src/engine/**` and audio settings/UI in `crates/lumina-core`/`crates/lumina-ui`; libmpv owns output on macOS | Linux CI workspace tests cover filter builders, audio delay/EQ/norm composition, `RefreshAudioDevices`; macOS CI compile + headless SW tests (audio output on CI hardware not verified) | **UNVERIFIED (P3-2)**. No macOS-specific audio backend code beyond shared libmpv/SW fallback; device enumeration, live EQ/normalization audibility, delay/sync and output-device switching need a real Mac |
+| P3-3 | Video transforms / crop / rotate / deinterlace | Shared video filter builders/commands/crop cycle in `crates/lumina-backend-mpv/src/engine/**` and `crates/lumina-core`/`lumina-ui`; both SW and macOS Metal renderers consume libmpv frames | Linux CI workspace and headless ffmpeg tests cover transforms/crop/flips/rotation/deinterlace/composition (skip when ffmpeg unavailable); macOS CI compile + headless SW tests | **UNVERIFIED (P3-3)**. Geometry/color parity between macOS Metal (`renderer_macos.rs`) and SW readback, rotation/crop after resize/fullscreen and GPU frame correctness need a real Mac |
+| P3-4 | HDR / tone mapping / color | Shared `ToneMappingMode`/color config reaches libmpv; macOS has `renderer_macos.rs` + host-tested `render_policy.rs` with SDR fallback, HDR10/HLG negotiation, P010/VideoToolbox-copy and `CAMetalLayer` EDR metadata. G6: no caller attaches a `CAMetalLayer` to a GPUI view, so the shipping default is the internal offscreen layer with SDR/tone-mapped negotiation; `MacRenderer::capabilities()` now reports live layer/EDR-downgraded/fatal state honestly (detached/downgraded/fatal never advertise HDR/EDR output) | Host `cargo test -p lumina-platform --locked` pure `macos::render_policy` tests cover negotiation/fallback/capability honesty; Linux CI workspace tests cover shared tone-mapping settings; macOS CI compiles `renderer_macos.rs` and runs headless SW smoke with `LUMINA_RENDERER=sw`; no real-Mac GPU/EDR automation | **UNVERIFIED (P3-4)**. G6 remaining: no GPUI `CAMetalLayer` attachment (needs Chord render-thread attach/detach API + Prism/Compass GPUI Metal layer integration), no on-screen EDR/HDR10/HLG presentation or 10-bit P010 VideoToolbox-copy observation, capabilities not yet consumed by host/UI capability surfaces, and real display headroom/colorspace/tone-map quality need a Mac |
+| P3-5 | GLSL shaders / mpv-only filters | Shared shader stack CRUD/presets in `lumina-core` and filter/apply/clear in `lumina-backend-mpv`; macOS libmpv receives the same options | Linux CI workspace/headless tests cover shader stack and apply/clear/missing-file warnings; macOS CI compile + headless SW tests | **UNVERIFIED (P3-5)**. Shader compilation/rendering on macOS libmpv/OpenGL/Metal path and user shader files on a real Mac need verification |
+| P3-6 | Seek thumbnails | Shared lazy isolated libmpv software `ThumbnailService` with bounded cache/quantized buckets and UI previews in `lumina-core`/`lumina-backend-mpv`/`lumina-ui` | Linux CI workspace/headless tests cover thumbnail worker rendering/aspect/cache/shutdown/buckets; macOS CI compile + headless SW tests | **UNVERIFIED (P3-6)**. Thumbnail spawn/render performance, cache paths under macOS config/data dirs and hover-preview UI behavior need a real Mac |
+| P3-7 | Danmaku | Shared XML/JSON parsing, lane scheduling, blocklist and overlay/UI handling in `lumina-core`/`lumina-ui` | Linux CI workspace tests cover XML/JSON/entities/GB18030/blocklist/lane scheduling; macOS CI compile only | **UNVERIFIED (P3-7)**. Danmaku file open/drag-drop, overlay timing/rendering and settings behavior need a real Mac |
+| P3-8 | yt-dlp | Shared resolver/options/JSON parsing and PATH-independent helper lookup (`Contents/Helpers`, Homebrew/system paths, then `PATH`) in `lumina-core`; UI dialog/OSD errors | Linux CI workspace tests cover yt-dlp JSON/options/errors and helper lookup; macOS CI compile + headless SW tests | **UNVERIFIED (P3-8)**. Finder-launched helper discovery, network/proxy/DNS behavior, temp-config permissions and yt-dlp hook output need a real Mac |
+| P3-9 | ffmpeg export | Shared export argv/filename sanitization, burn-in/style/encoding/escaping, embedded subtitle extraction, contact sheets, collision handling in `lumina-core`/`lumina-backend-mpv`/`lumina-ui`; helper binary lookup shared | Linux CI workspace tests; real-ffmpeg H.264 tests require `ffmpeg` with libx264 and skip otherwise; macOS CI compile + headless SW tests | **UNVERIFIED (P3-9)**. Finder-launched helper lookup, real ffmpeg/libx264 execution, output file permissions/dialogs and progress/cancel UI need a real Mac |
+| P3-10 | Playback profiles | Shared settings-profile persistence/apply/validation in `lumina-core` and UI in `lumina-ui`; macOS `hwdec` filtering normalizes unsupported modes to `AutoSafe` | Linux CI workspace tests cover config/profile validation/clamping and capability filtering; macOS CI compile + headless SW tests | **UNVERIFIED (P3-10)**. Live profile application (video/audio/subtitle/network/hwdec), persistence across restart and interaction with macOS `VideoToolbox` capabilities need a real Mac |
+| P3-11 | Sleep timer / watch stats | Shared sleep-timer countdown/extend/cancel/Pause-vs-Quit/EOF interception and watch-time accumulation/seek filtering/stats reset in `lumina-core`; macOS suspend/lock actions in Tiller modules | Linux CI workspace tests cover timer/watch-stats state; pure macOS `power` strategy/error tests; macOS CI compile + headless SW tests | **UNVERIFIED (P3-11)**. Real timer expiry/quit/Pause behavior, watch-time persistence in `library.db`, and macOS suspend/lock-screen execution (IOKit/AppleScript/login.framework consent) need a real Mac |
+
+## P3 manual verification runbook (owner Mac; UNVERIFIED)
+
+Conservative companion to the P3 matrix above. **Do not mark any step passed from Linux/CI evidence:** all results require real Mac hardware and remain **UNVERIFIED**. Record build SHA, Mac model/macOS version, launch command/env (`LUMINA_RENDERER=sw|metal`, `--hwdec`, `LUMINA_CONFIG_DIR`/`LUMINA_DATA_DIR`), sample media, logs/screenshots, and note any observed difference as a defect.
+
+| # | Area (ID) | Action / setup | Expected result | Evidence to record |
+| :--- | :--- | :--- | :--- | :--- |
+| 1 | Advanced subtitle tools (P3-1) | Load media with sidecars/multiple embedded subtitle tracks, exercise styling/delay +/-/Z/X/save-delay-to-file, scale/position, transcript cue seek and OpenSubtitles search; change preferred font family and test CJK rendering. | Shared subtitle controls apply live or report unsupported properties safely; delay/save/transcript/network paths behave as on Linux; record whether `Noto Sans CJK SC`/preferred families resolve through libmpv/macOS font fallback or render tofu (G4 gap). | Subtitle/OSD/transcript screenshots, `.srt` diff, config excerpt, logs. |
+| 2 | Audio engine (P3-2) | Play audio/video, open audio devices/EQ/delay/normalization controls, adjust bands/delay and switch output device if available. | Device list populates (or shows a clean error), filters/EQ/normalization apply audibly/live, delay syncs, no crash/stall. | Audio settings screenshots, logs, Device list excerpt. |
+| 3 | Video transforms/crop/rotate/deinterlace (P3-3) | Toggle rotate/flip/crop zoom/pan/aspect/deinterlace during playback and fullscreen/resize. | Video geometry/color updates correctly with correct orientation/aspect on the active renderer; no corrupt frames; SW and default Metal paths recorded separately. | Before/after screenshots, renderer/Media Info overlay, logs. |
+| 4 | HDR/tone mapping/color (P3-4) | Play SDR and HDR10/HLG samples with `LUMINA_MACOS_HDR=auto|sdr|hdr10|hlg|off` on SDR and HDR displays; inspect Media Info/log negotiation, capability summary, tone-map fallback and detached/downgraded/fatal behavior. | SDR/tone-mapped output is safe with no clipped PQ/HLG by default (no attached GPUI layer); capability reporting does not claim HDR/EDR when detached/downgraded/fatal; record actual `CAMetalLayer` attachment status and whether on-screen EDR is ever active (currently expected: no GPUI layer wiring, G6). | Logs (negotiation/capabilities), display/screenshot evidence, `hwdec-current`, Media Info. |
+| 5 | GLSL shaders / mpv-only filters (P3-5) | Apply/clear shader stacks/filters with valid and missing shader files. | Valid shaders/filters affect video without error; missing files warn cleanly; playback remains stable; SW fallback safely warns/handles unsupported filters. | Shader config excerpt, before/after screenshots, logs. |
+| 6 | Seek thumbnails (P3-6) | Hover/seek over video timeline and scrub; observe thumbnail previews and cache under macOS config/data dirs. | Thumbnails render asynchronously with correct aspect/timestamps, cache is bounded, no UI stall or stale previews on seek/EOF. | Preview screenshots, cache directory listing, logs. |
+| 7 | Danmaku (P3-7) | Load XML/JSON danmaku media/files, toggle display, test blocklist/lane overlap and malformed files. | Valid danmaku overlays schedule/scroll without overlap; blocklist applies; malformed files fail gracefully without crash. | Overlay screenshot, file excerpt, logs. |
+| 8 | yt-dlp (P3-8) | With yt-dlp unavailable, on PATH and via helper lookup, open/resolve a URL; test a failing/offline URL. | Resolver returns playlist items or a clear yt-dlp-not-found/failure OSD; no hang/crash; helper discovery works for a Finder-launched bundle where applicable. | Dialog/queue screenshots, yt-dlp version, logs. |
+| 9 | ffmpeg export (P3-9) | Export mp4/GIF/WebP clips/contact sheets and embedded subtitle extraction with ffmpeg available/unavailable; test cancel/collision. | Export writes valid output atomically/progresses/cancels cleanly; missing ffmpeg shows clear hint; output names/collisions follow shared rules. | Output files, dialog/progress screenshots, logs. |
+| 10 | Playback profiles (P3-10) | Create/save/apply/delete playback profiles across video/audio/subtitle/network settings and unsupported persisted `hwdec` values; restart. | Profiles persist/apply live and survive restart; unsupported `hwdec` values normalize to `AutoSafe` and playback remains stable. | Config diff, settings screenshots, restart notes. |
+| 11 | Sleep timer / watch stats (P3-11) | Arm sleep timer during playback with pause/quit/EOF extension/cancel variants; play/seek several items and inspect watch stats; if testing sleep/lock, use suspend/lock actions on a disposable session. | Timer intercepts EOF/pauses or quits per configured behavior, watch stats accumulate/reset per shared rules, and macOS suspend/lock actions either work or report clean `PlatformError`/consent errors without crash. | Timer/stats screenshots, `library.db` query, `pmset -g assertions`/logs. |
+
+### P3 acceptance evidence log (fill on a real Mac)
+
+| Date | Build SHA | Mac model / macOS | Area (P3-1..P3-11) | Result (Pass / Fail / Blocked) | Evidence (screenshots, logs, config/DB excerpts) |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| _pending (UNVERIFIED)_ | | | | | |
+
+## Known code-level follow-ups from the macOS parity audit (2026-12-19)
+
+Statuses are code/compile facts only; real-Mac runtime remains **UNVERIFIED** for all of them.
+
+- **G1 library auto-watch (Compass):** `PlatformBridge::watch_library_folders` has no macOS arm and the shared watcher is Linux/Windows-only, so `library_auto_watch` is a no-op on macOS. Needs a Tiller-owned macOS watcher module plus Compass façade/Cargo target-dep wiring (`notify`/`parking_lot` are existing workspace deps).
+- **G2 system locale (Compass):** `Language::System` resolves POSIX env vars only on macOS; Finder launches fall back to English instead of `AppleLanguages`/`AppleLocale`. Needs a shared `lumina-core` change.
+- **G3 close-to-tray (Compass + optional Prism):** the menu bar `NSStatusItem` exists, but shared `PlatformBridge::tray_watcher_active()` returns `false` on macOS, so `close_to_tray` still exits and shared UI hide-to-tray falls through to minimize. Needs the macOS façade arm (and optionally Prism true hide/restore semantics).
+- **G4 subtitle font probe (Chord):** no macOS CoreText family/CJK fallback probe in `engine/mod.rs`; preferred family passes through unchanged to libmpv.
+- **G5 notification artwork (addressed in Tiller-owned files):** best-effort local decode (`NSImage`, regular file <=32 MiB) attaches legacy `NSUserNotification.contentImage` (`ARTWORK_PATH_SUPPORTED = true`); failures deliver metadata only. Runtime artwork rendering/delivery/permission remain **UNVERIFIED**.
+- **G6 renderer capability honesty (slice 1 addressed in Tiller-owned files):** `MacRenderer::capabilities()` reports live attached/downgraded/fatal state via pure `runtime_capability_report`; detached/downgraded/fatal never advertise HDR/EDR output. Remaining integration: Chord render-thread attach/detach + capability query API, Prism/Compass GPUI `CAMetalLayer`/EDR presentation, host/UI capability consumption and persisted HDR preference; runtime **UNVERIFIED**.
 
 ## macOS verification checklist
 
@@ -1406,17 +1493,21 @@ hardware (plus owner signing credentials where noted). The detailed P1-1..P1-6
 and P2-1..P2-6 steps, expected results and evidence fields live in the
 [P1 manual verification runbook](#p1-manual-verification-runbook-owner-mac-unverified)
 and [P2 manual verification runbook](#p2-manual-verification-runbook-owner-mac-unverified)
-above, plus the [P1 acceptance evidence log](#p1-acceptance-evidence-log-fill-on-a-real-mac)
-and [P2 acceptance evidence log](#p2-acceptance-evidence-log-fill-on-a-real-mac).
+above, plus the [P3 acceptance matrix](#p3-acceptance-matrix-audit-follow-up)
+and [P3 manual verification runbook](#p3-manual-verification-runbook-owner-mac-unverified)
+for shared-code P3 features; the
+[P1 acceptance evidence log](#p1-acceptance-evidence-log-fill-on-a-real-mac)
+and [P2 acceptance evidence log](#p2-acceptance-evidence-log-fill-on-a-real-mac)
+remain pending.
 
 > **Current verification limitation:** the owner has no Mac available right
 > now. macOS runtime/GPU/media-key/Apple Events/signing/Gatekeeper verification
 > and throwaway Mac prototypes are deferred until a Mac is available. CI covers
 > compile + headless SW tests only (`.github/workflows/cross-platform.yml`
 > macOS job as extended by PR #32 / merge `6b12114`; latest recorded passing
-> run at `main` `61864be`; `d7af6df` Cross-platform compile was in progress
-> at refresh time), and CI does not validate GPU/Metal/VideoToolbox
-> hardware behavior or interactive P1/P2 flows.
+> run at `main` `8d85e37`, `Cross-platform compile` run 50480398033), and CI
+> does not validate GPU/Metal/VideoToolbox hardware behavior, notification
+> artwork rendering or interactive P1/P2/P3 flows.
 >
 > **M2 decision (baseline retained; Item 37 adds the Metal/EDR path):** keep
 > SW + VideoToolbox-copy as the shipping macOS baseline/fallback. Item 37
@@ -1503,11 +1594,14 @@ CI, but every interactive/hardware macOS runtime result below remains pending.
   SDR and HDR displays (EDR metadata/colorspace), the `NSScreen` EDR/headroom
   probe behaves on SDR/HDR/multi-display setups, tone-map fallback works when
   EDR is unavailable or detached, post-setup failures downgrade to SDR or
-  enter fatal state without per-frame loops, attaching and detaching a layer
-  never dereferences a released pointer, `setFramebufferOnly:NO` blit
-  presentation has no black/corrupt frames or leaks, resize/fullscreen/
-  occlusion behaves, and readback BGRA8 frames match the SW renderer. Record evidence in the manual
-  evidence log; until then all of this is UNVERIFIED.
+  enter fatal state without per-frame loops, `MacRenderer::capabilities()`
+  reports detached/downgraded/fatal state honestly (no HDR/EDR until an EDR
+  layer is attached and healthy; fatal falls back to software baseline),
+  attaching and detaching a layer never dereferences a released pointer,
+  `setFramebufferOnly:NO` blit presentation has no black/corrupt frames or
+  leaks, resize/fullscreen/occlusion behaves, and readback BGRA8 frames match
+  the SW renderer. Record evidence in the manual evidence log; until then all
+  of this is UNVERIFIED.
 - [ ] **[Deferred] GPUI EDR layer + true zero-copy:** attaching the Metal EDR
   layer to the GPUI canvas and true zero-copy (`CVPixelBuffer` ->
   `gpui::surface()`) remain deferred and require Compass/Prism contract and
@@ -1547,8 +1641,10 @@ recording the evidence in the [evidence log](#p1-acceptance-evidence-log-fill-on
   clean-exit vs forced-kill live change behavior, window width/height restore
   (and documented gaps: position/maximized/fullscreen, invalid-config session
   persistence; notification/tray/watcher toggles - shared wiring landed in
-  PR #126 and runtime notification delivery is UNVERIFIED, tray/watcher still
-  no-op).
+  PR #126, notification local artwork attachment added in the audit follow-up
+  and runtime delivery/artwork rendering is UNVERIFIED; close-to-tray is a
+  no-op because `tray_watcher_active()` is false on macOS despite the status
+  item, and library auto-watch has no macOS watcher arm).
 - [ ] **P1-5 Fullscreen:** F/Esc, titlebar/context menu/command palette/
   double-click paths, Esc overlay priority, mini-player interaction, native
   fullscreen/Spaces/multi-display rendering and restore; confirm the menu bar
@@ -1575,7 +1671,8 @@ recording the evidence in the [P2 acceptance evidence log](#p2-acceptance-eviden
 - [ ] **P2-2 Library:** Add Folder/Rescan/remove, recursive scan depth/hidden/
   symlink behavior, filters/sort/grouping/list-grid/search/Load more,
   play/enqueue/favorite/tag actions, SQLite persistence + path + corrupt-DB
-  fallback; record `library_auto_watch` remaining a no-op on macOS.
+  fallback; record `library_auto_watch` remaining a no-op on macOS and
+  `tray_watcher_active()` affecting close-to-tray, not library updates.
 - [ ] **P2-3 History / playlists:** history persistence/progress/play count/
   remove/clear/resume; queue+cursor clean restart and Welcome last-session;
   Playlist tab actions/reorder/filter gap; M3U import/export round-trip plus
@@ -1584,8 +1681,9 @@ recording the evidence in the [P2 acceptance evidence log](#p2-acceptance-eviden
 - [ ] **P2-4 Theme / i18n:** Dark/Light/System persistence and live macOS
   appearance following, accent/HUD clamps, English/简体中文 live preview/
   cancel/save/restart, Follow System locale behavior from Finder vs terminal
-  (record POSIX-env-only gap), client titlebar contrast and menu bar status
-  item localization (runtime UNVERIFIED).
+  (record POSIX-env-only gap and missing `AppleLanguages`/`AppleLocale` probe),
+  client titlebar contrast and menu bar status item localization (runtime
+  UNVERIFIED).
 - [ ] **P2-5 Mini Player:** Ctrl+M/titlebar/context-menu/palette entry, compact
   video/audio sizes and controls, drag/pin/expand/close/transport/volume/
   favorite/seek/single-double-click behavior, fullscreen enter/exit and F/Esc
@@ -1596,7 +1694,8 @@ recording the evidence in the [P2 acceptance evidence log](#p2-acceptance-eviden
   elapsed/rate/state updates, all media-key/control commands including
   skip +/-10/30s and track-scoped position seek with stale-track guard,
   stop/EOF/idle/shutdown clear + handler unregister + idle assertion release,
-  relaunch re-registration; record artwork fallback and any notification/
+  relaunch re-registration; record artwork fallback (Now Playing and legacy
+  notification `contentImage` best-effort attachment) and any notification/
   menu-bar behavior (runtime UNVERIFIED).
 
 ### P1 — platform bridge (owner Mac; UNVERIFIED)
@@ -1644,8 +1743,10 @@ recording the evidence in the [P2 acceptance evidence log](#p2-acceptance-eviden
   UNVERIFIED):** confirm startup requests no notification permission prompt;
   with shared `notify_track_change` wiring landed in PR #126 and
   `desktop_notifications` enabled, verify track-change payload/delivery,
-  consecutive-duplicate suppression, click-to-Raise, and permission denial
-  behavior with a signed bundle identity.
+  consecutive-duplicate suppression, local cover-artwork decode/`contentImage`
+  attachment and metadata-only fallback (missing/large/corrupt art),
+  click-to-Raise, and permission denial behavior with a signed bundle
+  identity; record legacy `NSUserNotification` behavior on current macOS.
 - [ ] **Power actions (Item 17 Tiller modules; wired in PR #126; runtime
   UNVERIFIED):** with shared `power.rs` delegation landed in PR #126, verify
   suspend, lock screen and the extra macOS shutdown equivalent on real
@@ -1717,9 +1818,11 @@ recording the evidence in the [P2 acceptance evidence log](#p2-acceptance-eviden
    decision.
 6. **Notifications:** Item 17 implements lazy track notifications with legacy
    `NSUserNotificationCenter` (no new dependency; shared wiring landed in PR
-   #126); decide whether
-   to migrate to `UNUserNotificationCenter` by adding `objc2-user-notifications`
-   after signed bundle identity and permission prompt UX are approved.
+   #126); the audit follow-up attaches best-effort decoded local artwork via
+   legacy `NSUserNotification.contentImage` (`NSImage`, metadata-only
+   fallback). Decide whether to migrate to `UNUserNotificationCenter` by
+   adding `objc2-user-notifications` after signed bundle identity, permission
+   prompt UX and artwork rendering on current macOS are verified/approved.
 7. **Homebrew cask/tap ownership:** tap repository name/ownership (for example
    `ethanffu/tap`) and who updates casks on release; publishing waits until
    after the first signed-and-notarized DMG, and cask/tap publication (including
@@ -1748,11 +1851,11 @@ recording the evidence in the [P2 acceptance evidence log](#p2-acceptance-eviden
 
 - **P0 — compile baseline and CI (done on `main`; keep green):** the
   cross-platform workflow (PR #14) and its macOS job extension with Homebrew
-  `mpv`/`ffmpeg` + headless SW tests (PR #32, `6b12114`) are merged; the
-  `61864be` `main` run passed the workspace compile check and headless SW test
-  step; `d7af6df` (PR #104) had `CI`/`Quality gates`/`OHOS compile` pass and
-  `Cross-platform compile` in progress at refresh time. Owner-approved defaults
-  are min macOS `13.0` and arm64-first pilot.
+  `mpv`/`ffmpeg` + headless SW tests (PR #32, `6b12114`) are merged; `main`
+  `8d85e37` passed all workflows (`Cross-platform compile` run 50480398033,
+  `CI` run 50480398042, `OHOS` run 50480398134, `Quality gates` run
+  50480398047). Owner-approved defaults are min macOS `13.0` and arm64-first
+  pilot.
   Remaining: keep macOS CI green (watch the headless suite for platform
   flakiness), optionally add `lumina-app` tests and `build-app.sh`/
   `build-dmg.sh` smoke runs with Helm/Compass approval, and verify the `13.0`
@@ -1777,12 +1880,16 @@ recording the evidence in the [P2 acceptance evidence log](#p2-acceptance-eviden
   + IOSurface -> Metal EDR, `videotoolbox-copy` 10-bit negotiation, HDR10/HLG
   and SDR tone-map fallback) and pure `render_policy.rs` host tests; the
   Chord-owned shared wiring (module declaration, target dependency,
-  `RendererKind::Metal`/`create_renderer` hook) landed in PR #139, so
-  cargo/macOS CI compile `renderer_macos.rs`. Remaining: run the real-Mac
-  HDR/EDR/VideoToolbox verification checklist, attach a UI `CAMetalLayer` for
-  on-screen EDR when approved, and keep true zero-copy/4K60/GPUI forks as
-  later owner decisions.
-- **P3 — bundle, sign and release:** packaging skeleton and unsigned
+  `RendererKind::Metal`/`create_renderer` hook) landed in PR #139 and PR #141
+  updated the headless smoke expectation, so cargo/macOS CI compile
+  `renderer_macos.rs`. The audit follow-up made `MacRenderer::capabilities()`
+  report live layer/downgrade/fatal state honestly. Remaining: run the
+  real-Mac HDR/EDR/VideoToolbox verification checklist, attach a UI
+  `CAMetalLayer` for on-screen EDR when approved (Chord render-thread
+  attach/detach API + Prism/Compass GPUI Metal layer integration), and keep
+  true zero-copy/4K60/GPUI forks as later owner decisions.
+- **P3 — bundle, sign and release (packaging; distinct from the P3 shared
+  feature acceptance matrix/runbook above):** packaging skeleton and unsigned
   `release-macos.yml` skeleton (Item 104/PR #71) exist; owner-approved defaults
   are min macOS `13.0`, arm64-first, pinned libmpv + non-system codec dylibs in
   `Contents/Frameworks` with rpath/install-name rewrite, signing and LGPL/GPL
@@ -1798,10 +1905,13 @@ recording the evidence in the [P2 acceptance evidence log](#p2-acceptance-eviden
 - **P4 — UX polish and verification:** menu bar template icons/activation
   policy, file association and LaunchServices polish (including playlist/
   subtitle open routing), Now Playing artwork/media-key polish, notification
-  and power-action UX, macOS-specific window chrome/fullscreen/Spaces behavior,
-  and owner manual P1 runbook/checklist sign-off once a Mac is available
-  ([P1 manual verification runbook](#p1-manual-verification-runbook-owner-mac-unverified) and
-  [macOS verification checklist](#macos-verification-checklist)).
+  artwork rendering/legacy-vs-modern notification UX, power-action UX,
+  macOS-specific window chrome/fullscreen/Spaces behavior, and owner manual
+  P1/P2/P3 runbook/checklist sign-off once a Mac is available
+  ([P1 manual verification runbook](#p1-manual-verification-runbook-owner-mac-unverified),
+  [P2 manual verification runbook](#p2-manual-verification-runbook-owner-mac-unverified),
+  [P3 manual verification runbook](#p3-manual-verification-runbook-owner-mac-unverified)
+  and [macOS verification checklist](#macos-verification-checklist)).
 
 ## References
 

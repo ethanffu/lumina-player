@@ -57,9 +57,9 @@ use lumina_platform::macos::render_policy::{
     CV_PIXEL_FORMAT_64_RGBA_HALF, DisplayCapabilities, ENV_HDR_PREFERENCE, EdrMetadataMode,
     HdrNegotiation, HdrNegotiationInput, HdrPreference, MacRenderCapabilityReport,
     MetalPixelFormat, OutputColorSpace, PixelFormatPlan, PresentationLayerState, RenderErrorCode,
-    RenderFallback, RendererImplementation, SourceColorInfo, capability_report,
+    RenderFallback, RendererImplementation, RendererRuntimeState, SourceColorInfo,
     hdr_preference_from_env_value, map_mpv_render_status, map_render_error, negotiate_hdr,
-    sanitize_dimensions, tone_mapping_from_mpv_value,
+    runtime_capability_report, sanitize_dimensions, tone_mapping_from_mpv_value,
 };
 
 use crate::frame::{FrameExchange, PixelFormat, VideoFrame};
@@ -1184,9 +1184,23 @@ impl<'a> MacRenderer<'a> {
         self.display
     }
 
-    /// Honest capability report for this renderer implementation.
+    /// Honest capability report for the live renderer/output state.
+    ///
+    /// Reports EDR/HDR/10-bit output only while an external presentation layer
+    /// is attached, EDR has not been downgraded and the probed display supports
+    /// the mode; a fatal target error falls back to the software baseline. An
+    /// unattached/default renderer therefore advertises safe SDR/tone-mapped
+    /// output even though the native module is compiled in.
     pub fn capabilities(&self) -> MacRenderCapabilityReport {
-        capability_report(self.implementation)
+        runtime_capability_report(
+            self.implementation,
+            RendererRuntimeState {
+                presentation_layer_attached: self.presenter.is_attached(),
+                edr_downgraded: self.edr_downgraded,
+                fatal: self.fatal.is_some(),
+            },
+            self.display,
+        )
     }
 
     /// Update the HDR preference/EDR switch; takes effect on the next frame.
