@@ -59,10 +59,22 @@ and concurrency cancellation. Current `main` has:
 - `Windows platform tests` (`windows-test` job) on `windows-latest`: `cargo fmt --all -- --check`,
   targeted Clippy (`cargo clippy -p lumina-core --lib`, `-p lumina-mobile-core --all-targets`, and
   `-p lumina-ui --lib --no-deps`, all `--locked -- -D warnings`),
-  `cargo test -p lumina-platform --tests --locked` and
-  `cargo test -p lumina-mobile-core --locked`. Full workspace Clippy and `lumina-core` tests are
-  not enabled yet because they hit pre-existing Windows cfg warnings and Windows path/semantics
-  test failures in `lumina-core`/`lumina-platform`; `lumina-ui` test binaries also need `mpv.lib`,
+  `cargo test -p lumina-platform --tests --locked`,
+  `cargo test -p lumina-mobile-core --locked`, Windows-clean `lumina-core` lib tests
+  (`cargo test -p lumina-core --lib --locked` with the eight pre-existing Windows
+  path/permission-semantics failures skipped explicitly: `config::tests::app_paths_validation_rejects_empty_and_relative_paths`,
+  `cue::tests::resolves_sibling_audio_case_insensitively_and_blocks_traversal`,
+  `export::tests::real_ffmpeg_encode_mp4_burns_special_subtitle_paths_with_correct_timing`,
+  `export::tests::real_ffmpeg_export_reports_progress_into_reserved_path`,
+  `playlist::tests::format_m3u_round_trips_cue_ranges_compatibly`,
+  `playlist::tests::local_paths_containing_scheme_separator_round_trip_as_file_uris`,
+  `state::tests::m3u_import_and_export_through_controller` and
+  `state::tests::subtitle_delay_writeback_rejects_zero_cues_and_unwritable_targets_without_resetting`),
+  plus the `app_paths`, `platform_capabilities` and `shared_contracts_models` integration test
+  targets. The `lumina-core` step covers the Windows ACL/DACL (`windows_acl` and `config`
+  config/temp-file DACL), UI locale probe, tolerant library scan and yt-dlp temp-config DACL tests
+  added in #131. Full workspace Clippy is not enabled yet because it hits pre-existing Windows cfg
+  warnings/errors in `lumina-core`/`lumina-platform`; `lumina-ui` test binaries also need `mpv.lib`,
   which is absent on `windows-latest`.
 - `iOS simulator build check` (`ios-simulator` job) on `macos-15` (45-minute job timeout,
   inherited read-only `contents: read` permissions and concurrency cancellation, no
@@ -272,7 +284,7 @@ Editing `.github/workflows/*.yml` triggers the affected workflows; docs-only PRs
 | HarmonyOS Rust crates and ArkTS/HAP (Lantern) | On a host with the OHOS target/CLT: `cargo check --locked --target aarch64-unknown-linux-ohos -p <crate>` and `cargo test -p lumina-backend-ohos --locked`; on this Linux host without CLT only host Cargo tests run locally, OHOS target check/HAP build are CI-only | `OHOS compile check` and `OHOS ArkTS/HAP unsigned build` in `ohos.yml` (Ubuntu 24.04 with cached Huawei CLT 5.1.0.840); host crate tests also run in `Format, lint and test` in `ci.yml` | CI checks `aarch64-unknown-linux-ohos` for the `CRATES` list (`lumina-core lumina-backend-ohos lumina-ohos-bridge`), builds the NAPI `.so` and packages/verifies the unsigned debug HAP. New OHOS Rust tests belong in host crate tests; a new target crate must be added to `CRATES` via Beacon. No device install/launch, ArkTS/NAPI/AVPlayer/AVSession runtime, signing or upload: **UNVERIFIED** |
 | Linux desktop / shared desktop additions (Anchor, Compass, Prism, Chord) | Full documented checks on Ubuntu 24.04; targeted `cargo test -p lumina-platform -p lumina-backend-mpv --locked` etc. | `Format, lint and test`, `MSRV check (Rust 1.100)` in `ci.yml`; metadata steps desktop-entry/AppStream/version parity | Workspace tests plus Linux headless/acceptance tests (skip `ffmpeg`-less cases); interactive Wayland/X11 GUI, real GPU/hardware decode, dialogs, audio output and compositor checks stay manual **UNVERIFIED** |
 | macOS desktop additions (Tiller W-C) | On macOS with Homebrew `mpv`/`ffmpeg`: `LUMINA_RENDERER=sw cargo test -p lumina-platform --locked` and `LUMINA_RENDERER=sw cargo test -p lumina-backend-mpv --locked`; this Linux host cannot execute macOS tests locally | `macOS compile check` in `cross-platform.yml` (macos-15) | Workspace compile check, Homebrew `mpv`/`ffmpeg`, headless software-renderer `lumina-platform` and `lumina-backend-mpv` tests. New macOS tests must land in those crates or an approved CI job; GUI/GPU/Metal/VideoToolbox/HDR/menu-bar/notifications/power runtime is device-**UNVERIFIED** |
-| Windows desktop additions (Rudder W-C) | On Windows: `cargo fmt --all -- --check`, targeted Clippy (`lumina-core --lib`, `lumina-mobile-core --all-targets`, `lumina-ui --lib --no-deps`), `cargo test -p lumina-platform --tests --locked` and `cargo test -p lumina-mobile-core --locked`; this Linux host cannot execute Windows tests locally | `Windows compile check` and `Windows platform tests` (`windows-test`) in `cross-platform.yml` (windows-latest) | Workspace compile check, shared fmt, targeted shared Clippy, `lumina-platform` test targets (Windows tests under `crates/lumina-platform/tests/windows_*.rs`), and `lumina-mobile-core` shared tests. Full workspace Clippy and `lumina-core` tests stay blocked by pre-existing Windows cfg warnings/path failures in shared crates; `lumina-ui` test binaries need `mpv.lib` absent on windows-latest. New Windows tests should be in those targets or an approved CI job; libmpv build/link, GUI, media-key and hardware runtime are device-**UNVERIFIED** |
+| Windows desktop additions (Rudder W-C) | On Windows: `cargo fmt --all -- --check`, targeted Clippy (`lumina-core --lib`, `lumina-mobile-core --all-targets`, `lumina-ui --lib --no-deps`), `cargo test -p lumina-platform --tests --locked`, `cargo test -p lumina-mobile-core --locked`, Windows-clean `lumina-core` lib tests with the eight known path/permission failures skipped, and `cargo test -p lumina-core --locked --test app_paths --test platform_capabilities --test shared_contracts_models`; this Linux host cannot execute Windows tests locally | `Windows compile check` and `Windows platform tests` (`windows-test`) in `cross-platform.yml` (windows-latest) | Workspace compile check, shared fmt, targeted shared Clippy, `lumina-platform` test targets (Windows tests under `crates/lumina-platform/tests/windows_*.rs`), `lumina-mobile-core` shared tests, and Windows-clean `lumina-core` lib tests plus `app_paths`/`platform_capabilities`/`shared_contracts_models` integration targets (including Windows ACL/DACL, locale probe, tolerant library scan and yt-dlp temp-config DACL tests). Eight pre-existing Windows path/permission-semantics `lumina-core` lib tests remain explicitly skipped, and full workspace Clippy stays blocked by pre-existing Windows cfg warnings/errors in shared crates; `lumina-ui` test binaries need `mpv.lib` absent on windows-latest. New Windows tests should be in those targets or an approved CI job; libmpv build/link, GUI, media-key and hardware runtime are device-**UNVERIFIED** |
 
 ### Manual verification checklist (Linux Wayland, e.g. niri/sway/GNOME)
 
