@@ -6,9 +6,11 @@
   "x-wire-naming": {
     "canonical": "snake_case",
     "input_aliases": ["snake_case", "camelCase"],
-    "output_android_jni_kotlin": "camelCase",
-    "output_ios_c_abi_swift": "snake_case",
-    "output_ohos_napi_arkts": "camelCase",
+    "existing_ui_capabilities_shape": "snake_case inner keys for every bridge (features, unknown_features, hwdec_modes, volume_min, volume_max, speed_min, speed_max, revision), matching existing Android/OHOS UiCapabilitiesJson/UiCapabilityProjection and the ArkTS .d.ts; camelCase aliases are accepted on input only",
+    "new_additive_objects_android_jni_kotlin": "camelCase nested keys for p2Capabilities, exemptions and degradation reasonKey; uiCapabilities inner keys stay snake_case",
+    "new_additive_objects_ios_c_abi_swift": "snake_case nested keys for all objects",
+    "new_additive_objects_ohos_napi_arkts": "camelCase nested keys for p2Capabilities, exemptions and degradation reasonKey; uiCapabilities inner keys stay snake_case",
+    "shell_migration_requirement": "When adopting UiMobileCapabilitiesWire, keep existing uiCapabilities snake_case inner keys and unknown_features preservation; UiWireNaming applies only to new additive objects, not to the existing uiCapabilities snapshot object.",
     "root_object_names_are_fixed": [
       "uiCapabilities",
       "parityCapabilities",
@@ -39,16 +41,29 @@
     },
     "UiCapabilitySnapshot": {
       "type": "object",
-      "description": "Existing T2 core capability snapshot. Unknown feature strings are preserved; invalid numeric bounds are clamped/defaulted by from_parts. Accepts camelCase input aliases and hwdecModes/hwdec_modes alongside hwdec.modes.",
+      "description": "Existing T2 core capability snapshot. Emitted with fixed snake_case inner keys for every bridge to match existing Android/OHOS UiCapabilitiesJson/UiCapabilityProjection and ArkTS .d.ts payloads. Unknown feature strings are preserved; invalid numeric bounds are clamped/defaulted by from_parts. The parser also accepts camelCase input aliases (volumeMin, speedMax, hwdecModes, unknownFeatures) and legacy hwdec.modes objects.",
       "properties": {
         "features": {
           "type": "array",
           "items": { "type": "string" },
           "default": [],
-          "description": "Known snake_case feature identifiers plus unknown/future strings preserved verbatim."
+          "description": "Known snake_case T2 feature identifiers; any unknown/future strings supplied here are preserved too."
+        },
+        "unknown_features": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Legacy/separate unknown/future T2 feature strings preserved and merged into UiCapabilitySnapshot::unknown_features."
+        },
+        "hwdec_modes": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Hardware-decoding mode identifiers; empty modes keep legacy unspecified/all-modes semantics."
         },
         "hwdec": {
-          "$ref": "#/$defs/UiHwDecCapabilities"
+          "$ref": "#/$defs/UiHwDecCapabilities",
+          "description": "Accepted legacy input alias for hwdec_modes; emitted payloads use hwdec_modes."
         },
         "volume_min": {
           "type": "number",
@@ -100,7 +115,13 @@
         "themes_locale": { "type": "boolean", "default": false },
         "background_audio_mini_player": { "type": "boolean", "default": false },
         "media_session": { "type": "boolean", "default": false },
-        "keyboard_pointer_shortcuts": { "type": "boolean", "default": false }
+        "keyboard_pointer_shortcuts": { "type": "boolean", "default": false },
+        "mediaLibrary": { "type": "boolean", "default": false, "description": "camelCase alias emitted by Kotlin/ArkTS bridges." },
+        "historyPlaylistsFavoritesSearch": { "type": "boolean", "default": false, "description": "camelCase alias emitted by Kotlin/ArkTS bridges." },
+        "themesLocale": { "type": "boolean", "default": false, "description": "camelCase alias emitted by Kotlin/ArkTS bridges." },
+        "backgroundAudioMiniPlayer": { "type": "boolean", "default": false, "description": "camelCase alias emitted by Kotlin/ArkTS bridges." },
+        "mediaSession": { "type": "boolean", "default": false, "description": "camelCase alias emitted by Kotlin/ArkTS bridges." },
+        "keyboardPointerShortcuts": { "type": "boolean", "default": false, "description": "camelCase alias emitted by Kotlin/ArkTS bridges." }
       },
       "additionalProperties": true
     },
@@ -110,9 +131,9 @@
       "properties": {
         "features": {
           "type": "array",
-          "items": { "$ref": "#/$defs/UiParityFeature" },
+          "items": { "type": "string" },
           "default": [],
-          "description": "Known snake_case parity feature identifiers plus unknown/future strings preserved verbatim."
+          "description": "Known snake_case parity feature identifiers (the 35 UiParityFeature values) plus unknown/future strings preserved verbatim; unknown strings are forward-compatible and allowed."
         }
       },
       "additionalProperties": true
@@ -164,13 +185,16 @@
       "properties": {
         "glsl_shaders_mpv_filters": { "$ref": "#/$defs/UiExemptionStatus" },
         "ytdlp_stream_resolution": { "$ref": "#/$defs/UiExemptionStatus" },
-        "ffmpeg_cli_dependent_features": { "$ref": "#/$defs/UiExemptionStatus" }
+        "ffmpeg_cli_dependent_features": { "$ref": "#/$defs/UiExemptionStatus" },
+        "glslShadersMpvFilters": { "$ref": "#/$defs/UiExemptionStatus" },
+        "ytdlpStreamResolution": { "$ref": "#/$defs/UiExemptionStatus" },
+        "ffmpegCliDependentFeatures": { "$ref": "#/$defs/UiExemptionStatus" }
       },
       "additionalProperties": false
     },
     "UiExemptionStatus": {
       "type": "object",
-      "description": "Fixed exemption status entry. supported is always the constant false.",
+      "description": "Fixed exemption status entry. supported is always the constant false. reason_key is canonical snake_case (iOS); reasonKey is the camelCase alias emitted by Kotlin/ArkTS.",
       "properties": {
         "supported": { "const": false },
         "reason": {
@@ -180,6 +204,10 @@
         "reason_key": {
           "type": "string",
           "description": "Stable locale key for shell translation via UiExemptFeature::reason_key()."
+        },
+        "reasonKey": {
+          "type": "string",
+          "description": "camelCase alias emitted by Kotlin/ArkTS bridges for the same locale key."
         }
       },
       "required": ["supported", "reason"],
@@ -243,6 +271,10 @@
         },
         "reason_key": {
           "oneOf": [{ "type": "string" }, { "type": "null" }]
+        },
+        "reasonKey": {
+          "oneOf": [{ "type": "string" }, { "type": "null" }],
+          "description": "camelCase alias emitted by Kotlin/ArkTS bridges for reason_key."
         },
         "exemption": {
           "oneOf": [

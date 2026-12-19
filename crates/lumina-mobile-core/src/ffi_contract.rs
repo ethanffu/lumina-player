@@ -31,14 +31,19 @@
 //!   `exemptions`, `uiCapabilities`) parse to conservative defaults: empty
 //!   snapshot features, default volume/speed bounds, revision `0`, and no
 //!   parity features (all P2/P3 flags off/false).
-//! * Known T2 feature strings are canonicalized; unknown/future T2 and parity
-//!   feature strings are preserved in their respective `unknown_features`
-//!   lists instead of failing parsing.
-//! * Input field keys accept both canonical snake_case and camelCase aliases
-//!   regardless of the emitting bridge's preferred naming; serialization emits
-//!   the selected [`UiWireNaming`] for nested compound keys (root object names
-//!   stay `uiCapabilities`/`parityCapabilities`/`p2Capabilities`/`exemptions`
-//!   to match existing bridge docs).
+//! * Known T2 feature strings are canonicalized; unknown/future T2 feature
+//!   strings (from `uiCapabilities.features` or legacy `unknown_features`) are
+//!   preserved in `UiCapabilitySnapshot::unknown_features`, and unknown/future
+//!   parity feature strings are preserved in `UiParityCapabilities::unknown_features`
+//!   instead of failing parsing.
+//! * The existing `uiCapabilities` snapshot object is always serialized with
+//!   fixed snake_case inner keys (`features`, `unknown_features`,
+//!   `hwdec_modes`, `volume_min/max`, `speed_min/max`, `revision`) for every
+//!   bridge, matching existing Android/OHOS payloads and the ArkTS `.d.ts`;
+//!   input keys accept both canonical snake_case and camelCase aliases.
+//! * [`UiWireNaming`] applies only to new additive objects (`p2Capabilities`,
+//!   `exemptions`, degradation `reasonKey`); root object names stay fixed as
+//!   `uiCapabilities`/`parityCapabilities`/`p2Capabilities`/`exemptions`.
 //! * Canonical `parityCapabilities.features` always takes precedence when both
 //!   it and legacy `p2Capabilities` are present.
 
@@ -173,10 +178,17 @@ pub fn to_camel_case(canonical_snake: &str) -> String {
 }
 
 impl UiMobileShell {
-    /// Preferred nested wire key naming for this shell's bridge.
+    /// Preferred wire key naming for new additive objects emitted for this
+    /// shell's bridge.
     ///
-    /// Kotlin/JNI and ArkTS/NAPI use camelCase; Swift/C ABI uses canonical
-    /// snake_case (while accepting camelCase aliases on input).
+    /// Kotlin/JNI and ArkTS/NAPI use camelCase for new additive compound keys
+    /// (`p2Capabilities`, `exemptions`, degradation `reasonKey`); Swift/C ABI
+    /// uses canonical snake_case for those objects. The existing
+    /// `uiCapabilities` snapshot object keeps fixed snake_case inner fields
+    /// (`unknown_features`, `hwdec_modes`, `volume_min`, ...) for all bridges
+    /// to match the existing Android/OHOS `UiCapabilitiesJson`/
+    /// `UiCapabilityProjection` and ArkTS `.d.ts` shape; parsers still accept
+    /// camelCase input aliases for tolerant decoding.
     pub const fn wire_naming(self) -> UiWireNaming {
         match self {
             Self::AndroidKotlin | Self::OhosArkTs => UiWireNaming::CamelCase,
@@ -232,8 +244,9 @@ impl From<JsonParseError> for MobileWireError {
 /// ```json
 /// {
 ///   "uiCapabilities": {
-///     "features": ["external_subtitles", "future_feature"],
-///     "hwdec": {"modes": ["auto-safe", "off"]},
+///     "features": ["external_subtitles"],
+///     "unknown_features": ["future_feature"],
+///     "hwdec_modes": ["auto-safe", "off"],
 ///     "volume_min": 0.0,
 ///     "volume_max": 150.0,
 ///     "speed_min": 0.25,
@@ -257,9 +270,14 @@ impl From<JsonParseError> for MobileWireError {
 /// conservative defaults.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UiMobileCapabilitiesWire {
-    /// Raw T2 core feature identifiers (known snake_case plus preserved
-    /// unknown/future strings).
+    /// Raw T2 core feature identifiers from the `features` field (known
+    /// snake_case strings plus any unknown/future strings supplied there).
     pub features: Vec<String>,
+    /// Raw legacy/separate unknown T2 feature identifiers from
+    /// `uiCapabilities.unknown_features`; merged into
+    /// `UiCapabilitySnapshot::unknown_features` on decode and re-emitted
+    /// separately to match existing Android/OHOS payloads.
+    pub unknown_features: Vec<String>,
     /// Raw hardware-decoding mode identifiers.
     pub hwdec_modes: Vec<String>,
     /// Minimum volume percentage.
@@ -281,6 +299,7 @@ impl Default for UiMobileCapabilitiesWire {
     fn default() -> Self {
         Self {
             features: Vec::new(),
+            unknown_features: Vec::new(),
             hwdec_modes: Vec::new(),
             volume_min: MIN_VOLUME,
             volume_max: MAX_VOLUME,
@@ -295,16 +314,17 @@ impl Default for UiMobileCapabilitiesWire {
 impl UiMobileCapabilitiesWire {
     /// Project a combined capability view into its canonical wire DTO.
     ///
-    /// Known T2 and parity features are emitted with canonical snake_case
-    /// identifiers and preserved unknown/future strings are emitted unchanged.
+    /// Known T2 features are emitted in `features`, preserved unknown/future
+    /// T2 strings in `unknown_features`, and known/unknown parity features in
+    /// `parity_features`; identifiers are always canonical snake_case.
     pub fn from_view(view: &UiP2P3CapabilityView) -> Self {
-        let mut features = view
+        let features = view
             .core
             .features
             .iter()
             .map(|feature| feature.as_str().to_string())
             .collect::<Vec<_>>();
-        features.extend(view.core.unknown_features.iter().cloned());
+        let unknown_features = view.core.unknown_features.clone();
         let mut parity_features = view
             .parity
             .features
@@ -314,6 +334,7 @@ impl UiMobileCapabilitiesWire {
         parity_features.extend(view.parity.unknown_features.iter().cloned());
         Self {
             features,
+            unknown_features,
             hwdec_modes: view
                 .core
                 .hwdec_modes
@@ -348,7 +369,7 @@ impl UiMobileCapabilitiesWire {
     /// clamped/defaulted by [`UiCapabilitySnapshot::from_parts`], and all
     /// parity/P2/P3 flags default to off/false.
     pub fn to_view(&self) -> UiP2P3CapabilityView {
-        let core = UiCapabilitySnapshot::from_parts(
+        let base = UiCapabilitySnapshot::from_parts(
             self.features.clone(),
             self.hwdec_modes.clone(),
             self.volume_min,
@@ -357,6 +378,16 @@ impl UiMobileCapabilitiesWire {
             self.speed_max,
             self.revision,
         );
+        // Merge legacy/separate `unknown_features` entries into the snapshot's
+        // preserved unknown list. `sanitized()` trims/deduplicates and drops
+        // empty or now-known strings without promoting them to support.
+        let mut unknown_features = base.unknown_features.clone();
+        unknown_features.extend(self.unknown_features.iter().cloned());
+        let core = UiCapabilitySnapshot {
+            unknown_features,
+            ..base
+        }
+        .sanitized();
         let parity = self.parity_capabilities();
         UiP2P3CapabilityView::from_snapshot(&core, parity)
     }
@@ -387,6 +418,11 @@ impl UiMobileCapabilitiesWire {
         };
 
         let features = parse_string_array(ui_object, "features", "uiCapabilities.features")?;
+        let unknown_features = parse_string_array(
+            ui_object,
+            "unknown_features",
+            "uiCapabilities.unknown_features",
+        )?;
         let hwdec_modes = parse_hwdec_modes(ui_object)?;
         let volume_min = parse_f64_field(ui_object, "volume_min", MIN_VOLUME, "uiCapabilities")?;
         let volume_max = parse_f64_field(ui_object, "volume_max", MAX_VOLUME, "uiCapabilities")?;
@@ -401,6 +437,7 @@ impl UiMobileCapabilitiesWire {
         // serialization always re-emits `supported: false`.
         Ok(Self {
             features,
+            unknown_features,
             hwdec_modes,
             volume_min,
             volume_max,
@@ -416,6 +453,9 @@ impl UiMobileCapabilitiesWire {
         let normalized_view = self.to_view();
         let normalized = Self::from_view(&normalized_view);
 
+        // Keep the existing bridge `uiCapabilities` snapshot shape fixed as
+        // snake_case for every bridge (`features`, `unknown_features`,
+        // `hwdec_modes`, `volume_min/max`, `speed_min/max`, `revision`).
         let ui_object = JsonValue::object([
             (
                 "features".to_string(),
@@ -428,32 +468,39 @@ impl UiMobileCapabilitiesWire {
                 ),
             ),
             (
-                "hwdec".to_string(),
-                JsonValue::object([(
-                    "modes".to_string(),
-                    JsonValue::array(
-                        normalized
-                            .hwdec_modes
-                            .into_iter()
-                            .map(JsonValue::string)
-                            .collect(),
-                    ),
-                )]),
+                "unknown_features".to_string(),
+                JsonValue::array(
+                    normalized
+                        .unknown_features
+                        .into_iter()
+                        .map(JsonValue::string)
+                        .collect(),
+                ),
             ),
             (
-                naming.key("volume_min"),
+                "hwdec_modes".to_string(),
+                JsonValue::array(
+                    normalized
+                        .hwdec_modes
+                        .into_iter()
+                        .map(JsonValue::string)
+                        .collect(),
+                ),
+            ),
+            (
+                "volume_min".to_string(),
                 JsonValue::number(normalized.volume_min),
             ),
             (
-                naming.key("volume_max"),
+                "volume_max".to_string(),
                 JsonValue::number(normalized.volume_max),
             ),
             (
-                naming.key("speed_min"),
+                "speed_min".to_string(),
                 JsonValue::number(normalized.speed_min),
             ),
             (
-                naming.key("speed_max"),
+                "speed_max".to_string(),
                 JsonValue::number(normalized.speed_max),
             ),
             (
@@ -1057,6 +1104,120 @@ mod tests {
     }
 
     #[test]
+    fn legacy_unknown_features_and_camel_aliases_are_merged_and_preserved() {
+        let payload = r#"{
+            "uiCapabilities": {
+                "features": ["local_path_source", "future_inline"],
+                "unknown_features": [
+                    "future_legacy",
+                    "  ",
+                    "future_inline",
+                    "local_path_source"
+                ],
+                "hwdec_modes": ["auto-safe", "off"],
+                "volume_min": 0,
+                "volume_max": 100,
+                "speed_min": 0.5,
+                "speed_max": 2.0,
+                "revision": 5
+            }
+        }"#;
+        let wire = UiMobileCapabilitiesWire::from_json_str(payload).unwrap();
+        assert_eq!(
+            wire.unknown_features,
+            vec![
+                "future_legacy".to_string(),
+                "  ".to_string(),
+                "future_inline".to_string(),
+                "local_path_source".to_string()
+            ]
+        );
+        let view = wire.to_view();
+        assert!(view.core.supports_feature(UiFeature::LocalPathSource));
+        assert_eq!(
+            view.core.unknown_features,
+            vec!["future_inline".to_string(), "future_legacy".to_string()]
+        );
+        assert!(view.core.declares_feature("future_inline"));
+        assert!(view.core.declares_feature("future_legacy"));
+        assert_eq!(view.core.revision, 5);
+
+        // Known-looking strings placed only in legacy `unknown_features` are
+        // dropped by sanitization instead of being promoted to support.
+        let not_promoted = UiMobileCapabilitiesWire::from_json_str(
+            r#"{
+                "uiCapabilities": {
+                    "features": [],
+                    "unknown_features": ["local_path_source", "future_unknown"]
+                }
+            }"#,
+        )
+        .unwrap();
+        let not_promoted_view = not_promoted.to_view();
+        assert!(
+            !not_promoted_view
+                .core
+                .supports_feature(UiFeature::LocalPathSource)
+        );
+        assert_eq!(
+            not_promoted_view.core.unknown_features,
+            vec!["future_unknown".to_string()]
+        );
+
+        // camelCase legacy input aliases are accepted and normalized to the
+        // fixed snake_case `uiCapabilities` output shape.
+        let camel_input = r#"{
+            "uiCapabilities": {
+                "features": [],
+                "unknownFeatures": ["camel_future"],
+                "hwdecModes": ["off"],
+                "volumeMin": 1,
+                "volumeMax": 2,
+                "speedMin": 0.5,
+                "speedMax": 2,
+                "revision": 4
+            }
+        }"#;
+        let camel_wire = UiMobileCapabilitiesWire::from_json_str(camel_input).unwrap();
+        let camel_view = camel_wire.to_view();
+        assert_eq!(
+            camel_view.core.unknown_features,
+            vec!["camel_future".to_string()]
+        );
+        assert!(camel_view.core.supports_hwdec_mode(UiHwDecMode::Off));
+        assert_eq!(camel_view.core.volume_min, 1.0);
+        assert_eq!(camel_view.core.volume_max, 2.0);
+        assert_eq!(camel_view.core.revision, 4);
+        let serialized = camel_wire.to_json_string(UiWireNaming::CamelCase);
+        assert!(serialized.contains("\"unknown_features\":[\"camel_future\"]"));
+        assert!(serialized.contains("\"hwdec_modes\":[\"off\"]"));
+        assert!(!serialized.contains("unknownFeatures"));
+        assert!(!serialized.contains("hwdecModes"));
+    }
+
+    #[test]
+    fn malformed_unicode_escapes_return_errors_without_panicking() {
+        // Regression: `\u` followed by multi-byte UTF-8 used to slice `str` by
+        // byte offset and panic inside parse_hex_quad.
+        let trigger = "\"\\u你你好\"";
+        assert!(UiMobileCapabilitiesWire::from_json_str(trigger).is_err());
+        assert!(decode_capability_payload(trigger).is_err());
+        for bad in [
+            "\"\\u12你\"",
+            "\"\\u12g4\"",
+            "\"\\u12\"",
+            "\"\\ud800你\"",
+            "\"\\ud800\\u你你好\"",
+            "\"\\u你\\u你\"",
+        ] {
+            assert!(
+                UiMobileCapabilitiesWire::from_json_str(bad).is_err(),
+                "expected wire error for malformed escape {bad:?}"
+            );
+        }
+    }
+
+    #[test]
     fn parity_p2_and_core_fields_parse_camel_and_snake_and_roundtrip() {
         let payload = r#"{
             "uiCapabilities": {
@@ -1123,7 +1284,14 @@ mod tests {
         );
 
         let camel = wire.to_json_string(UiWireNaming::CamelCase);
-        assert!(camel.contains("\"volumeMin\":0"));
+        // Existing `uiCapabilities` inner keys stay snake_case for every bridge
+        // naming convention to match Android/OHOS payloads and the ArkTS .d.ts.
+        assert!(camel.contains("\"volume_min\":0"));
+        assert!(camel.contains("\"volume_max\":120"));
+        assert!(camel.contains("\"hwdec_modes\""));
+        assert!(!camel.contains("\"volumeMin\""));
+        assert!(!camel.contains("\"hwdec\":"));
+        // New additive objects use the selected naming.
         assert!(camel.contains("\"mediaLibrary\":true"));
         assert!(camel.contains("\"parityCapabilities\""));
         assert!(camel.contains("\"subtitle_discovery\""));
@@ -1328,6 +1496,212 @@ mod tests {
         let snake = encode_degrade_decisions(&decisions, UiWireNaming::SnakeCase);
         assert!(snake.contains("\"reason_key\""));
         assert!(!snake.contains("\"reasonKey\""));
+    }
+
+    #[test]
+    fn camel_case_wire_outputs_and_unknown_parity_features_match_schema_definitions() {
+        let schema_text = include_str!("../docs/mobile-p2p3-ffi-schema.json");
+        let schema = JsonValue::parse(schema_text).expect("schema must be valid JSON");
+        let defs = schema
+            .as_object()
+            .unwrap()
+            .get("$defs")
+            .unwrap()
+            .as_object()
+            .unwrap();
+
+        // Unknown/future parity strings are legal schema items.
+        let parity_features_items = defs
+            .get("UiParityCapabilities")
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .get("properties")
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .get("features")
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .get("items")
+            .unwrap()
+            .as_object()
+            .unwrap();
+        assert_eq!(
+            parity_features_items.get("type").unwrap().as_str(),
+            Some("string")
+        );
+        assert!(!parity_features_items.contains_key("$ref"));
+
+        let view = UiP2P3CapabilityView::new(
+            UiCapabilitySnapshot::from_feature_strings(["external_subtitles", "future_t2_feature"]),
+            UiParityCapabilities::from_feature_strings([
+                "subtitle_discovery",
+                "subtitle_basic_styling",
+                "danmaku",
+                "future_parity_feature",
+            ]),
+        );
+        let wire = UiMobileCapabilitiesWire::from_view(&view);
+        for naming in [UiWireNaming::SnakeCase, UiWireNaming::CamelCase] {
+            let json_text = wire.to_json_string(naming);
+            let payload = JsonValue::parse(&json_text).unwrap();
+            let root = payload.as_object().unwrap();
+
+            // Existing `uiCapabilities` snapshot output is fixed snake_case and
+            // includes/merges unknown features.
+            let ui_capabilities = root.get("uiCapabilities").unwrap().as_object().unwrap();
+            let expected_ui_keys = [
+                "features",
+                "unknown_features",
+                "hwdec_modes",
+                "volume_min",
+                "volume_max",
+                "speed_min",
+                "speed_max",
+                "revision",
+            ];
+            assert_eq!(ui_capabilities.len(), expected_ui_keys.len());
+            for key in expected_ui_keys {
+                assert!(
+                    ui_capabilities.contains_key(key),
+                    "missing uiCapabilities key {key}"
+                );
+            }
+            assert_eq!(
+                ui_capabilities.get("features").unwrap().as_array().unwrap(),
+                &[JsonValue::string("external_subtitles")]
+            );
+            assert_eq!(
+                ui_capabilities
+                    .get("unknown_features")
+                    .unwrap()
+                    .as_array()
+                    .unwrap(),
+                &[JsonValue::string("future_t2_feature")]
+            );
+            assert!(
+                ui_capabilities
+                    .get("unknown_features")
+                    .unwrap()
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|value| value.as_str() == Some("future_t2_feature"))
+            );
+
+            // Unknown parity features are emitted and survive both naming
+            // round-trips.
+            let parity_values = root
+                .get("parityCapabilities")
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .get("features")
+                .unwrap()
+                .as_array()
+                .unwrap();
+            assert!(
+                parity_values
+                    .iter()
+                    .any(|value| value.as_str() == Some("future_parity_feature"))
+            );
+            let reparsed = UiMobileCapabilitiesWire::from_json_str(&json_text).unwrap();
+            assert_eq!(reparsed.to_view(), view);
+
+            // New additive objects use naming-specific keys that are all
+            // declared in schema definitions (for objects with
+            // additionalProperties=false).
+            let exemptions = root.get("exemptions").unwrap().as_object().unwrap();
+            let exemption_props = defs
+                .get("UiExemptions")
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .get("properties")
+                .unwrap()
+                .as_object()
+                .unwrap();
+            assert_eq!(exemptions.len(), UiExemptFeature::ALL.len());
+            for (key, status) in exemptions {
+                assert!(
+                    exemption_props.contains_key(key),
+                    "UiExemptions schema missing key {key}"
+                );
+                let status_map = status.as_object().unwrap();
+                let status_props = defs
+                    .get("UiExemptionStatus")
+                    .unwrap()
+                    .as_object()
+                    .unwrap()
+                    .get("properties")
+                    .unwrap()
+                    .as_object()
+                    .unwrap();
+                for status_key in status_map.keys() {
+                    assert!(
+                        status_props.contains_key(status_key),
+                        "UiExemptionStatus schema missing key {status_key}"
+                    );
+                }
+                assert_eq!(status_map.get("supported"), Some(&JsonValue::Bool(false)));
+            }
+            if naming == UiWireNaming::CamelCase {
+                assert!(exemptions.contains_key("glslShadersMpvFilters"));
+                assert!(!exemptions.contains_key("glsl_shaders_mpv_filters"));
+            } else {
+                assert!(exemptions.contains_key("glsl_shaders_mpv_filters"));
+                assert!(!exemptions.contains_key("glslShadersMpvFilters"));
+            }
+
+            let decisions = view.degradations_with_policy(
+                UiMobileShell::AndroidKotlin,
+                UiDegradePolicy::new(UiDegradeAction::Disable, UiDegradeAction::Explain),
+            );
+            let decision_json =
+                JsonValue::parse(&encode_degrade_decisions(&decisions, naming)).unwrap();
+            let decision_props = defs
+                .get("UiDegradeDecision")
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .get("properties")
+                .unwrap()
+                .as_object()
+                .unwrap();
+            let reason_key_name = naming.key("reason_key");
+            for decision in decision_json.as_array().unwrap() {
+                for key in decision.as_object().unwrap().keys() {
+                    assert!(
+                        decision_props.contains_key(key),
+                        "UiDegradeDecision schema missing key {key}"
+                    );
+                }
+                assert!(decision.as_object().unwrap().contains_key(&reason_key_name));
+            }
+            let p2_props = defs
+                .get("UiP2PlatformCapabilities")
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .get("properties")
+                .unwrap()
+                .as_object()
+                .unwrap();
+            let p2_keys = root
+                .get("p2Capabilities")
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .keys();
+            for key in p2_keys {
+                assert!(
+                    p2_props.contains_key(key),
+                    "UiP2PlatformCapabilities schema missing key {key}"
+                );
+            }
+        }
     }
 
     #[test]

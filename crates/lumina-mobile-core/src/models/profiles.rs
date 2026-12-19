@@ -25,6 +25,15 @@ pub struct SmartChapterSkipConfig {
 }
 
 impl SmartChapterSkipConfig {
+    /// Validate this configuration.
+    ///
+    /// All fields are booleans with no invalid combinations, so this always
+    /// succeeds; it exists so every domain model exposes the same `validate()`
+    /// contract.
+    pub fn validate(&self) -> Result<(), ModelValidationError> {
+        Ok(())
+    }
+
     /// True when the master switch is enabled and at least one chapter kind is
     /// selected.
     pub const fn is_active(&self) -> bool {
@@ -87,6 +96,7 @@ impl PlaybackProfile {
         require_finite_range("speed", self.speed, 0.25, 4.0)?;
         require_finite_range("volume", self.volume, 0.0, 150.0)?;
         self.subtitle_style.validate()?;
+        self.smart_chapter_skip.validate()?;
         Ok(())
     }
 }
@@ -124,6 +134,8 @@ mod tests {
         assert!(!default.skip_recap);
         assert!(!default.skip_outro);
         assert!(!default.is_active());
+        assert!(default.validate().is_ok());
+        assert!(sample_profile().smart_chapter_skip.validate().is_ok());
 
         let enabled_without_selection = SmartChapterSkipConfig {
             enabled: true,

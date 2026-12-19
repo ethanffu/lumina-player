@@ -364,12 +364,22 @@ impl<'a> Parser<'a> {
         if self.position + 4 > self.bytes.len() {
             return Err(self.error("incomplete \\u escape"));
         }
-        let hex = &self.input[self.position..self.position + 4];
-        if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        // Validate exactly four ASCII hex bytes directly from `self.bytes`.
+        // Slicing `self.input` by byte offset here would panic when malformed
+        // input has a multi-byte UTF-8 character inside the four-byte window.
+        let digits = &self.bytes[self.position..self.position + 4];
+        if !digits.iter().all(|byte| byte.is_ascii_hexdigit()) {
             return Err(self.error("invalid \\u escape hex digits"));
         }
-        let value =
-            u16::from_str_radix(hex, 16).map_err(|_| self.error("invalid \\u escape value"))?;
+        let value = digits.iter().fold(0u16, |value, byte| {
+            let digit = match byte {
+                b'0'..=b'9' => u16::from(*byte - b'0'),
+                b'a'..=b'f' => u16::from(*byte - b'a') + 10,
+                b'A'..=b'F' => u16::from(*byte - b'A') + 10,
+                _ => 0,
+            };
+            value * 16 + digit
+        });
         self.position += 4;
         Ok(value)
     }
@@ -548,6 +558,14 @@ mod tests {
             "\"\\ud800\"",
             "\"\\udc00\"",
             "\"control\u{0001}\"",
+            // Malformed \u escapes containing multi-byte UTF-8 or invalid
+            // hex must return a parse error and never panic on a byte slice.
+            "\"\\u你你好\"",
+            "\"\\u12你\"",
+            "\"\\u12g4\"",
+            "\"\\u12\"",
+            "\"\\ud800你\"",
+            "\"\\ud800\\u你你好\"",
         ] {
             assert!(
                 JsonValue::parse(bad).is_err(),

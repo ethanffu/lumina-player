@@ -211,8 +211,9 @@ canonical P2/P3 payload mirrors Compass's `ParityCapabilities` shape
 ```json
 {
   "uiCapabilities": {
-    "features": ["external_subtitles", "subtitle_style", "future_t2_feature"],
-    "hwdec": { "modes": ["auto-safe", "off"] },
+    "features": ["external_subtitles", "subtitle_style"],
+    "unknown_features": ["future_t2_feature"],
+    "hwdec_modes": ["auto-safe", "off"],
     "volume_min": 0.0,
     "volume_max": 150.0,
     "speed_min": 0.25,
@@ -248,21 +249,36 @@ only when `parityCapabilities` is absent. Canonical schema keys are snake_case; 
 names are fixed as `uiCapabilities`, `parityCapabilities`, `p2Capabilities` and `exemptions`
 to match existing bridge docs.
 
-### 6.2 Naming per bridge
+### 6.2 Naming per bridge and existing `uiCapabilities` compatibility
 
-- Android Kotlin/JNI (`android_jni_kotlin`): camelCase nested compound keys
-  (`volumeMin`, `mediaLibrary`, `reasonKey`).
-- HarmonyOS ArkTS/NAPI (`ohos_napi_arkts`): camelCase nested compound keys, matching the
-  existing ArkTS bridge style.
-- iOS Swift/C ABI (`ios_c_abi_swift`): canonical snake_case nested keys (`volume_min`,
-  `media_library`, `reason_key`), while accepting camelCase aliases on input like its existing
-  `InitOptions`.
+- **Existing `uiCapabilities` snapshot object**: emitted with fixed snake_case inner keys for
+  every bridge (`features`, `unknown_features`, `hwdec_modes`, `volume_min`, `volume_max`,
+  `speed_min`, `speed_max`, `revision`). This matches the actual existing Android
+  `UiCapabilitiesJson` (`crates/lumina-backend-android/src/bridge.rs`), HarmonyOS
+  `UiCapabilityProjection` (`crates/lumina-backend-ohos/src/avplayer.rs`) and ArkTS `.d.ts`
+  payloads/tests, which use snake_case inner keys and a separate `unknown_features` array.
+- **Android Kotlin/JNI** (`android_jni_kotlin`): new additive objects (`p2Capabilities`,
+  `exemptions`, degradation decisions) use camelCase nested compound keys (`mediaLibrary`,
+  `reasonKey`, `glslShadersMpvFilters`); `uiCapabilities` stays snake_case.
+- **HarmonyOS ArkTS/NAPI** (`ohos_napi_arkts`): new additive objects use camelCase nested
+  compound keys; `uiCapabilities` stays snake_case to match the existing ArkTS `.d.ts` and
+  pinned OHOS backend tests.
+- **iOS Swift/C ABI** (`ios_c_abi_swift`): all nested keys use canonical snake_case
+  (`media_library`, `reason_key`), while accepting camelCase aliases on input like its
+  existing `InitOptions`.
 
-`UiWireNaming::{SnakeCase, CamelCase}` converts nested compound keys in serialization.
-Feature identifiers inside `features` arrays are always snake_case regardless of naming.
-Parsers accept both snake_case and camelCase aliases on input for every field regardless of
-the emitting bridge, plus `hwdec.modes`, `hwdecModes`/`hwdec_modes` arrays, root-level legacy
-snapshot fields when `uiCapabilities` is absent, and a tolerant direct top-level
+`UiWireNaming::{SnakeCase, CamelCase}` converts nested compound keys for the new additive
+objects (`p2Capabilities`, `exemptions`, degradation decisions); it never changes the existing
+`uiCapabilities` snapshot keys. Feature identifiers inside `features`/`parityCapabilities`
+arrays are always snake_case regardless of naming.
+
+**Shell migration requirement**: bridges adopting `UiMobileCapabilitiesWire` must preserve
+their existing `uiCapabilities` snake_case inner keys (including the separate
+`unknown_features` array and `hwdec_modes`) and must not switch that snapshot object to
+camelCase. Parsers accept both snake_case and camelCase aliases on input for every field
+regardless of the emitting bridge, plus legacy `hwdec: {modes: [...]}` objects,
+`hwdecModes`/`hwdec_modes` arrays, `unknown_features`/`unknownFeatures` arrays, root-level
+legacy snapshot fields when `uiCapabilities` is absent, and a tolerant direct top-level
 `parityFeatures` array alias.
 
 ### 6.3 Legacy payload fallback rules
@@ -278,10 +294,14 @@ snapshot fields when `uiCapabilities` is absent, and a tolerant direct top-level
 4. When both `parityCapabilities` and `p2Capabilities` are present, canonical
    `parityCapabilities.features` wins; `p2Capabilities` is ignored as input and re-emitted as
    the derived alias on output.
-5. Unknown T2 feature strings in `uiCapabilities.features` and unknown parity feature strings
-   in `parityCapabilities.features` are preserved in their respective `unknown_features` lists
-   (`declares_feature` returns true for them); unknown hwdec mode strings are ignored; unknown
-   object keys are ignored for forward compatibility.
+5. Unknown T2 feature strings in `uiCapabilities.features` and legacy
+   `uiCapabilities.unknown_features` are merged and preserved in
+   `UiCapabilitySnapshot::unknown_features`; unknown parity feature strings in
+   `parityCapabilities.features` are preserved in `UiParityCapabilities::unknown_features`
+   (`declares_feature` returns true for them). Emitted `uiCapabilities` keeps known T2
+   features in `features` and preserved unknown strings in `unknown_features` to match the
+   existing Android/OHOS wire shape. Unknown hwdec mode strings are ignored; unknown object
+   keys are ignored for forward compatibility.
 6. Missing or null known scalar fields fall back to their documented defaults; non-finite or
    out-of-range numeric bounds are clamped/defaulted by `from_parts`/`sanitized()`.
 7. `exemptions` is optional; absent or malformed-claim content never enables an exemption.
