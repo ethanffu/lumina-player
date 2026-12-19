@@ -320,10 +320,10 @@ Launch the app in another terminal with the same exported `LUMINA_CONFIG_DIR` / 
   not covered headlessly because tests force `ao=null`; covered by manual items 2–3.
 - Real compositor fullscreen behavior in `crates/lumina-ui/src/player/actions.rs::action_toggle_fullscreen`
   (GPUI `Window::toggle_fullscreen`) has only pure helper tests; a window-level GPUI test is
-  Compass-owned. Covered by manual item 5.
+  Prism-owned. Covered by manual item 5.
 - Settings UI save/apply wiring in `crates/lumina-ui/src/modals/settings.rs` and the Open URL modal
   flow in `crates/lumina-ui/src/player/actions.rs` are not widget-tested; proposed UI-level tests
-  belong to Compass. Core config/controller tests and the new Linux acceptance test cover the
+  belong to Prism. Core config/controller tests and the new Linux acceptance test cover the
   persistence and command paths.
 - The shared Linux manual verification checklist is in Beacon-owned `docs/TESTING.md`; a cross-link
   to this Linux-owned P1 checklist requires a Beacon change (reported separately).

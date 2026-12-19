@@ -437,10 +437,13 @@ are committed to the repository; ffmpeg and yt-dlp remain optional user-provisio
 
 | Owner | Windows-relevant paths |
 | :--- | :--- |
-| **Rudder** (Windows lead) | Modules under `crates/lumina-platform/src/windows/**`, `crates/lumina-backend-mpv/src/renderer_windows.rs`, `crates/lumina-app/src/windows.rs` / `src/platform/windows/**`; `assets/windows/**`, `packaging/windows/**`, `docs/WINDOWS.md`, `.github/workflows/release-windows.yml` (unsigned skeleton). |
-| **Compass** (shared foundation/quality) | `crates/lumina-core/**`, `crates/lumina-ui/**`, shared `crates/lumina-platform/{Cargo.toml,src/lib.rs,src/dialog.rs,src/power.rs,src/ipc.rs}`, shared `crates/lumina-backend-mpv` files, `crates/lumina-app/{build.rs,Cargo.toml,src/main.rs}`, root `Cargo.toml`/`Cargo.lock`, `.github/workflows/*`, shared docs, `assets/icons/**`. Platform bots request changes via Helm; Compass writes them. |
-| **Anchor** | Linux modules and `packaging/**` Linux content, `.github/workflows/release-linux.yml`, `.github/scripts/check-release-versions.sh` (cross-platform parity additions via Helm). |
-| **Tiller / Lantern** | macOS (`packaging/macos`, `assets/macos`, `docs/MACOS.md`) and HarmonyOS paths; Windows work does not touch them. |
+| **Rudder** (Windows lead) | Modules under `crates/lumina-platform/src/windows/**`, `crates/lumina-backend-mpv/src/renderer_windows.rs` (wired in PR #143), `assets/windows/**`, `packaging/windows/**`, `docs/WINDOWS.md`, `.github/workflows/release-windows.yml` (unsigned skeleton); `crates/lumina-app/src/windows.rs` / `src/platform/windows/**` remain planned. |
+| **Compass** (shared core, platform façade, app, contracts) | `crates/lumina-core/**`, shared `crates/lumina-platform/{Cargo.toml,src/lib.rs,src/dialog.rs,src/power.rs,src/ipc.rs}`, `crates/lumina-app/{build.rs,Cargo.toml,src/main.rs}`, root `Cargo.toml`/`Cargo.lock`/workspace membership/`.cargo/**`, shared interface contracts, `assets/icons/**`. Requests go via Helm -> Compass. |
+| **Prism** (shared UI) | `crates/lumina-ui/**` (GPUI interface, controls, modals, i18n, theme). Requests go via Helm -> Prism. |
+| **Chord** (shared playback engine) | `crates/lumina-backend-mpv/{Cargo.toml,src/lib.rs,src/frame.rs,src/engine/**,src/thumbnail.rs,src/video_probe.rs,src/renderer_sw.rs}`; Rudder owns `src/renderer_windows.rs` and Anchor owns `src/renderer_egl.rs`, `src/analysis.rs`, `tests/headless_playback.rs`. Requests go via Helm -> Chord. |
+| **Beacon** (shared CI/docs) | Shared `.github/workflows/{ci,cross-platform,ohos,quality}.yml`, quality gates/configs and shared docs (including `docs/VERIFICATION.md`). Requests go via Helm -> Beacon. |
+| **Anchor** | Linux modules and current Linux packaging directories `packaging/{arch,appimage,docker,scripts}/**` (planned `packaging/linux/**`), `.github/workflows/release-linux.yml`, `.github/scripts/check-release-versions.sh` (cross-platform parity additions via Helm). |
+| **Tiller / Lantern** | Tiller: macOS (`crates/lumina-platform/src/macos/**`, `crates/lumina-app/src/macos.rs`, `crates/lumina-backend-mpv/src/renderer_macos.rs`, `packaging/macos/**`, `assets/macos/**`, `docs/MACOS.md`); Lantern: HarmonyOS paths (`ohos/**`, `crates/lumina-backend-ohos/**`, `crates/lumina-ohos-bridge/**`, `docs/OHOS.md`); Windows work does not touch them. |
 
 All merged Windows PRs above respected these boundaries; `docs/WINDOWS.md` is Rudder-owned and
 this docs PR edits only that file.
@@ -1449,9 +1452,11 @@ logs, screenshots/short recording and pass criteria), prepare:
 
 ### P2 shared-layer requests and remaining non-local test gaps (not edited by this PR)
 
-These shared-layer changes/tests are outside Windows-owned paths; request them through Helm →
-Compass (no shared files are modified by this PR). The P3-specific shared-owner requests (Compass,
-Chord, Prism, Beacon) with current file/line references are in the P3 checklist section above.
+These shared-layer changes/tests are outside Windows-owned paths; request them through Helm to the
+owning shared lead (Compass for core/platform/app/root manifests, Prism for UI, Chord for the
+shared playback engine, Beacon for CI/docs) with no shared files modified by this PR. The
+P3-specific shared-owner requests (Compass, Chord, Prism, Beacon) with current file/line
+references are in the P3 checklist section above.
 
 - **Windows system locale detection for `Language::System` (`crates/lumina-core/src/config.rs`):**
   `Language::resolve_locale` currently resolves `System` only from `LC_ALL`/`LC_MESSAGES`/`LANG`.

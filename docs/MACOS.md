@@ -5,20 +5,20 @@ Status: current macOS status/verification refresh (2026-12-18, `main`
 the P1 acceptance matrix/manual runbook, the resolved lowercase macOS bundle
 identifier and local static/documentation consistency checks, and Item 127
 adds the P2 acceptance matrix/manual runbook, static P2 marker checks and
-pure Now Playing edge-case tests). Item 37 adds the Tiller-owned macOS
+pure Now Playing edge-case tests). Item 37 added the Tiller-owned macOS
 VideoToolbox-copy + IOSurface/Metal EDR renderer module
 (`crates/lumina-backend-mpv/src/renderer_macos.rs`) and its host-runnable pure
-policy (`crates/lumina-platform/src/macos/render_policy.rs`), with the shared
-`lumina-backend-mpv` wiring requested from Chord/Compass through Helm; the
-native module is **not compiled by cargo on the Item 37 PR head** until that
-wiring lands, and all real-Mac HDR/EDR/VideoToolbox runtime behavior stays
+policy (`crates/lumina-platform/src/macos/render_policy.rs`); the shared
+`lumina-backend-mpv` wiring landed via Chord in PR #139, so the module compiles
+on macOS CI, while all real-Mac HDR/EDR/VideoToolbox runtime behavior stays
 **UNVERIFIED**. Verify with
 `git fetch origin && git log --oneline -1 origin/main` in case `main` has
-advanced since this refresh). The Item 17 P2-gap branch adds menu bar
-`NSStatusItem`, macOS track-change notifications and native power actions in
-Tiller-owned `crates/lumina-platform/src/macos/**` modules with host-runnable
-tests and app-shell startup wiring for the menu bar/notification sender; the
-shared `lib.rs`/`power.rs` wiring is listed as a Compass request below.
+advanced since this refresh). Item 17 added menu bar `NSStatusItem`, macOS
+track-change notifications and native power actions in Tiller-owned
+`crates/lumina-platform/src/macos/**` modules with host-runnable tests and
+app-shell startup wiring for the menu bar/notification sender; shared
+`lib.rs`/`power.rs` wiring landed via Compass-owned shared platform files in
+PR #126.
 
 The macOS platform foundation is merged on `main`:
 
@@ -113,7 +113,7 @@ Related paths:
   workflow skeleton (SHA-pinned actions; no secrets/signing/release publication).
 - `packaging/macos/README.md` — packaging layout, usage and validation notes.
 - `assets/macos/README.md` — icon and menu bar asset requirements.
-- `docs/OWNERSHIP.md` — Tiller-owned macOS paths and Compass-owned shared paths.
+- `docs/OWNERSHIP.md` — Tiller-owned macOS paths and shared paths owned by Compass/Prism/Chord/Beacon.
 - `docs/ARCHITECTURE.md` — cross-platform roadmap and frame/ownership invariants.
 
 ## Current state (2026-12-18, main d7af6df; Item 127 P2 acceptance refresh)
@@ -1073,13 +1073,13 @@ spctl --assess --type execute -v "$APP"
 | Area | Owner | Notes |
 | :--- | :--- | :--- |
 | `docs/MACOS.md`, `packaging/macos/**`, `assets/macos/**` | Tiller | Packaging/assets skeleton merged in PR #17; Item 104 refreshed `packaging/macos/**` and `docs/MACOS.md` and added the unsigned `release-macos.yml` skeleton. |
-| `crates/lumina-platform/src/macos/**` | Tiller | Pure decision modules merged in PR #20; native adapters merged in PR #27. Item 17 adds pure+native `menu_bar*`, `notifications*` and `power*` modules with host-runnable tests; Item 37 adds pure `render_policy.rs` + host tests and declares it in Tiller-owned `mod.rs`. Self-contained; Compass wires shared `lib.rs`/`power.rs` calls. |
-| `crates/lumina-platform/src/lib.rs`, `Cargo.toml`, shared `ipc.rs`/`power.rs`/`dialog.rs` | Compass | macOS target dependencies merged PR #23; PlatformBridge macOS fields/start/update/shutdown and always-on-top dispatch merged PR #30. Remaining Item 17 wiring request: macOS `update` menu bar call, `notify_track_change`/`shutdown` arms and `power.rs` native delegation (no new dependencies). |
-| `crates/lumina-backend-mpv/Cargo.toml`, `src/lib.rs`, `src/engine/**`, `src/frame.rs` | Compass | SW baseline active on macOS and `platform_hwdec_capabilities()` static reporting on main. Tiller-owned `src/renderer_macos.rs` (Item 37) is added on this branch; its cfg module declaration, macOS-target `lumina-platform` dependency, `RendererKind::Metal`/`Renderer::Metal` arms and `create_renderer` arm are a routed Chord/Compass follow-up request (not on this PR head), plus libmpv build/link strategy remains. |
-| `crates/lumina-app/src/main.rs`, `Cargo.toml` | Compass | macOS startup `mod macos`/`macos::install` wiring merged PR #30; `crates/lumina-app/src/macos.rs` (GPUI open/reopen hook) is Tiller-owned and merged PR #27. Item 17 app-shell wiring for the menu bar status item creation and notification sender registration lives in Tiller-owned `crates/lumina-app/src/macos.rs`; `main.rs`/app `Cargo.toml` need no changes. |
+| `crates/lumina-platform/src/macos/**` | Tiller | Pure decision modules merged in PR #20; native adapters merged in PR #27. Item 17 adds pure+native `menu_bar*`, `notifications*` and `power*` modules with host-runnable tests; Item 37 adds pure `render_policy.rs` + host tests and declares it in Tiller-owned `mod.rs`. Shared `lib.rs`/`power.rs` wiring landed in PR #126 (Compass-owned shared platform files); runtime remains **UNVERIFIED**. |
+| `crates/lumina-platform/src/lib.rs`, `Cargo.toml`, shared `ipc.rs`/`power.rs`/`dialog.rs` | Compass | macOS target dependencies merged PR #23; PlatformBridge macOS fields/start/update/shutdown and always-on-top dispatch merged PR #30; macOS menu bar/notification/power wiring merged PR #126. Shared platform files remain Compass-owned. |
+| `crates/lumina-backend-mpv/Cargo.toml`, `src/lib.rs`, `src/engine/**`, `src/frame.rs` | Chord | Shared playback-engine core on `main`, with `platform_hwdec_capabilities()` static reporting. Tiller-owned `src/renderer_macos.rs` (Item 37) is landed and wired in PR #139 (cfg module declaration, macOS-target `lumina-platform` dependency, `RendererKind::Metal`/`Renderer::Metal` and `create_renderer` arm); `SwRenderer` fallback remains, and real-Mac HDR/EDR/VideoToolbox runtime is **UNVERIFIED**. |
+| `crates/lumina-app/src/main.rs`, `Cargo.toml` | Compass | Shared entry/wiring is Compass-owned: macOS startup `mod macos`/`macos::install` wiring merged PR #30; `crates/lumina-app/src/macos.rs` (GPUI open/reopen hook, menu bar status item creation and notification sender registration) is Tiller-owned and merged PR #27/Item 17. `main.rs`/app `Cargo.toml` need no changes. |
 | `crates/lumina-core/**` (`HwDecMode::VideoToolbox`, capability query, helper-binary lookup, path/URI fixes) | Compass | `VideoToolbox`, `HwDecCapabilities::hwdec_capabilities()`, PATH-independent helper lookup merged PR #23; UI/controller/config/snapshot capability filtering merged PR #46. Further shared changes requested via Helm. |
-| `crates/lumina-ui/**` | Compass | Shared UI; hwdec capability filtering merged PR #46; macOS-specific UX requests go through Helm/Compass. |
-| `.github/workflows/**`, `.github/scripts/**` | Compass / Anchor / Helm | Shared `ci.yml`/`cross-platform.yml`/`ohos.yml`/quality workflows remain Beacon/Compass/Anchor-owned: cross-platform workflow on main via PR #14 (`47a03aa`), macOS job extended via PR #32 (`6b12114`). Tiller-owned `.github/workflows/release-macos.yml` unsigned skeleton added in Item 104 (`workflow_dispatch` only, SHA-pinned actions, no secrets/signing/release publication); shared CI wiring still needs Helm review. |
+| `crates/lumina-ui/**` | Prism | Shared GPUI UI (controls, modals, i18n, theme); hwdec capability filtering merged PR #46; macOS-specific UX requests go through Helm -> Prism. |
+| `.github/workflows/**`, `.github/scripts/**` | Beacon / Anchor / Tiller / Helm | Shared `ci.yml`/`cross-platform.yml`/`ohos.yml`/`quality.yml` workflows and quality gates are Beacon-owned (cross-platform workflow on main via PR #14 `47a03aa`, macOS job extended via PR #32 `6b12114`, iOS simulator LuminaCoreKit XCTest added #119); Anchor owns `release-linux.yml` and `.github/scripts/check-release-versions.sh`; Tiller owns the unsigned `.github/workflows/release-macos.yml` skeleton added in Item 104 (`workflow_dispatch` only, SHA-pinned actions, no secrets/signing/release publication). Shared CI changes go via Helm -> Beacon. |
 | Certificates, notarization credentials, CI permission/secret changes, new dependencies, Homebrew tap creation, release publication | Helm / owner | Explicit approval gate; signing custody and first manual release are owner-approved decisions, no secrets/tap/release publication are created yet, and only the unsigned workflow skeleton exists. |
 
 ### Shared change status
@@ -1091,11 +1091,17 @@ Completed shared changes on `main`:
 3. **Hardware-decode contract and helper lookup** — PR #23 (`be31bc6`): `HwDecMode::VideoToolbox`, `PlaybackBackend::hwdec_capabilities()`, static macOS `[AutoSafe, VideoToolbox, Off]` reporting, and PATH-independent helper lookup. **UI capability filtering** — PR #46 (`0159ea1`): menus/Settings/profiles filtering and unsupported persisted mode normalization/resolution.
 4. **macOS app open/reopen hook** — PR #27 (`40ee13a`) and PR #30 (`cdd62c3`): `crates/lumina-app/src/macos.rs`, GPUI `on_open_urls`/`on_reopen` registration and `main.rs` wiring.
 
-Remaining shared change requests (for Helm/Compass):
+Remaining shared change requests (for Helm and the owning shared leads):
 
-1. **Item 37 macOS renderer wiring (routed to Chord/Compass as a follow-up
-   after the Item 37 PR merges, because adding the module before
-   `renderer_macos.rs` exists on `main` would fail CI):**
+> Current main update (2026-12-19): the Item 37 renderer wiring (PR #139, Chord-owned
+> `lumina-backend-mpv`) and Item 17 menu bar/notification/power wiring (PR #126, Compass-owned
+> shared platform files) described in items 1 and 3 below have landed; those items retain the
+> original request detail for reference. Further shared changes follow current ownership:
+> `lumina-core`/`lumina-platform`/`lumina-app`/root manifests -> Compass, `lumina-ui` -> Prism,
+> `lumina-backend-mpv` core -> Chord, shared CI/docs -> Beacon.
+
+1. **Item 37 macOS renderer wiring (landed via Chord in PR #139; original request detail
+   below):**
    - `crates/lumina-backend-mpv/src/lib.rs`: add
      `#[cfg(target_os = "macos")] pub mod renderer_macos;`.
    - `crates/lumina-backend-mpv/Cargo.toml`: add macOS-target
@@ -1123,8 +1129,8 @@ Remaining shared change requests (for Helm/Compass):
    tag triggers, signing/notarization, GitHub Release publication and cask/tap
    publication require owner/Helm approval after credentials, bundled dependency
    policy and Homebrew tap decisions are settled.
-3. Item 17 shared wiring for the Tiller macOS P2-gap modules (no new crates,
-   features or app manifest changes are needed):
+3. Item 17 shared wiring for the Tiller macOS P2-gap modules (landed via Compass in PR #126;
+   original request detail below):
    - `crates/lumina-platform/src/lib.rs` `PlatformBridge::update` macOS arm:
      stop discarding `tray`/`playlist` and call
      `macos::menu_bar_native::update_from_shared(tray.window_visible,
@@ -1146,8 +1152,9 @@ Remaining shared change requests (for Helm/Compass):
      `crate::macos::power_native::{suspend_blocking, lock_screen_blocking}`,
      narrowing the existing non-Linux/Windows `PlatformError::Other` stubs to
      exclude `target_os = "macos"`.
-4. Any shared `lumina-core`/`lumina-ui` changes for macOS window chrome,
-   fullscreen/Spaces, or menu-bar strings go through Helm -> Compass.
+4. Any shared `lumina-core` changes for macOS window chrome, fullscreen/Spaces or
+   menu-bar strings go through Helm -> Compass; shared `lumina-ui` changes go through
+   Helm -> Prism.
 
 ## Verification levels
 

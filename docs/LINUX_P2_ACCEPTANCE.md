@@ -98,7 +98,7 @@ owner-approved mobile exemptions in `docs/PARITY.md` may be marked unsupported.
     applies live `UpdateSubtitleStyle` while the cue is active, pauses and verifies no backend
     errors or subtitle-property warnings. Skips cleanly when `ffmpeg` with `libx264` is missing.
 
-#### Existing shared tests referenced by P2 item (read-only; owners Compass/Beacon as applicable)
+#### Existing shared tests referenced by P2 item (read-only; owners Compass, Prism, Chord and Beacon as applicable)
 
 Linux-owned platform tests:
 
@@ -377,7 +377,7 @@ Shared core/UI tests (Item 7 — keyboard/pointer shortcuts):
   (`crates/lumina-ui/src/modals/settings_subtitles.rs`), Settings → Appearance controls
   (`.../settings_appearance.rs`), the sidebar Saved/History/Library tabs, Library Grid rendering
   and thumbnail display, Mini Player window resize/drag/compositor behavior and live theme
-  application are not present; these are Compass-owned `lumina-ui` widget tests. The Linux P2
+  application are not present; these are Prism-owned `lumina-ui` widget tests. The Linux P2
   acceptance tests cover the config/model/backend command paths only.
 - Real audio output, rendered subtitle pixels, real Wayland/X11 compositor fullscreen/mini
   window transitions, real `rfd` portal dialogs, desktop tray hosts and desktop shell MPRIS/media
@@ -611,5 +611,5 @@ example `cargo run --locked -- "$P2_ROOT/media/subtitles/movie.mkv"` or the pack
 - `lumina-ui` GPUI widget/window tests (settings subtitles/appearance widgets, sidebar tabs,
   library grid rendering, Mini Player window behavior, live theme application, live key-event
   delivery, physical gesture/drag-and-drop input and command palette rendering) belong to
-  Compass; add them in shared `lumina-ui` rather than Linux platform tests.
+  Prism; add them in shared `lumina-ui` rather than Linux platform tests.
 - `docs/TESTING.md` cross-link to this Linux P2 checklist is Beacon-owned; request via Helm.

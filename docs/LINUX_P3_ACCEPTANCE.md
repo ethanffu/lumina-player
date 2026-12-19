@@ -1071,7 +1071,7 @@ or the packaged binary from `dist/`).
 - `lumina-ui` has pure helper/model tests for profiles, export modal, transcript panel, danmaku
   overlay, lyrics bar, gestures, context menu, settings capability gates, sleep timer, Media Info
   text and HUD; GPUI widget/window/GPU pixel tests for live theme/shader/danmaku/thumbnail
-  rendering, real mouse/trackpad events, native dialogs and real audio output are Compass-owned
+  rendering, real mouse/trackpad events, native dialogs and real audio output are Prism-owned
   shared UI gaps or platform manual items. Add shared widget tests in `lumina-ui` rather than
   claiming these manual checks are automated.
 - Linux manual P3 checks were not executed in this docs-only change; the Linux reference contract
