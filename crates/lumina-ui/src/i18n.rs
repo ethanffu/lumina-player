@@ -836,6 +836,10 @@ catalog! {
     LibrarySortName => "Name", "名称";
     LibrarySortRecent => "Recent", "最近";
     LibrarySortDuration => "Duration", "时长";
+    // W-A2 iOS P2 shared sort/playlists keys (Sextant request)
+    LibrarySortAscending => "Ascending", "升序";
+    LibrarySortDescending => "Descending", "降序";
+    PlaylistsTitle => "Playlists", "播放列表";
     LibraryMatchedCount => "{0} matched", "{0} 项匹配";
     LibraryLoadMore => "Load more", "加载更多";
     StatsDeband => "Debanding", "去色带";
@@ -3647,6 +3651,36 @@ mod tests {
                 "PlaylistImportFailed",
                 "Failed to import playlist",
                 "导入播放列表失败",
+            ),
+        ];
+        for (key, id, en, zh) in expected {
+            assert_eq!(key.stable_id(), id);
+            assert_eq!(key.category(), KeyCategory::Common);
+            assert_eq!(translate(Locale::En, key), en);
+            assert_eq!(translate(Locale::ZhCn, key), zh);
+        }
+    }
+
+    #[test]
+    fn wa2_shared_sort_and_playlists_keys_are_pinned_for_sextant_contract() {
+        let expected = [
+            (
+                Key::LibrarySortAscending,
+                "LibrarySortAscending",
+                "Ascending",
+                "升序",
+            ),
+            (
+                Key::LibrarySortDescending,
+                "LibrarySortDescending",
+                "Descending",
+                "降序",
+            ),
+            (
+                Key::PlaylistsTitle,
+                "PlaylistsTitle",
+                "Playlists",
+                "播放列表",
             ),
         ];
         for (key, id, en, zh) in expected {
