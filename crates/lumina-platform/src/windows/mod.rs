@@ -22,3 +22,5 @@ pub mod tray;
 pub mod tray_logic;
 pub mod watcher;
 pub mod watcher_logic;
+pub mod window_visibility;
+pub mod window_visibility_logic;
