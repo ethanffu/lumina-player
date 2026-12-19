@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::backend::CoreError;
 use crate::backend::{
-    AudioChannelMix, AudioNormalization, CustomEqPreset, DeinterlaceMode, GaplessAudioMode,
-    HwDecCapabilities, HwDecMode, MAX_SPEED, MAX_VOLUME, MIN_SPEED, MIN_VOLUME,
+    AudioChannelMix, AudioNormalization, BackendFeature, CustomEqPreset, DeinterlaceMode,
+    GaplessAudioMode, HwDecCapabilities, HwDecMode, MAX_SPEED, MAX_VOLUME, MIN_SPEED, MIN_VOLUME,
     PlaybackCapabilities, ReplayGainMode, ScreenshotFormat, ToneMappingMode, clamp_crossfade_secs,
     clamp_replaygain_preamp_db, clamp_speed, clamp_volume,
 };
@@ -1991,14 +1991,52 @@ impl Config {
     ///
     /// Hardware decoding resolves through [`Self::normalize_hwdec_for_capabilities`], while
     /// the base volume/speed and per-profile speed overrides clamp into the backend's declared
-    /// ranges. Desktop full capabilities leave existing values unchanged.
+    /// ranges. GPU-only settings are disabled when the capability set does not declare the
+    /// matching [`BackendFeature`]: tone mapping resets to its default, deband and interpolation
+    /// turn off, active GLSL shaders clear, the live visualizer switches off, and matching
+    /// profile overrides are dropped. Inactive shader presets are preserved so a later GPU
+    /// renderer can restore them. Desktop full capabilities leave existing values unchanged.
     pub fn normalize_for_capabilities(&mut self, capabilities: &PlaybackCapabilities) {
         self.normalize_hwdec_for_capabilities(&capabilities.hwdec);
         self.volume = capabilities.clamp_volume(self.volume);
         self.speed = capabilities.clamp_speed(self.speed);
+        self.normalize_gpu_features_for_capabilities(capabilities);
         for profile in &mut self.profiles {
             if let Some(speed) = profile.overrides.speed {
                 profile.overrides.speed = Some(capabilities.clamp_speed(speed));
+            }
+        }
+    }
+
+    fn normalize_gpu_features_for_capabilities(&mut self, capabilities: &PlaybackCapabilities) {
+        let supports = |feature: BackendFeature| capabilities.supports(feature);
+        if !supports(BackendFeature::ToneMapping) {
+            self.video.tone_mapping = ToneMappingMode::default();
+        }
+        if !supports(BackendFeature::Deband) {
+            self.video.deband = false;
+        }
+        if !supports(BackendFeature::Interpolation) {
+            self.video.interpolation = false;
+        }
+        if !supports(BackendFeature::GlslShaders) {
+            self.video.active_shaders.clear();
+        }
+        if !supports(BackendFeature::Visualizer) {
+            self.appearance.visualizer_mode = VisualizerMode::Off;
+        }
+        for profile in &mut self.profiles {
+            if !supports(BackendFeature::ToneMapping) {
+                profile.overrides.tone_mapping = None;
+            }
+            if !supports(BackendFeature::Deband) {
+                profile.overrides.deband = None;
+            }
+            if !supports(BackendFeature::Interpolation) {
+                profile.overrides.interpolation = None;
+            }
+            if !supports(BackendFeature::GlslShaders) {
+                profile.overrides.shaders = None;
             }
         }
     }
@@ -2282,6 +2320,150 @@ mod tests {
         assert_eq!(
             Config::from_toml_str(&serialized).unwrap().hwdec,
             HwDecMode::VideoToolbox
+        );
+    }
+
+    #[test]
+    fn d3d11va_hwdec_config_round_trips() {
+        for raw in ["d3d11va", "d3d11va-copy", "d3d11", "D3D11VA", "d3d11_va"] {
+            let config = Config::from_toml_str(&format!("hwdec = \"{raw}\"")).unwrap();
+            assert_eq!(config.hwdec, HwDecMode::D3d11va, "{raw}");
+        }
+        let config = Config {
+            hwdec: HwDecMode::D3d11va,
+            ..Config::default()
+        };
+        let serialized = config.to_toml_string().unwrap();
+        assert!(serialized.contains("hwdec = \"d3d11va\""));
+        assert_eq!(
+            Config::from_toml_str(&serialized).unwrap().hwdec,
+            HwDecMode::D3d11va
+        );
+        let json = serde_json::to_string(&HwDecMode::D3d11va).unwrap();
+        assert_eq!(json, "\"d3d11va\"");
+        assert_eq!(
+            serde_json::from_str::<HwDecMode>(&json).unwrap(),
+            HwDecMode::D3d11va
+        );
+        assert_eq!(
+            HwDecMode::D3d11va.as_mpv_value(),
+            "d3d11va-copy",
+            "Windows D3D11VA must map to copy-back for software-renderer readback"
+        );
+        let windows = HwDecCapabilities {
+            modes: vec![HwDecMode::AutoSafe, HwDecMode::D3d11va, HwDecMode::Off],
+        };
+        let mut config = Config {
+            hwdec: HwDecMode::VaApi,
+            ..Config::default()
+        };
+        config.normalize_hwdec_for_capabilities(&windows);
+        assert_eq!(config.hwdec, HwDecMode::AutoSafe);
+        let mut explicit = Config {
+            hwdec: HwDecMode::D3d11va,
+            ..Config::default()
+        };
+        explicit.normalize_hwdec_for_capabilities(&windows);
+        assert_eq!(explicit.hwdec, HwDecMode::D3d11va);
+    }
+
+    #[test]
+    fn normalize_for_capabilities_disables_gpu_only_settings_and_overrides() {
+        let mut config = Config {
+            video: VideoConfig {
+                tone_mapping: ToneMappingMode::Spline,
+                deband: true,
+                interpolation: true,
+                active_shaders: vec!["/tmp/a.glsl".into()],
+                shader_presets: vec![ShaderPreset {
+                    name: "Anime".into(),
+                    shaders: vec!["/tmp/anime.glsl".into()],
+                }],
+                ..VideoConfig::default()
+            },
+            appearance: AppearanceConfig {
+                visualizer_mode: VisualizerMode::Waveform,
+                ..AppearanceConfig::default()
+            },
+            ..Config::default()
+        };
+        config.profiles.push(PlaybackProfile::new(
+            "Gpu",
+            crate::profiles::ProfileConditions::default(),
+            crate::profiles::ProfileOverrides {
+                tone_mapping: Some(ToneMappingMode::Bt2390),
+                deband: Some(true),
+                interpolation: Some(true),
+                shaders: Some(vec!["/tmp/b.glsl".into()]),
+                deinterlace: Some(DeinterlaceMode::Auto),
+                speed: Some(1.25),
+                ..crate::profiles::ProfileOverrides::default()
+            },
+        ));
+        let software = PlaybackCapabilities::desktop_software(HwDecCapabilities::default());
+        config.normalize_for_capabilities(&software);
+        assert_eq!(config.video.tone_mapping, ToneMappingMode::default());
+        assert!(!config.video.deband);
+        assert!(!config.video.interpolation);
+        assert!(config.video.active_shaders.is_empty());
+        assert_eq!(
+            config.video.shader_presets,
+            vec![ShaderPreset {
+                name: "Anime".into(),
+                shaders: vec!["/tmp/anime.glsl".into()],
+            }],
+            "inactive presets are preserved"
+        );
+        assert_eq!(config.appearance.visualizer_mode, VisualizerMode::Off);
+        let overrides = &config.profiles[0].overrides;
+        assert_eq!(overrides.tone_mapping, None);
+        assert_eq!(overrides.deband, None);
+        assert_eq!(overrides.interpolation, None);
+        assert_eq!(overrides.shaders, None);
+        assert_eq!(overrides.deinterlace, Some(DeinterlaceMode::Auto));
+        assert_eq!(overrides.speed, Some(1.25));
+
+        // The full GPU-capable desktop baseline leaves every GPU setting intact.
+        let mut desktop = Config {
+            video: VideoConfig {
+                tone_mapping: ToneMappingMode::Spline,
+                deband: true,
+                interpolation: true,
+                active_shaders: vec!["/tmp/a.glsl".into()],
+                ..VideoConfig::default()
+            },
+            appearance: AppearanceConfig {
+                visualizer_mode: VisualizerMode::Waveform,
+                ..AppearanceConfig::default()
+            },
+            ..Config::default()
+        };
+        desktop.profiles.push(PlaybackProfile::new(
+            "Gpu",
+            crate::profiles::ProfileConditions::default(),
+            crate::profiles::ProfileOverrides {
+                tone_mapping: Some(ToneMappingMode::Bt2390),
+                deband: Some(true),
+                interpolation: Some(true),
+                shaders: Some(vec!["/tmp/b.glsl".into()]),
+                ..crate::profiles::ProfileOverrides::default()
+            },
+        ));
+        desktop.normalize_for_capabilities(&PlaybackCapabilities::default());
+        assert_eq!(desktop.video.tone_mapping, ToneMappingMode::Spline);
+        assert!(desktop.video.deband);
+        assert!(desktop.video.interpolation);
+        assert_eq!(desktop.video.active_shaders, vec!["/tmp/a.glsl"]);
+        assert_eq!(desktop.appearance.visualizer_mode, VisualizerMode::Waveform);
+        assert_eq!(
+            desktop.profiles[0].overrides.tone_mapping,
+            Some(ToneMappingMode::Bt2390)
+        );
+        assert_eq!(desktop.profiles[0].overrides.deband, Some(true));
+        assert_eq!(desktop.profiles[0].overrides.interpolation, Some(true));
+        assert_eq!(
+            desktop.profiles[0].overrides.shaders,
+            Some(vec!["/tmp/b.glsl".into()])
         );
     }
 
