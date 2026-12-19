@@ -3712,6 +3712,7 @@ dependencies = [
  "libmpv2-sys",
  "lumina-core",
  "lumina-mobile-core",
+ "lumina-platform",
  "parking_lot",
  "tempfile",
  "tracing",
