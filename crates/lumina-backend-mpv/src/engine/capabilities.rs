@@ -807,8 +807,8 @@ pub enum UnavailabilityReason {
     /// tone-mapping, deband and interpolation features, and a target without a
     /// functional PCM analysis worker cannot advertise the live visualizer.
     /// This is a runtime capability limitation, never a platform-shaped
-    /// exemption, and becomes supported automatically when a GPU renderer or
-    /// analysis backend is wired in.
+    /// exemption, and becomes supported automatically when an active GPU
+    /// renderer or PCM analysis backend provides the feature.
     RendererLimitation,
 }
 
@@ -908,13 +908,14 @@ impl std::error::Error for CapabilityContractError {}
 /// names: renderers that cannot provide a feature (for example the shared
 /// [`RendererKind::Software`] renderer for GPU shader/tone-mapping features)
 /// omit it from [`PlaybackCapabilities`] and mark the corresponding contract
-/// entries unavailable with [`UnavailabilityReason::RendererLimitation`]. A
-/// future platform GPU renderer only needs to report `is_gpu() == true`; the
-/// feature set then expands without touching shared capability logic.
+/// entries unavailable with [`UnavailabilityReason::RendererLimitation`]. Any
+/// platform GPU renderer (Linux EGL/PBO, Windows WGL/PBO, macOS Metal) only
+/// needs to report `is_gpu() == true`; the feature set then expands without
+/// touching shared capability logic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EngineFeatureAvailability {
-    /// True when frames are GPU-composited (EGL/PBO or a future platform GPU
-    /// renderer) rather than produced by the shared software renderer.
+    /// True when frames are GPU-composited (Linux EGL/PBO, Windows WGL/PBO or
+    /// macOS Metal) rather than produced by the shared software renderer.
     pub gpu_compositing: bool,
     /// True when the compiled auxiliary PCM analysis worker is functional on
     /// this target.

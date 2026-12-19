@@ -1,9 +1,12 @@
 # macOS assets plan
 
-This directory is the planned home for macOS-specific visual assets. No binary
-icon files are committed yet: `LuminaPlayer.icns` and the menu bar template
+This directory is the home for macOS-specific visual assets. No binary icon
+files are committed yet: `LuminaPlayer.icns` and reviewed menu bar template
 images must be generated on macOS (or with macOS-compatible tooling) and
-reviewed by the owner before release. `packaging/macos/build-app.sh` copies
+reviewed by the owner before release. The menu bar `NSStatusItem` itself is
+already implemented (`crates/lumina-platform/src/macos/menu_bar_native.rs`) and
+currently uses a system SF Symbol template image with an
+`NSImageNameStatusAvailable` fallback. `packaging/macos/build-app.sh` copies
 `assets/macos/LuminaPlayer.icns` into `Lumina Player.app/Contents/Resources/`
 when it exists and prints a warning when it is absent; it never invents or
 substitutes an icon.
@@ -65,9 +68,11 @@ do not commit intermediate `build/` output.
 
 ## 2. Menu bar template icons
 
-The planned `NSStatusItem` menu bar item (see `docs/MACOS.md`, "Platform
-integration plan") needs template images that adapt to light/dark menu bars and
-accent highlighting:
+The implemented `NSStatusItem` menu bar item (see `docs/MACOS.md`, "Menu bar
+(`NSStatusItem`)") currently renders a system SF Symbol template image
+(`play.circle.fill` while playing, `music.note` otherwise) with
+`NSImageNameStatusAvailable` as fallback. Reviewed custom template images are
+still pending; they must adapt to light/dark menu bars and accent highlighting:
 
 - Monochrome black shape with alpha transparency only (no color, no baked
   shadows, no white background); macOS uses the alpha channel as a mask when
@@ -79,17 +84,18 @@ accent highlighting:
   so it aligns with system status items. The Apple template naming suffix
   `Template` is conventional, but the implementation must also call
   `NSImage.setTemplate(true)` / `setTemplate:YES`.
-- Planned paths: `assets/macos/menubar/lumina-menubarTemplate.png` and
+- Future paths once reviewed assets exist:
+  `assets/macos/menubar/lumina-menubarTemplate.png` and
   `assets/macos/menubar/lumina-menubarTemplate@2x.png`.
 
 Generation suggestion (after designing a simple monochrome SVG glyph such as
 `assets/macos/menubar/lumina-menubar.svg`): rasterize the SVG at 16×16 and
 32×32 with `rsvg-convert` or `qlmanage`/`sips`, verify alpha-only content, and
-register the two files in the app's asset loading code when the menu bar slice
-is wired. No binary placeholder is committed here because a fake icon could be
-mistaken for final artwork; the app should use a system symbol (for example
-`NSImageNameStatusAvailable` / SF Symbol `play.circle`) until reviewed assets
-exist.
+register the two files in the menu bar asset loading code (replacing the
+current SF Symbol fallback) only after owner review. No binary placeholder is
+committed here because a fake icon could be mistaken for final artwork; the
+shipped menu bar item keeps using the system template symbol until reviewed
+assets exist.
 
 ## 3. Optional future assets
 
@@ -103,5 +109,6 @@ exist.
   this document. `packaging/macos/build-app.sh` was tested without an icon
   (warning path) and with a temporary `.icns` placeholder to exercise copying.
 - macOS-only and unverified: actual `sips`/`iconutil` generation, visual
-  quality of the iconset, and menu bar rendering with `isTemplate` on light
-  and dark menu bars.
+  quality of the iconset, menu bar appearance/actions of the implemented
+  `NSStatusItem` (SF Symbol template rendering in light/dark menu bars), and
+  any future reviewed custom template image.

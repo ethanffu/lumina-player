@@ -421,25 +421,67 @@ impl MpvBackend {
     }
 }
 
+/// Platform decoder families reported by [`platform_hwdec_capabilities`].
+///
+/// Kept as a plain enum so unit tests on any host can verify every target's
+/// declared mode list, including the Windows `D3d11va` arm, instead of only
+/// asserting the compiled target's branch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HwDecPlatform {
+    Windows,
+    MacOs,
+    LinuxDesktop,
+    Other,
+}
+
+fn current_hwdec_platform() -> HwDecPlatform {
+    if cfg!(target_os = "windows") {
+        HwDecPlatform::Windows
+    } else if cfg!(target_os = "macos") {
+        HwDecPlatform::MacOs
+    } else if cfg!(all(target_os = "linux", not(target_env = "ohos"))) {
+        HwDecPlatform::LinuxDesktop
+    } else {
+        HwDecPlatform::Other
+    }
+}
+
 /// Hardware decoding modes reported for the current build target.
 ///
-/// No runtime probe is performed yet: `AutoSafe` lets libmpv fall back to
-/// software when no GPU decoder is usable, and explicit modes reflect the
-/// decoder families available on each platform. Windows reports only
-/// `AutoSafe` and `Off` because `lumina_core::HwDecMode` has no dedicated
-/// D3D11VA variant yet (a planned Compass-owned shared-contract addition);
-/// the backend must not advertise a mode it cannot name in the shared
-/// contract. Once `HwDecMode::D3d11va` (with `as_mpv_value() == "d3d11va-copy"`
-/// and the matching canonical string/badge/alias) lands, add it to the
-/// Windows arm and its unit tests.
-fn platform_hwdec_capabilities() -> HwDecCapabilities {
+/// No runtime probe is performed: `AutoSafe` lets libmpv fall back to software
+/// when no GPU decoder is usable, and explicit modes reflect the copy-back
+/// decoder families available on each platform. Windows advertises
+/// `HwDecMode::D3d11va` (`hwdec=d3d11va-copy`, landed in the shared contract
+/// by Compass PR #140) alongside `AutoSafe` and `Off`.
+///
+/// Hwdec modes are decoder-family capabilities, not GPU-compositing
+/// capabilities, so they are deliberately not gated on the active renderer.
+/// Every advertised explicit mode is a copy-back decoder that delivers
+/// CPU-readable frames to either the platform GPU renderer or the shared
+/// software fallback; on Windows `d3d11va-copy` therefore remains valid with
+/// `SwRenderer` when WGL setup fails or `LUMINA_RENDERER=sw` is set. GPU-only
+/// features (`GlslShaders`, `Deband`, `Interpolation`, `ToneMapping`,
+/// `Visualizer`) stay gated separately by [`RendererKind::is_gpu`].
+///
+/// D3D11VA decoding is declared from the Windows decoder family without a
+/// runtime probe; actual device behavior (including any libmpv fallback when
+/// an explicit decoder is unavailable) remains unverified on Windows hardware.
+fn hwdec_capabilities_for_platform(platform: HwDecPlatform) -> HwDecCapabilities {
     let mut modes = vec![HwDecMode::AutoSafe];
-    #[cfg(target_os = "macos")]
-    modes.push(HwDecMode::VideoToolbox);
-    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
-    modes.extend([HwDecMode::VaApi, HwDecMode::NvDec, HwDecMode::Vulkan]);
+    match platform {
+        HwDecPlatform::Windows => modes.push(HwDecMode::D3d11va),
+        HwDecPlatform::MacOs => modes.push(HwDecMode::VideoToolbox),
+        HwDecPlatform::LinuxDesktop => {
+            modes.extend([HwDecMode::VaApi, HwDecMode::NvDec, HwDecMode::Vulkan])
+        }
+        HwDecPlatform::Other => {}
+    }
     modes.push(HwDecMode::Off);
     HwDecCapabilities { modes }
+}
+
+fn platform_hwdec_capabilities() -> HwDecCapabilities {
+    hwdec_capabilities_for_platform(current_hwdec_platform())
 }
 
 impl PlaybackBackend for MpvBackend {
