@@ -31,6 +31,41 @@ struct ContentView: View {
                 }
             }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if model.showsMiniPlayer {
+                MiniPlayerBar {
+                    if horizontalSizeClass == .regular {
+                        model.select(.player)
+                    } else {
+                        model.expandMiniPlayer()
+                    }
+                }
+            }
+        }
+        .sheet(
+            isPresented: Binding(
+                get: {
+                    model.isMiniPlayerExpanded && horizontalSizeClass != .regular
+                },
+                set: { presented in
+                    if !presented {
+                        model.collapseMiniPlayer()
+                    }
+                }
+            )
+        ) {
+            NavigationStack {
+                PlayerView()
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button(model.t("Close")) {
+                                model.collapseMiniPlayer()
+                            }
+                        }
+                    }
+            }
+            .shortcutKeyBridge(model: model)
+        }
         .shortcutKeyBridge(model: model)
     }
 

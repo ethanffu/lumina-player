@@ -1,19 +1,25 @@
 # iOS/iPadOS platform plan
 
-Status: **P2 W-A2** restored and rebased onto `origin/main` `8d85e37`
-(including Prism #151 shared `LibrarySortAscending`/`LibrarySortDescending`/
-`PlaylistsTitle` i18n keys) for PR #150, implemented on top of P2 W-A1
-(PR #133) and the P1 basic playback loop (W2, PR #101) and P0 skeleton: media
-library folder scope/scan,
-adaptive grid/list, filters/sort/search and resume; history, saved playlists,
-favorites, built-in smart playlists and global search backed by the shared
-`lumina-core` SQLite controller/storage; plus W-A1 external sidecar subtitle
-discovery/parsing/styled overlay, in-app themes/locale, hardware
-keyboard/pointer shortcuts and honest mobile-core capability projection. iOS
-and iPadOS share **one** Swift/SwiftUI codebase and **one** universal Xcode app
-target (`TARGETED_DEVICE_FAMILY = "1,2"`); macOS remains Rust GPUI under Tiller
-and is out of scope. This document is Sextant-owned and lives beside
-`docs/OWNERSHIP.md`; shared docs/CI changes go through Helm -> Beacon.
+Status: **P2 W-A3** (remaining iOS/iPadOS P2 closure) built on top of merged
+P2 W-A2 (PR #154), P2 W-A1 (PR #133), the P1 basic playback loop (W2, PR #101)
+and P0 skeleton: background audio via `AVAudioSession` `.playback`
+configuration/activation + interruption/route/reset handling and the
+Info.plist `audio` background mode; persistent compact `MiniPlayerBar` with
+expand/restore/controls; `AVPictureInPictureController` PiP over the active
+`AVPlayerLayer` with device/video capability gating; and system media-session
+integration via `MPNowPlayingInfoCenter` (title/artist/album/duration/artwork/
+position/state) and `MPRemoteCommandCenter` (play/pause/toggle/next/previous/
+seek/skip mapped to the Rust bridge/core commands). A2 remains intact: media
+library folder scope/scan, adaptive grid/list, filters/sort/search and resume;
+history, saved playlists, favorites, built-in smart playlists and global search
+backed by the shared `lumina-core` SQLite controller/storage; plus W-A1
+external sidecar subtitle discovery/parsing/styled overlay, in-app
+themes/locale, hardware keyboard/pointer shortcuts and honest mobile-core
+capability projection. iOS and iPadOS share **one** Swift/SwiftUI codebase and
+**one** universal Xcode app target (`TARGETED_DEVICE_FAMILY = "1,2"`); macOS
+remains Rust GPUI under Tiller and is out of scope. This document is
+Sextant-owned and lives beside `docs/OWNERSHIP.md`; shared docs/CI changes go
+through Helm -> Beacon.
 
 Verification ceiling: the current work host is Linux x86_64 with **no**
 `swift`, `swiftc`, `xcodebuild`, `clang` or Apple SDKs. Verified locally on
@@ -24,15 +30,18 @@ lumina-backend-ios -p lumina-ios-bridge --locked`, workspace `cargo clippy
 --locked`, `bash -n` for packaging/Xcode scripts, plist/JSON/XML/xcstrings
 parsing, pbxproj structural checks and `git diff --check`. The shared macOS
 `ios-simulator` CI job compiles and links the Xcode app target with the Rust
-static library and runs the `LuminaCoreKit` SwiftPM XCTest suite (passed on
-PR #133; expanded with P2 content DTO/gating/resume/localization tests in this
-item; see PR #150 checks for the current run). **UNVERIFIED**:
+static library and runs the `LuminaCoreKit` SwiftPM XCTest suite (expanded
+with P2 content and P2 W-A3 system-integration policy/metadata tests; see the
+current PR checks for the latest run). **UNVERIFIED**:
 simulator/device runtime behavior (AVFoundation playback/track selection/AB
-loop/fullscreen/PiP, external subtitle overlay rendering on device, hardware
-keyboard shortcuts, theme/locale rendering and persistence, media library grid
-rendering, document-picker folder security-scope retention across launches,
-SQLite persistence across real app launches, M3U file-exporter coordination,
-background metadata probing), Rust iOS device cross-compile, xcframework
+loop/fullscreen/PiP and background continuation, AVAudioSession interruption/
+route/media-reset behavior, `MiniPlayerBar` rendering/expansion, external
+subtitle overlay rendering on device, hardware keyboard shortcuts,
+theme/locale rendering and persistence, media library grid rendering,
+document-picker folder security-scope retention across launches, SQLite
+persistence across real app launches, M3U file-exporter coordination,
+background metadata probing, Now Playing/lock-screen/Control Center metadata
+and remote-command delivery), Rust iOS device cross-compile, xcframework
 assembly, signing/TestFlight/App Store, and macOS runner Xcode/SDK version
 specifics.
 
@@ -78,7 +87,7 @@ specifics.
   `crates/lumina-ui/assets/theme_tokens.tsv` (`lumina-ui.theme-tokens.v1`),
   the localized catalog derived from
   `crates/lumina-ui/assets/i18n_catalog.tsv`
-  (`lumina-ui.i18n-catalog.v1`, 402 keys: 314 exact Prism copies plus 88
+  (`lumina-ui.i18n-catalog.v1`, 411 keys: 323 exact Prism copies plus 88
   additive iOS-only keys genuinely absent from Prism with English fallback;
   includes P2 content screens,
   history/playlist/favorite/search/smart-playlist chrome, the Prism `Osd*`
@@ -97,16 +106,19 @@ specifics.
   `GlobalSearchResult`/`GlobalSearchCategory` helpers, `ResumeRules`
   (5 s start / 10 s end rule mirror), `DurationFormatter`, additive
   `BridgeSnapshot` fields (`library_folders`, `recent_in_progress`,
-  `is_favorite`), additive `BridgeEventsResponse` payload fields
+  `is_favorite`, `has_video`, `artist`, `album`), additive `BridgeEventsResponse` payload fields
   (`library_page`, `library_folders`, `history`, `saved_playlists`,
   `saved_playlist_items`, `favorites`, `search`, `metadata_outcome`,
   `exported_items`) and `BridgeEvent` `i18n_key`/`i18n_args` plus all P2
   content `BridgeAction` codecs. XCTest fixtures cover JSON/gating/legacy
   fallback, divergent capability preference, subtitle/style snapshots,
-  theme/locale lookup + English fallback, shortcut mapping, and the new P2
-  content DTO/action/resume/capability/localization coverage; the shared
-  `ios-simulator` CI runs the SwiftPM XCTest suite, while device/simulator UI
-  runtime remains UNVERIFIED.
+  theme/locale lookup + English fallback, shortcut mapping, the new P2
+  content DTO/action/resume/capability/localization coverage, and W-A3 pure
+  `SystemIntegration` policies (`AVAudioSession` interruption/route/activation
+  decisions, `NowPlayingModel` normalization, remote-command-to-`BridgeAction`
+  mapping, `MiniPlayerPolicy`, `PictureInPicturePolicy`) plus legacy/parity
+  capability projection; the shared `ios-simulator` CI runs the SwiftPM XCTest
+  suite, while device/simulator UI runtime remains UNVERIFIED.
 - `Bridge/LuminaBridgeClient.swift`: `CABridgeClient` (typealias
   `LuminaBridgeClient`) replaces the P0 placeholder. It calls the 10
   `lumina_ios_*` C symbols through the bridging header, initializes with four
@@ -149,6 +161,46 @@ specifics.
   `ItemCountOne`/`ItemCountMany` from structured DTO fields, sort menus show
   localized field + direction, and AVFoundation probe values are sanitized to
   finite positive numbers (skipping the action only when all fields are nil).
+- W-A3 native system integration (all runtime behavior **UNVERIFIED** on
+  simulator/device):
+  - `Player/AudioSessionController.swift` configures `AVAudioSession` with the
+    `.playback` category and activates it for playback; observes
+    `AVAudioSession.interruptionNotification` (pause when playing on `.began`;
+    resume on `.ended` only with `.shouldResume` after a playing interruption),
+    `routeChangeNotification` (pause on `.oldDeviceUnavailable`) and
+    `mediaServicesWereResetNotification` (reconfigure and stop through the
+    bridge); all actions dispatch `BridgeAction` play/pause/stop so Rust
+    controller state stays authoritative. Local/direct URL loading is
+    unchanged and session errors are non-fatal.
+  - `Player/MediaSessionController.swift` publishes
+    `MPNowPlayingInfoCenter` metadata/state/elapsed time/rate (title, optional
+    artist/album from Rust metadata, duration, optional embedded artwork and
+    playing/paused/loading/stopped state) and registers
+    `MPRemoteCommandCenter` play/pause/toggle/next/previous/change-position/
+    skip-forward/skip-backward handlers; events map to core/bridge actions
+    (`play`, `pause`, `toggle_pause`, `next_track`, `previous_track`,
+    `seek_absolute`, `seek_relative`) via `AppModel.handleRemoteCommand`.
+    Commands disable and now-playing metadata clears when no active media or
+    the canonical `media_session` capability is absent.
+  - `Player/PictureInPictureController.swift` attaches
+    `AVPictureInPictureController(playerLayer:)` to the active
+    `AVPlayerLayer` (reported by `PlayerSurfaceView`), forwards delegate
+    start/stop/failure callbacks and restores the in-app player via
+    `restoreUserInterfaceForPictureInPictureStopWithCompletionHandler`.
+    `PictureInPicturePolicy` hides the control when the capability is absent,
+    `AVPictureInPictureController.isPictureInPictureSupported()` is false, or
+    the loaded item has no video. Playback continues on the same `AVPlayer`.
+  - `MiniPlayerView.swift` renders the persistent `MiniPlayerBar` in
+    `ContentView` (safe-area bottom inset) with title/artist·album, progress,
+    play/pause, next, stop and expand chevron plus a compact expanded
+    player sheet; state comes from the Rust snapshot and all controls dispatch
+    the same bridge actions. PiP restore/tap expand calls
+    `AppModel.expandMiniPlayer()`/`select(.player)`.
+  - Non-UI wrapper `AppModel` wiring syncs `AudioSessionPolicy`,
+    `NowPlayingModel`, `media_session`/`mini_player`/`background_audio`
+    capability checks and cleanup/deinit teardown; `AVPlayerHost` reads
+    embedded title/artist/album/artwork via AVFoundation common metadata for
+    `prepared` events and artwork-only app state (never bridge JSON).
 - `Player/AVPlayerHost.swift`: owns `AVPlayer`/`AVPlayerItem`, executes queued
   `IosOp`s (`load` local path/direct URL, `play`/`pause`/`stop`/`release`,
   absolute zero-tolerance `seek`, volume 0–100% -> 0.0–1.0, mute, speed/rate,
@@ -243,10 +295,12 @@ specifics.
   advertises `local_path_source`, `network_uri_source`,
   `audio_track_selection`, `subtitle_track_selection`, `external_subtitles`,
   `subtitle_style`, and `ab_loop`. Chapters, screenshots, video
-  transforms/adjustments, stats, background audio/PiP, ASS authored styling,
-  subtitle delay, dual subtitles, embedded extraction and desktop/libmpv/DSP
-  features remain absent from `features` and their commands absent from
-  `supported_commands`.
+  transforms/adjustments, stats, ASS authored styling, subtitle delay, dual
+  subtitles, embedded extraction and desktop/libmpv/DSP features remain absent
+  from `features` and their commands absent from `supported_commands`; P2
+  background audio/mini player/PiP/media session are host-level capabilities
+  projected through the legacy flags and canonical parity list rather than
+  new generic `BackendFeature` entries.
 - `IosCapabilities::ios_v1()` sets true for implemented host behavior:
   local/network/direct URL, surface, embedded track selection, A-B loop,
   external sidecar subtitles + basic style, and P2 themes/locale/shortcuts
@@ -259,11 +313,12 @@ specifics.
   derived `p2Capabilities` aliases and fixed `exemptions` deny flags are all
   derived from one source. The true parity flags are `subtitle_discovery`,
   `subtitle_basic_styling`, `library_scan`, `library_resume`, `history`,
-  `playlists`, `favorites`, `search`, `themes`, `locale`, `shortcuts`
-  (canonical mobile-core order); derived `p2Capabilities.media_library` and
-  `history_playlists_favorites_search` are therefore true while
-  `background_audio_mini_player`, `media_session` and all unimplemented
-  parity groups stay false. The three exemptions are always `supported: false`
+  `playlists`, `favorites`, `search`, `themes`, `locale`, `shortcuts`,
+  `background_audio`, `mini_player`, `media_session` (canonical mobile-core
+  order); derived `p2Capabilities.media_library`,
+  `history_playlists_favorites_search`, `background_audio_mini_player` and
+  `media_session` are therefore true while all unimplemented parity groups
+  stay false. The three exemptions are always `supported: false`
   and never in supported feature lists; capability_honesty cross-checks every
   new bridge action against both Swift `BridgeAction` codecs and `AppModel`
   host calls. Serialized capabilities are decoded in tests by
@@ -365,7 +420,8 @@ generic capabilities.
 | Crop, frame step | `supports_video_crop`, `supports_frame_step` = false | Warning/no-op. |
 | libmpv effects | `supports_deinterlace`, `supports_tone_mapping_modes`, `supports_deband`, `supports_interpolation`, `supports_glsl_shaders` = false | Warning/no-op, never panics. |
 | Audio DSP/audiophile | `supports_audio_delay`, `supports_audio_eq`, `supports_audio_normalization`, `supports_replaygain`, `supports_gapless`, `supports_channel_mix`, `supports_visualizer`, `supports_audio_devices` = false | Deferred; system route UI owns devices. |
-| Diagnostics/background | `supports_stats`, `supports_background_audio`, `supports_picture_in_picture` = false | No host stats, AVAudioSession/background-audio or PiP implementation exists yet; the background audio mode in Info.plist is not an implementation claim. Reported unsupported until later W-A/W-B phases. |
+| Background audio / mini player / PiP / media session | `supports_background_audio`, `supports_picture_in_picture`, `supports_mini_player`, `supports_media_session` = true; parity `background_audio`, `mini_player`, `media_session` = true; derived `p2Capabilities.background_audio_mini_player` and `media_session` = true | `AudioSessionController.swift` configures/activates `AVAudioSession` `.playback` with interruption/route/media-reset handling and Info.plist `UIBackgroundModes` audio; `MiniPlayerBar` provides persistent compact controls/expand; `PictureInPictureController.swift` wraps `AVPictureInPictureController` with runtime device/video gating; `MediaSessionController.swift` publishes `MPNowPlayingInfoCenter` metadata/state/artwork and maps `MPRemoteCommandCenter` play/pause/toggle/next/previous/seek/skip commands onto Rust bridge actions. Simulator/device runtime UNVERIFIED. |
+| Diagnostics | `supports_stats` = false | No host stats implementation exists yet; `stats` remains absent from `playbackCapabilities.features`. |
 
 ### C ABI/JSON static library (`crates/lumina-ios-bridge/**`) — T4 alignment status
 
@@ -544,12 +600,16 @@ theme/locale rendering and persistence, signing/TestFlight/App Store remain
 - **Locale**: in-app `AppLocale::{en,zh_cn}` independent of the system
   language; `L10n` lookup table is generated from
   `crates/lumina-ui/assets/i18n_catalog.tsv` (`lumina-ui.i18n-catalog.v1`;
-  402 keys in the iOS catalog = 314 exact Prism copies including P2 content
+  411 keys in the iOS catalog = 323 exact Prism copies including P2 content
   screens/history/playlist/favorite/search/smart-playlist chrome, mapped
   `Osd*` keys and the reconciled Prism #149 shared content keys
   (`Delete`/`Remove`/`AddCurrent`/`ImportMedia`/`ImportComplete`/
   `ImportFailed`/`ScanFailed`/`NoCurrentMedia`/`UnsupportedM3u`/
-  `PlaylistImportFailed`), plus 88 additive iOS-only keys for
+  `PlaylistImportFailed`, plus W-A3 Prism system-integration keys
+  `MiniPlayerEntered`/`P2BackgroundAudio`/`P2BackgroundAudioHint`/
+  `P2PictureInPicture`/`P2MiniPlayerHint`/`P2MediaSession`/
+  `P2MediaSessionHint`/`P2SystemIntegration`/`P2SystemIntegrationHint`), plus
+  88 additive iOS-only keys for
   settings/bridge/library/URL chrome, subtitle folder access, ±10 s seek
   labels and library folder/dialog copy), and
   `Localizable.xcstrings` is generated from the same entries. All
@@ -654,13 +714,15 @@ theme/locale rendering and persistence, signing/TestFlight/App Store remain
 - **Capability/parity honesty**: the canonical 35-flag list is true only for
   `subtitle_discovery`, `subtitle_basic_styling`, `library_scan`,
   `library_resume`, `history`, `playlists`, `favorites`, `search`,
-  `themes`, `locale`, `shortcuts`; derived legacy aliases
+  `themes`, `locale`, `shortcuts`, `background_audio`, `mini_player`,
+  `media_session`; derived legacy aliases
   `media_library`/`history_playlists_favorites_search`/`themes_locale`/
-  `keyboard_pointer_shortcuts` follow, the three deny flags stay false, and
-  `capability_honesty` rejects any advertised content capability without a
-  Swift codec + AppModel + screen handler.
+  `keyboard_pointer_shortcuts`/`background_audio_mini_player`/`media_session`
+  follow, the three deny flags stay false, and `capability_honesty` rejects
+  any advertised content/system capability without a Swift codec + AppModel +
+  native host implementation.
 - **Localization**: all new/touched copy uses Prism key ids where available and
-  additive iOS-only keys only where genuinely absent (402 keys total = 314
+  additive iOS-only keys only where genuinely absent (411 keys total = 323
   Prism exact copies + 88 additive, no duplicates; the Rust drift guard pins
   those exact counts and verifies every Prism overlap is an exact copy and no
   additive key overlaps Prism). Reconciliations with Prism #149: canonical
@@ -682,14 +744,32 @@ ASS tag stripping/cue selection/style mapping, additive capability projection
 and mobile-core decode, config.toml persistence, warning OSD paths, P2
 library folder/scan/filter/sort/pagination/probe-update/search, history
 ordering/resume rules/delete/clear, saved playlist CRUD/queue save/M3U
-round-trip, favorites and built-in smart playlists, queue operations, C ABI
-round-trip and SQLite persistence across shutdown/re-init. Swift
-sources/tests/fixtures are present and structurally checked
-(JSON/xcstrings/pbxproj); CI macOS simulator build compiles/links the app and
-runs the `LuminaCoreKit` SwiftPM XCTest suite (expanded with P2 content DTO/
-action/gating/resume/localization tests; logic only, not widget rendering).
+round-trip, favorites and built-in smart playlists, queue operations, P2
+background-audio/mini-player/PiP/media-session capability flags + canonical
+parity features + derived legacy aliases + legacy JSON defaults, host
+`prepared` title/artist/album/video-flag snapshot projection, C ABI round-trip
+and SQLite persistence across shutdown/re-init. Swift sources/tests/fixtures
+are present and structurally checked (JSON/xcstrings/pbxproj); CI macOS
+simulator build compiles/links the app and runs the `LuminaCoreKit` SwiftPM
+XCTest suite (expanded with P2 content DTO/action/gating/resume/localization
+and W-A3 pure system-integration policy/metadata/remote-command tests; logic
+only, not widget rendering or AVFoundation/MediaPlayer runtime).
 
 **UNVERIFIED on simulator/device** (no Apple toolchain on the work host):
+- AVAudioSession `.playback` activation/background continuation in the
+  background/after lock, interruption begin/end pause/resume behavior, route
+  change old-device-unavailable pause, media-services-reset stop/reconfigure,
+  and local/direct-URL playback continuing with the session active.
+- `MiniPlayerBar` rendering/expansion/safe-area layout across iPhone/iPad and
+  sections, compact player sheet restore, and PiP restore returning to the
+  UI; `AVPictureInPictureController` start/stop/failure callbacks, PiP video
+  continuation and device/video capability gating (`isPictureInPictureSupported`
+  can differ on simulator/older hardware).
+- `MPNowPlayingInfoCenter` metadata (title/artist/album/duration/embedded
+  artwork/position/rate/state) on the lock screen/Control Center, and
+  `MPRemoteCommandCenter` play/pause/toggle/next/previous/seek/skip delivery
+  from headphone/Bluetooth/lock-screen/Control Center controls into the Rust
+  bridge/core commands, including queue next/previous semantics.
 - Media library grid/list rendering on iPhone/iPad, placeholder artwork,
   pull-to-load-more, filter/tag/sort controls and empty/scanning states.
 - Document-picker folder security-scope retention/release, persisted bookmark
@@ -741,23 +821,30 @@ action/gating/resume/localization tests; logic only, not widget rendering).
 - **P1/W2 (done earlier):** generic `PlaybackCapabilities` with gating;
   embedded audio/subtitle track selection; SwiftUI P1 player/library/settings/
   fullscreen; A-B loop/tracks/events; C ABI client wired via Xcode build phase.
-- **P2 W-A1 (this PR, item 33):** external sidecar subtitle discovery/parsing/
+- **P2 W-A1 (merged PR #133):** external sidecar subtitle discovery/parsing/
   basic style overlay (scoped sidecar folder selection); themes/locale;
   keyboard/pointer shortcuts with per-presentation responders and text-input
   filtering; additive `uiCapabilities`/`parityCapabilities`/`p2Capabilities`/
   `exemptions` projection consuming real `lumina-mobile-core` types; exempt UI
   section; tests/docs. Runtime simulator/device behavior still **UNVERIFIED**.
-- **P2 W-A2 (this PR, item 71):** media library scan/grid/resume and
+- **P2 W-A2 (merged PR #154):** media library scan/grid/resume and
   history/playlists/favorites/search with injected SQLite persistence,
   security-scoped folder bookmarks, M3U import/export, built-in smart
   playlists, queue sort/reverse/deduplicate, honest 11-flag parity projection
   (`p2Capabilities.media_library` and `history_playlists_favorites_search`
   true), localized screens/catalog drift tests and Swift/Rust tests; device
   runtime remains **UNVERIFIED**.
+- **P2 W-A3 (this PR):** background audio via AVAudioSession
+  configuration/activation + interruption/route/reset handling and the
+  existing Info.plist `audio` background mode; persistent `MiniPlayerBar`
+  restore/expand/controls; AVPictureInPictureController video PiP with
+  capability/device/video gating; `MPNowPlayingInfoCenter` metadata/state and
+  `MPRemoteCommandCenter` play/pause/toggle/next/previous/seek/skip mapped to
+  Rust bridge commands; honest legacy/parity/alias flags and Swift/Rust tests.
+  Simulator/device runtime remains **UNVERIFIED**.
 - **C4/W-A-W-B (next phases):** chapters metadata/seek, screenshot via
-  `AVPlayerItemVideoOutput`/Core Image, transforms/adjustments, PiP/background
-  audio, app document types/Open-in-place, stats reporting, error/edge-case
-  polish. Still no ASS authored styling, subtitle delay, dual subtitles,
+  `AVPlayerItemVideoOutput`/Core Image, transforms/adjustments, app document
+  types/Open-in-place, stats reporting, error/edge-case polish. Still no ASS authored styling, subtitle delay, dual subtitles,
   deinterlace/deband/interpolation/GLSL/tone-map modes, audio DSP v1 or
   yt-dlp/ffmpeg (the latter two are owner-approved exemptions).
 - **C5:** finalize privacy manifest required-reason API inventory, app icon

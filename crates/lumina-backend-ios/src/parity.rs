@@ -249,7 +249,7 @@ pub const IOS_CONTENT_PARITY_FEATURES: [UiParityFeature; 6] = [
 ];
 
 /// Canonical parity feature ids emitted by the iOS P2 implementation.
-pub const IOS_IMPLEMENTED_PARITY_FEATURES: [UiParityFeature; 11] = [
+pub const IOS_IMPLEMENTED_PARITY_FEATURES: [UiParityFeature; 14] = [
     UiParityFeature::SubtitleDiscovery,
     UiParityFeature::SubtitleBasicStyling,
     UiParityFeature::LibraryScan,
@@ -261,6 +261,9 @@ pub const IOS_IMPLEMENTED_PARITY_FEATURES: [UiParityFeature; 11] = [
     UiParityFeature::Themes,
     UiParityFeature::Locale,
     UiParityFeature::Shortcuts,
+    UiParityFeature::BackgroundAudio,
+    UiParityFeature::MiniPlayer,
+    UiParityFeature::MediaSession,
 ];
 
 /// Bridge action names required by the implemented content parity features.

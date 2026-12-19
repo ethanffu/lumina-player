@@ -327,7 +327,9 @@ fn execute_action_and_snapshot_projection_cover_core_state() {
             height: Some(720),
             has_video: true,
             has_audio: true,
-            title: None,
+            title: Some("Clip".to_string()),
+            artist: Some("Artist".to_string()),
+            album: Some("Album".to_string()),
         },
     ));
     for event in translated {
@@ -340,13 +342,19 @@ fn execute_action_and_snapshot_projection_cover_core_state() {
         backend.viewport(),
     );
     assert_eq!(snapshot.status, PlaybackStatus::Playing);
-    assert_eq!(snapshot.title, "clip.mp4");
+    assert_eq!(snapshot.title, "Clip");
     assert_eq!(snapshot.duration, 42.0);
     assert_eq!(snapshot.viewport.width, 1280);
+    assert!(snapshot.has_video);
+    assert_eq!(snapshot.artist.as_deref(), Some("Artist"));
+    assert_eq!(snapshot.album.as_deref(), Some("Album"));
     let value = serde_json::to_value(&snapshot).unwrap();
     assert_eq!(value["status"], "playing");
     assert_eq!(value["source"]["uri"], "file:///sandbox/clip.mp4");
-    assert_eq!(value["title"], "clip.mp4");
+    assert_eq!(value["title"], "Clip");
+    assert_eq!(value["has_video"], true);
+    assert_eq!(value["artist"], "Artist");
+    assert_eq!(value["album"], "Album");
     assert_eq!(value["position"], 0.0);
     assert_eq!(value["duration"], 42.0);
     assert_eq!(value["volume"], 100.0);
@@ -370,7 +378,7 @@ fn execute_action_and_snapshot_projection_cover_core_state() {
     assert_eq!(
         value["playlist"]["items"],
         json!([{
-            "title": "clip.mp4",
+            "title": "Clip",
             "source": {"uri": "file:///sandbox/clip.mp4"},
             "duration": 42.0
         }])

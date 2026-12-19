@@ -500,6 +500,9 @@ final class P2ContentTests: XCTestCase {
             "SmartPlaylistUnwatchedVideos", "SmartPlaylistInProgress",
             "GlobalSearchQueue", "GlobalSearchLibrary", "GlobalSearchFavorites",
             "GlobalSearchHistory", "GlobalSearchSaved",
+            "MiniPlayerEntered", "P2BackgroundAudio", "P2BackgroundAudioHint",
+            "P2PictureInPicture", "P2MiniPlayerHint", "P2MediaSession",
+            "P2MediaSessionHint", "P2SystemIntegration", "P2SystemIntegrationHint",
         ]
         for key in requiredKeys {
             let entry = L10n.catalog[key]
@@ -511,7 +514,7 @@ final class P2ContentTests: XCTestCase {
         XCTAssertEqual(L10n.format("OsdLibraryScanComplete", locale: .en, ["12"]), "Library scan complete: 12 items")
         XCTAssertEqual(L10n.format("OsdLibraryScanComplete", locale: .zhCn, ["12"]), "媒体库扫描完成：12 个项目")
         XCTAssertEqual(L10n.format("IOSDeletePlaylistMessage", locale: .en, ["Mix"]), "Delete Mix? This cannot be undone.")
-        XCTAssertEqual(L10n.catalog.count, 402)
+        XCTAssertEqual(L10n.catalog.count, 411)
         XCTAssertFalse(L10n.hasKey("IOSDelete"))
         XCTAssertFalse(L10n.hasKey("IOSAddCurrentToPlaylist"))
         XCTAssertFalse(L10n.hasKey("IOSPlaylistsTitle"))

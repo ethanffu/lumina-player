@@ -31,6 +31,10 @@
 		B10000000000000000000029 /* FavoritesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10000000000000000000029 /* FavoritesView.swift */; };
 		B1000000000000000000002A /* GlobalSearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000002A /* GlobalSearchView.swift */; };
 		B1000000000000000000002B /* P2Components.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000002B /* P2Components.swift */; };
+		B1000000000000000000002C /* MiniPlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000002C /* MiniPlayerView.swift */; };
+		B1000000000000000000002D /* AudioSessionController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000002D /* AudioSessionController.swift */; };
+		B1000000000000000000002E /* MediaSessionController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000002E /* MediaSessionController.swift */; };
+		B1000000000000000000002F /* PictureInPictureController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1000000000000000000002F /* PictureInPictureController.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -60,6 +64,10 @@
 		F10000000000000000000029 /* FavoritesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FavoritesView.swift; sourceTree = "<group>"; };
 		F1000000000000000000002A /* GlobalSearchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlobalSearchView.swift; sourceTree = "<group>"; };
 		F1000000000000000000002B /* P2Components.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = P2Components.swift; sourceTree = "<group>"; };
+		F1000000000000000000002C /* MiniPlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniPlayerView.swift; sourceTree = "<group>"; };
+		F1000000000000000000002D /* AudioSessionController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioSessionController.swift; sourceTree = "<group>"; };
+		F1000000000000000000002E /* MediaSessionController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaSessionController.swift; sourceTree = "<group>"; };
+		F1000000000000000000002F /* PictureInPictureController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PictureInPictureController.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -95,6 +103,7 @@
 				F10000000000000000000029 /* FavoritesView.swift */,
 				F1000000000000000000002A /* GlobalSearchView.swift */,
 				F1000000000000000000002B /* P2Components.swift */,
+				F1000000000000000000002C /* MiniPlayerView.swift */,
 				F10000000000000000000005 /* PlayerView.swift */,
 				F10000000000000000000006 /* SettingsView.swift */,
 				F10000000000000000000020 /* Theme.swift */,
@@ -126,6 +135,9 @@
 				F1000000000000000000000C /* AVPlayerHost.swift */,
 				F1000000000000000000000D /* PlayerSurfaceView.swift */,
 				F10000000000000000000024 /* SubtitleOverlayView.swift */,
+				F1000000000000000000002D /* AudioSessionController.swift */,
+				F1000000000000000000002E /* MediaSessionController.swift */,
+				F1000000000000000000002F /* PictureInPictureController.swift */,
 			);
 			path = Player;
 			sourceTree = "<group>";
@@ -245,6 +257,7 @@
 				B10000000000000000000029 /* FavoritesView.swift in Sources */,
 				B1000000000000000000002A /* GlobalSearchView.swift in Sources */,
 				B1000000000000000000002B /* P2Components.swift in Sources */,
+				B1000000000000000000002C /* MiniPlayerView.swift in Sources */,
 				B10000000000000000000005 /* PlayerView.swift in Sources */,
 				B10000000000000000000006 /* SettingsView.swift in Sources */,
 				B10000000000000000000007 /* LuminaBridgeClient.swift in Sources */,
@@ -255,6 +268,9 @@
 				B10000000000000000000022 /* SubtitlePickerView.swift in Sources */,
 				B10000000000000000000023 /* SubtitleStyleControls.swift in Sources */,
 				B10000000000000000000024 /* SubtitleOverlayView.swift in Sources */,
+				B1000000000000000000002D /* AudioSessionController.swift in Sources */,
+				B1000000000000000000002E /* MediaSessionController.swift in Sources */,
+				B1000000000000000000002F /* PictureInPictureController.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -1500,6 +1500,14 @@ pub struct BridgeSnapshot {
     /// Whether the currently loaded media is favorited.
     #[serde(default, skip_serializing_if = "is_false")]
     pub is_favorite: bool,
+    /// Additive media metadata projection for system media-session now-playing
+    /// and video/PiP gating; omitted from legacy JSON when unavailable.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_video: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artist: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album: Option<String>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -1557,6 +1565,17 @@ impl BridgeSnapshot {
             library_folders: Vec::new(),
             recent_in_progress: Vec::new(),
             is_favorite: snapshot.is_favorite,
+            has_video: snapshot.has_video,
+            artist: snapshot
+                .metadata
+                .as_ref()
+                .and_then(|metadata| metadata.artist.clone())
+                .filter(|artist| !artist.trim().is_empty()),
+            album: snapshot
+                .metadata
+                .as_ref()
+                .and_then(|metadata| metadata.album.clone())
+                .filter(|album| !album.trim().is_empty()),
         }
     }
 

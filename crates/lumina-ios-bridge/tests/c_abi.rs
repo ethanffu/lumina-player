@@ -161,8 +161,10 @@ fn version_is_static_c_string_and_null_safety() {
     assert_eq!(capabilities["supports_video_transform"], false);
     assert_eq!(capabilities["supports_video_adjustments"], false);
     assert_eq!(capabilities["supports_stats"], false);
-    assert_eq!(capabilities["supports_background_audio"], false);
-    assert_eq!(capabilities["supports_picture_in_picture"], false);
+    assert_eq!(capabilities["supports_background_audio"], true);
+    assert_eq!(capabilities["supports_picture_in_picture"], true);
+    assert_eq!(capabilities["supports_mini_player"], true);
+    assert_eq!(capabilities["supports_media_session"], true);
     assert_eq!(capabilities["supports_ab_loop"], true);
     assert_eq!(capabilities["supports_ass_styling"], false);
     assert_eq!(capabilities["supports_track_select"], true);
@@ -240,10 +242,18 @@ fn version_is_static_c_string_and_null_safety() {
             "search",
             "themes",
             "locale",
-            "shortcuts"
+            "shortcuts",
+            "background_audio",
+            "mini_player",
+            "media_session"
         ])
     );
     assert_eq!(capabilities["p2Capabilities"]["themes_locale"], true);
+    assert_eq!(
+        capabilities["p2Capabilities"]["background_audio_mini_player"],
+        true
+    );
+    assert_eq!(capabilities["p2Capabilities"]["media_session"], true);
     assert_eq!(capabilities["p2Capabilities"]["media_library"], true);
     assert_eq!(
         capabilities["p2Capabilities"]["history_playlists_favorites_search"],

@@ -39,6 +39,10 @@ public enum BridgeFeature: String, CaseIterable, Sendable {
     case themes = "themes"
     case locale = "locale"
     case shortcuts = "shortcuts"
+    case backgroundAudio = "background_audio"
+    case miniPlayer = "mini_player"
+    case pictureInPicture = "picture_in_picture"
+    case mediaSession = "media_session"
 }
 
 extension BridgeCapabilities {
@@ -65,6 +69,16 @@ extension BridgeCapabilities {
             return supportsParityFeature(.locale, legacyFallback: supportsLocale)
         case .shortcuts:
             return supportsParityFeature(.shortcuts, legacyFallback: supportsShortcuts)
+        case .backgroundAudio:
+            return supportsParityFeature(.backgroundAudio, legacyFallback: supportsBackgroundAudio)
+        case .miniPlayer:
+            return supportsParityFeature(.miniPlayer, legacyFallback: supportsMiniPlayer ?? false)
+        case .mediaSession:
+            return supportsParityFeature(.mediaSession, legacyFallback: supportsMediaSession ?? false)
+        case .pictureInPicture:
+            // PiP is a host feature without a canonical parity flag; runtime
+            // device/video gating happens in AppModel.
+            return supportsPictureInPicture
         default:
             break
         }
@@ -128,6 +142,12 @@ extension BridgeCapabilities {
             return supportsLocale ?? false
         case .shortcuts:
             return supportsShortcuts ?? false
+        case .backgroundAudio:
+            return supportsBackgroundAudio
+        case .miniPlayer:
+            return supportsMiniPlayer ?? false
+        case .mediaSession:
+            return supportsMediaSession ?? false
         default:
             return false
         }
@@ -188,7 +208,8 @@ extension BridgeCapabilities {
         case .statistics: return "stats"
         case .networkPlayback, .trackSelection, .assStyling, .ytdl, .ffmpeg,
              .embeddedSubtitleExtraction, .hardwareDecodingControl, .themes,
-             .locale, .shortcuts:
+             .locale, .shortcuts, .backgroundAudio, .miniPlayer, .pictureInPicture,
+             .mediaSession:
             return nil
         }
     }
@@ -269,6 +290,14 @@ extension BridgeCapabilities {
             return supportsLocale ?? false
         case .shortcuts:
             return supportsShortcuts ?? false
+        case .backgroundAudio:
+            return supportsBackgroundAudio
+        case .miniPlayer:
+            return supportsMiniPlayer ?? false
+        case .pictureInPicture:
+            return supportsPictureInPicture
+        case .mediaSession:
+            return supportsMediaSession ?? false
         }
     }
 
@@ -370,6 +399,38 @@ extension BridgeCapabilities {
 
     public var showsShortcutControls: Bool {
         supportsFeature(.shortcuts)
+    }
+
+    public var showsBackgroundAudioControls: Bool {
+        supportsFeature(.backgroundAudio)
+    }
+
+    public var showsMiniPlayerControls: Bool {
+        supportsFeature(.miniPlayer)
+    }
+
+    public var showsPictureInPictureControls: Bool {
+        supportsFeature(.pictureInPicture)
+    }
+
+    public var showsMediaSessionControls: Bool {
+        supportsFeature(.mediaSession)
+    }
+
+    public var supportsMiniPlayerFeature: Bool {
+        supportsFeature(.miniPlayer)
+    }
+
+    public var supportsMediaSessionFeature: Bool {
+        supportsFeature(.mediaSession)
+    }
+
+    public var supportsBackgroundAudioFeature: Bool {
+        supportsFeature(.backgroundAudio)
+    }
+
+    public var supportsPictureInPictureFeature: Bool {
+        supportsFeature(.pictureInPicture)
     }
 }
 
