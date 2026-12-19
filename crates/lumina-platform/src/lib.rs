@@ -309,6 +309,38 @@ pub struct TrayUpdate<'a> {
     pub labels: &'a TrayLabels,
 }
 
+fn uri_without_query_or_fragment(uri: &str) -> &str {
+    let end = uri.find(['?', '#']).unwrap_or(uri.len());
+    &uri[..end]
+}
+
+/// Whether the active snapshot (or current playlist entry) represents video
+/// media. Used to select the Windows SMTC display media type without touching
+/// the platform-agnostic snapshot contract.
+pub fn is_video_media(snapshot: &PlayerSnapshot, playlist: &Playlist) -> bool {
+    if let Some(metadata) = snapshot.metadata.as_ref() {
+        return metadata.has_video;
+    }
+    if snapshot.has_video {
+        return true;
+    }
+    let source = snapshot
+        .source
+        .as_ref()
+        .or_else(|| playlist.current().map(|item| &item.source));
+    source.is_some_and(|source| match source {
+        MediaSource::LocalPath(path) => {
+            lumina_core::classify_media_path(path) == Some(lumina_core::MediaKind::Video)
+        }
+        MediaSource::Uri(uri) => {
+            lumina_core::classify_media_path(std::path::Path::new(uri_without_query_or_fragment(
+                uri,
+            ))) == Some(lumina_core::MediaKind::Video)
+        }
+        MediaSource::FileDescriptor { .. } => false,
+    })
+}
+
 /// Combined Linux desktop integration handle used by the UI.
 ///
 /// Owns the command channel feeding the UI, the optional MPRIS2 service and
@@ -418,7 +450,9 @@ impl PlatformBridge {
             let inhibitor = Some(windows::inhibit::Inhibitor::start());
             let library_watcher = Some(windows::watcher::LibraryWatcher::start(sender.clone()));
             let tray = Some(windows::tray::TrayService::start(sender.clone()));
-            let notifier = Some(windows::notify::DesktopNotifier::start());
+            let notifier = Some(windows::notify::DesktopNotifier::start_with_commands(
+                sender.clone(),
+            ));
             Self {
                 commands,
                 sender,
@@ -609,7 +643,17 @@ impl PlatformBridge {
                 }
             }
 
-            let _ = (playlist, art_url);
+            // Forward media kind so video drives the Video display properties.
+            // `art_url` still awaits a Rudder-owned artwork field/API on
+            // `SmtcState`/`SmtcService` (the `Storage_Streams` crate feature is
+            // enabled for that follow-up); artwork continues to feed the
+            // track-change notifier path.
+            let media_type = if is_video_media(snapshot, playlist) {
+                windows::smtc::SmtcMediaType::Video
+            } else {
+                windows::smtc::SmtcMediaType::Music
+            };
+            let _ = art_url;
             if let Some(tray_service) = &self.tray {
                 let next_tray = windows::tray::TrayState::from_shared(
                     tray.window_visible,
@@ -629,15 +673,18 @@ impl PlatformBridge {
                 let metadata = snapshot.metadata.as_ref();
                 let artist = metadata.and_then(|meta| meta.artist.as_deref()).or(artist);
                 let album = metadata.and_then(|meta| meta.album.as_deref()).or(album);
-                smtc.update(&windows::smtc::SmtcState {
-                    title: snapshot.title.clone(),
-                    artist: artist.map(str::to_string),
-                    album: album.map(str::to_string),
-                    playback_status: windows::smtc::SmtcPlaybackStatus::from(snapshot.status),
-                    position_secs: snapshot.display_position(),
-                    duration_secs: snapshot.display_duration(),
-                    rate: snapshot.speed,
-                });
+                smtc.update_with_media_type(
+                    &windows::smtc::SmtcState {
+                        title: snapshot.title.clone(),
+                        artist: artist.map(str::to_string),
+                        album: album.map(str::to_string),
+                        playback_status: windows::smtc::SmtcPlaybackStatus::from(snapshot.status),
+                        position_secs: snapshot.display_position(),
+                        duration_secs: snapshot.display_duration(),
+                        rate: snapshot.speed,
+                    },
+                    media_type,
+                );
             }
         }
         #[cfg(all(
@@ -937,6 +984,91 @@ mod tests {
             source_from_arg("file://remotehost/C:/clip.mp4"),
             MediaSource::Uri("file://remotehost/C:/clip.mp4".into())
         );
+    }
+
+    #[test]
+    fn windows_smtc_media_type_prefers_video_metadata_and_source_extensions() {
+        use lumina_core::{MediaMetadata, MediaSource, PlayerSnapshot};
+
+        let playlist = Playlist::new();
+        let video_metadata = PlayerSnapshot {
+            metadata: Some(MediaMetadata {
+                has_video: true,
+                ..Default::default()
+            }),
+            ..PlayerSnapshot::default()
+        };
+        assert!(is_video_media(&video_metadata, &playlist));
+
+        let audio_metadata = PlayerSnapshot {
+            metadata: Some(MediaMetadata {
+                has_video: false,
+                ..Default::default()
+            }),
+            ..PlayerSnapshot::default()
+        };
+        assert!(!is_video_media(&audio_metadata, &playlist));
+
+        let local_video = PlayerSnapshot {
+            source: Some(MediaSource::LocalPath(std::path::PathBuf::from(
+                "/tmp/clip.mkv",
+            ))),
+            ..PlayerSnapshot::default()
+        };
+        assert!(is_video_media(&local_video, &playlist));
+
+        let local_audio = PlayerSnapshot {
+            source: Some(MediaSource::LocalPath(std::path::PathBuf::from(
+                "/tmp/song.flac",
+            ))),
+            ..PlayerSnapshot::default()
+        };
+        assert!(!is_video_media(&local_audio, &playlist));
+
+        let has_video_flag = PlayerSnapshot {
+            has_video: true,
+            ..PlayerSnapshot::default()
+        };
+        assert!(is_video_media(&has_video_flag, &playlist));
+
+        let uri_video = PlayerSnapshot {
+            source: Some(MediaSource::Uri(
+                "https://example.com/stream/video.mp4".into(),
+            )),
+            ..PlayerSnapshot::default()
+        };
+        assert!(is_video_media(&uri_video, &playlist));
+
+        let uri_video_query = PlayerSnapshot {
+            source: Some(MediaSource::Uri(
+                "https://example.com/stream/video.mp4?token=abc&expires=1".into(),
+            )),
+            ..PlayerSnapshot::default()
+        };
+        assert!(is_video_media(&uri_video_query, &playlist));
+
+        let uri_video_fragment = PlayerSnapshot {
+            source: Some(MediaSource::Uri(
+                "https://example.com/stream/video.mkv#t=30".into(),
+            )),
+            ..PlayerSnapshot::default()
+        };
+        assert!(is_video_media(&uri_video_fragment, &playlist));
+
+        let uri_audio_query = PlayerSnapshot {
+            source: Some(MediaSource::Uri(
+                "https://example.com/stream/song.flac?download=1".into(),
+            )),
+            ..PlayerSnapshot::default()
+        };
+        assert!(!is_video_media(&uri_audio_query, &playlist));
+
+        let mut playlist_video = Playlist::new();
+        playlist_video.push(lumina_core::playlist::PlaylistItem::new(
+            MediaSource::LocalPath(std::path::PathBuf::from("/tmp/queued.webm")),
+        ));
+        assert_eq!(playlist_video.select(0), Some(0));
+        assert!(is_video_media(&PlayerSnapshot::default(), &playlist_video));
     }
 
     #[test]

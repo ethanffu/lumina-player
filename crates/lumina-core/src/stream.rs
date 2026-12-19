@@ -346,19 +346,26 @@ pub struct YtdlConfigFile {
 
 impl YtdlConfigFile {
     /// Create a fresh exclusive file at `path` and write its contents. On Unix
-    /// the file is created with mode 0600 before any bytes are written.
+    /// the file is created with mode 0600 before any bytes are written; on
+    /// Windows it is created with an explicit owner-only DACL (falling back to
+    /// inherited permissions with a warning on volumes without ACL support).
     pub fn create_with_writer(
         path: &Path,
         write_contents: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
     ) -> std::io::Result<Self> {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(path)?;
+        #[cfg(windows)]
+        let mut file = crate::windows_acl::create_owner_only_file(path)?;
+        #[cfg(not(windows))]
+        let mut file = {
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            options.open(path)?
+        };
         let guard = Self {
             path: path.to_path_buf(),
         };
@@ -831,6 +838,29 @@ mod tests {
             .mode()
             & 0o777;
         assert_eq!(mode, 0o600, "yt-dlp config must be owner-only");
+        assert_eq!(
+            std::fs::read_to_string(config.path()).unwrap(),
+            "--add-headers \"Authorization: Bearer top-secret\"\n"
+        );
+        let path = config.path().to_path_buf();
+        drop(config);
+        assert!(!path.exists(), "dropping config must remove the file");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_ytdl_config_file_is_owner_only_and_cleans_up() {
+        let mut network = NetworkConfig::default();
+        network
+            .headers
+            .insert("Authorization".into(), "Bearer top-secret".into());
+        let config = YtdlConfigFile::prepare(&network)
+            .unwrap()
+            .expect("single header must use a config file");
+        assert!(
+            crate::windows_acl::is_owner_only_dacl(config.path()),
+            "yt-dlp config must have an owner-only DACL"
+        );
         assert_eq!(
             std::fs::read_to_string(config.path()).unwrap(),
             "--add-headers \"Authorization: Bearer top-secret\"\n"
