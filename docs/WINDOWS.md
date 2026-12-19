@@ -212,6 +212,7 @@ compiled on Linux via `#[path]` in integration tests (and recompiled/run on Wind
 | `power` / `power_logic` (#34) | `suspend_blocking` via `SetSuspendState(false, false, false)` and `lock_screen_blocking` via `LockWorkStation`; returns clean non-fatal `PlatformError::Other` on failure with Win32 error classification. Pure logic tested by `tests/windows_power_inhibit_logic.rs`. |
 | `always_on_top` / `always_on_top_logic` (#34) | `set_always_on_top_hwnd(hwnd, enabled)` toggles `WS_EX_TOPMOST` while preserving other extended-style bits (`Get/SetWindowLongPtrW`) and updates z-order with `SetWindowPos` (`SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOOWNERZORDER`); rejects null HWND. Pure logic tested by `tests/windows_power_inhibit_logic.rs`. |
 | `app_icon` (P3) | `AppIcon::load()` prefers the embedded `1 ICON` resource (`LoadIconW(module, 1)`), then `ExtractIconW` from the running executable, then shared `IDI_APPLICATION`; tracks ownership so only extracted handles are destroyed via `DestroyIcon` on drop (shared resource/system icons are never destroyed). `AppIconSource` exposes the chosen source for debug logging. |
+| `window_visibility` / `window_visibility_logic` (item 42) | `set_window_visible<W: raw_window_handle::HasWindowHandle>(window, visible) -> Result<(), String>` (module path `lumina_platform::windows::window_visibility`) resolves the `RawWindowHandle::Win32` HWND, validates it with `IsWindow`, and calls `ShowWindow`: `SW_HIDE` when hiding, or `SW_RESTORE` for an iconic window / `SW_SHOW` otherwise followed by best-effort `SetForegroundWindow` when showing. `ShowWindow`'s zero return (previously hidden or failure) is not treated as an error; null/non-Win32/non-window handles return clean errors. Callable from `lumina-ui` under `cfg(target_os = "windows")` with no shared manifest/lib.rs changes. Pure command-selection/HWND/error logic tested by `tests/windows_window_visibility_logic.rs` on Linux and Windows; a Windows-only unit test covers rejected handles. Real Windows 10/11 tray hide/restore/foreground device behavior remains UNVERIFIED. |
 | `tray` / `tray_logic` (#40, P3) | `TrayService::{start, update, is_watcher_active, shutdown}` on a dedicated hidden top-level window thread (created without `WS_VISIBLE`, never shown, and not an `HWND_MESSAGE` message-only window so Explorer broadcasts reach it) using `Shell_NotifyIconW`; menu actions Show/Hide, Play/Pause, Next, Previous and Quit map to `PlatformCommand`; localized tooltip/menu labels. Loads the app icon through `app_icon::AppIcon`, registers `RegisterWindowMessageW("TaskbarCreated")` and re-adds the icon with the latest/last state when the broadcast arrives (Explorer-restart recovery remains device-UNVERIFIED), and falls back to `NIM_ADD` when `NIM_MODIFY` fails. Pure message-dispatch/menu/icon logic tested by `tests/windows_tray_notify_logic.rs`. |
 | `notify` / `notify_logic` (#40, P3) | `DesktopNotifier::{start, start_with_commands, notify, shutdown}` presenting track changes as `Shell_NotifyIconW` balloons (`NIF_INFO`) anchored to a hidden top-level window (never shown, not message-only so broadcasts reach it); best-effort (never panics), localized fallback formatting and Win32 buffer truncation. Uses `app_icon::AppIcon`, registers `TaskbarCreated` to reset the hidden anchor when the broadcast arrives (Explorer-restart recovery remains device-UNVERIFIED), and handles balloon callback clicks (`NIN_BALLOONUSERCLICK` / legacy `WM_LBUTTONUP`) to send `PlatformCommand::Raise` when started with a command sender (`start_with_commands`). `PlatformBridge` still calls `start()` without a sender (shared request below), so click-to-raise is inactive in the app until wired. Balloons do not display artwork (`ARTWORK_PATH_SUPPORTED = false`); WinRT toasts are deferred pending Compass-owned `windows` crate features. Pure message-dispatch/formatting/click logic tested by `tests/windows_tray_notify_logic.rs`. |
 | `watcher` / `watcher_logic` (#35, P3) | `LibraryWatcher::{start, start_with_debounce, set_folders, shutdown}` using the `notify` crate recursive Windows watcher with a ~1.5 s debounce; emits `PlatformCommand::LibraryFolderChanged`. Resolves `MetadataExt::file_attributes` for event paths and their ancestors below the watched root and ignores `FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM` entries (in addition to dot-prefixed components); injectable via `record_event_changes_with_attributes`/`WatchPathInfo`. Pure logic covers debounce, case-insensitive Windows root containment (including UNC/verbatim paths), hidden attributes/paths and event normalization (`tests/windows_watcher_logic.rs`); a Windows-only unit test in `watcher.rs` covers hidden/system ancestor directories and watched-root exclusion. |
@@ -434,6 +435,9 @@ this docs PR edits only that file.
     bounded line handling and connect/probe/bind error classification.
   - `crates/lumina-platform/tests/windows_power_inhibit_logic.rs` — inhibit flags/state
     transitions, power action labels/error mapping, always-on-top style/HWND/error helpers.
+  - `crates/lumina-platform/tests/windows_window_visibility_logic.rs` — hide/show/restore
+    `ShowWindow` command selection, `IsIconic` restore semantics, HWND validation, `IsWindow`
+    mapping and `ShowWindow` zero-return caveat.
   - `crates/lumina-platform/tests/windows_tray_notify_logic.rs` — tray menu IDs/labels/tooltip
     limits/icon state diff, notification formatting/truncation and intentional balloon artwork
     omission.
@@ -951,11 +955,15 @@ executes it on a real Windows 10/11 x64 host/device and records the evidence.
     (`DesktopNotifier::start_with_commands`), but shared `PlatformBridge` still calls `start()`
     without a command sender, so clicks are ignored in the app until the shared wiring request
     below lands.
-  - **Close-to-tray minimizes via GPUI on Windows.** `hide_to_tray` sets the hidden flag and
-    calls `window.minimize_window()` (the Linux/Niri park path does not apply); `show_from_tray`
-    calls `activate_window()` and focuses the window. Confirm restore/focus and whether the
-    taskbar entry remains; if restore fails or a true hidden window is required, report it and
-    use the shared-layer request below.
+  - **Close-to-tray minimizes via GPUI on Windows; hide/show helper is available.**
+    `hide_to_tray` sets the hidden flag and calls `window.minimize_window()` (the Linux/Niri park
+    path does not apply); `show_from_tray` calls `activate_window()` and focuses the window.
+    Prism's shared UI tray parity work (item 41) can call
+    `lumina_platform::windows::window_visibility::set_window_visible(window, visible)` under
+    `cfg(target_os = "windows")` for a true `SW_HIDE` (removes the taskbar/Alt-Tab entry) and
+    `SW_RESTORE`/`SW_SHOW` + `SetForegroundWindow`; the shared `lumina-ui` wiring is owned by
+    Prism. Confirm restore/focus and whether the taskbar entry remains; real Windows 10/11 device
+    runtime behavior of the helper remains UNVERIFIED.
   - **Mini Player always-on-top uses `WS_EX_TOPMOST`.** Entering Mini automatically pins when
     `mini_player_always_on_top` is true (default) and exit restores the pre-Mini pin state;
     pin toggles made while inside Mini are discarded on exit by design. Verify the OSD and
