@@ -30,8 +30,9 @@
 //!   from SMTC.
 //! * `DisplayUpdater::SetType` defaults to `Music` because the shared
 //!   `PlatformBridge::update` / `SmtcState` contract has no media-kind field;
-//!   [`SmtcService::update_with_media_type`] accepts an explicit
-//!   [`SmtcMediaType::Video`] once that shared contract forwards media kind.
+//!   [`SmtcService::update_with_media_type`] and
+//!   [`SmtcService::update_with_media_type_and_artwork`] accept an explicit
+//!   [`SmtcMediaType::Video`] once the shared contract forwards media kind.
 //!
 //! # Required target dependency (Compass/Helm Item 69)
 //!
@@ -39,6 +40,7 @@
 //! [target.'cfg(target_os = "windows")'.dependencies]
 //! windows = { version = "0.61", features = [
 //!     "Media",
+//!     "Storage_Streams",
 //!     "Win32_System_WinRT",
 //!     "Win32_System_Com",
 //!     "Win32_Foundation",
@@ -66,13 +68,12 @@
 //!         title: snapshot.title.clone(),
 //!         artist: /* snapshot metadata or tag fallback */,
 //!         album: /* snapshot metadata or tag fallback */,
-//!         artwork: art_url.map(str::to_string),
 //!         playback_status: windows::smtc::SmtcPlaybackStatus::from(snapshot.status),
 //!         position_secs: snapshot.display_position(),
 //!         duration_secs: snapshot.display_duration(),
 //!         rate: snapshot.speed,
 //!     };
-//!     smtc.update(&state);
+//!     smtc.update_with_media_type_and_artwork(&state, media_type, art_url);
 //! }
 //!
 //! // PlatformBridge::shutdown (Windows arm)
@@ -81,30 +82,33 @@
 //! }
 //! ```
 //!
-//! `update` normalizes/sanitizes state through [`smtc_logic`] and skips all
-//! WinRT calls when nothing significant changed (metadata, artwork, playback
-//! status, duration, rate, or position drift beyond
+//! `update` normalizes/sanitizes state and artwork through [`smtc_logic`] and
+//! skips all WinRT calls when nothing significant changed (metadata, artwork,
+//! playback status, duration, rate, or position drift beyond
 //! [`smtc_logic::POSITION_REFRESH_SECS`]). Even on significant updates it only
 //! touches the changed WinRT properties.
 //!
-//! # Artwork / `Storage_Streams` status
+//! # Artwork thumbnail handling
 //!
-//! [`SmtcState::artwork`] is sanitized and included in metadata change
-//! detection, so artwork changes force a metadata refresh. The actual WinRT
-//! `DisplayUpdater::SetThumbnail(RandomAccessStreamReference)` call requires
-//! the `Storage_Streams` feature on the Windows `windows` crate dependency
-//! (`crates/lumina-platform/Cargo.toml`, Compass-owned) and shared
-//! `PlatformBridge::update` `art_url` forwarding (Compass-owned `lib.rs`).
-//! Both are pending Compass PR #131; once enabled, apply the sanitized
-//! artwork via `Windows::Foundation::Uri` +
-//! `Windows::Storage::Streams::RandomAccessStreamReference::CreateFromUri`
-//! (and clear it when `artwork` is `None`) inside [`apply_metadata`].
+//! [`SmtcService::update_with_media_type_and_artwork`] accepts an optional
+//! artwork path/URL (the shared `art_url` cover-art `file://` URL). The value
+//! is normalized with [`smtc_logic::sanitize_artwork_url`] and stored in the
+//! cached update; artwork changes (including clearing to `None`) force a
+//! metadata refresh. When `Some`, [`apply_thumbnail`] creates a
+//! `Windows::Foundation::Uri` and a
+//! `Windows::Storage::Streams::RandomAccessStreamReference::CreateFromUri` and
+//! calls `DisplayUpdater::SetThumbnail`; when `None`, it clears the thumbnail
+//! with `SetThumbnail(None)` so no stale image remains. Thumbnail WinRT
+//! failures are non-fatal and logged at debug level like other SMTC updates
+//! (metadata still updates). The `Storage_Streams` feature is enabled on the
+//! Windows `windows` 0.61 dependency (Compass PR #131); shared
+//! `PlatformBridge::update` still needs to forward `art_url` to this method.
 
 use std::ffi::c_void;
 use std::sync::Mutex;
 
 use crossbeam_channel::Sender;
-use windows::Foundation::{TimeSpan, TypedEventHandler};
+use windows::Foundation::{TimeSpan, TypedEventHandler, Uri};
 use windows::Media::{
     AutoRepeatModeChangeRequestedEventArgs, MediaPlaybackStatus, MediaPlaybackType,
     PlaybackPositionChangeRequestedEventArgs, PlaybackRateChangeRequestedEventArgs,
@@ -112,6 +116,7 @@ use windows::Media::{
     SystemMediaTransportControlsButtonPressedEventArgs, SystemMediaTransportControlsDisplayUpdater,
     SystemMediaTransportControlsTimelineProperties,
 };
+use windows::Storage::Streams::RandomAccessStreamReference;
 use windows::Win32::Foundation::{HWND, RPC_E_CHANGED_MODE};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
@@ -197,6 +202,8 @@ impl SmtcTokens {
 struct CachedSmtcUpdate {
     state: SmtcState,
     media_type: SmtcMediaType,
+    /// Normalized artwork URI/path, `None` when no thumbnail is set.
+    artwork: Option<String>,
 }
 
 struct SmtcInner {
@@ -251,19 +258,38 @@ impl SmtcService {
     /// Redundant updates are skipped and each WinRT property is only touched
     /// when its corresponding value changed significantly.
     pub fn update(&self, state: &SmtcState) {
-        self.update_with_media_type(state, SmtcMediaType::Music);
+        self.update_with_media_type_and_artwork(state, SmtcMediaType::Music, None);
     }
 
-    /// Push normalized playback state with an explicit media type.
+    /// Push normalized playback state with an explicit media type and no
+    /// artwork change.
     ///
     /// Switching between `Music` and `Video` always refreshes display
     /// metadata. Redundant updates are skipped and each WinRT property is only
     /// touched when its corresponding value changed significantly.
     pub fn update_with_media_type(&self, state: &SmtcState, media_type: SmtcMediaType) {
+        self.update_with_media_type_and_artwork(state, media_type, None);
+    }
+
+    /// Push normalized playback state with an explicit media type and optional
+    /// artwork path/URI for the display updater thumbnail.
+    ///
+    /// `artwork` is sanitized with [`smtc_logic::sanitize_artwork_url`]; a
+    /// change between `Some`/`None` or between distinct URIs refreshes display
+    /// metadata (`SetThumbnail` is applied or cleared) and updates the cache.
+    /// Redundant updates are skipped and each WinRT property is only touched
+    /// when its corresponding value changed significantly.
+    pub fn update_with_media_type_and_artwork(
+        &self,
+        state: &SmtcState,
+        media_type: SmtcMediaType,
+        artwork: Option<&str>,
+    ) {
         let Some(inner) = self.state.as_ref() else {
             return;
         };
         let normalized = state.normalized();
+        let artwork = smtc_logic::sanitize_artwork_url(artwork);
         let mut cache = inner
             .cache
             .lock()
@@ -271,12 +297,14 @@ impl SmtcService {
         let previous = cache.as_ref();
         if previous.is_some_and(|previous| {
             previous.media_type == media_type
+                && smtc_logic::same_artwork(previous.artwork.as_deref(), artwork.as_deref())
                 && smtc_logic::same_significant_normalized(&previous.state, &normalized)
         }) {
             return;
         }
         let metadata_changed = previous.is_none_or(|previous| {
             previous.media_type != media_type
+                || !smtc_logic::same_artwork(previous.artwork.as_deref(), artwork.as_deref())
                 || !smtc_logic::same_metadata_normalized(&previous.state, &normalized)
         });
         let status_changed = previous
@@ -287,7 +315,9 @@ impl SmtcService {
         let rate_changed = previous
             .is_none_or(|previous| !smtc_logic::same_rate_normalized(&previous.state, &normalized));
 
-        if metadata_changed && let Err(err) = apply_metadata(inner, &normalized, media_type) {
+        if metadata_changed
+            && let Err(err) = apply_metadata(inner, &normalized, media_type, artwork.as_deref())
+        {
             tracing::debug!(%err, "SMTC metadata update failed");
         }
         if status_changed {
@@ -310,6 +340,7 @@ impl SmtcService {
         *cache = Some(CachedSmtcUpdate {
             state: normalized,
             media_type,
+            artwork,
         });
     }
 
@@ -540,6 +571,7 @@ fn apply_metadata(
     inner: &SmtcInner,
     state: &SmtcState,
     media_type: SmtcMediaType,
+    artwork: Option<&str>,
 ) -> Result<(), PlatformError> {
     inner
         .updater
@@ -585,14 +617,39 @@ fn apply_metadata(
                 .map_err(|err| windows_error("set video subtitle", err))?;
         }
     }
-    // Thumbnail application (`DisplayUpdater::SetThumbnail`) is intentionally
-    // deferred until `Storage_Streams` is enabled on the Windows `windows`
-    // crate dependency; `SmtcState::artwork` already participates in metadata
-    // change detection so adding it is a localized follow-up.
+    // Thumbnail failures are non-fatal: log them and continue updating the
+    // rest of the display metadata.
+    if let Err(err) = apply_thumbnail(&inner.updater, artwork) {
+        tracing::debug!(%err, "SMTC artwork update failed");
+    }
     inner
         .updater
         .Update()
         .map_err(|err| windows_error("update display", err))?;
+    Ok(())
+}
+
+/// Apply or clear the display updater thumbnail for the normalized artwork
+/// URI (`None` clears any stale image).
+fn apply_thumbnail(
+    updater: &SystemMediaTransportControlsDisplayUpdater,
+    artwork: Option<&str>,
+) -> Result<(), PlatformError> {
+    let Some(uri) = artwork else {
+        // Passing null clears the thumbnail property so switching from a track
+        // with artwork to one without does not leave a stale image behind.
+        updater
+            .SetThumbnail(None::<&RandomAccessStreamReference>)
+            .map_err(|err| windows_error("clear thumbnail", err))?;
+        return Ok(());
+    };
+    let uri = Uri::CreateUri(&HSTRING::from(uri))
+        .map_err(|err| windows_error("create artwork URI", err))?;
+    let thumbnail = RandomAccessStreamReference::CreateFromUri(&uri)
+        .map_err(|err| windows_error("create artwork stream reference", err))?;
+    updater
+        .SetThumbnail(&thumbnail)
+        .map_err(|err| windows_error("set thumbnail", err))?;
     Ok(())
 }
 

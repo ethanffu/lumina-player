@@ -189,7 +189,8 @@ fn is_drive_path(text: &str) -> bool {
         && matches!(bytes[2], b'\\' | b'/')
 }
 
-/// Sanitize an artwork path or URL for the SMTC display updater thumbnail.
+/// Sanitize an optional artwork path or URL for the SMTC display updater
+/// thumbnail.
 ///
 /// Trims surrounding whitespace, rejects empty/control-character values and
 /// normalizes local absolute paths into percent-encoded `file://` URIs:
@@ -205,7 +206,18 @@ fn is_drive_path(text: &str) -> bool {
 ///   an invalid URI to `Windows.Foundation.Uri`.
 ///
 /// The function is idempotent for accepted URIs/outputs.
-pub fn sanitize_artwork_url(raw: &str) -> Option<String> {
+pub fn sanitize_artwork_url(raw: Option<&str>) -> Option<String> {
+    sanitize_artwork_text(raw?)
+}
+
+/// Artwork equality for cached/next SMTC updates: values are normalized with
+/// [`sanitize_artwork_url`] before comparing so whitespace/invalid-only
+/// representation changes do not trigger a redundant metadata refresh.
+pub fn same_artwork(previous: Option<&str>, next: Option<&str>) -> bool {
+    sanitize_artwork_url(previous) == sanitize_artwork_url(next)
+}
+
+fn sanitize_artwork_text(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > MAX_ARTWORK_URL_LEN {
         return None;
@@ -343,11 +355,6 @@ pub struct SmtcState {
     pub title: String,
     pub artist: Option<String>,
     pub album: Option<String>,
-    /// Optional artwork path or URI (for example the shared `art_url` cover
-    /// art `file://` URL). Sanitized through [`sanitize_artwork_url`] and
-    /// included in metadata change detection so artwork changes trigger an
-    /// SMTC metadata update.
-    pub artwork: Option<String>,
     pub playback_status: SmtcPlaybackStatus,
     pub position_secs: f64,
     pub duration_secs: f64,
@@ -360,7 +367,6 @@ impl Default for SmtcState {
             title: String::new(),
             artist: None,
             album: None,
-            artwork: None,
             playback_status: SmtcPlaybackStatus::Stopped,
             position_secs: 0.0,
             duration_secs: 0.0,
@@ -370,8 +376,8 @@ impl Default for SmtcState {
 }
 
 impl SmtcState {
-    /// Return a copy with sanitized metadata/artwork, clamped timeline values
-    /// and a clamped rate.
+    /// Return a copy with sanitized metadata, clamped timeline values and a
+    /// clamped rate.
     pub fn normalized(&self) -> Self {
         let metadata =
             sanitize_metadata(&self.title, self.artist.as_deref(), self.album.as_deref());
@@ -381,7 +387,6 @@ impl SmtcState {
             title: metadata.title,
             artist: metadata.artist,
             album: metadata.album,
-            artwork: self.sanitized_artwork(),
             playback_status: self.playback_status,
             position_secs,
             duration_secs,
@@ -394,19 +399,14 @@ impl SmtcState {
         sanitize_metadata(&self.title, self.artist.as_deref(), self.album.as_deref())
     }
 
-    /// Sanitized artwork URI/path ready for thumbnail handling.
-    pub fn sanitized_artwork(&self) -> Option<String> {
-        self.artwork.as_deref().and_then(sanitize_artwork_url)
-    }
-
     /// Clamped timeline for `TimelineProperties`.
     pub fn timeline(&self) -> SmtcTimeline {
         timeline_from(self.position_secs, self.duration_secs)
     }
 
-    /// True when sanitized metadata (including artwork) matches.
+    /// True when sanitized metadata matches.
     pub fn same_metadata(&self, other: &Self) -> bool {
-        self.metadata() == other.metadata() && self.sanitized_artwork() == other.sanitized_artwork()
+        self.metadata() == other.metadata()
     }
 
     /// True when the timeline does not need a refresh (duration unchanged and
@@ -427,13 +427,9 @@ impl SmtcState {
     }
 }
 
-/// Metadata equality for already-normalized states (including artwork, which
-/// must trigger a metadata refresh when it changes).
+/// Metadata equality for already-normalized states.
 pub fn same_metadata_normalized(previous: &SmtcState, next: &SmtcState) -> bool {
-    previous.title == next.title
-        && previous.artist == next.artist
-        && previous.album == next.album
-        && previous.artwork == next.artwork
+    previous.title == next.title && previous.artist == next.artist && previous.album == next.album
 }
 
 /// Timeline refresh equality for already-normalized states.

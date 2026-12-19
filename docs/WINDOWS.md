@@ -20,9 +20,10 @@ a real Windows 10/11 device.** The Windows release workflow
 (`.github/workflows/release-windows.yml`) is an unsigned skeleton gated to `workflow_dispatch`
 and `v*` tag pushes; it uploads unsigned workflow artifacts only and does not create or update a
 GitHub Release. Signing, certificate/store publishing and winget are deferred; SMTC artwork
-(`Storage_Streams`) and re-adding the draft manifest's `longPathAware`/UTF-8
-`activeCodePage`/root `assemblyIdentity` settings via a single upstream-compatible manifest remain
-deferred/open items. The P1-acceptance PR updated `docs/WINDOWS.md` (P1 manual verification
+forwarding from shared `PlatformBridge` (`Storage_Streams` thumbnail support is implemented in
+`SmtcService`; shared `art_url` forwarding remains pending) and re-adding the draft manifest's
+`longPathAware`/UTF-8 `activeCodePage`/root `assemblyIdentity` settings via a single
+upstream-compatible manifest remain deferred/open items. The P1-acceptance PR updated `docs/WINDOWS.md` (P1 manual verification
 checklist and manifest open item) and added Windows-owned pure-logic acceptance tests under
 `crates/lumina-platform/tests/windows_*.rs`. This P2-acceptance PR extends `docs/WINDOWS.md`
 with the Windows P2 manual verification checklist/status, the CI-vs-device split, known P2
@@ -45,11 +46,12 @@ remains **UNVERIFIED**.
 This Windows follow-up PR (item 48) lands the Rudder-owned
 `crates/lumina-backend-mpv/src/renderer_windows.rs` WGL/OpenGL FBO + double-PBO renderer
 implementation (Chord wiring pending; Windows still uses the software renderer until wired), adds
-`SmtcState::artwork` with pure sanitization/change detection in `smtc_logic.rs` (shared
-`art_url` forwarding and `Storage_Streams` `SetThumbnail` remain pending Compass PR #131), and
-documents the GPUI 0.3.0 force-enabled `windows-manifest` limitation as a tracked open item. It
-does not modify shared crates, Cargo manifests/lockfile or workflows; Windows runtime behavior
-remains **UNVERIFIED**.
+SMTC artwork support through `SmtcService::update_with_media_type_and_artwork` with pure
+sanitization/change detection in `smtc_logic.rs` and `DisplayUpdater::SetThumbnail` via the
+`Storage_Streams` feature enabled by merged Compass PR #131 (shared `PlatformBridge::update`
+`art_url` forwarding remains pending), and documents the GPUI 0.3.0 force-enabled
+`windows-manifest` limitation as a tracked open item. It does not modify shared crates, Cargo
+manifests/lockfile or workflows; Windows runtime behavior remains **UNVERIFIED**.
 
 ## Merged work map
 
@@ -245,7 +247,7 @@ compiled on Linux via `#[path]` in integration tests (and recompiled/run on Wind
 | `tray` / `tray_logic` (#40, P3) | `TrayService::{start, update, is_watcher_active, shutdown}` on a dedicated hidden top-level window thread (created without `WS_VISIBLE`, never shown, and not an `HWND_MESSAGE` message-only window so Explorer broadcasts reach it) using `Shell_NotifyIconW`; menu actions Show/Hide, Play/Pause, Next, Previous and Quit map to `PlatformCommand`; localized tooltip/menu labels. Loads the app icon through `app_icon::AppIcon`, registers `RegisterWindowMessageW("TaskbarCreated")` and re-adds the icon with the latest/last state when the broadcast arrives (Explorer-restart recovery remains device-UNVERIFIED), and falls back to `NIM_ADD` when `NIM_MODIFY` fails. Pure message-dispatch/menu/icon logic tested by `tests/windows_tray_notify_logic.rs`. |
 | `notify` / `notify_logic` (#40, P3) | `DesktopNotifier::{start, start_with_commands, notify, shutdown}` presenting track changes as `Shell_NotifyIconW` balloons (`NIF_INFO`) anchored to a hidden top-level window (never shown, not message-only so broadcasts reach it); best-effort (never panics), localized fallback formatting and Win32 buffer truncation. Uses `app_icon::AppIcon`, registers `TaskbarCreated` to reset the hidden anchor when the broadcast arrives (Explorer-restart recovery remains device-UNVERIFIED), and handles balloon callback clicks (`NIN_BALLOONUSERCLICK` / legacy `WM_LBUTTONUP`) to send `PlatformCommand::Raise` when started with a command sender (`start_with_commands`). `PlatformBridge` still calls `start()` without a sender (shared request below), so click-to-raise is inactive in the app until wired. Balloons do not display artwork (`ARTWORK_PATH_SUPPORTED = false`); WinRT toasts are deferred pending Compass-owned `windows` crate features. Pure message-dispatch/formatting/click logic tested by `tests/windows_tray_notify_logic.rs`. |
 | `watcher` / `watcher_logic` (#35, P3) | `LibraryWatcher::{start, start_with_debounce, set_folders, shutdown}` using the `notify` crate recursive Windows watcher with a ~1.5 s debounce; emits `PlatformCommand::LibraryFolderChanged`. Resolves `MetadataExt::file_attributes` for event paths and their ancestors below the watched root and ignores `FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM` entries (in addition to dot-prefixed components); injectable via `record_event_changes_with_attributes`/`WatchPathInfo`. Pure logic covers debounce, case-insensitive Windows root containment (including UNC/verbatim paths), hidden attributes/paths and event normalization (`tests/windows_watcher_logic.rs`); a Windows-only unit test in `watcher.rs` covers hidden/system ancestor directories and watched-root exclusion. |
-| `smtc` / `smtc_logic` (#44, P3) | `SmtcService::{start(hwnd, sender), update, update_with_media_type, shutdown}` obtains controls via `CLSID_SystemMediaTransportControlsInterop::GetForWindow` on a COM STA, updates metadata/playback status/timeline/rate only on significant changes, maps hardware/UI buttons (Play, Pause, Stop, Next, Previous) to `PlatformCommand`, and reports non-fatal classified errors. Also forwards `PlaybackPositionChangeRequested` → `SetPositionMicros`, `PlaybackRateChangeRequested` → `SetRate` (clamped), `ShuffleEnabledChangeRequested` → `SetShuffle`, and `AutoRepeatModeChangeRequested` → `SetLoopStatus` best-effort; SMTC has no volume-change-request event. `update` defaults to `SmtcMediaType::Music`; `update_with_media_type` accepts `Video` (title + artist/album subtitle, always written/cleared when absent) once the shared contract forwards media kind. Pure logic tested by `tests/windows_smtc_logic.rs`. `SmtcState::artwork: Option<String>` (default `None`) is sanitized/normalized by `smtc_logic::sanitize_artwork_url` (trim, reject empty/control chars/unsupported schemes, normalize Windows drive/UNC/POSIX paths to percent-encoded `file://` URIs, accept `file://`/`http://`/`https://`) and included in metadata/significant change detection so artwork changes trigger a metadata update. Actual `DisplayUpdater::SetThumbnail` via `Storage_Streams` remains gated on Compass PR #131 (`windows` crate feature + shared `art_url` forwarding). |
+| `smtc` / `smtc_logic` (#44, P3) | `SmtcService::{start(hwnd, sender), update, update_with_media_type, update_with_media_type_and_artwork, shutdown}` obtains controls via `CLSID_SystemMediaTransportControlsInterop::GetForWindow` on a COM STA, updates metadata/playback status/timeline/rate/artwork only on significant changes, maps hardware/UI buttons (Play, Pause, Stop, Next, Previous) to `PlatformCommand`, and reports non-fatal classified errors. Also forwards `PlaybackPositionChangeRequested` → `SetPositionMicros`, `PlaybackRateChangeRequested` → `SetRate` (clamped), `ShuffleEnabledChangeRequested` → `SetShuffle`, and `AutoRepeatModeChangeRequested` → `SetLoopStatus` best-effort; SMTC has no volume-change-request event. `update` defaults to `SmtcMediaType::Music`; `update_with_media_type` accepts `Video` (title + artist/album subtitle, always written/cleared when absent) once the shared contract forwards media kind (forwarded by Compass PR #131). `update_with_media_type_and_artwork(state, media_type, artwork)` accepts an optional artwork path/URI; `smtc_logic::sanitize_artwork_url(Option<&str>)` trims, rejects empty/control chars/unsupported schemes/overlong values, normalizes Windows drive/UNC/POSIX paths to percent-encoded `file://` URIs and accepts `file://`/`http://`/`https://`, while `same_artwork` compares values in the cached update and metadata/significant change detection (`Some`/`None` or URI changes refresh metadata). `DisplayUpdater::SetThumbnail` (with `Storage_Streams` enabled by PR #131) applies artwork via `Windows::Foundation::Uri` + `RandomAccessStreamReference::CreateFromUri`, clears with `SetThumbnail(None)` when absent, and logs thumbnail failures non-fatally at debug level. Pure logic tested by `tests/windows_smtc_logic.rs`; shared `PlatformBridge::update` `art_url` forwarding (`update_with_media_type_and_artwork(&SmtcState {...}, media_type, art_url)`) remains a Compass follow-up. |
 
 ## Rollout status (Phase A/B/C)
 
@@ -388,8 +390,9 @@ are committed to the repository; ffmpeg and yt-dlp remain optional user-provisio
   notifications, idle inhibit via `SetThreadExecutionState`, power actions, always-on-top and
   library watching) are merged and wired behind `PlatformBridge`/`PlatformCommand`/
   `PlatformError`. Remaining gaps are runtime validation, SMTC artwork (Rudder-owned
-  `SmtcState::artwork` field/sanitization/change detection landed; shared `art_url` forwarding
-  and `Storage_Streams` `SetThumbnail` pending Compass PR #131), and optional Windows-native
+  `SmtcService::update_with_media_type_and_artwork` artwork parameter/sanitization/change
+  detection and `Storage_Streams` `SetThumbnail` support landed; shared `PlatformBridge::update`
+  `art_url` forwarding pending a Compass follow-up), and optional Windows-native
   audio-analysis/font/locale work.
 - **App wiring:** `lumina-app` attaches SMTC to the window, embeds Windows resources and uses
   the GUI subsystem for release builds (PR #22, #60). `packaging/windows/check-version-parity.sh`
@@ -434,8 +437,9 @@ this docs PR edits only that file.
   #41, #56); no new dependency is requested here. The P3 fixes reuse the existing
   `windows-sys` features (`Win32_UI_Shell::ExtractIconW`, `Win32_UI_WindowsAndMessaging::{LoadIconW,
   DestroyIcon, RegisterWindowMessageW}`, `Win32_System_LibraryLoader::GetModuleFileNameW`) and the
-  existing `windows` `Media` feature for SMTC change events; WinRT toast features and SMTC
-  `Storage_Streams` artwork remain Compass-owned `Cargo.toml` requests below.
+  existing `windows` `Media` feature for SMTC change events; Compass PR #131 has now enabled the
+  `Storage_Streams`, `UI_Notifications` and `Data_Xml_Dom` features in
+  `crates/lumina-platform/Cargo.toml`.
 
 ### Runtime payload
 
@@ -634,9 +638,11 @@ this docs PR edits only that file.
       dual primaries, and a sustained idle ping run with bounded resources.
 - [ ] SMTC/media keys: Windows Now Playing overlay, lock screen and hardware media keys; metadata,
       playback status, timeline and rate updates; button events map to play/pause/stop/next/
-      previous; COM/STA attach on the UI thread and clean shutdown. SMTC artwork forwarding and
-      `Storage_Streams` `SetThumbnail` remain deferred/unverified (Rudder `SmtcState::artwork`
-      sanitization/change detection landed; shared `art_url` forwarding/`Storage_Streams` pending).
+      previous; COM/STA attach on the UI thread and clean shutdown. SMTC artwork `Storage_Streams`
+      thumbnail application/clearing is implemented in Rudder `SmtcService`
+      (`update_with_media_type_and_artwork`), but shared `PlatformBridge::update` still does not
+      forward `art_url`, so app-level artwork remains pending/unverified until that Compass call
+      lands.
 - [ ] Tray and notifications: tray icon/menu/actions/tooltip/localized labels, Explorer restart
       re-add, `is_watcher_active`; track-change balloon notifications render via the hidden
       anchor icon with expected truncation and no artwork.
@@ -961,19 +967,20 @@ executes it on a real Windows 10/11 x64 host/device and records the evidence.
   (`winver`/`systeminfo`), session type (local console or RDP), x64 host, test commit SHA,
   artifact SHA-256, exact steps and observed result for every run.
 - **Known P2 limitations and deferred items (record honestly, not as regressions):**
-  - **SMTC artwork (`Storage_Streams` / shared `art_url` forwarding) remains deferred.**
-    `SmtcState` now carries `artwork: Option<String>` (Default `None`), sanitized/normalized via
-    `smtc_logic::sanitize_artwork_url` and compared as part of metadata/significant change
-    detection (pure tests in `windows_smtc_logic.rs`), but shared `PlatformBridge::update` still
-    discards `art_url` in the Windows arm (`let _ = (playlist, art_url);`, Compass PR #131 open
-    at the time of writing) and `crates/lumina-platform/Cargo.toml` still lacks the
-    `Storage_Streams` feature on `windows 0.61`, so `DisplayUpdater::SetThumbnail` is not called
-    yet; Now Playing shows sanitized metadata and a timeline only, with no artwork/thumbnail or
-    app media id. `SmtcService::update` defaults to `Music` because the shared
-    `PlatformBridge::update`/`SmtcState` contract lacks a media-kind field;
-    `update_with_media_type(SmtcMediaType::Video)` is implemented and tested but the shared
-    Windows arm still does not forward video/audio kind or `art_url` (request below). Verify
-    missing artwork as the expected deferred behavior.
+  - **SMTC artwork `Storage_Streams` support landed; shared `art_url` forwarding still pending.**
+    Compass PR #131 (merged `c313e85`) enabled `Storage_Streams`/`UI_Notifications`/
+    `Data_Xml_Dom` and forwards video/audio media kind (`update_with_media_type`), but the shared
+    Windows arm still has `let _ = (playlist, art_url);` and passes no artwork. Rudder-owned
+    `SmtcService::update_with_media_type_and_artwork(state, media_type, artwork)` now sanitizes
+    artwork via `smtc_logic::sanitize_artwork_url(Option<&str>)`, stores it in the cached update,
+    compares it with `same_artwork` so artwork changes/clears trigger a metadata refresh, and
+    calls `DisplayUpdater::SetThumbnail` via `Windows::Foundation::Uri` +
+    `Windows::Storage::Streams::RandomAccessStreamReference::CreateFromUri` (clearing with
+    `SetThumbnail(None)` when absent; thumbnail WinRT errors are non-fatal/debug-logged). Until
+    Compass removes `let _ = art_url;` and calls
+    `smtc.update_with_media_type_and_artwork(&SmtcState {...}, media_type, art_url)`, the app
+    still pushes no artwork and Now Playing shows sanitized metadata/timeline only; verify missing
+    artwork as expected until that follow-up lands, then record device behavior.
   - **"Follow System" language uses POSIX environment variables only.**
     `Language::resolve_locale` checks `LC_ALL`, `LC_MESSAGES` and `LANG`; standard Windows
     PowerShell/Explorer launches normally do not set these, so `Follow System` is expected to
@@ -1380,9 +1387,10 @@ logs, screenshots/short recording and pass criteria), prepare:
      reset to zero while metadata/status still update; test a metadata-less local file and stale
      tag clearing on track switch/stop. Confirm control chars/whitespace/non-ASCII/emoji are
      sanitized as documented. Confirm cover art/thumbnail behavior honestly: Rudder
-     `SmtcState::artwork` sanitization/change detection has landed, but shared `art_url`
-     forwarding and `Storage_Streams` `SetThumbnail` remain pending Compass PR #131, so artwork
-     is expected absent unless both have landed; note any missing art as expected/deferred.
+     `SmtcService::update_with_media_type_and_artwork` sanitization/change detection and
+     `Storage_Streams` `SetThumbnail`/clear support have landed, but shared `PlatformBridge`
+     `art_url` forwarding remains pending a Compass follow-up, so artwork is expected absent
+     unless that forwarding has landed; note any missing art as expected/deferred.
   4. Lifecycle/background: pause and stop notifications; close the app while playing and confirm
      the media session clears metadata/disables controls and exits without COM/STA hang or
      orphaned process; restart and confirm SMTC attaches on the first window and works again.
@@ -1397,15 +1405,16 @@ logs, screenshots/short recording and pass criteria), prepare:
   seek/track/rate/stop; overlay/hardware controls map to Play/Pause/Stop/Next/Previous (plus
   best-effort position/rate/shuffle/auto-repeat requests where exposed) and unsupported buttons are
   ignored; sanitization/fallback/unknown-duration behavior is correct;
-  artwork is honestly absent/deferred unless shared forwarding and `Storage_Streams` have
-  landed, shutdown clears/disables controls and releases COM
-  cleanly; failures are non-fatal and classified. No crash, hang, stale metadata, duplicate
-  session or orphaned process.
+  artwork is honestly absent/deferred unless shared `art_url` forwarding has landed (and no
+  stale thumbnail remains after clearing artwork when it has), shutdown clears/disables
+  controls and releases COM cleanly; failures are non-fatal and classified. No crash, hang,
+  stale metadata, duplicate session or orphaned process.
 - **Evidence/notes capture:** Windows build/session, screenshots or short recordings of the
   media overlay/lock screen for audio/video/stream states, exact fixture metadata, key/button
   action log, observed latency/stale-field notes, debug log lines for SMTC updates/failures and
-  shutdown, plus explicit note whether shared `art_url`/`Storage_Streams` thumbnail support is
-  present and that artwork remains deferred/unverified when absent.
+  shutdown, plus explicit note whether shared `art_url` forwarding is present and that artwork
+  remains deferred/unverified when absent (and whether thumbnail updates/stale-image clearing
+  work when present).
 
 ### P2 shared-layer requests and remaining non-local test gaps (not edited by this PR)
 
@@ -1420,19 +1429,18 @@ Chord, Prism, Beacon) with current file/line references are in the P3 checklist 
   `Win32_Globalization`) mapping `zh*` to `Language::ZhCn` and other locales to `En`, while keeping
   explicit/env overrides testable; add pure unit tests. Until then, P2 theme/i18n device checks
   must record that `Follow System` likely resolves to English on standard Windows launches.
-- **SMTC artwork `Storage_Streams` wiring (`crates/lumina-platform/src/lib.rs` shared Windows arm
-  + `Cargo.toml`):** Rudder-owned `SmtcState` now carries `pub artwork: Option<String>`,
-  sanitized/normalized and included in metadata/significant comparison with pure tests in
-  `tests/windows_smtc_logic.rs`. Compass PR #131 (open at the time of writing) forwards `art_url`
-  into the Windows SMTC path but still leaves `let _ = art_url;` and constructs `SmtcState`
-  without the new field; it needs the one-line add `artwork: art_url.map(str::to_string)` in the
-  Windows arm `SmtcState` literal. `crates/lumina-platform/Cargo.toml` still does not enable the
-  `windows 0.61` `Storage_Streams` feature, so `SetThumbnail` cannot be compiled yet. Once PR #131
-  (or a follow-up) enables `Storage_Streams` (plus `UI_Notifications`/`Data_Xml_Dom` for future
-  toasts), implement `DisplayUpdater::SetThumbnail` via `Windows::Foundation::Uri` +
-  `Windows::Storage::Streams::RandomAccessStreamReference::CreateFromUri` in Rudder-owned
-  `smtc.rs` (apply when `Some`, clear when `None`, WinRT errors non-fatal/logged). Artwork remains
-  deferred until that shared change lands.
+- **SMTC artwork forwarding (`crates/lumina-platform/src/lib.rs` shared Windows arm; Rudder
+  `Storage_Streams` side landed):** Compass PR #131 (merged `c313e85`) enables the Windows
+  `Storage_Streams`/`UI_Notifications`/`Data_Xml_Dom` crate features and media-kind forwarding,
+  but the Windows arm still has `let _ = (playlist, art_url);` and calls
+  `smtc.update_with_media_type(...)`. Requested Compass follow-up: drop `art_url` from the
+  discard tuple and call
+  `smtc.update_with_media_type_and_artwork(&windows::smtc::SmtcState {...}, media_type, art_url)`
+  (no `SmtcState` field change required). Rudder-owned `SmtcService`,
+  `smtc_logic::sanitize_artwork_url(Option<&str>)`/`same_artwork`, cached artwork comparison and
+  `DisplayUpdater::SetThumbnail`/`SetThumbnail(None)` clear via `Storage_Streams` are implemented
+  and tested (`tests/windows_smtc_logic.rs`). App-level artwork remains pending until that shared
+  call lands.
 - **Windows subtitle font fallback (`lumina-backend-mpv` shared backend):** `detect_subtitle_font`
   returns the trimmed preferred font unchanged on non-Linux targets. Request Windows font
   enumeration/fallback (DirectWrite/GDI or a portable font database) for missing/CJK preferred
@@ -1509,12 +1517,12 @@ artifact SHA-256, exact fixtures/steps, observed result, screenshots/logs).
     still advertised as desktop-full. Treat the visualizer as non-functional on Windows until the
     Windows analysis branch and shared capability gating land.
 - **Other known P3 limitations/deferred items:**
-  - SMTC artwork (`Storage_Streams` / shared `art_url` forwarding) remains deferred: Rudder
-    `SmtcState::artwork` sanitization/change detection is landed and tested, but shared
-    `PlatformBridge::update` forwarding and the `Storage_Streams` `SetThumbnail` call are pending
-    Compass PR #131; SMTC media type defaults to `Music` until
-    the shared `PlatformBridge::update`/`SmtcState` contract forwards media kind (`Video` path is
-    implemented in `SmtcService::update_with_media_type`); SMTC has no volume-change-request event;
+  - SMTC artwork support (`SmtcService::update_with_media_type_and_artwork`,
+    `smtc_logic::sanitize_artwork_url`/`same_artwork`, cached artwork comparison and
+    `Storage_Streams` `SetThumbnail`/clear) is implemented and tested, but shared
+    `PlatformBridge::update` still discards `art_url` (`let _ = (playlist, art_url);`) so the app
+    does not yet forward cover art; Compass follow-up requested below. Media kind is forwarded
+    by merged PR #131 (`update_with_media_type`); SMTC has no volume-change-request event;
     position/rate/shuffle/auto-repeat handlers are best-effort and device-unverified.
   - Notifications remain legacy `NIF_INFO` balloons (no WinRT toasts/artwork); balloon
     click-to-raise needs the shared `PlatformBridge` call to `DesktopNotifier::start_with_commands`
@@ -1780,18 +1788,16 @@ this branch (shared files unchanged from `main`).
    system/reparse entries, decide/document tolerant skipping of inaccessible system directories
    (or explicit non-fatal error policy) and add tests; watcher-side hidden/system filtering is
    fixed in this PR (`windows/watcher_logic.rs`), scan-side is still open.
-3. **PlatformBridge artwork/media-kind/toast wiring + crate features** —
-   `crates/lumina-platform/src/lib.rs:593–633`: Windows `update` still has `let _ =
-   (playlist, art_url);` at line 604 and builds `SmtcState` without a media kind at lines 624–632.
-   Forward `art_url` (local artwork path/URL) into SMTC (e.g. a new field/helper on
-   `SmtcState`/`SmtcService::update` or `update_with_media_type`) and forward media kind so
-   video uses `SmtcMediaType::Video`; also change `windows::notify::DesktopNotifier::start()` at
-   line 421 to `start_with_commands(sender.clone())` so balloon click-to-raise sends
-   `PlatformCommand::Raise`. Add `windows` crate features in
-   `crates/lumina-platform/Cargo.toml:44–49`: `Storage_Streams` for SMTC
-   `RandomAccessStreamReference` artwork, and WinRT toast features `UI_Notifications` +
-   `Data_Xml_Dom` (and any required dependencies resolved by Cargo) for future toast
-   notifications; Rudder-owned `smtc.rs`/`notify.rs` will consume them.
+3. **PlatformBridge artwork/toast wiring (partially merged in PR #131)** —
+   `crates/lumina-platform/Cargo.toml` now enables `Storage_Streams`, `UI_Notifications` and
+   `Data_Xml_Dom`, and `crates/lumina-platform/src/lib.rs` forwards media kind with
+   `update_with_media_type`; however the Windows arm still has `let _ = (playlist, art_url);`
+   (Compass PR #131 left `art_url` unused). Forward `art_url` by calling
+   `smtc.update_with_media_type_and_artwork(&windows::smtc::SmtcState {...}, media_type, art_url)`
+   (no `SmtcState` field change required; Rudder-owned `SmtcService`/`smtc_logic`/`Storage_Streams`
+   thumbnail support already landed). Also change `windows::notify::DesktopNotifier::start()` to
+   `start_with_commands(sender.clone())` so balloon click-to-raise sends `PlatformCommand::Raise`
+   (toast WinRT features are now enabled for future consumer wiring).
 4. **Windows CRT numeric locale** — `crates/lumina-app/src/main.rs:74–84`: the non-Unix
    `configure_numeric_locale()` is an empty no-op. Implement Windows CRT `setlocale(LC_NUMERIC,
    "C")` (or `_configthreadlocale` + `setlocale`) before libmpv initialization and verify init
@@ -1922,7 +1928,7 @@ follow-ups until their owning modules land changes.
 - **Windows P2/P3 shared-layer requests (Helm → Compass/Chord/Prism/Beacon):** the exact
   file/line requests are listed in the P3 checklist's "P3 shared-layer requests" section above:
   Compass (Windows locale, library scan hidden/system + tolerant `read_dir`, `PlatformBridge`
-  artwork/media-kind/notifier-sender wiring + `Storage_Streams`/toast crate features, numeric CRT
+  `art_url` forwarding/notifier-sender wiring, numeric CRT
   locale, Windows ACL hardening, single-manifest settings, capability subset contract), Chord
   (Windows font fallback, Windows PCM analysis branch, `renderer_windows.rs` hook, `D3d11va`
   contract, `MpvBackend::capabilities()` SW gating), Prism (Windows tray true hide/restore +
@@ -1957,14 +1963,15 @@ follow-ups until their owning modules land changes.
   skeleton sharing the staged payload. Install/repair/upgrade/uninstall and enterprise/winget
   integration remain unvalidated; NSIS + portable zip remain the primary pilot formats (rationale
   in [`packaging/windows/README.md`](../packaging/windows/README.md)).
-- **SMTC artwork:** deferred (`Storage_Streams` not implemented; shared `art_url` forwarding
-  pending Compass PR #131); Now Playing shows metadata and timeline only. Rudder-owned
-  `SmtcState::artwork` sanitization/change detection is landed and tested, and `SmtcState` now
-  has the `artwork` field; remaining work is shared `PlatformBridge::update` forwarding
-  (`artwork: art_url.map(str::to_string)`) plus the `Storage_Streams` `windows` crate feature
-  and `SetThumbnail` in Rudder-owned `smtc.rs` described in the P2/P3 shared-layer requests
-  above; the P3 PR already implements `SmtcService::update_with_media_type` and the
-  seek/rate/shuffle/auto-repeat handlers.
+- **SMTC artwork:** Rudder-owned `SmtcService::update_with_media_type_and_artwork`,
+  `smtc_logic::sanitize_artwork_url(Option<&str>)`/`same_artwork`, cached artwork comparison and
+  `Storage_Streams` `DisplayUpdater::SetThumbnail`/clear support are implemented and tested;
+  Now Playing still shows metadata and timeline only in the app until Compass forwards `art_url`
+  in shared `PlatformBridge::update` (`update_with_media_type_and_artwork(&SmtcState {...},
+  media_type, art_url)`; PR #131 merged the `Storage_Streams`/`UI_Notifications`/
+  `Data_Xml_Dom` features and media-kind forwarding but left `art_url` discarded). The P3 PR
+  also implements `SmtcService::update_with_media_type` and the seek/rate/shuffle/auto-repeat
+  handlers.
 - **Shared-layer additions for Windows:** Chord wiring for the landed
   `renderer_windows.rs` (module declaration, `Renderer` enum/`create_renderer` Windows arm,
   GPU `RendererKind::WglPbo`) and `D3d11va` capability; Windows audio-analysis/visualizer branch (currently Unix FIFO-only);
@@ -1972,7 +1979,8 @@ follow-ups until their owning modules land changes.
   detection for `Language::System` (currently POSIX env vars only); subtitle font
   detection/fallback (`detect_subtitle_font` returns the preferred font on non-Linux); SW-renderer
   capability gating (`MpvBackend::capabilities()` omitting Visualizer/GlslShaders/ToneMapping/
-  Deband/Interpolation); Windows libmpv toast/WinRT features and `Storage_Streams`; Windows
+  Deband/Interpolation); Windows libmpv toast consumer wiring (WinRT `UI_Notifications`/
+  `Data_Xml_Dom` and `Storage_Streams` features enabled by PR #131); Windows
   config/yt-dlp ACL hardening; optional Windows version-parity extension in
   `.github/scripts/check-release-versions.sh`.
 
@@ -1991,5 +1999,5 @@ trigger paths (the temporary PR validation trigger has been removed). Record OS 
 commit and fix any defects found. After validation, request approval for the manifest settings
 follow-up (`longPathAware`/UTF-8 `activeCodePage`/root `assemblyIdentity` via a single upstream-
 compatible manifest), Authenticode signing, GitHub Release publication, store/winget distribution
-and the remaining follow-ups (SMTC artwork/`Storage_Streams`, audio visualizer/locale/font
+and the remaining follow-ups (SMTC artwork forwarding (`art_url`), audio visualizer/locale/font
 handling, and Chord wiring for the landed `renderer_windows.rs` plus GPU `RendererKind::WglPbo`).
