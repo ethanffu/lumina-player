@@ -80,8 +80,8 @@ Linux-owned tests added or strengthened for P1:
     cursor.
 
 Existing shared tests that cover the same P1 items (read-only references; owners Compass for
-core/platform/app/root manifests, Prism for shared UI, Chord for the shared playback engine and
-Beacon for shared CI/docs unless noted):
+core/platform/app/root manifests, Prism for shared UI, Chord for the shared playback engine,
+Anchor for Linux platform/EGL/headless-playback tests and Beacon for shared CI/docs unless noted):
 
 - Item 1 (open file/URL):
   - `crates/lumina-platform/src/lib.rs`: `source_from_arg_handles_paths_and_uris`,

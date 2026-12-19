@@ -98,7 +98,7 @@ owner-approved mobile exemptions in `docs/PARITY.md` may be marked unsupported.
     applies live `UpdateSubtitleStyle` while the cue is active, pauses and verifies no backend
     errors or subtitle-property warnings. Skips cleanly when `ffmpeg` with `libx264` is missing.
 
-#### Existing shared tests referenced by P2 item (read-only; owners Compass for core/platform/app/root manifests, Prism for shared UI, Chord for the shared playback engine and Beacon for shared CI/docs as applicable)
+#### Existing shared tests referenced by P2 item (read-only; owners Compass for core/platform/app/root manifests, Prism for shared UI, Chord for the shared playback engine, Anchor for Linux platform/EGL/headless-playback tests and Beacon for shared CI/docs as applicable)
 
 Linux-owned platform tests:
 

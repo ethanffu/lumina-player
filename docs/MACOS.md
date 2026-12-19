@@ -550,10 +550,13 @@ below describe the merged implementation and the remaining planned pieces.
 
 ### libmpv and hardware decoding
 
-- libmpv is the playback backend on macOS as on Linux. The shipping baseline is
-  the existing cross-platform software renderer (`MPV_RENDER_API_TYPE_SW`
-  with BGRA8 `VideoFrame`/`FrameExchange`), selected automatically by
-  `engine/mod.rs` on macOS. `HwDecMode::AutoSafe` passes libmpv
+- libmpv is the playback backend on macOS as on Linux. The cross-platform
+  software renderer (`MPV_RENDER_API_TYPE_SW` with BGRA8
+  `VideoFrame`/`FrameExchange`) remains the shipping fallback; since PR #139
+  the macOS engine tries the landed `MacRenderer` (Metal/IOSurface EDR) by
+  default and falls back to `SwRenderer` when `LUMINA_RENDERER=sw`/
+  `force_software_renderer` is set or setup fails (real-Mac GPU/Metal/EDR
+  runtime remains **UNVERIFIED**). `HwDecMode::AutoSafe` passes libmpv
   `hwdec=auto-safe`; `HwDecMode::VideoToolbox` maps to libmpv
   `videotoolbox-copy` (copy-back is required for the SW renderer to read
   frames) and `HwDecMode::Off` maps to `no`. `MpvBackend` reports static
@@ -1387,7 +1390,7 @@ record any network-dependent OpenSubtitles results honestly.
 | 1 | Play tagged local audio with embedded artwork and a video; open macOS Control Center/Now Playing; inspect title/artist/album/artwork, elapsed/rate and state while playing, pausing, seeking, changing speed and switching tracks. | Control Center shows the normalized snapshot title/artist/album, duration, elapsed/rate updates (on state/rate/seek changes and ~1s periodic refresh), artwork from cached local art (regular <=32 MiB; decode/size failures log and publish metadata without artwork), and playback state Playing/Paused/Unknown/Stopped; track change updates metadata. | Control Center/Now Playing screenshots, logs, config/track notes. |
 | 2 | Exercise hardware/media keys and Control Center commands for play, pause, toggle, next, previous, skip forward/backward 10/30s and position scrub; test with queue items and CUE track ranges, and change track then send a delayed position command. | Each command maps through `MPRemoteCommandCenter` to the matching `PlatformCommand` and updates app/backend exactly once (no double-fire); skip +/-10/30s; position scrub seeks track-relative, using the shared track id so a stale-track command is ignored after switching; play/pause indicators stay consistent. | Recording/notes, logs, screenshots. |
 | 3 | Stop playback, reach EOF/idle, quit cleanly and force-quit; observe Control Center/Now Playing through each; check `pmset -g assertions` during play/pause/stop/quit; relaunch and test media keys again. | Stop/idle/shutdown clears `nowPlayingInfo` and sets playback state Stopped; handlers unregister on shutdown/Drop with no stale Now Playing, leaks or double-fire after relaunch; idle assertion is held while playing a loaded source and released on pause/stop/EOF/idle/shutdown (`pmset -g assertions`); relaunch re-registers commands. | Control Center screenshots, `pmset -g assertions`, logs, process notes. |
-| 4 | Exercise notifications/menu bar: enable `desktop_notifications` and change tracks, check the menu bar status item, play media whose cached art is missing/large/corrupt, and observe main-thread/console warnings. | Tiller notification/menu bar modules are implemented (runtime UNVERIFIED); if shared `notify_track_change`/`update` wiring is present, track changes should deliver a local notification and clicking it should raise the window, and the status item should appear with localized labels; artwork failures log and still publish metadata without artwork; record any crash/leak/thread warning as a defect. | Logs, screenshots, Console excerpts. |
+| 4 | Exercise notifications/menu bar: enable `desktop_notifications` and change tracks, check the menu bar status item, play media whose cached art is missing/large/corrupt, and observe main-thread/console warnings. | Tiller notification/menu bar modules are implemented and shared `notify_track_change`/`update` wiring landed in PR #126 (runtime UNVERIFIED); track changes should deliver a local notification and clicking it should raise the window, and the status item should appear with localized labels; artwork failures log and still publish metadata without artwork; record any crash/leak/thread warning as a defect. | Logs, screenshots, Console excerpts. |
 
 ### P2 acceptance evidence log (fill on a real Mac)
 
@@ -1451,11 +1454,13 @@ CI, but every interactive/hardware macOS runtime result below remains pending.
 ### M1 — hardware decode and renderer runtime (owner Mac; UNVERIFIED)
 
 - [ ] Build and launch the macOS app (GUI) with Item 60 dispatch wiring on
-  `main`; confirm the renderer baseline remains Software (`SW`) with correct
-  video frames/playback under both `LUMINA_RENDERER=sw` and the default launch
-  (no env override). Record the renderer shown in Media Info and the `I`
-  diagnostics overlay. (Headless SW playback is exercised by the macOS CI job,
-  but interactive GUI/launch behavior is not.)
+  `main`; confirm that the default launch (no env override) selects the wired
+  `MacRenderer`/Metal path when setup succeeds and falls back to Software (`SW`)
+  on setup failure, while `LUMINA_RENDERER=sw` forces Software, with correct
+  video frames/playback on both paths. Record the renderer shown in Media Info
+  and the `I` diagnostics overlay. Both paths remain runtime **UNVERIFIED** on
+  real Mac hardware; headless SW playback is exercised by the macOS CI job,
+  but interactive GUI/launch behavior is not.
 - [ ] Verify libmpv `hwdec-current` is reported in the UI Media Info dialog
   (`Ctrl+I`) and that the title-bar badge reflects the actual decode state, not
   only the requested mode.
