@@ -2,9 +2,11 @@
 
 use gpui::{AnyElement, IntoElement, ParentElement, Styled, div, hsla, px, rgb};
 use lumina_core::{
-    MediaSource, PlaybackStatus, PlayerSnapshot, SleepTimerAction, SleepTimerMode, format_duration,
+    BackendFeature, MediaSource, PlaybackStatus, PlayerSnapshot, SleepTimerAction, SleepTimerMode,
+    format_duration,
 };
 
+use crate::capabilities;
 use crate::i18n::{self, Key, Locale};
 use crate::theme::UiPalette;
 
@@ -55,6 +57,59 @@ fn format_fps(fps: f64, locale: Locale) -> String {
     } else {
         "—".to_string()
     }
+}
+
+/// Video processing rows shown by the diagnostics overlay, gated to the
+/// active backend's capabilities.
+pub(crate) fn stats_processing_rows(
+    snapshot: &PlayerSnapshot,
+    locale: Locale,
+) -> Vec<(String, String)> {
+    let t = |key: Key| i18n::translate(locale, key).to_string();
+    let supported = |feature: BackendFeature| {
+        capabilities::supports_feature_with_parity(&snapshot.capabilities, None, feature)
+    };
+    let mut rows = Vec::new();
+    if supported(BackendFeature::Deinterlace) {
+        rows.push((
+            t(Key::StatsDeinterlace),
+            i18n::deinterlace_label(locale, snapshot.deinterlace).to_string(),
+        ));
+    }
+    if supported(BackendFeature::ToneMapping) {
+        rows.push((
+            t(Key::StatsToneMapping),
+            i18n::tone_mapping_label(locale, snapshot.tone_mapping).to_string(),
+        ));
+    }
+    if supported(BackendFeature::Deband) {
+        rows.push((
+            t(Key::StatsDeband),
+            t(if snapshot.deband { Key::On } else { Key::Off }),
+        ));
+    }
+    if supported(BackendFeature::Interpolation) {
+        rows.push((
+            t(Key::StatsInterpolation),
+            t(if snapshot.interpolation {
+                Key::On
+            } else {
+                Key::Off
+            }),
+        ));
+    }
+    if supported(BackendFeature::GlslShaders) {
+        let shaders = if snapshot.active_shaders.is_empty() {
+            t(Key::Off)
+        } else {
+            locale.fmt(
+                Key::ShadersActiveCount,
+                &[&snapshot.active_shaders.len().to_string()],
+            )
+        };
+        rows.push((t(Key::StatsGlslShaders), shaders));
+    }
+    rows
 }
 
 /// Render the diagnostics card (top-left, monospace, translucent dark).
@@ -225,37 +280,11 @@ pub fn render_stats_overlay(
             video_value(&stats.pixel_format),
         ))
         .child(line(t(Key::StatsColorHdr), color_hdr))
-        .child(line(
-            t(Key::StatsDeinterlace),
-            i18n::deinterlace_label(locale, snapshot.deinterlace),
-        ))
-        .child(line(
-            t(Key::StatsToneMapping),
-            i18n::tone_mapping_label(locale, snapshot.tone_mapping),
-        ))
-        .child(line(
-            t(Key::StatsDeband),
-            t(if snapshot.deband { Key::On } else { Key::Off }),
-        ))
-        .child(line(
-            t(Key::StatsInterpolation),
-            t(if snapshot.interpolation {
-                Key::On
-            } else {
-                Key::Off
-            }),
-        ))
-        .child(line(
-            t(Key::StatsGlslShaders),
-            if snapshot.active_shaders.is_empty() {
-                t(Key::Off).to_string()
-            } else {
-                locale.fmt(
-                    Key::ShadersActiveCount,
-                    &[&snapshot.active_shaders.len().to_string()],
-                )
-            },
-        ))
+        .children(
+            stats_processing_rows(snapshot, locale)
+                .into_iter()
+                .map(|(label, value)| line(&label, value)),
+        )
         .child(line(t(Key::StatsHwRequested), requested))
         .child(line(t(Key::StatsHwActive), current))
         .child(line(t(Key::StatsRenderFps), format_fps(stats.fps, locale)))
@@ -318,6 +347,31 @@ pub fn render_stats_overlay(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn processing_rows_follow_backend_capabilities() {
+        let desktop = PlayerSnapshot::default();
+        assert_eq!(stats_processing_rows(&desktop, Locale::En).len(), 5);
+
+        let mut sw = PlayerSnapshot::default();
+        sw.capabilities.features.retain(|feature| {
+            !matches!(
+                feature,
+                BackendFeature::ToneMapping
+                    | BackendFeature::Deband
+                    | BackendFeature::Interpolation
+                    | BackendFeature::GlslShaders
+            )
+        });
+        let rows = stats_processing_rows(&sw, Locale::En);
+        assert_eq!(rows.len(), 1, "only deinterlace should remain: {rows:?}");
+        assert_eq!(rows[0].0, "Deinterlace");
+        let labels: Vec<&str> = rows.iter().map(|(label, _)| label.as_str()).collect();
+        assert!(!labels.contains(&"Tone mapping"));
+        assert!(!labels.contains(&"Debanding"));
+        assert!(!labels.contains(&"Interpolation"));
+        assert!(!labels.contains(&"GLSL shaders"));
+    }
 
     #[test]
     fn muted_or_zero_volume_displays_muted_label() {

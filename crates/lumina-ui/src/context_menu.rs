@@ -174,7 +174,9 @@ pub(crate) fn render_context_menu(
     let palette = theme::palette(cx, &view.controller.config().appearance);
     let locale = view.locale;
     let t = |key: Key| i18n::translate(locale, key);
-    let supports = |feature: BackendFeature| snapshot.capabilities.supports(feature);
+    let supports = |feature: BackendFeature| {
+        capabilities::supports_feature_with_parity(&snapshot.capabilities, None, feature)
+    };
 
     let mut rows: Vec<AnyElement> = Vec::new();
 

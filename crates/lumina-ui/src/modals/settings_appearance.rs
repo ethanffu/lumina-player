@@ -10,8 +10,11 @@ pub(crate) fn render_appearance_tab(
     playback_capabilities: &PlaybackCapabilities,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
-    let visualizer_supported =
-        capabilities::supports_feature(playback_capabilities, BackendFeature::Visualizer);
+    let visualizer_supported = capabilities::supports_feature_with_parity(
+        playback_capabilities,
+        None,
+        BackendFeature::Visualizer,
+    );
     let language_chips = [
         (Language::System, Key::SettingsLanguageSystem),
         (Language::En, Key::SettingsLanguageEn),
@@ -291,7 +294,10 @@ pub(crate) fn render_appearance_tab(
             )
         })
         .when(!visualizer_supported, |el| {
-            el.child(capability_hint(locale, Key::CapabilityBackendUnsupported))
+            el.child(capability_hint(
+                locale,
+                capabilities::degrade_key_for_feature(BackendFeature::Visualizer),
+            ))
         })
         .child(
             div()

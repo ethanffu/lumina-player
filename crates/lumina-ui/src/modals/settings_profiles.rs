@@ -565,26 +565,34 @@ pub(crate) fn render_profile_editor_panel(
     playback_capabilities: &PlaybackCapabilities,
     cx: &mut Context<PlayerView>,
 ) -> AnyElement {
-    let deinterlace_supported =
-        capabilities::supports_feature(playback_capabilities, BackendFeature::Deinterlace);
-    let tone_mapping_supported =
-        capabilities::supports_feature(playback_capabilities, BackendFeature::ToneMapping);
-    let deband_supported =
-        capabilities::supports_feature(playback_capabilities, BackendFeature::Deband);
-    let interpolation_supported =
-        capabilities::supports_feature(playback_capabilities, BackendFeature::Interpolation);
-    let shaders_supported =
-        capabilities::supports_feature(playback_capabilities, BackendFeature::GlslShaders);
-    let normalization_supported =
-        capabilities::supports_feature(playback_capabilities, BackendFeature::AudioNormalization);
-    let equalizer_supported =
-        capabilities::supports_feature(playback_capabilities, BackendFeature::AudioEqualizer);
-    let chapters_supported =
-        capabilities::supports_feature(playback_capabilities, BackendFeature::Chapters);
-    let subtitle_style_supported =
-        capabilities::supports_feature(playback_capabilities, BackendFeature::SubtitleStyle);
-    let preferred_languages_supported =
-        capabilities::supports_feature(playback_capabilities, BackendFeature::PreferredLanguages);
+    let supported = |feature: BackendFeature| {
+        capabilities::supports_feature_with_parity(playback_capabilities, None, feature)
+    };
+    let deinterlace_supported = supported(BackendFeature::Deinterlace);
+    let tone_mapping_supported = supported(BackendFeature::ToneMapping);
+    let deband_supported = supported(BackendFeature::Deband);
+    let interpolation_supported = supported(BackendFeature::Interpolation);
+    let shaders_supported = supported(BackendFeature::GlslShaders);
+    let normalization_supported = supported(BackendFeature::AudioNormalization);
+    let equalizer_supported = supported(BackendFeature::AudioEqualizer);
+    let chapters_supported = supported(BackendFeature::Chapters);
+    let subtitle_style_supported = supported(BackendFeature::SubtitleStyle);
+    let preferred_languages_supported = supported(BackendFeature::PreferredLanguages);
+    let profile_override_notices = capabilities::degrade_keys_for_missing_features(
+        playback_capabilities,
+        &[
+            BackendFeature::Deinterlace,
+            BackendFeature::ToneMapping,
+            BackendFeature::Deband,
+            BackendFeature::Interpolation,
+            BackendFeature::GlslShaders,
+            BackendFeature::AudioNormalization,
+            BackendFeature::AudioEqualizer,
+            BackendFeature::Chapters,
+            BackendFeature::SubtitleStyle,
+            BackendFeature::PreferredLanguages,
+        ],
+    );
     let kind_choices = [
         (None, Key::ProfileMediaAny),
         (Some(MediaKind::Video), Key::Video),
@@ -868,6 +876,15 @@ pub(crate) fn render_profile_editor_panel(
                 .text_color(TEXT_MUTED)
                 .child(i18n::translate(locale, Key::ProfileOverridesHint)),
         )
+        .when(!profile_override_notices.is_empty(), |panel| {
+            panel.child(
+                div().flex().flex_col().gap(px(4.)).children(
+                    profile_override_notices
+                        .iter()
+                        .map(|key| capability_hint(locale, *key)),
+                ),
+            )
+        })
         .child(override_option_row(
             "profile-editor-hwdec",
             i18n::translate(locale, Key::InfoHwDec).to_string(),

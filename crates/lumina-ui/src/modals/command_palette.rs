@@ -203,9 +203,7 @@ pub(crate) fn build_command_palette_entries(
     let action_category = PaletteCategory::Action;
     let action_subtitle = action_category.label(locale).to_string();
     for (action, fallback_label) in ACTION_LABELS {
-        if let Some(feature) = capabilities::required_feature_for_action(action)
-            && !snapshot.capabilities.supports(feature)
-        {
+        if !capabilities::supports_action(&snapshot.capabilities, None, action) {
             continue;
         }
         let title = shortcut_label(locale, action)
@@ -251,7 +249,11 @@ pub(crate) fn build_command_palette_entries(
 
     let shader_category = PaletteCategory::ShaderPreset;
     let shader_subtitle = shader_category.label(locale).to_string();
-    if snapshot.capabilities.supports(BackendFeature::GlslShaders) {
+    if capabilities::supports_feature_with_parity(
+        &snapshot.capabilities,
+        None,
+        BackendFeature::GlslShaders,
+    ) {
         for preset in &config.video.shader_presets {
             entries.push(CommandPaletteEntry {
                 category: shader_category,
@@ -908,6 +910,7 @@ impl PlayerView {
             }
             PaletteAction::ShaderPreset(name) => {
                 if !self.supports_feature(BackendFeature::GlslShaders) {
+                    self.show_feature_unavailable(BackendFeature::GlslShaders, cx);
                     return;
                 }
                 let events = self.controller.apply_shader_preset(&name);
@@ -924,6 +927,7 @@ impl PlayerView {
             }
             PaletteAction::AudioTrack(id) => {
                 if !self.supports_feature(BackendFeature::AudioTrackSelection) {
+                    self.show_feature_unavailable(BackendFeature::AudioTrackSelection, cx);
                     return;
                 }
                 let events = self.controller.set_audio_track(id);
@@ -931,6 +935,7 @@ impl PlayerView {
             }
             PaletteAction::SubtitleTrack(id) => {
                 if !self.supports_feature(BackendFeature::SubtitleTrackSelection) {
+                    self.show_feature_unavailable(BackendFeature::SubtitleTrackSelection, cx);
                     return;
                 }
                 let events = self.controller.set_subtitle_track(id);
@@ -960,6 +965,7 @@ impl PlayerView {
         if let Some(feature) = capabilities::required_feature_for_action(action)
             && !self.supports_feature(feature)
         {
+            self.show_feature_unavailable(feature, cx);
             return;
         }
         let Some(shortcut) = palette_shortcut_for_action(action) else {
@@ -1281,6 +1287,69 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn restricted_backend_hides_processing_actions_and_shader_presets() {
+        let mut config = Config::default();
+        config.video.shader_presets = vec![ShaderPreset {
+            name: "Anime".into(),
+            shaders: vec!["/tmp/a.glsl".into()],
+        }];
+        let desktop = PlayerSnapshot::default();
+        let full_entries = build_command_palette_entries(&config, &desktop, Locale::En);
+        assert!(
+            full_entries
+                .iter()
+                .any(|entry| { entry.action == PaletteAction::Action("cycle_deinterlace".into()) })
+        );
+        assert!(
+            full_entries
+                .iter()
+                .any(|entry| { entry.action == PaletteAction::Action("toggle_deband".into()) })
+        );
+        assert!(
+            full_entries
+                .iter()
+                .any(|entry| { entry.action == PaletteAction::ShaderPreset("Anime".into()) })
+        );
+
+        let mut sw = PlayerSnapshot::default();
+        sw.capabilities.features.retain(|feature| {
+            !matches!(
+                feature,
+                BackendFeature::Visualizer
+                    | BackendFeature::GlslShaders
+                    | BackendFeature::ToneMapping
+                    | BackendFeature::Deband
+                    | BackendFeature::Interpolation
+            )
+        });
+        let restricted = build_command_palette_entries(&config, &sw, Locale::En);
+        assert!(
+            restricted
+                .iter()
+                .any(|entry| { entry.action == PaletteAction::Action("cycle_deinterlace".into()) })
+        );
+        assert!(
+            !restricted
+                .iter()
+                .any(|entry| { entry.action == PaletteAction::Action("toggle_deband".into()) })
+        );
+        assert!(
+            !restricted
+                .iter()
+                .any(|entry| { entry.action == PaletteAction::ShaderPreset("Anime".into()) })
+        );
+        assert!(
+            restricted
+                .iter()
+                .any(|entry| { entry.action == PaletteAction::Action("play_pause".into()) })
+        );
+        assert!(restricted.iter().any(|entry| {
+            entry.action == PaletteAction::SettingsTab(crate::modals::SettingsTab::Video)
+        }));
+        assert!(filter_palette_indices(&restricted, "deband").is_empty());
     }
 
     #[test]

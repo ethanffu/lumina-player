@@ -10,8 +10,9 @@ use gpui_kit_assets::IconName;
 use lumina_core::{
     AspectRatio, AudioChannelMix, AudioEqPreset, AudioNormalization, BackendFeature,
     BookmarkExportFormat, DeinterlaceMode, EQ_BAND_FREQS, GaplessAudioMode, HwDecMode, MediaSource,
-    PlaybackStatus, PlayerSnapshot, ReplayGainMode, ScreenshotMode, SleepTimerAction,
-    SleepTimerMode, StreamQuality, ToneMappingMode, VIDEO_PAN_STEP, VIDEO_ZOOM_STEP,
+    PlaybackCapabilities, PlaybackStatus, PlayerSnapshot, ReplayGainMode, ScreenshotMode,
+    SleepTimerAction, SleepTimerMode, StreamQuality, ToneMappingMode, VIDEO_PAN_STEP,
+    VIDEO_ZOOM_STEP,
     backend::{AUDIO_DELAY_STEP_SECS, CROSSFADE_STEP_SECS},
     format_duration, format_speed,
 };
@@ -118,6 +119,36 @@ fn eq_preset_label(locale: crate::i18n::Locale, preset: AudioEqPreset) -> &'stat
 
 const DANMAKU_MENU_HEADER: Key = Key::Danmaku;
 
+/// Video processing features offered by the Video menu.
+pub(crate) const VIDEO_PROCESSING_FEATURES: [BackendFeature; 2] =
+    [BackendFeature::Deinterlace, BackendFeature::ToneMapping];
+/// Shader/processing features offered by the Video menu.
+pub(crate) const VIDEO_SHADER_FEATURES: [BackendFeature; 3] = [
+    BackendFeature::Deband,
+    BackendFeature::Interpolation,
+    BackendFeature::GlslShaders,
+];
+
+/// Features from `features` that the active backend supports.
+pub(crate) fn menu_supported_features(
+    capabilities: &PlaybackCapabilities,
+    features: &[BackendFeature],
+) -> Vec<BackendFeature> {
+    features
+        .iter()
+        .copied()
+        .filter(|feature| capabilities::supports_feature_with_parity(capabilities, None, *feature))
+        .collect()
+}
+
+/// Degrade explanation notices for unsupported menu features.
+pub(crate) fn menu_missing_feature_notices(
+    capabilities: &PlaybackCapabilities,
+    features: &[BackendFeature],
+) -> Vec<Key> {
+    capabilities::degrade_keys_for_missing_features(capabilities, features)
+}
+
 fn sleep_timer_can_extend(mode: SleepTimerMode) -> bool {
     matches!(mode, SleepTimerMode::Duration { .. })
 }
@@ -136,7 +167,9 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
     let snapshot = view.controller.snapshot().clone();
     let config = view.controller.config().clone();
     let delay_step = config.subtitles.delay_step;
-    let supports = |feature: BackendFeature| snapshot.capabilities.supports(feature);
+    let supports = |feature: BackendFeature| {
+        capabilities::supports_feature_with_parity(&snapshot.capabilities, None, feature)
+    };
 
     let mut rows: Vec<AnyElement> = Vec::new();
     match kind {
@@ -1881,7 +1914,11 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                 );
             }
 
-            if supports(BackendFeature::Deinterlace) || supports(BackendFeature::ToneMapping) {
+            let processing_features =
+                menu_supported_features(&snapshot.capabilities, &VIDEO_PROCESSING_FEATURES);
+            let processing_notices =
+                menu_missing_feature_notices(&snapshot.capabilities, &VIDEO_PROCESSING_FEATURES);
+            if !processing_features.is_empty() || !processing_notices.is_empty() {
                 rows.push(menu_header(i18n::translate(locale, Key::Processing)));
                 let deint_chips = DeinterlaceMode::ALL
                     .into_iter()
@@ -1963,12 +2000,16 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                             .into_any_element(),
                     );
                 }
+                for key in processing_notices {
+                    rows.push(menu_notice(locale, key));
+                }
             }
 
-            if supports(BackendFeature::Deband)
-                || supports(BackendFeature::Interpolation)
-                || supports(BackendFeature::GlslShaders)
-            {
+            let shader_features =
+                menu_supported_features(&snapshot.capabilities, &VIDEO_SHADER_FEATURES);
+            let shader_notices =
+                menu_missing_feature_notices(&snapshot.capabilities, &VIDEO_SHADER_FEATURES);
+            if !shader_features.is_empty() || !shader_notices.is_empty() {
                 rows.push(menu_header(i18n::translate(locale, Key::Shaders)));
                 if supports(BackendFeature::Deband) {
                     rows.push(
@@ -2168,6 +2209,9 @@ pub fn render_menu(view: &PlayerView, cx: &mut Context<PlayerView>) -> Option<An
                             )
                             .into_any_element(),
                     );
+                }
+                for key in shader_notices {
+                    rows.push(menu_notice(locale, key));
                 }
             }
 
@@ -3006,5 +3050,49 @@ mod tests {
             ..PlayerSnapshot::default()
         };
         assert!(!stream_quality_selector_visible(&local));
+    }
+
+    #[test]
+    fn video_processing_menu_hides_unsupported_features_and_maps_degrade_keys() {
+        let desktop = PlaybackCapabilities::default();
+        assert_eq!(
+            menu_supported_features(&desktop, &VIDEO_PROCESSING_FEATURES),
+            VIDEO_PROCESSING_FEATURES.to_vec()
+        );
+        assert_eq!(
+            menu_supported_features(&desktop, &VIDEO_SHADER_FEATURES),
+            VIDEO_SHADER_FEATURES.to_vec()
+        );
+        assert!(menu_missing_feature_notices(&desktop, &VIDEO_PROCESSING_FEATURES).is_empty());
+        assert!(menu_missing_feature_notices(&desktop, &VIDEO_SHADER_FEATURES).is_empty());
+
+        let mut sw = PlaybackCapabilities::default();
+        sw.features.retain(|feature| {
+            !matches!(
+                feature,
+                BackendFeature::Visualizer
+                    | BackendFeature::GlslShaders
+                    | BackendFeature::ToneMapping
+                    | BackendFeature::Deband
+                    | BackendFeature::Interpolation
+            )
+        });
+        assert_eq!(
+            menu_supported_features(&sw, &VIDEO_PROCESSING_FEATURES),
+            vec![BackendFeature::Deinterlace]
+        );
+        assert!(menu_supported_features(&sw, &VIDEO_SHADER_FEATURES).is_empty());
+        assert_eq!(
+            menu_missing_feature_notices(&sw, &VIDEO_PROCESSING_FEATURES),
+            vec![Key::CapabilityBackendUnsupported]
+        );
+        assert_eq!(
+            menu_missing_feature_notices(&sw, &VIDEO_SHADER_FEATURES),
+            vec![
+                Key::ExemptDebandUnavailable,
+                Key::ExemptInterpolationUnavailable,
+                Key::ExemptShadersUnavailable,
+            ]
+        );
     }
 }
