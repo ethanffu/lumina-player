@@ -49,6 +49,13 @@ pub(super) fn track_property_value(id: Option<i64>) -> String {
     }
 }
 
+/// Apply an explicit hwdec mode through its shared-contract libmpv value.
+///
+/// Every mode maps to a copy-back decoder or `no`, so the same property value
+/// is valid for both the platform GPU renderer and the shared software
+/// fallback (including Windows `HwDecMode::D3d11va` -> `d3d11va-copy`).
+/// Changing the mode on loaded media issues a relative seek to recreate the
+/// decoder; reapplying the same mode skips the seek.
 pub(super) fn apply_hwdec_mode(
     mpv: &Mpv,
     state: &mut EngineState,

@@ -310,12 +310,12 @@ fn hwdec_capabilities_are_honest_for_every_target() {
     assert_eq!(capabilities.modes.last(), Some(&HwDecMode::Off));
     #[cfg(target_os = "windows")]
     {
-        // D3d11va is not in lumina_core::HwDecMode yet; Windows must not
-        // advertise modes the shared contract cannot name.
+        // Windows advertises the shared-contract D3d11va copy-back decoder
+        // alongside AutoSafe and Off.
         assert_eq!(
             capabilities.modes,
-            vec![HwDecMode::AutoSafe, HwDecMode::Off],
-            "Windows reports only contract-backed hwdec modes"
+            vec![HwDecMode::AutoSafe, HwDecMode::D3d11va, HwDecMode::Off],
+            "Windows reports AutoSafe, D3d11va and Off"
         );
     }
     #[cfg(not(any(
@@ -334,11 +334,89 @@ fn hwdec_capabilities_report_target_modes() {
     let capabilities = platform_hwdec_capabilities();
     assert_eq!(capabilities.modes.first(), Some(&HwDecMode::AutoSafe));
     assert_eq!(capabilities.modes.last(), Some(&HwDecMode::Off));
+    #[cfg(target_os = "windows")]
+    assert!(capabilities.modes.contains(&HwDecMode::D3d11va));
     #[cfg(target_os = "macos")]
     assert!(capabilities.modes.contains(&HwDecMode::VideoToolbox));
     #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     for mode in [HwDecMode::VaApi, HwDecMode::NvDec, HwDecMode::Vulkan] {
         assert!(capabilities.modes.contains(&mode));
+    }
+}
+
+#[test]
+fn hwdec_capabilities_match_each_platform_family() {
+    assert_eq!(
+        hwdec_capabilities_for_platform(HwDecPlatform::Windows).modes,
+        vec![HwDecMode::AutoSafe, HwDecMode::D3d11va, HwDecMode::Off],
+        "Windows advertises the D3d11va copy-back decoder in menu order"
+    );
+    assert_eq!(
+        hwdec_capabilities_for_platform(HwDecPlatform::MacOs).modes,
+        vec![HwDecMode::AutoSafe, HwDecMode::VideoToolbox, HwDecMode::Off]
+    );
+    assert_eq!(
+        hwdec_capabilities_for_platform(HwDecPlatform::LinuxDesktop).modes,
+        vec![
+            HwDecMode::AutoSafe,
+            HwDecMode::VaApi,
+            HwDecMode::NvDec,
+            HwDecMode::Vulkan,
+            HwDecMode::Off
+        ]
+    );
+    assert_eq!(
+        hwdec_capabilities_for_platform(HwDecPlatform::Other).modes,
+        vec![HwDecMode::AutoSafe, HwDecMode::Off]
+    );
+    for platform in [
+        HwDecPlatform::Windows,
+        HwDecPlatform::MacOs,
+        HwDecPlatform::LinuxDesktop,
+        HwDecPlatform::Other,
+    ] {
+        let capabilities = hwdec_capabilities_for_platform(platform);
+        assert_eq!(capabilities.modes.first(), Some(&HwDecMode::AutoSafe));
+        assert_eq!(capabilities.modes.last(), Some(&HwDecMode::Off));
+        for mode in &capabilities.modes {
+            assert!(HwDecMode::ALL.contains(mode), "unknown mode {mode:?}");
+        }
+    }
+    assert_eq!(
+        platform_hwdec_capabilities(),
+        hwdec_capabilities_for_platform(current_hwdec_platform())
+    );
+    assert_eq!(HwDecMode::D3d11va.as_mpv_value(), "d3d11va-copy");
+}
+
+#[test]
+fn windows_d3d11va_capabilities_stay_coherent_with_software_fallback() {
+    let hwdec = hwdec_capabilities_for_platform(HwDecPlatform::Windows);
+    for renderer in [RendererKind::WglPbo, RendererKind::Software] {
+        let availability = EngineFeatureAvailability::for_renderer(renderer);
+        let capabilities = availability.playback_capabilities(hwdec.clone());
+        assert_eq!(
+            capabilities.hwdec, hwdec,
+            "copy-back D3d11va is a decoder capability and must stay advertised with {renderer:?}"
+        );
+        assert!(capabilities.hwdec.supports(HwDecMode::D3d11va));
+        assert_eq!(
+            capabilities.hwdec.resolve(HwDecMode::D3d11va),
+            HwDecMode::D3d11va
+        );
+        for feature in [
+            lumina_core::BackendFeature::ToneMapping,
+            lumina_core::BackendFeature::Deband,
+            lumina_core::BackendFeature::Interpolation,
+            lumina_core::BackendFeature::GlslShaders,
+            lumina_core::BackendFeature::Visualizer,
+        ] {
+            assert_eq!(
+                capabilities.supports(feature),
+                renderer.is_gpu(),
+                "GPU-only feature {feature} must follow renderer gating for {renderer:?}"
+            );
+        }
     }
 }
 
@@ -549,6 +627,23 @@ fn mpv_source_paths() {
         assert_eq!(
             source_to_mpv_path(&MediaSource::LocalPath(path.into())).unwrap(),
             "file:///tmp/clip-%FF-%3F%20%23.mkv"
+        );
+    }
+    #[cfg(target_os = "windows")]
+    {
+        assert_eq!(
+            source_to_mpv_path(&MediaSource::LocalPath(std::path::PathBuf::from(
+                r"C:\Users\me\clip 1.mp4"
+            )))
+            .unwrap(),
+            "file:///C:/Users/me/clip%201.mp4"
+        );
+        assert_eq!(
+            source_to_mpv_path(&MediaSource::LocalPath(std::path::PathBuf::from(
+                r"\\server\share\clip 1.mp4"
+            )))
+            .unwrap(),
+            "file:////server/share/clip%201.mp4"
         );
     }
     assert!(
@@ -845,6 +940,40 @@ fn multiple_ytdl_headers_survive_via_config_file_without_key_collision() {
         !config_path.exists(),
         "temp headers config should be removed"
     );
+}
+
+#[test]
+fn d3d11va_hwdec_apply_sets_copy_back_value_and_reseeks_on_change() {
+    use lumina_core::HwDecMode;
+
+    let mpv = test_mpv();
+    let mut state = EngineState::new(&EngineConfig::default());
+    state.media_loaded = true;
+    state.hwdec_mode = HwDecMode::AutoSafe;
+    state.last_stats_at = Some(Instant::now());
+
+    let (result, reseeked) = apply_hwdec_mode(&mpv, &mut state, HwDecMode::D3d11va);
+    assert!(result.is_ok(), "applying D3d11va must succeed: {result:?}");
+    assert!(
+        reseeked,
+        "changing hwdec to D3d11va must reseek to recreate the decoder"
+    );
+    assert_eq!(state.hwdec_mode, HwDecMode::D3d11va);
+    assert!(state.last_stats_at.is_none());
+    assert_eq!(
+        mpv.get_property::<String>("hwdec").expect("read hwdec"),
+        "d3d11va-copy"
+    );
+
+    state.last_stats_at = Some(Instant::now());
+    let (result, reseeked) = apply_hwdec_mode(&mpv, &mut state, HwDecMode::D3d11va);
+    assert!(result.is_ok());
+    assert!(
+        !reseeked,
+        "reapplying unchanged D3d11va must not issue seek 0 relative"
+    );
+    assert!(state.last_stats_at.is_some());
+    assert_eq!(state.hwdec_mode, HwDecMode::D3d11va);
 }
 
 #[test]
