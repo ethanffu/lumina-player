@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import LuminaCoreKit
 import Observation
@@ -5,6 +6,11 @@ import SwiftUI
 
 enum AppSection: String, CaseIterable, Identifiable, Hashable {
     case library
+    case queue
+    case history
+    case playlists
+    case favorites
+    case search
     case player
     case settings
 
@@ -13,7 +19,17 @@ enum AppSection: String, CaseIterable, Identifiable, Hashable {
     var systemImage: String {
         switch self {
         case .library:
+            return "books.vertical"
+        case .queue:
             return "music.note.list"
+        case .history:
+            return "clock.arrow.circlepath"
+        case .playlists:
+            return "list.bullet.rectangle"
+        case .favorites:
+            return "heart"
+        case .search:
+            return "magnifyingglass"
         case .player:
             return "play.circle"
         case .settings:
@@ -35,6 +51,13 @@ enum AppearanceSettingsKey {
     static let language = "lumina.language"
     static let subtitleStyle = "lumina.subtitleStyle"
     static let subtitleOverlayVisible = "lumina.subtitleOverlayVisible"
+}
+
+enum LibrarySettingsKey {
+    static let folderBookmarks = "lumina.libraryFolderBookmarks"
+    static let gridView = "lumina.libraryGridView"
+
+    // Persisted per-folder security-scoped bookmarks and the library view mode.
 }
 
 private enum BridgeStatusState {
@@ -73,6 +96,34 @@ final class AppModel {
     var isSubtitlePickerPresented = false
     var subtitleOverlayVisible = true
     private var subtitleSearchFolders: [URL] = []
+
+    // P2 library/history/playlists/favorites/search state.
+    var libraryFolders: [LibraryFolder] = []
+    var mediaLibraryItems: [LibraryItem] = []
+    var mediaLibraryTotal = 0
+    var mediaLibraryTags: [String] = []
+    var mediaLibraryLoading = false
+    var mediaLibraryScanning = false
+    var libraryScanMessage: String?
+    var libraryQuery = ""
+    var librarySort: LibrarySortOption = .titleAsc
+    var libraryWatchedFilter: LibraryWatchedFilter = .all
+    var libraryMediaFilter: LibraryMediaFilter = .all
+    var libraryTagFilter: String?
+    var libraryGridView = true
+    var historyEntries: [HistoryEntry] = []
+    var historyQuery = ""
+    var favorites: [FavoriteEntry] = []
+    var favoriteQuery = ""
+    var savedPlaylists: [SavedPlaylist] = []
+    var selectedPlaylistID: Int64?
+    var selectedPlaylistItems: [SavedPlaylistItem] = []
+    var smartPlaylistItems: [SmartPlaylistKind: [LibraryItem]] = [:]
+    var searchQuery = ""
+    var searchResult: GlobalSearchResult?
+    var recentInProgress: [HistoryEntry] = []
+    private var libraryScopedURLs: [String: URL] = [:]
+    private var startedLibraryScopedURLs: [String: URL] = [:]
 
     let host = AVPlayerHost()
     private let bridge: any BridgeClient
@@ -118,6 +169,7 @@ final class AppModel {
         }
         self.subtitleOverlayVisible = defaults.object(forKey: AppearanceSettingsKey.subtitleOverlayVisible) as? Bool ?? true
 
+        self.libraryGridView = defaults.object(forKey: LibrarySettingsKey.gridView) as? Bool ?? true
         self.host.autoPlay = storedAutoPlay
         self.host.onHostEvent = { [weak self] json in
             self?.handleHostEvent(json)
@@ -141,6 +193,7 @@ final class AppModel {
         host.onHostEvent = nil
         host.cleanup()
         stopAllScopedAccess()
+        stopAllLibraryScopes()
     }
 
     var bridgeStatusText: String {
@@ -189,6 +242,12 @@ final class AppModel {
             send(.setVolume(volume: clampedVolume(defaultVolume)), silent: true)
             send(.setSpeed(speed: clampedSpeed(defaultSpeed)), silent: true)
             send(.setRepeatMode(mode: repeatMode), silent: true)
+            restoreLibraryFolderBookmarks()
+            refreshLibraryFolders()
+            refreshLibrary()
+            refreshHistory()
+            refreshSavedPlaylists()
+            refreshFavorites()
         } catch {
             isBridgeReady = false
             bridgeStatusState = .runtimeUnavailable(detail: describe(error))
@@ -306,6 +365,8 @@ final class AppModel {
         } else if let candidates = latest.subtitleCandidates {
             subtitleCandidates = candidates
         }
+        libraryFolders = latest.libraryFolders
+        recentInProgress = latest.recentInProgress
     }
 
     private func persistAppearance() {
@@ -321,14 +382,64 @@ final class AppModel {
         }
     }
 
+    private func localizedBridgeText(_ event: BridgeEvent) -> String? {
+        if let key = event.i18nKey, !key.isEmpty {
+            let rawArgs = event.i18nArgs ?? []
+            let args = rawArgs.map { arg -> String in
+                if arg.hasPrefix("@") {
+                    let nestedKey = String(arg.dropFirst())
+                    return modelLocalized(nestedKey)
+                }
+                return arg
+            }
+            return L10n.format(key, locale: appLocale, args)
+        }
+        return event.text
+    }
+
     private func handleBridgeEvents(_ events: [BridgeEvent]) {
+        var refreshLibraryData = false
+        var refreshHistoryData = false
+        var refreshPlaylistData = false
+        var refreshFavoriteData = false
         for event in events {
-            if event.event == "osd", (event.kind == "error" || event.kind == "warning"), let text = event.text {
-                errorMessage = text
-            } else if let text = event.text, !text.isEmpty {
+            if event.event == "osd" {
+                let localized = localizedBridgeText(event)
+                if event.kind == "error" || event.kind == "warning" {
+                    if let localized, !localized.isEmpty { errorMessage = localized }
+                } else if let localized, !localized.isEmpty {
+                    noticeText = localized
+                }
+                continue
+            }
+            if event.event == "notice", let text = event.text, !text.isEmpty {
                 noticeText = text
+                continue
+            }
+            switch event.event {
+            case "library_changed":
+                refreshLibraryData = true
+            case "history_changed":
+                refreshHistoryData = true
+            case "saved_playlists_changed":
+                refreshPlaylistData = true
+            case "favorites_changed":
+                refreshFavoriteData = true
+            default:
+                break
             }
         }
+        if refreshLibraryData {
+            refreshLibraryFolders()
+            refreshLibrary()
+        }
+        if refreshHistoryData { refreshHistory() }
+        if refreshPlaylistData { refreshSavedPlaylists() }
+        if refreshFavoriteData { refreshFavorites() }
+    }
+
+    private func modelLocalized(_ key: String) -> String {
+        L10n.string(key, locale: appLocale)
     }
 
     private func handleError(_ error: Error, surface: Bool = true) {
@@ -394,6 +505,38 @@ final class AppModel {
 
     var supportsNetworkPlayback: Bool {
         capabilities?.supports(.networkPlayback) ?? true
+    }
+
+    var supportsMediaLibrary: Bool {
+        capabilities?.supportsMediaLibrary ?? false
+    }
+
+    var supportsLibraryScan: Bool {
+        capabilities?.supportsLibraryScan ?? false
+    }
+
+    var supportsLibraryResume: Bool {
+        capabilities?.supportsLibraryResume ?? false
+    }
+
+    var supportsHistory: Bool {
+        capabilities?.supportsHistory ?? false
+    }
+
+    var supportsPlaylists: Bool {
+        capabilities?.supportsPlaylists ?? false
+    }
+
+    var supportsFavorites: Bool {
+        capabilities?.supportsFavorites ?? false
+    }
+
+    var supportsSearch: Bool {
+        capabilities?.supportsSearch ?? false
+    }
+
+    var isCurrentFavorite: Bool {
+        snapshot?.isFavorite ?? false
     }
 
     // MARK: - Localization helpers
@@ -589,6 +732,12 @@ final class AppModel {
                 }
             }
         }
+        // Candidates whose parent directory was already enumerated by Rust
+        // (for example media copied into the app container/tmp) are directly
+        // readable by this process even without an explicit folder scope.
+        if FileManager.default.isReadableFile(atPath: candidate.path) {
+            return candidate
+        }
         return nil
     }
 
@@ -770,6 +919,616 @@ final class AppModel {
     func selectSubtitleTrack(_ id: Int64?) {
         guard supportsSubtitleTrackSelection else { return }
         send(.setSubtitleTrack(trackId: id))
+    }
+
+    // MARK: - P2 library
+
+    func refreshLibraryFolders() {
+        guard isBridgeReady else { return }
+        if let response = send(.listLibraryFolders, silent: true), let folders = response.libraryFolders {
+            libraryFolders = folders
+        }
+    }
+
+    func refreshLibrary() {
+        guard isBridgeReady, supportsMediaLibrary else { return }
+        mediaLibraryLoading = true
+        defer { mediaLibraryLoading = false }
+        let action = BridgeAction.queryLibrary(
+            kind: libraryMediaFilter.wireValue,
+            query: libraryQuery,
+            sortBy: librarySort.rawValue,
+            watched: libraryWatchedFilter.rawValue,
+            tag: libraryTagFilter,
+            offset: 0,
+            limit: 100
+        )
+        if let response = send(action, silent: true), let page = response.libraryPage {
+            mediaLibraryItems = page.items
+            mediaLibraryTotal = page.total
+            mediaLibraryTags = page.tags
+        }
+    }
+
+    func loadMoreLibrary() {
+        guard isBridgeReady, supportsMediaLibrary, mediaLibraryItems.count < mediaLibraryTotal else { return }
+        let action = BridgeAction.queryLibrary(
+            kind: libraryMediaFilter.wireValue,
+            query: libraryQuery,
+            sortBy: librarySort.rawValue,
+            watched: libraryWatchedFilter.rawValue,
+            tag: libraryTagFilter,
+            offset: mediaLibraryItems.count,
+            limit: 100
+        )
+        if let response = send(action, silent: true), let page = response.libraryPage {
+            let existing = Set(mediaLibraryItems.map(\.id))
+            mediaLibraryItems.append(contentsOf: page.items.filter { !existing.contains($0.id) })
+            mediaLibraryTotal = page.total
+            mediaLibraryTags = page.tags
+        }
+    }
+
+    func setLibraryGridView(_ grid: Bool) {
+        libraryGridView = grid
+        UserDefaults.standard.set(grid, forKey: LibrarySettingsKey.gridView)
+    }
+
+    /// Acquire and persist a security-scoped folder bookmark, register the
+    /// folder with the Rust library, and trigger a recursive core scan.
+    func addLibraryFolder(_ url: URL) {
+        guard supportsLibraryScan else {
+            errorMessage = t("IOSLibraryUnsupported")
+            return
+        }
+        let scoped = acquireLibraryScope(url)
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: scoped.path, isDirectory: &isDirectory),
+              isDirectory.boolValue else {
+            releaseLibraryScope(scoped)
+            errorMessage = t("IOSLibraryFolderInvalid")
+            return
+        }
+        guard (try? FileManager.default.contentsOfDirectory(atPath: scoped.path)) != nil else {
+            releaseLibraryScope(scoped)
+            errorMessage = t("IOSLibraryFolderAccessDenied")
+            return
+        }
+        persistLibraryBookmark(for: scoped)
+        errorMessage = nil
+        let response = send(.addLibraryFolder(path: scoped.path), silent: true)
+        handleBridgeEvents(response?.events ?? [])
+        if let folders = response?.libraryFolders {
+            libraryFolders = folders
+        }
+        scanLibrary(folderId: nil)
+    }
+
+    func removeLibraryFolder(_ folder: LibraryFolder) {
+        let response = send(.removeLibraryFolder(id: folder.id), silent: true)
+        handleBridgeEvents(response?.events ?? [])
+        if let folders = response?.libraryFolders {
+            libraryFolders = folders
+        }
+        removeLibraryBookmark(forPath: folder.path)
+        refreshLibrary()
+    }
+
+    func scanLibrary(folderId: Int64? = nil, refreshMetadata: Bool = false) {
+        guard supportsLibraryScan else {
+            errorMessage = t("IOSLibraryUnsupported")
+            return
+        }
+        mediaLibraryScanning = true
+        libraryScanMessage = t("Scanning")
+        let response = send(.scanLibrary(folderId: folderId, refreshMetadata: refreshMetadata), silent: true)
+        handleBridgeEvents(response?.events ?? [])
+        if let folders = response?.libraryFolders {
+            libraryFolders = folders
+        }
+        mediaLibraryScanning = false
+        libraryScanMessage = nil
+        refreshLibrary()
+        probeMissingVideoMetadata()
+    }
+
+    func playLibraryItem(_ item: LibraryItem) {
+        let response = send(.openSource(item.source), silent: true)
+        handleBridgeEvents(response?.events ?? [])
+        selectedSection = .player
+        refreshSnapshot()
+    }
+
+    func enqueueLibraryItem(_ item: LibraryItem) {
+        let response = send(.enqueueSources([item.source]), silent: true)
+        handleBridgeEvents(response?.events ?? [])
+    }
+
+    func toggleLibraryFavorite(_ item: LibraryItem) {
+        toggleFavorite(uri: item.uri, title: item.title, mediaKind: item.mediaKind)
+    }
+
+    func loadSmartPlaylist(_ kind: SmartPlaylistKind) {
+        guard supportsMediaLibrary else { return }
+        if let response = send(.querySmartPlaylist(kind: kind.rawValue), silent: true),
+           let page = response.libraryPage {
+            smartPlaylistItems[kind] = page.items
+        }
+    }
+
+    func playSmartPlaylist(_ kind: SmartPlaylistKind) {
+        let response = send(.playSmartPlaylist(kind: kind.rawValue), silent: true)
+        handleBridgeEvents(response?.events ?? [])
+        selectedSection = .player
+        refreshSnapshot()
+    }
+
+    func enqueueSmartPlaylist(_ kind: SmartPlaylistKind) {
+        let response = send(.enqueueSmartPlaylist(kind: kind.rawValue), silent: true)
+        handleBridgeEvents(response?.events ?? [])
+    }
+
+    /// Bounded background metadata probe using AVFoundation for local video
+    /// items that still lack duration/dimensions. Stale results are rejected by
+    /// the core `expected_modified_at` check.
+    func probeMissingVideoMetadata(limit: Int = 5) {
+        guard isBridgeReady, supportsLibraryScan else { return }
+        guard let response = send(.missingVideoMetadata(limit: limit), silent: true),
+              let page = response.libraryPage, !page.items.isEmpty else { return }
+        for item in page.items {
+            let uri = item.uri
+            let expectedModified = item.modifiedAt
+            guard !uri.contains("://") else { continue }
+            let url = URL(fileURLWithPath: uri)
+            Task.detached(priority: .utility) {
+                let asset = AVURLAsset(url: url)
+                let duration = try? await asset.load(.duration)
+                let videoTracks = try? await asset.loadTracks(withMediaType: .video)
+                let naturalSize = try? await videoTracks?.first?.load(.naturalSize)
+                let durationSecs = duration.map { $0.seconds }
+                let width = naturalSize.map { Int($0.width.rounded()) }
+                let height = naturalSize.map { Int($0.height.rounded()) }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    let action = BridgeAction.updateProbedVideoMetadata(
+                        uri: uri,
+                        expectedModifiedAt: expectedModified,
+                        durationSecs: durationSecs,
+                        videoWidth: width,
+                        videoHeight: height
+                    )
+                    if let result = self.send(action, silent: true),
+                       result.metadataOutcome == "updated" {
+                        self.refreshLibrary()
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - P2 history
+
+    func refreshHistory() {
+        guard isBridgeReady, supportsHistory else { return }
+        if let response = send(.listHistory(limit: 200), silent: true), let entries = response.history {
+            historyEntries = entries
+        }
+    }
+
+    func deleteHistoryEntry(_ entry: HistoryEntry) {
+        let response = send(.deleteHistory(uri: entry.uri), silent: true)
+        handleBridgeEvents(response?.events ?? [])
+        refreshHistory()
+    }
+
+    func clearHistory() {
+        let response = send(.clearHistory, silent: true)
+        handleBridgeEvents(response?.events ?? [])
+        refreshHistory()
+    }
+
+    func playHistoryEntry(_ entry: HistoryEntry) {
+        let response = send(.openSource(entry.source), silent: true)
+        handleBridgeEvents(response?.events ?? [])
+        selectedSection = .player
+        refreshSnapshot()
+    }
+
+    func enqueueHistoryEntry(_ entry: HistoryEntry) {
+        let response = send(.enqueueSources([entry.source]), silent: true)
+        handleBridgeEvents(response?.events ?? [])
+    }
+
+    // MARK: - P2 saved playlists
+
+    func refreshSavedPlaylists() {
+        guard isBridgeReady, supportsPlaylists else { return }
+        if let response = send(.listSavedPlaylists, silent: true), let lists = response.savedPlaylists {
+            savedPlaylists = lists
+            if let selected = selectedPlaylistID, lists.contains(where: { $0.id == selected }) {
+                refreshPlaylistItems(selected)
+            } else if let first = lists.first {
+                selectedPlaylistID = first.id
+                refreshPlaylistItems(first.id)
+            } else {
+                selectedPlaylistID = nil
+                selectedPlaylistItems = []
+            }
+        }
+    }
+
+    func refreshPlaylistItems(_ playlistId: Int64) {
+        selectedPlaylistID = playlistId
+        if let response = send(.savedPlaylistItems(playlistId: playlistId), silent: true),
+           let items = response.savedPlaylistItems {
+            selectedPlaylistItems = items
+        }
+    }
+
+    private func applyPlaylistResponse(
+        _ response: BridgeEventsResponse?,
+        refreshItemsFor playlistId: Int64? = nil
+    ) {
+        guard let response else { return }
+        handleBridgeEvents(response.events)
+        if let lists = response.savedPlaylists { savedPlaylists = lists }
+        if let id = playlistId {
+            if let items = response.savedPlaylistItems {
+                selectedPlaylistID = id
+                selectedPlaylistItems = items
+            } else {
+                refreshPlaylistItems(id)
+            }
+        }
+    }
+
+    func createSavedPlaylist(_ name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            errorMessage = t("PlaylistNameEmpty")
+            return
+        }
+        let response = send(.createSavedPlaylist(name: trimmed), silent: true)
+        handleBridgeEvents(response?.events ?? [])
+        if let lists = response?.savedPlaylists {
+            savedPlaylists = lists
+            if let created = lists.first(where: { $0.name == trimmed }) {
+                selectedPlaylistID = created.id
+                refreshPlaylistItems(created.id)
+            }
+        }
+    }
+
+    func renameSavedPlaylist(_ playlist: SavedPlaylist, to name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            errorMessage = t("PlaylistNameEmpty")
+            return
+        }
+        let response = send(
+            .renameSavedPlaylist(playlistId: playlist.id, name: trimmed),
+            silent: true
+        )
+        applyPlaylistResponse(response)
+    }
+
+    func deleteSavedPlaylist(_ playlist: SavedPlaylist) {
+        let response = send(.deleteSavedPlaylist(playlistId: playlist.id), silent: true)
+        handleBridgeEvents(response?.events ?? [])
+        if let lists = response?.savedPlaylists {
+            savedPlaylists = lists
+        }
+        if selectedPlaylistID == playlist.id {
+            selectedPlaylistID = savedPlaylists.first?.id
+            if let selected = selectedPlaylistID {
+                refreshPlaylistItems(selected)
+            } else {
+                selectedPlaylistItems = []
+            }
+        }
+    }
+
+    func appendCurrentToPlaylist(_ playlist: SavedPlaylist) {
+        let response = send(.appendCurrentToPlaylist(playlistId: playlist.id), silent: true)
+        applyPlaylistResponse(response, refreshItemsFor: playlist.id)
+    }
+
+    func removeSavedPlaylistItem(_ playlistId: Int64, position: Int) {
+        let response = send(
+            .removeSavedPlaylistItem(playlistId: playlistId, position: position),
+            silent: true
+        )
+        applyPlaylistResponse(response, refreshItemsFor: playlistId)
+    }
+
+    func playSavedPlaylistTrack(_ playlistId: Int64, position: Int) {
+        let response = send(
+            .playSavedPlaylistTrack(playlistId: playlistId, position: position),
+            silent: true
+        )
+        handleBridgeEvents(response?.events ?? [])
+        selectedSection = .player
+        refreshSnapshot()
+    }
+
+    func enqueueSavedPlaylist(_ playlistId: Int64) {
+        let response = send(.enqueueSavedPlaylist(playlistId: playlistId), silent: true)
+        handleBridgeEvents(response?.events ?? [])
+    }
+
+    func saveQueueAsPlaylist(name: String, overwrite: Bool) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            errorMessage = t("PlaylistNameEmpty")
+            return
+        }
+        let response = send(
+            .saveQueueAsPlaylist(name: trimmed, overwrite: overwrite),
+            silent: true
+        )
+        handleBridgeEvents(response?.events ?? [])
+        if let lists = response?.savedPlaylists {
+            savedPlaylists = lists
+            if let saved = lists.first(where: { $0.name == trimmed }) {
+                selectedPlaylistID = saved.id
+                refreshPlaylistItems(saved.id)
+            }
+        }
+    }
+
+    func importM3uFile(_ url: URL, enqueue: Bool) {
+        guard supportsPlaylists else {
+            errorMessage = t("IOSLibraryUnsupported")
+            return
+        }
+        let scoped = acquireScopedAccess(url)
+        let response = send(.importM3u(path: scoped.path, enqueue: enqueue), silent: true)
+        handleBridgeEvents(response?.events ?? [])
+        if !enqueue { selectedSection = .player }
+        refreshSnapshot()
+    }
+
+    /// Export the current queue or a saved playlist through the core M3U
+    /// formatter into an app-sandbox temp file, returning the bytes for the
+    /// SwiftUI file exporter (which owns destination selection/coordination).
+    func prepareM3UExport(playlistId: Int64? = nil) -> Data? {
+        guard supportsPlaylists else {
+            errorMessage = t("IOSLibraryUnsupported")
+            return nil
+        }
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("LuminaExports", isDirectory: true)
+        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let path = tempDir.appendingPathComponent("export-\(UUID().uuidString).m3u")
+        let response = send(
+            .exportQueueM3u(path: path.path, playlistId: playlistId),
+            silent: true
+        )
+        guard let response, response.exportedItems != nil else {
+            handleBridgeEvents(response?.events ?? [])
+            return nil
+        }
+        let data = try? Data(contentsOf: path)
+        try? FileManager.default.removeItem(at: path)
+        if data != nil {
+            noticeText = t("PlaylistExported")
+        }
+        return data
+    }
+
+    // MARK: - P2 queue operations
+
+    func sortQueue(_ sortBy: String) {
+        send(.sortQueue(sortBy: sortBy))
+    }
+
+    func reverseQueue() {
+        send(.reverseQueue)
+    }
+
+    func deduplicateQueue() {
+        send(.deduplicateQueue)
+    }
+
+    // MARK: - P2 favorites
+
+    func refreshFavorites() {
+        guard isBridgeReady, supportsFavorites else { return }
+        if let response = send(.listFavorites(query: favoriteQuery), silent: true),
+           let entries = response.favorites {
+            favorites = entries
+        }
+    }
+
+    func toggleCurrentFavorite() {
+        guard supportsFavorites else { return }
+        let response = send(.toggleCurrentFavorite, silent: true)
+        handleBridgeEvents(response?.events ?? [])
+        refreshSnapshot()
+        refreshFavorites()
+    }
+
+    func toggleFavorite(uri: String, title: String, mediaKind: String? = nil) {
+        guard supportsFavorites else { return }
+        let response = send(
+            .toggleFavorite(uri: uri, title: title, mediaKind: mediaKind),
+            silent: true
+        )
+        handleBridgeEvents(response?.events ?? [])
+        refreshFavorites()
+        refreshLibrary()
+        refreshSnapshot()
+    }
+
+    func removeFavorite(_ entry: FavoriteEntry) {
+        guard supportsFavorites else { return }
+        let response = send(.removeFavorite(uri: entry.uri), silent: true)
+        handleBridgeEvents(response?.events ?? [])
+        refreshFavorites()
+        refreshLibrary()
+        refreshSnapshot()
+    }
+
+    func isFavorite(uri: String) -> Bool {
+        favorites.contains(where: { $0.uri == uri })
+            || (snapshot?.source?.storageURI == uri && (snapshot?.isFavorite ?? false))
+    }
+
+    func playFavorite(_ entry: FavoriteEntry) {
+        let response = send(.openSource(entry.source), silent: true)
+        handleBridgeEvents(response?.events ?? [])
+        selectedSection = .player
+        refreshSnapshot()
+    }
+
+    func enqueueFavorite(_ entry: FavoriteEntry) {
+        let response = send(.enqueueSources([entry.source]), silent: true)
+        handleBridgeEvents(response?.events ?? [])
+    }
+
+    func playAllFavorites() {
+        guard supportsFavorites else { return }
+        let response = send(.playAllFavorites(query: favoriteQuery), silent: true)
+        handleBridgeEvents(response?.events ?? [])
+        selectedSection = .player
+        refreshSnapshot()
+    }
+
+    // MARK: - P2 global search
+
+    func performGlobalSearch() {
+        guard supportsSearch else {
+            searchResult = nil
+            return
+        }
+        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            searchResult = nil
+            return
+        }
+        if let response = send(.globalSearch(query: trimmed), silent: true) {
+            searchResult = response.search
+        }
+    }
+
+    func playSearchHit(_ hit: GlobalSearchHit) {
+        if hit.isPlaylistReference, let playlistId = hit.playlistId {
+            playSavedPlaylistTrack(playlistId: playlistId, position: 0)
+            return
+        }
+        let response = send(.openSource(hit.playableSource), silent: true)
+        handleBridgeEvents(response?.events ?? [])
+        selectedSection = .player
+        refreshSnapshot()
+    }
+
+    func enqueueSearchHit(_ hit: GlobalSearchHit) {
+        if hit.isPlaylistReference, let playlistId = hit.playlistId {
+            enqueueSavedPlaylist(playlistId)
+            return
+        }
+        let response = send(.enqueueSources([hit.playableSource]), silent: true)
+        handleBridgeEvents(response?.events ?? [])
+    }
+
+    // MARK: - Library folder bookmark scope management
+
+    private func acquireLibraryScope(_ url: URL) -> URL {
+        let standardized = url.standardizedFileURL
+        if let existing = libraryScopedURLs[standardized.path] {
+            return existing
+        }
+        if standardized.startAccessingSecurityScopedResource() {
+            startedLibraryScopedURLs[standardized.path] = standardized
+        }
+        libraryScopedURLs[standardized.path] = standardized
+        let resolved = standardized.resolvingSymlinksInPath()
+        if resolved.path != standardized.path, libraryScopedURLs[resolved.path] == nil {
+            libraryScopedURLs[resolved.path] = standardized
+        }
+        return standardized
+    }
+
+    private func releaseLibraryScope(_ url: URL) {
+        let standardized = url.standardizedFileURL
+        if let started = startedLibraryScopedURLs.removeValue(forKey: standardized.path) {
+            started.stopAccessingSecurityScopedResource()
+        }
+        libraryScopedURLs.removeValue(forKey: standardized.path)
+        let resolved = standardized.resolvingSymlinksInPath()
+        if resolved.path != standardized.path {
+            if let started = startedLibraryScopedURLs.removeValue(forKey: resolved.path) {
+                started.stopAccessingSecurityScopedResource()
+            }
+            libraryScopedURLs.removeValue(forKey: resolved.path)
+        }
+    }
+
+    private func persistLibraryBookmark(for url: URL) {
+        let options: URL.BookmarkCreationOptions
+        #if os(macOS)
+        options = [.withSecurityScope]
+        #else
+        options = [.minimalBookmark]
+        #endif
+        guard let data = try? url.bookmarkData(
+            options: options,
+            includingResourceValuesForKeys: nil,
+            relativeTo: nil
+        ) else { return }
+        var bookmarks = UserDefaults.standard.dictionary(forKey: LibrarySettingsKey.folderBookmarks) as? [String: Data] ?? [:]
+        bookmarks[url.standardizedFileURL.path] = data
+        UserDefaults.standard.set(bookmarks, forKey: LibrarySettingsKey.folderBookmarks)
+    }
+
+    private func removeLibraryBookmark(forPath path: String) {
+        var bookmarks = UserDefaults.standard.dictionary(forKey: LibrarySettingsKey.folderBookmarks) as? [String: Data] ?? [:]
+        let standardizedPath = URL(fileURLWithPath: path).standardizedFileURL.path
+        let resolvedPath = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        for key in Array(bookmarks.keys) where key == path || key == standardizedPath || key == resolvedPath {
+            bookmarks.removeValue(forKey: key)
+        }
+        UserDefaults.standard.set(bookmarks, forKey: LibrarySettingsKey.folderBookmarks)
+        for (key, url) in Array(libraryScopedURLs) where key == path || key == standardizedPath || key == resolvedPath {
+            releaseLibraryScope(url)
+        }
+    }
+
+    private func restoreLibraryFolderBookmarks() {
+        guard supportsMediaLibrary else { return }
+        let bookmarks = UserDefaults.standard.dictionary(forKey: LibrarySettingsKey.folderBookmarks) as? [String: Data] ?? [:]
+        for (path, data) in bookmarks {
+            var stale = false
+            guard let resolved = try? URL(
+                resolvingBookmarkData: data,
+                options: [],
+                relativeTo: nil,
+                bookmarkDataIsStale: &stale
+            ) else { continue }
+            let scoped = acquireLibraryScope(resolved)
+            if stale {
+                persistLibraryBookmark(for: scoped)
+            }
+            let exists = libraryFolders.contains(where: {
+                $0.path == path
+                    || $0.path == scoped.path
+                    || $0.path == scoped.resolvingSymlinksInPath().path
+            })
+            if !exists {
+                let response = send(.addLibraryFolder(path: scoped.path), silent: true)
+                if let folders = response?.libraryFolders {
+                    libraryFolders = folders
+                }
+            }
+        }
+    }
+
+    private func stopAllLibraryScopes() {
+        for (_, url) in startedLibraryScopedURLs {
+            url.stopAccessingSecurityScopedResource()
+        }
+        startedLibraryScopedURLs.removeAll()
+        libraryScopedURLs.removeAll()
     }
 
     // MARK: - Settings persistence

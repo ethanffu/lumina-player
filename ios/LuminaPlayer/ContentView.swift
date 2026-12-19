@@ -30,6 +30,11 @@ struct ContentView: View {
     private func localizedTitle(_ section: AppSection) -> String {
         switch section {
         case .library: return model.t("Library")
+        case .queue: return model.t("Queue")
+        case .history: return model.t("History")
+        case .playlists: return model.t("IOSPlaylistsTitle")
+        case .favorites: return model.t("Favorites")
+        case .search: return model.t("Search")
         case .player: return model.t("NowPlaying")
         case .settings: return model.t("SettingsTitle")
         }
@@ -60,20 +65,12 @@ struct ContentView: View {
     private var compactList: some View {
         List {
             Section {
-                NavigationLink {
-                    LibraryView()
-                } label: {
-                    Label(model.t("Library"), systemImage: "music.note.list")
-                }
-                NavigationLink {
-                    PlayerView()
-                } label: {
-                    Label(model.t("NowPlaying"), systemImage: "play.circle")
-                }
-                NavigationLink {
-                    SettingsView()
-                } label: {
-                    Label(model.t("SettingsTitle"), systemImage: "gear")
+                ForEach(AppSection.allCases) { section in
+                    NavigationLink {
+                        destinationView(section)
+                    } label: {
+                        Label(localizedTitle(section), systemImage: section.systemImage)
+                    }
                 }
             } header: {
                 Text(model.t("Library"))
@@ -82,14 +79,29 @@ struct ContentView: View {
     }
 
     @ViewBuilder
-    private var detailView: some View {
-        switch model.selectedSection {
+    private func destinationView(_ section: AppSection) -> some View {
+        switch section {
         case .library:
+            MediaLibraryView()
+        case .queue:
             LibraryView()
+        case .history:
+            HistoryView()
+        case .playlists:
+            PlaylistsView()
+        case .favorites:
+            FavoritesView()
+        case .search:
+            GlobalSearchView()
         case .player:
             PlayerView()
         case .settings:
             SettingsView()
         }
+    }
+
+    @ViewBuilder
+    private var detailView: some View {
+        destinationView(model.selectedSection)
     }
 }

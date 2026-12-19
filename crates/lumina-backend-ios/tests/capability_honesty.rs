@@ -30,8 +30,118 @@ fn swift_host_source() -> String {
 
 fn read_repo_file(relative: &str) -> String {
     let path = repo_root().join(relative);
+    // Normalize CRLF checkouts (Windows) so Swift-source marker checks are
+    // platform-independent.
     fs::read_to_string(&path)
         .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()))
+        .replace("\r\n", "\n")
+}
+
+fn snake_to_camel_case(value: &str) -> String {
+    let mut out = String::new();
+    for (index, part) in value.split('_').enumerate() {
+        if index == 0 {
+            out.push_str(part);
+        } else {
+            let mut chars = part.chars();
+            if let Some(first) = chars.next() {
+                out.extend(first.to_uppercase());
+                out.push_str(chars.as_str());
+            }
+        }
+    }
+    out
+}
+
+fn unescape_prism_field(value: &str) -> String {
+    let mut out = String::new();
+    let mut chars = value.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('t') => out.push('\t'),
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('\\') => out.push('\\'),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+fn parse_prism_catalog() -> BTreeMap<String, (String, String)> {
+    let text = read_repo_file("crates/lumina-ui/assets/i18n_catalog.tsv");
+    let mut map = BTreeMap::new();
+    for line in text.lines() {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let fields: Vec<&str> = line.split('\t').collect();
+        if fields.len() < 4 {
+            continue;
+        }
+        map.insert(
+            fields[0].to_string(),
+            (
+                unescape_prism_field(fields[2]),
+                unescape_prism_field(fields[3]),
+            ),
+        );
+    }
+    map
+}
+
+fn unescape_swift_literal(value: &str) -> String {
+    let mut out = String::new();
+    let mut chars = value.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some('"') => out.push('"'),
+            Some('\\') => out.push('\\'),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+fn extract_swift_quoted<'a>(line: &'a str, marker: &str) -> Option<&'a str> {
+    let start = line.find(marker)? + marker.len();
+    let rest = &line[start..];
+    let mut escaped = false;
+    let mut end = None;
+    for (index, ch) in rest.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if ch == '"' {
+            end = Some(index);
+            break;
+        }
+    }
+    end.map(|end| &rest[..end])
 }
 
 /// Parse the top-level `case .<opName>` arms of `execute(_ op: BridgeOp)` and
@@ -508,21 +618,21 @@ fn advertised_capabilities_match_swift_host_handlers() {
         }
     }
 
-    // P2 parity projection honesty: only the implemented five features are
+    // P2 parity projection honesty: only the implemented features are
     // advertised and the three exemptions are never supported/listed.
-    assert_eq!(
-        capabilities.parity_capabilities.features,
-        vec![
-            "subtitle_discovery".to_string(),
-            "subtitle_basic_styling".to_string(),
-            "themes".to_string(),
-            "locale".to_string(),
-            "shortcuts".to_string(),
-        ]
-    );
+    let expected_parity: Vec<String> = lumina_backend_ios::IOS_IMPLEMENTED_PARITY_FEATURES
+        .into_iter()
+        .map(|feature| feature.as_str().to_string())
+        .collect();
+    assert_eq!(capabilities.parity_capabilities.features, expected_parity);
     assert!(capabilities.p2_capabilities.themes_locale);
     assert!(capabilities.p2_capabilities.keyboard_pointer_shortcuts);
-    assert!(!capabilities.p2_capabilities.media_library);
+    assert!(capabilities.p2_capabilities.media_library);
+    assert!(
+        capabilities
+            .p2_capabilities
+            .history_playlists_favorites_search
+    );
     for exempt in lumina_mobile_core::UiExemptFeature::ALL {
         assert!(!exempt.is_supported());
         assert!(
@@ -593,6 +703,120 @@ fn advertised_capabilities_match_swift_host_handlers() {
     assert!(model.contains("setSubtitleStyle"));
     assert!(model.contains("setAppearance"));
     assert!(model.contains("discoverExternalSubtitles"));
+
+    // P2 content parity features must be backed by real bridge actions and
+    // Swift host handlers on both the DTO decoder and AppModel wiring side.
+    assert_eq!(
+        capabilities.implemented_parity_features(),
+        lumina_backend_ios::IOS_IMPLEMENTED_PARITY_FEATURES.to_vec()
+    );
+    for feature in lumina_backend_ios::IOS_CONTENT_PARITY_FEATURES {
+        assert!(
+            capabilities
+                .parity_capabilities
+                .supports_str(feature.as_str()),
+            "missing content parity flag {}",
+            feature.as_str()
+        );
+    }
+    let bridge_actions = read_repo_file("ios/LuminaCoreKit/Sources/LuminaCoreKit/BridgeDTOs.swift");
+    let rust_bridge = read_repo_file("crates/lumina-backend-ios/src/bridge.rs");
+    for action in lumina_backend_ios::IOS_CONTENT_BRIDGE_ACTIONS {
+        let camel = snake_to_camel_case(action);
+        assert!(
+            bridge_actions.contains(&format!("\"{action}\"")),
+            "Swift BridgeAction codec missing action {action}"
+        );
+        assert!(
+            bridge_actions.contains(&format!("case .{camel}")),
+            "Swift BridgeAction enum/switch missing case .{camel} for {action}"
+        );
+        assert!(
+            model.contains(&format!(".{camel}")),
+            "AppModel has no host call for bridge action {action} (.{camel})"
+        );
+        let variant = camel
+            .chars()
+            .enumerate()
+            .map(|(index, ch)| {
+                if index == 0 {
+                    ch.to_uppercase().to_string()
+                } else {
+                    ch.to_string()
+                }
+            })
+            .collect::<String>();
+        assert!(
+            rust_bridge.contains(&format!("BridgeAction::{variant}")),
+            "Rust bridge missing BridgeAction::{variant} for {action}"
+        );
+    }
+    for (file, markers) in [
+        (
+            "ios/LuminaPlayer/MediaLibraryView.swift",
+            vec![
+                "allowedContentTypes: [.folder]",
+                "addLibraryFolder",
+                "LazyVGrid",
+                "refreshLibrary",
+                "loadMoreLibrary",
+            ],
+        ),
+        (
+            "ios/LuminaPlayer/HistoryView.swift",
+            vec![
+                "refreshHistory",
+                "deleteHistoryEntry",
+                "clearHistory",
+                "P2ClearHistoryConfirm",
+            ],
+        ),
+        (
+            "ios/LuminaPlayer/PlaylistsView.swift",
+            vec![
+                "prepareM3UExport",
+                "importM3uFile",
+                "createSavedPlaylist",
+                "playSavedPlaylistTrack",
+                "SmartPlaylistKind",
+            ],
+        ),
+        (
+            "ios/LuminaPlayer/FavoritesView.swift",
+            vec![
+                "refreshFavorites",
+                "playAllFavorites",
+                "FavoriteHeartButton",
+            ],
+        ),
+        (
+            "ios/LuminaPlayer/GlobalSearchView.swift",
+            vec![
+                "performGlobalSearch",
+                "playSearchHit",
+                "enqueueSearchHit",
+                "orderedGroups",
+            ],
+        ),
+    ] {
+        let source = read_repo_file(file);
+        for marker in markers {
+            assert!(source.contains(marker), "{file} missing {marker}");
+        }
+    }
+    for marker in [
+        "bookmarkData(",
+        "startAccessingSecurityScopedResource",
+        "stopAccessingSecurityScopedResource",
+        "restoreLibraryFolderBookmarks",
+        "isReadableFile(atPath:",
+        "localizedBridgeText",
+        "i18nKey",
+        "addLibraryFolder",
+        "queryLibrary",
+    ] {
+        assert!(model.contains(marker), "AppModel missing {marker}");
+    }
 }
 
 fn extract_swift_string_literal<'a>(line: &'a str, marker: &str) -> Option<&'a str> {
@@ -654,27 +878,41 @@ fn has_user_visible_literal_text(literal: &str) -> bool {
 fn ios_user_visible_literals_are_localized_and_catalog_synced() {
     let localization = read_repo_file("ios/LuminaCoreKit/Sources/LuminaCoreKit/Localization.swift");
     let mut catalog_keys = std::collections::BTreeSet::new();
+    let mut catalog_values: BTreeMap<String, (String, String)> = BTreeMap::new();
     for line in localization.lines() {
-        if let Some(rest) = line.trim().strip_prefix('"')
-            && let Some((key, _)) = rest.split_once("\": LocalizedEntry(")
-        {
-            catalog_keys.insert(key.to_string());
+        let trimmed = line.trim();
+        if !trimmed.starts_with('"') {
+            continue;
         }
+        let Some(rest) = trimmed.strip_prefix('"') else {
+            continue;
+        };
+        let Some((key, _)) = rest.split_once("\": LocalizedEntry(") else {
+            continue;
+        };
+        let Some(en_raw) = extract_swift_quoted(trimmed, "LocalizedEntry(en: \"") else {
+            continue;
+        };
+        let Some(zh_raw) = extract_swift_quoted(trimmed, "zhCn: \"") else {
+            continue;
+        };
+        let en = unescape_swift_literal(en_raw);
+        let zh = unescape_swift_literal(zh_raw);
+        catalog_keys.insert(key.to_string());
+        catalog_values.insert(key.to_string(), (en, zh));
     }
     assert!(
-        catalog_keys.len() > 200,
+        catalog_keys.len() > 300,
         "expected generated L10n catalog entries, found {}",
         catalog_keys.len()
     );
     let xcstrings = read_repo_file("ios/LuminaPlayer/Localizable.xcstrings");
     let parsed: serde_json::Value = serde_json::from_str(&xcstrings)
         .unwrap_or_else(|err| panic!("Localizable.xcstrings must be valid JSON: {err}"));
-    let string_keys: std::collections::BTreeSet<String> = parsed["strings"]
+    let strings = parsed["strings"]
         .as_object()
-        .expect("xcstrings must contain a strings object")
-        .keys()
-        .cloned()
-        .collect();
+        .expect("xcstrings must contain a strings object");
+    let string_keys: std::collections::BTreeSet<String> = strings.keys().cloned().collect();
     let missing_from_catalog: Vec<_> = string_keys.difference(&catalog_keys).cloned().collect();
     let missing_from_xcstrings: Vec<_> = catalog_keys.difference(&string_keys).cloned().collect();
     assert!(
@@ -685,9 +923,55 @@ fn ios_user_visible_literals_are_localized_and_catalog_synced() {
         missing_from_xcstrings.is_empty(),
         "L10n keys missing from Localizable.xcstrings: {missing_from_xcstrings:?}"
     );
+    // Prism-copied L10n values must match i18n_catalog.tsv exactly (en and
+    // zh_cn), and Localizable.xcstrings values must match L10n for every key.
+    let prism = parse_prism_catalog();
+    let mut prism_value_diffs = Vec::new();
+    let mut xcstring_value_diffs = Vec::new();
+    for (key, entry) in &catalog_values {
+        if let Some((tsv_en, tsv_zh)) = prism.get(key)
+            && (&entry.0 != tsv_en || &entry.1 != tsv_zh)
+        {
+            prism_value_diffs.push(format!(
+                "{key}: L10n=({:?},{:?}) TSV=({tsv_en:?},{tsv_zh:?})",
+                entry.0, entry.1
+            ));
+        }
+        let Some(xc_entry) = strings.get(key) else {
+            continue;
+        };
+        let xc_en = xc_entry["localizations"]["en"]["stringUnit"]["value"]
+            .as_str()
+            .unwrap_or_default();
+        let xc_zh = xc_entry["localizations"]["zh-Hans"]["stringUnit"]["value"]
+            .as_str()
+            .unwrap_or_default();
+        if xc_en != entry.0 || xc_zh != entry.1 {
+            xcstring_value_diffs.push(format!(
+                "{key}: L10n=({:?},{:?}) xcstrings=({xc_en:?},{xc_zh:?})",
+                entry.0, entry.1
+            ));
+        }
+    }
+    assert!(
+        prism_value_diffs.is_empty(),
+        "Prism catalog value drift:\n{}",
+        prism_value_diffs.join("\n")
+    );
+    assert!(
+        xcstring_value_diffs.is_empty(),
+        "Localizable.xcstrings value drift:\n{}",
+        xcstring_value_diffs.join("\n")
+    );
 
     let ui_files = [
         "ios/LuminaPlayer/LibraryView.swift",
+        "ios/LuminaPlayer/MediaLibraryView.swift",
+        "ios/LuminaPlayer/HistoryView.swift",
+        "ios/LuminaPlayer/PlaylistsView.swift",
+        "ios/LuminaPlayer/FavoritesView.swift",
+        "ios/LuminaPlayer/GlobalSearchView.swift",
+        "ios/LuminaPlayer/P2Components.swift",
         "ios/LuminaPlayer/PlayerView.swift",
         "ios/LuminaPlayer/SettingsView.swift",
         "ios/LuminaPlayer/ContentView.swift",
@@ -790,15 +1074,28 @@ fn ios_user_visible_literals_are_localized_and_catalog_synced() {
             ));
         }
         for prefix in ["t(\"", "tf(\""] {
-            if let Some(key) = extract_swift_string_literal(trimmed, prefix)
-                && !key.is_empty()
-                && !key.contains("\\(")
-                && !catalog_keys.contains(key)
-            {
-                violations.push(format!(
-                    "ios/LuminaPlayer/AppModel.swift:{} missing localization key '{key}'",
-                    line_index + 1
-                ));
+            let mut search_from = 0;
+            while let Some(offset) = trimmed[search_from..].find(prefix) {
+                let absolute = search_from + offset;
+                let preceded_by_identifier = absolute > 0
+                    && trimmed[..absolute]
+                        .chars()
+                        .last()
+                        .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+                search_from = absolute + prefix.len();
+                if preceded_by_identifier {
+                    continue;
+                }
+                if let Some(key) = extract_swift_string_literal(&trimmed[absolute..], prefix)
+                    && !key.is_empty()
+                    && !key.contains("\\(")
+                    && !catalog_keys.contains(key)
+                {
+                    violations.push(format!(
+                        "ios/LuminaPlayer/AppModel.swift:{} missing localization key '{key}'",
+                        line_index + 1
+                    ));
+                }
             }
         }
     }
@@ -825,6 +1122,11 @@ fn ios_p2_review_guards_are_wired() {
         "isURLSheetPresented",
         "IOSSubtitleFolderAccessDenied",
         "IOSSubtitleNeedsFolderAccess",
+        "isReadableFile(atPath:",
+        "bookmarkData(",
+        "restoreLibraryFolderBookmarks",
+        "localizedBridgeText",
+        "i18nKey",
     ] {
         assert!(model.contains(marker), "AppModel missing {marker}");
     }
@@ -862,10 +1164,13 @@ fn ios_p2_review_guards_are_wired() {
     assert!(controls.contains("in: 0...85"));
     let library = read_repo_file("ios/LuminaPlayer/LibraryView.swift");
     for marker in [
-        "model.t(\"Library\")",
+        "model.t(\"Queue\")",
         "model.t(\"IOSOpenFiles\")",
         "model.isURLSheetPresented",
         "model.t(\"IOSInvalidHttpUrl\")",
+        "model.t(\"OsdQueueSortTitleAsc\")",
+        "model.t(\"PlaylistImport\")",
+        "model.t(\"PlaylistExport\")",
     ] {
         assert!(library.contains(marker), "LibraryView missing {marker}");
     }

@@ -232,12 +232,23 @@ fn version_is_static_c_string_and_null_safety() {
         json!([
             "subtitle_discovery",
             "subtitle_basic_styling",
+            "library_scan",
+            "library_resume",
+            "history",
+            "playlists",
+            "favorites",
+            "search",
             "themes",
             "locale",
             "shortcuts"
         ])
     );
     assert_eq!(capabilities["p2Capabilities"]["themes_locale"], true);
+    assert_eq!(capabilities["p2Capabilities"]["media_library"], true);
+    assert_eq!(
+        capabilities["p2Capabilities"]["history_playlists_favorites_search"],
+        true
+    );
     assert_eq!(
         capabilities["p2Capabilities"]["keyboard_pointer_shortcuts"],
         true
@@ -1063,5 +1074,236 @@ fn subtitle_style_boundary_clamps_and_persists_across_reinit() {
     );
     assert_eq!(snapshot["subtitle_style"]["bold"], true);
     assert_eq!(snapshot["subtitle_style"]["vertical_margin_percent"], 50.0);
+    reset();
+}
+
+#[test]
+fn p2_content_persists_across_c_abi_shutdown_and_reinit() {
+    let _lock = test_lock();
+    reset();
+    let temp = fresh_temp();
+    let init_response = init(temp);
+    assert_eq!(init_response["ok"], true);
+
+    // Real sandbox media folder: nested video + root video + hidden/non-media.
+    let library_dir = temp.path().join("media");
+    std::fs::create_dir_all(library_dir.join("sub")).unwrap();
+    std::fs::write(library_dir.join("ClipOne.mp4"), b"video-one").unwrap();
+    std::fs::write(library_dir.join("sub/ClipTwo.mp4"), b"video-two").unwrap();
+    std::fs::write(library_dir.join(".hidden.mp4"), b"hidden").unwrap();
+    std::fs::write(library_dir.join("notes.txt"), b"notes").unwrap();
+    let clip_one = library_dir.join("ClipOne.mp4");
+    let clip_two = library_dir.join("sub/ClipTwo.mp4");
+
+    let added = call_with_arg(
+        lumina_ios_dispatch,
+        &json!({"action": "add_library_folder", "path": library_dir.to_string_lossy()}).to_string(),
+    );
+    assert_eq!(
+        added["library_folders"][0]["path"],
+        std::fs::canonicalize(&library_dir)
+            .unwrap()
+            .to_string_lossy()
+            .as_ref()
+    );
+    assert!(
+        added["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["event"] == "library_changed")
+    );
+
+    let scanned = call_with_arg(
+        lumina_ios_dispatch,
+        &json!({"action": "scan_library"}).to_string(),
+    );
+    assert_eq!(scanned["library_folders"][0]["item_count"], 2);
+    assert!(
+        scanned["events"].as_array().unwrap().iter().any(|event| {
+            event["event"] == "osd" && event["i18n_key"] == "OsdLibraryScanComplete"
+        })
+    );
+    let page = call_with_arg(
+        lumina_ios_dispatch,
+        &json!({"action": "query_library", "sort_by": "title_asc"}).to_string(),
+    );
+    assert_eq!(page["library_page"]["total"], 2);
+    assert_eq!(page["library_page"]["items"][0]["title"], "ClipOne");
+    let clip_one_uri = page["library_page"]["items"][0]["uri"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Favorite one item.
+    let favorited = call_with_arg(
+        lumina_ios_dispatch,
+        &json!({
+            "action": "toggle_favorite",
+            "uri": clip_one_uri,
+            "title": "ClipOne",
+            "media_kind": "video"
+        })
+        .to_string(),
+    );
+    assert!(
+        favorited["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["event"] == "favorites_changed")
+    );
+
+    // Play ClipOne through host events so history + resume position persist.
+    let opened = call_with_arg(
+        lumina_ios_dispatch,
+        &json!({
+            "action": "open_source",
+            "source": {"local_path": clip_one.to_string_lossy()}
+        })
+        .to_string(),
+    );
+    assert!(
+        opened["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["event"] == "playlist_changed")
+    );
+    let ops = unsafe { take_json(lumina_ios_poll_ops()) };
+    let load_op = ops
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["op"] == "load")
+        .expect("load op queued");
+    let generation = load_op["generation"].as_u64().unwrap();
+    let prepared = call_with_arg(
+        lumina_ios_on_host_event,
+        &json!({
+            "generation": generation,
+            "type": "prepared",
+            "duration_secs": 100.0,
+            "width": 640,
+            "height": 360,
+            "has_video": true,
+            "has_audio": true,
+            "title": "ClipOne"
+        })
+        .to_string(),
+    );
+    assert!(prepared["events"].is_array());
+    let _ = call_with_arg(
+        lumina_ios_on_host_event,
+        &json!({"generation": generation, "type": "state", "state": "playing"}).to_string(),
+    );
+    let _ = call_with_arg(
+        lumina_ios_on_host_event,
+        &json!({
+            "generation": generation,
+            "type": "position",
+            "position_secs": 30.0,
+            "duration_secs": 100.0
+        })
+        .to_string(),
+    );
+    let _ = call_with_arg(
+        lumina_ios_on_host_event,
+        &json!({"generation": generation, "type": "state", "state": "paused"}).to_string(),
+    );
+    // Save the queue (ClipOne + sibling ClipTwo discovered by open_source).
+    let saved = call_with_arg(
+        lumina_ios_dispatch,
+        &json!({"action": "save_queue_as_playlist", "name": "P2 Persist Mix"}).to_string(),
+    );
+    let playlists = saved["saved_playlists"].as_array().unwrap();
+    assert_eq!(playlists.len(), 1);
+    assert_eq!(playlists[0]["name"], "P2 Persist Mix");
+    let playlist_id = playlists[0]["id"].as_i64().unwrap();
+    assert_eq!(playlists[0]["item_count"], 2);
+    let _ = call_with_arg(
+        lumina_ios_dispatch,
+        &json!({
+            "action": "rename_saved_playlist",
+            "playlist_id": playlist_id,
+            "name": "P2 Renamed Mix"
+        })
+        .to_string(),
+    );
+    let _ = clip_two;
+
+    // Shut down and re-initialize against the same injected sandbox dirs/DB.
+    reset();
+    let reinit = init(temp);
+    assert_eq!(reinit["ok"], true);
+
+    let snapshot = unsafe { take_json(lumina_ios_snapshot()) };
+    assert_eq!(snapshot["library_folders"].as_array().unwrap().len(), 1);
+    assert_eq!(snapshot["library_folders"][0]["item_count"], 2);
+    assert!(
+        snapshot["recent_in_progress"]
+            .as_array()
+            .is_some_and(|entries| !entries.is_empty()),
+        "history/resume position must persist: {snapshot}"
+    );
+
+    let queried = call_with_arg(
+        lumina_ios_dispatch,
+        &json!({"action": "query_library", "watched": "all"}).to_string(),
+    );
+    assert_eq!(queried["library_page"]["total"], 2);
+    let items = queried["library_page"]["items"].as_array().unwrap();
+    let clip_item = items
+        .iter()
+        .find(|item| item["title"] == "ClipOne")
+        .expect("ClipOne persisted");
+    assert_eq!(clip_item["favorite"], true);
+    assert!(clip_item["progress"].as_f64().unwrap() > 0.0);
+
+    let favorites = call_with_arg(
+        lumina_ios_dispatch,
+        &json!({"action": "list_favorites", "query": ""}).to_string(),
+    );
+    assert_eq!(favorites["favorites"].as_array().unwrap().len(), 1);
+    assert_eq!(favorites["favorites"][0]["title"], "ClipOne");
+
+    let history = call_with_arg(
+        lumina_ios_dispatch,
+        &json!({"action": "list_history", "limit": 10}).to_string(),
+    );
+    let entries = history["history"].as_array().unwrap();
+    assert!(entries.iter().any(|entry| entry["title"] == "ClipOne"));
+    let recent = call_with_arg(
+        lumina_ios_dispatch,
+        &json!({"action": "recent_in_progress", "limit": 10}).to_string(),
+    );
+    assert!(
+        recent["history"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["title"] == "ClipOne" && entry["resumable"] == true)
+    );
+
+    let listed = call_with_arg(
+        lumina_ios_dispatch,
+        &json!({"action": "list_saved_playlists"}).to_string(),
+    );
+    let playlists = listed["saved_playlists"].as_array().unwrap();
+    assert_eq!(playlists.len(), 1);
+    assert_eq!(playlists[0]["name"], "P2 Renamed Mix");
+    assert_eq!(playlists[0]["item_count"], 2);
+    let persisted_id = playlists[0]["id"].as_i64().unwrap();
+    let playlist_items = call_with_arg(
+        lumina_ios_dispatch,
+        &json!({"action": "saved_playlist_items", "playlist_id": persisted_id}).to_string(),
+    );
+    assert_eq!(
+        playlist_items["saved_playlist_items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
     reset();
 }
