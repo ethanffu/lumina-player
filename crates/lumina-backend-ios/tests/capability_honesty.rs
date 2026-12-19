@@ -909,6 +909,7 @@ fn ios_user_visible_literals_are_localized_and_catalog_synced() {
     let xcstrings = read_repo_file("ios/LuminaPlayer/Localizable.xcstrings");
     let parsed: serde_json::Value = serde_json::from_str(&xcstrings)
         .unwrap_or_else(|err| panic!("Localizable.xcstrings must be valid JSON: {err}"));
+    assert_eq!(parsed["version"], "1.0");
     let strings = parsed["strings"]
         .as_object()
         .expect("xcstrings must contain a strings object");
