@@ -267,8 +267,8 @@ public enum LibrarySortOption: String, CaseIterable, Codable, Sendable {
 
     public var sortDirectionKey: String {
         switch self {
-        case .titleAsc, .durationAsc: return "LibrarySortAscending"
-        case .titleDesc, .durationDesc: return "LibrarySortDescending"
+        case .titleAsc, .durationAsc: return AppKeyAliases.sortAscending
+        case .titleDesc, .durationDesc: return AppKeyAliases.sortDescending
         case .recentlyAdded: return ""
         }
     }

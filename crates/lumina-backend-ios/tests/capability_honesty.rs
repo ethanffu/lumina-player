@@ -889,8 +889,11 @@ fn advertised_capabilities_match_swift_host_handlers() {
     assert!(!localization.contains("\"IOSDelete\": LocalizedEntry"));
     assert!(!localization.contains("\"IOSAddCurrentToPlaylist\": LocalizedEntry"));
     assert!(localization.contains("public enum AppKeyAliases"));
-    assert!(localization.contains("playlistsTitle = \"IOSPlaylistsTitle\""));
-    assert!(localization.contains("\"IOSPlaylistsTitle\": LocalizedEntry"));
+    assert!(localization.contains("playlistsTitle = \"PlaylistsTitle\""));
+    assert!(localization.contains("sortAscending = \"LibrarySortAscending\""));
+    assert!(localization.contains("sortDescending = \"LibrarySortDescending\""));
+    assert!(localization.contains("\"PlaylistsTitle\": LocalizedEntry"));
+    assert!(!localization.contains("\"IOSPlaylistsTitle\": LocalizedEntry"));
 }
 
 fn extract_swift_string_literal<'a>(line: &'a str, marker: &str) -> Option<&'a str> {
@@ -951,6 +954,13 @@ fn has_user_visible_literal_text(literal: &str) -> bool {
 #[test]
 fn ios_user_visible_literals_are_localized_and_catalog_synced() {
     let localization = read_repo_file("ios/LuminaCoreKit/Sources/LuminaCoreKit/Localization.swift");
+    let catalog_entry_lines = localization
+        .lines()
+        .filter(|line| {
+            let trimmed = line.trim();
+            trimmed.starts_with('"') && trimmed.contains("\": LocalizedEntry(")
+        })
+        .count();
     let mut catalog_keys = std::collections::BTreeSet::new();
     let mut catalog_values: BTreeMap<String, (String, String)> = BTreeMap::new();
     for line in localization.lines() {
@@ -980,6 +990,11 @@ fn ios_user_visible_literals_are_localized_and_catalog_synced() {
         "expected generated L10n catalog entries, found {}",
         catalog_keys.len()
     );
+    assert_eq!(
+        catalog_entry_lines,
+        catalog_keys.len(),
+        "L10n catalog contains duplicate keys"
+    );
     let xcstrings = read_repo_file("ios/LuminaPlayer/Localizable.xcstrings");
     let parsed: serde_json::Value = serde_json::from_str(&xcstrings)
         .unwrap_or_else(|err| panic!("Localizable.xcstrings must be valid JSON: {err}"));
@@ -988,6 +1003,15 @@ fn ios_user_visible_literals_are_localized_and_catalog_synced() {
         .as_object()
         .expect("xcstrings must contain a strings object");
     let string_keys: std::collections::BTreeSet<String> = strings.keys().cloned().collect();
+    let raw_xcstring_entries = xcstrings
+        .lines()
+        .filter(|line| line.starts_with("    \"") && line.ends_with(": {"))
+        .count();
+    assert_eq!(
+        raw_xcstring_entries,
+        string_keys.len(),
+        "Localizable.xcstrings contains duplicate keys"
+    );
     let missing_from_catalog: Vec<_> = string_keys.difference(&catalog_keys).cloned().collect();
     let missing_from_xcstrings: Vec<_> = catalog_keys.difference(&string_keys).cloned().collect();
     assert!(
@@ -1001,6 +1025,32 @@ fn ios_user_visible_literals_are_localized_and_catalog_synced() {
     // Prism-copied L10n values must match i18n_catalog.tsv exactly (en and
     // zh_cn), and Localizable.xcstrings values must match L10n for every key.
     let prism = parse_prism_catalog();
+    // Every catalog key that overlaps Prism must be an exact copy, and the
+    // additive iOS-only set must contain only keys genuinely absent from Prism.
+    // Pin the exact split so catalog edits cannot silently duplicate a shared
+    // Prism key or drift the additive count.
+    let shared_prism_count = catalog_keys
+        .iter()
+        .filter(|key| prism.contains_key(*key))
+        .count();
+    let additive_keys: Vec<&String> = catalog_keys
+        .iter()
+        .filter(|key| !prism.contains_key(*key))
+        .collect();
+    assert_eq!(
+        shared_prism_count, 314,
+        "expected 314 exact Prism copies in the iOS L10n catalog"
+    );
+    assert_eq!(
+        additive_keys.len(),
+        88,
+        "expected 88 additive iOS-only keys genuinely absent from Prism"
+    );
+    assert_eq!(
+        catalog_keys.len(),
+        402,
+        "expected 402 total iOS L10n catalog keys"
+    );
     let mut prism_value_diffs = Vec::new();
     let mut xcstring_value_diffs = Vec::new();
     for (key, entry) in &catalog_values {

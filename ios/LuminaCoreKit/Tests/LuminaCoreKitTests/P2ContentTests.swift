@@ -481,7 +481,7 @@ final class P2ContentTests: XCTestCase {
         XCTAssertEqual(GlobalSearchCategory.allCases.count, 5)
 
         let requiredKeys = [
-            "IOSPlaylistsTitle", "Delete", "Remove", "AddCurrent",
+            "PlaylistsTitle", "Delete", "Remove", "AddCurrent",
             "ImportMedia", "ImportComplete", "ImportFailed", "ScanFailed",
             "NoCurrentMedia", "UnsupportedM3u", "PlaylistImportFailed",
             "OsdPlaylistAlreadyExists", "OsdPlaylistRenameFailed",
@@ -511,12 +511,19 @@ final class P2ContentTests: XCTestCase {
         XCTAssertEqual(L10n.format("OsdLibraryScanComplete", locale: .en, ["12"]), "Library scan complete: 12 items")
         XCTAssertEqual(L10n.format("OsdLibraryScanComplete", locale: .zhCn, ["12"]), "媒体库扫描完成：12 个项目")
         XCTAssertEqual(L10n.format("IOSDeletePlaylistMessage", locale: .en, ["Mix"]), "Delete Mix? This cannot be undone.")
-        XCTAssertTrue(L10n.catalog.count >= 402)
+        XCTAssertEqual(L10n.catalog.count, 402)
         XCTAssertFalse(L10n.hasKey("IOSDelete"))
         XCTAssertFalse(L10n.hasKey("IOSAddCurrentToPlaylist"))
+        XCTAssertFalse(L10n.hasKey("IOSPlaylistsTitle"))
         XCTAssertTrue(L10n.hasKey("Delete"))
         XCTAssertTrue(L10n.hasKey("AddCurrent"))
         XCTAssertTrue(L10n.hasKey("Remove"))
+        XCTAssertTrue(L10n.hasKey("PlaylistsTitle"))
+        XCTAssertEqual(AppKeyAliases.playlistsTitle, "PlaylistsTitle")
+        XCTAssertEqual(AppKeyAliases.sortAscending, "LibrarySortAscending")
+        XCTAssertEqual(AppKeyAliases.sortDescending, "LibrarySortDescending")
+        XCTAssertEqual(LibrarySortOption.titleAsc.sortDirectionKey, "LibrarySortAscending")
+        XCTAssertEqual(LibrarySortOption.durationDesc.sortDirectionKey, "LibrarySortDescending")
     }
 
     func testFilteredFavoritesDoNotHideLibraryMembershipOrHeartState() {

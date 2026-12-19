@@ -1953,22 +1953,6 @@
         }
       }
     },
-    "IOSPlaylistsTitle": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Playlists"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "播放列表"
-          }
-        }
-      }
-    },
     "IOSPlaylistsUnsupported": {
       "localizations": {
         "en": {
@@ -4493,6 +4477,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "将队列保存为播放列表"
+          }
+        }
+      }
+    },
+    "PlaylistsTitle": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Playlists"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "播放列表"
           }
         }
       }

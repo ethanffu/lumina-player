@@ -41,13 +41,15 @@ public struct LocalizedEntry: Codable, Equatable, Sendable {
     }
 }
 
-/// Central aliases for additive iOS-only keys that have a pending shared Prism
-/// counterpart, so a key swap is a one-line change. Sort-direction ids already
-/// match the Prism item 76 ids (`LibrarySortAscending`/`LibrarySortDescending`);
-/// the standalone Playlists title swaps from `IOSPlaylistsTitle` to
-/// `PlaylistsTitle` when item 76 lands.
+/// Central aliases for shared Prism keys consumed by the iOS shell so a key id
+/// change is a one-line edit. Sort-direction ids use the shared Prism
+/// `LibrarySortAscending`/`LibrarySortDescending` keys, and the standalone
+/// Playlists title uses the shared `PlaylistsTitle` key reconciled from Prism
+/// #151 (the former additive iOS-only Playlists title id was removed).
 public enum AppKeyAliases {
-    public static let playlistsTitle = "IOSPlaylistsTitle"
+    public static let playlistsTitle = "PlaylistsTitle"
+    public static let sortAscending = "LibrarySortAscending"
+    public static let sortDescending = "LibrarySortDescending"
 }
 
 /// Stable localization lookups for the iOS shell.
@@ -180,7 +182,6 @@ public enum L10n {
         "IOSNoMediaInQueue": LocalizedEntry(en: "No Media in Queue", zhCn: "队列中没有媒体"),
         "IOSOpenFiles": LocalizedEntry(en: "Open Files", zhCn: "打开文件"),
         "IOSOpenLocalOrUrlHint": LocalizedEntry(en: "Open local files or add a direct http(s)/HLS URL to start playing.", zhCn: "打开本地文件或添加直链 http(s)/HLS URL 开始播放。"),
-        "IOSPlaylistsTitle": LocalizedEntry(en: "Playlists", zhCn: "播放列表"),
         "IOSPlaylistsUnsupported": LocalizedEntry(en: "Saved playlists are unavailable on this build.", zhCn: "此版本不提供已保存播放列表。"),
         "IOSQueueCleared": LocalizedEntry(en: "Queue cleared", zhCn: "队列已清空"),
         "IOSRemoveFolderMessage": LocalizedEntry(en: "Remove {0} from the library? Indexed items for this folder will be removed.", zhCn: "从媒体库中移除 {0}？此文件夹的已索引项目将被移除。"),
@@ -339,6 +340,7 @@ public enum L10n {
         "PlaylistRenameTitle": LocalizedEntry(en: "Rename Playlist", zhCn: "重命名播放列表"),
         "PlaylistSaveHint": LocalizedEntry(en: "Give the current queue a name so you can load it later.", zhCn: "为当前队列命名，以便之后加载。"),
         "PlaylistSaveTitle": LocalizedEntry(en: "Save Queue as Playlist", zhCn: "将队列保存为播放列表"),
+        "PlaylistsTitle": LocalizedEntry(en: "Playlists", zhCn: "播放列表"),
         "Prev": LocalizedEntry(en: "Prev", zhCn: "上一项"),
         "Previous": LocalizedEntry(en: "Previous", zhCn: "上一首"),
         "Queue": LocalizedEntry(en: "Queue", zhCn: "队列"),

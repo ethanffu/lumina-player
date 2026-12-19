@@ -1,7 +1,10 @@
 # iOS/iPadOS platform plan
 
-Status: **P2 W-A2** implemented on top of P2 W-A1 (PR #133) and the P1 basic
-playback loop (W2, PR #101) and P0 skeleton: media library folder scope/scan,
+Status: **P2 W-A2** restored and rebased onto `origin/main` `8d85e37`
+(including Prism #151 shared `LibrarySortAscending`/`LibrarySortDescending`/
+`PlaylistsTitle` i18n keys) for PR #150, implemented on top of P2 W-A1
+(PR #133) and the P1 basic playback loop (W2, PR #101) and P0 skeleton: media
+library folder scope/scan,
 adaptive grid/list, filters/sort/search and resume; history, saved playlists,
 favorites, built-in smart playlists and global search backed by the shared
 `lumina-core` SQLite controller/storage; plus W-A1 external sidecar subtitle
@@ -12,16 +15,18 @@ target (`TARGETED_DEVICE_FAMILY = "1,2"`); macOS remains Rust GPUI under Tiller
 and is out of scope. This document is Sextant-owned and lives beside
 `docs/OWNERSHIP.md`; shared docs/CI changes go through Helm -> Beacon.
 
-Verification ceiling: the current work host is Windows x86_64 with **no**
-`swift`, `swiftc`, `xcodebuild`, `clang` or Apple SDKs. Verified locally:
-`cargo fmt --all -- --check`, `cargo clippy -p lumina-backend-ios -p
+Verification ceiling: the current work host is Linux x86_64 with **no**
+`swift`, `swiftc`, `xcodebuild`, `clang` or Apple SDKs. Verified locally on
+this host: `cargo fmt --all -- --check`, `cargo clippy -p lumina-backend-ios -p
 lumina-ios-bridge --all-targets --locked -- -D warnings`, `cargo test -p
-lumina-backend-ios -p lumina-ios-bridge --locked`, `bash -n` for
-packaging/Xcode scripts, plist/JSON/XML/xcstrings parsing, pbxproj structural
-checks and `git diff --check`. The shared macOS `ios-simulator` CI job compiles
-and links the Xcode app target with the Rust static library and runs the
-`LuminaCoreKit` SwiftPM XCTest suite (passed on PR #133; expanded with P2
-content DTO/gating/resume/localization tests in this item). **UNVERIFIED**:
+lumina-backend-ios -p lumina-ios-bridge --locked`, workspace `cargo clippy
+--workspace --all-targets -- -D warnings` and `cargo test --workspace
+--locked`, `bash -n` for packaging/Xcode scripts, plist/JSON/XML/xcstrings
+parsing, pbxproj structural checks and `git diff --check`. The shared macOS
+`ios-simulator` CI job compiles and links the Xcode app target with the Rust
+static library and runs the `LuminaCoreKit` SwiftPM XCTest suite (passed on
+PR #133; expanded with P2 content DTO/gating/resume/localization tests in this
+item; see PR #150 checks for the current run). **UNVERIFIED**:
 simulator/device runtime behavior (AVFoundation playback/track selection/AB
 loop/fullscreen/PiP, external subtitle overlay rendering on device, hardware
 keyboard shortcuts, theme/locale rendering and persistence, media library grid
@@ -73,8 +78,9 @@ specifics.
   `crates/lumina-ui/assets/theme_tokens.tsv` (`lumina-ui.theme-tokens.v1`),
   the localized catalog derived from
   `crates/lumina-ui/assets/i18n_catalog.tsv`
-  (`lumina-ui.i18n-catalog.v1`, 402 keys: 311 exact Prism copies plus 91
-  additive iOS-only keys with English fallback; includes P2 content screens,
+  (`lumina-ui.i18n-catalog.v1`, 402 keys: 314 exact Prism copies plus 88
+  additive iOS-only keys genuinely absent from Prism with English fallback;
+  includes P2 content screens,
   history/playlist/favorite/search/smart-playlist chrome, the Prism `Osd*`
   keys for localized bridge events, and the shared Prism #149 content keys
   such as `Delete`/`Remove`/`AddCurrent`), and the shared
@@ -451,18 +457,20 @@ generic capabilities.
 
 ## Build and verification
 
-Local Windows validation performed for this PR (exact commands/evidence in the
-PR body): `cargo fmt --all -- --check`; `cargo clippy -p lumina-backend-ios -p
-lumina-ios-bridge --all-targets --locked -- -D warnings`; `cargo test -p
-lumina-backend-ios -p lumina-ios-bridge --locked`; `bash -n packaging/ios/*.sh
-ios/scripts/*.sh`; plist/JSON/XML/xcstrings parsing; pbxproj structural checks
-(balanced braces, unique IDs, all file references exist, new Swift files in
-Sources, shell phase present); `git diff --check`.
+Local Linux validation performed for this PR (exact commands/evidence in the
+PR body and below): `cargo fmt --all -- --check`; `cargo clippy -p
+lumina-backend-ios -p lumina-ios-bridge --all-targets --locked -- -D warnings`;
+`cargo test -p lumina-backend-ios -p lumina-ios-bridge --locked`; workspace
+`cargo clippy --workspace --all-targets -- -D warnings`; `cargo test
+--workspace --locked`; `cargo build --release --locked`; `bash -n
+packaging/ios/*.sh ios/scripts/*.sh`; plist/JSON/XML/xcstrings parsing;
+pbxproj structural checks (balanced braces, unique IDs, all file references
+exist, new Swift files in Sources, shell phase present); `git diff --check`.
 
 CI (`iOS simulator build check` on `macos-15`): validates Rust fmt/clippy/tests,
 compiles/links the SwiftUI app + Rust static library for the iOS Simulator and
 runs the `LuminaCoreKit` SwiftPM XCTest suite (passed on PR #133; expanded in
-this item). Device
+this item; see PR #150 checks for the current run). Device
 cross-compile, xcframework assembly, simulator/device runtime, AVFoundation
 playback/tracks/fullscreen/subtitle overlay, hardware keyboard shortcuts,
 theme/locale rendering and persistence, signing/TestFlight/App Store remain
@@ -536,33 +544,32 @@ theme/locale rendering and persistence, signing/TestFlight/App Store remain
 - **Locale**: in-app `AppLocale::{en,zh_cn}` independent of the system
   language; `L10n` lookup table is generated from
   `crates/lumina-ui/assets/i18n_catalog.tsv` (`lumina-ui.i18n-catalog.v1`;
-  402 keys in the iOS catalog = 311 exact Prism copies including P2 content
+  402 keys in the iOS catalog = 314 exact Prism copies including P2 content
   screens/history/playlist/favorite/search/smart-playlist chrome, mapped
   `Osd*` keys and the reconciled Prism #149 shared content keys
   (`Delete`/`Remove`/`AddCurrent`/`ImportMedia`/`ImportComplete`/
   `ImportFailed`/`ScanFailed`/`NoCurrentMedia`/`UnsupportedM3u`/
-  `PlaylistImportFailed`), plus 91 additive iOS-only keys for
+  `PlaylistImportFailed`), plus 88 additive iOS-only keys for
   settings/bridge/library/URL chrome, subtitle folder access, ±10 s seek
-  labels, Playlists-title/sort-direction labels and library folder/dialog
-  copy), and
+  labels and library folder/dialog copy), and
   `Localizable.xcstrings` is generated from the same entries. All
   user-visible copy in `LibraryView`/`URLInputSheet`, the W-A2 content
   screens, `AppModel` errors, notices and bridge status, Player/Settings/
   Subtitle views and exempt explanations routes through `model.t`/`model.tf`;
   a Rust static coverage test fails on hardcoded user-visible literals, unknown
-  keys, catalog vs `Localizable.xcstrings` key/value drift, Prism-copied
-  `L10n` value drift from `i18n_catalog.tsv`, or Prism parity-feature/OSD/
-  #149 content keys absent from the iOS catalog. Prism #149 reconciliation:
-  canonical `Delete`, `Remove`, and `AddCurrent` now replace the former
-  additive `IOSDelete`/`Remove`/`IOSAddCurrentToPlaylist` ids, and all ten
-  #149 content keys are present (unused import-media copy keys are reserved in
-  the catalog). Remaining additive iOS-only requests deferred to Helm/Prism:
-  sort direction labels `Ascending`/`Descending`
-  (`LibrarySortAscending`/`LibrarySortDescending`) and a standalone
-  Playlists title key (`IOSPlaylistsTitle`, aliased through
-  `AppKeyAliases.playlistsTitle` so the shared `PlaylistsTitle` from Prism
-  item 76 can be swapped in one step). Unknown keys degrade to the key id and
-  missing Chinese copy degrades to English; never crashes.
+  keys, catalog vs `Localizable.xcstrings` key/value drift, duplicate catalog
+  keys, Prism-copied `L10n` value drift from `i18n_catalog.tsv`, additive keys
+  overlapping Prism, catalog-count drift, or Prism parity-feature/
+  OSD/#149 content keys absent from the iOS catalog. Prism #149
+  reconciliation: canonical `Delete`, `Remove`, and `AddCurrent` now replace
+  the former additive `IOSDelete`/`Remove`/`IOSAddCurrentToPlaylist` ids, and
+  all ten #149 content keys are present (unused import-media copy keys are
+  reserved in the catalog). Prism #151 reconciliation: the shared
+  `LibrarySortAscending`/`LibrarySortDescending`/`PlaylistsTitle` keys are now
+  exact Prism copies consumed through `AppKeyAliases.sortAscending`/
+  `.sortDescending`/`.playlistsTitle`; the additive `IOSPlaylistsTitle` id was
+  removed, leaving only genuinely absent additive keys. Unknown keys degrade
+  to the key id and missing Chinese copy degrades to English; never crashes.
 - **Persistence**: theme/locale changes call bridge `set_appearance`
   (`[appearance]` in config.toml) and mirror into UserDefaults; subtitle style
   calls `set_subtitle_style` and UserDefaults; bridge init restores persisted
@@ -653,23 +660,24 @@ theme/locale rendering and persistence, signing/TestFlight/App Store remain
   `capability_honesty` rejects any advertised content capability without a
   Swift codec + AppModel + screen handler.
 - **Localization**: all new/touched copy uses Prism key ids where available and
-  additive iOS-only keys otherwise (402 keys total = 311 Prism exact copies +
-  91 additive). Reconciliations with Prism #149: canonical `Delete`, `Remove`
-  and `AddCurrent` replace former additive `IOSDelete`/`Remove`/
-  `IOSAddCurrentToPlaylist` ids, the ten shared #149 content keys are present
-  in the iOS catalog, and the Rust drift guard reports Prism parity/OSD/shared
-  content keys absent from iOS. Remaining additive iOS-only requests deferred
-  to Helm/Prism: sort direction labels (`LibrarySortAscending`/
-  `LibrarySortDescending`) and a standalone Playlists title key
-  (`IOSPlaylistsTitle` via `AppKeyAliases.playlistsTitle`; Prism item 76 is
-  adding shared `LibrarySortAscending`/`LibrarySortDescending`/`PlaylistsTitle`
-  for a one-step swap). `Osd*` bridge events carry `i18n_key`/`i18n_args`;
-  root `ContentView` renders localized notices and conflict/not-found OSDs are
-  error-classified.
+  additive iOS-only keys only where genuinely absent (402 keys total = 314
+  Prism exact copies + 88 additive, no duplicates; the Rust drift guard pins
+  those exact counts and verifies every Prism overlap is an exact copy and no
+  additive key overlaps Prism). Reconciliations with Prism #149: canonical
+  `Delete`, `Remove` and `AddCurrent` replace former additive
+  `IOSDelete`/`Remove`/`IOSAddCurrentToPlaylist` ids, the ten shared #149
+  content keys are present in the iOS catalog, and the Rust drift guard
+  reports Prism parity/OSD/shared content keys absent from iOS. Prism #151
+  reconciliation: shared `LibrarySortAscending`/`LibrarySortDescending`/
+  `PlaylistsTitle` are consumed through `AppKeyAliases.sortAscending`/
+  `.sortDescending`/`.playlistsTitle` (with `AppKeyAliases.playlistsTitle ==
+  "PlaylistsTitle"`) and the additive `IOSPlaylistsTitle` id was removed.
+  `Osd*` bridge events carry `i18n_key`/`i18n_args`; root `ContentView`
+  renders localized notices and conflict/not-found OSDs are error-classified.
 
 ## Implemented vs UNVERIFIED checklist (simulator/device)
 
-Implemented and host-tested in Rust (Windows host): subtitle discovery/parsing/
+Implemented and host-tested in Rust (Linux host): subtitle discovery/parsing/
 ASS tag stripping/cue selection/style mapping, additive capability projection
 and mobile-core decode, config.toml persistence, warning OSD paths, P2
 library folder/scan/filter/sort/pagination/probe-update/search, history
