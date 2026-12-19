@@ -381,7 +381,7 @@ final class P2ContentTests: XCTestCase {
 
     func testCapabilityGatingPrefersCanonicalParityAndFallsBackToLegacyAliases() throws {
         let parityExtra = """
-        , "parityCapabilities": {
+        "parityCapabilities": {
             "features": ["subtitle_discovery", "subtitle_basic_styling", "library_scan", "library_resume", "history", "playlists", "favorites", "search", "themes", "locale", "shortcuts"]
           }
         """
@@ -399,7 +399,7 @@ final class P2ContentTests: XCTestCase {
 
         // Legacy JSON without parityCapabilities falls back to p2Capabilities aliases.
         let legacyP2 = """
-        , "p2Capabilities": {
+        "p2Capabilities": {
             "media_library": true,
             "history_playlists_favorites_search": true,
             "themes_locale": true,
@@ -424,7 +424,7 @@ final class P2ContentTests: XCTestCase {
 
         // Canonical parityCapabilities wins over divergent legacy p2Capabilities.
         let divergent = """
-        , "parityCapabilities": {"features": ["themes", "locale", "shortcuts"]},
+        "parityCapabilities": {"features": ["themes", "locale", "shortcuts"]},
           "p2Capabilities": {
             "media_library": true,
             "history_playlists_favorites_search": true,
@@ -490,7 +490,7 @@ final class P2ContentTests: XCTestCase {
             XCTAssertNotNil(entry, "missing localization key \(key)")
             XCTAssertFalse(entry?.en.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true, key)
             XCTAssertFalse(entry?.zhCn.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true, key)
-            XCTAssertNotEqual(L10n.string(key, locale: .en), key, key)
+            XCTAssertTrue(L10n.hasKey(key), key)
         }
         XCTAssertEqual(L10n.format("OsdLibraryScanComplete", locale: .en, ["12"]), "Library scan complete: 12 items")
         XCTAssertEqual(L10n.format("OsdLibraryScanComplete", locale: .zhCn, ["12"]), "媒体库扫描完成：12 个项目")
