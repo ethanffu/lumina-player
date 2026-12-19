@@ -433,6 +433,22 @@
         }
       }
     },
+    "AddToFavorites": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add to Favorites"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加到收藏"
+          }
+        }
+      }
+    },
     "All": {
       "localizations": {
         "en": {
@@ -2289,6 +2305,22 @@
         }
       }
     },
+    "ItemCountOne": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{0} item"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{0} 个项目"
+          }
+        }
+      }
+    },
     "Library": {
       "localizations": {
         "en": {
@@ -2477,6 +2509,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "未看"
+          }
+        }
+      }
+    },
+    "LibraryViewGrid": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Grid"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "网格"
+          }
+        }
+      }
+    },
+    "LibraryViewList": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "List"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "列表"
           }
         }
       }
@@ -4013,6 +4077,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "全部播放"
+          }
+        }
+      }
+    },
+    "PlayCountMany": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{0} plays"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "播放 {0} 次"
+          }
+        }
+      }
+    },
+    "PlayCountOne": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "{0} play"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "播放 {0} 次"
           }
         }
       }
@@ -6221,6 +6317,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "加载字幕…"
+          }
+        }
+      }
+    },
+    "Unfavorite": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unfavorite"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消收藏"
           }
         }
       }

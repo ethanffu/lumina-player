@@ -98,6 +98,49 @@ fn parse_prism_catalog() -> BTreeMap<String, (String, String)> {
     map
 }
 
+fn collect_swift_files(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_swift_files(&path, out);
+        } else if path.extension().is_some_and(|ext| ext == "swift") {
+            out.push(path);
+        }
+    }
+}
+
+fn swift_quoted_literals(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '"' {
+            continue;
+        }
+        let mut literal = String::new();
+        let mut escaped = false;
+        for inner in chars.by_ref() {
+            if escaped {
+                literal.push(inner);
+                escaped = false;
+                continue;
+            }
+            if inner == '\\' {
+                escaped = true;
+                continue;
+            }
+            if inner == '"' {
+                break;
+            }
+            literal.push(inner);
+        }
+        out.push(literal);
+    }
+    out
+}
+
 fn unescape_swift_literal(value: &str) -> String {
     let mut out = String::new();
     let mut chars = value.chars();
@@ -1064,6 +1107,48 @@ fn ios_user_visible_literals_are_localized_and_catalog_synced() {
     assert!(
         missing_shared.is_empty(),
         "shared Prism catalog keys absent from the iOS catalog: {missing_shared:?}"
+    );
+
+    // Every Swift string literal that matches a Prism catalog key must exist
+    // in the iOS catalog (catches ternary/dynamic key selections that the
+    // t()/tf() prefix scan above cannot see).
+    let mut swift_files = Vec::new();
+    collect_swift_files(&repo_root().join("ios/LuminaPlayer"), &mut swift_files);
+    collect_swift_files(
+        &repo_root().join("ios/LuminaCoreKit/Sources/LuminaCoreKit"),
+        &mut swift_files,
+    );
+    let mut missing_literal_keys = Vec::new();
+    for path in swift_files {
+        if path
+            .file_name()
+            .is_some_and(|name| name == "Localization.swift")
+        {
+            continue;
+        }
+        let relative = path
+            .strip_prefix(repo_root())
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let source = fs::read_to_string(&path)
+            .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()))
+            .replace("\r\n", "\n");
+        for line in source.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("//") || trimmed.starts_with('*') {
+                continue;
+            }
+            for literal in swift_quoted_literals(line) {
+                if prism.contains_key(&literal) && !catalog_keys.contains(&literal) {
+                    missing_literal_keys.push(format!("{relative}:{literal}"));
+                }
+            }
+        }
+    }
+    assert!(
+        missing_literal_keys.is_empty(),
+        "Prism keys referenced by Swift literals are absent from the iOS catalog: {missing_literal_keys:?}"
     );
 
     let ui_files = [
